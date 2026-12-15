@@ -1671,7 +1671,7 @@ func (a *Attributor) FreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
 ) (FreshHead, bool, error) {
-	return a.freshPullRequestHead(ctx, clock.Real(), pool, client, broker, repoFull, number, now, false)
+	return a.freshPullRequestHead(ctx, clock.Real(), pool, client, broker, repoFull, number, now, false, false)
 }
 
 func (a *Attributor) servesWindow(repo string) bool {
@@ -1679,14 +1679,15 @@ func (a *Attributor) servesWindow(repo string) bool {
 }
 
 // refreshPullRequestHead reads one pull request through the App and writes its head row: the
-// reconcile's per-row step (reconcilePullRequestHeads), which the reconcile's read of an owed
-// merged pull request (readOwedMergedPullRequest) and the merge window reconcile's head reads
-// (WindowReconcile.headRow, WindowReconcile.readLinkedHeads) make too. A pull request GitHub
-// cannot find, and a repository the App cannot read (no installation, or a repository or
-// resource its token is refused), leave the row as it is, stamped so the batch moves on and does
-// not warn about the same row every pass. A name GitHub does not allow (refs.SplitGitHubRepo's
-// refs.ErrNotGitHubRepo) is stamped the same way, before any GitHub call, and comes back as that
-// error, so the reconcile warns of the row on the pass that stamps it and not on every pass; a
+// merge window reconcile's head reads (WindowReconcile.headRow, WindowReconcile.readLinkedHeads),
+// and, through fillPullRequestHead, the reconcile's per-row step (reconcilePullRequestHeads) and
+// its read of an owed merged pull request (readOwedMergedPullRequest). A
+// pull request GitHub cannot find, and a repository the App cannot read (no installation, or a
+// repository or resource its token is refused), leave the row as it is, stamped so the batch moves
+// on and does not warn about the same row every pass. A name GitHub does not allow
+// (refs.SplitGitHubRepo's refs.ErrNotGitHubRepo) is stamped the same way, before any GitHub call,
+// and comes back as that error, so the reconcile warns of the row on the pass that stamps it and
+// not on every pass; a
 // rate limit remains available through githubapp.AsRateLimit and stops the batch. A commit list
 // GitHub fails to return now, any failure but those it refuses for good
 // (commitReadRefusedForGood), such as an outage status, a timeout or a broken connection, leaves
@@ -1722,16 +1723,32 @@ func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,
 ) (attributed bool, err error) {
-	head, answered, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, repoFull, number, now, owedRead)
+	head, answered, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, repoFull, number, now, owedRead, false)
 	return answered && head.AttributionComplete, err
+}
+
+// fillPullRequestHead is refreshPullRequestHead for the delivery reconcile's reads that fill what
+// a stored row lacks: the owed read of a merged pull request (readOwedMergedPullRequest), for its
+// merge time or merge commit, and the head refresh (reconcilePullRequestHeads), for this build's
+// rule stamp or a read time a write left out. Where GitHub names the head and state the row
+// already holds, that is no newer reading of the head, so a row that has a read time keeps it,
+// which the order of a check's pull request bases sorts by (headsAttributedQuery); a read that
+// names another head or state, or of a row with no read time, stamps the row read at now.
+func (a *Attributor) fillPullRequestHead(
+	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
+	repoFull string, number int, now time.Time,
+) error {
+	_, _, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, repoFull, number, now, false, true)
+	return err
 }
 
 // freshPullRequestHead shares the write and attribution recheck between fresh
 // close-step reads and the window's owed reads, which keep their selected generation.
-// Its reads wait between their tries on waits.
+// Its reads wait between their tries on waits. keepRead is fillPullRequestHead's: a read of the
+// head and state the row holds keeps the row's read time.
 func (a *Attributor) freshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
-	repoFull string, number int, now time.Time, owedRead bool,
+	repoFull string, number int, now time.Time, owedRead, keepRead bool,
 ) (FreshHead, bool, error) {
 	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, repoFull, number, now)
 	if stamp {
@@ -1744,6 +1761,15 @@ func (a *Attributor) freshPullRequestHead(
 		return FreshHead{}, false, err
 	}
 	head := &read.head
+	if keepRead && head.CheckedAt != nil {
+		kept, err := readTimeOfHead(ctx, pool, head.Repo, head.Number, head.HeadSHA, head.State)
+		if err != nil {
+			return FreshHead{}, false, err
+		}
+		if kept != nil {
+			head.CheckedAt = kept
+		}
+	}
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
 	if err := UpsertPullRequestHead(ctx, pool, broker, *head); err != nil {
@@ -1759,6 +1785,23 @@ func (a *Attributor) freshPullRequestHead(
 		BaseArchived:         read.baseArchived,
 		CommitReadUnanswered: read.commitReadUnanswered,
 	}, true, nil
+}
+
+// readTimeOfHead is the read time of the stored row of repoFull#number where it holds head in
+// state, and nil where it holds another head or state, holds no read time, or is not stored.
+func readTimeOfHead(ctx context.Context, q store.Queryer, repoFull string, number int, head, state string) (*time.Time, error) {
+	var checkedAt *time.Time
+	err := q.QueryRow(ctx, `
+		select checked_at from pull_request_heads
+		where repo = $1 and number = $2 and head_sha = $3 and state = $4
+	`, repoFull, number, head, state).Scan(&checkedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the read time of %s#%d: %w", repoFull, number, err)
+	}
+	return checkedAt, nil
 }
 
 // headRead holds the row from one GitHub read and the inputs for the writer's

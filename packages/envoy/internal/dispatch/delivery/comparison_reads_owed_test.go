@@ -396,6 +396,115 @@ func TestOneMissOwedByManyReadsIsReadFromGitHubOnce(t *testing.T) {
 	}
 }
 
+// TestAFillOfAnUnchangedHeadLeavesItsReadTime: pull request 51 is stored merged at owedMergedHead,
+// read at T0, and open pull request 52 of the same issue was read at T1, after T0, so the issue's
+// heads list 52 before 51 (headsAttributedQuery). A pass reads 51 to fill what its row lacks:
+// either the owed read of a merged pull request whose merge time and commit are missing
+// (readOwedMergedPullRequest), or the head refresh of a row a rule older than this build's judged
+// (ListStalePullRequestHeads), with its merge stored. Either way it stamps this build's rule, and
+// where GitHub names the head and state the row holds that is no newer reading of the head, so 51
+// keeps T0 and the heads still list 52 first. The controls are GitHub naming another head of 51:
+// the read teaches a head, stamps 51 read now, and lists it first.
+func TestAFillOfAnUnchangedHeadLeavesItsReadTime(t *testing.T) {
+	t.Parallel()
+	const movedHead = "7575757575757575757575757575757575757575"
+	readAt := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+	openReadAt := readAt.Add(time.Hour)
+	mergedAt := time.Date(2026, time.February, 2, 0, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name string
+		// owed is the owed read of 51's missing merge; without it, 51 holds its merge and an
+		// older rule's stamp, and the head refresh re-judges it.
+		owed      bool
+		head      string
+		restamped bool
+	}{
+		{"an owed merge fill where GitHub names the head and state the row holds", true, owedMergedHead, false},
+		{"control: an owed merge fill where GitHub names another head", true, movedHead, true},
+		{"a re-judgement under this build's rule where GitHub names the head and state the row holds", false, owedMergedHead, false},
+		{"control: a re-judgement where GitHub names another head", false, movedHead, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOwedReadsRig(t)
+			issue := seedHeadIssue(t, rig.ctx, rig.pool, 1)
+			stored := PullRequestHead{
+				Repo: "acme/widgets", Number: 51, HeadSHA: owedMergedHead, HeadRef: "legion/" + issue, BaseRef: "main",
+				State: "merged", IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
+				Title: issue + " the work", URL: "https://github.com/acme/widgets/pull/51", CheckedAt: &readAt,
+			}
+			if !row.owed {
+				stored.MergeCommitSHA, stored.MergedAt = owedMergeCommit, &mergedAt
+			}
+			if err := UpsertPullRequestHead(rig.ctx, rig.pool, nil, stored); err != nil {
+				t.Fatalf("store pull request 51 merged: %v", err)
+			}
+			if !row.owed {
+				stampLegacyAttributionRule(t, rig.ctx, rig.pool, "acme/widgets", 51)
+			}
+			if err := UpsertPullRequestHead(rig.ctx, rig.pool, nil, PullRequestHead{
+				Repo: "acme/widgets", Number: 52, HeadSHA: owedPullsCommit, HeadRef: "legion/" + issue, BaseRef: "main",
+				State: "open", IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
+				Title: issue + " more work", URL: "https://github.com/acme/widgets/pull/52", CheckedAt: &openReadAt,
+			}); err != nil {
+				t.Fatalf("store pull request 52 open: %v", err)
+			}
+			rig.fake.handle("GET /repos/acme/widgets/pulls/51", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, map[string]any{
+					"number": 51, "title": issue + " the work", "body": "", "html_url": "https://github.com/acme/widgets/pull/51",
+					"state": "closed", "merged": true, "merged_at": mergedAt.Format(time.RFC3339), "merge_commit_sha": owedMergeCommit,
+					"updated_at": mergedAt.Format(time.RFC3339),
+					"head":       map[string]any{"ref": "legion/" + issue, "sha": row.head, "repo": map[string]any{"full_name": "acme/widgets"}},
+					"base":       map[string]any{"ref": "main"},
+				})
+			})
+			rig.fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{})
+			})
+			if row.owed {
+				rig.owe(OwedRead{Kind: OwedMergedPullRequest, Repo: "acme/widgets", Number: 51, IssueKey: issue})
+			}
+
+			rig.reconcile().runOnce(rig.ctx)
+
+			if sent := rig.count("GET /repos/acme/widgets/pulls/51"); sent != 1 {
+				t.Fatalf("the pass read pull request 51 %d times, want once", sent)
+			}
+			merged, found, err := MergedPullRequestOf(rig.ctx, rig.pool, "acme/widgets", 51)
+			if err != nil || !found || merged.MergedAt == nil || merged.MergeCommitSHA != owedMergeCommit ||
+				merged.AttributionRule != AttributionRuleVersion {
+				t.Fatalf("pull request 51 after the read = %+v, %t, %v; want its merge time, its merge commit and this build's rule", merged, found, err)
+			}
+			after := readHead(t, rig.ctx, rig.pool, "acme/widgets", 51)
+			if restamped := after.CheckedAt == nil || !after.CheckedAt.Equal(readAt); restamped != row.restamped {
+				t.Errorf("pull request 51's read time after the read is %v, want it moved %t (it was %s)", after.CheckedAt, row.restamped, readAt)
+			}
+			heads, err := NewAttributor().HeadsAttributedTo(rig.ctx, rig.pool, issue)
+			if err != nil {
+				t.Fatalf("read the heads of %s: %v", issue, err)
+			}
+			var order []int
+			for _, head := range heads {
+				order = append(order, head.Number)
+			}
+			want := []int{52, 51}
+			if row.restamped {
+				want = []int{51, 52}
+			}
+			if !slices.Equal(order, want) {
+				t.Errorf("the heads of %s list %v after the read, want %v", issue, order, want)
+			}
+
+			// The row holds this build's rule and a read time, so no later pass offers it again:
+			// a kept read time makes nothing due.
+			rig.reconcile().runOnce(rig.ctx)
+			if sent := rig.count("GET /repos/acme/widgets/pulls/51"); sent != 1 {
+				t.Errorf("a second pass read pull request 51 again: %d reads in all, want the first pass's one", sent)
+			}
+		})
+	}
+}
+
 // An owe past the bound drops no issue key in silence: it logs each one it leaves out, with the
 // row's key. One owe of 1,001 issues leaves the last of them out of the row it writes (the fold),
 // and a later owe of that full row leaves out the issue it adds (the statement), while an issue

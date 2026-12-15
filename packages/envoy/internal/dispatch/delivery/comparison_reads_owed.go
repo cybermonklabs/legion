@@ -688,7 +688,7 @@ func (r *Reconcile) readOwedCommitHolds(ctx context.Context, key owedReadKey, no
 }
 
 // readOwedMergedPullRequest reads the owed pull request and writes its head row
-// (Attributor.refreshPullRequestHead, on the reconcile's clock), before the settlement and in the
+// (Attributor.fillPullRequestHead, on the reconcile's clock), before the settlement and in the
 // head writer's own transaction, under the spelling of the repository its stored row has. The
 // results read owes the read only of a merged row that lacks its merge time or its merge commit
 // (api's mergeCommitOf and mergesOrdered), so an answer stands where the merged row the settlement
@@ -711,7 +711,7 @@ func (r *Reconcile) readOwedMergedPullRequest(ctx context.Context, key owedReadK
 		if found {
 			repo = stored.Repo
 		}
-		if _, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, repo, key.number, now, false); err != nil {
+		if err := r.attributor.fillPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, repo, key.number, now); err != nil {
 			if cannotSeeRepository(err) {
 				return nil, nil
 			}
