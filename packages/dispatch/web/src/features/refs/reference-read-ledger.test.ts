@@ -275,7 +275,7 @@ function messageReadOf(key: string, id: string): MessageRead {
 }
 
 /** Every request a read of the four families sends, spied, in the order sent: `summary CORE-1`,
- *  `ask ask-1`, `comment comment-1`, `references dispatch://CORE-1`; a document's text, which
+ *  `ask ask-1`, `comment comment-1`, `references <link>`; a document's text, which
  *  a hover over a link to the document warms (`text artifact-4`); and an issue message, which a
  *  link to the message reads (`message m-1`). */
 function stubReads(): string[] {
