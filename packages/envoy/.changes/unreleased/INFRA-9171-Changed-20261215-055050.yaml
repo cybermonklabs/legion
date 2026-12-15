@@ -5,7 +5,9 @@ body: |-
   browser saved is lost. `DELETE /api/v1/artifacts/{id}` and `DELETE /api/v2/artifacts/{id}` answer
   as `legion-envoy-v36.7.0` does: only a person (the person scope; any other credential is
   `403 OAUTH_SCOPE_REQUIRED`) removes a document, and only an untouched document of an open issue,
-  which goes for good with its derived rows and frees its name; nothing is written to
+  which goes for good with its derived rows - every embedding row a document can have among them
+  (its windows, its whole-text row and its window state, with their meaning-search copies), though
+  an untouched document has no block windows - and frees its name; nothing is written to
   `artifact_deletions`. A closed issue's document is `409 ISSUE_CLOSED`, a project's document
   `400 ARTIFACT_PROJECT_DOCUMENT`, and every other document `409 ARTIFACT_NOT_UNTOUCHED`, saying
   why. A document a database already holds marked deleted answers `204` and stays as it is. Both

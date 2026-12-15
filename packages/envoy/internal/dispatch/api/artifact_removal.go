@@ -577,6 +577,17 @@ type artifactClear struct {
 // removal never takes a project document (projectDocumentRemovalRefusal) or a document a comment
 // points at (artifactIsUntouched), so no row of it can name the document, as for comment_watermarks
 // beside it.
+//
+// The embedding rows of the document are keyed by its id as text, under no key either: its
+// windows (kind document_block, id `<artifact id>#<suffix>`, refs.WriteDocumentWindows), its
+// whole-text row of a release before windows (kind document, id the artifact id), and the state
+// its windows were stamped at (embedding_window_states). An untouched document has no block, so
+// it has no window and no whole-text row (migration 20261102233626 stopped writing those); its
+// window arm may still have stamped a state row. The removal clears every embedding row a document
+// can have all the same: each would outlive the document, and the store's triggers copy a
+// window's vector into meaning_vectors, where a window's delete is what takes that copy (the
+// statement trigger meaning_vectors_delete). The window delete reads embeddings_window_owner, the
+// index on (kind, split_part(id, '#', 1)) the indexer's own per-owner delete reads.
 func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 	id := []any{artifact.ID}
 	return []artifactClear{
@@ -588,5 +599,8 @@ func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id},
 		{what: "search terms owed", statement: `delete from search_term_queue where artifact_id = $1`, args: id},
 		{what: "inbox threads", statement: `delete from user_threads where artifact_id = $1`, args: id},
+		{what: "embedding windows", statement: `delete from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1::text`, args: id},
+		{what: "whole-text embedding", statement: `delete from embeddings where kind = 'document' and id = $1::text`, args: id},
+		{what: "window state", statement: `delete from embedding_window_states where kind = 'document_block' and owner_key = $1::text`, args: id},
 	}
 }

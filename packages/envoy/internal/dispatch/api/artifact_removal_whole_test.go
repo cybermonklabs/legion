@@ -222,6 +222,21 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 			t.Fatalf("%s still holds a row for the removed document %s", queue, artifactID)
 		}
 	}
+	// The embedding rows key the document by its id as text, and meaning_vectors copies a window's
+	// vector under the document as its owner, so each is read by name too.
+	var embedded string
+	if err := database.Pool.QueryRow(ctx, `
+		select concat_ws(',',
+			(select count(*) from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1),
+			(select count(*) from embeddings where kind = 'document' and id = $1),
+			(select count(*) from embedding_window_states where kind = 'document_block' and owner_key = $1),
+			(select count(*) from meaning_vectors where kind = 'document_block' and owner_id = $1))
+	`, artifactID).Scan(&embedded); err != nil {
+		t.Fatalf("read the embedding rows of the removed document: %v", err)
+	}
+	if embedded != "0,0,0,0" {
+		t.Fatalf("the removed document %s still holds windows, a whole-text embedding, a window state and meaning copies %s, want none", artifactID, embedded)
+	}
 }
 
 // removedEvent is the payload an artifact.removed event carries: the document as it was.
@@ -1172,5 +1187,62 @@ func TestAByIdTextReadWhoseDocumentGoesMidReadAnswersTextNotFound(t *testing.T) 
 	other := errors.New("the database went away")
 	if err := textNotFound(byID, other); err != other {
 		t.Fatalf("an error that is no missing row became %v, want it as it was", err)
+	}
+}
+
+// A removal of an untouched document that holds embedded windows leaves no window of it and no
+// meaning_vectors copy of one. A document made by typing a title holds no block, so its windows
+// are written here as the embedding queue writes a document's: two document_block rows keyed by
+// the document's id, each with a vector, which the store's own triggers copy into meaning_vectors.
+// The removal clears the document's windows in its transaction, and the statement-level delete
+// trigger of embeddings (meaning_vectors_delete) takes each copy with its window. The control runs
+// the same removal with that trigger disabled: the windows go and their copies stay, so a copy the
+// trigger did not take would fail the first case.
+func TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		disable         bool
+		windows, copies int
+	}{
+		{name: "the removal", windows: 0, copies: 0},
+		{name: "the removal with meaning_vectors_delete disabled", disable: true, windows: 0, copies: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
+			issue := createInteractionIssue(t, handler, "MEAN", "Windows of a removed document", "# Spec\n")
+			document := emptyDocument(t, handler, issue.Key, "Windowed notes")
+			seedExec(t, database, "two embedded windows of the document", `
+				insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+				select 'document_block', $1 || '#b' || g, 'text ' || g, 'h' || g, 'h' || g,
+				       ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now()
+				  from generate_series(1, 2) g
+			`, document.ID)
+			held := func() (windows, copies int) {
+				t.Helper()
+				if err := database.Pool.QueryRow(ctx, `
+					select (select count(*)::int from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1),
+					       (select count(*)::int from meaning_vectors where kind = 'document_block' and owner_id = $1)
+				`, document.ID).Scan(&windows, &copies); err != nil {
+					t.Fatalf("count the windows and copies of %s: %v", document.ID, err)
+				}
+				return windows, copies
+			}
+			if windows, copies := held(); windows != 2 || copies != 2 {
+				t.Fatalf("before the removal %s holds %d windows and %d meaning_vectors copies, want 2 and 2", document.ID, windows, copies)
+			}
+			if row.disable {
+				seedExec(t, database, "meaning_vectors_delete disabled", `alter table embeddings disable trigger meaning_vectors_delete`)
+			}
+
+			removedDocument(t, handler, document.ID)
+
+			if windows, copies := held(); windows != row.windows || copies != row.copies {
+				t.Fatalf("after %s %s holds %d windows and %d meaning_vectors copies, want %d and %d",
+					row.name, document.ID, windows, copies, row.windows, row.copies)
+			}
+		})
 	}
 }
