@@ -179,6 +179,16 @@ for (const [row, before, after] of [
     "- a\n   1. -\n        - -‸\n2.\n    b\n   a",
     "- a\n\n   1. -\n        -\n        - ‸\n2.\n    b\n   a",
   ],
+  [
+    "markers left under the empty item they stood in, the caret before the line's last blank",
+    "- A\n   2. \n       - -‸ \n       1. ",
+    "- A\n\n   2. \n       -\n       - ‸\n       1. ",
+  ],
+  [
+    "markers left under a quoted empty item: form 3 passes, so the indented-code refusal does not apply",
+    ">+ A\n>\t- \n>\t    1. -‸\n>\t  * \n>\t  \t1. -",
+    ">+ A\n>\n>\t- \n>\t    1.\n>       - ‸\n>\t  * \n>\t  \t1. -",
+  ],
 ] as const) {
   test(`the newline key lifts an empty item with the form both readings read: ${row}`, () => {
     const from = marked(before);
