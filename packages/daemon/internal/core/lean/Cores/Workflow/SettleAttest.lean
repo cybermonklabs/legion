@@ -2199,5 +2199,7 @@ info: 'Workflow.SettleAttest.finishAttested_keeps' depends on axioms: [propext, 
 info: 'Workflow.SettleAttest.finishAttested_tasks' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms SettleAttest.finishAttested_tasks
+/-- info: 'Workflow.SettleAttest.settle_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleAttest.settle_chain
 
 end Workflow
