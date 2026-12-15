@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -80,7 +79,7 @@ var touchStatement = regexp.MustCompile(`(?is)^\s*update\s+architecture_sources\
 
 // listStatement is the pass's work list, which stamps each source a push's import covers with the
 // moment it found the cover standing (Importer.ListEnabled).
-var listStatement = regexp.MustCompile(`(?is)^\s*with\s+covered\s+as\s*\(.*\bupdate\s+architecture_sources\s+s\s+set\s+cover_checked_at\s*=\s*\$1\b`)
+var listStatement = regexp.MustCompile(`(?is)^\s*with\s+covered\s+as\s*\(.*\bupdate\s+architecture_sources\s+s\s+set\s+cover_checked_at\s*=\s*now\(\)`)
 
 // The import timer stays, because it repairs a push that never arrived, and most of its passes
 // find heads that have not moved, so such a pass must stay cheap: it fetches no tree and no blob,
@@ -391,6 +390,22 @@ func delivered(t *testing.T, database *store.Store, at time.Time) {
 	}
 }
 
+// ageSources sets every source's import stamps the duration by earlier, as if by had passed on the
+// database's clock since they were written; the import pass judges a push's cover on that clock
+// (ListEnabled). It moves last_sync_at, push_synced_at and cover_checked_at alike, so a cover's own
+// stamps still agree.
+func ageSources(t *testing.T, database *store.Store, by time.Duration) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		update architecture_sources
+		set last_sync_at = last_sync_at - make_interval(secs => $1),
+		    push_synced_at = push_synced_at - make_interval(secs => $1),
+		    cover_checked_at = cover_checked_at - make_interval(secs => $1)
+	`, by.Seconds()); err != nil {
+		t.Fatalf("age the sources' import stamps by %s: %v", by, err)
+	}
+}
+
 // A push's successful import covers its source in the import pass while the delivery intake keeps
 // handling GitHub's events (delivered, just before each pass): a pass within pushCover of that
 // import asks GitHub nothing of the source, in either process that serves the database, since the
@@ -399,9 +414,10 @@ func delivered(t *testing.T, database *store.Store, at time.Time) {
 // release branch, which a push of main does not name. The branch's head moves after the push's
 // import with no push of its own, as when GitHub's delivery of a later push is lost: the covered
 // source keeps the push's commit through that pass while DEV's source on the same repository
-// records the new head, and the first pass once the importer's clock has moved pushCover past the
-// push's import records the new head for the covered source too. It fails where a pass right after
-// a push looks the pushed source up again, and where a push covers its source past pushCover.
+// records the new head, and the first pass once pushCover has passed on the database's clock since
+// the push's import (ageSources) records the new head for the covered source too. It fails where a
+// pass right after a push looks the pushed source up again, and where a push covers its source past
+// pushCover.
 func TestAnImportPassRightAfterAPushAsksGitHubNothingOfThePushedSource(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -413,12 +429,10 @@ func TestAnImportPassRightAfterAPushAsksGitHubNothingOfThePushedSource(t *testin
 			ctx := context.Background()
 			fake := &fakeSource{t: t, files: validFiles()}
 			importer, database := newImporterFixture(t, fake)
-			clock := clocktest.Held()
-			importer.Clock = clock
+			due := time.Now()
 			timer := importer
 			if row.otherProcess {
 				timer = NewImporter(database, importer.github, events.NewBroker())
-				timer.Clock = clock
 				t.Cleanup(timer.Close)
 			}
 			addSource(t, database, fake, infraRepo, commitInfraOne, infraFiles())
@@ -430,15 +444,15 @@ func TestAnImportPassRightAfterAPushAsksGitHubNothingOfThePushedSource(t *testin
 				t.Fatalf("seed DEV's source: %v", err)
 			}
 			leases := architectureLeases(t, database)
-			syncAllLeased(ctx, timer, leases, clock.Now().Add(-SyncInterval))
+			syncAllLeased(ctx, timer, leases, due.Add(-SyncInterval))
 			pushMain(t, importer, commitOne)
 			// Once the push's import has returned, no request to the fake is in flight, so its
 			// fields change under no reader.
 			fake.commit = commitTwo
 			installations, heads := fake.lookups()
 
-			delivered(t, database, clock.Now())
-			syncAllLeased(ctx, timer, leases, clock.Now())
+			delivered(t, database, time.Now())
+			syncAllLeased(ctx, timer, leases, due)
 			if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 2 || moreHeads-heads != 2 {
 				t.Fatalf("the pass right after the push made %d installation and %d head lookups; want 2 and 2, acme/infra's and DEV's, and none of the pushed source",
 					moreInstallations-installations, moreHeads-heads)
@@ -452,9 +466,9 @@ func TestAnImportPassRightAfterAPushAsksGitHubNothingOfThePushedSource(t *testin
 				t.Fatalf("after the pass right after the push the sources record\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
 
-			clock.Advance(pushCover)
-			delivered(t, database, clock.Now())
-			syncAllLeased(ctx, timer, leases, clock.Now())
+			ageSources(t, database, pushCover)
+			delivered(t, database, time.Now())
+			syncAllLeased(ctx, timer, leases, due.Add(pushCover))
 			want[0] = "CORE legion/arch@main " + commitTwo
 			if got := sourceHeads(t, database); !reflect.DeepEqual(got, want) {
 				t.Fatalf("after the pass pushCover after the push's import the sources record\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

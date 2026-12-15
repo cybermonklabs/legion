@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1164,9 +1163,11 @@ func treeVouch(t *testing.T, handler http.Handler) (vouched, checked time.Time, 
 // that read; and a push whose import fails is vouched for only as of the failure it recorded. Each
 // pass is the import pass's two steps, its work list and a sync of each source on it
 // (architecture's syncAll), because architecture.Run's own pass is due on the wall clock, and a
-// second one inside the lease's period would be refused as served. It fails where the tree vouches
-// for a covered source only as of the push's import, which the page calls stale ten minutes on
-// although the importer is healthy.
+// second one inside the lease's period would be refused as served. Time passes on the database's
+// clock, on which the pass judges the cover: the test moves the source's stamps back (advanceTo)
+// and reads its ages against the database's now. It fails where the tree vouches for a covered
+// source only as of the push's import, which the page calls stale ten minutes on although the
+// importer is healthy.
 func TestTheTreeKeepsASourceAPushCoversTrustedWhileTheImportPassRuns(t *testing.T) {
 	t.Parallel()
 	// staleAfter is STALE_AFTER_MS of packages/dispatch/web/src/features/architecture/logic/
@@ -1185,9 +1186,7 @@ func TestTheTreeKeepsASourceAPushCoversTrustedWhileTheImportPassRuns(t *testing.
 			reads.Add(1)
 		}
 	}))
-	clock := clocktest.Held()
 	importer := deps.Architecture
-	importer.Clock = clock
 	// Registered after the server's, so it runs first: the push workers and their imports end
 	// before the pool they write to closes.
 	testcleanup.Add(t, importer.Close)
@@ -1220,20 +1219,40 @@ func TestTheTreeKeepsASourceAPushCoversTrustedWhileTheImportPassRuns(t *testing.
 			}
 		}
 	}
+	// advanceTo moves legion/arch's import stamps back so that after has passed on the database's
+	// clock since the push's import, as the import pass reads them (architecture's ListEnabled).
 	since := time.Duration(0)
 	advanceTo := func(after time.Duration) {
-		clock.Advance(after - since)
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `
+			update architecture_sources
+			set last_sync_at = last_sync_at - make_interval(secs => $1),
+			    push_synced_at = push_synced_at - make_interval(secs => $1),
+			    cover_checked_at = cover_checked_at - make_interval(secs => $1)
+			where project_key = 'CORE'
+		`, (after - since).Seconds()); err != nil {
+			t.Fatalf("move legion/arch's import stamps %s back: %v", after-since, err)
+		}
 		since = after
 	}
-	// delivered records that the delivery intake handled a GitHub event now, on the importer's
+	// age is how long ago moment was on the database's clock.
+	age := func(moment time.Time) time.Duration {
+		t.Helper()
+		var now time.Time
+		if err := database.Pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+			t.Fatalf("read the database's clock: %v", err)
+		}
+		return now.Sub(moment)
+	}
+	// delivered records that the delivery intake handled a GitHub event now, on the database's
 	// clock, as delivery.RecordEventAt stamps it after each event the intake handles.
 	delivered := func() {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `
 			insert into delivery_settings (deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, updated_by, last_event_at)
-			values ('acme/widgets', '.github/workflows/deploy.yml', array['production / production-apply'], '.github/workflows/pr-checks.yml', '{"kind":"system","id":"test"}', $1)
+			values ('acme/widgets', '.github/workflows/deploy.yml', array['production / production-apply'], '.github/workflows/pr-checks.yml', '{"kind":"system","id":"test"}', now())
 			on conflict (singleton) do update set last_event_at = excluded.last_event_at
-		`, clock.Now()); err != nil {
+		`); err != nil {
 			t.Fatalf("record the delivery intake's newest event: %v", err)
 		}
 	}
@@ -1247,9 +1266,9 @@ func TestTheTreeKeepsASourceAPushCoversTrustedWhileTheImportPassRuns(t *testing.
 		delivered()
 		pass()
 		vouched, _, commit, failure := treeVouch(t, handler)
-		if age := clock.Now().Sub(vouched); age > staleAfter {
+		if old := age(vouched); old > staleAfter {
 			t.Fatalf("%s after the push's import and right after a pass, the tree vouches for legion/arch as of %s back; the page calls a source stale past %s, so it shows one the healthy import pass keeps covered as stale",
-				after, age, staleAfter)
+				after, old, staleAfter)
 		}
 		if commit != shaOne || failure != "" {
 			t.Fatalf("%s after the push's import the tree answers legion/arch at %s (error %q); want %s, the push's, with no error", after, commit, failure, shaOne)
@@ -1260,9 +1279,9 @@ func TestTheTreeKeepsASourceAPushCoversTrustedWhileTheImportPassRuns(t *testing.
 	}
 
 	advanceTo(66 * time.Minute)
-	if vouched, _, _, _ := treeVouch(t, handler); clock.Now().Sub(vouched) <= staleAfter {
+	if vouched, _, _, _ := treeVouch(t, handler); age(vouched) <= staleAfter {
 		t.Fatalf("66 minutes after the push's import, with no pass since the one at 55, the tree vouches for legion/arch as of %s back; want more than %s, so the page shows the source of a stopped importer as stale",
-			clock.Now().Sub(vouched), staleAfter)
+			age(vouched), staleAfter)
 	}
 	delivered()
 	pass()

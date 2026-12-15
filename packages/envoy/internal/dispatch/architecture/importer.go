@@ -1,7 +1,6 @@
 package architecture
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -120,11 +119,10 @@ type Importer struct {
 	// runs records nothing. Nil records nothing.
 	GitHubReads githubreads.Recorder
 
-	// Clock is the clock each flight's deadline (syncTimeout) runs on, and the one the import pass
-	// reads a push's cover against and stamps its finding with (ListEnabled). Nil, which every
+	// Clock is the clock each flight's deadline (syncTimeout) runs on. Nil, which every
 	// deployment leaves it, is clock.Real(); a test hands a clocktest.Fake and moves it past the
-	// deadline once the flight has armed it, or past a cover, rather than waiting either out on the
-	// wall clock.
+	// deadline once the flight has armed it, rather than waiting the deadline out on the wall
+	// clock.
 	Clock clock.Clock
 
 	// owner outlives every caller: the process stopping (Close) is the only
@@ -228,38 +226,41 @@ type EnabledSource struct {
 // project and then by the source's id: the ticker's work list. It leaves out a source a push's
 // import covers: one whose last_sync_at a successful import that a push of its configured branch
 // started wrote (push_synced_at, stamped by touch and project), at the head that push named where
-// it named one (pushed_commit), with no failure recorded, less than pushCover ago on the importer's
-// clock. A later push of the branch clears the cover as it is recorded (Pushed), before this
-// process can drop it, and every other write of last_sync_at, by any build (an import the pass, a
-// refresh or a push of another branch made, a recorded failure, the Settings save that clears it),
-// leaves push_synced_at behind it and so ends the cover too.
+// it named one (pushed_commit), with no failure recorded, less than pushCover ago. A later push of
+// the branch clears the cover as it is recorded (Pushed), before this process can drop it, and
+// every other write of last_sync_at, by any build (an import the pass, a refresh or a push of
+// another branch made, a recorded failure, the Settings save that clears it), leaves
+// push_synced_at behind it and so ends the cover too.
 //
 // A cover stands only while the delivery intake has handled a GitHub event less than one
-// SyncInterval ago on the importer's clock (delivery_settings.last_event_at, which
-// delivery.RecordEventAt stamps after each event the intake handles): the sign that GitHub's
-// deliveries reach the listener, the stream and the intake now, so that a later push of the branch
-// would have ended the cover. With no such event, as while GitHub cannot reach the listener, while
-// no intake delivers, during a quiet spell or where no delivery settings are saved, the pass
-// imports every source.
+// SyncInterval ago (delivery_settings.last_event_at, which delivery.RecordEventAt stamps after each
+// event the intake handles): the sign that GitHub's deliveries reach the listener, the stream and
+// the intake now, so that a later push of the branch would have ended the cover. With no such
+// event, as while GitHub cannot reach the listener, while no intake delivers, during a quiet spell
+// or where no delivery settings are saved, the pass imports every source.
 //
-// It stamps each source it leaves out with the moment it judged the cover (cover_checked_at), from
-// which the architecture tree trusts that source's model (TreeSourceColumns), in the statement that
-// reads the list. It takes those sources' row locks in project and id order, as Pushed does, so
-// neither waits on the other in a cycle; a push that clears a cover while its lock is awaited leaves
-// its source on the list.
+// It measures both ages on the database's clock (now()), on which touch, project and
+// delivery.RecordEventAt stamp push_synced_at and last_event_at, and never on this process's clock:
+// a process whose clock runs behind the database's would keep a cover past both bounds.
+//
+// It stamps each source it leaves out with the moment, on that clock, it judged the cover
+// (cover_checked_at), from which the architecture tree trusts that source's model
+// (TreeSourceColumns), in the statement that reads the list. It takes those sources' row locks in
+// project and id order, as Pushed does, so neither waits on the other in a cycle; a push that
+// clears a cover while its lock is awaited leaves its source on the list.
 func (i *Importer) ListEnabled(ctx context.Context) ([]EnabledSource, error) {
-	now := cmp.Or[clock.Clock](i.Clock, clock.Real()).Now()
 	var sources []EnabledSource
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			with covered as (
 				select project_key, id from architecture_sources
-				where enabled and push_synced_at = last_sync_at and last_error is null and push_synced_at > $2
-				  and exists (select from delivery_settings where singleton and last_event_at > $3)
+				where enabled and push_synced_at = last_sync_at and last_error is null
+				  and push_synced_at > now() - make_interval(secs => $1)
+				  and exists (select from delivery_settings where singleton and last_event_at > now() - make_interval(secs => $2))
 				order by project_key, id
 				for update
 			), checked as (
-				update architecture_sources s set cover_checked_at = $1
+				update architecture_sources s set cover_checked_at = now()
 				from covered
 				where s.project_key = covered.project_key and s.id = covered.id
 				returning s.project_key, s.id
@@ -268,7 +269,7 @@ func (i *Importer) ListEnabled(ctx context.Context) ([]EnabledSource, error) {
 			where enabled
 			  and not exists (select from checked where checked.project_key = s.project_key and checked.id = s.id)
 			order by project_key, id
-		`, now, now.Add(-pushCover), now.Add(-SyncInterval))
+		`, pushCover.Seconds(), SyncInterval.Seconds())
 		if err != nil {
 			return err
 		}
