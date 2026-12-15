@@ -446,6 +446,65 @@ func TestActionsStateLeavesTheJobsOfARunHeldForApprovalToGitHub(t *testing.T) {
 	}
 }
 
+// GitHub's created=<from>..<to> holds a run created at either end.
+func TestActionsStateRunListRangeHoldsBothEnds(t *testing.T) {
+	t.Parallel()
+	h := openActionsState(t, writeActionsState(t, map[string]string{
+		"listed.tsv":          listedRow("repo", december(1, 0), december(15, 0)),
+		"runs.tsv":            runRow("repo", 601, "2026-12-08T10:00:00Z", "success", 1),
+		"jobs/2026-12-08.tsv": "601\t1\t-\tnone\n",
+	}))
+	at := december(8, 10)
+	for _, q := range []Request{runList(at.Add(-time.Hour), at), runList(at, at.Add(time.Hour))} {
+		if answered(t, h, "owner-a/repo", q, 0) {
+			t.Errorf("the store answered the range %s..%s, which run 601 created at %s ends", q.From, q.To, at)
+		}
+	}
+	for _, q := range []Request{runList(at.Add(-time.Hour), at.Add(-time.Second)), runList(at.Add(time.Second), at.Add(time.Hour))} {
+		if !answered(t, h, "owner-a/repo", q, 0) {
+			t.Errorf("the store did not answer the empty range %s..%s beside run 601", q.From, q.To)
+		}
+	}
+}
+
+// An attempt with a job line ran a job, whatever the order of its lines in the job file.
+func TestActionsStateTakesAnAttemptWithAJobLineAsHavingRunAJob(t *testing.T) {
+	t.Parallel()
+	h := openActionsState(t, writeActionsState(t, map[string]string{
+		"listed.tsv": listedRow("repo", december(1, 0), december(15, 0)),
+		"runs.tsv":   runRow("repo", 602, "2026-12-08T10:00:00Z", "success", 1) + runRow("repo", 603, "2026-12-08T11:00:00Z", "cancelled", 1),
+		"jobs/2026-12-08.tsv": "602\t1\t6021\tcompleted\t2026-12-08T10:00:10Z\t2026-12-08T10:01:00Z\tubuntu\tr\tg\tsuccess\tbuild\n" +
+			"602\t1\t-\tnone\n603\t1\t-\tnone\n",
+	}))
+	if answered(t, h, "owner-a/repo", Request{Purpose: "attempt-jobs", RunID: 602, Attempt: 1}, 1) || answered(t, h, "owner-a/repo", Request{Purpose: "jobs", RunID: 602}, 1) {
+		t.Error("the store answered a jobs read of run 602, whose attempt has a job line before its marker")
+	}
+	if !answered(t, h, "owner-a/repo", Request{Purpose: "attempt-jobs", RunID: 603, Attempt: 1}, 1) {
+		t.Error("the store did not answer the jobs of run 603's attempt, which has only its marker")
+	}
+}
+
+// GitHub's owner and repository names match in any case, and the loader and the collector can
+// spell one name differently.
+func TestActionsStateFoldsTheCaseOfNames(t *testing.T) {
+	t.Parallel()
+	h := openActionsState(t, writeActionsState(t, map[string]string{
+		"listed.tsv":          listedRow("Repo-Mixed", december(1, 0), december(15, 0)),
+		"runs.tsv":            runRow("Repo-Mixed", 604, "2026-12-08T10:00:00Z", "success", 1),
+		"jobs/2026-12-08.tsv": "604\t1\t-\tnone\n",
+	}))
+	repo := "Owner-A/REPO-mixed"
+	if answered(t, h, repo, runList(december(8, 9), december(8, 11)), 0) {
+		t.Errorf("the store answered %s's run list of a range that holds its run 604", repo)
+	}
+	if !answered(t, h, repo, runList(december(8, 12), december(8, 13)), 0) {
+		t.Errorf("the store did not answer %s's run list of an empty range in its span", repo)
+	}
+	if !answered(t, h, repo, Request{Purpose: "attempt-jobs", RunID: 604, Attempt: 1}, 1) {
+		t.Errorf("the store did not answer the jobs of %s's run 604, which has only its marker", repo)
+	}
+}
+
 func copyTree(t *testing.T, from, to string) {
 	t.Helper()
 	if err := os.CopyFS(to, os.DirFS(from)); err != nil {
