@@ -20,12 +20,12 @@ The [test guide](../../docs/solutions/github/join-a-job-to-the-ci-router.md) giv
 ## Routes and events
 
 `.github/scripts/ci-route.sh` validates the event, ref, actor and dispatch inputs before any other work.
-Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declarations define the named jobs, the authorized train dispatches and the refs the merge bot dispatches.
+Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIX` declarations define the named jobs, the authorized train dispatches and the branches whose push is the merge bot's.
 
 | Route | Trigger | Selected population |
 | --- | --- | --- |
 | `pull_request` | Ready pull request | Impacted tests, except `slow` and `merge-group-placement` |
-| `group` | Merge group, authorized train dispatch, or the merge bot's dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
+| `group` | Merge group, authorized train dispatch, or the merge bot's staging push | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
 | `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`; a native caller selects no Bazel tests |
@@ -44,12 +44,10 @@ The bypass checker dispatches main with `migration-base` when a push has no pass
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
-An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train or the merge bot's dispatch.
-The merge bot dispatches ci.yaml with `migration-base` and `merge-bot-intent` (a UUID), naming no job, on `refs/heads/automation/merge-bot/<UUIDv7>/<n>` (a staging) or on a merge group's `refs/heads/gh-readonly-queue/main/` branch (a final tree no staging tested).
-ci-route.sh routes it as `group` on those refs alone, and refuses either input beside a job or `two-builds-previous`, or on any other ref.
-A merge-bot dispatch that carries `merge-bot-intent` must also carry `merge-bot-staging: true`; ci-route.sh refuses one that does not.
-The run's title is `merge-bot check <intent>`, which the bot binds its run by; every other run's `run-name` evaluates to nothing, so GitHub gives it the event's own title.
-The run is a merge group of the bot's: `private-names (dispatch)` runs on its first attempt, ci-ok refuses its re-run attempts, its legs check the merged registry range, and its concurrency group is its own, never cancelled.
+An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train.
+The merge bot's CI is ci.yaml's push trigger, which names its branches `automation/merge-bot/**` alone: a staging's `automation/merge-bot/<UUIDv7>/<n>`, and the branch a final tree no staging tested is pushed to.
+ci-route.sh routes such a push as `group` and refuses a push of any other branch; the bot binds the push run on its own branch, so it starts and cancels no run.
+The run is a merge group of the bot's: `private-names` runs on its first attempt, ci-ok refuses its re-run attempts, its legs check the merged registry range, pr-title does not run, and its concurrency group is its own, never cancelled.
 The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
@@ -59,7 +57,7 @@ Release and named runs are evidence for that workload, not full CI passes; runni
 ## Graph selection and partitioning
 
 `.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests, and `//...` on every other route.
-A merge group, the train and the merge bot's dispatch request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
+A merge group, the train and the merge bot's staging push request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
 The impacted universe comes from bazel-diff over the base and head, each hashed in the current run.
 A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.
 On a pull request an empty answer is UNKNOWN, not green: every tracked file is data of a `//:tree` check, so a change always reaches a test.
@@ -147,7 +145,7 @@ At that runner's 1.8 times the median, the inventory takes about 136 s, and 118 
 ## The comparison base
 
 The base is the commit the change merges onto, not an older branch-point commit and not the group ahead's head.
-`targets` writes `.github/scripts/edited-migrations-base.sh`'s answer to `base.txt`: the checked-out merge commit's first parent on a pull request, main's merge base under a group, or the dispatch's `migration-base` or merge base with main.
+`targets` writes `.github/scripts/edited-migrations-base.sh`'s answer to `base.txt`: the checked-out merge commit's first parent on a pull request, main's merge base under a group and on the merge bot's staging push, or the dispatch's `migration-base` or merge base with main.
 The quality report's `pr-title` job runs that same writer independently over the same pull-request merge commit and reads its own `base.txt`.
 It needs no selection artifact or job output; the report does not delay selection or the legs.
 A main dispatch must supply `migration-base`.
@@ -167,7 +165,7 @@ They refuse any other value, or that fact together with an explicit base.
 
 A newer pull-request push cancels the older run by pull-request number; tests-closed.yaml uses that same key when the pull request closes.
 An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
-A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's dispatch (`ci-merge-bot-<run id>`), which is never cancelled, so a later copy of the bot's dispatch cannot cancel the run the bot bound.
+A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's staging push (`ci-merge-bot-<run id>`), which is never cancelled, so nothing cancels the run the bot binds.
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
 
 An off-main dispatch names its verdict `ci-ok (dispatch)`.
@@ -177,7 +175,7 @@ A main dispatch keeps the plain `ci-ok`: it is the bypass verdict on main's tip.
 On a schedule pr-title is named `pr-title (schedule)` and checks no pull-request text.
 On a draft pull request `pr-title` runs the quality report but skips text validation; a ready pull request validates its text before starting the report.
 A skipped job's check is a pass, so the required-check name must not be attached to an event that checks nothing.
-The independent private-names check keeps the [merge-group shape](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request) rather than joining the aggregate verdict; on the merge bot's dispatch it runs as `private-names (dispatch)`, on the first attempt alone.
+The independent private-names check keeps the [merge-group shape](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request) rather than joining the aggregate verdict; on the merge bot's staging push it runs as `private-names`, on the first attempt alone, and the verdict reads it on no route.
 
 ## Reading a scheduled run's coverage
 
@@ -207,7 +205,7 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled.
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
-Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
+Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's staging push: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
 A retained native caller's result aggregates its legs, including any failed or cancelled leg; race-docs legs excluded by their own event condition do not fail the caller.
 
 Except on drafts, before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts.

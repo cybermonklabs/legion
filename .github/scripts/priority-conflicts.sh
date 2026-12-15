@@ -23,8 +23,9 @@
 #     checked here (.github/ci-notes/ci-job-targets.md#the-comparison-base). That script
 #     refuses a commit whose subject names no pull request, and a range that does not hold the
 #     pull request the group's branch (merge_group.head_ref) names, and the check fails on either.
-#   * a flagged staging dispatch: the commits from migration-base to GITHUB_SHA, judged like a
-#     merge group without a queue branch naming one member.
+#   * a push of the merge bot's staging branch (refs/heads/automation/merge-bot/): the commits from
+#     MIGRATION_BASE to GITHUB_SHA, judged like a merge group without a queue branch naming one
+#     member.
 #   * any other event, a dispatched run: nothing lands from it, so it passes and reads nothing.
 #
 # What it is checked against: every open pull request labelled `priority` that is approved
@@ -95,7 +96,7 @@
 # Its inputs, from the step's env:
 #   GITHUB_EVENT_NAME, GITHUB_EVENT_PATH  the event and the payload Actions wrote for it.
 #   GITHUB_SHA         the run's commit: a pull request's test merge, or a merge group's head.
-#   BOT_STAGING, MIGRATION_BASE  select staging and its comparison base on workflow_dispatch.
+#   GITHUB_REF, MIGRATION_BASE  a push of the merge bot's staging branch, and its comparison base.
 #   GH_TOKEN           the job's github.token, with `pull-requests: read`: the label read, through
 #                      gh-read.sh's gh_read, which waits out a spent budget within the job's
 #                      JOB_TIMEOUT_MINUTES and retries only transient or unclassified failures.
@@ -134,7 +135,7 @@ fail() {
 
 event_name=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 staging=no
-if [ "$event_name" = workflow_dispatch ] && [ "${BOT_STAGING:-}" = true ]; then
+if [ "$event_name" = push ] && [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; then
   staging=yes
 elif [ "$event_name" != pull_request ] && [ "$event_name" != merge_group ]; then
   echo "A $event_name run lands nothing on a branch, so it cannot land ahead of a priority pull request: nothing to check."

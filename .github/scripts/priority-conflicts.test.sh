@@ -303,8 +303,8 @@ run_group() {
 
 run_staging() {
   echo '{}' > "$work/event.json"
-  BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging \
-    run_check workflow_dispatch "$1"
+  MIGRATION_BASE="$main" GITHUB_REF=refs/heads/automation/merge-bot/019404f0-0000-7000-8000-000000000001/1 \
+    run_check push "$1"
 }
 
 gh_calls() { cat "$work/gh-calls" 2> /dev/null || true; }
@@ -329,14 +329,11 @@ check "it passes" "$(is "$status" 0)"
 check "it says why" "$(has_line "$out" "A workflow_dispatch run lands nothing on a branch, so it cannot land ahead of a priority pull request: nothing to check.")"
 check "it reads no route" "$(is "$(gh_calls)" "")"
 
-echo "case: staging checks every commit from its named base"
+echo "case: staging checks every commit from main's commit under it"
 run_staging "$g32"
 check "the earlier conflicting entry fails" "$(is "$status" 1)"
 check "it names the conflicting pull request and file" \
   "$(contains "$err" 'priority pull request #11 .* in s.txt, through the commit of #20')"
-BOT_STAGING=true MIGRATION_BASE="$g20" GITHUB_REF=refs/heads/staging \
-  run_check workflow_dispatch "$g32"
-check "a later named base excludes the earlier conflict" "$(is "$status" 0)"
 
 echo "case: staging without a conflict passes"
 run_staging "$g31"
@@ -345,8 +342,10 @@ run_staging "$g30"
 check "the clean staging passes" "$(is "$status" 0)"
 check "the priority pull request was checked" "$(contains "$out" '^#11: no conflict with the merge bot staging ')"
 
-echo "case: an ordinary dispatch of the conflicting tree still reads nothing"
-BOT_STAGING=false MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging run_check workflow_dispatch "$g32"
+echo "case: a push of another branch, or a dispatch, of the conflicting tree still reads nothing"
+MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging run_check push "$g32"
+check "a push of another branch passes" "$(is "$status" 0)"
+MIGRATION_BASE="$main" GITHUB_REF=refs/heads/automation/merge-bot/019404f0-0000-7000-8000-000000000001/1 run_check workflow_dispatch "$g32"
 check "it passes" "$(is "$status" 0)"
 check "it reads no route" "$(is "$(gh_calls)" "")"
 

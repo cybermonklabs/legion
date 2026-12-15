@@ -1,8 +1,4 @@
 name: CI
-# The merge bot binds a run it dispatched by this title (mergebot's IntentRuns reads
-# "merge-bot check <intent>"). Every other run evaluates it to nothing, and GitHub then gives the
-# run its event's own title, as with no run-name.
-run-name: ${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || '' }}
 
 # What a run tests, and where, is the Bazel graph's. `targets` validates the run's route
 # (.github/scripts/ci-route.sh), finds the commit the change is measured against, the tests the
@@ -17,10 +13,6 @@ run-name: ${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.me
 #   || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
 #   || (startsWith(github.ref, 'refs/heads/force-march/')
 #       && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
-#   || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == ''
-#       && inputs.two-builds-previous == ''
-#       && (startsWith(github.ref, 'refs/heads/automation/merge-bot/')
-#           || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
 # which each job writes out in full: every run but a dispatch that names a job or a release.
 # The graph checks run exactly once per admitted route: last in test-arm64 leg 1 wherever that
 # job runs; otherwise in targets, on release and named non-arm64 routes. The latter placement
@@ -31,6 +23,11 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
   merge_group:
     types: [checks_requested]
+  # The merge bot's staging pushes (ci-route.sh's group route): each push of its numbered branch
+  # automation/merge-bot/<staging>/<n> starts the staging's CI.
+  # why: .github/ci-notes/ci-job-targets.md#routes-and-events
+  push:
+    branches: ['automation/merge-bot/**']
   workflow_dispatch:
     inputs:
       job:
@@ -68,34 +65,17 @@ on:
         type: choice
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
-      # The merge bot's two inputs (seven inputs in all, of GitHub's 25). merge-bot-staging true,
-      # with migration-base and the intent and no job, on a refs/heads/automation/merge-bot/ or
-      # refs/heads/gh-readonly-queue/main/ ref, is the bot's merge group: the group route, tested
-      # once (ci-route.sh). The description's text is the one cmd/dispatch's merge bot runtime proof
-      # (merge_bot_runtime_test.go) renames to show a dispatch of an undeclared input is refused.
-      # why: .github/ci-notes/ci-job-targets.md#routes-and-events
-      merge-bot-staging:
-        description: Test the merge bot's staged group from migration-base.
-        type: boolean
-        default: false
-      merge-bot-intent:
-        description: >-
-          Set by the merge bot alone: the identity (a UUID) the bot binds this run by, which the
-          run's title carries as "merge-bot check <intent>". Same refs and limits as
-          merge-bot-staging.
-        type: string
-        required: false
   # why: .github/ci-notes/ci-job-targets.md#routes-and-events
   schedule:
     - cron: "37 16 * * *"
 
 # A newer push to a pull request, and a newer dispatch of the same ref, job and release, cancel the
-# run before them; a merge group, the merge bot's dispatch, the daily run and a dispatch of main
-# are never cancelled.
+# run before them; a merge group, the merge bot's staging push, the daily run and a dispatch of
+# main are never cancelled.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.merge-bot-staging && !inputs.merge-bot-intent }}
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -135,9 +115,6 @@ jobs:
         env:
           CI_JOB: ${{ inputs.job }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
-          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
-          MERGE_BOT_INTENT: ${{ inputs.merge-bot-intent }}
-          MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           mkdir -p "$RUNNER_TEMP/ci-targets"
           .github/scripts/ci-route.sh > "$RUNNER_TEMP/route"
@@ -168,26 +145,19 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: .github/scripts/cancel-started-act.sh
       # The one base of the run: bazel-diff's, and every history check's (LEGION_BASE_SHA in each
-      # leg, read from the selection's base.txt). A merge-bot staging dispatch's migration-base
-      # must be an ancestor of the staged tree (--require-ancestor), as ci-leg.sh validate requires.
+      # leg, read from the selection's base.txt). The merge bot's staging push, as a merge group,
+      # is measured from its merge base with main.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit this run's change is measured against
         timeout-minutes: 3
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
-          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$MERGE_BOT_STAGING" = true ]; then
-            .github/scripts/edited-migrations-base.sh --require-ancestor > "$RUNNER_TEMP/ci-targets/base.txt"
-          else
-            .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/ci-targets/base.txt"
-          fi
-      # A staging dispatch is checked like a merge group, from the run's base.
+        run: .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/ci-targets/base.txt"
+      # The merge bot's staging push is checked like a merge group, from the run's base.
       # why: .github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
-          BOT_STAGING: ${{ inputs.merge-bot-staging }}
         run: MIGRATION_BASE=$(cat "$RUNNER_TEMP/ci-targets/base.txt") .github/scripts/priority-conflicts.sh
       - name: Warn about added changelog fragments
         if: github.event_name == 'pull_request'
@@ -257,7 +227,7 @@ jobs:
   pr-title:
     # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push'
     runs-on: ubuntu-24.04-arm
     # Provisional ceiling: 30 minutes of known bounds (text/checkout 10, base writer 3, report 14,
     # post-report margin 3), plus 5 for the otherwise unbounded report setup. This is unmeasured,
@@ -391,10 +361,10 @@ jobs:
   # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
   private-names:
     # why: .github/ci-notes/ci-job-targets.md#routes-and-events
-    # On the merge bot's dispatch (its first attempt, as on a merge group) it runs as
-    # private-names (dispatch), the name the bot reads; workflow_paths.py holds this name and if:.
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) && 'private-names (dispatch)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
+    # On the merge bot's staging push (its first attempt, as on a merge group) it runs as
+    # private-names; workflow_paths.py holds this name and if:.
+    name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -422,7 +392,7 @@ jobs:
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
     needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-arm64' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-arm64' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-arm64-{0}', matrix.leg)] }}
     strategy:
@@ -714,7 +684,7 @@ jobs:
   # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image
   test-x86_64:
     needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '') }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '') }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-x86_64-{0}', matrix.leg)] }}
     strategy:
@@ -900,7 +870,7 @@ jobs:
   # part is empty skips its setup, as on the arm64 legs.
   test-browser:
     needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-browser' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-browser' }}
     runs-on: ubuntu-24.04
     container:
       image: &browser-image ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
@@ -942,7 +912,7 @@ jobs:
   envoy-go-legs:
     name: envoy-go
     needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'envoy-go-legs' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'envoy-go-legs' }}
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-envoy-go.yaml
@@ -954,7 +924,7 @@ jobs:
   # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-this-package-keeps-the-race-and-cleanup-detectors
   envoy-go-race-docs:
     needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'envoy-go-race-docs' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'envoy-go-race-docs' }}
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-envoy-go-race-docs.yaml
@@ -968,10 +938,10 @@ jobs:
   # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}
-    # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
-    # the public scan; every other run's verdict reads none of it (its own check run is required).
-    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs, private-names]
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
+    # Not private-names: its own check run is what main's ruleset would require, so the verdict
+    # waits for nothing of it, on every route the merge bot's staging push included.
+    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs]
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
@@ -982,7 +952,7 @@ jobs:
       actions: read
     steps:
       - name: Refuse a re-run attempt of a merge-group run
-        if: ${{ (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '')) && github.run_attempt != '1' }}
+        if: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt != '1' }}
         env:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
@@ -999,21 +969,13 @@ jobs:
         if: always()
         env:
           NEEDS: ${{ toJSON(needs) }}
-          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
           # Exact values only, as ci-route.sh compares them, where GitHub's expressions ignore case.
-          staging=false
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${MERGE_BOT_STAGING:-}" = true ]; then staging=true; fi
-          failed=$(jq -r '.targets.result as $targets | to_entries[] | select(.key != "private-names")
+          failed=$(jq -r '.targets.result as $targets | to_entries[]
             | select(.value.result != "success" and (.value.result != "skipped" or $targets != "success"))
             | .key' <<< "$NEEDS")
           if [ -n "$failed" ]; then
             echo "::error::ci-ok fails: $(echo "$failed" | paste -sd, -) did not succeed, and was not skipped by its own if: while targets succeeded"
             exit 1
           fi
-          scan=$(jq -r '."private-names".result // "absent"' <<< "$NEEDS")
-          [ "$staging" = false ] || [ "$scan" = success ] || {
-            echo "::error::ci-ok fails: private-names ended $scan; a merge-bot staging dispatch requires its public scan"
-            exit 1
-          }

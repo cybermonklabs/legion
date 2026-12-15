@@ -512,7 +512,7 @@ echo "case: a check posted on a merge group alone sets no condition for the othe
 merge_group_file() {
   cat > "$1/.github/workflows/ci.yaml" <<YAML
 name: CI
-on: [pull_request, merge_group]
+on: [pull_request, merge_group, push]
 jobs:
   lint:
     if: \${{ !github.event.pull_request.draft }}
@@ -532,7 +532,7 @@ jobs:
       - run: echo notes
 YAML
 }
-merge_group_if="github.event_name == 'merge_group' && github.run_attempt == '1'"
+merge_group_if="(github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1'"
 merge_group_job_if="($merge_group_if) || github.event_name == 'schedule'"
 root=$(fixture merge-group-check)
 merge_group_file "$root" "$merge_group_if" "$merge_group_job_if"
@@ -573,7 +573,7 @@ four_arm_if="($merge_group_if) || github.event_name == 'schedule' || $dispatch_i
 four_arm_file() {
   cat > "$1/.github/workflows/ci.yaml" <<YAML
 name: CI
-on: [pull_request, merge_group, workflow_dispatch]
+on: [pull_request, merge_group, push, workflow_dispatch]
 jobs:
   lint:
     if: \${{ !github.event.pull_request.draft }}
