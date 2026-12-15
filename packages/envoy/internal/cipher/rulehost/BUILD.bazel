@@ -18,5 +18,6 @@ go_test(
     name = "rulehost_test",
     srcs = ["rulehost_test.go"],
     embed = [":rulehost"],
+    tags = ["native-envoy-go"],
     deps = ["//packages/envoy/internal/cipher/proxyrules"],
 )

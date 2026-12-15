@@ -16,6 +16,7 @@ import {
   MOD_ROUTE_HEALTH,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
+  MOD_SOCKET_PATH_MAX_BYTES,
   MOD_STATUS_TAKEN,
   MOD_URL_BASE,
   type ModAckBody,
@@ -325,9 +326,15 @@ async function bind(server: Server, socketPath: string): Promise<void> {
  *
  * Rejects when the session names no socket path or no private directory for it, when another
  * server owns it, and when the bind itself fails. Nothing here stops the MCP server: the caller
- * says on stderr what it could not do and carries on.
+ * says on stderr what it could not do and carries on. A socket that went under a later base
+ * because an earlier one's path is too long is said through `warn` too, naming both.
  */
 export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
+  const warn =
+    options.warn ??
+    ((text: string): void => {
+      process.stderr.write(`claude-envoy: ${text}\n`)
+    })
   const resolved = resolveModSocketPath(options.sessionId, options.env)
   if (resolved.path === undefined) {
     throw new Error(`no socket path for this session: ${resolved.refusal}`)
@@ -340,11 +347,6 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   const pending = new Map<string, PendingRequest>()
   const sessionIdListeners: ((sessionId: string) => void)[] = []
   const connectedListeners: (() => void)[] = []
-  const warn =
-    options.warn ??
-    ((text: string): void => {
-      process.stderr.write(`claude-envoy: ${text}\n`)
-    })
   const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
   let instance: string | undefined
   let reportedSessionId: string | undefined
@@ -496,6 +498,12 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     })
   })
   await bind(server, socketPath)
+  if (resolved.passedOver.length > 0) {
+    const passed = resolved.passedOver.map((path) => `${path} (${Buffer.byteLength(path)} bytes)`)
+    warn(
+      `this session's mod socket is ${socketPath}, since ${passed.join(" and ")} would pass the ${MOD_SOCKET_PATH_MAX_BYTES} bytes Claude Code takes`,
+    )
+  }
 
   const close = async (): Promise<void> => {
     if (closed) return
