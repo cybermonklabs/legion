@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "testlimits",
@@ -6,4 +6,15 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/testlimits",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/dispatch/store"],
+)
+
+go_test(
+    name = "testlimits_test",
+    srcs = ["ci_connections_test.go"],
+    # The number .github/scripts/pg-connection-ceiling.sh reads, which this test keeps equal to
+    # FullSizeServerConnections. Bazel's action key holds this file, so an edit of it alone
+    # re-runs the test; `go test` serves a cached pass there, which is why this target carries no
+    # native-envoy-go tag and the envoy-go legs' own run of it is not the gate.
+    data = ["//.github/scripts:pg-connections-needed.txt"],  # keep
+    embed = [":testlimits"],
 )

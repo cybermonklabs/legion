@@ -1736,6 +1736,8 @@ exports_files(
         "go_build_tags.py",
         "go_legs.py",
         "pg-connection-ceiling.sh",
+        # The number pg-connection-ceiling.sh reads, which testlimits_test keeps equal to the code.
+        "pg-connections-needed.txt",
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",
         "postgres-service-settings.sh",
@@ -1752,6 +1754,7 @@ exports_files(
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot:__pkg__",
+        "//packages/envoy/internal/dispatch/testlimits:__pkg__",
         "//scripts:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],
