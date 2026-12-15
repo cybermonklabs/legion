@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -14,9 +15,12 @@ const indexedAsksPredicate = `(k.artifact_id = v_artifact or (k.artifact_id is n
 
 // A removal of an artifact reads, of asks, only the rows of the asks that name it. 200 asks name
 // another owner; the removed document is named by none. With sequential scans priced out, as
-// they are on a table the size of production's, the removal fetches no row of asks. The control
-// puts back the predicate of migration 20261212052520, `coalesce(k.artifact_id,
-// k.block_artifact_id) = v_artifact`, which no index holds: the removal then reads every ask.
+// they are on a table the size of production's, and merge joins too, whose ordered read of asks
+// would fetch rows the predicate then drops, the removal fetches no row of asks under either plan
+// of the trigger's lookup (explaintest.PlanCacheModes), each run in a savepoint of one
+// transaction. The control puts back the predicate of migration 20261212052520,
+// `coalesce(k.artifact_id, k.block_artifact_id) = v_artifact`, which no index holds: the removal
+// then reads every ask under both plans.
 func TestArtifactRemovalReadsOnlyTheAsksThatNameIt(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {
@@ -54,6 +58,12 @@ func TestArtifactRemovalReadsOnlyTheAsksThatNameIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(context.Background())
+			exec := func(statement string) {
+				t.Helper()
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
 			read := func() int64 {
 				t.Helper()
 				var n int64
@@ -63,20 +73,22 @@ func TestArtifactRemovalReadsOnlyTheAsksThatNameIt(t *testing.T) {
 				}
 				return n
 			}
-			if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
-				t.Fatal(err)
-			}
-			before := read()
-			if _, err := tx.Exec(ctx, `delete from artifacts where id = '`+document+`'`); err != nil {
-				t.Fatal(err)
-			}
-			fetched := read() - before
-			t.Logf("the removal read %d rows of asks", fetched)
-			if !control && fetched != 0 {
-				t.Fatalf("the removal of a document no ask names read %d rows of asks, want none", fetched)
-			}
-			if control && fetched < 200 {
-				t.Fatalf("control: the removal read %d rows of asks, want every one of the 200", fetched)
+			exec(`set local enable_seqscan = off`)
+			exec(`set local enable_mergejoin = off`)
+			for _, mode := range explaintest.PlanCacheModes {
+				exec(`savepoint removal`)
+				exec(`set local plan_cache_mode = ` + mode)
+				before := read()
+				exec(`delete from artifacts where id = '` + document + `'`)
+				fetched := read() - before
+				exec(`rollback to savepoint removal`)
+				t.Logf("under %s the removal read %d rows of asks", mode, fetched)
+				if !control && fetched != 0 {
+					t.Errorf("under %s the removal of a document no ask names read %d rows of asks, want none", mode, fetched)
+				}
+				if control && fetched < 200 {
+					t.Errorf("control: under %s the removal read %d rows of asks, want every one of the 200", mode, fetched)
+				}
 			}
 		})
 	}

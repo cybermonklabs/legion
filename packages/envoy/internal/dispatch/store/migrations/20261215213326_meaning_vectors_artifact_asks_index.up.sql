@@ -2,19 +2,22 @@
 -- its asks through their indexes.
 --
 -- meaning_vectors_owner_changed (20261212052520) runs after each update of an artifact's project or
--- kind and after each removal of an artifact. It finds the asks that the artifact owns with
+-- kind and after each removal of an artifact. On a removal, or on an update that changes the
+-- project, it finds the asks that the artifact owns with
 -- `coalesce(k.artifact_id, k.block_artifact_id) = v_artifact`. No index of asks holds that
--- expression, so PostgreSQL reads the whole table, in the removal's transaction and with the locks
+-- expression, so PostgreSQL reads the whole table, in the write's transaction and with the locks
 -- it already holds. The predicate is now the same set written as
 -- `k.artifact_id = v_artifact or (k.artifact_id is null and k.block_artifact_id = v_artifact)`:
 -- coalesce takes artifact_id where it is set, and block_artifact_id only where it is null. The
 -- two arms match asks_artifact_id (artifact_id, where it is set) and asks_block_artifact_id
 -- (block_artifact_id), so PostgreSQL reads the two indexes and the matching rows alone. The
--- function is otherwise as it was, word for word.
+-- second arm keeps `k.artifact_id is null` so that the set is exactly the old one. The function is
+-- otherwise as it was, word for word.
 --
 -- This replaces one function, so it takes no lock on a table and reads, rewrites or refuses no
--- row. The release before this one runs the same function with the old predicate and finds the
--- same asks, so rollback is an image rollback alone.
+-- row. A release that ran migration 20261212052520 (38.10.0 to 38.14.0) runs the function with
+-- the old predicate, which finds the same asks, so rolling back to one is an image rollback alone.
+-- A release without that migration, such as 37.0.0, never had the function.
 create or replace function public.meaning_vectors_owner_changed() returns trigger
 language plpgsql as $$
 declare
