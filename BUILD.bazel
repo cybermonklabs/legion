@@ -792,6 +792,7 @@ filegroup(
         "//packages/daemon/internal/volumestat:all_files",
         "//packages/daemon/internal/wait:all_files",
         "//packages/daemon/internal/wakepace:all_files",
+        "//packages/daemon/internal/workerevent:all_files",
         "//packages/daemon/internal/workflow:all_files",
         "//packages/daemon/internal/workspace:all_files",
         "//packages/daemon/internal/xdgstate:all_files",
