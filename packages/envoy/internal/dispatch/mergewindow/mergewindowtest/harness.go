@@ -219,12 +219,14 @@ func (g *GitHub) RefuseWrites(method string, status, count int) {
 	g.failMethod, g.failStatus, g.failCount, g.failBody = method, status, count, ""
 }
 
+// RefuseWritesWithBody makes the next count writes return the given response body.
 func (g *GitHub) RefuseWritesWithBody(method string, status, count int, body string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.failMethod, g.failStatus, g.failCount, g.failBody = method, status, count, body
 }
 
+// SetRunApp changes the creating App reported for a run.
 func (g *GitHub) SetRunApp(id, appID int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -234,12 +236,14 @@ func (g *GitHub) SetRunApp(id, appID int64) {
 	g.runApps[id] = appID
 }
 
+// RefuseRunRead makes subsequent single-run reads return status; zero restores reads.
 func (g *GitHub) RefuseRunRead(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runReadStatus = status
 }
 
+// RunReads returns the number of single-run reads.
 func (g *GitHub) RunReads() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -888,12 +892,16 @@ var appKey = sync.OnceValues(func() (string, error) {
 // appClient is a GitHub App client, signed with the test binary's App key (appKey), of the fake
 // gh.
 func appClient(t *testing.T, gh *GitHub, options ...githubapp.Option) *githubapp.Client {
+	return appClientWithID(t, gh, 1, options...)
+}
+
+func appClientWithID(t *testing.T, gh *GitHub, id int64, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
 	pemText, err := appKey()
 	if err != nil {
 		t.Fatalf("generate App key: %v", err)
 	}
-	client, err := githubapp.New(&auth.AppConfig{ID: 1, ClientID: "Iv1.mergewindow", PEM: pemText}, githubtest.Server(t, githubtest.Spec{Handle: gh.serve}), options...)
+	client, err := githubapp.New(&auth.AppConfig{ID: id, ClientID: "Iv1.mergewindow", PEM: pemText}, githubtest.Server(t, githubtest.Spec{Handle: gh.serve}), options...)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}
@@ -903,6 +911,11 @@ func appClient(t *testing.T, gh *GitHub, options ...githubapp.Option) *githubapp
 // GitHubClient is another process's client of the same fake App, with its own token cache.
 func (h *Harness) GitHubClient(options ...githubapp.Option) *githubapp.Client {
 	return appClient(h.t, h.GitHub, options...)
+}
+
+// GitHubClientWithID creates a client with the given configured numeric App ID.
+func (h *Harness) GitHubClientWithID(id int64) *githubapp.Client {
+	return appClientWithID(h.t, h.GitHub, id)
 }
 
 // serve is the fake GitHub's switch.
@@ -966,6 +979,9 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		var ids []int64
 		for _, p := range g.posted {
 			if p.Head != head {
+				continue
+			}
+			if appID := r.URL.Query().Get("app_id"); appID != "" && appID != strconv.FormatInt(g.runApp(p.ID), 10) {
 				continue
 			}
 			if _, exists := g.runs[p.ID]; !exists {

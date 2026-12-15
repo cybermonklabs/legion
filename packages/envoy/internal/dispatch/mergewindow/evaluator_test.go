@@ -1641,17 +1641,19 @@ func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 	const invalidAppID = "{\"message\":\"Invalid app_id `2` - check run can only be modified by the GitHub App that created it.\",\"documentation_url\":\"https://docs.github.com/rest/checks/runs#update-a-check-run\"}"
 	const invalidAppIDShort = "{\"message\":\"Invalid app_id `2`\",\"documentation_url\":\"https://developer.github.com/v3/checks/runs/#update-a-check-run\"}"
 	for _, row := range []struct {
-		name       string
-		body       string
-		appID      int64
-		readStatus int
-		forget     bool
+		name           string
+		body           string
+		appID          int64
+		readStatus     int
+		forget         bool
+		noConfiguredID bool
 	}{
 		{name: "foreign app", body: invalidAppID, appID: 2, forget: true},
 		{name: "foreign app short response", body: invalidAppIDShort, appID: 2, forget: true},
 		{name: "same app", body: invalidAppID, appID: 1},
 		{name: "readback fails", body: invalidAppID, appID: 2, readStatus: http.StatusBadGateway},
-		{name: "missing app identity", body: invalidAppID},
+		{name: "run names no app", body: invalidAppID},
+		{name: "missing configured app identity", body: invalidAppID, appID: 2, noConfiguredID: true},
 		{name: "unrelated forbidden", body: `{"message":"Resource not accessible by integration"}`, appID: 2},
 		{name: "secondary rate limit", body: `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, appID: 2},
 	} {
@@ -1660,6 +1662,9 @@ func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 			x := newPair(t)
 			h, w := x.h, x.w
 			h.Pass()
+			if row.noConfiguredID {
+				h.Evaluator.GitHub = h.GitHubClientWithID(0)
+			}
 			first := w.require(t, "initial run", create(x.p, "success", freeTitle(1)))[0]
 			h.GitHub.SetRunApp(first.ID, row.appID)
 			h.GitHub.RefuseRunRead(row.readStatus)
@@ -1673,6 +1678,9 @@ func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 			}
 			if (row.body == invalidAppID || row.body == invalidAppIDShort) && h.GitHub.RunReads() == 0 {
 				t.Fatal("the refused run was not read back")
+			}
+			if row.body != invalidAppID && row.body != invalidAppIDShort && h.GitHub.RunReads() != 0 {
+				t.Fatal("an unrelated refusal read the run back")
 			}
 			var count int
 			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_verdicts where repo=$1 and head_sha=$2 and check_run_id=$3`, mergewindowtest.Repo, x.p, first.ID).Scan(&count); err != nil {
