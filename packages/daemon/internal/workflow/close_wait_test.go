@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The tree the tests of a merged issue's close drive: the root LEGION-208, its child LEGION-209,
@@ -69,8 +70,8 @@ func (r *waitRig) fact(fact intake.Fact) intake.Result {
 // and its open pull request #42 from legion/LEGION-208 into main at headOne.
 func (r *waitRig) seedRoot(at phase.Phase, status string) {
 	r.t.Helper()
-	seedIssue(r.t, r.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1})
+	seedAt(r.t, r.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1}, at)
 	seedTreeLifecycle(r.t, r.pool, waitRoot)
 	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
 	seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber,
@@ -82,8 +83,8 @@ func (r *waitRig) seedRoot(at phase.Phase, status string) {
 func (r *waitRig) seedChild(key string, at phase.Phase, status string) {
 	r.t.Helper()
 	parent := waitRoot
-	seedIssue(r.t, r.pool, record.Issue{Key: key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: key, Parent: &parent, Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "V", LastDispatchSeq: 1})
+	seedAt(r.t, r.pool, record.Issue{Key: key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: key, Parent: &parent, Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "V", LastDispatchSeq: 1}, at)
 	if at == phase.Merging {
 		seedPhase(r.t, r.pool, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Claim: "child-merger", HandoffCommit: headTwo})
 		seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: waitRepo, Number: waitChildNumber,
@@ -109,6 +110,18 @@ func (r *waitRig) read(issue string, answer record.CheckReadAnswer) {
 	r.t.Helper()
 	r.now = r.now.Add(time.Minute)
 	r.fact(intake.CloseChecksRead{Issue: issue, Generation: waitGeneration, ReadAt: r.now, Answer: &answer})
+}
+
+// runQueuedRead runs issue's queued read of its checks as the close_read executor does (the
+// daemon's closeRead): the row finishes, and the read's generation is the issue's when the read
+// begins, not the row's, and its time the clock's. This package cannot run the executor, whose
+// package imports it, so the daemon's TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued runs
+// the executor itself on a held change's recovery read.
+func (r *waitRig) runQueuedRead(issue string, answer record.CheckReadAnswer) intake.Result {
+	r.t.Helper()
+	generation := r.issue(issue).Generation
+	r.ranOut(issue, string(record.OutboxKindCloseRead))
+	return r.fact(intake.CloseChecksRead{Issue: issue, Generation: generation, ReadAt: r.now, Answer: &answer})
 }
 
 // ranOut deletes the issue's rows of kind, as their executor finishing them does.
@@ -158,7 +171,7 @@ func (r *waitRig) withdrew(key string, withdrawn record.WaitWithdrawal) {
 	if err := putStoredWait(&issue, stored); err != nil {
 		r.t.Fatal(err)
 	}
-	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return record.NewStore().PutIssue(r.t.Context(), tx, issue) })
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return recordtest.WriteIssue(r.t.Context(), tx, record.NewStore(), issue) })
 }
 
 // stands fails the test unless key stands at want with the record's status status.
@@ -455,7 +468,7 @@ func TestAWithdrawalMadeBeforeAMergeIsSaidInTheVersionAfterIt(t *testing.T) {
 				until := rig.now.Add(time.Hour)
 				issue := rig.issue(waitRoot)
 				issue.LingerUntil = &until
-				seedRecord(t, rig.pool, func(tx pgx.Tx) error { return record.NewStore().PutIssue(t.Context(), tx, issue) })
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error { return recordtest.WriteIssue(t.Context(), tx, record.NewStore(), issue) })
 			}
 			withdrawn := record.WaitWithdrawal{ID: 7, Text: "the retry never stops", Reason: "the retro fixed it", At: rig.now}
 			rig.withdrew(waitRoot, withdrawn)
@@ -582,8 +595,8 @@ func TestAChildThatIsATreeOfItsOwnHoldsTheClose(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
 			rig.seedRoot(phase.Merging, "retro")
-			seedIssue(t, rig.pool, record.Issue{Key: own, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: own, Project: "LEGION",
-				Title: own, Phase: tc.stands, Generation: 1, Status: tc.status, DispatchStatus: tc.status, Rank: "W", LastDispatchSeq: 1})
+			seedAt(t, rig.pool, record.Issue{Key: own, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: own, Project: "LEGION",
+				Title: own, Phase: tc.stands, Generation: 1, Status: tc.status, DispatchStatus: tc.status, Rank: "W", LastDispatchSeq: 1}, tc.stands)
 			rig.mergeRoot()
 			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: own, Status: tc.status}}, passing("c-after", waitRootMerge)))
 			if !tc.holds {
@@ -713,8 +726,8 @@ func TestAMemberOfALingeringTreeClosesOnItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	until := rig.now.Add(time.Hour)
-	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
+	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.mergeChild()
 	rig.stands(waitChild, phase.Verifying, "testing")
@@ -775,8 +788,8 @@ func TestAChildThatClosesOnItsChecksIsSuspendedOnce(t *testing.T) {
 func TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
-	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Merging, Generation: waitGeneration, Status: "retro", DispatchStatus: "retro", Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Phase: phase.Merging, Generation: waitGeneration, Status: "retro", DispatchStatus: "retro", Rank: "U", LastDispatchSeq: 1}, phase.Merging)
 	seedTreeLifecycle(t, rig.pool, waitRoot)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber, Branch: "legion/" + waitRoot,
 		Base: "main", HeadSHA: headOne, MergeSHA: waitRootMerge, Failing: []string{}})

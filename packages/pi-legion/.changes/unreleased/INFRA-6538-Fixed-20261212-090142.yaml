@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The skill-scenario rig anchors a comment in a document whose plan task holds a stored `size` at a commit whose Dispatch reads `size` but cannot write it yet. Its fork copy of the held tree goes through a new fork-copy glue: `pmdoc.UpdateHolding` judged against that tree where the checkout declares it, and `pmdoc.Update` at a commit before it. Before, the copy judged the size against an empty document and the anchor answered a refusal.
+time: 2026-12-12T09:01:42Z
+custom:
+  Issue: INFRA-6538

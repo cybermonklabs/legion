@@ -20,6 +20,7 @@ go_test(
         "report_test.go",
         "spans_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":report"],
     deps = [
         "//tools/models/internal/manifest",

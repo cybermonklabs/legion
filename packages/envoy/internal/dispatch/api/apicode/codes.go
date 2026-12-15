@@ -555,6 +555,12 @@ var (
 	// decoder does not read. Another /api/v2 row refuses as_of as it refuses any key it does
 	// not declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
+	// CheckStatesUnsettled is a test handoff whose issue still owes, past the handoff's wait, a
+	// check state its results changed (awaitCheckStatesSettled): nothing is recorded. The keyed
+	// layer stores it under the request's Idempotency-Key on every route, as it stores the other
+	// 5xx only of a run that keeps its failure (storedAnswer), so a repeat under that key is
+	// answered it again and never writes the handoff after a later settle.
+	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)
 	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
 	// row on.
 	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest)
@@ -705,6 +711,11 @@ var (
 	// experiment routes of the /api/v1 table answer that write 400 STEP_INPUT; the commits row,
 	// PUT /issues/{key}/steps/{id}/commit-set, answers it 404 STEP_NOT_FOUND at both its paths.
 	StepNotFound = both("STEP_NOT_FOUND", http.StatusNotFound)
+	// ServiceCallerRequired refuses a read that only a service may make to an authenticated caller
+	// whose credential its rule does not admit: GET /api/v2/covered-repositories and its /api/v1
+	// path, whose set holds the repositories of private projects. The rule is the api package's
+	// provesServiceAlone (covered_repositories.go).
+	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden)
 )
 
 // The codes only /api/v2 answers.
