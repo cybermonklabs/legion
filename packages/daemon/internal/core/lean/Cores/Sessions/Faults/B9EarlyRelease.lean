@@ -27,7 +27,7 @@ def movedToVolume : Event := { kind := EventSaved, «at» := 4, saved := { effec
 
 theorem refutes : ¬ KeptVolumeKept stepB9 := by
   intro h
-  have h1 := h lf _ movedToVolume (reach_of_events stepB9 lf keptPrefix)
+  have h1 := h.2 lf _ movedToVolume (reach_of_events stepB9 lf keptPrefix)
   revert h1
   decide +kernel
 
@@ -38,5 +38,8 @@ theorem valid : KeptVolumeKeptStep (runState step lf {} keptPrefix) movedToVolum
 
 /-- info: 'Sessions.Faults.B9EarlyRelease.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
+
+/-- info: 'Sessions.Faults.B9EarlyRelease.valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms valid
 
 end Sessions.Faults.B9EarlyRelease

@@ -2,6 +2,7 @@ package leancopy
 
 import (
 	"math/rand/v2"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/sessions"
@@ -12,10 +13,13 @@ import (
 // name, and a result or begin names an effect the state holds in Pending most of the time.
 type Gen struct {
 	r *rand.Rand
+	// ready is each agent's ready launch in the state Next read last: a launch ready now and not
+	// then is one the last event made ready, which no work report has followed.
+	ready map[string]int64
 }
 
 func NewGen(seed uint64) *Gen {
-	return &Gen{r: rand.New(rand.NewPCG(seed, 6532))}
+	return &Gen{r: rand.New(rand.NewPCG(seed, 6532)), ready: map[string]int64{}}
 }
 
 // The universe: the controller (no issue) and four workers on three issues.
@@ -184,8 +188,16 @@ func (g *Gen) followUp(s sessions.State) (sessions.Event, bool) {
 	return options[g.pick(len(options))], true
 }
 
-// Next is an event for state s.
+// Next is an event for state s. Two inputs of R9 have moves of their own, as random times and
+// agents almost never meet them: a pause at the exact time an open wait is due, and the end of a
+// launch soon after it became ready, before any work report for it.
 func (g *Gen) Next(s sessions.State) sessions.Event {
+	if a, ok := g.newlyReady(s); ok && g.pick(3) == 0 {
+		return g.briefEnd(s, a)
+	}
+	if w, ok := g.pausable(s); ok && g.pick(10) == 0 {
+		return sessions.NewPauseSet(w.Until, true)
+	}
 	if g.pick(3) == 0 {
 		if e, ok := g.followUp(s); ok {
 			return e
@@ -349,4 +361,58 @@ func (g *Gen) keptIssue(s sessions.State) string {
 		}
 	}
 	return g.issue()
+}
+
+// some is an element of xs that meets ok, searched from a random place, where one does.
+func some[T any](g *Gen, xs []T, ok func(T) bool) (T, bool) {
+	var none T
+	if len(xs) == 0 {
+		return none, false
+	}
+	from := g.pick(len(xs))
+	for k := range xs {
+		if x := xs[(from+k)%len(xs)]; ok(x) {
+			return x, true
+		}
+	}
+	return none, false
+}
+
+// newlyReady records the ready launches of s and answers one that was not ready in the state Next
+// read before, where one is.
+func (g *Gen) newlyReady(s sessions.State) (sessions.Agent, bool) {
+	fresh, found := some(g, s.Agents, func(a sessions.Agent) bool {
+		l, seen := g.ready[a.Key]
+		return a.Proc == sessions.ProcReady && (!seen || l != a.Launch)
+	})
+	clear(g.ready)
+	for _, a := range s.Agents {
+		if a.Proc == sessions.ProcReady {
+			g.ready[a.Key] = a.Launch
+		}
+	}
+	return fresh, found
+}
+
+// briefEnd ends a's launch, by its own end or its pod's, within a second of its ready.
+func (g *Gen) briefEnd(s sessions.State, a sessions.Agent) sessions.Event {
+	at := s.Now + []core.Time{0, 1, 1000}[g.pick(3)]
+	x := sessions.Ended{Agent: a.Key, Launch: a.Launch, Cause: g.word(), OOM: g.pick(4) == 0, Outside: g.pick(4) == 0}
+	if g.bool() {
+		return sessions.NewEnded(at, x)
+	}
+	return sessions.NewPodEnded(at, sessions.PodEnded{Pod: a.Pod, Ended: []sessions.Ended{x}})
+}
+
+// pausable is an open wait whose time has not passed, of an agent on an issue, while no pause
+// holds: a pause at its Until withdraws it at the instant it falls due. A controller's wait is left
+// out, as a pause does not withdraw it.
+func (g *Gen) pausable(s sessions.State) (sessions.Wait, bool) {
+	if s.Paused {
+		return sessions.Wait{}, false
+	}
+	return some(g, s.Waits, func(w sessions.Wait) bool {
+		i := slices.IndexFunc(s.Agents, func(a sessions.Agent) bool { return a.Key == w.Agent })
+		return w.Episode != 0 && w.Until >= s.Now && i >= 0 && s.Agents[i].Issue != ""
+	})
 }

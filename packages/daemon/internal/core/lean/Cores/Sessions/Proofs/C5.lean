@@ -1,7 +1,7 @@
 import Cores.Sessions.Proofs.Waits
 
 /-!
-# `c5_waits`
+# The Opens of a step and the episode counter
 
 The deadlines keep `wq`; the event's handler emits the opens, closes and moots `GW` admits, its
 opens under the episodes after `s.lastEpisode` in order; the settle loop only closes waits a wake
@@ -918,23 +918,5 @@ theorem nodup_of_reach (l : Limits) : ∀ {s : State}, Reach step l s → (s.age
     obtain ⟨c0, c, heq, -, -, hg, -⟩ := c5_step l _ e (nodup_of_reach l h)
     rw [heq]
     exact hg.nd
-
-theorem c5_waits : C5Waits step := by
-  intro l s e hr
-  obtain ⟨c0, c, heq, has, hc0, hg, hop⟩ := c5_step l s e (nodup_of_reach l hr)
-  have hA := has.apply
-  rw [← hc0] at hA
-  dsimp only
-  rw [heq]
-  obtain ⟨n, hn1, hn2⟩ := episodes_step l s e (nodup_of_reach l hr)
-  rw [heq] at hn1 hn2
-  refine ⟨fun x hx hk => hg.opn x hx hk, fun he hfor hsl hsome => ?_, by rw [hop]; exact hA.2,
-    fun x hx hk => hg.cls x hx hk, fun x hx hk => hg.mt x hx hk, ⟨n, hn1, hn2⟩⟩
-  have hwd := has.waitDeclared he rfl
-  rw [hop, hc0, Ctx.apply_waitDeclared _ _ he]
-  refine hwd.2.2 hfor hsl ?_
-  obtain ⟨hp, hi⟩ := Ctx.pz_expire ({ l, s := { s with now := max s.now e.at } } : Ctx)
-  rw [notHeld_congr _ (agentIssue_congr has.ag _) hi hp]
-  exact hsome
 
 end Sessions

@@ -1,4 +1,4 @@
-import Cores.Sessions.Proofs.C5
+import Cores.Sessions.Proofs.C5Rules
 import Cores.Sessions.Proofs.Grow
 
 /-!
@@ -213,6 +213,7 @@ theorem startC_closed (l : Limits) (s : State) (e : Event) (he : e.kind = EventI
   rw [ite_eq_right (by simp [hcl]), ite_eq_right (by simp [hcl]), ite_eq_left (by simpa [hcl] using hprev')]
 
 theorem no_wait_outlives_its_issue : NoWaitOutlivesItsIssue step := by
+  refine ⟨plan_tracked, ?_⟩
   intro l s e hr he hcl hprev
   dsimp only
   have hnd := nodup_of_reach l hr
@@ -305,6 +306,7 @@ theorem Ctx.waitDeclared_held (c : Ctx) (ev : WaitDeclared) (h0 : opens c.out = 
   · exact mem_insertBy.2 (.inl rfl)
 
 theorem blocked_declare_opens_nothing : BlockedDeclareOpensNothing step := by
+  refine ⟨plan_tracked, ?_⟩
   intro l s e hr
   dsimp only
   have hnd := nodup_of_reach l hr
@@ -328,7 +330,7 @@ theorem blocked_declare_opens_nothing : BlockedDeclareOpensNothing step := by
     refine ⟨?_, w, by rw [step_fst]; exact hk w hw hwd hwu, hwa, hwi, hwe⟩
     rw [heq, hop, hc0]; exact hop0
   · have hne := hopn x hx hk
-    obtain ⟨-, -, hcase⟩ := (c5_waits l s e hr).1 x hx hk
+    obtain ⟨-, -, hcase⟩ := (c5_step_rules l s e hr).1.1 x hx hk
     rcases hcase with ⟨he, -⟩ | ⟨⟨he, hwf⟩ | ⟨he, hpf⟩, -⟩
     · exact .inl he
     · refine .inr (.inl ⟨he, ?_, hwf⟩)

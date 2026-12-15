@@ -34,7 +34,7 @@ def otherVolume : Event :=
 
 theorem refutes : ¬ KeptVolumeKept stepB9 := by
   intro h
-  have h1 := h lf _ otherVolume (reach_of_events stepB9 lf (keptPrefix ++ [savedV]))
+  have h1 := h.2 lf _ otherVolume (reach_of_events stepB9 lf (keptPrefix ++ [savedV]))
   revert h1
   decide +kernel
 
@@ -47,5 +47,8 @@ theorem valid : KeptVolumeKeptStep (runState step lf {} (keptPrefix ++ [savedV])
 
 /-- info: 'Sessions.Faults.B9OtherVolume.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
+
+/-- info: 'Sessions.Faults.B9OtherVolume.valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms valid
 
 end Sessions.Faults.B9OtherVolume

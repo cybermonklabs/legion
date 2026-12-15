@@ -39,7 +39,7 @@ def late : Event := admit 4 "I" 8
 
 theorem refutes : ¬ SlotHoldersJustified stepLA := by
   intro h
-  have h1 := (h lf _ late (reach_of_events stepLA lf prefix_)).1
+  have h1 := (h.2 lf _ late (reach_of_events stepLA lf prefix_)).1
   revert h1
   decide +kernel
 
@@ -53,5 +53,8 @@ theorem valid : ((step lf (runState step lf {} prefix_) late).1.issues.all fun i
 
 /-- info: 'Sessions.Faults.LateAdmitted.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
+
+/-- info: 'Sessions.Faults.LateAdmitted.valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms valid
 
 end Sessions.Faults.LateAdmitted

@@ -41,7 +41,7 @@ def closed : Event := issueIn 3 "I" Closed 1
 set_option maxRecDepth 100000 in
 theorem refutes : ¬ NoWaitOutlivesItsIssue stepF := by
   intro h
-  have := (h lf _ closed (reach_of_events stepF lf prefix_) rfl rfl (by decide +kernel)).2
+  have := (h.2 lf _ closed (reach_of_events stepF lf prefix_) rfl rfl (by decide +kernel)).2
   revert this
   decide +kernel
 

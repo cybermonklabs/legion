@@ -40,7 +40,7 @@ def podLoss : Event :=
 
 theorem owed_refutes : ¬ RelaunchOnlyDesired stepOwed := by
   intro h
-  have h1 := (h lf _ podLoss (reach_of_events stepOwed lf owedPrefix)).1
+  have h1 := (h.2 lf _ podLoss (reach_of_events stepOwed lf owedPrefix)).1
   revert h1
   decide +kernel
 
@@ -66,7 +66,7 @@ private theorem owedReadyGoodState : runState step lf {} owedReadyPrefix = owedR
 
 theorem owed_ready_refutes : ¬ RelaunchOnlyDesired stepOwed := by
   intro h
-  have h1 := (h lf _ podLoss (reach_of_events stepOwed lf owedReadyPrefix)).1
+  have h1 := (h.2 lf _ podLoss (reach_of_events stepOwed lf owedReadyPrefix)).1
   rw [owedReadyFaultState] at h1
   revert h1
   decide +kernel
@@ -137,7 +137,7 @@ def nextToken : Event := { kind := EventTick, «at» := 60001 }
 
 theorem queue_refutes : ¬ RelaunchOnlyDesired stepQueue := by
   intro h
-  have h1 := (h lr _ nextToken (reach_of_events stepQueue lr queuePrefix)).2
+  have h1 := (h.2 lr _ nextToken (reach_of_events stepQueue lr queuePrefix)).2.1
   revert h1
   decide +kernel
 
@@ -191,7 +191,7 @@ private theorem runState_append (f : StepFn) (l : Limits) (s : State) (a b : Lis
 
 theorem queue_ready_refutes : ¬ RelaunchOnlyDesired stepQueue := by
   intro h
-  have h1 := (h lr _ nextToken (reach_of_events stepQueue lr (queueReadyFirst ++ queueReadyRest))).2
+  have h1 := (h.2 lr _ nextToken (reach_of_events stepQueue lr (queueReadyFirst ++ queueReadyRest))).2.1
   rw [runState_append, queueFaultMid, queueFaultEnd] at h1
   revert h1
   decide +kernel

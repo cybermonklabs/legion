@@ -1061,6 +1061,7 @@ theorem kc_stepC (l : Limits) (s : State) (e : Event) (hinv : Inv s) : KC s e (s
     (Ctx.rq_updateAlarm _)
 
 theorem kept_volume_kept : KeptVolumeKept step := by
+  refine ⟨plan_tracked, ?_⟩
   intro l s e hr
   have hc := kc_stepC l s e (inv_of_reach l hr)
   unfold KeptVolumeKeptStep VolumeReleasesCovered KeptSlotsHeld

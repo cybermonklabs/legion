@@ -39,7 +39,7 @@ def resume : Event := { kind := EventPauseSet, «at» := 4, paused := false }
 set_option maxRecDepth 100000 in
 theorem refutes : ¬ BlockedDeclareOpensNothing stepF := by
   intro h
-  have := (h lf _ declared (reach_of_events stepF lf prefix_)).1 rfl (by decide) rfl (by decide +kernel)
+  have := (h.2 lf _ declared (reach_of_events stepF lf prefix_)).1 rfl (by decide) rfl (by decide +kernel)
   revert this
   decide +kernel
 

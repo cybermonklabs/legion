@@ -29,7 +29,7 @@ def suspended : Event := issueIn 4 "I" Backlog 1
 
 theorem refutes : ¬ SlotHoldersJustified stepL8 := by
   intro h
-  have h1 := (h lf _ suspended (reach_of_events stepL8 lf prefix_)).1
+  have h1 := (h.2 lf _ suspended (reach_of_events stepL8 lf prefix_)).1
   revert h1
   decide +kernel
 
@@ -40,5 +40,8 @@ theorem valid : ((step lf (runState step lf {} prefix_) suspended).1.issues.all 
 
 /-- info: 'Sessions.Faults.L8.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
+
+/-- info: 'Sessions.Faults.L8.valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms valid
 
 end Sessions.Faults.L8

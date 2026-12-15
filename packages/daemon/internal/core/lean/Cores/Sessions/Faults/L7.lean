@@ -48,7 +48,7 @@ def tick : Event := { kind := EventTick, «at» := 600003 }
 
 theorem refutes : ¬ NoIdlePodStop stepL7 := by
   intro h
-  have h1 := (h l _ tick (reach_of_events stepL7 l prefix_)).1
+  have h1 := (h.2 l _ tick (reach_of_events stepL7 l prefix_)).1
   revert h1
   decide +kernel
 
@@ -79,7 +79,7 @@ private theorem readyGoodState : runState step l {} readyPrefix = readyState fal
 
 theorem ready_refutes : ¬ NoIdlePodStop stepL7 := by
   intro h
-  have h1 := (h l _ tick (reach_of_events stepL7 l readyPrefix)).1
+  have h1 := (h.2 l _ tick (reach_of_events stepL7 l readyPrefix)).1
   rw [readyFaultState] at h1
   revert h1
   decide +kernel
