@@ -498,7 +498,8 @@
 //     none. Refusals, each 409 and unspent, in this order: FAILED_TASKS_UNEXPECTED (failed tasks
 //     named where the step attests none), FAILED_TASKS_NEED_FAILURE (a pass names failed tasks),
 //     FAILED_TASK_INVALID (a failed task is no distinct input), FAILED_TASKS_REQUIRED (a failure of
-//     several inputs names none) and FAILED_TASKS_NEED_REJECTION (an approval names failed tasks);
+//     several inputs names none) and FAILED_TASKS_NEED_REJECTION (an approval whose report fails an
+//     input: failed holds, whether r.FailedTasks named it or a fail verdict implied it);
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
