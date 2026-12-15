@@ -1,7 +1,6 @@
 package webhook
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -9,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -146,7 +147,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// integration and the App's id, so a line that names it says which App delivered.
 		targetType := r.Header.Get("X-GitHub-Hook-Installation-Target-Type")
 		targetID := r.Header.Get("X-GitHub-Hook-Installation-Target-ID")
-		objectID, changeKey, digest := githubDeliveryIdentity(event, body)
+		objectID, changeKey, digest := githubDeliveryIdentity(event, payload, body)
 		repository, _ := githubIdentityValue(payload, "repository", "full_name")
 		action, _ := payload["action"].(string)
 		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q",
@@ -334,19 +335,18 @@ func githubIdentityValue(body map[string]any, path ...string) (string, bool) {
 	switch value := value.(type) {
 	case string:
 		return value, value != ""
+	case float64:
+		if value < 0 || value > 1<<53-1 || value != math.Trunc(value) {
+			return "", false
+		}
+		return strconv.FormatFloat(value, 'f', -1, 64), true
 	case json.Number:
 		return string(value), value != ""
 	}
 	return "", false
 }
 
-func githubDeliveryIdentity(event string, raw []byte) (object, change, digest string) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var body map[string]any
-	if err := decoder.Decode(&body); err != nil {
-		return "", "", ""
-	}
+func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (object, change, digest string) {
 	get := func(path ...string) string {
 		value, _ := githubIdentityValue(body, path...)
 		return value
@@ -388,11 +388,119 @@ func githubDeliveryIdentity(event string, raw []byte) (object, change, digest st
 	case "installation":
 		object, change = get("installation", "id"), get("installation", "updated_at")
 	}
-	delete(body, "installation")
-	canonical, err := json.Marshal(body)
-	if err != nil {
-		return object, change, ""
+	return object, change, githubPayloadDigest(raw)
+}
+
+// githubPayloadDigest omits only the App-specific installation member. The
+// original byte spelling of everything else remains part of the comparison.
+func githubPayloadDigest(raw []byte) string {
+	space := func(i int) int {
+		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\n' || raw[i] == '\r' || raw[i] == '\t') {
+			i++
+		}
+		return i
 	}
-	sum := sha256.Sum256(canonical)
-	return object, change, fmt.Sprintf("%x", sum)
+	stringEnd := func(i int) int {
+		if i >= len(raw) || raw[i] != '"' {
+			return -1
+		}
+		for i++; i < len(raw); i++ {
+			switch raw[i] {
+			case '\\':
+				i++
+			case '"':
+				return i + 1
+			}
+		}
+		return -1
+	}
+	valueEnd := func(i int) int {
+		if i >= len(raw) {
+			return -1
+		}
+		if raw[i] == '"' {
+			return stringEnd(i)
+		}
+		if raw[i] == '{' || raw[i] == '[' {
+			depth := 0
+			for ; i < len(raw); i++ {
+				switch raw[i] {
+				case '"':
+					next := stringEnd(i)
+					if next < 0 {
+						return -1
+					}
+					i = next - 1
+				case '{', '[':
+					depth++
+				case '}', ']':
+					depth--
+					if depth == 0 {
+						return i + 1
+					}
+				}
+			}
+			return -1
+		}
+		for i < len(raw) && !strings.ContainsRune(",}] \n\r\t", rune(raw[i])) {
+			i++
+		}
+		return i
+	}
+	i := space(0)
+	if i >= len(raw) || raw[i] != '{' {
+		sum := sha256.Sum256(raw)
+		return fmt.Sprintf("%x", sum)
+	}
+	hasher := sha256.New()
+	cursor, previousComma, found := 0, -1, false
+	i = space(i + 1)
+	for i < len(raw) && raw[i] != '}' {
+		keyStart := i
+		keyEnd := stringEnd(i)
+		if keyEnd < 0 {
+			return ""
+		}
+		i = space(keyEnd)
+		if i >= len(raw) || raw[i] != ':' {
+			return ""
+		}
+		valueStart := space(i + 1)
+		end := valueEnd(valueStart)
+		if end < 0 {
+			return ""
+		}
+		next := space(end)
+		if keyEnd-keyStart <= 2+6*len("installation") {
+			var key string
+			err := json.Unmarshal(raw[keyStart:keyEnd], &key)
+			if err != nil {
+				return ""
+			}
+			if key == "installation" {
+				if found {
+					return ""
+				}
+				found = true
+				from, until := keyStart, end
+				if previousComma >= 0 {
+					from = previousComma
+				} else if next < len(raw) && raw[next] == ',' {
+					until = next + 1
+				}
+				_, _ = hasher.Write(raw[cursor:from])
+				cursor = until
+			}
+		}
+		if next >= len(raw) || raw[next] == '}' {
+			break
+		}
+		if raw[next] != ',' {
+			return ""
+		}
+		previousComma = next
+		i = space(next + 1)
+	}
+	_, _ = hasher.Write(raw[cursor:])
+	return fmt.Sprintf("%x", hasher.Sum(nil))
 }
