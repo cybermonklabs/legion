@@ -32,3 +32,25 @@ Each marked write uses a fresh UUID, key round 0 and the sequence from a fresh `
 `HandOver` uses another fresh `IssueRow` read after the marked write.
 
 The request tables and the control's address check classify `/api/v1/` and `/api/v2/` paths by the same resource and project rules.
+
+## Held reports of a tmux pane's bearer
+
+`TestAPaneBearerProvesNoBridgeSessionToHeldReports` runs only with `LEGION_E2E_HELD=1`, alone, in place of the default run and of the `LEGION_E2E_TOKEN_RENEWAL=1` and `LEGION_E2E_PROXY=1` runs.
+The default run does not include it, and `LEGION_E2E_CONTROLLER=1` wins over it.
+It answers whether a held report that `legion claude-bridge` sends with a tmux pane's `DISPATCH_TOKEN_FILE` proves the bridge's session, in a project that records proven sessions.
+
+The pane's file holds the deployment's shared agent token, as the copy of `dispatch_token_file` the daemon writes for every pane does.
+The control is the pod's credential: the bridge under `DISPATCH_TOKEN_BROKER=1` trades its role's pod identity at the broker for a token naming its session.
+The session is one of project P's, since P's daemon publishes it as the implementer of P's issue under its broker token.
+
+With P's `proven_sessions` on:
+
+- `legion claude-bridge`, built from the checkout, runs behind a stand-in Claude Code under each credential.
+  Each of its held reports with the pane's bearer is refused 403 `HELD_NOT_PROVEN`, and the bridge prints that refusal on the pane.
+  Each of its held reports with the broker's token is answered 200.
+- The bridge's body with a count of 4 and a clear are posted under each credential.
+  The pane's posts are refused 403 `HELD_NOT_PROVEN` and leave the session's `session_holds` row as it was, so no held line shows.
+  The broker's count is stored, and its clear removes the row.
+
+With `proven_sessions` off, the pane's count is stored, its clear removes the row, and the bridge's own reports are answered 200.
+The test writes each report, its credential and the row after it to a table under `TMPDIR`.

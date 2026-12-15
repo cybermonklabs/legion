@@ -449,6 +449,7 @@ go_test(
         "design_news_unreadable_history_test.go",
         "dispatch_board_test.go",
         "dispatch_broker_controller_live_test.go",
+        "dispatch_broker_held_live_test.go",
         "dispatch_broker_live_test.go",
         "dispatch_copy_refill_test.go",
         "dispatch_copy_test.go",

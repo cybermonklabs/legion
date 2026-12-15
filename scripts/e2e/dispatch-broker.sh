@@ -41,6 +41,13 @@
 #     its broker token. Only the current controller's proven token can set P0. Replacements,
 #     revocation and boot use the outbox. A daemon using dispatch_token_file publishes nothing.
 #     LEGION_E2E_CONTROLLER=1 runs only this test, overriding the other selectors.
+#   - TestAPaneBearerProvesNoBridgeSessionToHeldReports, with LEGION_E2E_HELD=1 alone and in
+#     place of the default run, K3 and C2; LEGION_E2E_CONTROLLER=1 still wins over it: in a
+#     project that records proven sessions, `legion claude-bridge` reports its session's held
+#     count with a tmux pane's DISPATCH_TOKEN_FILE, the shared agent token, and Dispatch refuses
+#     it 403 HELD_NOT_PROVEN and stores nothing, while the same report with the broker's token
+#     for that session is taken and stored; with the project's proven_sessions off the pane's
+#     report is taken.
 # When a test writes a table, it logs the path under TMPDIR. The script sends go test's output
 # to the terminal and to a log under TMPDIR. It returns go test's failure status. On success,
 # lib/go-tests-passed.sh verifies that each selected test printed its own `--- PASS` line,
@@ -104,6 +111,9 @@ if [ "${LEGION_E2E_TOKEN_RENEWAL:-}" = 1 ]; then
 fi
 if [ "${LEGION_E2E_PROXY:-}" = 1 ]; then
   tests=(TestTheProxyServesAToolRunWithOneTradeForEachRenewal)
+fi
+if [ "${LEGION_E2E_HELD:-}" = 1 ]; then
+  tests=(TestAPaneBearerProvesNoBridgeSessionToHeldReports)
 fi
 if [ "${LEGION_E2E_CONTROLLER:-}" = 1 ]; then
   tests=(TestBrokerDaemonPublishesProjectController)
