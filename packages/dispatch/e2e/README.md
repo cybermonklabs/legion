@@ -889,7 +889,7 @@ The variants of the structural and ordinary cases run in witness mode on one pro
 | `K-markdown-markers`, `K-markdown-markers-checked`, `K-markdown-markers-unchecked` | The list retyped to ordered and back, KEPT and each box kept, including in `page-before-api` |
 | `K-markdown-replace-delete-item`, `K-markdown-replace-rewrite` | A corpus fixture replaces the list with one missing item 2 or rewriting it as KREWRITTEN; the item's KEPT stays deleted in both orders |
 | `T-two-header-deletes-api` | The API deletes row 0 beside the page's header-row delete; one A1 and one A2 in the header, A1 strong |
-| `K-tab-delete-word`, `K-tab-delete-item`, `K-tab-toggle` | A Tab replaces item 2 while the other page cuts KDROP, deletes the item or checks its box; the delete or toggle holds in the replacement |
+| `K-tab-delete-word`, `K-tab-delete-item`, `K-tab-toggle`, `K-api-move-delete-word`, `K-api-move-delete-item`, `K-api-move-toggle` | A Tab, or the API's move after KLAST, replaces item 2 while the other page cuts KDROP, deletes the item or checks its box; the delete or toggle holds in the replacement |
 | `K-tab-undo`, `K-tab-redo` | One Undo after the carry removes KEPT without undoing the Tab; Redo puts KEPT back once |
 | `K-undo-delete-tab`, `K-undo-delete-drag`, `K-undo-delete-retype` | A page deliberately deletes item 2 and undoes it before a peer moves or retypes it; the item stays once |
 | `K-redo-delete-tab`, `K-redo-delete-drag`, `K-redo-delete-retype` | The same delete and Undo before the hold, then the page's Redo beside the peer's move; the peer's copy is deleted |
@@ -1031,8 +1031,8 @@ DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=
 
 Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
 `webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
-The preservation witness inventory is 477 rows on one process, 759 on two of one build, and 870 across builds: the latter adds 111 rollback rows.
-Two-process variants add 200 rows to the 559 defaults.
+The preservation witness inventory is 489 rows on one process, 777 on two of one build, and 894 across builds: the latter adds 117 rollback rows.
+Two-process variants add 206 rows to the 571 defaults.
 Observer/store-gate controls are included in those totals and must pass before collection.
 The two-process file also defines ten reporter rows in witness mode, described below.
 They skip with an explicit restriction in cross-build and merge-base collections; they do not change the preservation inventory's orders or topologies.

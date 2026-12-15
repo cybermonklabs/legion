@@ -433,6 +433,23 @@ test("each outliner and API move qualifies only with the item beside its named n
   }
 });
 
+test("an API move's read-back may hold a page's cut from the item's end or its delete of another item, never the item unmoved", () => {
+  const step = caseStep("K-api-move-delete-word", "api");
+  const drop = fixture("witness-K-drop").pm_json;
+  const order = (indices: readonly number[]) =>
+    rewrite(drop, (node) =>
+      node.type === "bullet_list"
+        ? { ...node, content: indices.flatMap((index) => node.content?.[index] ?? []) }
+        : node
+    );
+  const cut = rewrite(order([0, 2, 1]), (node) =>
+    node.type === "text" && node.text === "KTARGET KDROP" ? { ...node, text: "KTARGET" } : node
+  );
+  expect(apiEditShown(step, drop, cut)).toBeUndefined();
+  expect(apiEditShown(step, drop, order([0, 1]))).toBeUndefined();
+  expect(apiEditShown(step, drop, order([1, 2]))).toContain("where");
+});
+
 test("a task toggle qualifies only when that task's checked attribute alone flips", () => {
   const step = caseStep("K-tab-toggle", "B");
   const before = fixture("witness-K-task-unchecked").pm_json;

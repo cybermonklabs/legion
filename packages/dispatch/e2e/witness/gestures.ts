@@ -46,6 +46,7 @@ import {
   apiEditShown,
   blockIdOf,
   editShown,
+  itemHolding,
   itemReading,
   listTypeHolding,
   paragraphReading,
@@ -478,11 +479,11 @@ const apiMarkdownMarkers: Gesture = async ({ place, step }) => {
   }
 };
 
-/** The API's move of the item reading the edit's text beside its sibling, both named by the block
- *  ids of the stored seed's items. */
+/** The API's move of the item holding the edit's text (`KTARGET KDROP` holds `KTARGET`) beside its
+ *  sibling, both named by the block ids of the stored seed's items. */
 const apiMove: Gesture = async ({ before, place, step }) => {
   const { edge, of, text } = editOf(step, "item-moved");
-  const block = blockIdOf(itemReading(before, text), text);
+  const block = blockIdOf(itemHolding(before, text), text);
   const anchor = `block:${blockIdOf(itemReading(before, of), of)}`;
   await editArtifact(
     place.artifactId,

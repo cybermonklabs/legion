@@ -1015,8 +1015,11 @@ function movedUp(target: string): ListShape {
 }
 
 /** The bullet list with item 2, reading `target`, moved after KLAST. */
-function movedDown(target: string): ListShape {
-  return { items: [item("KFIRST"), item("KLAST"), item(target)], type: "bullet_list" };
+function movedDown(target: string, boxes: Boxes = PLAIN): ListShape {
+  return {
+    items: [item("KFIRST", boxes.others), item("KLAST", boxes.others), item(target, boxes.target)],
+    type: "bullet_list",
+  };
 }
 
 /** The bullet list once its last item, KLAST, is gone, item 2 reading `target`. */
@@ -1423,14 +1426,54 @@ function deleteUndoScenarios(
   ];
 }
 
+/** R7: the other page's delete of a word or of the item, and its toggle of the item's box, hold
+ *  in the item `move` writes, which `shape` places. */
+function deliberateScenarios(
+  id: string,
+  move: WitnessStep,
+  shape: (target: string, boxes?: Boxes) => ListShape
+): Scenario[] {
+  return [
+    listScenario({
+      alone: {
+        [move.writer]: itemTwo(shape, [placed("KTARGET"), placed("KDROP")], "KTARGET KDROP"),
+        B: itemTwo(bulletList, untouchedTarget),
+      },
+      id: `${id}-delete-word`,
+      placement: itemTwo(shape, untouchedTarget),
+      seed: dropSeed,
+      steps: [move, cutDropWord],
+    }),
+    listScenario({
+      alone: { [move.writer]: itemTwo(shape, untouchedTarget), B: withoutItemTwo() },
+      id: `${id}-delete-item`,
+      placement: withoutItemTwo(),
+      steps: [move, deleteTargetItem],
+    }),
+    listScenario({
+      alone: {
+        [move.writer]: itemTwo((target) => shape(target, tasksOf(false)), untouchedTarget),
+        B: itemTwo((target) => bulletList(target, { others: true, target: true }), untouchedTarget),
+      },
+      id: `${id}-toggle`,
+      placement: itemTwo(
+        (target) => shape(target, { others: true, target: true }),
+        untouchedTarget
+      ),
+      seed: taskSeed(false, false),
+      steps: [move, toggleTargetBox],
+    }),
+  ];
+}
+
 /** The list variants: KEPT inside a strong run, and a checked and an unchecked task item, beside a
  *  Tab, a Shift-Tab and the API's retype and retype back that changes only the list's markers; the
  *  marker-only retype on the plain list; replaces that delete or rewrite the typed item; a word,
- *  the item or its box changed by the other page while a Tab replaces the item; the typist's Undo
- *  and Redo of a carry; a deliberate delete undone, and redone, beside a Tab, a drag or a retype;
- *  the outliner's drag, Alt-Shift-Up and Alt-Shift-Down and the API's move of an item; the
- *  list-order plugin's retype; and a deliberate delete of the last item, by a page and by the
- *  API, beside a page typing in item 2. */
+ *  the item or its box changed by the other page while a Tab or the API's move replaces the item;
+ *  the typist's Undo and Redo of a carry; a deliberate delete undone, and redone, beside a Tab, a
+ *  drag or a retype; the outliner's drag, Alt-Shift-Up and Alt-Shift-Down and the API's move of
+ *  an item; the list-order plugin's retype; and a deliberate delete of the last item, by a page
+ *  and by the API, beside a page typing in item 2. */
 const listScenarios: readonly Scenario[] = [
   listScenario({
     alone: {
@@ -1512,37 +1555,8 @@ const listScenarios: readonly Scenario[] = [
     steps: [replaceRewritingTarget, typeKeptInTarget],
     uses: ["witness-K-ordered-rewritten"],
   }),
-  // R7: the other page's delete of a word or of the item, and its toggle of the item's box, hold
-  // in the item the Tab writes.
-  listScenario({
-    alone: {
-      A: itemTwo(nestedList, [placed("KTARGET"), placed("KDROP")], "KTARGET KDROP"),
-      B: itemTwo(bulletList, untouchedTarget),
-    },
-    id: "K-tab-delete-word",
-    placement: itemTwo(nestedList, untouchedTarget),
-    seed: dropSeed,
-    steps: [tabTarget, cutDropWord],
-  }),
-  listScenario({
-    alone: { A: itemTwo(nestedList, untouchedTarget), B: withoutItemTwo() },
-    id: "K-tab-delete-item",
-    placement: withoutItemTwo(),
-    steps: [tabTarget, deleteTargetItem],
-  }),
-  listScenario({
-    alone: {
-      A: itemTwo((target) => nestedList(target, tasksOf(false)), untouchedTarget),
-      B: itemTwo((target) => bulletList(target, { others: true, target: true }), untouchedTarget),
-    },
-    id: "K-tab-toggle",
-    placement: itemTwo(
-      (target) => nestedList(target, { others: true, target: true }),
-      untouchedTarget
-    ),
-    seed: taskSeed(false, false),
-    steps: [tabTarget, toggleTargetBox],
-  }),
+  ...deliberateScenarios("K-tab", tabTarget, nestedList),
+  ...deliberateScenarios("K-api-move", apiMoveTarget, movedDown),
   listScenario({
     after: [undoTyping],
     alone: { A: itemTwo(nestedList, untouchedTarget), B: itemTwo(bulletList, untouchedTarget) },

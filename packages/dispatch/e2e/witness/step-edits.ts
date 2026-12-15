@@ -66,6 +66,11 @@ function itemPlaced(tree: DocumentJSON, text: string): Placed | undefined {
   );
 }
 
+/** The first list item of `tree` whose first paragraph's text holds `text`. */
+export function itemHolding(tree: DocumentJSON, text: string): DocumentJSON | undefined {
+  return itemPlaced(tree, text)?.node;
+}
+
 /** The first list item of `tree` whose first paragraph's whole text is `text`. */
 export function itemReading(tree: DocumentJSON, text: string): DocumentJSON | undefined {
   const found = placedNodes(tree).find(
@@ -541,12 +546,19 @@ function editShapeShown(
       if (anchor < 0) return `the item reading ${edit.text} has no sibling reading ${edit.of}`;
       const wanted = [...rest];
       wanted.splice(edit.edge === "before" ? anchor : anchor + 1, 0, moved);
-      // An agent's read-back may hold a page's text typed into an item since: each item reads as
-      // it was wanted, or with more text after that.
+      // An agent's read-back may hold a page's edits since: text typed after an item's words,
+      // text cut from their end, or a whole item deleted. Each item it holds still reads, in
+      // order, as an item of the wanted list.
       const has = siblingTexts(is);
-      const same =
-        has.length === wanted.length &&
-        has.every((text, index) => text.startsWith(wanted[index] ?? "\u0000"));
+      let next = 0;
+      const same = has.every((text) => {
+        for (; next < wanted.length; next += 1) {
+          const want = wanted[next] ?? "";
+          if (text.startsWith(want) || (text !== "" && want.startsWith(text))) break;
+        }
+        next += 1;
+        return next <= wanted.length;
+      });
       if (!same) {
         return `the list holding ${edit.text} reads ${has.join(", ")} where ${wanted.join(", ")} was wanted`;
       }
