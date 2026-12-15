@@ -1537,9 +1537,8 @@ def CloseOnlyAtOutcome (stepFn : State → Event → State × List Effect) : Pro
   ∀ (s : State) (e : Event), ∀ f ∈ (stepFn s e).2, f.kind = EffectClose → CloseOK s e f
 
 /--
-C5 (c) over a step function. The event itself must be one at which the core withdraws: a report it
-takes, or a pull request event that moves the task. No other event may answer a `Moot`, a restart
-included.
+C5 (c) over a step function. A `Moot` occurs only on a report or pull request event, never on a
+restart or another event.
 -/
 def MootOnlyAtWithdrawal (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), ∀ f ∈ (stepFn s e).2, f.kind = EffectMoot →
@@ -1605,7 +1604,7 @@ delivered event naming its effect, and `advanced` only on a taken report of that
 theorem close_only_at_outcome : CloseOnlyAtOutcome step := fun s e => (step_good s e).2.1
 
 /--
-C5 (c): a `Moot` comes only at a report the step takes or a pull request event that moves the task,
+C5 (c): a `Moot` comes only on a report or pull request event,
 and then only for a task owed before the step or in it, by `task stopped` where the step stops that
 task, or by `entry superseded` where the step owes that task's place and role again,
 asks it to rejoin, takes its merge, or enters a merge place after the pull request merged into its
@@ -1979,6 +1978,19 @@ theorem work_point_closes_nothing_coverage :
 
 /-- info: 'Workflow.step_good' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_good
+/-- info: 'Workflow.Ok.enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Ok.enter
+/-- info: 'Workflow.Ok.returnWork' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Ok.returnWork
+
+/-- info: 'Workflow.merge_take_cause_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms merge_take_cause_coverage
+/-- info: 'Workflow.merge_base_cause_coverage' depends on axioms: [propext] -/
+#guard_msgs in #print axioms merge_base_cause_coverage
+/--
+info: 'Workflow.merged_with_owed_refutes_old_moot_contract' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms merged_with_owed_refutes_old_moot_contract
 
 /-- info: 'Workflow.open_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms open_once
