@@ -6368,11 +6368,11 @@ outside any transaction and writes after the release in another virtualtransacti
 pairs by the backend that waited, never by the first later write of the issue: a wait on the row
 with that backend's write of the row and, in the same transaction, of the site's own delivery
 attempt (its comment and target, from the row capture's `comment_deliveries` rows); a wait on the
-owner key with that backend's write of the delivery, or, where it wrote none, with the one other
-backend's (a try begun again on another connection). A request with no such write, or whose
-delivery two other backends wrote, another backend's write of the delivery before the waiting
-call's own, or an intended writer seen reaching the site with no pair leaves the drive without a
-verdict.
+owner key with that backend's write of the delivery, or, where it wrote none on a site that parks
+no lane, with the one other backend's (a try begun again on another connection). A request with no
+such write, or whose delivery two other backends wrote, another backend's write of the delivery
+before the waiting call's own, or an intended writer seen reaching the site with no pair leaves the
+drive without a verdict.
 `delivery-resolution` holds a mention's Retry at its lookup of the session
 (`GET /v1/registry/<session>`), after its claim, so `recordCommentDeliveryResolution` is the first
 write to reach the hold; it completes once the Retry's attempt records its session.
@@ -6418,9 +6418,18 @@ until the publisher hold is given back, and forwards every other send, such as t
 earlier site's attempt. Only a backend blocked in the intended writer's own statement, or in the
 owner's hold while it asks for the issue's owner key, first seen after the probe's send was seen
 parked, is the reach that starts the 8 s hold, so the probe's first try is never its reach. On
-every site that names its intended writer, only that writer's waits choose the moved wait's
-control (seen past 5 s, confirmed by R3) and take its path; any other backend the holder blocks
-is listed apart (`other_waiting_transactions`) and keeps the path its own statements give it.
+every site that names its intended writer, only such waits choose the moved wait's control (seen
+past 5 s, confirmed by R3) and take its path; any other backend the holder blocks is listed apart
+(`other_waiting_transactions`) and keeps the path its own statements give it. No statement tells
+the writer's wait in the owner's hold from another caller's: the issue's background work waits
+there too (a document's settlement and windows, a comment's windows, `docs.windowItem`). So before
+the witness, setup waits for the issue's documents (`awaitQuietOwner`, up to 900 s) and then for
+both comments it wrote to be indexed and windowed with no forms owed (`awaitQuietComments`, up to
+900 s), and records when (`windowed_us`); a drive with no such time before the witness has no
+verdict. Each parked writer waits and writes on one session, at the base in its one statement and
+at the head in `store.Pool.RunHolding`, whose owner wait and transaction run on the connection it
+acquired, so on these three sites a wait pairs only with its own backend's write of the delivery;
+another caller's wait in the owner's hold writes none and leaves the drive without a verdict.
 `mention-claim-refresh` waits for the sender's refresh of that claim, every 20 s
 (`refreshMentionClaims`), and completes once the claim was written after the hold.
 `mention-claim-release` stops the auxiliary server: a parked lane has no goroutine, so its drain
