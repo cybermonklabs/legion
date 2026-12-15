@@ -863,10 +863,18 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		reader.headCI = headCI
 	}
 	// Each result's observed text is registered for its tree once no check's results are replaced
-	// any more (deriveCIResults), since what is registered is a pointer into the row.
+	// any more (deriveCIResults), since what is registered is a pointer into the row. A derived
+	// result's text holds the run's output cut to ciObservedOutputRunes (ciObserved), so it is read
+	// as a cut, which draws a formula the cut leaves open as text.
+	cut := pmdoc.DisplayGrammarNow().Cut()
 	for index := range checks {
 		for result := range checks[index].Results {
-			trees.text(&checks[index].Results[result].ObservedTree, checks[index].Results[result].Observed)
+			row := &checks[index].Results[result]
+			if strings.HasPrefix(row.ID, ciResultIDPrefix) {
+				trees.textInOwnMode(&row.ObservedTree, row.Observed, cut)
+			} else {
+				trees.text(&row.ObservedTree, row.Observed)
+			}
 		}
 	}
 	if atCut {

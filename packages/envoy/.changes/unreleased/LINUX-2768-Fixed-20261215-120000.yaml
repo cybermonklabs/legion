@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    On a build that creates math, a CI result's observed text and a reference target's name, each
+    the head of a longer text, draw a display formula their cut leaves open as text, as every
+    other cut does, rather than drawing the rest of the cut, and a CI result's link, as one
+    formula.
+time: 2026-12-15T12:00:00Z
+custom:
+    Issue: LINUX-2768
