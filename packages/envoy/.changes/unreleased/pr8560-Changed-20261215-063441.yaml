@@ -8,14 +8,15 @@ body: |-
   request's record keeps a check's concluded run across expiry, and a write by an older listener or
   Dispatch that drops it, `schema` 2 or `ext` no longer re-arms or reclaims a claimed or settled
   record whose snapshot it leaves unchanged. A record that a listener of the release before writes
-  after a series' first change is held until a read returns its runs, as one written with no live
-  evidence is, and a read begun before that record proves none of its runs. `ci legacy guard
-  seeded` also names heads held by those rules or waiting on an unresolved run, carries `since`,
-  the start of the head's oldest standing wait, and is logged again when that start moves; the
-  three `envoy_ci_legacy_guard_*` gauges count those heads, and the age gauge measures from the
-  oldest wait still standing. Each change of a head's unreadable mark logs `ci legacy guard
-  unreadable` with `state` `set` or `clear`, and `ci revision expiry outcome missing` now carries
-  `expired_at` and, like `ci revision expired`, ends the head's series
+  after a series' first change, for a pull request whose record the series has not yet bridged or
+  recorded as written, is held until a read returns its runs, as one written with no live evidence
+  is, and a read begun before that record proves none of its runs.
+  `ci legacy guard seeded` also names heads held by those rules or waiting on an unresolved run,
+  carries `since`, the start of the head's oldest standing wait, and is logged again when that
+  start moves; the three `envoy_ci_legacy_guard_*` gauges count those heads, and the age gauge
+  measures from the oldest wait still standing. Each change of a head's unreadable mark logs `ci
+  legacy guard unreadable` with `state` `set` or `clear`, and `ci revision expiry outcome missing`
+  now carries `expired_at` and, like `ci revision expired`, ends the head's series
   (`packages/envoy/deploy/README.md` lists each line).
 time: 2026-12-15T06:34:41Z
 custom:
