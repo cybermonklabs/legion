@@ -77,15 +77,7 @@ A deployment can keep a secret's value back. The name then holds `agent-secrets-
 
 ## What the exit status means
 
-After a grant the client writes `agent-secrets: <names> from <source>` to stderr, and the status is then the command's own, unless a line `agent-secrets: exec <command>: …` follows it: then the status is 1. Without the grant line the status is the client's:
-
-- **1**: a refusal or a failure that the message names.
-  `UNKNOWN_SECRET` is final: do not ask again, and do not try a name of your own.
-  `PENDING_VALUE` means its owner is storing the value now: ask again in a few minutes.
-  `REQUEST_PENDING` names a waiting request of this session for the same name, whatever its target: ask again once it is decided.
-- **2**: a usage error: no `AGENT_SECRETS_URL`, no `--`, a `--target` refused, or a removed GitHub flag (it names its replacement); or a broker too old to confirm `--target`. Nothing ran.
-- **75**: the request is still undecided when `--wait` runs out, and nothing ran. The message gives the command that reads it.
-- **77**: the request was denied; the message gives the broker's reason when it recorded one. Final: ask for none of it again, and try no name of your own. The exceptions: on a message that says `ask again with --reason`, ask again with `--reason`; on `requester-group-unread`, ask again later.
+Read `skill://agent-secrets/references/exit-status.md` when a run exits with a status other than 0, before you ask again or report it.
 
 ## Where a name comes from
 
