@@ -68,8 +68,8 @@ const (
 	// payload by at least this much whatever else the envelope holds.
 	refusedPadMargin = 64 << 10
 	// refusedTextSlack bounds the daemon's own words around a padded field in the message it
-	// publishes (the longest, a merge forward's ask to the merger followed by its rules before a
-	// merge, supervise.MergingTask, is under two kilobytes) and the request's other fields: a
+	// publishes (each under two kilobytes: a merge forward's ask, and a merge-queue removal followed
+	// by the merger's rules before a merge, supervise.MergingTask) and the request's other fields: a
 	// role's message rides the request twice, as its message and, encoded, as its payload
 	// (notify.HTTPPublisher.publish).
 	refusedTextSlack = 8 << 10

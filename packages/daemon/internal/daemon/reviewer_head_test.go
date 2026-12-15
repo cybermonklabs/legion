@@ -177,8 +177,8 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 // the moved head, and the first prompt that process is sent gives it the Legion footer of that
 // head, as intake reads it off a review that ends with it. Without it the reviewer's newest footer
 // names the head it was released at, and the round refuses each review it ends with it. The
-// control is the same wake at the head it was released at: its newest footer still names that
-// head, and it is sent nothing.
+// control is the same wake at the head it was released at: its launch records nothing, and it is
+// sent nothing, since any footer a prompt gave it before names that head.
 func TestAReviewerWokenAtAMovedHeadAfterAnIdleReleaseIsGivenItsFooter(t *testing.T) {
 	t.Parallel()
 	const released, moved = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
@@ -236,7 +236,7 @@ func TestAReviewerWokenAtAMovedHeadAfterAnIdleReleaseIsGivenItsFooter(t *testing
 			prompts := conn.Prompts()
 			if woken == released {
 				if len(prompts) != 0 {
-					t.Fatalf("the reviewer woken at %s, the head it was released at, was sent %+v, want nothing: the footer it was given names that head", released, prompts)
+					t.Fatalf("the reviewer woken at %s, the head it was released at, was sent %+v, want nothing", released, prompts)
 				}
 				return
 			}
@@ -327,5 +327,72 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 	}
 	if resumes := rt.CallsOf("Resume"); len(resumes) != 1 {
 		t.Fatalf("the reviewer was resumed %d times, want once", len(resumes))
+	}
+}
+
+// A message the daemon holds for a reviewer ends with a Legion footer for each pull request the
+// reviewer's task names beside its own, read through the supervisor's own read of the record
+// (supervise.Deps.ReviewLinked) when the message goes: the footer intake reads off a review that
+// ends with it names the linked pull request's head. A read that fails holds the row with that
+// error, and nothing is published.
+func TestAMessageHeldForAReviewerGivesTheFooterOfEachLinkedPullRequest(t *testing.T) {
+	t.Parallel()
+	const launched, linkedHead = "1111111111111111111111111111111111111111", "6990699069906990699069906990699069906990"
+	publisher := &holderPublisher{}
+	runner, sup, _ := runnerIn(t, phase.Reviewing, "in_progress", publisher, quietLogger())
+	recorded := &pullRequestHead{head: launched}
+	sup.deps.ReviewHead = recorded.read
+	linked := []reviewround.Linked{{Name: "acme/deploy#6990", Head: linkedHead}}
+	refused := errors.New("read the pull requests LEGION-208 links: the record is down")
+	var mu sync.Mutex
+	failing := true
+	sup.deps.ReviewLinked = func(context.Context, string) ([]reviewround.Linked, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if failing {
+			return nil, refused
+		}
+		return linked, nil
+	}
+
+	ctx := context.Background()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
+	live := liveClaim(1, token, sup.deps.PluginContract)
+	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", claim.RoleReviewer, supervise.StateIdle
+	live.ReviewLaunchHead, live.ReviewLaunchGeneration = launched, live.Generation
+	if _, _, err := sup.Create(ctx, live, ""); err != nil {
+		t.Fatalf("create the reviewer's claim: %v", err)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+
+	row := mustOutboxRow(t, "LEGION-208", record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardHold, Head: launched,
+		Base: "main", Phase: phase.Reviewing, PullRequest: 86, Why: record.ConflictCheckNotGreen}, time.Now())
+	held := heldMessage{issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing},
+		token: token, role: claim.RoleReviewer, what: "the merge-forward hold of LEGION-208", message: "hold the workspace",
+		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered"}
+	if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, refused) {
+		t.Fatalf("the attempt whose read of the linked pull requests failed = %v, want that read's error", err)
+	}
+	if attempts, _ := publisher.snapshot(); attempts != 0 {
+		t.Fatalf("the attempt whose read of the linked pull requests failed published %d times, want none", attempts)
+	}
+
+	mu.Lock()
+	failing = false
+	mu.Unlock()
+	if err := runner.deliverHeld(ctx, row, held); err != nil {
+		t.Fatalf("the attempt once the record answers = %v, want the message published", err)
+	}
+	_, delivered := publisher.snapshot()
+	if len(delivered) != 1 {
+		t.Fatalf("delivered %+v, want the message once", delivered)
+	}
+	var heads []string
+	for _, piece := range strings.SplitAfter(delivered[0].message, "-->") {
+		heads = append(heads, (intake.PullRequestReview{Body: piece}).LegionHead())
+	}
+	if !slices.Contains(heads, launched) || !slices.Contains(heads, linkedHead) {
+		t.Fatalf("the message held for the reviewer gives footers of the heads %q, want %s, its own, and %s, the linked one's: %q",
+			heads, launched, linkedHead, delivered[0].message)
 	}
 }

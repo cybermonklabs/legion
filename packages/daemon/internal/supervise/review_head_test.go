@@ -479,3 +479,68 @@ func TestAnotherRolesTurnEndReadsNoReviewHead(t *testing.T) {
 		t.Fatalf("the implementer's turns read the head %d times, want none", n)
 	}
 }
+
+// linkedRead is the pull requests a test's record links beside the issue's own, at their heads,
+// which the machine reads through Deps.ReviewLinked: a test makes the read fail and answer again.
+type linkedRead struct {
+	mu     sync.Mutex
+	linked []reviewround.Linked
+	err    error
+}
+
+func (r *linkedRead) fail(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.err = err
+}
+
+func (r *linkedRead) answer(context.Context, string) ([]reviewround.Linked, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return nil, r.err
+	}
+	return r.linked, nil
+}
+
+// Each prompt to a reviewer gives a Legion footer for each pull request its task names beside its
+// own, at the head the record holds for it when the prompt is composed (Deps.ReviewLinked,
+// Delivery.message). A record that does not answer that read holds the task, unsent, and the next
+// decision sends it once the record answers.
+func TestAReviewersPromptGivesAFooterForEachPullRequestItsRecordLinks(t *testing.T) {
+	const launched = "1111111111111111111111111111111111111111"
+	read := &linkedRead{linked: []reviewround.Linked{{Name: "acme/deploy#6990", Head: "6990699069906990699069906990699069906990"}}}
+	h := newBareHarness(t)
+	h.deps.ReviewHead = (&recordedHead{head: launched}).answer
+	h.deps.ReviewLinked = read.answer
+	h.specs.setReviewHead(launched)
+	c := queuedClaim()
+	c.Token, c.Role = "legion-LEGION-209-reviewer", claim.RoleReviewer
+	h.token = c.Token
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateIdle)
+	gives := func(prompt string) bool {
+		held := h.claim()
+		return strings.Contains(prompt, reviewround.Contract(held.Session, launched, held.GivenEntry, read.linked))
+	}
+	if prompt := h.wantPrompts(1)[0].Message; !gives(prompt) {
+		t.Fatalf("the reviewer was sent %q, want the contract with a footer for %s at its head", prompt, read.linked[0].Name)
+	}
+
+	read.fail(errors.New("the store is down"))
+	h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
+	h.m.Wait()
+	h.wantPrompts(1)
+	if p := h.pending(); p.Task != "review round two" || !p.DeliveredAt.IsZero() {
+		t.Fatalf("the pending delivery is %+v, want the round's task, unsent, while the record does not answer", p)
+	}
+	read.fail(nil)
+	h.must(IssueTurnEnded{Claim: h.token})
+	h.m.Wait()
+	if prompt := h.wantPrompts(2)[1].Message; !strings.Contains(prompt, "review round two") || !gives(prompt) {
+		t.Fatalf("the reviewer was sent %q once the record answered, want the round's task with a footer for %s at its head", prompt, read.linked[0].Name)
+	}
+}

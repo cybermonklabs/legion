@@ -161,7 +161,7 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
 		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",
-		delivered:  "outbox merge-queue removal delivered to the merger"})
+		delivered:  "outbox merge-queue removal delivered to the merger", mergeRules: true})
 }
 
 // heldMessage is one message a row delivers to a role of its issue and holds until a session of
@@ -180,7 +180,10 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // unconfirmed recipient can still be told. A nil end leaves the row's end to its settle.
 // A held message tells no launch below sentLaunch, the launch the row was sent at
 // (record.MergeForwardMessage.SentLaunch). The row ends undelivered there and logs toldAlready.
-// Zero sets no minimum.
+// Zero sets no minimum. mergeRules is whether the message leads the merger to enqueue or merge the
+// issue's pull request again, so it ends with the merger's rules before one (supervise.MergingTask):
+// the merge-queue removal sets it. A merge-forward message to the merger does not: it asks for a
+// merge of the base into the branch, for which the merger writes no handoff and makes no completion.
 type heldMessage struct {
 	issue               record.Issue
 	phase               phase.Phase
@@ -195,6 +198,7 @@ type heldMessage struct {
 	creditUnnamedHolder bool
 	sentLaunch          uint64
 	toldAlready         string
+	mergeRules          bool
 }
 
 // deliverHeld publishes m's message to the Envoy topic of m's role, and to nothing else, and holds
@@ -224,9 +228,9 @@ type heldMessage struct {
 // rules of a deciding round and a footer for each pull request its task names: its own at that
 // process's head, and each it links at the head the record holds for it (reviewLinked,
 // supervise's Claim.ReviewContract), since a reviewer down while the head moved can read this
-// message before any task. A merger's message of merging, or of no phase, ends with its rules
-// before a merge (supervise.MergingTask), as its task of merging does, since a repository role file
-// in `mode: replace` takes the place of the merger's own text. The three other answers of the
+// message before any task. A message that sets mergeRules ends with the merger's rules before a
+// merge or an enqueue (supervise.MergingTask), as its task of merging does, since a repository role
+// file in `mode: replace` takes the place of the merger's own text. The three other answers of the
 // confirmed publish route keep the ordinary retry, as they do for a hook prompt: a holder that did
 // not confirm in time (notify.ErrNotDelivered), one that does not advertise the delivery mode
 // (notify.ErrRefusedByHolder), and a forward the listener's own NATS grant denies
@@ -299,8 +303,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return nil
 	}
 	message := m.message
-	switch m.role {
-	case claim.RoleReviewer:
+	if m.role == claim.RoleReviewer {
 		if err := r.reviewerAtRecordedHead(ctx, m); err != nil {
 			return err
 		}
@@ -309,10 +312,9 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 		message += r.supervisedClaim(m.token).ReviewContract(linked)
-	case claim.RoleMerger:
-		if m.phase == phase.Merging || m.phase == "" {
-			message = supervise.MergingTask(message, m.issue.Key)
-		}
+	}
+	if m.mergeRules {
+		message = supervise.MergingTask(message, m.issue.Key)
 	}
 	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), message, message, record.OutboxKey(row.ID))
 	switch {
@@ -365,16 +367,14 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 // reviewLinked is each pull request issue's reviewer's task names beside its own, at the head the
 // record holds for it, read as each send to the reviewer reads it (supervise.Deps.ReviewLinked):
 // a message held for the reviewer ends with a footer for each (deliverHeld). None where the
-// supervisor reads none, a daemon with no workflow or a runner a test builds by hand.
+// supervisor reads none, a daemon with no workflow or a runner a test builds by hand. The read's
+// error already names the issue and what it read (workflowRuntime.reviewLinked), so it is returned
+// as it is.
 func (r *outbox) reviewLinked(ctx context.Context, issue string) ([]reviewround.Linked, error) {
 	if r.supervisor == nil || r.supervisor.deps.ReviewLinked == nil {
 		return nil, nil
 	}
-	linked, err := r.supervisor.deps.ReviewLinked(ctx, issue)
-	if err != nil {
-		return nil, fmt.Errorf("read the pull requests %s links, whose footers its reviewer's message gives: %w", issue, err)
-	}
-	return linked, nil
+	return r.supervisor.deps.ReviewLinked(ctx, issue)
 }
 
 // endUndelivered is the end of row, a held message's, undelivered: the test's hook between the read

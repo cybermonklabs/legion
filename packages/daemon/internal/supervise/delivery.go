@@ -709,9 +709,10 @@ func (c Claim) ReviewContract(linked []reviewround.Linked) string {
 
 // MergingTask is task as a merger is sent it while it merges (message): followed by its completion
 // before each merge or enqueue, whose receipt the daemon keeps (record.MarkMergerCompletion), and
-// a merge bound to the head it read. issue is the key the `Dispatch:` line of a squash names. It
-// is exported for the tests of other packages that hold what a merger is sent to the task its
-// phase composes, as workflow.ResumeTask is; production code outside this package adds no caller.
+// a merge bound to the head it read. issue is the key the `Dispatch:` line of a squash names. The
+// daemon's deliverHeld appends it to a held message that leads the merger to enqueue or merge
+// again (internal/daemon's heldMessage.mergeRules), and the tests of other packages hold what a
+// merger is sent to it.
 func MergingTask(task, issue string) string {
 	return task + "\n\nBefore each merge or enqueue, call `handoff_complete` with a summary that names the pull request, the head and any review that a base merge of yours asked for: the call moves nothing. " +
 		"`HANDOFF_ALREADY_RECORDED` means Legion already answered your call at that head: where the phase reminder still comes, that answer was a refusal, so tell your architect. " +
@@ -1325,17 +1326,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// record holds now (reviewHeadHolds). The task waits, unsent and charged nothing, while the
 	// process is replaced for the record's head, and goes to the process that replacement starts
 	// once it is ready. A record that does not answer holds the task too, and the next decision
-	// asks again; so does one that does not answer the heads of the pull requests the reviewer's
-	// task names beside its own, whose footers the prompt gives (reviewLinked).
+	// asks again.
 	if holds, err := m.reviewHeadHolds(ctx, false); err != nil {
 		m.log.Warn("supervise: the record did not answer which head the reviewer's task is for; the task waits", "delivery", p.ID, "error", err)
 		return nil
 	} else if !holds {
-		return nil
-	}
-	linked, err := m.reviewLinked(ctx)
-	if err != nil {
-		m.log.Warn("supervise: the record did not answer the heads of the pull requests the reviewer's task names beside its own; the task waits", "delivery", p.ID, "error", err)
 		return nil
 	}
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
@@ -1483,7 +1478,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		if !sends {
 			return m.relaunchAfterDrop(ctx)
 		}
-		return m.startSend(ctx, conn, linked)
+		return m.startSend(ctx, conn)
 	}
 	// The question a restart left — whether the turn the agent may be in is the pending
 	// delivery's — is asked once, here. Left armed, it would make the next task the running
@@ -1553,7 +1548,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return err
 		}
 	}
-	return m.startSend(ctx, conn, linked)
+	return m.startSend(ctx, conn)
 }
 
 // taskDrop is which of sendPending's drops takes a pending task rather than send it, of those
@@ -2553,9 +2548,18 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // news with the prompt (acked), and a turn taken for the task's while the send is in flight
 // credits the same (turnAnswers).
 //
-// linked is each pull request a reviewer's task names beside its own, at the head sendPending read
-// for it (reviewLinked), whose footers the prompt gives (Delivery.message); none for another role.
-func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, linked []reviewround.Linked) error {
+// A reviewer's prompt gives a Legion footer for each pull request its task names beside its own
+// (Delivery.message), at the head the record holds for it when the prompt is composed
+// (reviewLinked), so that read comes first here, after every check of sendPending that can leave
+// the task unsent. A record that does not answer holds the task: nothing is sent, and the next
+// decision asks again, as for the head the reviewer reads (reviewHeadHolds).
+func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
+	linked, err := m.reviewLinked(ctx)
+	if err != nil {
+		m.log.Warn("supervise: the record did not answer the heads of the pull requests the reviewer's task names beside its own; the task waits",
+			"delivery", pendingID(m.claim.Pending), "error", err)
+		return nil
+	}
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
 	}

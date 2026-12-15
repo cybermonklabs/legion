@@ -210,7 +210,8 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 	})
 
 	// The merger's landed in merging is delivered once to the merger's own role topic, as the
-	// message composes it, followed by the merger's rules before a merge (supervise.MergingTask).
+	// message composes it: a forward merge is no merge of the issue's pull request, so the message
+	// carries no rules before one (heldMessage.mergeRules).
 	t.Run("a landed to the merger in merging reaches the merger", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		asked := *landed
@@ -226,7 +227,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if want := supervise.MergingTask(told.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}), "LEGION-208"); len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != want {
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != told.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) {
 			t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
 		}
 	})
@@ -321,8 +322,8 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 }
 
 // In merging the merge forward is the merger's (cybermonklabs/legion#4979): its ask is published
-// on the merger's own topic under the row's key, followed by the merger's rules before a merge
-// (supervise.MergingTask). Once the issue has moved back out of merging, a
+// on the merger's own topic under the row's key, as the message composes it, with no rules before a
+// merge (heldMessage.mergeRules). Once the issue has moved back out of merging, a
 // message to the merger still queued ends with nothing published: the phase the issue moved to
 // works the workspace now.
 func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
@@ -342,8 +343,7 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger ||
-			delivered[0].message != supervise.MergingTask(toMerger.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}), "LEGION-208") ||
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, merger)
 		}

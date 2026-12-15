@@ -3284,7 +3284,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const notice = resumed.sentMessages.find(
         (message) => "customType" in message && message.customType === "legion-workspace-recreated"
       );
-      if (notice === undefined) throw new Error("the resumed worker saved no recreated-workspace notice");
+      if (notice === undefined)
+        throw new Error("the resumed worker saved no recreated-workspace notice");
 
       await resumed.arrives({ message: { role: "custom", ...notice } });
       await ticks(resumed);

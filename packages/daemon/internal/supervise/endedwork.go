@@ -365,8 +365,9 @@ const (
 	endReviewTurn  = "its last turn ran while the pull request stood at a head other than the one it reads, and it was started again at the recorded head"
 	// endReviewHeadAway is the cause a reviewer's launch records for the process before it where
 	// the head moved while no process ran (launchedAtAnotherHead): the let-go that ended that
-	// process recorded nothing, so the cause says what the launch knows of it.
-	endReviewHeadAway = "it was stopped, and the head it reviews moved before it was started again at the recorded head"
+	// process recorded nothing, and it can have been a release, a stop or a death, so the cause
+	// names none of them.
+	endReviewHeadAway = "it ended, and the head it reviews moved before it was started again at the recorded head"
 )
 
 // endDied is a death's cause. Where the runtime read a cause the daemon tells in plain words it is
