@@ -2,7 +2,8 @@
  * A process that slept through a document's removal, and whose room of that document is sent what
  * a person typed after the removal, answers every reader of the document there as removed: a page
  * that opens the document's address on that process, and a read of the document's text or blocks
- * there, each meet the document gone and show none of those keystrokes.
+ * there, each meet the document gone and show none of those keystrokes. Nothing stores them or
+ * acknowledges them, so the person's page keeps them for the person to copy or discard.
  *
  * Alice's page is pinned to Dispatch A, and A's appends of the document's browser updates are held
  * for HOLD_MS (`/_test/hold-persistence`). A is stopped (SIGSTOP) while the removal runs on B and
@@ -10,9 +11,23 @@
  * is the instance it loaded before the removal, and A reads two things in an order nothing fixes:
  * the keystrokes on alice's socket, which the room takes and the hold keeps from the store, and
  * the removal's announcement, on which A closes the room. So how much of what alice typed A's room
- * takes before it closes is a race, from all of it to none; the removal deleted the document's row,
- * which every reader of A reads first. Each row drives one reader on A from the moment A runs
- * again, and reads what that reader showed and answered, and that A closed its room.
+ * takes before it closes is a race, from all of it to none, and no row holds any outcome of it.
+ * These are no tests of that race: every reader here reads the document's row first and answers
+ * 404 before it reaches a room, and the removal deleted the row, so what each reader answers does
+ * not depend on what A's room took. Each row drives one reader on A from the moment A runs again,
+ * and reads what that reader showed and answered, that A closed its room, and that alice's page
+ * kept what she typed.
+ *
+ * The race these rows do not cover, and why. A's room can take keystrokes typed after the
+ * removal only when they reach A after the removal commits while A is stopped, and how much of
+ * them it takes is a race with the removal's announcement, from all of it to none. No test hook
+ * makes that deterministic: the hold holds an append a room makes on its own, and a settlement's
+ * flush of the room stores the room's keystrokes in its own transaction, within the settle delay,
+ * so typing while A runs, before the removal, makes the document hold writing, and its removal is
+ * refused 409 ARTIFACT_NOT_UNTOUCHED. This is production's behaviour today, not something this
+ * release adds: the release before closes its room on the removal's announcement and refuses the
+ * room's later appends at its gate in the same way. The readers' answers do not depend on that
+ * race, since each read reads the document's row first.
  *
  * It runs in two-process mode (`bun run e2e:multiprocess`), as every `*.multiprocess.e2e.ts`
  * does (e2e/playwright.config.ts).
@@ -28,8 +43,21 @@ import type { RoomCounters } from "@legion/contracts";
 import { baseUrl, createIssue, createIssueArtifact, createProject, userHeaders } from "./api";
 import { awaitQuiet, pidOfDispatchA, pinnedUser } from "./document-delete-processes";
 import { connectedDot, documentEditor } from "./editor";
-import { pinnedTo } from "./harness-processes";
-import { answerOf } from "./kept-edits";
+import {
+  dispatchProcesses,
+  pinnedTo,
+  processPinCookie,
+  responseAttributionHeader,
+} from "./harness-processes";
+import {
+  answerOf,
+  keptEditEntry,
+  keptEditsPanel,
+  missingRows,
+  openKeptEditsFromInbox,
+  rowsStay,
+  storedRows,
+} from "./kept-edits";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
 
 const TYPED = "Typed while A was stopped.";
@@ -113,12 +141,12 @@ async function staleRoomOnA(open: OpenDocument): Promise<StaleRoom> {
   const heldUntil = holding + HOLD_MS;
   const dispatchA = pidOfDispatchA();
   process.kill(dispatchA, "SIGSTOP");
-  let removed = 0;
+  let removed = { body: "", status: 0 };
   try {
     const answer = await page.request.delete(artifactUrl, {
       headers: { Origin: origin, ...pinnedTo("b") },
     });
-    removed = answer.status();
+    removed = { body: await answer.text(), status: answer.status() };
     // A does not run, so the page has not heard of the removal: its editor takes these, and sends
     // them to A's room.
     await page.keyboard.type(TYPED, { delay: 40 });
@@ -126,7 +154,7 @@ async function staleRoomOnA(open: OpenDocument): Promise<StaleRoom> {
   } finally {
     process.kill(dispatchA, "SIGCONT");
   }
-  expect(removed).toBe(204);
+  expect(removed.status, `alice's removal of the document on B: ${removed.body}`).toBe(204);
   return { closesBefore, heldUntil };
 }
 
@@ -138,6 +166,54 @@ async function staleRoomClosed(open: OpenDocument, stale: StaleRoom): Promise<vo
       timeout: HOLD_MS + CLOSE_MS,
     })
     .toBeGreaterThan(stale.closesBefore);
+}
+
+/** Alice's page kept what she typed, which nothing stored or acknowledged, through each server's
+ *  answer that the document is gone. The kept-edits panel reads the document's text by id to say
+ *  what became of it (`readDocumentAnswer`), so its page, opened with alice's context pinned to A
+ *  and then to B, meets A's and then B's 404 ARTIFACT_TEXT_NOT_FOUND, and the store holds every
+ *  row of hers after each. The control: Discard, the one way an F0 page removes a kept row,
+ *  deletes her entry, and the same read of the store then finds none of her rows, so the read sees
+ *  a deletion where one happens. A page of the release before deletes the rows of its own key
+ *  form on its server's 404 ARTIFACT_NOT_FOUND, which only that release's server answers; the
+ *  saved-edit rows of e2e/cross-build.multiprocess.e2e.ts hold that control. */
+async function typingKept(open: OpenDocument): Promise<void> {
+  const { alice, id, page } = open;
+  const rows = await storedRows(page, id);
+  expect(rows.length, "the rows alice's page saved of what she typed").toBeGreaterThan(0);
+  for (const target of dispatchProcesses) {
+    await alice.addCookies([{ name: processPinCookie, url: baseUrl, value: target }]);
+    const answered = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname === `/api/v1/artifacts/${id}/text`
+    );
+    const panel = await openKeptEditsFromInbox(page, id);
+    const answer = await answered;
+    expect(
+      {
+        code: (await answerOf(answer)).code,
+        process: JSON.parse(answer.headers()[responseAttributionHeader.toLowerCase()] ?? "{}")
+          .process,
+      },
+      `the kept-edits panel's read of the document on ${target.toUpperCase()}`
+    ).toEqual({ code: "404 ARTIFACT_TEXT_NOT_FOUND", process: target });
+    await expect(keptEditEntry(panel, TYPED)).toBeVisible();
+    await rowsStay(
+      page,
+      id,
+      rows,
+      `alice's rows after ${target.toUpperCase()} answered that the document is gone`
+    );
+  }
+  const panel = keptEditsPanel(page);
+  await keptEditEntry(panel, TYPED).getByRole("button", { name: "Discard" }).click();
+  await expect(keptEditEntry(panel, TYPED)).toHaveCount(0);
+  await expect
+    .poll(() => missingRows(page, id, rows), {
+      message: "Discard deleted alice's rows, and the store read finds none of them",
+    })
+    .toHaveLength(rows.length);
 }
 
 /** Has every load of `page` watch its document editor from its first script on, and answers a
@@ -221,6 +297,7 @@ test("a page that opens the document's address on A as A runs again after sleepi
     .soft(await showedTyped(), "the page showed a keystroke typed into A's outlived room")
     .toBe(false);
   await expect(documentEditor(page)).toHaveCount(0);
+  await typingKept(open);
   await bob.close();
   await open.alice.close();
 });
@@ -247,6 +324,7 @@ for (const [part, code] of [
     expect
       .soft(reads.filter((each) => each.showedTyped).length, "reads that showed the keystrokes")
       .toBe(0);
+    await typingKept(open);
     await open.alice.close();
   });
 }
