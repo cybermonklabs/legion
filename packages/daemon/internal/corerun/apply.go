@@ -161,12 +161,14 @@ func (r *Runner[S, E, F]) Subjects(ctx context.Context) ([]string, error) {
 // for it, so Sweep delivers each at its due time (internal/daemon's workflowRuntime.wakeAtCorePoints).
 func (r *Runner[S, E, F]) NextDue(ctx context.Context) (time.Duration, bool, error) {
 	now := r.now()
-	query := `select subject, due from core_effects where core = $1 and due <> 0`
-	if _, ok := r.core.(PointSource[E]); ok && r.composed != nil {
-		query += ` union all select issue, due from core_obligation_points where core = $1`
-	}
+	_, points := r.core.(PointSource[E])
+	points = points && r.composed != nil
 	due, err := store.ReadOnly(ctx, r.pool, "read the next due time", func(ctx context.Context, tx pgx.Tx) ([]deadlineDue, error) {
-		rows, err := tx.Query(ctx, query+` order by 2`, r.core.Name())
+		query := nextDueKept
+		if points {
+			query = nextDueKeptAndPoints
+		}
+		rows, err := tx.Query(ctx, query, r.core.Name())
 		if err != nil {
 			return nil, err
 		}
@@ -188,6 +190,15 @@ type deadlineDue struct {
 	Subject string
 	Due     core.Time
 }
+
+// The statements NextDue reads the next due time with: of the kept deadlines alone, and of the kept
+// deadlines and the obligation points of a composed core that is a PointSource. Each is one constant
+// text, so every statement the runner can send is a text the source names.
+const (
+	nextDueKept          = `select subject, due from core_effects where core = $1 and due <> 0 order by 2`
+	nextDueKeptAndPoints = `select subject, due from core_effects where core = $1 and due <> 0
+		union all select issue, due from core_obligation_points where core = $1 order by 2`
+)
 
 type deadline struct {
 	Subject string
