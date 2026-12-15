@@ -1231,8 +1231,9 @@ func (s *Store) ConfirmLaunch(ctx context.Context, token claim.Token, generation
 }
 
 // claimMayRun is the stored claim that may still hold a process: one in a state that runs, or one
-// that still records a locator.
-const claimMayRun = `(state not in ('failed', 'retired') or locator is not null)`
+// that still records a locator. A queued claim runs nothing: its session ended, or its launch has
+// not begun (a launch is stored launching before its process starts).
+const claimMayRun = `(state not in ('queued', 'failed', 'retired') or locator is not null)`
 
 // StoredClaimMayRun is whether the stored claim of token may still hold a process and was last
 // started no later than row. A stop row that finds no machine for such a claim is a wait: the
