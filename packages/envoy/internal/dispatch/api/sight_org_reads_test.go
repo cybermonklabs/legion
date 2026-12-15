@@ -586,17 +586,19 @@ func TestADeliveryPriorityFromAnIssueTheCallerDoesNotSeeAnswersNone(t *testing.T
 }
 
 // orgSeenBlockedTitle is the title of the SEEN issue the board seed reports admitted and held by a
-// blocker link on HIDDEN's P0 issue and on orgUnheldBlocker, a key no issue holds.
+// blocker link on HIDDEN's P0 issue, on orgUnheldBlocker, a key of SEEN that no issue holds, and on
+// orgHiddenUnheldBlocker, a key of HIDDEN that no issue holds.
 const (
-	orgSeenBlockedTitle = "Seen work a private issue blocks"
-	orgUnheldBlocker    = "SEEN-9999"
+	orgSeenBlockedTitle    = "Seen work a private issue blocks"
+	orgUnheldBlocker       = "SEEN-9999"
+	orgHiddenUnheldBlocker = "HIDDEN-9999"
 )
 
 // seedSeenTreeAndBoard gives SEEN what its architecture read and its Legion board read of the
 // SEEN issue under HIDDEN's P0 issue (seedHiddenOrgChain): an architecture source whose one
 // component that issue names, and a Legion daemon whose read reports the issue implementing in a
-// slot, and a second SEEN issue admitted and blocked on HIDDEN's P0 issue and on a key no issue
-// holds, written as the read records it (seedLegionBoard).
+// slot, and a second SEEN issue admitted and blocked on HIDDEN's P0 issue and on a key of SEEN's
+// and one of HIDDEN's that no issue holds, written as the read records it (seedLegionBoard).
 func seedSeenTreeAndBoard(t *testing.T, f *sightFixture) {
 	t.Helper()
 	underP0 := orgIssueKey(t, f, orgSeenUnderP0Title)
@@ -623,7 +625,8 @@ func seedSeenTreeAndBoard(t *testing.T, f *sightFixture) {
 	seedLegionObservation(t, f.rig.database, sightSeen, blocked, legion.FieldPhase, `"admitted"`, at)
 	seedLegionObservation(t, f.rig.database, sightSeen, legion.AdmissionKey, legion.FieldAdmission,
 		`{"cap": 4, "active": [`+strconv.Quote(underP0)+`], "waiting": [], "blocked": [{"issue": `+strconv.Quote(blocked)+
-			`, "blockedBy": [`+strconv.Quote(orgIssueKey(t, f, orgPrivateP0Title))+`, `+strconv.Quote(orgUnheldBlocker)+`]}]}`, at)
+			`, "blockedBy": [`+strconv.Quote(orgIssueKey(t, f, orgPrivateP0Title))+`, `+strconv.Quote(orgUnheldBlocker)+`, `+
+			strconv.Quote(orgHiddenUnheldBlocker)+`]}]}`, at)
 	seedLegionRead(t, f.rig.database, sightSeen, time.Now().UTC(), "")
 }
 
@@ -633,7 +636,8 @@ func seedSeenTreeAndBoard(t *testing.T, f *sightFixture) {
 // sightControl, and no priority and no source to sightOutsider, whom each read of SEEN otherwise
 // serves, and the tree names no parent of the issue to the outsider either. The board's card of a
 // SEEN issue blocked on HIDDEN's P0 issue names that blocker, in its blockers, needs and waiting
-// lists, to the control alone, and a blocker key no issue holds to both.
+// lists, to the control alone, as it does a key of HIDDEN's that no issue holds, and a key of
+// SEEN's that no issue holds to both.
 //
 // Controls, each a scratch change that fails the test:
 //   - in priorityFromSeen, return resolved, from first: the tree, board and merge bot subtests
@@ -643,6 +647,11 @@ func seedSeenTreeAndBoard(t *testing.T, f *sightFixture) {
 //   - in legionBoardCardsSeen, make seenKeys return keys as they are: the blockers subtest fails
 //     at "the board's card of SEEN-... names the outsider the blockers [HIDDEN-... SEEN-9999],
 //     want no HIDDEN-...";
+//   - in issueKeysHiddenFrom, write `false` for the else arm's `exists (...)`: the blockers subtest
+//     fails at "the board's card of SEEN-... names the outsider the blockers [SEEN-9999
+//     HIDDEN-9999], want no HIDDEN-9999";
+//   - in admissionBlocksSeen, return nil first: the admission blocks subtest fails at "SEEN's
+//     admission block to the outsider holds \"HIDDEN\"";
 //   - in holdMergeBotPrioritySources, return nil first: the merge bot subtest fails.
 func TestAPriorityFromAnIssueTheCallerDoesNotSeeAnswersNoneOnEveryReader(t *testing.T) {
 	t.Parallel()
@@ -719,20 +728,55 @@ func TestAPriorityFromAnIssueTheCallerDoesNotSeeAnswersNoneOnEveryReader(t *test
 				t.Fatalf("GET SEEN's board as %s answered %d %s", login, response.Code, response.Body.String())
 			}
 			card := legionCard(t, decodeBody[legionBoardResponse](t, response), blocked)
-			if login == sightControl && !slices.Contains(card.BlockedBy, p0) {
-				t.Errorf("the board's card of %s names the control the blockers %v, want %s among them", blocked, card.BlockedBy, p0)
+			if login == sightControl && (!slices.Contains(card.BlockedBy, p0) || !slices.Contains(card.BlockedBy, orgHiddenUnheldBlocker)) {
+				t.Errorf("the board's card of %s names the control the blockers %v, want %s and %s among them", blocked, card.BlockedBy, p0, orgHiddenUnheldBlocker)
 			}
 			lists := map[string][]string{"blockers": card.BlockedBy, "needs": card.Needs}
 			if card.Waiting != nil {
 				lists["waiting blockers"], lists["waiting needs"] = card.Waiting.BlockedBy, card.Waiting.Needs
 			}
 			for what, keys := range lists {
-				if login == sightOutsider && slices.Contains(keys, p0) {
-					t.Errorf("the board's card of %s names the outsider the %s %v, want no %s", blocked, what, keys, p0)
+				for _, hidden := range []string{p0, orgHiddenUnheldBlocker} {
+					if login == sightOutsider && slices.Contains(keys, hidden) {
+						t.Errorf("the board's card of %s names the outsider the %s %v, want no %s", blocked, what, keys, hidden)
+					}
 				}
 			}
 			if !slices.Contains(card.BlockedBy, orgUnheldBlocker) {
 				t.Errorf("the board's card of %s names %s the blockers %v, want %s, which no issue holds, kept", blocked, login, card.BlockedBy, orgUnheldBlocker)
+			}
+		}
+	})
+
+	t.Run("the admission blocks", func(t *testing.T) {
+		blocked := orgIssueKey(t, f, orgSeenBlockedTitle)
+		for _, login := range []string{sightControl, sightOutsider} {
+			response := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/legion/admission-blocks", nil, login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET the admission blocks as %s answered %d %s", login, response.Code, response.Body.String())
+			}
+			var seen *legion.AdmissionBlock
+			for _, block := range decodeBody[legionAdmissionBlocksResponse](t, response).Projects {
+				if block.Project == sightSeen {
+					seen = &block
+				}
+			}
+			if seen == nil || seen.Admission == nil {
+				t.Fatalf("the admission blocks name the %s no block of SEEN: %s", login, response.Body.String())
+			}
+			index := slices.IndexFunc(seen.Admission.Blocked, func(entry legion.BlockedIssue) bool { return entry.Issue == blocked })
+			if index < 0 {
+				t.Fatalf("SEEN's admission block names the %s no blocked entry of %s: %+v", login, blocked, seen.Admission.Blocked)
+			}
+			blockers := seen.Admission.Blocked[index].BlockedBy
+			if login == sightControl && (!slices.Contains(blockers, p0) || !slices.Contains(blockers, orgHiddenUnheldBlocker)) {
+				t.Errorf("SEEN's admission block names the control the blockers %v of %s, want %s and %s among them", blockers, blocked, p0, orgHiddenUnheldBlocker)
+			}
+			if login == sightOutsider {
+				requireOrgTexts(t, "SEEN's admission block to the outsider", response.Body.String(), false, orgHiddenTexts(f)...)
+			}
+			if !slices.Contains(blockers, orgUnheldBlocker) {
+				t.Errorf("SEEN's admission block names the %s the blockers %v of %s, want %s, which no issue holds, kept", login, blockers, blocked, orgUnheldBlocker)
 			}
 		}
 	})
@@ -941,12 +985,14 @@ func TestASessionGroupWriteChangesNoMembershipOfASessionTheCallerDoesNotSee(t *t
 }
 
 // TestAWriterThatIsASessionTheCallerDoesNotSeeAnswersBlank: where HIDDEN's session made the idle
-// priority, wrote each of its acts, and created and last edited a group holding a session of
-// HIDDEN's and one of SEEN's, sightOutsider reads the priority, its acts and the group, each with
-// that writer blank (model.Actor{}), and sightControl reads HIDDEN's session as the writer of each.
+// priority, wrote each of its acts, claimed a SEEN issue in flight under no priority, and created
+// and last edited a group holding a session of HIDDEN's and one of SEEN's, sightOutsider reads each
+// of those rows with that writer blank (model.Actor{}) and sightControl reads HIDDEN's session as
+// the writer: the priority list's maker and its fault row's claimer, the history's acts, the
+// timeline's group and an edit's answer, and a priority edit's answer.
 //
-// Control: in actorsSeenBy, return nil first: the test fails at "the idle priority's made_by
-// answers the outsider session-...".
+// Control: in actorsSeenBy, return nil first: every subtest fails, the first at "the idle
+// priority's made_by answers the outsider session session-...".
 func TestAWriterThatIsASessionTheCallerDoesNotSeeAnswersBlank(t *testing.T) {
 	t.Parallel()
 	f := newOrgSightFixture(t)
@@ -955,44 +1001,83 @@ func TestAWriterThatIsASessionTheCallerDoesNotSeeAnswersBlank(t *testing.T) {
 	if mixed.status != http.StatusCreated {
 		t.Fatalf("the control's create of a mixed group answered %d %s", mixed.status, mixed.body)
 	}
+	claimed := seedPriorityIssue(t, f.rig.handler, sightSeen, "Seen work HIDDEN's session claimed", "in_progress", "", nil)
 	writer := `{"kind":"session","id":"` + f.hiddenSession + `"}`
 	seedExec(t, f.rig.database, "make the idle priority HIDDEN's session's", `update priority_nodes set made_by = $1::jsonb where id = $2`, writer, orgIdlePriority)
 	seedExec(t, f.rig.database, "write the idle priority's acts as HIDDEN's session", `update priority_tuples set who = $1::jsonb where from_id = $2 or to_id = $2`,
 		writer, orgIdlePriority)
 	seedExec(t, f.rig.database, "write the mixed group as HIDDEN's session", `update delivery_session_groups set created_by = $1::jsonb, updated_by = $1::jsonb where id = $2::uuid`,
 		writer, mixed.group.ID)
-
-	for _, login := range []string{sightControl, sightOutsider} {
-		want := model.Actor{}
+	seedExec(t, f.rig.database, "claim SEEN's issue as HIDDEN's session", `update issues set claimed_by = $1::jsonb, claimed_at = now() where key = $2`,
+		writer, claimed)
+	logins := []string{sightControl, sightOutsider}
+	// writtenBy is whether actor is what login reads of HIDDEN's session's writes.
+	writtenBy := func(login string, actor model.Actor) bool {
 		if login == sightControl {
-			want = model.Actor{Kind: "session", ID: f.hiddenSession}
+			return actor.Kind == "session" && actor.ID == f.hiddenSession
 		}
-		writtenBy := func(actor model.Actor) bool { return actor.Kind == want.Kind && actor.ID == want.ID }
-		if made := priorityRow(t, orgPriorities(t, f, "", login), orgIdlePriority).MadeBy; !writtenBy(made) {
-			t.Errorf("the idle priority's made_by answers the %s %s %s, want %q", login, made.Kind, made.ID, want.ID)
-		}
-		response := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/priorities/"+orgIdlePriority+"/history", nil, login)
-		acts := decodeBody[[]model.PriorityAct](t, response)
-		if len(acts) == 0 {
-			t.Fatalf("the idle priority's history answers the %s no act: %s", login, response.Body.String())
-		}
-		for _, act := range acts {
-			if !writtenBy(act.Actor) {
-				t.Errorf("the idle priority's %s act answers the %s the writer %s %s, want %q", act.Field, login, act.Actor.Kind, act.Actor.ID, want.ID)
-			}
-		}
-		timeline := orgTimeline(t, f, "/api/v1/delivery/timeline", login)
-		index := slices.IndexFunc(timeline.SessionGroups, func(group delivery.SessionGroup) bool { return group.ID == mixed.group.ID })
-		if index < 0 {
-			t.Fatalf("the timeline lists the %s no mixed group", login)
-		}
-		edited := orgGroupWrite(t, f, http.MethodPatch, orgGroups+"/"+mixed.group.ID, map[string]any{}, login)
-		for what, group := range map[string]delivery.SessionGroup{"the timeline's": timeline.SessionGroups[index], "an edit's answer's": edited.group} {
-			if !writtenBy(group.CreatedBy) || !writtenBy(group.UpdatedBy) {
-				t.Errorf("%s mixed group answers the %s the writers %+v and %+v, want %q", what, login, group.CreatedBy, group.UpdatedBy, want.ID)
-			}
-		}
+		return actor.Kind == "" && actor.ID == ""
 	}
+
+	t.Run("the priority list", func(t *testing.T) {
+		for _, login := range logins {
+			body := orgPriorities(t, f, "", login)
+			if made := priorityRow(t, body, orgIdlePriority).MadeBy; !writtenBy(login, made) {
+				t.Errorf("the idle priority's made_by answers the %s %s %s", login, made.Kind, made.ID)
+			}
+			index := slices.IndexFunc(body.WorkUnderNoPriority.Issues, func(issue model.PriorityIssue) bool { return issue.Key == claimed })
+			if index < 0 {
+				t.Fatalf("the work under no priority lists the %s no %s: %+v", login, claimed, body.WorkUnderNoPriority.Issues)
+			}
+			if claim := body.WorkUnderNoPriority.Issues[index].Claim; claim == nil || !writtenBy(login, claim.Actor) {
+				t.Errorf("the claim of %s answers the %s %+v", claimed, login, claim)
+			}
+		}
+	})
+
+	t.Run("the priority history", func(t *testing.T) {
+		for _, login := range logins {
+			response := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/priorities/"+orgIdlePriority+"/history", nil, login)
+			acts := decodeBody[[]model.PriorityAct](t, response)
+			if len(acts) == 0 {
+				t.Fatalf("the idle priority's history answers the %s no act: %s", login, response.Body.String())
+			}
+			for _, act := range acts {
+				if !writtenBy(login, act.Actor) {
+					t.Errorf("the idle priority's %s act answers the %s the writer %s %s", act.Field, login, act.Actor.Kind, act.Actor.ID)
+				}
+			}
+		}
+	})
+
+	t.Run("the session group", func(t *testing.T) {
+		for _, login := range logins {
+			timeline := orgTimeline(t, f, "/api/v1/delivery/timeline", login)
+			index := slices.IndexFunc(timeline.SessionGroups, func(group delivery.SessionGroup) bool { return group.ID == mixed.group.ID })
+			if index < 0 {
+				t.Fatalf("the timeline lists the %s no mixed group", login)
+			}
+			edited := orgGroupWrite(t, f, http.MethodPatch, orgGroups+"/"+mixed.group.ID, map[string]any{}, login)
+			for what, group := range map[string]delivery.SessionGroup{"the timeline's": timeline.SessionGroups[index], "an edit's answer's": edited.group} {
+				if !writtenBy(login, group.CreatedBy) || !writtenBy(login, group.UpdatedBy) {
+					t.Errorf("%s mixed group answers the %s the writers %+v and %+v", what, login, group.CreatedBy, group.UpdatedBy)
+				}
+			}
+		}
+	})
+
+	t.Run("a priority edit's answer", func(t *testing.T) {
+		for _, login := range logins {
+			response := dispatchRequest(t, f.rig.handler, http.MethodPatch, "/api/v1/priorities/"+orgIdlePriority,
+				map[string]any{"title": "Work nobody advances, as " + login + " names it"}, login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("the %s's edit of the idle priority answered %d %s", login, response.Code, response.Body.String())
+			}
+			if made := decodeBody[displaymodel.Priority](t, response).MadeBy; !writtenBy(login, made) {
+				t.Errorf("the idle priority's made_by answers the %s's edit %s %s", login, made.Kind, made.ID)
+			}
+		}
+	})
 }
 
 // deliveryGroupAnswer is one group write's answer: its status and body, the group a success
