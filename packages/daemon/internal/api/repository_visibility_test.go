@@ -72,3 +72,31 @@ func TestRepositoryVisibilityRequiresCurrentLaunch(t *testing.T) {
 		t.Errorf("failed read: status %d, log %q; want 503 and logged cause", res.Code, h.serverLog.String())
 	}
 }
+
+// A retired claim's current boot token is refused CLAIM_RETIRED on both boot-token routes, and the
+// sentence names what was refused: the turn outcome's report, the visibility route's read.
+func TestARetiredClaimsRefusalNamesTheBootTokenOperation(t *testing.T) {
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	h.registered(boot, "ses_implementer")
+	h.retire(token)
+	h.evict(token)
+	report, _ := h.turnOutcome(claim.TurnOutcomeRequest{BootToken: boot, Generation: 1, Sequence: 1, Outcome: claim.TurnClean})
+	if got := refused(t, report, http.StatusConflict, "CLAIM_RETIRED"); got != "the claim is retired; the report was not recorded" {
+		t.Errorf("turn outcome refusal = %q, want the report's words", got)
+	}
+	h.serveWith(Options{
+		Supervisor: h.supervisor,
+		BootTokens: h.tokens,
+		Served:     func(ghrepo.Repository) bool { return true },
+		RepositoryVisibility: func(context.Context, ghrepo.Repository) (string, time.Time, error) {
+			t.Error("a retired claim's request read GitHub")
+			return "public", time.Now(), nil
+		},
+	})
+	read := h.requestUnsettled(http.MethodPost, "/legion/v1/repositories/visibility",
+		RepositoryVisibilityRequest{BootToken: boot, Generation: 1, Repository: "acme/widgets"}, nil)
+	if got := refused(t, read, http.StatusConflict, "CLAIM_RETIRED"); got != "the claim is retired; the read was refused" {
+		t.Errorf("repository visibility refusal = %q, want the read's words", got)
+	}
+}

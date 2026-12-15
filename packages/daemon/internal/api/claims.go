@@ -420,7 +420,7 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 	if caller, named := req.Caller(); named {
 		switch caller := caller.(type) {
 		case claim.BootCaller:
-			return s.claimByBootToken(w, r, caller, req.Generation, "turn outcome")
+			return s.claimByBootToken(w, r, caller, req.Generation, bootTurnOutcome)
 		case claim.AgentCaller:
 			return s.turnOutcomeBySecret(w, r, caller)
 		}
@@ -443,12 +443,14 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 // the report) or not (the stored claim is read). A token of an earlier launch is refused
 // InvalidBootToken; a report for another generation is refused StaleGeneration while the machine
 // is held and InvalidBootToken once it is not. The visibility route uses the same check so a
-// stale pane cannot read through the newer launch.
-func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64, operation string) (claim.Token, *supervise.Machine, bool) {
+// stale pane cannot read through the newer launch; its retired claim's 409 says the read was
+// refused rather than that a report was not recorded (bootOperation.retiredRefusal).
+func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64, operation bootOperation) (claim.Token, *supervise.Machine, bool) {
+	name := string(operation)
 	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
 	if err != nil {
-		s.log.Error("api: resolve a "+operation+"'s boot token", "error", err)
-		s.refuse(w, r, http.StatusInternalServerError, operation+" failed: the daemon could not resolve the boot token")
+		s.log.Error("api: resolve a "+name+"'s boot token", "error", err)
+		s.refuse(w, r, http.StatusInternalServerError, name+" failed: the daemon could not resolve the boot token")
 		return "", nil, false
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)
@@ -458,12 +460,12 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 	}
 	if !supervised {
 		if generation == launch.Generation {
-			c, _, found, read := s.claimWithoutSecret(w, r, launch.Claim, "a "+operation, "the "+operation)
+			c, _, found, read := s.claimWithoutSecret(w, r, launch.Claim, "a "+name, "the "+name)
 			if !read {
 				return "", nil, false
 			}
 			if found && c.State == supervise.StateRetired && c.Generation == launch.Generation {
-				s.refuseRetiredReport(w, r)
+				s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
 				return "", nil, false
 			}
 		}
@@ -471,7 +473,7 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		return "", nil, false
 	}
 	if generation != launch.Generation {
-		s.log.Warn("api: refused a "+operation+" reported for another generation", "claim", launch.Claim,
+		s.log.Warn("api: refused a "+name+" reported for another generation", "claim", launch.Claim,
 			"launch", launch.Generation, "reported", generation)
 		s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
 		return "", nil, false

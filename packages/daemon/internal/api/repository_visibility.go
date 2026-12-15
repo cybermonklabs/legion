@@ -31,7 +31,7 @@ func (s *server) repositoryVisibility(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
-	if _, _, ok := s.claimByBootToken(w, r, claim.BootCaller{BootToken: req.BootToken}, req.Generation, "repository visibility"); !ok {
+	if _, _, ok := s.claimByBootToken(w, r, claim.BootCaller{BootToken: req.BootToken}, req.Generation, bootRepositoryVisibility); !ok {
 		return
 	}
 	repo, err := ghrepo.Parse("repository", req.Repository)
