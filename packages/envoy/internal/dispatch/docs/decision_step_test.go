@@ -153,6 +153,7 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 }
 
 func TestDecisionStepRunRefusesNonpositiveInterval(t *testing.T) {
+	t.Parallel()
 	for _, interval := range []time.Duration{0, -time.Nanosecond} {
 		t.Run(interval.String(), func(t *testing.T) {
 			defer func() {
