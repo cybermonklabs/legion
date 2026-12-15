@@ -1370,9 +1370,9 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	}
 	// While the project is paused, a claim whose machine was deciding at the read of the claims
 	// gives this replacement up, whatever the round's bound, as a replacement by issue gives itself
-	// up for any machine in a decision (issuePodKept). The decision can be the pause's own stop of
-	// that claim (supervise's suspendNow), which stops the claim's process first and writes the
-	// claim after (supervise.Deps.PauseStopped), so the claim read above can still show the
+	// up for any machine in a decision (issuePodKept). The decision can be the pause's own end of
+	// that claim's session (supervise.RequestEnd), which stops the claim's process first and writes
+	// the claim after, so the claim read above can still show the
 	// process this replacement would read the workspace through. The bound does not step over it:
 	// the pause keeps the pod so that a round past its bound does not take a pod that holds the work
 	// of a role the pause stopped. The flag is the one every machine reads

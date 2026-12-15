@@ -36,7 +36,7 @@ import (
 // (StopLeftTree), a leaving issue's close (leave), a lingering tree's member suspend
 // (beginLinger) and the close of that tree at its linger's expiry (closeTreeRows, through
 // lingerExpired), each over everyClaim/claimTargets; the start of each suspended owner of an
-// unfinished phase by the boot's resume by rule (booted, over suspendedPhaseOwners' read of the
+// unfinished phase by the boot's resume by rule (booted, over queuedPhaseOwners' read of the
 // stored suspended claims, suspendedRuns); the review cap's prompts to every worker of its task
 // (capAgents); and the target claimTargets gives a role whose step's worker is no stored claim yet
 // (its second loop, RoleWorker), driven through Engine.suspend. A row's control narrows that walk's
@@ -59,7 +59,7 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"leave names the second claim of a role of a leaving issue in its suspend row", leaveReachesSecondClaim},
 		{"beginLinger names the second claim of a role of a lingering tree's member in its suspend row", beginLingerReachesSecondClaim},
 		{"closeTreeRows names the second claim of a role of a lingering tree's member in its tree_close row", lingerCloseReachesSecondClaim},
-		{"suspendedPhaseOwners starts the second claim that works a suspended owner's step", suspendedOwnerReachesSecondClaim},
+		{"queuedPhaseOwners starts the second claim that works a suspended owner's step", suspendedOwnerReachesSecondClaim},
 		{"capAgents prompts the second claim of a role once across its task's steps", capPromptReachesSecondClaim},
 		{"claimTargets names the second claim that works a role's step before any claim of it is stored", claimTargetsFallbackReachesSecondClaim},
 	} {
@@ -507,7 +507,7 @@ func seedTwoImplementerClaims(t *testing.T, pool *pgxpool.Pool, engine *Engine, 
 	for _, token := range []claim.Token{own, second} {
 		if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'suspended', 0, 0, 0, 0)`,
+			values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'queued', 0, 0, 0, 0)`,
 			string(token), issue.Tree, issue.Key, int64(issue.Generation)); err != nil {
 			t.Fatalf("seed the claim %s: %v", token, err)
 		}
@@ -649,7 +649,7 @@ func lingerCloseReachesSecondClaim(t *testing.T) {
 // role works — the step's open run is that agent's claim — beside the role's own claim, which
 // works no step, both stored suspended, and applies the boot's resume by rule of a claim the daemon
 // suspended (booted), which starts the suspended owners of the project's unfinished phases in
-// running trees (suspendedPhaseOwners, whose read of the stored suspended claims by token is
+// running trees (queuedPhaseOwners, whose read of the stored suspended claims by token is
 // suspendedRuns'). It must queue one rule resume naming the second claim and no start of the role's
 // own claim. A read of the suspended claims narrowed to the role's own token answers no suspended
 // owner of the step, so the boot starts no numbered agent, which stays suspended with its step's
@@ -686,7 +686,7 @@ func suspendedOwnerReachesSecondClaim(t *testing.T) {
 				}
 			}
 			if len(named) != 1 || named[0].Role != tc.role || !named[0].RuleResume {
-				t.Fatalf("%s queued the starts %+v naming the second claim %s, want one rule resume of the %s: suspendedPhaseOwners must reach the stored suspended claim that works the step",
+				t.Fatalf("%s queued the starts %+v naming the second claim %s, want one rule resume of the %s: queuedPhaseOwners must reach the stored suspended claim that works the step",
 					tc.name, named, second, tc.role)
 			}
 			if len(ownStarts) != 0 {
@@ -743,7 +743,7 @@ func claimTargetsFallbackReachesSecondClaim(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'suspended', 0, 0, 0, 0)`,
+		values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'queued', 0, 0, 0, 0)`,
 		string(own), issue.Tree, issue.Key, int64(issue.Generation)); err != nil {
 		t.Fatalf("seed the own claim %s: %v", own, err)
 	}

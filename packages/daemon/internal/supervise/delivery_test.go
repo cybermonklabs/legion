@@ -203,8 +203,8 @@ func TestAClaimServingARetroKeepsItAcrossARestartAndARelaunchOfItsSession(t *tes
 	}
 
 	before := h.generation()
-	h.must(RequestSuspend{Claim: testToken, Reason: "the issue left the workflow", By: SuspendedByDaemon})
-	h.must(RequestRuleResume{Claim: testToken, Reason: "a wake for the retro's finding"})
+	h.must(RequestEnd{Claim: testToken, Reason: "the issue left the workflow"})
+	h.must(RequestSpawn{Claim: testToken})
 	h.wantCalls("Resume", 1)
 	h.relaunched()
 	if h.generation() == before {
@@ -1837,10 +1837,10 @@ func TestASuspensionWhileTheSendIsInFlightKeepsTheTaskOwed(t *testing.T) {
 		}
 	}
 
-	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); err != nil {
+	if err := h.m.Handle(h.ctx, RequestEnd{Claim: testToken}); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	if p := h.claim().Pending; p == nil || p.ID != id || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("after the suspension the claim holds %+v, want %s owed and unconfirmed", p, id)
 	}
@@ -1872,12 +1872,12 @@ func TestASuspensionsTakeBackOfAConfirmationIsOneWriteWithTheClaim(t *testing.T)
 	}
 	h.store.fail("PutDelivery", errBoom)
 
-	_ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
+	_ = h.m.Handle(h.ctx, RequestEnd{Claim: testToken})
 
 	wantNoSuspendedConfirmed := func(after string) {
 		t.Helper()
 		stored := h.store.load(h.token)
-		if stored.State == StateSuspended && stored.Pending != nil && !stored.Pending.ConfirmedAt.IsZero() {
+		if stored.State == StateQueued && stored.Pending != nil && !stored.Pending.ConfirmedAt.IsZero() {
 			t.Fatalf("after %s the store holds the claim suspended beside %+v, a delivery still confirmed: the take-back was not written with the claim", after, stored.Pending)
 		}
 	}
@@ -1922,7 +1922,7 @@ func TestAPromptsResultEndsTheDoubtItsSendInFlightLeft(t *testing.T) {
 		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 
-	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); err != nil {
+	if err := h.m.Handle(h.ctx, RequestEnd{Claim: testToken}); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
 	gated.release <- struct{}{}
@@ -2661,8 +2661,8 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "look at the tree"})
 	h.wantPrompts(0)
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
-	h.wantState(StateSuspended)
+	h.must(RequestEnd{Claim: testToken})
+	h.wantState(StateQueued)
 
 	if pending := h.pending(); pending.Task != "look at the tree" {
 		t.Fatalf("pending across the suspension = %+v, want the operator's task kept", pending)
@@ -2671,7 +2671,7 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 		t.Fatalf("stored delivery across the suspension = %+v (%v), want the operator's task kept", stored, ok)
 	}
 
-	h.must(RequestResume{Claim: testToken, By: AskedByOperator})
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 	h.reach(StateReady)
 
 	if sent := h.wantPrompts(1)[0]; sent.Message != "look at the tree" {

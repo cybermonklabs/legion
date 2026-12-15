@@ -371,8 +371,8 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 	}
 	for _, agent := range []supervise.Claim{architect, working} {
 		stopped := rig.machine(doorChild, agent.Role).Claim()
-		if stopped.State != supervise.StateSuspended || stopped.SuspendedBy != supervise.SuspendedByDaemon || stopped.Session != agent.Session {
-			t.Fatalf("the child's %s after the backlog = %+v, want it stopped by the daemon with its session %s kept", agent.Role, stopped, agent.Session)
+		if stopped.State != supervise.StateQueued || stopped.Session != agent.Session {
+			t.Fatalf("the child's %s after the backlog = %+v, want its session ended and kept (%s) and the claim queued", agent.Role, stopped, agent.Session)
 		}
 	}
 	if ended := pods.endedPods(); !slices.Equal(ended, []string{doorChild}) {
@@ -728,7 +728,7 @@ func TestAFailedBacklogSaveKeepsTheSlotAndShowsWhyUntilASaveSucceeds(t *testing.
 	if !slotHeld(t, rig.pool, doorChild) {
 		t.Fatal("the child gave back its slot while its save fails")
 	}
-	if state := rig.machine(doorChild, claim.RoleArchitect).Claim().State; state == supervise.StateSuspended {
+	if state := rig.machine(doorChild, claim.RoleArchitect).Claim().State; state == supervise.StateQueued {
 		t.Fatal("the child's architect stopped while its work is unsaved")
 	}
 	if ended := pods.endedPods(); len(ended) != 0 {
@@ -833,7 +833,7 @@ func TestALookOfAPausedIssueWaitsForThePauseToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
+	queuedImplementer(t, sup, root)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		handlers: []intake.Handler{&outboxFactHandler{}}, log: quietLogger(), now: time.Now}
 	look := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: check.Role, Generation: root.Generation,
@@ -1100,7 +1100,7 @@ func TestTheOwningArchitectsBacklogOnItsChildIsSetBack(t *testing.T) {
 	if got.Backlog != nil || got.Phase != before.Phase || got.Status != before.Status {
 		t.Fatalf("the child after its owning architect's backlog = %s, %s, pause %+v; want it running as %s, %s", got.Phase, got.Status, got.Backlog, before.Phase, before.Status)
 	}
-	if state := rig.machine(doorChild, claim.RoleArchitect).Claim().State; state == supervise.StateSuspended {
+	if state := rig.machine(doorChild, claim.RoleArchitect).Claim().State; state == supervise.StateQueued {
 		t.Fatal("the owning architect's backlog stopped the child's architect")
 	}
 	told := append(rig.noticesTo(doorChild), rig.noticesTo(doorRoot)...)

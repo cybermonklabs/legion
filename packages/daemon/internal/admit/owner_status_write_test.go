@@ -470,7 +470,7 @@ func TestASubArchitectsDoneOnAnIssueUnderItsOwnStands(t *testing.T) {
 		state supervise.ClaimState
 	}{
 		{name: "its claim running", state: supervise.StateWorking},
-		{name: "its own claim suspended", state: supervise.StateSuspended},
+		{name: "its own claim suspended", state: supervise.StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)

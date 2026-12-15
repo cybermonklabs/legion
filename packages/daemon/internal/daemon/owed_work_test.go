@@ -144,10 +144,10 @@ func TestAnAgentKilledOnAnOpenStepIsRelaunchedAndGetsItsTask(t *testing.T) {
 		if got := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); got != launches {
 			t.Fatalf("the runtime was asked for %d launches after the reviewer's pod went, want none", got-launches)
 		}
-		if c := reviewer.Claim(); c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByDaemon ||
+		if c := reviewer.Claim(); c.State != supervise.StateQueued ||
 			c.Locator != nil || c.Session != "ses-reviewer" {
-			t.Fatalf("the reviewer is %s by %q at %+v on session %q, want suspended by the daemon with no process and its session kept",
-				c.State, c.SuspendedBy, c.Locator, c.Session)
+			t.Fatalf("the reviewer is %s at %+v on session %q, want it queued with no process and its session kept",
+				c.State, c.Locator, c.Session)
 		}
 	})
 }
@@ -227,11 +227,11 @@ func TestAnIdleOwnerWhosePodWentIsRelaunchedAndToldItsAcceptance(t *testing.T) {
 	implementer := r.worker(claim.RoleImplementer)
 	before = r.podEndsFromOutside(implementer)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the implementer suspended after its pod went", func() bool {
-		return claimOf(implementer).State == supervise.StateSuspended
+		return claimOf(implementer).State == supervise.StateQueued
 	})
-	if held := claimOf(implementer); held.SuspendedBy != supervise.SuspendedByDaemon || held.Locator != nil || held.Session == "" {
-		t.Fatalf("the implementer is suspended by %q at %+v on session %q, want suspended by the daemon with no process and its session kept",
-			held.SuspendedBy, held.Locator, held.Session)
+	if held := claimOf(implementer); held.Locator != nil || held.Session == "" {
+		t.Fatalf("the implementer is suspended at %+v on session %q, want it queued with no process and its session kept",
+			held.Locator, held.Session)
 	}
 	if after := r.launchCount(implementer.token, "Spawn") + r.launchCount(implementer.token, "Resume"); after != before {
 		t.Fatalf("the runtime was asked for %d launches of the implementer after its pod went, want none", after-before)

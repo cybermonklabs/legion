@@ -83,10 +83,10 @@ func TestWhenPodsGoOnlyClaimsThatOweWorkAreRelaunchedInTheRankOfTheirIssues(t *t
 
 	h.wantStarts(lowIdle, 0)
 	for whose, c := range map[string]Claim{"machine": h.claimOf(machines[lowIdle]), "store": h.store.load(lowIdle)} {
-		if c.State != StateSuspended || c.SuspendedBy != SuspendedByDaemon || c.Locator != nil ||
+		if c.State != StateQueued || c.Locator != nil ||
 			c.Session != "ses_"+string(lowIdle) || c.SessionFile == "" {
-			t.Fatalf("the %s holds the idle reviewer %s by %q at %+v on session %q, want it suspended by the daemon with no process and its session kept",
-				whose, c.State, c.SuspendedBy, c.Locator, c.Session)
+			t.Fatalf("the %s holds the idle reviewer %s at %+v on session %q, want it queued with no process and its session kept",
+				whose, c.State, c.Locator, c.Session)
 		}
 	}
 	if waiting := machines[lowIdle].View().WakeWaiting; waiting != nil {
@@ -133,9 +133,9 @@ func TestTheBootsReplayOfAnEndFromOutsideRelaunchesOnlyAClaimThatOwesWork(t *tes
 				return
 			}
 			h.wantStarts(token, 0)
-			if got := h.claimOf(m); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || got.Locator != nil || got.Session != c.Session {
-				t.Fatalf("the replay left the claim %s by %q at %+v on session %q, want it suspended by the daemon with no process and its session kept",
-					got.State, got.SuspendedBy, got.Locator, got.Session)
+			if got := h.claimOf(m); got.State != StateQueued || got.Locator != nil || got.Session != c.Session {
+				t.Fatalf("the replay left the claim %s at %+v on session %q, want it queued with no process and its session kept",
+					got.State, got.Locator, got.Session)
 			}
 			if lines := h.logs.lines(owesNothingLine, "claim="+string(token)); len(lines) != 1 {
 				t.Fatalf("the replay wrote %v, want %q once", lines, owesNothingLine)
@@ -196,14 +196,14 @@ func TestAClaimOfAPodThatWentLogsWhetherItIsRelaunched(t *testing.T) {
 func TestAHeldSuspensionEndedFromOutsideItsPodWritesNoContinue(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateWorking)
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestEnd{Claim: testToken}); !errors.Is(err, ErrInTurn) {
 		t.Fatalf("the daemon's suspend mid-turn returned %v, want ErrSuspendHeld", err)
 	}
 
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
 		EndReading: runtime.PodEndNotOurs}})
 
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	if lines := h.logs.lines(continuedFromOutsideLine, "claim="+string(testToken)); len(lines) != 0 {
 		t.Fatalf("the held suspension's end wrote %v, want no line saying the claim is continued", lines)
 	}

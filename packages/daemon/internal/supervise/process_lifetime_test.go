@@ -135,7 +135,7 @@ func TestAStopSpendsAQueuedRestartAndItsProcessLifetime(t *testing.T) {
 		name  string
 		event func(*harness) Event
 	}{
-		{"daemon suspension", func(h *harness) Event { return RequestSuspend{Claim: h.token, By: SuspendedByDaemon} }},
+		{"daemon suspension", func(h *harness) Event { return RequestEnd{Claim: h.token} }},
 		{"operator stop", func(h *harness) Event { return RequestStop{Claim: h.token, By: AskedByOperator} }},
 		{"issue close", func(h *harness) Event { return RequestIssueClose{Claim: h.token} }},
 		{"tree close", func(h *harness) Event { return RequestTreeClose{Claim: h.token} }},
@@ -160,7 +160,7 @@ func TestAStopSpendsAQueuedRestartAndItsProcessLifetime(t *testing.T) {
 
 func TestProcessLifetimeNormalizationFencesOlderWriters(t *testing.T) {
 	t.Parallel()
-	for _, state := range []ClaimState{StateWorking, StateLaunching, StateSuspended, StateFailed, StateRetired} {
+	for _, state := range []ClaimState{StateWorking, StateLaunching, StateQueued, StateFailed, StateRetired} {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
 			c := queuedClaim()

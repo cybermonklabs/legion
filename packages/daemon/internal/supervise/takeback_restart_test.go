@@ -301,10 +301,10 @@ func wantTakeBackPending(h *harness, task string) {
 // store holds the claim suspended, and no carry stands.
 func wantSuspensionWritesTheClaimAlone(h *harness) {
 	h.t.Helper()
-	err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
+	err := h.handle(RequestEnd{Claim: h.token})
 	stored := h.store.load(h.token)
-	if stored.State != StateSuspended || err != nil {
-		h.t.Errorf("suspension returned %v and stored state %s, want nil and %s", err, stored.State, StateSuspended)
+	if stored.State != StateQueued || err != nil {
+		h.t.Errorf("suspension returned %v and stored state %s, want nil and %s", err, stored.State, StateQueued)
 	}
 	h.m.mu.Lock()
 	carry := h.m.carriesPending()

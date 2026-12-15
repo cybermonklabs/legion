@@ -510,7 +510,7 @@ func (r *subArchitectLive) rerunStep() {
 		return got.Phase == phase.Done && got.Status == "icebox" && got.Slot == nil
 	})
 	r.waitClaim(architect, "suspended by the daemon", func(held api.OperatorClaim) bool {
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return held.State == string(supervise.StateQueued)
 	})
 	// The suspension stopped the agent's process, and its shim's connection went with it.
 	r.todoArchitect.end()
@@ -527,7 +527,7 @@ func (r *subArchitectLive) rerunStep() {
 	if suspends != 1 {
 		t.Fatalf("the icebox suspended %s's process %d times, want once", architect, suspends)
 	}
-	r.note("read back: %s is done; %s is %s by %s with its session %s kept, its process suspended once", d, architect, suspended.State, suspended.SuspendedBy, suspended.Session)
+	r.note("read back: %s is done; %s is %s with its session %s kept, its process suspended once", d, architect, suspended.State, suspended.Session)
 
 	mark = len(r.rt.Calls())
 	if status, failure := r.rerun(r.root, d); status != http.StatusOK {

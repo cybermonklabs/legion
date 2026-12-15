@@ -213,7 +213,7 @@ func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 const measuredSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA-' || i, r.role, 1,
-	'ses-l' || n, '', (array['working', 'idle', 'suspended', 'launching', 'ready'])[n % 5 + 1],
+	'ses-l' || n, '', (array['working', 'idle', 'queued', 'launching', 'ready'])[n % 5 + 1],
 	md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
 	md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1
 from generate_series(0, 25199) as n,
@@ -240,7 +240,7 @@ select token, project, tree, issue, role, generation, session, session_file, sta
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation
 from (
 	select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA-' || i, r.role, 1,
-		'ses-l' || n, '', (array['working', 'idle', 'suspended', 'launching', 'ready'])[n % 5 + 1],
+		'ses-l' || n, '', (array['working', 'idle', 'queued', 'launching', 'ready'])[n % 5 + 1],
 		md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
 		md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1, (n + 0.5) / 25200
 	from generate_series(0, 25199) as n,

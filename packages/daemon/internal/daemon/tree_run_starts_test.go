@@ -45,7 +45,7 @@ func (r *newsReconcileRig) rootArchitectOwedItsSummary() {
 	r.t.Helper()
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.told(reconcileRoot, record.AudienceArchitect, 4)
-	token := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 2)
+	token := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 2)
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleArchitect, Claim: token, Entry: 2,
 			EntryTask: "Carry the tree on.", EntryRaisedAt: time.Now().UTC()})
@@ -79,7 +79,7 @@ func TestARootArchitectsNewsOnlyStartReachesItOnTheTreesRunAfterItsRootsNextChan
 	if got := startsTo(starts); len(got) != 1 || got[0] != reconcileRoot+"/architect@" {
 		t.Fatalf("the news-only starts = %v, want the root architect's one", startsAt(starts))
 	}
-	machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 2)
+	machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 2)
 	logs, log := watchedLog()
 	r.runner.log = log
 	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {

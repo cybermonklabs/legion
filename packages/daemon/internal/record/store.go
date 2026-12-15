@@ -5964,8 +5964,8 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 // roleHoldingStates are the claim states whose session holds its role: each state
 // supervise.HoldsRole answers true for, derived from that one rule over every state the supervise
 // package declares, which are every value the claims table's check allows, so no statement spells
-// the rule again and a state added there is read here with nothing added. A failed, retired or
-// suspended claim holds none.
+// the rule again and a state added there is read here with nothing added. A failed or retired
+// claim holds none.
 var roleHoldingStates = roleHoldingStatesOf()
 
 func roleHoldingStatesOf() []string {
@@ -5997,9 +5997,8 @@ type RoleHolder struct {
 // HoldSessions, plan E's t-e-54), and none of those names is one no hold can cover
 // (supervise.UnholdableNames). Every session a registration records is held first, and the boot
 // holds every recorded name no row held before any machine exists. So a claim that holds its role
-// is left out only where it records a session it does not hold, which the boot suspends: a
-// name two claims recorded under a daemon from before the hold, or one past the bound, while that
-// claim's suspension waits for the end of its turn, or after a suspension the runtime refused.
+// is left out only where it records a session it does not hold, which the boot fails: a
+// name two claims recorded under a daemon from before the hold, or one past the bound.
 // Published, such a session would name the claim's role as the holder of another claim's session,
 // or of one no claim holds. The names are the supervise package's one rule, read here rather than
 // spelled again in SQL, and the holds of an issue's few claims are read in one statement.
@@ -7782,7 +7781,7 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 // which the admission pass reads of every root it weighs (admit's architectStalls).
 func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(claim.Token, *RoleClaim)) error {
 	rows, err := tx.Query(ctx, `select c.token, c.state, c.generation,
-		c.tree, c.suspended_by, c.last_start_row, c.retired_at_write_mark, c.role, c.given_entry, c.role_entries,
+		c.tree, c.last_start_row, c.retired_at_write_mark, c.role, c.given_entry, c.role_entries,
 		c.last_ready, c.handshake_entry, c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at,
 		c.update_round, c.step_at, c.turn_started_at,
 		c.activity_at, c.activity_background, c.activity_next_reminder_at,
@@ -7825,7 +7824,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		// a claim that served no look has none, and the zero time left in its look is what says so.
 		var servingOpened *time.Time
 		var servingRetro, taskRetro uint64
-		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
+		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.LastStartRow, &held.RetiredAtWriteMark,
 			&held.Role, &held.GivenEntry, &roleEntries, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder,
 			&servingRetro, &held.ServingCheckLook.Look, &servingOpened,

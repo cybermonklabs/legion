@@ -259,9 +259,8 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 		// records no process, launching at its generation (waitOnMachine). Its pod was never
 		// released, so no wake of it is open, and the resume is no start row and gives no task.
 		{name: "a claim its root's exit suspended, a paced wake moved to launching, holding no task", seed: func(r *onItsWayRig) (string, time.Time) {
-			moved := r.moved(claim.RoleArchitect, supervise.StateSuspended, func(c *supervise.Claim) {
+			moved := r.moved(claim.RoleArchitect, supervise.StateQueued, func(c *supervise.Claim) {
 				turnEndedAt(r.before(70 * time.Minute))(c)
-				c.SuspendedBy = supervise.SuspendedByExit
 			}, supervise.StateLaunching, func(c *supervise.Claim) {
 				turnEndedAt(r.before(70 * time.Minute))(c)
 				c.Locator = nil

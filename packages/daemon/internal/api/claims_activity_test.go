@@ -102,7 +102,7 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	if err := m.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
 		t.Fatalf("close claim: %v", err)
 	}
-	if got := h.stored(token); got.State != supervise.StateRetired || len(got.CapabilityHash) != 0 {
+	if got := h.stored(token); got.State != supervise.StateQueued || len(got.CapabilityHash) != 0 {
 		t.Fatalf("claim after close = %+v, want retired without a capability", got)
 	}
 	report := claim.ActivityRequest{
@@ -143,7 +143,7 @@ func TestClaimActivityWhenRetirementIsOwedNamesTheRetiredClaim(t *testing.T) {
 		string(token), string(before.State), before.CapabilityHash); err != nil {
 		t.Fatalf("restore the row's pre-retirement state: %v", err)
 	}
-	if got := m.Claim(); got.State != supervise.StateRetired || len(got.CapabilityHash) != 0 {
+	if got := m.Claim(); got.State != supervise.StateQueued || len(got.CapabilityHash) != 0 {
 		t.Fatalf("machine = %+v, want retired without a capability", got)
 	}
 	if got := h.stored(token); got.State != before.State {

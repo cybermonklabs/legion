@@ -73,9 +73,9 @@ func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 				working := c0
 				working.State = supervise.StateWorking
 				requireHOT(t, ctx, tx, "the move from ready to working", c.hot, func() error { return st.PutClaim(ctx, working) })
-				suspended := working
-				suspended.State, suspended.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByDaemon
-				requireHOT(t, ctx, tx, "the move from working to suspended", c.hot, func() error { return st.PutClaim(ctx, suspended) })
+				ended := working
+				ended.State = supervise.StateQueued
+				requireHOT(t, ctx, tx, "the move from working to queued", c.hot, func() error { return st.PutClaim(ctx, ended) })
 				if c.index != "" {
 					return nil
 				}
@@ -83,7 +83,7 @@ func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 					_, err := st.PutClaimStep(ctx, c0.Token, supervise.StepRecord{At: time.Now(), Tool: "bash", CallID: "call-1", StartedAt: time.Now()})
 					return err
 				})
-				again := suspended
+				again := ended
 				requireHOT(t, ctx, tx, "the same session registered again", true, func() error { return st.PutClaim(ctx, again) })
 				return nil
 			}); err != nil {
@@ -146,12 +146,12 @@ func TestALongSessionsWholeRowWriteStaysHOT(t *testing.T) {
 				t.Fatal("the claim's long text is stored inline: the case holds nothing")
 			}
 			if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-				suspended := stored
-				suspended.State, suspended.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByDaemon
-				requireHOT(t, ctx, tx, "the suspension", true, func() error { return st.PutClaim(ctx, suspended) })
-				working := suspended
-				working.State, working.SuspendedBy = supervise.StateWorking, ""
-				requireHOT(t, ctx, tx, "the resume", true, func() error { return st.PutClaim(ctx, working) })
+				ended := stored
+				ended.State = supervise.StateQueued
+				requireHOT(t, ctx, tx, "the end of the session", true, func() error { return st.PutClaim(ctx, ended) })
+				working := ended
+				working.State = supervise.StateWorking
+				requireHOT(t, ctx, tx, "the start", true, func() error { return st.PutClaim(ctx, working) })
 				requireHOT(t, ctx, tx, "the same text written as a new datum", false, func() error {
 					_, err := tx.Exec(ctx, c.control, c.controlArgs(stored)...)
 					return err
@@ -253,7 +253,7 @@ func TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites(t *testing.T) {
 		"create index planted_key on claims (state)",
 		"create index planted_include on claims (token) include (updated_at)",
 		"create index planted_predicate on claims (project) where state <> 'retired'",
-		"create index planted_expression on claims ((suspended_by || ''))",
+		"create index planted_expression on claims ((session || ''))",
 	} {
 		tx, err := st.pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {

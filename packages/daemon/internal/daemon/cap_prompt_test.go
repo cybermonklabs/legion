@@ -63,7 +63,7 @@ func TestTheCapPromptReachesASuspendedRole(t *testing.T) {
 	}
 	seedEntryRun(t, pool, "LEGION-208", claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review this change"}, time.Time{})
 	seedReviewerSession(t, pool, "LEGION", "LEGION-208", "ses-reviewer")
-	tester := recordedSuspendedClaim(t, runner, claim.RoleTester)
+	tester := recordedQueuedClaim(t, runner, claim.RoleTester)
 	testerTopic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
 	publisher.setAbsent(testerTopic)
 
@@ -104,8 +104,8 @@ func TestTheCapPromptReachesASuspendedRole(t *testing.T) {
 	}
 
 	drainAt(t, runner, 0, "the prompts' attempts")
-	if held := tester.Claim(); held.State != supervise.StateSuspended || held.SuspendedBy != supervise.SuspendedByDaemon {
-		t.Fatalf("the tester is %s by %s after the prompts, want it suspended by the daemon as it was", held.State, held.SuspendedBy)
+	if held := tester.Claim(); held.State != supervise.StateQueued {
+		t.Fatalf("the tester is %s after the prompts, want it queued as it was", held.State)
 	}
 
 	reviewed := handed(claim.RoleReviewer)

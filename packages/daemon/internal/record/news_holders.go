@@ -507,8 +507,8 @@ func HoldsUntakenTask(held *RoleClaim) bool {
 // where the row names none), since a claim behind that entry is owed its phase start, which
 // carries the news — a root's architect among them, whose start of an entry carries its summary
 // as a phase worker's carries its news; and it has not ended (ClaimEnded), since a failed or
-// retired claim is revived by its phase's own repair, whose start carries the news. A suspended
-// claim takes the news, and the start that carries it wakes the claim as any start wakes one.
+// retired claim is revived by its phase's own repair, whose start carries the news. A queued
+// claim takes the news, and the start that carries it starts the claim as any start does.
 // Both readers state it through this: the reconcile and the architect's summary over the claim
 // the record holds (RecordedClaimTakesNews), and the daemon's start over the claim its machine
 // holds.

@@ -188,7 +188,6 @@ type upgradeShape struct {
 	claimed       bool
 	serving       string
 	state         supervise.ClaimState
-	suspendedBy   supervise.SuspendSource
 	session       string
 	delivery      string
 	owedTask      string
@@ -309,7 +308,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		{key: "UPGRADE-803", title: "the claim never given it", assignment: "a-803-entered-again",
 			claimed: true, serving: "a-803-handed-out", state: supervise.StateReady, session: "ses-803", wantResume: true},
 		{key: "UPGRADE-805", title: "the claim the daemon suspended", assignment: "a-805",
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon, session: "ses-805", wantResume: true},
+			claimed: true, state: supervise.StateQueued, session: "ses-805", wantResume: true},
 		{key: "UPGRADE-806", title: "the role with no claim row", assignment: "a-806", wantResume: true},
 		{key: "UPGRADE-807", title: "the role whose start was still owed", assignment: "a-807",
 			claimed: true, state: supervise.StateReady, session: "ses-807",
@@ -387,10 +386,10 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		if shape.claimed {
 			if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, capability_hash,
-				serving_generation, serving_assignment, suspended_by)
-				values ($1, $2, $3, $4, 'tester', 1, $5, '', $6, 0, 0, 0, 0, $7, 1, $8, $9)`,
+				serving_generation, serving_assignment)
+				values ($1, $2, $3, $4, 'tester', 1, $5, '', $6, 0, 0, 0, 0, $7, 1, $8)`,
 				string(tokens[shape.key]), project, root.Key, shape.key, shape.session, string(shape.state),
-				[]byte("capability-"+shape.key), shape.serving, string(shape.suspendedBy)); err != nil {
+				[]byte("capability-"+shape.key), shape.serving); err != nil {
 				t.Fatalf("record the claim of %s: %v", shape.key, err)
 			}
 		}
@@ -604,9 +603,9 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 
 	// The daemon's suspension is resumed by the start the sweep wrote.
 	held := claimsByToken(t, st)
-	if c := held[tokens["UPGRADE-805"]]; c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByDaemon {
-		t.Fatalf("the claim of UPGRADE-805 = state %q suspended by %q, want the daemon's suspension: the start the sweep wrote resumes it",
-			c.State, c.SuspendedBy)
+	if c := held[tokens["UPGRADE-805"]]; c.State != supervise.StateQueued {
+		t.Fatalf("the claim of UPGRADE-805 = state %q suspended, want the daemon's suspension: the start the sweep wrote resumes it",
+			c.State)
 	}
 
 	// The start UPGRADE-807 still owed runs, as the outbox runs it, and the entry its payload

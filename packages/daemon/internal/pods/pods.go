@@ -112,11 +112,12 @@ type IdleClaim struct {
 	UpdatedAt time.Time
 }
 
-// Live is whether the claim still holds its place in the pod: a failed, retired or already
-// suspended claim stays as it is and holds no pod.
+// Live is whether the claim still holds its place in the pod: one that runs or whose launch is
+// under way. A queued claim, whose session the daemon ended or whose launch has not begun, and a
+// failed one hold no pod.
 func (c IdleClaim) Live() bool {
 	switch c.State {
-	case supervise.StateFailed, supervise.StateRetired, supervise.StateSuspended:
+	case supervise.StateQueued, supervise.StateFailed:
 		return false
 	}
 	return true

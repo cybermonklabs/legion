@@ -54,7 +54,7 @@ It prints the patch's sha256.
 | :--- | :--- | :--- |
 | `idle-release` | `v-controller-idle-release.patch`: the pod pass releases an issue whose claims were all quiet for the old idle period | `quiet past the old sleep` |
 | `hand-over-gate` | `v-controller-hand-over-gate.patch`: a phase task waits while another claim of the issue is in a turn in its working copy | `ready task in another agent's turn` |
-| `stored-suspension` | `v-controller-stored-suspension.patch`: the claim whose process died is stored suspended and not started again | `kill` |
+| `stored-suspension` | `v-controller-stored-suspension.patch`: a stored stop keeps the claim whose process died from being started again: the death ends its session to `queued`, and every later launch of it is refused while its last death is newer than its last ready | `kill` |
 
 Each patch logs a line that starts `v-controller mutation:` in the daemon's log, which the test keeps as the Job's artifact `v-controller-daemon.log`.
 

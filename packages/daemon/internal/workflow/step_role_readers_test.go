@@ -52,7 +52,7 @@ func checkerRunning(issue record.Issue) []record.RunningStep {
 // An issue whose running step is of a role the deployment defines stands at step, which no role
 // of Legion's works, so each path that brings a worker back to its work reads the role of the
 // running step with the issue (OpenStepsOf, Issue.Running): the ready of a claim
-// (readyWorkerTask), the boot's resume by rule (booted, through suspendedPhaseOwners) and the
+// (readyWorkerTask), the boot's resume by rule (booted, through queuedPhaseOwners) and the
 // silence repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) each give the
 // checker its work. Held from step, the issue stands in held, which no role works, so none of them
 // gives the checker anything.

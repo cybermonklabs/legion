@@ -52,7 +52,7 @@ func reopenStore(t *testing.T, store *Store) *Store {
 }
 
 // A listener's report reads the claim it names by its role token and by the session it kept,
-// whatever the claim's state and whoever suspended it, since the report marks it in any of them.
+// whatever the claim's state, since the report marks it in any of them.
 func TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -60,26 +60,26 @@ func TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState(t *testing.T
 	openRunningTree(t, store)
 	if err := store.PutClaim(ctx, supervise.Claim{Token: podToken, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, Session: "session-1",
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, PluginContract: 47}); err != nil {
-		t.Fatalf("seed the suspended claim: %v", err)
+		State: supervise.StateQueued, PluginContract: 47}); err != nil {
+		t.Fatalf("seed the queued claim: %v", err)
 	}
 
 	records := podRecords(t, store)
-	for _, source := range []supervise.SuspendSource{supervise.SuspendedByDaemon, supervise.SuspendedByExit} {
-		if _, err := store.Pool().Exec(ctx, `update claims set suspended_by = $2 where token = $1`,
-			string(podToken), string(source)); err != nil {
-			t.Fatalf("suspend the claim by %s: %v", source, err)
+	for _, state := range []supervise.ClaimState{supervise.StateQueued, supervise.StateFailed, supervise.StateIdle} {
+		if _, err := store.Pool().Exec(ctx, `update claims set state = $2 where token = $1`,
+			string(podToken), string(state)); err != nil {
+			t.Fatalf("set the claim %s: %v", state, err)
 		}
 		inTx(t, store, func(tx pgx.Tx) error {
 			byToken, found, err := records.ClaimByToken(ctx, tx, string(podToken))
-			if err != nil || !found || byToken.SuspendedBy != source {
-				t.Fatalf("ClaimByToken = %+v, %t, %v; want the claim suspended by %s", byToken, found, err, source)
+			if err != nil || !found || byToken.State != state {
+				t.Fatalf("ClaimByToken = %+v, %t, %v; want the claim %s", byToken, found, err, state)
 			}
 			if byToken.Issue != rootIssue || byToken.Role != claim.RoleImplementer || byToken.ServingGeneration != 1 {
 				t.Fatalf("the claim read by token = %+v, want the implementer of %s at generation 1", byToken, rootIssue)
 			}
 			bySession, found, err := records.ClaimBySession(ctx, tx, "session-1")
-			if err != nil || !found || bySession.Token != podToken || bySession.SuspendedBy != source {
+			if err != nil || !found || bySession.Token != podToken || bySession.State != state {
 				t.Fatalf("ClaimBySession = %+v, %t, %v; want the same claim", bySession, found, err)
 			}
 			if _, found, err := records.ClaimBySession(ctx, tx, "another-daemons-session"); err != nil || found {

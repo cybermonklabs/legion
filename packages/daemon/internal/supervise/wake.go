@@ -256,12 +256,11 @@ type wake struct {
 // goes (wakeRan). A launch whose caller took its place already (carried) is decided by the rule
 // RequestSpawn.Place states (placeFor).
 //
-// A claim that records no process when the gate holds it — a spawn from queued, a rule resume
-// from suspended, a retry from failed or retired, a process already retired by the decision that
-// launches — is written launching and persisted first, exactly as relaunchLater writes one. That
-// is not cosmetic: the outbox's start row delivers its task after the launch call, and a task
-// delivered to a claim left failed is a named ignore, while one delivered to a claim left
-// suspended launches it a second time (deliverResuming). At launching the task is queued
+// A claim that records no process when the gate holds it — a spawn from queued, a retry from
+// failed or retired, a process already retired by the decision that launches — is written
+// launching and persisted first, exactly as relaunchLater writes one. That is not cosmetic: the
+// outbox's start row delivers its task after the launch call, and a task delivered to a claim
+// left failed is a named ignore. At launching the task is queued
 // (deliverLater) and goes at the next ready. A claim that still records its process keeps its
 // state, so a restart never finds it launching with a live process, and is written as it stands
 // with the start it is now owed (waitOnMachine); the launch lets that process go when its turn
@@ -541,9 +540,7 @@ func PacedLaunch(deps *Deps, c *Claim) bool {
 // them from reporting, as probe's own guard keeps the probe interval from being armed again inside
 // the wait). The turn replaces the process and arms the new one's timers (launchTries, armBoot), a
 // turn whose own lifecycle recheck refuses keeps the process and arms these again for it (runWake,
-// watchAgain), and the runtime's sweep observes the process throughout. TimerSuspend is kept: a
-// suspension held over this claim is still bounded by the deadline its arrival set
-// (holdSuspension), which the wake's turn does not run.
+// watchAgain), and the runtime's sweep observes the process throughout.
 //
 // A launch this wake replaces that waits at its issue pod's gate leaves the gate at the end of the
 // decision, as a failed launch: its start never ran (endPodPark).
@@ -560,21 +557,7 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 }
 
 // wakeNow is the wake's turn (TimerWake): the pacer has let the wake's place out, which is the one
-// turn of the pacing the launch takes, and the launch the gate held runs now. A suspension held
-// meanwhile ends here instead of in a launch, exactly as relaunchAgain ends one, and the process
-// the claim records is stopped first, as the relaunch this wake holds would have stopped it
-// (replaceProcess, endHeld). A stale-plugin relaunch that ends this way marks nothing, as one a
-// held suspension ends at its decision marks nothing: the intent the wake carries is dropped with
-// the wake, no process was replaced, and the resume raises a launch of its own (wake.pluginMark,
-// relaunchMarked, revive).
-//
-// Every hold a launch's turn finds here is over a process that still runs: the suspend of a claim
-// in a turn (holdSuspension) and the suspend of a launch that did start a process
-// (holdSuspendUntilReady), which are the only two the machine keeps, and letGo drops a hold with
-// the process it is held for. A suspend of a parked claim that records no process is held no
-// more — it is decided where it arrives, since there is no process to protect and the wake's turn
-// is tens of minutes away over a wave (holdSuspendUntilReady) — and that suspension takes the wake
-// with it, so no turn of such a claim is reached at all.
+// turn of the pacing the launch takes, and the launch the gate held runs now.
 //
 // Two things a launch does before it launches, which together close the window over a process
 // the gate left running (reserveWake), and which runWake below takes for this turn and for an
@@ -599,32 +582,13 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 //     over the process it would reach (launchWaits, delivery.go).
 //
 // A turn that comes while the project is paused launches nothing (decision 7 of
-// dispatch://INFRA-3759's plan): the wake is held by the pause's gate instead, and the claim is
-// stopped for the pause (pauseGate). The gate is asked after the held suspension, because a held
-// suspension ends the claim here without a launch, for its own source — the pause's own hold
-// among them, whose stop then owes the role this launch (endHeld) — and a pause's hold whose pause
-// has ended is gone before this row runs, as it is at the start of every decision
-// (dropEndedPauseHold).
+// dispatch://INFRA-3759's plan): the wake is held by the pause's gate instead, and the claim's
+// session is ended for the pause (pauseGate).
 func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 	waiting := m.wake
 	m.wake = nil
 	if _, out := waiting.letOut(); out {
 		m.endKeptPlace()
-	}
-	if m.held != nil {
-		// Every kind a machine parks today starts a process (StartsProcess), and this hold is
-		// ended for one (endHeld): the process that launch would replace is stopped by the
-		// suspension instead. The branch is what keeps a kind added later that starts no process
-		// out of a launch's own steps — such a wake replaces nothing, so ending the hold at its
-		// turn would stop the process in the middle of the turn the hold exists to keep whole
-		// (holdSuspension).
-		if !StartsProcess(waiting.kind) {
-			m.log.Info("supervise: this claim's wake came due while a suspension waits for its turn to end; the hold keeps that turn and the wake does nothing",
-				"kind", waiting.kind, "reason", m.held.Reason, "by", m.held.By)
-			// The wake is spent and nothing is left of it.
-			return nil
-		}
-		return m.endHeld(ctx, true, stopOwed)
 	}
 	if pause, holds := m.pauseHolds(); holds {
 		return m.pauseGate(ctx, waiting, pause)
@@ -962,14 +926,11 @@ func (w WakeWait) turnLate(let wakepace.Let) time.Duration {
 
 // dropWakeFor is an operator's wake never waiting over a claim the gate parked with no process
 // of its own: that park wrote the claim launching (waitOnMachine), so the row the request reaches
-// would decide a claim that is only waiting its turn. A fresh session's resume is answered "the
-// claim is not suspended" and an operator's forget-session "the claim has a live process or
-// launch", neither of which is true of such a claim, and an operator's own task is queued behind
-// a turn that is tens of minutes away in a wave, where the claim the gate found would have
-// launched for it at once (dropsWaitingWake, deliverResuming). So the wake is taken off the
-// machine and the state the gate found is put back in memory, and the decision that follows
-// writes the claim — a resume, a retry, a spawn and an operator's delivery launch, and a
-// forget-session persists.
+// would decide a claim that is only waiting its turn: an operator's own task would be queued
+// behind a turn that is tens of minutes away in a wave, where the claim the gate found would have
+// launched for it at once (dropsWaitingWake). So the wake is taken off the machine and the state
+// the gate found is put back in memory, and the decision that follows writes the claim — a fresh
+// session, a retry, a spawn and an operator's delivery launch.
 //
 // A claim parked over a process it still records is dropped for nothing, whatever the request.
 // That park changed neither the claim nor the process, so every row already decides it as it
@@ -1098,10 +1059,7 @@ func (m *Machine) dropOutlivedRelaunch() {
 // queue accepts over a pending delivery — the repeat of that very delivery under its id, and a
 // row whose task the claim has already taken — can be what arrived, and what is left is "a
 // delivery is already pending" (queue, ErrDeliveryPending). Running the launch for such a task
-// would replace a live process for a request the claim answers with nothing. And a claim
-// holding a suspension is left to its hold: the turn of such a claim ends the suspension rather
-// than launching (wakeNow, endHeld), which is not what a task asks for, and the task is queued
-// and kept until the hold lifts whichever process the claim is running (sendPending).
+// would replace a live process for a request the claim answers with nothing.
 //
 // The one pending delivery that is not that refusal is one a newer task replaces (replaceable):
 // the task a provider error took back while the ladder's wait stands for it and nothing works it,
@@ -1128,7 +1086,7 @@ func (m *Machine) dropOutlivedRelaunch() {
 // nothing but the controller launches while the project is paused (pauseGate), so the task is
 // queued and kept, and goes where every task held for a launch goes once the claim runs again.
 func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
-	if !operatorDelivery(ev) || !m.launchWaits() || m.wake.pause != 0 || m.claim.Locator == nil || m.held != nil {
+	if !operatorDelivery(ev) || !m.launchWaits() || m.wake.pause != 0 || m.claim.Locator == nil {
 		return nil
 	}
 	if r, ok := table[key{m.claim.State, kindOf(ev)}]; !ok || r.act == nil {
@@ -1189,7 +1147,7 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 // start is cleared (Claim.Start), and neither runWake nor the end of a later wait of the same launch
 // ends it for that start's work.
 func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, dropped *wake) (ran bool, err error) {
-	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != AskedByOperator || dropped == nil || m.held != nil {
+	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != AskedByOperator || dropped == nil {
 		return false, nil
 	}
 	if _, paused := m.pauseHolds(); paused {
@@ -1253,42 +1211,28 @@ func (m *Machine) reparkWake(ctx context.Context, dropped *wake) {
 }
 
 // dropsWaitingWake is whether ev is a request the wake pacing never makes wait over a claim it
-// parked with no process: every request exemptWake lets through, every forget-session whoever
-// asks it (the operator's own, and the one a fresh session of the operator or the controller
-// sends: RequestForgetSession.By) — which launches nothing, but which a claim parked launching
-// would refuse "the claim has a live process or launch", and it has neither — and an operator's
-// own delivery (operatorDelivery), which a suspended claim parked by the rule's own resume would
-// queue behind that paced turn where the state the gate found launches for it at once
-// (deliverResuming, revive). An operator's delivery over a launch parked above a process the
-// claim still records is none of this: that launch runs where the task arrives instead
-// (runParkedLaunchNow).
+// parked with no process: every request exemptWake lets through, and an operator's own delivery
+// (operatorDelivery). An operator's delivery over a launch parked above a process the claim still
+// records is none of this: that launch runs where the task arrives instead (runParkedLaunchNow).
 //
-// The daemon's resume by rule is none of them: it meets a parked claim with "the claim runs:
-// nothing to resume" (nothingToDo), which is the truth — the wake the claim waits for is the
-// launch that rule would make. Nor is the controller's retry, which the pacing makes
-// wait (exemptWake): dropping the wake for it would park a wake of its own behind every turn the
-// queue holds, for the launch this claim already waits its turn for, so it reaches the agent while
-// its claim is parked launching, is refused because that claim is not failed, and the claim keeps
-// the turn it holds.
+// The controller's retry and fresh session are none of them, as the pacing makes them wait
+// (exemptWake): dropping the wake for one would park a wake of its own behind every turn the queue
+// holds, for the launch this claim already waits its turn for.
 func dropsWaitingWake(ev Event) bool {
-	if _, ok := ev.(RequestForgetSession); ok {
-		return true
-	}
 	return operatorDelivery(ev) || exemptWake(ev)
 }
 
 // operatorDelivery is a task a person gave a claim through the daemon's API: that route sends it
 // with no id of an outbox row (api.operator's deliver, RequestDeliver.ID), where every task the
-// workflow queues names the row it came from. The daemon's own task of no row, the controller
-// keeper's start message, says it is no operator's (RequestDeliver.ResumesNothing). The pacing
-// makes no operator's task wait (dropsWaitingWake).
+// workflow queues names the row it came from. The pacing makes no operator's task wait
+// (dropsWaitingWake).
 func operatorDelivery(ev Event) bool {
 	deliver, ok := ev.(RequestDeliver)
-	return ok && deliver.ID == "" && !deliver.ResumesNothing
+	return ok && deliver.ID == ""
 }
 
 // exemptWake is whether the launch a request raises is one the wake pacing lets through: the
-// operator's own resume and retry (RequestResume.By, RequestAskedRetry.By naming the operator),
+// operator's own fresh session and retry (RequestFreshSession.By, RequestAskedRetry.By naming the operator),
 // which a person is waiting on, and a spawn whose caller marked it exempt, which is the
 // operator's spawn route and nothing else — the project controller is exempt by identity, in the
 // gate itself, which covers the launches no request raises as well (reserveWake,
@@ -1297,8 +1241,7 @@ func operatorDelivery(ev Event) bool {
 // many at once as it asks for, and let through, they would start them all at once, past
 // `worker_wakes_per_minute`, the bound a deployment sets on the wakes the daemon causes a minute.
 // Every other path into a launch is paced, so every other event is too: an operator's delivery
-// carries no launch of its own, and revive reads the exemption from the delivery itself
-// (deliverResuming).
+// carries no launch of its own.
 //
 // The same flag keeps the project controller's session older than its age at the launch it raises
 // (replaceAgedSession, dispatch://INFRA-2045 R3): the gate lets every launch of the controller
@@ -1308,7 +1251,7 @@ func exemptWake(ev Event) bool {
 	switch ev := ev.(type) {
 	case RequestSpawn:
 		return ev.Exempt
-	case RequestResume:
+	case RequestFreshSession:
 		return ev.By == AskedByOperator
 	case RequestAskedRetry:
 		return ev.By == AskedByOperator

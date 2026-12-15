@@ -37,10 +37,10 @@ func TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue(t *t
 
 	r.pauseProject()
 	for _, issue := range []string{kept, parked} {
-		c := r.awaitState(worker(issue), supervise.StateSuspended, "the pause stops an idle role at once")
-		if c.SuspendedBy != supervise.SuspendedByDaemon || c.Session == "" {
-			t.Fatalf("%s after the pause's stop is suspended by %q with session %q, want the daemon's suspension with its session kept",
-				worker(issue), c.SuspendedBy, c.Session)
+		c := r.awaitState(worker(issue), supervise.StateQueued, "the pause stops an idle role at once")
+		if c.Session == "" {
+			t.Fatalf("%s after the pause's stop is %s with session %q, want it queued with its session kept",
+				worker(issue), c.State, c.Session)
 		}
 	}
 	prompt := r.enqueue(kept, record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing,
@@ -75,7 +75,7 @@ func TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue(t *t
 	if launched := len(r.rt.launchesOf(worker(parked))) - parkedBefore; launched != 0 {
 		t.Fatalf("the resume launched the backlogged issue's worker %d times, want none", launched)
 	}
-	if c := r.claim(worker(parked)); c.State != supervise.StateSuspended && c.State != supervise.StateRetired {
+	if c := r.claim(worker(parked)); c.State != supervise.StateQueued && c.State != supervise.StateRetired {
 		t.Fatalf("the backlogged issue's worker is %s after the resume, want it stopped, or retired by its park's close", c.State)
 	}
 }

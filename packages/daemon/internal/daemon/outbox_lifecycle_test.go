@@ -322,7 +322,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	}
 	run("the close's suspends")
 	closed := machine.Claim()
-	if suspends, _, _ := stops(); closed.State != supervise.StateSuspended || closed.Session != before.Session || closed.SessionFile != before.SessionFile || suspends != 1 {
+	if suspends, _, _ := stops(); closed.State != supervise.StateQueued || closed.Session != before.Session || closed.SessionFile != before.SessionFile || suspends != 1 {
 		t.Fatalf("after the close the planner is %+v with %d suspensions, want suspended once with its session kept", closed, suspends)
 	}
 }
@@ -398,7 +398,7 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	}
 
 	endTurn(ctx, t, machine, planner)
-	if got := machine.Claim(); got.State != supervise.StateSuspended || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
 		t.Fatalf("after its turn the planner is %s on %q with %d suspensions, want suspended once with its session kept", got.State, got.Session, len(rt.CallsOf("Suspend")))
 	}
 	clock = clock.Add(time.Hour)
@@ -924,7 +924,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		t.Fatalf("unfinished supervise rows = %d, want every row run to its end", left)
 	}
 	final := machine.Claim()
-	if final.State == supervise.StateSuspended || final.Pending == nil || final.Pending.Phase != phase.Implementing {
+	if final.State == supervise.StateQueued || final.Pending == nil || final.Pending.Phase != phase.Implementing {
 		t.Fatalf("implementer = %s holding %+v in implementing, want it running with the implementing task: a suspended worker holding no task is never resumed", final.State, final.Pending)
 	}
 }
@@ -987,7 +987,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 		t.Fatalf("the retried stop = %v, want it finished as superseded", err)
 	}
 
-	if got := machine.Claim().State; got == supervise.StateSuspended {
+	if got := machine.Claim().State; got == supervise.StateQueued {
 		t.Error("the superseded stop suspended the run that replaced it")
 	}
 	if p := machine.Claim().Pending; p == nil || p.Task != "plan it again" {
@@ -1074,10 +1074,10 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if got := childWorker.Claim().State; got != supervise.StateSuspended {
+	if got := childWorker.Claim().State; got != supervise.StateQueued {
 		t.Errorf("child implementer = %s after its root moved to icebox, want suspended", got)
 	}
-	if got := rootWorker.Claim().State; got != supervise.StateSuspended {
+	if got := rootWorker.Claim().State; got != supervise.StateQueued {
 		t.Errorf("root implementer = %s after its root moved to icebox, want suspended", got)
 	}
 }

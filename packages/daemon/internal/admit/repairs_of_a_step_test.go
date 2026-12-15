@@ -36,9 +36,9 @@ const twoStepsRoot, twoStepsKey = "LEGION-760", "LEGION-761"
 // entry (record.RoleEntryRun) is b's run's, while the role's first open step (workflow.OpenStepsOf,
 // in task id order) is a's. Where uncounted, a's step has no run in the store, a run the release
 // before this one started (workflow.Engine.OpenUncountedRuns). The reviewer's own claim, in own,
-// was given entry 3; reviewer-2's, in second and suspended by by, was given nothing. It answers the
+// was given entry 3; reviewer-2's, in second, was given nothing. It answers the
 // two tokens.
-func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimState, by supervise.SuspendSource, uncounted bool) (claim.Token, claim.Token) {
+func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimState, uncounted bool) (claim.Token, claim.Token) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
@@ -99,9 +99,9 @@ func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimSt
 			startStepRun(t, tx, records, twoStepsKey, 1, run.task, at, run.token, run.entry, run.started)
 		}
 	})
-	putWorkerClaimAs(t, pool, project, twoStepsRoot, twoStepsKey, own, claim.RoleReviewer, 1, supervise.StateIdle, "")
+	putWorkerClaimAs(t, pool, project, twoStepsRoot, twoStepsKey, own, claim.RoleReviewer, 1, supervise.StateIdle)
 	markGivenEntry(t, pool, own, 3)
-	putWorkerClaimAs(t, pool, project, twoStepsRoot, twoStepsKey, numbered, claim.RoleReviewer, 1, second, by)
+	putWorkerClaimAs(t, pool, project, twoStepsRoot, twoStepsKey, numbered, claim.RoleReviewer, 1, second)
 	return own, numbered
 }
 
@@ -162,7 +162,6 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		second    supervise.ClaimState
-		by        supervise.SuspendSource
 		uncounted bool
 		repair    func(t *testing.T, pool *pgxpool.Pool, own, numbered claim.Token)
 	}{
@@ -171,7 +170,7 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 				tick(t, pool, quiet(t, 2), "converge-two-steps")
 				wantsTheSecondStepsStart(t, pool, numbered, "admission's owed-entry repair")
 			}},
-		{name: "the boot's resume of a suspended claim", second: supervise.StateSuspended, by: supervise.SuspendedByDaemon,
+		{name: "the boot's start of a claim whose session the daemon ended", second: supervise.StateQueued,
 			repair: func(t *testing.T, pool *pgxpool.Pool, _, numbered claim.Token) {
 				if _, err := intake.ApplyFact(context.Background(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, twoStepsEngine()); err != nil {
 					t.Fatalf("apply the boot: %v", err)
@@ -212,7 +211,7 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			own, numbered := twoReviewerSteps(t, pool, tc.second, tc.by, tc.uncounted)
+			own, numbered := twoReviewerSteps(t, pool, tc.second, tc.uncounted)
 			tc.repair(t, pool, own, numbered)
 		})
 	}
@@ -224,8 +223,8 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 // tree at work. a's delivery must neither cover b's missing work nor change which phase b works.
 func mixedPhaseSteps(t *testing.T, pool *pgxpool.Pool) claim.Token {
 	t.Helper()
-	_, reviewer := twoReviewerSteps(t, pool, supervise.StateReady, "", false)
-	implementer := putWorkerClaim(t, pool, twoStepsRoot, twoStepsKey, claim.RoleImplementer, 1, supervise.StateIdle, "")
+	_, reviewer := twoReviewerSteps(t, pool, supervise.StateReady, false)
+	implementer := putWorkerClaim(t, pool, twoStepsRoot, twoStepsKey, claim.RoleImplementer, 1, supervise.StateIdle)
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
 		runs, err := records.OpenRuns(ctx, tx, []string{twoStepsKey})
@@ -450,7 +449,7 @@ func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				putWorkerClaimAs(t, pool, project, twoStepsRoot, twoStepsKey, worker, claim.RoleReviewer, 1, supervise.StateReady, "")
+				putWorkerClaimAs(t, pool, project, twoStepsRoot, twoStepsKey, worker, claim.RoleReviewer, 1, supervise.StateReady)
 			}
 			var queued record.OwedStart
 			inTx(t, pool, func(tx pgx.Tx) {

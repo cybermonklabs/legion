@@ -673,7 +673,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	// records no process: a suspension lets its own go (supervise's letGo).
 	working := inRound(live, claim.RoleImplementer, supervise.StateWorking, pluginTestLocator(live))
 	working.LastTurnStart = now.Add(-time.Minute)
-	claims := []supervise.Claim{working, inRound(suspended, claim.RoleTester, supervise.StateSuspended, nil)}
+	claims := []supervise.Claim{working, inRound(suspended, claim.RoleTester, supervise.StateQueued, nil)}
 	// The live claim's end waits on its feed until the refresh pass has posted, so that pass reads
 	// the round still standing on the claim as published (refreshStalePlugins, Published).
 	passed := make(chan struct{})
@@ -751,8 +751,8 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	}
 	sus, _ := sup.Machine(suspended)
 	sus.Wait()
-	if c := sus.Claim(); c.State != supervise.StateSuspended {
-		t.Fatalf("the suspended claim after the boot's two passes is %s, want %s", c.State, supervise.StateSuspended)
+	if c := sus.Claim(); c.State != supervise.StateQueued {
+		t.Fatalf("the suspended claim after the boot's two passes is %s, want %s", c.State, supervise.StateQueued)
 	}
 }
 
@@ -789,7 +789,7 @@ func TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd(t *testing.T)
 	if !ok {
 		t.Fatal("the claim is not supervised")
 	}
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon}); !errors.Is(err, supervise.ErrSuspendHeld) {
+	if err := m.Handle(context.Background(), supervise.RequestEnd{Claim: token}); !errors.Is(err, supervise.ErrInTurn) {
 		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 	}
 	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true, started: now}}
@@ -813,7 +813,7 @@ func TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd(t *testing.T)
 	}
 
 	testwait.Eventually(t, "the held suspension to end the stale claim", func() bool {
-		return m.Claim().State == supervise.StateSuspended
+		return m.Claim().State == supervise.StateQueued
 	})
 	if final := m.Claim(); final.Budgets != (supervise.Budgets{}) {
 		t.Fatalf("budgets after the held suspension ended the claim = %+v, want zero", final.Budgets)

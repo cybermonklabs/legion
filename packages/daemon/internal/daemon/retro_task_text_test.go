@@ -65,13 +65,13 @@ func (r *ownerStepsRig) suspendIdleWorker(c *stepClaimant) {
 	architect.awaitAlone(architect.workedAlone())
 	delete(r.claims, c.token)
 	r.restartWith(func() {
-		r.exec(`update claims set state = $2, suspended_by = $3, locator = null where token = $1`,
-			string(c.token), string(supervise.StateSuspended), string(supervise.SuspendedByDaemon))
+		r.exec(`update claims set state = $2, locator = null where token = $1`,
+			string(c.token), string(supervise.StateQueued))
 	})
-	if held := r.d.claim(c.token); held.State != string(supervise.StateSuspended) || held.SuspendedBy != string(supervise.SuspendedByDaemon) ||
+	if held := r.d.claim(c.token); held.State != string(supervise.StateQueued) ||
 		held.Locator != nil || held.Pending != nil {
-		t.Fatalf("the implementer after its suspension = %s by %q, process %v, holding %+v; want it suspended by the daemon with no process and no task",
-			held.State, held.SuspendedBy, held.Locator, held.Pending)
+		t.Fatalf("the implementer after its suspension = %s, process %v, holding %+v; want it queued with no process and no task",
+			held.State, held.Locator, held.Pending)
 	}
 }
 

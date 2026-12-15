@@ -2642,7 +2642,7 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 	if err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation}, time.Now())); err != nil {
 		t.Fatalf("suspend planner: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateSuspended {
+	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("claim state after suspend = %s, want suspended", got)
 	}
 	if err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation}, time.Now())); err != nil {
@@ -2717,10 +2717,10 @@ func TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession(t *testing.T) {
 			if err := runner.execute(ctx, stop); err != nil {
 				t.Fatalf("run the %s row: %v", op, err)
 			}
-			if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon ||
+			if got := machine.Claim(); got.State != supervise.StateQueued ||
 				got.Session != "ses-test" || got.SessionFile != "/tmp/test.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
-				t.Fatalf("after the %s row the tester is %s by %q on %q (%q) after %d suspensions, want suspended once by the daemon with its session kept",
-					op, got.State, got.SuspendedBy, got.Session, got.SessionFile, len(rt.CallsOf("Suspend")))
+				t.Fatalf("after the %s row the tester is %s on %q (%q) after %d suspensions, want suspended once by the daemon with its session kept",
+					op, got.State, got.Session, got.SessionFile, len(rt.CallsOf("Suspend")))
 			}
 		})
 	}
@@ -2747,7 +2747,7 @@ func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")
+		State: supervise.StateQueued, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2758,7 +2758,7 @@ func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start on the lingering tree = %v, want finished without acting", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateSuspended || got.LastStartRow != 0 || len(rt.CallsOf("Resume")) != 0 {
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.LastStartRow != 0 || len(rt.CallsOf("Resume")) != 0 {
 		t.Fatalf("tester after a start on the lingering tree = %s with last start %d and %d resumes, want suspended, no start recorded, none",
 			got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
 	}
@@ -3656,7 +3656,7 @@ func TestAProductionCheckLaunchFailureNotifiesTheArchitect(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: root.Project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	active := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}
 	sup.OnDurableState(active.claimDurableState)
-	_, _ = suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
+	_, _ = queuedImplementer(t, sup, root)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
 
 	if err := runner.execute(context.Background(), checkStart(t, root, 1)); err == nil {
@@ -4771,7 +4771,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	// LEGION-2 has no sub-architect of its own running.
 	noticeTree(t, pool, records, true)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+	architectClaim(t, sup, "LEGION-1", supervise.StateQueued)
 	const body = "READY #42 at head\n\nthe rest of the packet"
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.MessagePost{Body: body}, now))
 	// The status write carries no reason, so it makes the one Dispatch call its status is. Every
@@ -5001,7 +5001,7 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 			now := time.Now().UTC()
 			noticeTree(t, pool, records, true)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+			architectClaim(t, sup, "LEGION-1", supervise.StateQueued)
 			started := now.Add(-time.Minute)
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", tc.payload, now))
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.StepRecord{ID: "1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b",

@@ -307,15 +307,15 @@ func TestARelaunchRecordsASuspension(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateWorking)
 		h.reportActivity("subagent")
-		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Deadline: h.clock.Now().Add(testStop)}); !errors.Is(err, ErrSuspendHeld) {
+		if err := h.handle(RequestEnd{Claim: h.token}); !errors.Is(err, ErrInTurn) {
 			t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 		}
 		stopped, at := h.generation(), h.clock.Now().Add(testStop)
 
 		h.advance(testStop)
 
-		h.wantState(StateSuspended)
-		cause := endSuspended(SuspendedByDaemon)
+		h.wantState(StateQueued)
+		cause := endEnded
 		h.wantEnded(EndedWork{At: at, Cause: cause, Generation: stopped, Turn: true, TaskTurn: true,
 			Background: true, Kinds: []string{"subagent"}, Reported: true})
 		h.wantEndedLine(cause)
@@ -327,10 +327,10 @@ func TestARelaunchRecordsASuspension(t *testing.T) {
 		h.reportActivity("async-job")
 		released, at := h.generation(), h.clock.Now()
 
-		h.must(RequestSuspend{Claim: h.token, Reason: "the issue left the workflow", By: SuspendedByDaemon})
+		h.must(RequestEnd{Claim: h.token, Reason: "the issue left the workflow"})
 
-		h.wantState(StateSuspended)
-		cause := endSuspended(SuspendedByDaemon)
+		h.wantState(StateQueued)
+		cause := endEnded
 		h.wantEnded(EndedWork{At: at, Cause: cause, Generation: released,
 			Background: true, Kinds: []string{"async-job"}, Reported: true})
 		h.wantEndedLine(cause)
@@ -375,9 +375,9 @@ func TestARelaunchRecordsADeathASuspensionLandsOver(t *testing.T) {
 			dead, at := h.generation(), h.clock.Now()
 			observation := tc.gone(h)
 
-			h.must(RequestSuspend{Claim: h.token, Reason: "a fresh session was asked for", By: SuspendedByDaemon, NeverHold: true})
+			h.must(RequestEnd{Claim: h.token, Reason: "a fresh session was asked for"})
 
-			h.wantState(StateSuspended)
+			h.wantState(StateQueued)
 			cause := endDied(observation)
 			h.wantEnded(EndedWork{At: at, Cause: cause, Died: tc.died, Generation: dead, Turn: true, TaskTurn: true,
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
@@ -796,9 +796,9 @@ func TestARelaunchRecordsNothingWhenNothingRan(t *testing.T) {
 		h.reach(StateIdle)
 		h.reportActivity()
 
-		h.must(RequestSuspend{Claim: h.token, Reason: "the issue left the workflow", By: SuspendedByDaemon})
+		h.must(RequestEnd{Claim: h.token, Reason: "the issue left the workflow"})
 
-		h.wantState(StateSuspended)
+		h.wantState(StateQueued)
 		h.wantNoEnded()
 	})
 
@@ -939,46 +939,31 @@ func TestARelaunchRecordsTheTurnStartedUnderACompaction(t *testing.T) {
 	h.wantRelaunchTold(saysTurnCut)
 }
 
-// A daemon's suspension that arrives under a compaction with no turn under it is held, and
-// its stop cuts off no turn wherever it lands: at its deadline, while the compaction still runs,
-// the let-go reads the compaction in flight (suspendAtTimeout, letGo, endState); at the
-// compaction's end, which has dropped the compaction by then, it reads the state the end gives
-// the claim back in (compactEnded, suspendHeldAtEnd). Either way the record names no turn.
-func TestARelaunchRecordsNoTurnForASuspensionDuringACompaction(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		land   func(h *harness, release func())
-		answer error
-	}{
-		{name: "at the hold's deadline", land: func(h *harness, release func()) {
-			h.advance(testStop)
-			release()
-		}, answer: ErrCompactProcessGone},
-		{name: "at the compaction's end", land: func(_ *harness, release func()) { release() }, answer: ErrCompactSuspended},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, release, compacted := compactingIdle(t)
-			held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers", Deadline: h.clock.Now().Add(testStop)}
-			if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
-				t.Fatalf("the suspension answered %v, want it held for the compaction's end", err)
-			}
-			stopped := h.generation()
+// The daemon's end that arrives under a compaction with no turn under it changes nothing
+// (ErrInTurn): the compaction ends and gives the claim back, and the end asked again then lands on
+// a claim in no turn, so its record names no turn.
+func TestARelaunchRecordsNoTurnForAnEndAfterACompaction(t *testing.T) {
+	h, release, compacted := compactingIdle(t)
+	end := RequestEnd{Claim: h.token, Reason: "the tree lingers"}
+	if err := h.handle(end); !errors.Is(err, ErrInTurn) {
+		t.Fatalf("the end under the compaction answered %v, want ErrInTurn", err)
+	}
+	stopped := h.generation()
 
-			tc.land(h, release)
+	release()
+	if err := <-compacted; err != nil {
+		t.Fatalf("the compaction answered %v, want nil: the end changed nothing", err)
+	}
+	h.m.Wait()
+	h.must(end)
 
-			if err := <-compacted; !errors.Is(err, tc.answer) {
-				t.Fatalf("the compaction answered %v, want %v", err, tc.answer)
-			}
-			h.m.Wait()
-			h.wantState(StateSuspended)
-			cause := endSuspended(SuspendedByDaemon)
-			h.wantEnded(EndedWork{At: h.clock.Now(), Cause: cause, Generation: stopped,
-				Background: true, Kinds: []string{"subagent"}, Reported: true})
-			h.wantEndedLine(cause)
-			if got := RelaunchSentence(h.claim().EndedWork); !strings.Contains(got, saysNoTurn) {
-				t.Errorf("the record is told as %q, want it to say %q", got, saysNoTurn)
-			}
-		})
+	h.wantState(StateQueued)
+	cause := endEnded
+	h.wantEnded(EndedWork{At: h.clock.Now(), Cause: cause, Generation: stopped,
+		Background: true, Kinds: []string{"subagent"}, Reported: true})
+	h.wantEndedLine(cause)
+	if got := RelaunchSentence(h.claim().EndedWork); !strings.Contains(got, saysNoTurn) {
+		t.Errorf("the record is told as %q, want it to say %q", got, saysNoTurn)
 	}
 }
 
@@ -1162,21 +1147,21 @@ func TestARelaunchRecordsNoTurnForAHoldThatLandsAtTheTurnsEnd(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateWorking)
 			h.reportActivity("subagent")
-			held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers", Deadline: h.clock.Now().Add(testStop)}
-			if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
+			held := RequestEnd{Claim: h.token, Reason: "the tree lingers"}
+			if err := h.handle(held); !errors.Is(err, ErrInTurn) {
 				t.Fatalf("the suspension answered %v, want it held for the turn's end", err)
 			}
 			stopped := h.generation()
 
 			tc.land(h)
 
-			h.wantState(StateSuspended)
-			cause := endSuspended(SuspendedByDaemon)
+			h.wantState(StateQueued)
+			cause := endEnded
 			h.wantEnded(EndedWork{At: h.clock.Now(), Cause: cause, Generation: stopped, Turn: tc.turn, TaskTurn: tc.turn,
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
 			h.wantEndedLine(cause)
 			sent := len(h.prompts())
-			h.must(RequestResume{Claim: h.token, By: AskedByOperator})
+			h.must(RequestSpawn{Claim: h.token, Exempt: true})
 			h.reach(StateReady)
 			told := h.wantPrompts(sent + 1)[sent]
 			if !strings.Contains(told.Message, tc.says) {
@@ -1283,13 +1268,13 @@ func TestARelaunchRecordsNoTaskTurnForAnIdleClaimsSuspensionThatTakesNothingBack
 	h, _ := idleWithItsResultToCome(t, "subagent")
 	stopped, at := h.generation(), h.clock.Now()
 
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers"})
+	h.must(RequestEnd{Claim: h.token, Reason: "the tree lingers"})
 
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("the suspended claim holds %+v, want the task its turn confirmed retired rather than taken back", p)
 	}
-	cause := endSuspended(SuspendedByDaemon)
+	cause := endEnded
 	h.wantEnded(EndedWork{At: at, Cause: cause, Generation: stopped,
 		Background: true, Kinds: []string{"subagent"}, Reported: true})
 	h.wantEndedLine(cause)

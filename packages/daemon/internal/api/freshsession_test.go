@@ -144,31 +144,27 @@ func readyImplementer(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// suspendedImplementer is readyImplementer under a suspension. A rule can resume a claim the
-// daemon suspended, so a start the phase's restart queues can reach it while this route works.
-func suspendedImplementer(t *testing.T, h *harness, by supervise.SuspendSource) claim.Token {
+// endedImplementer is readyImplementer whose session the daemon ended: queued, its session kept,
+// no process. A start the phase's restart queues can reach it while this route works.
+func endedImplementer(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token := readyImplementer(t, h)
-	suspendedBy(t, h, token, by)
+	ended(t, h, token)
 	return token
 }
 
-// suspendedBy suspends token's claim by source and fails the test unless the suspension landed.
-func suspendedBy(t *testing.T, h *harness, token claim.Token, by supervise.SuspendSource) {
+// ended has the daemon end token's session (supervise.RequestEnd) and fails the test unless the
+// claim stands queued with the session it had.
+func ended(t *testing.T, h *harness, token claim.Token) {
 	t.Helper()
+	before := h.stored(token).Session
 	m, _ := h.supervisor.Machine(token)
-	if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, Reason: string(by) + " suspended the claim", By: by}); err != nil {
-		t.Fatalf("suspend %s by %s: %v", token, by, err)
+	if err := m.Handle(h.ctx, supervise.RequestEnd{Claim: token, Reason: "the daemon ended the session"}); err != nil {
+		t.Fatalf("end the session of %s: %v", token, err)
 	}
-	if got := h.stored(token); got.State != supervise.StateSuspended || got.SuspendedBy != by {
-		t.Fatalf("%s is %s suspended by %q, want it suspended by %q", token, got.State, got.SuspendedBy, by)
+	if got := h.stored(token); got.State != supervise.StateQueued || got.Session != before {
+		t.Fatalf("%s is %s on session %q, want it queued on %q", token, got.State, got.Session, before)
 	}
-}
-
-// daemonSuspendedImplementer is readyImplementer under the daemon's own suspension.
-func daemonSuspendedImplementer(t *testing.T, h *harness) claim.Token {
-	t.Helper()
-	return suspendedImplementer(t, h, supervise.SuspendedByDaemon)
 }
 
 // freshSessionCase is one claim the operation reaches, in the state `c-r3-operator` names.
@@ -182,9 +178,9 @@ type freshSessionCase struct {
 	// no task is started through its issue's phase, which is what hands it that phase's task,
 	// and a claim that owes one keeps it and needs no phase.
 	facts int
-	// launches is whether the request itself asks the runtime to launch the claim: the daemon
-	// resumes a claim it suspended, where a claim the workflow's phase start relaunches is
-	// launched by the outbox lane long after this answer.
+	// launches is whether the request itself asks the runtime to launch the claim: the machine's
+	// fresh session launches a claim that runs or is queued, where a claim the workflow's phase
+	// start relaunches is launched by the outbox lane long after this answer.
 	launches bool
 }
 
@@ -195,8 +191,8 @@ func freshSessionCases() []freshSessionCase {
 			start: idleOnTheLadder,
 		},
 		{
-			name: "a suspended phase worker", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1, launches: true,
-			start: daemonSuspendedImplementer,
+			name: "a phase worker whose session the daemon ended", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1, launches: true,
+			start: endedImplementer,
 		},
 		{
 			name: "a phase worker an operator stopped", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1,
@@ -350,7 +346,7 @@ func stoppedWaitingImplementer(t *testing.T, h *harness) claim.Token {
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if got := h.stored(token).State; got != supervise.StateRetired {
+	if got := h.stored(token).State; got != supervise.StateQueued {
 		t.Fatalf("the stopped worker is %s, want retired", got)
 	}
 	return token
@@ -489,19 +485,18 @@ func freshSessionNote(t *testing.T, recorder *httptest.ResponseRecorder) string 
 }
 
 // A phase worker that owes no task is started through its issue's phase, and a restart the
-// workflow refuses is no refusal of the fresh session: the resume runs first, so the claim is
-// back in a new session whatever the workflow answers, and that is what the caller is told. The
-// answer names the refused restart, because nothing in the claim's state records that its phase
-// was not restarted. A refusal here instead would tell the caller nothing happened for a worker
-// this route had just relaunched, and, for the worker it suspended itself, leave it stopped
-// until a start of its phase or a fresh session asked again brought it back.
+// workflow refuses is no refusal of the fresh session: the machine's decision runs first, so the
+// claim is back in a new session whatever the workflow answers, and that is what the caller is
+// told. The answer names the refused restart, because nothing in the claim's state records that
+// its phase was not restarted. A refusal here instead would tell the caller nothing happened for
+// a worker this route had just relaunched.
 func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		for _, tc := range []struct {
 			name  string
 			start func(t *testing.T, h *harness) claim.Token
 		}{
-			{"a claim the daemon suspended", daemonSuspendedImplementer},
+			{"a claim whose session the daemon ended", endedImplementer},
 			{"a ready worker owing no task", readyImplementer},
 		} {
 			t.Run(door.name+": "+tc.name, func(t *testing.T) {
@@ -541,43 +536,41 @@ func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 	}
 }
 
-// ruleResumingRestart is the phase's restart with the outbox lane behind it: the fact's own
-// commit hook posts the rule's resume that lane posts once the fact commits (store.OnCommit,
-// which is how the lane is woken), and that resume is what relaunches a claim no operator
-// suspended. The hook runs after the commit, as the lane does, because a machine event posted
-// inside the fact's transaction would wait on the fact lock that transaction holds.
-type ruleResumingRestart struct {
+// startingRestart is the phase's restart with the outbox lane behind it: the fact's own commit
+// hook posts the start that lane posts once the fact commits (store.OnCommit, which is how the
+// lane is woken). The hook runs after the commit, as the lane does, because a machine event
+// posted inside the fact's transaction would wait on the fact lock that transaction holds.
+type startingRestart struct {
 	phaseRestarter
-	resume func() error
+	start  func() error
 	posted bool
 	failed error
 }
 
-func (r *ruleResumingRestart) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+func (r *startingRestart) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	store.OnCommit(ctx, func() {
 		r.posted = true
-		r.failed = r.resume()
+		r.failed = r.start()
 	})
 	return r.phaseRestarter.Apply(ctx, tx, fact)
 }
 
-// The resume runs before the phase's restart, so the start that restart queues finds the claim
-// already relaunched and does nothing. Run the other way round, the lane's rule resume reached
-// the suspended claim first — the daemon's suspension does not hold against a rule — and this
-// route's own resume then met a launching claim, which the machine refuses: the caller read a 409
-// for a claim that was relaunching.
-func TestAFreshSessionOutrunsTheRuleResumeThePhaseFactWakes(t *testing.T) {
+// The machine's decision runs before the phase's restart, so the start that restart queues finds
+// the claim already launching in its new session and launches nothing more. Run the other way
+// round, the lane's start would reach the queued claim first and resume the session the fresh
+// session was asked to leave behind.
+func TestAFreshSessionOutrunsTheStartThePhaseFactWakes(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
-			facts := &ruleResumingRestart{}
+			facts := &startingRestart{}
 			h := freshSessionHarness(t, facts)
-			token := suspendedImplementer(t, h, supervise.SuspendedByDaemon)
+			token := endedImplementer(t, h)
 			// The issue holds its admission slot, so the restart's start waits for none and the
-			// answer names no wait (TestAFreshSessionOfASuspendedWorkerWhoseTaskWaitsForASlotSaysItRuns).
+			// answer names no wait (TestAFreshSessionOfAnEndedWorkerWhoseTaskWaitsForASlotSaysItRuns).
 			slotOf(t, h, "LEGION-209")
 			m, _ := h.supervisor.Machine(token)
-			facts.resume = func() error {
-				return m.Handle(h.ctx, supervise.RequestRuleResume{Claim: token, Reason: "it owns its issue's phase"})
+			facts.start = func() error {
+				return m.Handle(h.ctx, supervise.RequestSpawn{Claim: token})
 			}
 			spawns := len(h.runtime.CallsOf("Spawn"))
 
@@ -587,10 +580,10 @@ func TestAFreshSessionOutrunsTheRuleResumeThePhaseFactWakes(t *testing.T) {
 				t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
 			}
 			if !facts.posted {
-				t.Fatal("the fresh session applied no fact, so no lane's resume raced it")
+				t.Fatal("the fresh session applied no fact, so no lane's start raced it")
 			}
 			if facts.failed != nil {
-				t.Fatalf("the lane's resume under the fact: %v", facts.failed)
+				t.Fatalf("the lane's start under the fact: %v", facts.failed)
 			}
 			if note := freshSessionNote(t, recorder); note != "" {
 				t.Errorf("the answer says %q, want nothing: the phase was restarted", note)
@@ -600,7 +593,7 @@ func TestAFreshSessionOutrunsTheRuleResumeThePhaseFactWakes(t *testing.T) {
 				t.Errorf("the claim is %s recording session %q, want it launching in a new session", after.State, after.Session)
 			}
 			if got := len(h.runtime.CallsOf("Spawn")); got != spawns+1 {
-				t.Errorf("the fresh session made %d spawns, want one more than the %d before it: the lane's resume finds the claim launching", got, spawns)
+				t.Errorf("the fresh session made %d spawns, want one more than the %d before it: the lane's start finds the claim launching", got, spawns)
 			}
 		})
 	}
@@ -764,7 +757,7 @@ func TestAFreshSessionOfATesterHoldingALooksTaskOfAnIssueThatRunsAgainRestartsIt
 	}
 }
 
-// A claim in a turn is refused through either door, word for word: suspending it would cut the
+// A claim in a turn is refused through either door, word for word: a fresh session would cut the
 // turn off, and that turn may be the one that ends the run of provider errors. The claim is left
 // exactly as it was, its session included.
 func TestAFreshSessionIsRefusedForAClaimInATurn(t *testing.T) {
@@ -788,46 +781,14 @@ func TestAFreshSessionIsRefusedForAClaimInATurn(t *testing.T) {
 	}
 }
 
-// A ready claim a suspension is held over is answered in this route's own words rather than
-// started: a fresh session suspends a ready claim and then resumes it, and the suspension it
-// runs lets the held request go with the process (supervise's letGo), so the daemon's own
-// suspend, still waiting on its retry, would be dropped unrun and the worker started again in a
-// new session. The compaction's answer to the same claim is its own route's (compact_test.go),
-// and the fixture both read is shared (recovery_refusals_test.go).
-func TestAFreshSessionOfAReadyClaimUnderAHeldSuspensionIsRefused(t *testing.T) {
-	for _, door := range freshSessionDoors() {
-		t.Run(door.name, func(t *testing.T) {
-			h := compactHarness(t, nil)
-			token := suspensionHeldOverAReadyAgent(t, h)
-			launches := len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn"))
-
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
-
-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled,
-				heldSuspensionRefusal(token, freshSessionName, "a fresh session", wantFreshSessionLive))
-			m, _ := h.supervisor.Machine(token)
-			if view := m.View(); view.State != supervise.StateReady || !view.SuspensionHeld {
-				t.Errorf("the refused claim is %s holding %v, want the ready claim with the daemon's own hold, still waiting on its retry",
-					view.State, view.SuspensionHeld)
-			}
-			if after := h.stored(token); after.Session != "ses_implementer" {
-				t.Errorf("the refused claim records session %q, want the session it had", after.Session)
-			}
-			if got := len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn")); got != launches {
-				t.Errorf("the runtime was asked for %d launches, want the %d made before the refusal", got, launches)
-			}
-		})
-	}
-}
-
 // turnStartingStop is a daemon that is not stopping, and the one seam a test has for starting a
-// turn in the instant the fresh session's suspend races: the suspend asks Options.Stopping
+// turn in the instant the fresh session's decision races: the decision asks Options.Stopping
 // whether the daemon is stopping (api's stopped) on the statement between freshSession's read of
 // the claim's state and the machine's lock, and nothing else either door runs asks it at all. The
-// first question starts the turn and then answers that the daemon runs on, so the suspension
+// first question starts the turn and then answers that the daemon runs on, so the decision
 // reaches a machine whose claim is working. Production code knows nothing of it, and the check on
-// the route's own decision keeps it honest: a question asked before the suspend began its
-// decision is one from somewhere else, and the test fails rather than proving the wrong gap.
+// the route's own decision keeps it honest: a question asked before the decision began is one
+// from somewhere else, and the test fails rather than proving the wrong gap.
 type turnStartingStop struct {
 	context.Context
 	decisions *RouteDecisions
@@ -842,7 +803,7 @@ type turnStartingStop struct {
 func (s *turnStartingStop) Err() error {
 	s.once.Do(func() {
 		if !s.decisions.Holds(s.token) {
-			s.failed = fmt.Errorf("the daemon's stop was read outside the suspend's own decision of %s, so this test no longer rides the gap between the route's read and the machine's lock", s.token)
+			s.failed = fmt.Errorf("the daemon's stop was read outside the fresh session's own decision of %s, so this test no longer rides the gap between the route's read and the machine's lock", s.token)
 			return
 		}
 		s.failed = s.startTurn()
@@ -852,11 +813,10 @@ func (s *turnStartingStop) Err() error {
 
 // A turn that starts after the fresh session read the claim in none is refused through either
 // door, in the words the read a moment earlier would have given, and the claim is left exactly as
-// that read found it: working on the session it had, no phase fact applied, and no suspension
-// held. The suspension the route posts may not be held (supervise.RequestSuspend.NeverHold),
-// because the answer the caller gets says nothing happened: held, it would stop the worker when
-// its turn ended, behind that answer, with the session it was told was kept.
-func TestAFreshSessionRefusedForATurnThatStartedUnderItHoldsNoSuspension(t *testing.T) {
+// that read found it: working on the session it had, and no phase fact applied. The machine's
+// decision refuses a claim in a turn and changes nothing (supervise's freshSessionOf), so nothing
+// stops the worker when its turn ends, behind an answer that says nothing happened.
+func TestAFreshSessionRefusedForATurnThatStartedUnderItChangesNothing(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			facts := &phaseRestarter{}
@@ -875,9 +835,9 @@ func TestAFreshSessionRefusedForATurnThatStartedUnderItHoldsNoSuspension(t *test
 			}
 			refusedSaying(t, recorder, http.StatusConflict, claimInATurn,
 				inATurnRefusal(token, "a fresh session would cut that turn off", wantFreshSessionReaches))
-			if c := m.Claim(); c.State != supervise.StateWorking || c.SuspensionHeld || c.Session != "ses_implementer" {
-				t.Fatalf("the refused claim is %s recording session %q, suspension held %t; want it working on the session it had with none held",
-					c.State, c.Session, c.SuspensionHeld)
+			if c := m.Claim(); c.State != supervise.StateWorking || c.Session != "ses_implementer" {
+				t.Fatalf("the refused claim is %s recording session %q; want it working on the session it had",
+					c.State, c.Session)
 			}
 			if applied := facts.recorded(); len(applied) != 0 {
 				t.Errorf("the refused fresh session applied %#v, want no fact", applied)
@@ -888,7 +848,7 @@ func TestAFreshSessionRefusedForATurnThatStartedUnderItHoldsNoSuspension(t *test
 			}
 
 			if c := m.Claim(); c.State != supervise.StateIdle {
-				t.Fatalf("the claim is %s once its turn ended, want it idle: the refused suspension stopped nothing", c.State)
+				t.Fatalf("the claim is %s once its turn ended, want it idle: the refused fresh session stopped nothing", c.State)
 			}
 		})
 	}
@@ -1039,7 +999,7 @@ func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerBelow104AsBefo
 					}
 					var body map[string]string
 					decodeInto(t, recorder, &body)
-					if want := "resume " + string(token) + ": " + refusal; len(body) != 1 || body["error"] != want {
+					if want := "fresh session " + string(token) + ": " + refusal; len(body) != 1 || body["error"] != want {
 						t.Errorf("the fresh session asked at %d answered %v, want the one member error %q", contract, body, want)
 					}
 					if len(servedDown) != 1 {
@@ -1049,7 +1009,7 @@ func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerBelow104AsBefo
 					want := map[string]any{
 						"level": "INFO", "caller": "192.0.2.1:1234", "pod": "",
 						"pluginContract": float64(restoreContract(contract)), "daemonApiVersion": float64(DaemonAPIVersion()),
-						"follows": followsRestore, "claim": string(token), "request": "resume", "served": servedTheRefusedStep,
+						"follows": followsRestore, "claim": string(token), "request": "fresh session", "served": servedTheRefusedStep,
 					}
 					for key, value := range want {
 						if servedDown[0][key] != value {
@@ -1061,16 +1021,16 @@ func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerBelow104AsBefo
 						t.Fatalf("the fresh session asked at %d = %d, want the 200 of a claim that was stopped; body %s",
 							contract, recorder.Code, recorder.Body)
 					}
-					if note := freshSessionNote(t, recorder); !strings.Contains(note, refusal) || !strings.HasSuffix(note, wantSuspendedClaimStarts) {
-						t.Errorf("the answer says %q, want the store's refusal %q in it and the end %q", note, refusal, wantSuspendedClaimStarts)
+					if note := freshSessionNote(t, recorder); !strings.Contains(note, refusal) || !strings.HasSuffix(note, wantQueuedClaim) {
+						t.Errorf("the answer says %q, want the store's refusal %q in it and the end %q", note, refusal, wantQueuedClaim)
 					}
 					if len(servedDown) != 0 {
 						t.Errorf("the log says %q for the caller at %d, which was served the 200: %v",
 							servedTheStopAsAFailure, contract, servedDown)
 					}
 				}
-				if after := h.stored(token); after.State != supervise.StateSuspended || after.Session != "" {
-					t.Errorf("the claim is %s recording session %q, want the suspended claim with no session the refused start left",
+				if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "" {
+					t.Errorf("the claim is %s recording session %q, want the queued claim with no session the refused start left",
 						after.State, after.Session)
 				}
 			})
@@ -1160,12 +1120,12 @@ func TestAFreshSessionAnswersAPodBelow104ByItsLowestContract(t *testing.T) {
 			}
 			var body map[string]string
 			decodeInto(t, recorder, &body)
-			want := fmt.Sprintf("resume %s: check the launch of %s: the store did not answer", token, token)
+			want := fmt.Sprintf("fresh session %s: check the launch of %s: the store did not answer", token, token)
 			if len(body) != 1 || body["error"] != want {
 				t.Errorf("the fresh session asked from the pod answered %v, want the one member error %q", body, want)
 			}
-			if after := h.stored(token); after.State != supervise.StateSuspended || after.Session != "" {
-				t.Errorf("the claim is %s recording session %q, want the suspended claim with no session the refused start left",
+			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "" {
+				t.Errorf("the claim is %s recording session %q, want the queued claim with no session the refused start left",
 					after.State, after.Session)
 			}
 		})

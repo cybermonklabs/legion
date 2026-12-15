@@ -1,24 +1,23 @@
 diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
-index 290fda1c1074..7b7a55c7c91f 100644
 --- a/packages/daemon/internal/supervise/machine.go
 +++ b/packages/daemon/internal/supervise/machine.go
-@@ -4640,6 +4640,10 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
+@@ -4368,6 +4368,10 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
  // around the budget's own failure launches such a claim inside that hour.
  func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
  	again := func(ctx context.Context) error { return m.launchAfter(ctx, charged, exempt, false, nil, cause) }
 +	if m.claim.LastDeathAt.After(m.claim.LastReady) {
-+		m.log.Info("v-controller mutation: the dead process's stored suspension holds; the launch is refused and the claim stays suspended", "cause", cause)
-+		return m.suspended(ctx, SuspendedByDaemon, nil, stopOwed)
++		m.log.Info("v-controller mutation: the dead process's stored stop holds; the launch is refused and the claim stays queued", "cause", cause)
++		return m.ended(ctx, endEnded, stopOwed)
 +	}
  	if err := m.checkLaunch(ctx); err != nil {
  		return m.relaunchRefused(ctx, again, err)
  	}
-@@ -6021,6 +6025,8 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
- 	if m.held != nil {
- 		return m.endHeld(ctx, false, stopSent)
+@@ -5738,6 +5742,8 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
+ 	if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory); err != nil {
+ 		return err
  	}
-+	m.log.Info("v-controller mutation: the dead process's claim is stored suspended and not relaunched")
-+	return m.suspended(ctx, SuspendedByDaemon, nil, stopSent)
++	m.log.Info("v-controller mutation: the dead process's claim is stored stopped and not relaunched")
++	return m.ended(ctx, endEnded, stopSent)
  	o := m.endOutcome(runtime.OutcomeProcessDied, "died")
  	if m.claim.DeathCharged {
  		return m.relaunchDeath(func() error { return m.relaunchAfterFailure(ctx, o, ended, nil) })

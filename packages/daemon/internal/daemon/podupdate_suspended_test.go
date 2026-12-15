@@ -52,10 +52,10 @@ var (
 	passedOverSuspended = []claim.Role{claim.RolePlanner, claim.RoleReviewer}
 )
 
-// suspendedRole is a claim with a session that by suspended, as the store holds it and a boot
-// restores it: the session is kept, and no process runs.
-func suspendedRole(role claim.Role, by supervise.SuspendSource) podUpdateRole {
-	return podUpdateRole{role: role, state: supervise.StateSuspended, session: true, contract: api.DaemonAPIVersion(), suspendedBy: by}
+// queuedRole is a claim with a session the daemon ended, as the store holds it and a boot restores
+// it: the claim is queued, the session is kept, and no process runs.
+func queuedRole(role claim.Role) podUpdateRole {
+	return podUpdateRole{role: role, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion()}
 }
 
 // replacedOverPassedOverClaims carries R3's round to its replacement: two ready workers and two
@@ -74,8 +74,8 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 	t.Helper()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester),
-		suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon),
-		suspendedRole(claim.RoleReviewer, supervise.SuspendedByDaemon),
+		queuedRole(claim.RolePlanner),
+		queuedRole(claim.RoleReviewer),
 	)
 	script(rig)
 	clocks := rig.replacementClocks()
@@ -140,7 +140,7 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 		if n := rig.deliveredTo(role); n != 0 {
 			t.Errorf("the %s's topic was published %d asks, want none: a publish to a role no session holds wakes it", role, n)
 		}
-		if c := rig.claimOf(role); c.State != supervise.StateSuspended {
+		if c := rig.claimOf(role); c.State != supervise.StateQueued {
 			t.Errorf("the %s is %s after the round, want it still suspended", role, c.State)
 		}
 	}
@@ -329,7 +329,7 @@ func TestAnUpdateRoundNamesTheWorkItsSuspendedClaimsLeft(t *testing.T) {
 // the issue is written nothing.
 func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon), readyWorker(claim.RoleTester))
+	rig := newPodUpdateRig(t, queuedRole(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	token := rig.tokens[claim.RoleImplementer]
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 	rig.drifts(roundBreakingDrift)
@@ -425,7 +425,7 @@ func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
 	// runtime fails the replacement once. The workspace is read before each of the five asks,
 	// through the implementer, and nobody is told: each read found nothing.
 	t.Run("before each of the sweeps that replace nothing", func(t *testing.T) {
-		rig := newPodUpdateRig(t, suspendedRole(claim.RoleArchitect, supervise.SuspendedByDaemon), readyWorker(claim.RoleImplementer))
+		rig := newPodUpdateRig(t, queuedRole(claim.RoleArchitect), readyWorker(claim.RoleImplementer))
 		rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead})
 		rig.drifts(podUpdateDrift)
 
@@ -482,7 +482,7 @@ func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
 	// is made all the same, past the bound, and it found nothing, so nobody is told.
 	t.Run("at the bound over a claim that has not answered", func(t *testing.T) {
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester),
-			suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
+			queuedRole(claim.RolePlanner))
 		rig.drifts(podUpdateDrift)
 
 		rig.tick()

@@ -331,9 +331,7 @@ type EnumeratedValue struct {
 // file (contracts.go's enumeratedValues): the gate-basis entry adds `awaiting_children` to a held
 // row's `reason` and to an issue's `phase`, `heldFrom` and `pendingTask.phase`, and
 // `open_on_basis` and `pending_on_basis` to `gatedSteps[].status`, and deploymentRolesContract's
-// entry adds `step` to an issue's `phase`, `heldFrom` and a held task's `phase`. (`suspendedBy`
-// gained `released` at 48 and is no row here: the operator claim answers carry it and no plugin
-// parses them.)
+// entry adds `step` to an issue's `phase`, `heldFrom` and a held task's `phase`.
 func EnumeratedFields() []EnumeratedField { return registry().enumeratedFields }
 
 // enumeratedFields is every row the numbered entries wrote: the state's own, the record's taken
@@ -429,7 +427,7 @@ var stateEnumeratedFields = []EnumeratedField{
 	{Answer: AnswerState, KeyPath: "issues.*.memoryGroup", Values: memoryGroups},
 	{Answer: AnswerState, KeyPath: "issues.*.memoryDrawMode", Values: memoryDrawModes},
 	// `role` and `state` of one claim nothing would wake, which the readers of the contracts
-	// below the suspension-removed entry still admit. The daemon serves those readers
+	// below the claim-suspension-removed entry still admit. The daemon serves those readers
 	// `strandedClaims: []` (withStrandedClaimsStandIn) and no entry, so the rows only keep the
 	// domains those readers were given: the state's list grew, `retired` arriving at 56, and the
 	// role is Legion's six below deploymentRolesContract's entry and open from it, as the wake's
@@ -561,12 +559,13 @@ var waitAnswers = []EnumeratedValue{
 }
 
 // strandedStates is every state an entry of `strandedClaims` could be in, as the readers below the
-// suspension-removed entry admit it: `suspended` and `failed` are older than the floor, and
-// `retired` arrived at retiredStrandedContract.
+// claim-suspension-removed entry admit it: `suspended` and `failed` are older than the floor, and
+// `retired` arrived at retiredStrandedContract. `suspended` is literal: no claim is suspended any
+// more, and no state constant of the tree spells it.
 var strandedStates = []EnumeratedValue{
 	{Value: string(supervise.StateFailed), Since: ServingFloor},
 	{Value: string(supervise.StateRetired), Since: retiredStrandedContract},
-	{Value: string(supervise.StateSuspended), Since: ServingFloor},
+	{Value: "suspended", Since: ServingFloor},
 }
 
 // phases is every value the plugin's enumeration of an issue's `phase` names
@@ -648,8 +647,8 @@ var failureCauses = valuesFrom(recordFieldsContract,
 // every fact that holds an issue that is not working now. Both arrived at
 // whyAndLineFieldsContract, so each list is recorded there. lineParts stays literal:
 // record.LinePart is a numbered constant (`int`) whose words come from its String method, so no
-// string constant of the tree spells them. `claim_stopped` is literal too: the suspension-removed
-// entry took the state that served it, and a reader of every contract since this one admits it.
+// string constant of the tree spells them. `claim_stopped` is literal too: the daemon no longer
+// serves the state that served it, and a reader of every contract since this one admits it.
 var lineParts = valuesFrom(whyAndLineFieldsContract, "returned", "starting")
 var whyStates = valuesFrom(whyAndLineFieldsContract, "claim_stopped", WhyWaiting, WhyBlocked, WhyUnlisted)
 
@@ -710,11 +709,12 @@ var holdReasons = []EnumeratedValue{
 }
 
 // claimViewStates is every value of a claim view's `state`, in the order a launch reaches them.
-// The field is older than the floor and the list has not moved since.
+// The field is older than the floor and the list has not moved since. `suspended` is literal: no
+// claim is suspended any more, and its readers still admit the word.
 var claimViewStates = valuesFrom(ServingFloor,
 	supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
 	supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
-	supervise.StateWorking, supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed,
+	supervise.StateWorking, supervise.StateIdle, supervise.ClaimState("suspended"), supervise.StateFailed,
 	supervise.StateRetired)
 
 // floorRoles is every role a claim could hold at ServingFloor, named constant by constant. It

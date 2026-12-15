@@ -36,7 +36,7 @@ func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 		string(c.Token), want.Session, want.Generation, string(want.Phase), want.PlanTask, want.Entry); err != nil {
 		t.Fatal(err)
 	}
-	c.State = supervise.StateSuspended
+	c.State = supervise.StateQueued
 	c.Locator = nil
 	done := make(chan error, 1)
 	go func() {
@@ -59,7 +59,7 @@ func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, found, err := st.ReadClaim(ctx, c.Token)
-	if err != nil || !found || got.State != supervise.StateSuspended || got.CompletedPhase != want {
+	if err != nil || !found || got.State != supervise.StateQueued || got.CompletedPhase != want {
 		t.Fatalf("the paused claim is %+v, found %v, error %v; want suspended with completion %+v", got, found, err, want)
 	}
 	// An explicit invalidation may clear the completion in the same pause transaction.

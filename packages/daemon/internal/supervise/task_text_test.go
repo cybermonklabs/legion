@@ -178,7 +178,7 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 			h.start(c)
 			tc.hold(h)
 			sent := len(h.prompts())
-			if err := h.handle(RequestSuspend{Claim: testToken, Reason: "task t-pr-b of LEGION-209 was stopped by its owner", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
+			if err := h.handle(RequestEnd{Claim: testToken, Reason: "task t-pr-b of LEGION-209 was stopped by its owner"}); !errors.Is(err, ErrInTurn) {
 				t.Fatalf("the stop's suspension of the launching claim = %v, want it held for the agent's ready", err)
 			}
 

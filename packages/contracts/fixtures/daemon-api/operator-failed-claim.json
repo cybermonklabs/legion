@@ -5,10 +5,8 @@
   "role": "architect",
   "generation": 4,
   "state": "failed",
-  "session": "",
-  "sessionFile": "",
-  "forgottenSession": "ses_architect",
-  "forgottenSessionFile": "/sessions/ses_architect.jsonl",
+  "session": "ses_architect",
+  "sessionFile": "/sessions/ses_architect.jsonl",
   "budgets": {
     "launchFailures": 3,
     "deaths": 0,

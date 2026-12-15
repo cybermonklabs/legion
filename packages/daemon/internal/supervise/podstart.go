@@ -150,8 +150,8 @@ const (
 	// relaunched at a new generation, or its claim failed; and a start granted that a failure of
 	// its claim took out of the gate before it ran (endPodPark).
 	podProcessEnded podHoldEnd = "process end"
-	// podSuspension is the holder's claim suspended, its start or its load with it.
-	podSuspension podHoldEnd = "suspension"
+	// podEnded is the holder's claim's session ended, its start or its load with it.
+	podEnded podHoldEnd = "end"
 	// podRetirement is the holder's claim retired, its start or its load with it.
 	podRetirement podHoldEnd = "retirement"
 	// podBound is podLoadBound passing over a load whose agent had not registered.
@@ -697,13 +697,13 @@ func (m *Machine) endPodPark() {
 }
 
 // podEndFor is the end a hold of a claim in state passes when its machine ends it (endPodPark,
-// endPodLoad): a suspension, a retirement, or an end of its process for a claim that failed; and
-// live, the caller's own end, for a claim still live — a failed launch for a parked start, an end
-// of its process for a load.
+// endPodLoad): an end of its session, a retirement, or an end of its process for a claim that
+// failed; and live, the caller's own end, for a claim still live — a failed launch for a parked
+// start, an end of its process for a load.
 func podEndFor(state ClaimState, live podHoldEnd) podHoldEnd {
 	switch state {
-	case StateSuspended:
-		return podSuspension
+	case StateQueued:
+		return podEnded
 	case StateRetired:
 		return podRetirement
 	case StateFailed:
@@ -792,15 +792,15 @@ func (m *Machine) podStarted(hold *podHold, loc runtime.Locator) {
 }
 
 // podStartFailed is hold's start failing before its process started: the pod's start goes to the
-// next start at once, and a retry of this launch asks again. A start a suspension cut short
-// (stopStart, startCutShort) is that suspension's end of the hold.
+// next start at once, and a retry of this launch asks again. A start an end cut short
+// (stopStart, startCutShort) is that end's end of the hold.
 func (m *Machine) podStartFailed(hold *podHold) {
 	if hold == nil {
 		return
 	}
 	why := podFailedLaunch
 	if m.startCutShort() {
-		why = podSuspension
+		why = podEnded
 	}
 	m.deps.PodStarts.end(hold, why)
 }

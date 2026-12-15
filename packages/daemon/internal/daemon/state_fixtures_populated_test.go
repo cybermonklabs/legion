@@ -636,7 +636,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			LastStartFailure: "the pod was not ready within the worker boot timeout", LastStartFailureAt: at(22, 9, 15, 50),
 			UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked},
 		{Token: planner208, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 3,
-			State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_planner_208",
+			State: supervise.StateQueued, Session: "ses_planner_208",
 			Locator: populatedPodLocator(planner208, "LEGION-208", 2), PluginContract: api.ServingFloor,
 			UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked, UpdateSignalledAt: new(at(22, 9, 6, 30)),
 			UpdateHead: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"},
@@ -664,7 +664,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// the task it held through the suspension, with the two sends that never reached a turn. Its
 		// issue's own tree has not been opened, so the rule names it nowhere.
 		{Token: token("LEGION-211", claim.RoleImplementer), Project: "legion", Tree: "LEGION-200", Issue: "LEGION-211", Role: claim.RoleImplementer,
-			Generation: 2, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer_211", GivenEntry: 1,
+			Generation: 2, State: supervise.StateQueued, Session: "ses_implementer_211", GivenEntry: 1,
 			Pending: &supervise.Delivery{ID: "outbox:" + strconv.FormatInt(rows.started211, 10), Task: populatedTask, Phase: phase.Implementing, QueuedAt: at(22, 8, 54, 20),
 				Generation: 2, Entry: 1, SendFailures: 2, LastSendError: "post the prompt: dial tcp 10.42.0.17:13371: connect: connection refused"}},
 		// LEGION-220's own architect failed and nothing has launched it since; the daemon starts it
@@ -683,7 +683,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// The daemon suspended LEGION-218's tree architect, whose tree runs on: its tree's admission
 		// starts it again.
 		{Token: token("LEGION-218", claim.RoleArchitect), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleArchitect,
-			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_architect_218"},
+			Generation: 1, State: supervise.StateQueued, Session: "ses_architect_218"},
 		// The implementer of LEGION-219 has registered after one failed launch and has not said
 		// ready, so its restored machine watches its registration at the deployment's base bound.
 		// The other live roles of the two reviewing roots are idle in their own issue pods.

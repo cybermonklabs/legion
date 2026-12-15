@@ -433,7 +433,7 @@ func (r *retroLive) backlogThenClosed() {
 	r.waitStatus(c, "backlog")
 	r.until("the implementer of "+c+" suspended with its session kept by the pause", retroWait, func() bool {
 		held := r.d.claim(implementer.token)
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return held.State == string(supervise.StateQueued)
 	})
 	implementer.end()
 	mark := r.markOf(c, claim.RoleImplementer)
@@ -786,7 +786,7 @@ func (r *retroLive) rootClosed() {
 	r.requireR2(t, t, task.Message)
 	r.until("T's architect suspended by the close", retroWait, func() bool {
 		held := r.d.claim(token)
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return held.State == string(supervise.StateQueued)
 	})
 	r.root.end()
 	r.note("read back: one retro task went to %s; %s's architect is suspended by the close with session file %s kept", agent.token, t, file)
@@ -847,7 +847,7 @@ func (r *retroLive) memberOpenAtRootClose() {
 	if c == "" || agent == nil {
 		r.fail("step 3 left no retro to complete: it got no retro task after the close")
 	}
-	if held := r.d.claim(agent.token); held.State == string(supervise.StateRetired) || held.State == string(supervise.StateSuspended) {
+	if held := r.d.claim(agent.token); held.State == string(supervise.StateRetired) || held.State == string(supervise.StateQueued) {
 		r.fail("the root's close stopped the retro's agent of %s: its claim is %s, want it kept while its retro is open", c, held.State)
 	}
 	r.note("read back: %s's retro agent %s stands %s after the root's close", c, agent.token, r.d.claim(agent.token).State)
@@ -882,12 +882,12 @@ func (r *retroLive) todoEndsLingeringTreesLastRetro() {
 	r.person(c, "todo", r.tree, true)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
 	r.note("a person labelled %s and set it back to todo; read back: its retro row ended stopped; it stands %s in tree %s", c, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
-	stopped := testwait.Holds(retroWait*3, retroPoll, func() bool { return r.d.claim(token).State == string(supervise.StateSuspended) })
+	stopped := testwait.Holds(retroWait*3, retroPoll, func() bool { return r.d.claim(token).State == string(supervise.StateQueued) })
 	held := r.d.claim(token)
 	after := r.retrosEndedRows(r.tree)
-	r.note("read back: after the todo, T's architect stands %s (suspended by %q); %d linger_close row(s) with retrosEnded of %s", held.State, held.SuspendedBy, after, r.tree)
+	r.note("read back: after the todo, T's architect stands %s (suspended); %d linger_close row(s) with retrosEnded of %s", held.State, after, r.tree)
 	if !stopped {
-		r.fail("T's architect %s stands %s after the todo ended its tree's last open retro, want it suspended by the daemon", token, held.State)
+		r.fail("T's architect %s stands %s after the todo ended its tree's last open retro, want it queued", token, held.State)
 	}
 	if after <= before {
 		r.fail("no linger_close row with retrosEnded of %s was queued by the todo (%d before, %d after)", r.tree, before, after)
@@ -948,11 +948,11 @@ func (r *retroLive) wokenRootStops() {
 		r.r2, token, rows, due.UTC().Format(time.RFC3339), time.Until(due).Round(time.Second), due.Sub(ended).Round(time.Millisecond), endedText)
 	r.passHourAfterRetros(r.r2)
 	r.until(string(token)+" suspended once the hour after its tree's last retro came due", retroWait*3, func() bool {
-		return r.d.claim(token).State == string(supervise.StateSuspended)
+		return r.d.claim(token).State == string(supervise.StateQueued)
 	})
 	held := r.d.claim(token)
 	woken.end()
-	r.note("read back: the daemon suspended %s (suspended by %s) once that row came due; %s stands %s", token, held.SuspendedBy, r.r2, r.d.state().Issues[r.r2].Phase)
+	r.note("read back: the daemon suspended %s (suspended) once that row came due; %s stands %s", token, r.r2, r.d.state().Issues[r.r2].Phase)
 }
 
 // expired-root-closed: a third root R3 runs into implementing and a person moves it to triage; the
@@ -985,7 +985,7 @@ func (r *retroLive) pastLingerTodoReservesCleanup() {
 	agent, _ := r.retroTask(root, root, mark)
 	r.until("the architect of "+root+" suspended by the close", retroWait, func() bool {
 		held := r.d.claim(architect.token)
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return held.State == string(supervise.StateQueued)
 	})
 	architect.end()
 	r.completesRetro(root, agent, mark, 4)
@@ -1042,14 +1042,14 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 	r.waitStatus(root, status)
 	r.until("the implementer of "+root+" suspended with its session kept by the park", retroWait, func() bool {
 		held := r.d.claim(implementer.token)
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return held.State == string(supervise.StateQueued)
 	})
 	implementer.end()
 	var architectFile string
 	if architect != nil {
 		r.until("the architect of "+root+" suspended with its session kept by the park", retroWait, func() bool {
 			held := r.d.claim(architect.token)
-			return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
+			return held.State == string(supervise.StateQueued)
 		})
 		architectFile = r.d.claim(architect.token).SessionFile
 		architect.end()

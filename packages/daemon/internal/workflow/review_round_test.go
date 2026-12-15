@@ -396,9 +396,9 @@ func TestATaskWhoseTextQuotesTheRoundsSentencesIsStillGivenThem(t *testing.T) {
 	}
 }
 
-// bootResumesTheReviewer is the boot's resume of LEGION-208's reviewer, a claim the daemon
-// suspended level with the entry its run holds (startSuspendedOwner), with only that start in the
-// outbox: the reviewer relaunched in the middle of its round.
+// bootResumesTheReviewer is the boot's start of LEGION-208's reviewer, a queued claim level with
+// the entry its run holds (startQueuedOwner), with only that start in the outbox: the reviewer
+// relaunched in the middle of its round.
 func bootResumesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	entry, issue := reviewerEntry(t, pool), issueRecord(t, pool, "LEGION-208")
@@ -408,7 +408,7 @@ func bootResumesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 		if err != nil {
 			return err
 		}
-		_, err = engine.startSuspendedOwner(ctx, tx, owner, entry)
+		_, err = engine.startQueuedOwner(ctx, tx, owner, entry)
 		return err
 	})
 }

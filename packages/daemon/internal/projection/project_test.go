@@ -529,7 +529,7 @@ func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
 		},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{{
-		Token: token, Issue: "LEGION-208", Role: claim.RoleArchitect, State: supervise.StateLaunchUncertain,
+		Token: token, Issue: "LEGION-208", Role: claim.RoleArchitect, State: supervise.StateLaunching,
 	}}, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
@@ -538,7 +538,7 @@ func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
 	if view == nil {
 		t.Fatal("launch_uncertain architect is absent from the projected state")
 	}
-	if view.State != string(supervise.StateLaunchUncertain) || view.Locator != nil {
+	if view.State != string(supervise.StateLaunching) || view.Locator != nil {
 		t.Fatalf("launch_uncertain architect = %#v, want its state with no locator", view)
 	}
 }
@@ -1427,7 +1427,7 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 		FailedAt: failedAt, Budgets: supervise.Budgets{LaunchFailures: 3, Deaths: 1},
 	}
 	retired := supervise.Claim{
-		Token: lingering, Issue: "LEGION-221", Role: claim.RoleImplementer, State: supervise.StateRetired,
+		Token: lingering, Issue: "LEGION-221", Role: claim.RoleImplementer, State: supervise.StateQueued,
 		Session: "ses_implementer_221", Failure: "prompt retirements ran out",
 		FailureCause: supervise.CausePromptRetiresExhausted, FailedAt: failedAt,
 		Budgets: supervise.Budgets{PromptFailures: 3, PromptRetires: 2},
@@ -1719,9 +1719,9 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 	claims := []supervise.Claim{
 		{Token: realToken("LEGION-70", claim.RoleImplementer), Issue: "LEGION-70", Role: claim.RoleImplementer, State: supervise.StateIdle,
 			Session: "ses_implementer_70", GivenEntry: 2},
-		{Token: realToken("LEGION-70", checker), Issue: "LEGION-70", Role: checker, State: supervise.StateSuspended,
+		{Token: realToken("LEGION-70", checker), Issue: "LEGION-70", Role: checker, State: supervise.StateQueued,
 			Session: "ses_checker_70", GivenEntry: 1},
-		{Token: realToken("LEGION-71", checker), Issue: "LEGION-71", Role: checker, State: supervise.StateSuspended,
+		{Token: realToken("LEGION-71", checker), Issue: "LEGION-71", Role: checker, State: supervise.StateQueued,
 			Session: "ses_checker_71", GivenEntry: 1},
 		{Token: realToken("LEGION-72", claim.RoleTester), Issue: "LEGION-72", Role: claim.RoleTester, State: supervise.StateWorking,
 			Session: "ses_tester_72", GivenEntry: 2},

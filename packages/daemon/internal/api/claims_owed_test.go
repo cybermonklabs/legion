@@ -1197,7 +1197,7 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	if err := machine.Handle(h.ctx, supervise.RequestStop{Claim: childArchitect.token, By: supervise.AskedByOperator}); err != nil {
 		t.Fatalf("stop %s: %v", childArchitect.token, err)
 	}
-	if state := h.stored(childArchitect.token).State; state != supervise.StateRetired {
+	if state := h.stored(childArchitect.token).State; state != supervise.StateQueued {
 		t.Fatalf("the stopped child architect is %s, want retired: the case's own premise", state)
 	}
 	if got, want := planner.owed(t), (OwedResponse{Owes: true, Work: planning, Architect: rootArchitect.token}); got != want {

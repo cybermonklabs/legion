@@ -169,7 +169,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 
 	run(stop)
 	machine.Wait()
-	if held := machine.Claim(); held.State != supervise.StateSuspended || held.Pending != nil {
+	if held := machine.Claim(); held.State != supervise.StateQueued || held.Pending != nil {
 		t.Fatalf("claim after step_stop = %+v, want suspended with no pending task", held)
 	}
 	sup.deps.Conns.(*fake.Conns).Remove(token)

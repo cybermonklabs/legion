@@ -1,0 +1,204 @@
+package supervise
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
+
+// endedSession ends h's idle claim's session with the daemon's end (RequestEnd): the claim is
+// queued with its session kept.
+func endedSession(h *harness) {
+	h.t.Helper()
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token, Reason: "the test ends its session"})
+	h.wantState(StateQueued)
+}
+
+// The daemon's end of a running claim stops its process, keeps its session and leaves the claim
+// queued, in memory and in the store; nothing records who ended it. The next start of the queued
+// claim launches it in the session it kept (a Resume, not a Spawn).
+//
+// The fault it catches: an end that leaves the claim in any state but queued (a stored state that
+// keeps the agent stopped), or one that drops the session.
+func TestTheDaemonsEndKeepsTheSessionAndLeavesTheClaimQueued(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	stops := len(h.calls("Suspend"))
+
+	h.must(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"})
+
+	got := h.claim()
+	if got.State != StateQueued || got.Locator != nil || got.Session != session || got.SessionFile != sessionFile {
+		t.Fatalf("the ended claim is %s, process %+v, session %q file %q; want queued with no process and its session kept",
+			got.State, got.Locator, got.Session, got.SessionFile)
+	}
+	if stored := h.store.load(h.token); stored.State != StateQueued || stored.Session != session {
+		t.Fatalf("the store holds %s with session %q, want queued with the session kept", stored.State, stored.Session)
+	}
+	h.wantCalls("Suspend", stops+1)
+
+	resumes := len(h.calls("Resume"))
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantState(StateLaunching)
+	h.wantCalls("Resume", resumes+1)
+}
+
+// The daemon's end cuts off no turn: an end that meets a claim in a turn answers ErrInTurn and
+// changes nothing — no stop, no write, nothing held for the turn's end, which then leaves the claim
+// idle and running. The same end asked again once the turn is over ends the session.
+func TestTheDaemonsEndOfAClaimInATurnChangesNothing(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateWorking)
+	stops := len(h.calls("Suspend"))
+
+	err := h.handle(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"})
+
+	if !errors.Is(err, ErrInTurn) {
+		t.Fatalf("the end of a claim in a turn = %v, want ErrInTurn", err)
+	}
+	h.wantState(StateWorking)
+	h.wantCalls("Suspend", stops)
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	h.wantCalls("Suspend", stops)
+
+	h.must(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"})
+	h.wantState(StateQueued)
+	h.wantCalls("Suspend", stops+1)
+}
+
+// An end of a launch whose agent is not ready lands at once (85b18d4c): the launched process is
+// stopped and the claim queued, so a backlog's stop returns the issue's slot though the agent
+// never comes up. It waits for no ready, in each state a launch under way passes through.
+func TestAnEndOfALaunchWhoseAgentIsNotReadyLandsAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, state := range []ClaimState{StateLaunching, StateShimConnected, StateRegistered} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(state)
+			stops := len(h.calls("Suspend"))
+
+			if err := h.handle(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"}); err != nil {
+				t.Fatalf("the end of a launch in %s = %v, want it ended now", state, err)
+			}
+
+			if got := h.claim(); got.State != StateQueued || got.Locator != nil {
+				t.Fatalf("the claim is %s with process %+v, want queued with no process", got.State, got.Locator)
+			}
+			h.wantCalls("Suspend", stops+1)
+		})
+	}
+}
+
+// An end of a claim that runs nothing changes nothing and answers nil.
+func TestTheDaemonsEndOfAClaimThatRunsNothingIsNothing(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	endedSession(h)
+	stops := len(h.calls("Suspend"))
+	h.must(RequestEnd{Claim: h.token, Reason: "asked again"})
+	h.wantState(StateQueued)
+	h.wantCalls("Suspend", stops)
+}
+
+// The tree root's exit ends its session: the claim is queued with its session kept and its process
+// stopped once the end is written, and nothing is released, since the root ends only with its tree.
+func TestARootsExitEndsItsSessionAndLeavesItQueued(t *testing.T) {
+	t.Parallel()
+	h := newHarnessOf(t, rootClaim())
+	h.reach(StateIdle)
+	stops, releases := len(h.calls("Suspend")), len(h.calls("Release"))
+
+	h.exit()
+
+	if got := h.claim(); got.State != StateQueued || got.Locator != nil || got.Session != session {
+		t.Fatalf("the root after its exit is %s with process %+v and session %q, want queued with its session kept",
+			got.State, got.Locator, got.Session)
+	}
+	h.m.Wait()
+	h.wantCalls("Suspend", stops+1)
+	h.wantCalls("Release", releases)
+}
+
+// A queued claim names no unfinished launch, whatever it records: its session was ended or it never
+// launched, and the desired state's next start launches it. A live claim with no process recorded
+// is the one shape the boot restores and launches again.
+//
+// The fault it catches: a queued claim that once launched read as a launch the boot released and
+// never relaunched, so every ended claim was relaunched at the next boot whatever the desired
+// state wanted.
+func TestAQueuedClaimIsNoUnfinishedLaunch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		claim      Claim
+		unfinished bool
+	}{
+		{"queued, never launched", Claim{State: StateQueued}, false},
+		{"queued after a launch, its session kept", Claim{State: StateQueued, Generation: 3, Session: session, SessionFile: sessionFile}, false},
+		{"launching with no process", Claim{State: StateLaunching, Generation: 3}, true},
+		{"ready with no process", Claim{State: StateReady, Generation: 3, Session: session}, true},
+		{"launching with its process", Claim{State: StateLaunching, Generation: 3, Locator: &runtime.Locator{Incarnation: "4242:1"}}, false},
+	} {
+		if got := tc.claim.UnfinishedLaunch(); got != tc.unfinished {
+			t.Errorf("%s: UnfinishedLaunch = %t, want %t", tc.name, got, tc.unfinished)
+		}
+	}
+}
+
+// A restart in the middle of a start: a claim the previous daemon left launching with its process
+// recorded is that process's, and its agent's registration and ready record it running; one left
+// with no process recorded is restored launch_uncertain, released to queued by the boot once its
+// orphan sweep has run, and relaunched; and a queued claim that recorded a session is not released,
+// so nothing of the boot's unfinished launches relaunches it.
+func TestARestartMidStartRecordsTheProcessOrRelaunchesTheLaunch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the process the start recorded registers and runs", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.launch()
+		h.restart()
+		h.wantState(StateLaunching)
+		h.connect()
+		h.register()
+		h.ready()
+		h.wantState(StateReady)
+	})
+
+	t.Run("a start that recorded no process is released and relaunched", func(t *testing.T) {
+		t.Parallel()
+		c := queuedClaim()
+		c.State, c.Generation = StateLaunchUncertain, 2
+		h := newHarnessOf(t, c)
+		spawns := len(h.calls("Spawn"))
+		released, err := h.m.ReleaseUncertainLaunch(h.ctx)
+		if err != nil || !released {
+			t.Fatalf("the release = %t, %v; want the unfinished launch released", released, err)
+		}
+		h.wantState(StateQueued)
+		h.must(RequestSpawn{Claim: h.token, Unfinished: true})
+		h.wantState(StateLaunching)
+		h.wantCalls("Spawn", spawns+1)
+	})
+
+	t.Run("a queued claim with a recorded session is not released", func(t *testing.T) {
+		t.Parallel()
+		c := queuedClaim()
+		c.Generation, c.Session, c.SessionFile = 2, session, sessionFile
+		h := newHarnessOf(t, c)
+		released, err := h.m.ReleaseUncertainLaunch(h.ctx)
+		if err != nil || released {
+			t.Fatalf("the release of a queued claim = %t, %v; want nothing released", released, err)
+		}
+		h.wantState(StateQueued)
+		if c.UnfinishedLaunch() {
+			t.Fatal("the queued claim reads as an unfinished launch the boot would relaunch")
+		}
+	})
+}

@@ -524,13 +524,12 @@ func stallChargeClause(stop supervise.StallBackstopStop) string {
 // runtime answered with). Where the daemon has queued work — the parked launch, the launch waiting
 // at its issue pod's start gate, the retry of a launch the store refused — the row says what is
 // queued and what can end the claim before that work runs, since nothing writes this owner a
-// second notice when it does: a suspension already waiting ends the wake's turn in a stop
-// (supervise's wakeNow, endHeld), a suspension or a close takes a launch out of the pod's gate
-// (supervise's endPodPark), a lifecycle recheck refuses the launch and leaves the process as it
-// stands (runWake, relaunchRefused), a tree's close drops the queued launch with the process
-// (letGo), and a retry of a launch can run the claim's budget out and fail it (launchTries, fail).
-// Where nothing is queued — suspended, failed — the row says so and names what can bring the
-// claim back or end it, rather than promising a resume or a retry that may never come.
+// second notice when it does: a close takes a launch out of the pod's gate (supervise's
+// endPodPark), a lifecycle recheck refuses the launch and leaves the process as it stands
+// (runWake, relaunchRefused), a tree's close drops the queued launch with the process (letGo),
+// and a retry of a launch can run the claim's budget out and fail it (launchTries, fail). Where
+// nothing is queued — failed — the row says so and names what can bring the claim back or end
+// it, rather than promising a retry that may never come.
 //
 // No row names the stalled process or the stalled turn — not to say the
 // process was stopped, however plainly its end let that process go, and not that the turn was
@@ -559,25 +558,20 @@ var stallBackstopEnds = map[supervise.ProcessEnd]stallEndWords{
 		did: "and queued the replacement launch",
 		end: "the launch that replaces it is queued in the daemon's wake pacing, which estimated, when the daemon read it for this notice, that it lets the launch out at " + stallDueWord +
 			": a change to the pacing's queues or to its pace can move that moment earlier or later, for example a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it moves it later. " +
-			"What the park settled is that launch queued and the claim waiting on it until the pacing lets it out. What the pacing lets out then may be nothing at all, or not the launch the park queued — a suspension waiting for this claim, " +
+			"What the park settled is that launch queued and the claim waiting on it until the pacing lets it out. What the pacing lets out then may be nothing at all, or not the launch the park queued — " +
 			"the lifecycle recheck every launch makes refusing this one, the tree's close dropping the queued launch, a take-back the store refuses when that launch comes due, a launch whose own write or start the daemon cannot make, " +
 			"and an operator's task that runs this launch before it is due are among the things that can change it",
 		process: stallProcessKept},
 	supervise.EndRelaunchWaitsForPod: {
 		did: "and queued the replacement launch at its issue's start gate",
 		end: "the launch that replaces it waits at its issue's start gate behind the roles of the issue that start or load their sessions before it, one load at a time, " +
-			"and the replacement starts when the gate grants it its start. A suspension of this claim, a close that retires it, " +
+			"and the replacement starts when the gate grants it its start. A close that retires it " +
 			"or the daemon's own shutdown, which the daemon's next start takes up, can come before that start, and a start refused until the claim's launch budget runs out leaves it failed with nothing started for it",
 		process: stallProcessLetGo},
 	supervise.EndRelaunchPending: {
 		did: "and did not get a replacement started in its place",
 		end: "the launch that replaces it has not started: either its write was refused, which the daemon tries again at its probe interval, or the daemon's own shutdown cut the launch short, which the daemon's next start takes up; " +
-			"and a suspension waiting for this claim, a tree cleanup already reserved or the claim's launch budget running out leaves it suspended or failed with nothing started for it instead",
-		process: stallProcessLetGo},
-	supervise.EndSuspended: {
-		did: "in the suspension that was already waiting for it",
-		end: "a suspension that was already waiting for this claim ran instead of a replacement, and the claim is suspended with nothing queued for it: " +
-			"what it waits on is a resume, or a close that retires it (its tree's, or, for a claim of a child, that child's close as done)",
+			"and a tree cleanup already reserved or the claim's launch budget running out leaves it queued or failed with nothing started for it instead",
 		process: stallProcessLetGo},
 	supervise.EndFailed: {
 		did: "and could not make the replacement, which failed the claim",

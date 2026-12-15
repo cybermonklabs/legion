@@ -1163,8 +1163,8 @@ func (c Claim) openRoundHoldsTask() bool {
 // carried (unsentNews), and a task no acknowledged prompt carried at all: no turn of the agent's
 // own is ever taken for one of these (askFirstNeverTakes).
 //
-// Three states hand the claim nothing and hold the task instead of dropping it: a claim holding a
-// suspension (holdSuspension), a claim that has answered its open update round
+// Two states hand the claim nothing and hold the task instead of dropping it: a claim that has
+// answered its open update round
 // (answeredOpenRound, opened by openPodUpdate), and a claim whose launch waits its turn in the
 // wake pacing over the process this send would reach (launchWaits). Starting
 // the worker of an answered round on a task it is about to lose would waste both the turn and
@@ -1253,7 +1253,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
-	// A claim holding a suspension is handed nothing (holdSuspension), and neither is one whose
+	// No task is handed to a claim whose
 	// paced launch is about to replace the process a send would reach (launchWaits), nor one
 	// whose process the runtime last reported gone (Machine.processGone), nor one whose process an
 	// update round's replacement is ending (podReplacementHolds): a gone or dying process takes
@@ -1264,7 +1264,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// (fenceOutcome, refused), a turn's end or a prompt's result the stream delivers late, the
 	// provider-error ladder's wait (promptRetryDue), a pause's end, a hello, and a request that
 	// queues or releases a task (deliverNow, refuseBehindPending, releaseHeld).
-	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.held != nil || m.launchWaits() || m.processGone || m.podReplacementHolds() {
+	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.launchWaits() || m.processGone || m.podReplacementHolds() {
 		return nil
 	}
 	// A claim that answered its open update round is handed nothing until the round ends.
@@ -2280,23 +2280,11 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // A retirement that landed is the repair of any claim write the machine owed: the store wrote
 // the claim beside the delete, so the row is no longer behind memory (settleOwedWrite), and a
 // retirement the mark still held is moot, since the row holds no delivery at all now.
-//
-// A project pause's stop the machine owes is written first, through its own transaction, with the
-// claim and this delivery as memory holds them now — the repair's own write (putClaimAndPending,
-// putStops) — and the retirement after it, as it would have run: the pause's records land with the
-// first claim write that lands, and the retirement keeps the store's fenced answers
-// (ErrNoSuchDelivery, ErrOtherDelivery) whole. A stop that fails again stops the retirement here,
-// with nothing retired, for the next decision's repair and settle to make in that same order.
 func (m *Machine) retirePending(ctx context.Context) error {
 	return m.retirePendingWithCompletion(ctx, false)
 }
 
 func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed bool) error {
-	if len(m.owedStops()) > 0 {
-		if err := m.putClaimAndPending(ctx); err != nil {
-			return m.claimWriteFailed("PauseStopped", err)
-		}
-	}
 	p := m.claim.Pending
 	// The ladder's wait is this task's, so it ends with it (providererror.go).
 	m.disarm(TimerPromptRetry)
@@ -2883,11 +2871,8 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 // that leaves the work owed (providerErrored). The send's outcome and the prompt's result say which
 // turn it was, as they do for a prompt acknowledged first.
 //
-// A suspension retires a task queued for a phase; the next resume is handed its new task.
-// A task of no phase is not the workflow's to end.
-//
-// A third thing holds the same way, and a death that fails the claim reaches it too: a suspended
-// or failed claim holds no unconfirmed task of a production check look that ended. RetireLookTask
+// A task of a production check look that ended is retired from a claim that runs nothing: a queued
+// or failed claim holds no unconfirmed task of such a look. RetireLookTask
 // leaves a confirmed task to its turn's end, but a let-go there takes a confirmation in doubt back
 // (letGo, sendUnproven), and a death takes its task back (interrupted), so a task RetireLookTask
 // left confirmed is unconfirmed after that end, on a claim that sends nothing. It is retired once
@@ -2911,10 +2896,9 @@ func (m *Machine) settle(ctx context.Context) error {
 		}
 	}
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending() && !m.podReplacementHolds()
-	suspended := m.claim.State == StateSuspended && p.Phase != ""
-	if !turnOver && !suspended {
+	if !turnOver {
 		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||
-			(m.claim.State != StateSuspended && m.claim.State != StateFailed) {
+			(m.claim.State != StateQueued && m.claim.State != StateFailed) {
 			return nil
 		}
 		holds, err := m.lookHolds(ctx, *p)
@@ -2925,7 +2909,7 @@ func (m *Machine) settle(ctx context.Context) error {
 			return nil
 		}
 	}
-	completed := turnOver && !suspended && p.Ran && m.completedTask == p.ID &&
+	completed := turnOver && p.Ran && m.completedTask == p.ID &&
 		m.claim.State != StateFailed && m.claim.State != StateRetired && !m.claim.answeredOpenRound()
 	return m.retirePendingWithCompletion(ctx, completed)
 }
@@ -3219,7 +3203,7 @@ func (m *Machine) interrupted(ctx context.Context, why string, outOfMemory bool)
 
 // takeBackInterrupted is interrupted, answering beside its error the store call its write made,
 // for a caller that keeps a failure the rule owes on the claim's owed mark
-// (suspendOverADeadProcess). A failure of that write is put to the rule here (writeFailed): memory
+// (endOverADeadProcess). A failure of that write is put to the rule here (writeFailed): memory
 // takes the take-back only once the store has, so an owed failure leaves nothing of it to make
 // again.
 func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemory bool) (string, error) {
@@ -3292,10 +3276,10 @@ const (
 
 // ordinaryEnd is interrupted's outOfMemory at a call site that ends the turn of a process still
 // running — one replaced mid-turn, for a stale address, a stale plugin, a stalled turn or a paced
-// launch whose turn has come, or one a held suspension's deadline stops — where nothing ended the
+// launch whose turn has come, or the pause's end of a claim in a turn — where nothing ended the
 // pod's container, so the end was not the pod running out of memory. A death and a displacement
-// pass the observation's own OutOfMemory instead, and the suspension that lands over a process a
-// report found gone passes what that report recorded (suspendOverADeadProcess, goneDeath).
+// pass the observation's own OutOfMemory instead, and the end that lands over a process a report
+// found gone passes what that report recorded (endOverADeadProcess, goneDeath).
 const ordinaryEnd = false
 
 // markRead and clearReadMark are the only writers of the pending task's read mark: its
@@ -3857,8 +3841,8 @@ func (m *Machine) clearRestoredDoubt() {
 // carries the claim: a death and a displacement record the end before they take the task back
 // (died, displaced). interrupted calls it before it clears the confirmation, and writes the claim
 // with the delivery when it reports true, for every path that takes the task back before the
-// let-go records the end: the held suspension's deadline (suspendAtTimeout), a paced launch whose
-// turn has come (runWake), a suspension over a dead process (suspendOverADeadProcess), and the
+// let-go records the end: a paced launch whose turn has come (runWake), an end over a dead
+// process (endOverADeadProcess), the pause's end of a claim in a turn (pauseStopDue), and the
 // replacement of a process still running (replaceProcess, replaceNow) for a stale address
 // (repoint), a stale plugin (relaunchMarked) and the stall backstop (backstopStalledTurn). queue
 // and RetireStoppedTask call it in memory only, since the retirement's own write carries the claim

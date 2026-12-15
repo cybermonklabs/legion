@@ -369,36 +369,36 @@ func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Pha
 	return runner, sup
 }
 
-// suspendedClaim creates role's claim on LEGION-208 suspended by the daemon, its session intact.
-func suspendedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
+// queuedClaim creates role's claim on LEGION-208 queued with its session kept.
+func queuedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
 	t.Helper()
 	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
 		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		State:   supervise.StateQueued,
 		Session: "ses-" + string(role), SessionFile: t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
-		t.Fatalf("create the suspended %s's claim: %v", role, err)
+		t.Fatalf("create the queued %s's claim: %v", role, err)
 	}
-	if held := machine.Claim(); held.State != supervise.StateSuspended || held.SuspendedBy != supervise.SuspendedByDaemon {
-		t.Fatalf("the %s is %s by %s, want it suspended by the daemon", role, held.State, held.SuspendedBy)
+	if held := machine.Claim(); held.State != supervise.StateQueued {
+		t.Fatalf("the %s is %s, want it queued", role, held.State)
 	}
 	return machine
 }
 
-// recordedSuspendedClaim is suspendedClaim with the claim's row in the rig's database too, as the
+// recordedQueuedClaim is queuedClaim with the claim's row in the rig's database too, as the
 // store's own tests put it (store.Store.PutClaim). A daemon's supervisor writes the row of every
 // claim it holds (supervisor.Create, store.Store.AdmitClaim); the rig's supervisor writes its
 // claims to a store of its own (outboxClaimStore), so the row is put here, in the store the runner
 // reads.
-func recordedSuspendedClaim(t *testing.T, runner *outbox, role claim.Role) *supervise.Machine {
+func recordedQueuedClaim(t *testing.T, runner *outbox, role claim.Role) *supervise.Machine {
 	t.Helper()
-	machine := suspendedClaim(t, runner.supervisor, role)
+	machine := queuedClaim(t, runner.supervisor, role)
 	st, ok := runner.trees.(*store.Store)
 	if !ok {
 		t.Fatalf("the runner's trees are a %T, want the store that reads the claim's row", runner.trees)
 	}
 	if err := st.PutClaim(context.Background(), machine.Claim()); err != nil {
-		t.Fatalf("record the suspended %s's claim: %v", role, err)
+		t.Fatalf("record the queued %s's claim: %v", role, err)
 	}
 	return machine
 }

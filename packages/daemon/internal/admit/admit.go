@@ -1805,7 +1805,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		// its own sequence fence (record.Issue.Outdates, as of an event); pre-filtering by status
 		// here to OutOfWorkflow alone left the re-entry of a child out of the workflow unreached, stranding it
 		// recorded todo at phase done under a live tree. Left to recordObservation alone, the
-		// record would move to the snapshot's status with no suspend and no linger, and the
+		// record would move to the snapshot's status with no end of its sessions and no linger, and the
 		// record's LastDispatchSeq would reach the snapshot's own sequence, so the real event, once
 		// it finally arrives, would be dropped by that same sequence fence — nothing would ever run
 		// the transition this snapshot stands in for. A snapshot no newer than the record — a
@@ -2138,7 +2138,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	oldBinding := stored.LiveSlotBinding()
-	// A member leaving another tree gets that tree's suspend for every role before the member's new
+	// A member leaving another tree gets that tree's end of every role's session before the member's new
 	// generation is written. The outbox decides whether each claim still stands in the old tree.
 	if oldTree != stored.Key {
 		if err := a.engine.StopLeftTree(ctx, tx, stored); err != nil {
@@ -2693,7 +2693,7 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 // The cap counts the issues Legion is working on, and an issue waiting for another issue to
 // finish is not one of them, so its row goes to the line and it stands there for a row of its
 // own again. Nothing else of it moves —
-// no claim is suspended, no phase changes, no Dispatch status is written.
+// no session is ended, no phase changes, no Dispatch status is written.
 //
 // The release is one statement an issue (record.Store.ReleaseSlotForWait): the delete of the row
 // and the mark that says why are written together, so no pass can read one without the other.
@@ -4372,9 +4372,9 @@ func slottedIssues(slots []record.Slot) map[string]struct{} {
 // the gate's row (record.RecordsWritten). It answers whether it wrote anything, so the caller
 // reads the records again.
 //
-// The mark is what says a member waits for its tree's first run: a suspended member is no sign of
-// it, since an idle release and a tester between production-check looks leave the same state, and
-// only the re-admission knows which trees it left mid-phase.
+// The mark is what says a member waits for its tree's first run: a member whose sessions ended is
+// no sign of it, since a tester between production-check looks leaves the same state, and only the
+// re-admission knows which trees it left mid-phase.
 //
 // heldKeys is the promotion's own hold (promoteHolds): a root the Dispatch consumer's pending
 // Reconcile summary or the boot's catch-up still holds is passed over, as the promotion stops at

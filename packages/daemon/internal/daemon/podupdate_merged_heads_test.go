@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // mergedHeadWork is the read of a pod whose working copy stands on the merge snapshot's head,
@@ -197,7 +196,7 @@ func TestAFailedReadOfTheMergedHeadsReadsThePodAsUnread(t *testing.T) {
 // holds no reason, and the round ends as one over drift that drains.
 func TestABootReadingByIssueGivesAPodBelowTheMergedHeadsEntryItsKind(t *testing.T) {
 	t.Parallel()
-	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon)
+	member := queuedRole(claim.RoleImplementer)
 	member.round, member.reasons = podUpdateRound, imageDrift
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPIWorkspaceMergedHeads() - 1)}}, member)
 	recordMergeSnapshot(t, rig.pool, rig.records, podUpdateIssue, 7, snapshotHead)
@@ -220,7 +219,7 @@ func TestABootReadingByIssueGivesAPodBelowTheMergedHeadsEntryItsKind(t *testing.
 // names: the round then goes on over the merged-heads reason, with the mark of a drift that breaks.
 func TestABootReadingByIssueGivesNoMergedHeadsKindWhereTheRecordNamesNone(t *testing.T) {
 	t.Parallel()
-	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon)
+	member := queuedRole(claim.RoleImplementer)
 	member.round, member.reasons = podUpdateRound, imageDrift
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPIWorkspaceMergedHeads() - 1)}}, member)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)

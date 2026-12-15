@@ -310,10 +310,10 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		observedClaim(t, "LEGION-303", "LEGION-300", claim.RoleImplementer, supervise.StateIdle),
 		observedClaim(t, "LEGION-303", "LEGION-300", claim.RoleReviewer, supervise.StateReady),
 		observedClaim(t, "LEGION-150", "LEGION-150", claim.RoleArchitect, supervise.StateIdle),
-		observedClaim(t, "LEGION-190", "LEGION-190", claim.RoleArchitect, supervise.StateSuspended),
+		observedClaim(t, "LEGION-190", "LEGION-190", claim.RoleArchitect, supervise.StateQueued),
 		observedClaim(t, "LEGION-175", "LEGION-170", claim.RoleImplementer, supervise.StateWorking),
 		observedClaim(t, "LEGION-175", "LEGION-170", claim.RolePlanner, supervise.StateFailed),
-		observedClaim(t, "LEGION-306", "LEGION-300", claim.RoleImplementer, supervise.StateSuspended),
+		observedClaim(t, "LEGION-306", "LEGION-300", claim.RoleImplementer, supervise.StateQueued),
 		// Two claims on issues the workflow does not record, an operator's spawns.
 		observedClaim(t, "LEGION-7", "LEGION-7", claim.RoleArchitect, supervise.StateLaunching),
 		observedClaim(t, "LEGION-8", "LEGION-8", claim.RoleImplementer, supervise.StateWorking),

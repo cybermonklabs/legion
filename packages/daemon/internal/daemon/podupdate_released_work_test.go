@@ -98,8 +98,8 @@ func TestTheKeptPodRecordsGoWithTheIssuesWork(t *testing.T) {
 	if !ok {
 		t.Fatalf("the runner's tree store is %T, want the store", runner.trees)
 	}
-	suspendedClaim(t, sup, claim.RoleImplementer)
-	suspendedClaim(t, sup, claim.RoleArchitect)
+	queuedClaim(t, sup, claim.RoleImplementer)
+	queuedClaim(t, sup, claim.RoleArchitect)
 	const first, later = "first-kept-pod", "later-kept-pod"
 	keptSince := time.Now().Add(-time.Hour)
 	for _, pod := range []string{first, later} {

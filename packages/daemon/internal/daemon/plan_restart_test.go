@@ -216,8 +216,8 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 		}
 		r.standsStopped(stopped, phase.Testing)
 		r.holds(parent, record.HoldForChildren)
-		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); tester.State != string(supervise.StateSuspended) || tester.SuspendedBy != string(supervise.SuspendedByDaemon) {
-			t.Fatalf("after the second boot %s's tester is %s by %q, want suspended by the daemon", stopped, tester.State, tester.SuspendedBy)
+		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); tester.State != string(supervise.StateQueued) {
+			t.Fatalf("after the second boot %s's tester is %s, want it queued", stopped, tester.State)
 		}
 	})
 
@@ -264,7 +264,7 @@ func (r *ownerStepsRig) stopAtTesting() string {
 	var last api.OperatorClaim
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the step_stop of "+r.key+"'s tester", func() bool {
 		last = r.d.claim(tester.token)
-		return last.State == string(supervise.StateSuspended) && last.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return last.State == string(supervise.StateQueued)
 	})
 	r.standsStopped(r.key, phase.Testing)
 	delete(r.claims, tester.token)

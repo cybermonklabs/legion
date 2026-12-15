@@ -61,8 +61,8 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	a := r.running(X, claim.RolePlanner, supervise.StateWorking)
 	a.Pending = &planning
 	r.seed(r.root(X, phase.Planning), a, r.running(X, claim.RoleArchitect, supervise.StateIdle))
-	// C was suspended by the daemon earlier, and its pull request's head is still running its checks.
-	// The boot's resume by rule starts it again (workflow's booted).
+	// C's session the daemon ended earlier, and its pull request's head is still running its checks.
+	// The boot starts it again as a queued owner of its open step (workflow's booted).
 	r.seed(r.root(Y, phase.Implementing), r.stopped(Y, claim.RoleImplementer))
 	head := strings.Repeat("c", 40)
 	r.pullRequest(Y, 4201, head)
@@ -97,18 +97,16 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 
 	// B stops at once, its session kept; the parked launches of C and E are stopped with the launch
 	// owed; A and D stay in their turns.
-	b := r.awaitState(B, supervise.StateSuspended, "the pause stops an idle role at once")
-	if b.SuspendedBy != supervise.SuspendedByDaemon || b.Session != "ses-"+string(B) || b.SessionFile != "/sessions/"+string(B)+".jsonl" {
-		t.Fatalf("B after its stop = %s by %s, session %q file %q; want suspended by the daemon with its conversation kept",
-			b.State, b.SuspendedBy, b.Session, b.SessionFile)
+	b := r.awaitState(B, supervise.StateQueued, "the pause stops an idle role at once")
+	if b.Session != "ses-"+string(B) || b.SessionFile != "/sessions/"+string(B)+".jsonl" {
+		t.Fatalf("B after its stop = %s, session %q file %q; want it queued with its conversation kept",
+			b.State, b.Session, b.SessionFile)
 	}
 	if got := r.rt.suspendedOf(B); got != 1 {
 		t.Fatalf("B's process was stopped %d times, want once", got)
 	}
 	for _, token := range []claim.Token{C, E} {
-		if c := r.awaitState(token, supervise.StateSuspended, "the pause stops a launch the pacing parked"); c.SuspendedBy != supervise.SuspendedByDaemon {
-			t.Fatalf("%s after its stop is suspended by %s, want the daemon", token, c.SuspendedBy)
-		}
+		r.awaitState(token, supervise.StateQueued, "the pause stops a launch the pacing parked")
 	}
 	for _, token := range []claim.Token{A, D} {
 		if c := r.claim(token); c.State != supervise.StateWorking {
@@ -151,9 +149,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 			a.State, a.Pending, planning.ID)
 	}
 	r.handle(A, supervise.StreamPromptResult{Claim: A, DeliveryID: planning.ID, AgentInvoked: true})
-	if a := r.awaitState(A, supervise.StateSuspended, "A stops when its turn ends"); a.SuspendedBy != supervise.SuspendedByDaemon {
-		t.Fatalf("A after its turn is suspended by %s, want the daemon", a.SuspendedBy)
-	}
+	r.awaitState(A, supervise.StateQueued, "A stops when its turn ends")
 	if got := r.rt.suspendedOf(A); got != 1 {
 		t.Fatalf("A's process was stopped %d times, want once at its turn's end", got)
 	}
@@ -168,9 +164,9 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	// is what the stream hands the machine.
 	dDelivery, _, _ := strings.Cut(dPrompt.ID, ".")
 	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
-	d := r.awaitState(D, supervise.StateSuspended, "D stops when its turn ends")
-	if d.SuspendedBy != supervise.SuspendedByDaemon || d.Pending != nil {
-		t.Fatalf("D after its turn = %s by %s holding %+v; want suspended by the daemon with its phase task retired", d.State, d.SuspendedBy, d.Pending)
+	d := r.awaitState(D, supervise.StateQueued, "D stops when its turn ends")
+	if d.Pending != nil {
+		t.Fatalf("D after its turn = %s holding %+v; want it queued with its phase task retired", d.State, d.Pending)
 	}
 
 	// Twenty minutes more: every timer the turns' ends armed fires.
@@ -537,7 +533,7 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 
 	pause := r.pauseProject()
 	for _, token := range []claim.Token{H, S, T, R} {
-		r.awaitState(token, supervise.StateSuspended, "the pause stops it at once")
+		r.awaitState(token, supervise.StateQueued, "the pause stops it at once")
 	}
 	if c := r.claim(G); c.State != supervise.StateWorking {
 		t.Fatalf("G is %s once the pause asked its stop, want its turn still running", c.State)
@@ -567,8 +563,8 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	if starts := r.startRows(issues[2], claim.RoleImplementer); len(starts) != 1 {
 		t.Fatalf("the restart queued the starts %v for S, want the one start of the boot's resume by rule", starts)
 	}
-	if s := r.claim(S); s.State != supervise.StateSuspended || s.SuspendedBy != supervise.SuspendedByDaemon {
-		t.Fatalf("S after the restart is %s by %s, want it still stopped by the pause", s.State, s.SuspendedBy)
+	if s := r.claim(S); s.State != supervise.StateQueued {
+		t.Fatalf("S after the restart is %s, want it still stopped by the pause", s.State)
 	}
 	for _, token := range []claim.Token{S, T, R} {
 		if !slices.ContainsFunc(state.Paused.Held, func(row api.PauseHeldView) bool { return row.Claim == token }) {
@@ -585,9 +581,7 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 			c.State, c.Pending)
 	}
 	r.handle(G, supervise.StreamPromptResult{Claim: G, DeliveryID: "outbox:201", AgentInvoked: true})
-	if c := r.awaitState(G, supervise.StateSuspended, "G stops when its turn ends after the restart"); c.SuspendedBy != supervise.SuspendedByDaemon {
-		t.Fatalf("G after its turn is suspended by %s, want the daemon", c.SuspendedBy)
-	}
+	r.awaitState(G, supervise.StateQueued, "G stops when its turn ends after the restart")
 
 	// After the resume, H, S, T and R each launch once through the pacing.
 	before := map[claim.Token]int{}

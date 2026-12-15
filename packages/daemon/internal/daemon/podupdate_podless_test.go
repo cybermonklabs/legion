@@ -37,10 +37,10 @@ import (
 const podlessKeptLine = "supervise: the pod of this update round is kept now the sweep has reached its replacement by issue; nothing was replaced and the round stays open"
 
 // podlessMember is a member of the round the rig opens at its start, with no process in the pod,
-// as the store holds it and a boot restores it: asked, and in state with the suspension by, which
-// is "" for a claim that is not suspended. answered is whether it answered the round.
-func podlessMember(role claim.Role, state supervise.ClaimState, by supervise.SuspendSource, answered bool) podUpdateRole {
-	member := suspendedRole(role, by)
+// as the store holds it and a boot restores it: asked, and in state with its session kept.
+// answered is whether it answered the round.
+func podlessMember(role claim.Role, state supervise.ClaimState, answered bool) podUpdateRole {
+	member := queuedRole(role)
 	member.state = state
 	member.round, member.reasons, member.signalled = podUpdateRound, podUpdateDrift, answered
 	return member
@@ -49,7 +49,7 @@ func podlessMember(role claim.Role, state supervise.ClaimState, by supervise.Sus
 // answeredThenSuspended is a member that answered the round, which the daemon then suspended: the
 // ordinary end of a phase.
 func answeredThenSuspended(role claim.Role) podUpdateRole {
-	return podlessMember(role, supervise.StateSuspended, supervise.SuspendedByDaemon, true)
+	return podlessMember(role, supervise.StateQueued, true)
 }
 
 // issueReplacements is every replacement by issue the runtime made (fake's ReplaceIssuePod), a
@@ -145,7 +145,7 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 	t.Parallel()
 	// heldAsk is a member that holds the round's ask: its process went while it held the ask, and
 	// no launch has run since, so the boot restored it as launch_uncertain.
-	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, "", false)
+	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, false)
 	for _, tc := range []struct {
 		name  string
 		roles []podUpdateRole
@@ -161,7 +161,7 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 		{
 			name: "before the bound with every member answered or passed over",
 			roles: []podUpdateRole{answeredThenSuspended(claim.RoleTester),
-				podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByDaemon, false)},
+				podlessMember(claim.RoleReviewer, supervise.StateQueued, false)},
 			at: podUpdateStart, replaced: true,
 			lost: []claim.Role{claim.RoleReviewer}, answered: []claim.Role{claim.RoleTester},
 		},
@@ -178,7 +178,7 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 		},
 		{
 			name: "a member suspended after its ask holds nothing",
-			roles: []podUpdateRole{podlessMember(claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon, false),
+			roles: []podUpdateRole{podlessMember(claim.RoleImplementer, supervise.StateQueued, false),
 				answeredThenSuspended(claim.RoleTester)},
 			at: podUpdateStart, replaced: true,
 			lost: []claim.Role{claim.RoleImplementer}, answered: []claim.Role{claim.RoleTester},
@@ -250,14 +250,14 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 // replaces the pod by issue.
 func TestTheByIssueReplacementWaitsForAMachineInADecision(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true,
-		contract: api.DaemonAPIVersion(), suspendedBy: supervise.SuspendedByDaemon, round: podUpdateRound, reasons: podUpdateDrift, unasked: true})
+	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true,
+		contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: podUpdateDrift, unasked: true})
 	rig.drifts(podUpdateDrift)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 
 	token := rig.tokens[claim.RoleImplementer]
 	holding, let := rig.holdNextResume(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.AskedByOperator})
+	rig.sup.post(token, supervise.RequestSpawn{Claim: token, Exempt: true})
 	select {
 	case <-holding:
 	case <-time.After(10 * time.Second):
@@ -300,7 +300,7 @@ func TestTheByIssueReplacementWaitsForAMachineInADecision(t *testing.T) {
 // INFRA-4455's tester was from 18:08:41Z, and never asked. The round passes over it while it is
 // suspended (dispatch://INFRA-4109 R1).
 func releasedUnasked(role claim.Role) podUpdateRole {
-	member := podlessMember(role, supervise.StateSuspended, supervise.SuspendedByDaemon, false)
+	member := podlessMember(role, supervise.StateQueued, false)
 	member.unasked = true
 	return member
 }
@@ -316,7 +316,7 @@ func pacedUntil(letOut time.Time) func(supervise.Clock) supervise.WakePace {
 // daemon suspended (outbox's start). The rig's wake pacing decides when the launch runs.
 func (r *podUpdateRig) heldStart(role claim.Role) {
 	r.t.Helper()
-	r.handle(role, supervise.RequestRuleResume{Claim: r.tokens[role], Reason: "a start of the claim the daemon suspended"})
+	r.handle(role, supervise.RequestSpawn{Claim: r.tokens[role]})
 }
 
 // wantLaunchParked holds role to a launch the wake pacing parked until letOut: the claim is
@@ -345,11 +345,10 @@ func (r *podUpdateRig) runParkedLaunch(role claim.Role, parkedAt, letOut time.Ti
 	}
 }
 
-// lookStart is the resume a production check look's start row makes of role, a claim the daemon
-// suspended (outbox's start, supervise.RequestRuleResume), as INFRA-4455's look resumed its tester.
-func (r *podUpdateRig) lookStart(role claim.Role) supervise.RequestRuleResume {
-	return supervise.RequestRuleResume{Claim: r.tokens[role],
-		Reason: fmt.Sprintf("start row 1 of %s (production check look 1)", podUpdateIssue)}
+// lookStart is the start a production check look's start row makes of role, a queued claim
+// (outbox's start, supervise.RequestSpawn), as INFRA-4455's look started its tester.
+func (r *podUpdateRig) lookStart(role claim.Role) supervise.RequestSpawn {
+	return supervise.RequestSpawn{Claim: r.tokens[role]}
 }
 
 // intoRoundPod scripts role's next launch into the round's own pod, the pod the issue's Sandbox
@@ -454,11 +453,11 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 	var (
 		// releasedAfterItsAsk is a member the daemon suspended after the ask reached it: the round
 		// passes over it, so its ask holds nothing.
-		releasedAfterItsAsk = podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByDaemon, false)
+		releasedAfterItsAsk = podlessMember(claim.RoleReviewer, supervise.StateQueued, false)
 		// heldAsk is a member that holds the round's ask: its process went while it held the ask,
 		// and no launch has run since, so the boot restored it as launch_uncertain. Before the
 		// bound it keeps the pod.
-		heldAsk = podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, "", false)
+		heldAsk = podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, false)
 	)
 	// launchTurn is a minute past the round's bound, and pastTheBound is the wake pacing of a wave
 	// that gives the launch its turn then, as INFRA-4455's tester waited 1745 s for its turn.
@@ -743,7 +742,7 @@ func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *
 	t.Run("another member holds the ask", func(t *testing.T) {
 		const launching, holder = claim.RoleTester, claim.RoleImplementer
 		rig := newPodUpdateRig(t, releasedUnasked(launching),
-			podlessMember(holder, supervise.StateLaunchUncertain, "", false))
+			podlessMember(holder, supervise.StateLaunchUncertain, false))
 		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 
 		rig.intoRoundPod(launching)
@@ -782,19 +781,14 @@ func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *
 			contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: podUpdateDrift})
 		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 		token := rig.tokens[holder]
-		recorded := rig.claimOf(holder).Session
 
-		// The fresh session, as its route runs it: the suspension it may not hold, the forget, and
-		// the resume, which spawns a new agent since the claim records no session now.
-		rig.handle(holder, supervise.RequestSuspend{Claim: token, Reason: "fresh session", By: supervise.SuspendedByDaemon, NeverHold: true})
-		rig.awaitClaim(holder, "the fresh session's suspension to let its process go",
-			func(c supervise.Claim) bool { return c.State == supervise.StateSuspended && c.Locator == nil })
-		rig.handle(holder, supervise.RequestForgetSession{Claim: token, Session: recorded, By: supervise.AskedByOperator})
+		// The fresh session, as its route runs it: one decision that lets the process go, leaves
+		// the recorded session behind and spawns a new agent.
 		conn := fake.NewConn()
 		rig.conns.Register(token, conn)
 		rig.workers[holder] = conn
 		rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdatePod)})
-		rig.handle(holder, supervise.RequestResume{Claim: token, By: supervise.AskedByOperator})
+		rig.handle(holder, supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator})
 		rig.launchedIntoRoundPod(holder)
 		generation := rig.claimOf(holder).Generation
 		for _, ev := range []supervise.Event{

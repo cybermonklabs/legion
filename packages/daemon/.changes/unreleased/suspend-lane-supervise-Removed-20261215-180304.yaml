@@ -1,0 +1,15 @@
+kind: Removed
+body: >-
+  A claim is no longer suspended. The daemon's own end of a session (a backlog move, a project
+  pause, an issue that left its tree or the workflow, a relaunch the tree's lifecycle refuses, a
+  start whose work its issue left, a pod gone while its claim owed no work, a tree root's exit, a
+  process found gone) stops the process or the launch under way, keeps the recorded session and
+  leaves the claim queued; nothing records who ended it, and the desired state's next start launches
+  it again, resuming that session. An end that meets a claim in a turn changes nothing and answers
+  that the claim is in a turn, so the outbox asks again; nothing is held for the turn's end. A fresh
+  session is one decision: the process goes, the session is left behind, and a new agent starts,
+  keeping a waiting launch's place. A queued claim is never relaunched as an unfinished launch at
+  boot.
+time: 2026-12-15T18:03:04Z
+custom:
+    Issue: INFRA-3570

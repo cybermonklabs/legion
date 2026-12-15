@@ -77,7 +77,7 @@ func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) re
 // brings an issue back to work picks the role it gives work to by the role of the issue's phase,
 // which held has none of (record.Issue.RunWorkerAt, OpenStepsOf). So none of these paths gives either one
 // work: the ready of a claim (readyWorkerTask), the boot's resume by rule (booted, through
-// suspendedPhaseOwners) and the silence repair (workerSilent, through phaseWorkerRecord). The
+// queuedPhaseOwners) and the silence repair (workerSilent, through phaseWorkerRecord). The
 // fourth path, a re-admission's promotion, is admission's (admit's
 // TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion). Each path's twins, issues on today's plan
 // in the same phases, are resumed as today.

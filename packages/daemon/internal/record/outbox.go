@@ -1391,9 +1391,9 @@ func NoticePerClaim(kind NoticeKind) bool {
 }
 
 // SuperviseOp identifies a worker-session operation: "start" starts, resumes, or retries the role's
-// claim; "suspend" stops its process and keeps its session; "step_stop" stops the process
-// of the step a stopped task ran and keeps its session, as a suspend does and from the same source
-// (the daemon), and is its own op rather than a second "suspend" because the open-issue invariant
+// claim; "suspend" ends its session, keeping it, and leaves the claim queued (supervise.RequestEnd);
+// "step_stop" ends the process of the step a stopped task ran and keeps its session, as a suspend
+// does, and is its own op rather than a second "suspend" because the open-issue invariant
 // reads the op to say which act it is reading: a suspend stops a role of an issue the workflow is
 // taking out, and the stopped task's issue stays in the workflow until a later version of its plan
 // starts the task again (workflow's stopTask); "tree_close" is the tree's
@@ -1606,8 +1606,8 @@ type SuperviseRequest struct {
 	// (ChildrenWait.Readmission, WaitedStart.Readmission). Such a start is a
 	// person's retry of its claim, and it starts the hour of the claim's failed launches over
 	// (supervise.Claim.LaunchFailureTimes): the outbox hands the
-	// re-admission to the decision that brings the claim back (supervise's RequestSpawn,
-	// RequestRuleResume and RequestRetry, which reaches a claim held for its failed launches too),
+	// re-admission to the decision that brings the claim back (supervise's RequestSpawn and
+	// RequestRetry, which reaches a claim held for its failed launches too),
 	// and the claim records it as taken with the reset, so it resets each claim once, however often
 	// the outbox attempts the row, however many of the re-admission's starts reach the claim and
 	// whatever re-admission of another issue the claim took between (supervise.Claim.Readmissions).

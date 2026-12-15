@@ -11,8 +11,8 @@ import (
 )
 
 // A reader in a transaction judges whether an architect holds its role by the claim the store
-// records (ArchitectRuns), since it has no machine to ask: a claim that failed, retired, or was
-// suspended, and an issue with no claim at all, hold no role; a claim that is coming up or at work
+// records (ArchitectRuns), since it has no machine to ask: a claim that failed, or whose session
+// ended (queued), and an issue with no claim at all, hold no role; a claim that is coming up or at work
 // holds it. The read covers the issues of the tree it is given and no other, so the architect of
 // an issue outside it holds no role for this walk, whatever its claim says.
 func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testing.T) {
@@ -24,13 +24,11 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 		name  string
 		issue string
 		state supervise.ClaimState
-		by    supervise.SuspendSource
 		holds bool
 	}{
 		{name: "a failed claim", issue: "LEGION-2", state: supervise.StateFailed},
-		{name: "a retired claim", issue: "LEGION-3", state: supervise.StateRetired},
 		{name: "no claim", issue: "LEGION-4"},
-		{name: "a claim the workflow suspended", issue: "LEGION-7", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
+		{name: "a claim whose session ended", issue: "LEGION-7", state: supervise.StateQueued},
 		{name: "a working claim", issue: "LEGION-8", state: supervise.StateWorking, holds: true},
 		{name: "a ready claim", issue: "LEGION-9", state: supervise.StateReady, holds: true},
 		{name: "a launching claim", issue: "LEGION-10", state: supervise.StateLaunching, holds: true},
@@ -42,7 +40,7 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 			continue
 		}
 		must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken(t, tc.issue), Project: "legion", Tree: root,
-			Issue: tc.issue, Role: claim.RoleArchitect, Generation: 1, State: tc.state, SuspendedBy: tc.by}))
+			Issue: tc.issue, Role: claim.RoleArchitect, Generation: 1, State: tc.state}))
 	}
 	outside := "LEGION-50"
 	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken(t, outside), Project: "legion", Tree: outside,
@@ -55,7 +53,7 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 		}
 		for _, tc := range cases {
 			if got := runs(architectToken(t, tc.issue)); got != tc.holds {
-				t.Errorf("%s (%s by %q) holds its role = %t, want %t", tc.name, tc.state, tc.by, got, tc.holds)
+				t.Errorf("%s (%s) holds its role = %t, want %t", tc.name, tc.state, got, tc.holds)
 			}
 		}
 		if runs(architectToken(t, outside)) {

@@ -149,7 +149,7 @@ func rigOn(t *testing.T, st *store.Store, clock *testClock) *rig {
 
 // seedClaims is project legion as a pause finds it, as the store's own test seeds it
 // (store's seedPauseClaims): an idle implementer of LEGION-208 and a working tester of LEGION-209,
-// which the pause stops; an architect the daemon suspended, a failed reviewer and a
+// which the pause stops; a failed reviewer and a
 // retired merger, which run nothing to stop; the project's controller, which the pause never
 // stops; and an idle implementer of another project on the same database.
 func seedClaims(t *testing.T, st *store.Store) {
@@ -159,8 +159,6 @@ func seedClaims(t *testing.T, st *store.Store) {
 			Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle},
 		{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
 			Role: claim.RoleTester, Generation: 2, State: supervise.StateWorking},
-		{Token: "legion-legion-legion-208-architect", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-			Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon},
 		{Token: "legion-legion-legion-210-reviewer", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
 			Role: claim.RoleReviewer, Generation: 1, State: supervise.StateFailed},
 		{Token: "legion-legion-legion-210-merger", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",

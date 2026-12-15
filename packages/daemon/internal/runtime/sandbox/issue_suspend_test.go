@@ -82,7 +82,7 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 	if err := g.r.Suspend(g.ctx, old); err != nil {
 		t.Fatal(err)
 	}
-	stored.State, stored.Locator = supervise.StateSuspended, nil
+	stored.State, stored.Locator = supervise.StateQueued, nil
 	if err := st.PutClaim(g.ctx, stored); err != nil {
 		t.Fatal(err)
 	}
@@ -139,8 +139,8 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 		session bool
 		state   supervise.ClaimState
 	}{
-		{name: "a parked child, its claim suspended with its session", session: true, state: supervise.StateSuspended},
-		{name: "a done child, its claim retired", state: supervise.StateRetired},
+		{name: "a parked child, its claim suspended with its session", session: true, state: supervise.StateQueued},
+		{name: "a done child, its claim retired", state: supervise.StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)

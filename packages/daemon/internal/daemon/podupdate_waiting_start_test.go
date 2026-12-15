@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // checkerRole is a role the deployment defined after the rig's issue pod was built.
@@ -266,7 +265,7 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 	}{
 		// The implementer is suspended and records no pod, so the boot's reading is the issue's
 		// (podlessBootReading).
-		{name: "by the issue", member: suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon),
+		{name: "by the issue", member: queuedRole(claim.RoleImplementer),
 			read: func(r *podUpdateRig) { r.tick() }},
 		{name: "at a launch", member: releasedUnasked(claim.RoleImplementer), read: func(r *podUpdateRig) {
 			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod); err != nil {
@@ -552,7 +551,7 @@ func TestEveryWaitThatDatesAPodsRoundIsNamedWithWhatThePodLacks(t *testing.T) {
 // control is bootIssuePodDrift dropping its planSlotsDrift call, which loses the plan's slot reason.
 func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testing.T) {
 	t.Parallel()
-	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon)
+	member := queuedRole(claim.RoleImplementer)
 	member.round, member.reasons = podUpdateRound, "slots architect, now architect"
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
 	slot := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "slots architect, now architect, implementer-2"}

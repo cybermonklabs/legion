@@ -90,12 +90,12 @@ func nextChangeRecord(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 // reached, since the claim was last given an entry of the generation before. It answers the
 // claim's token.
 func nextChangeMember(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase, state supervise.ClaimState,
-	by supervise.SuspendSource, given int64,
+	given int64,
 ) claim.Token {
 	t.Helper()
 	seedTreeAndMember(t, pool, root, key, stands, changeGeneration, false)
 	role := recordtest.LineRole(stands)
-	token := putWorkerClaim(t, pool, root, key, role, changeGeneration, state, by)
+	token := putWorkerClaim(t, pool, root, key, role, changeGeneration, state)
 	nextChangeRecord(t, pool, key, role, token)
 	if given != 0 {
 		markGivenEntry(t, pool, token, given)
@@ -209,7 +209,7 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
 	role := recordtest.LineRole(phase.Implementing)
 	for _, row := range rows {
-		token := nextChangeMember(t, pool, row.root, row.key, phase.Implementing, supervise.StateRetired, "", seededEntry-1)
+		token := nextChangeMember(t, pool, row.root, row.key, phase.Implementing, supervise.StateQueued, seededEntry-1)
 		if row.marked {
 			markBranchStarted(t, pool, row.key, changeGeneration)
 		}
@@ -283,7 +283,7 @@ func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
 	t.Parallel()
 	const root, key = "LEGION-940", "LEGION-941"
 	pool := migratedPool(t)
-	token := nextChangeMember(t, pool, root, key, phase.Implementing, supervise.StateSuspended, supervise.SuspendedByDaemon, seededEntry-1)
+	token := nextChangeMember(t, pool, root, key, phase.Implementing, supervise.StateQueued, seededEntry-1)
 	takeSlot(t, pool, key)
 	putWorkerTask(t, pool, token, changeGeneration-1, phase.Implementing, true)
 	if starts := taskedStarts(t, pool, key); len(starts) != 0 {
@@ -337,11 +337,11 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 	admission := quiet(t, 1)
 	role := recordtest.LineRole(phase.Implementing)
 	for _, row := range rows {
-		state, by := supervise.StateSuspended, supervise.SuspendedByDaemon
+		state := supervise.StateQueued
 		if row.retried {
-			state, by = supervise.StateRetired, ""
+			state = supervise.StateQueued
 		}
-		token := nextChangeMember(t, pool, row.root, row.key, phase.Implementing, state, by, seededEntry)
+		token := nextChangeMember(t, pool, row.root, row.key, phase.Implementing, state, seededEntry)
 		putWorkerTask(t, pool, token, changeGeneration, phase.Implementing, true)
 		markBranchStarted(t, pool, row.key, changeGeneration)
 		laterEntry(t, pool, row.key, role, token)
@@ -436,7 +436,7 @@ func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T)
 		{name: "the pass retired a task that no acknowledged prompt carried the start of", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 			admission := quiet(t, 1)
 			nextChangeParent(t, pool, parent, phase.Implementing, true)
-			token := putWorkerClaim(t, pool, parent, parent, role, changeGeneration, supervise.StateIdle, "")
+			token := putWorkerClaim(t, pool, parent, parent, role, changeGeneration, supervise.StateIdle)
 			markGivenEntry(t, pool, token, seededEntry)
 			// The change's first task, queued to the claim and held there: no prompt carrying its
 			// start command was acknowledged, so nothing marked the start.
@@ -458,7 +458,7 @@ func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T)
 		{name: "the operator's retry met the open child", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 			admission := quiet(t, 1)
 			nextChangeParent(t, pool, parent, phase.Implementing, true)
-			token := putWorkerClaim(t, pool, parent, parent, role, changeGeneration, supervise.StateRetired, "")
+			token := putWorkerClaim(t, pool, parent, parent, role, changeGeneration, supervise.StateQueued)
 			markGivenEntry(t, pool, token, seededEntry-1)
 			seedMirrorChild(t, pool, child, "backlog", parent)
 			pwApplied(t, pool, admission, "api", "retry", intake.RestartPhase{Issue: parent, Role: role})

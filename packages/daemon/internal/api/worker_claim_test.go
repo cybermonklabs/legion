@@ -309,7 +309,7 @@ func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
 			if len(launched) != 0 || len(h.runtime.CallsOf("Resume")) != 0 {
 				t.Fatalf("the spawn launched %+v and resumed %+v, want nothing: the step it was for moved to %s", launched, h.runtime.CallsOf("Resume"), later)
 			}
-			if m, ok := h.supervisor.Machine(keyed); ok && (m.Claim().State != supervise.StateRetired || m.Claim().Pending != nil) {
+			if m, ok := h.supervisor.Machine(keyed); ok && (m.Claim().State != supervise.StateQueued || m.Claim().Pending != nil) {
 				t.Fatalf("the claim the spawn created is %s holding %+v, want it retired holding no task", m.Claim().State, m.Claim().Pending)
 			}
 		})

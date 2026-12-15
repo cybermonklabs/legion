@@ -138,15 +138,15 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 
 // While the tester's step runs, its open run names the claim that works it, here `…-implementer`,
 // whose stored role is tester. The three reads of a phase worker's claim by the engine reach that
-// claim: the boot's resume of a suspended phase owner starts it, the silence watch reads its run,
+// claim: the boot's start of a queued phase owner starts it, the silence watch reads its run,
 // and the catch-up of its ready sends it the work of the entry it stands behind. A token derived
 // from the role names `…-tester`, a claim that does not exist, so none of the three finds a run.
-func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
+func TestAQueuedAgentOnItsSecondRoleIsStartedAndWatched(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: entryIssue, Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}
 	keyed := wakeTokenOf(t, entryIssue, claim.RoleImplementer)
-	seed := func(t *testing.T, state, suspendedBy string) *pgxpool.Pool {
+	seed := func(t *testing.T, state string) *pgxpool.Pool {
 		t.Helper()
 		pool := migratedPool(t)
 		seedIssue(t, pool, issue)
@@ -160,9 +160,9 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 			seededRaisedAt.Add(-time.Hour), false)
 		seedEntry(t, pool, entryIssue, claim.RoleTester, record.RunEntry{Entry: seededEntry, Task: seededEntryTask}, seededRaisedAt)
 		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by, step_at)
-			values ($1, 'legion', $2, $2, 'tester', 1, 'ses', '/sessions/ses.jsonl', $3, 0, 0, 0, 0, $4, $5)`,
-			string(keyed), entryIssue, state, suspendedBy, silenceStep()); err != nil {
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, step_at)
+			values ($1, 'legion', $2, $2, 'tester', 1, 'ses', '/sessions/ses.jsonl', $3, 0, 0, 0, 0, $4)`,
+			string(keyed), entryIssue, state, silenceStep()); err != nil {
 			t.Fatalf("seed the claim on the tester's step: %v", err)
 		}
 		seedGivenEntry(t, pool, keyed, seededEntry-1)
@@ -178,16 +178,16 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		}
 	}
 
-	t.Run("the boot resumes it", func(t *testing.T) {
-		pool := seed(t, "suspended", "daemon")
+	t.Run("the boot starts it", func(t *testing.T) {
+		pool := seed(t, "queued")
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			owners, err := engine.suspendedPhaseOwners(ctx, tx)
+			owners, err := engine.queuedPhaseOwners(ctx, tx)
 			if err != nil {
 				return err
 			}
-			if len(owners.suspended) != 1 || owners.suspended[0].token != keyed {
-				t.Errorf("the suspended phase owners = %+v, want the tester's step's agent %s", owners.suspended, keyed)
+			if len(owners.queued) != 1 || owners.queued[0].token != keyed {
+				t.Errorf("the queued phase owners = %+v, want the tester's step's agent %s", owners.queued, keyed)
 			}
 			return nil
 		})
@@ -198,7 +198,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	})
 
 	t.Run("the silence watch reads its run", func(t *testing.T) {
-		pool := seed(t, "ready", "")
+		pool := seed(t, "ready")
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			read, err := engine.phaseWorkerRecord(ctx, tx, entryIssue, 1, claim.RoleTester, keyed)
@@ -224,7 +224,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 			swept claim.Token
 			sends bool
 		}{{wakeTokenOf(t, entryIssue, claim.RoleTester), false}, {keyed, true}} {
-			pool := seed(t, "ready", "")
+			pool := seed(t, "ready")
 			fact := intake.WorkerSilent{Issue: entryIssue, Role: claim.RoleTester, Claim: tc.swept, Generation: 1,
 				LastStep: silenceStep(), Bound: time.Minute}
 			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "silence:"+string(tc.swept), fact,
@@ -242,7 +242,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	})
 
 	t.Run("its ready is sent the entry it stands behind", func(t *testing.T) {
-		pool := seed(t, "ready", "")
+		pool := seed(t, "ready")
 		if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
 			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, Launch: 2},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -255,7 +255,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	// (record.ClaimOrOwn), which works no step here: it is given no phase task. Read as no claim at
 	// all, the ready would be taken as the step's worker's and sent the entry.
 	t.Run("the ready of the tester's own claim is sent nothing", func(t *testing.T) {
-		pool := seed(t, "ready", "")
+		pool := seed(t, "ready")
 		if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester-own:2:ready",
 			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Launch: 2},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {

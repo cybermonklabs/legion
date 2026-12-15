@@ -150,7 +150,7 @@ func TestDeclaredWaitTimeQueuesTheTaskOfAClaimNeverReleased(t *testing.T) {
 			t.Parallel()
 			rig := newWakeRig(t)
 			token := wakeToken(t, claim.RoleImplementer)
-			made, err := rig.pool.Exec(t.Context(), `update claims set state = $2, suspended_by = '' where token = $1`,
+			made, err := rig.pool.Exec(t.Context(), `update claims set state = $2 where token = $1`,
 				string(token), string(state))
 			if err != nil || made.RowsAffected() != 1 {
 				t.Fatalf("make the implementer's claim live: %d rows, %v", made.RowsAffected(), err)

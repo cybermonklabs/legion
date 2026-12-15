@@ -71,7 +71,7 @@ func TestTheOperatorsRetryStartsTheSessionTheClaimRecords(t *testing.T) {
 			h.wantState(StateFailed)
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
 			if tc.fresh {
-				h.must(RequestForgetSession{Claim: h.token, Session: session, By: AskedByOperator})
+				h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
 			}
 
 			h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})

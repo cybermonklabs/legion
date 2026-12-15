@@ -85,7 +85,7 @@ func newAgentStartRigOf(t *testing.T, suspended bool, agent stepplan.AgentID) *a
 	}
 	r.comesUp("ses-earlier")
 	if suspended {
-		if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: "its claim's next work is another agent's", StepSuspend: true}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: "its claim's next work is another agent's"}); err != nil {
 			t.Fatalf("suspend the earlier agent: %v", err)
 		}
 	}
@@ -251,7 +251,7 @@ func TestAFreshStartThatFinishedWithoutActingLeavesTheNextStartFresh(t *testing.
 	if err := r.runner.execute(r.ctx, r.start(81, laterAgent, 2)); err != nil {
 		t.Fatalf("the start of a run the issue has left = %v, want it finished without acting", err)
 	}
-	if got := r.machine.Claim(); got.Session != "ses-earlier" || got.SessionAgent != earlierAgent || got.State != supervise.StateSuspended {
+	if got := r.machine.Claim(); got.Session != "ses-earlier" || got.SessionAgent != earlierAgent || got.State != supervise.StateQueued {
 		t.Fatalf("after the start that finished without acting the claim is %s in session %q of agent %q, want it suspended in ses-earlier, %s's",
 			got.State, got.Session, got.SessionAgent, earlierAgent)
 	}
@@ -414,10 +414,10 @@ func TestAnEntryZeroResumeForAnotherAgentStartsTheClaimInANewSession(t *testing.
 	}
 }
 
-// A start for another agent of a claim in a turn waits: the daemon suspends the running claim,
-// which holds the suspension until the turn ends (supervise's suspend rows), and the start waits on
-// its row's backoff (wait.ErrWaiting), launching nothing and keeping the earlier agent's session.
-// Once the turn ends the claim runs nothing, and the start's next try brings it back for its own
+// A start for another agent of a claim in a turn waits: the daemon's end of the running claim
+// answers supervise.ErrInTurn and changes nothing, and the start waits on its row's backoff
+// (wait.ErrWaiting), launching nothing and keeping the earlier agent's session. Once the turn ends,
+// the start's next try ends the session and brings the claim back for its own
 // agent in a new session. The fault, the control: with the wait branch replaced by a plain return,
 // the start would finish without waiting, and the claim would keep running the earlier agent's
 // process with no new session ever started.
@@ -446,10 +446,10 @@ func TestAStartForAnotherAgentWaitsForTheRunningClaimsTurnToEnd(t *testing.T) {
 	if err := r.machine.Handle(r.ctx, supervise.StreamTurnEnd{Claim: r.token}); err != nil {
 		t.Fatalf("end the turn: %v", err)
 	}
-	// The held suspension lands as the step preparation's: the claim is suspended for the step's own
-	// agent and marked (Claim.StepSuspended), so a no-agent resume would leave it.
-	if c := r.machine.Claim(); c.State != supervise.StateSuspended || !c.StepSuspended {
-		t.Fatalf("after the turn ended the claim is %+v, want it suspended with StepSuspended set", c)
+	// The turn's end cuts nothing and ends nothing: the claim keeps the earlier agent's session until
+	// the start's next try ends it.
+	if c := r.machine.Claim(); c.State == supervise.StateWorking || c.Session != "ses-earlier" {
+		t.Fatalf("after the turn ended the claim is %+v, want its turn over and the earlier session kept", c)
 	}
 	if err := r.runner.execute(r.ctx, start); err != nil {
 		t.Fatalf("the start's next try = %v, want it to start the new agent in a new session", err)
@@ -458,9 +458,9 @@ func TestAStartForAnotherAgentWaitsForTheRunningClaimsTurnToEnd(t *testing.T) {
 	if nowSpawns, nowResumes := r.launches(); nowSpawns-spawns != 1 || nowResumes != resumes {
 		t.Fatalf("the start after the turn made %d spawns and %d resumes, want one spawn of a new session", nowSpawns-spawns, nowResumes-resumes)
 	}
-	if got.SessionAgent != laterAgent || got.Session == "ses-earlier" || got.StepSuspended {
-		t.Fatalf("after the turn the claim records session %q of agent %q (step-suspended=%v), want the earlier session left, %s recorded and the mark cleared",
-			got.Session, got.SessionAgent, got.StepSuspended, laterAgent)
+	if got.SessionAgent != laterAgent || got.Session == "ses-earlier" {
+		t.Fatalf("after the turn the claim records session %q of agent %q, want the earlier session left and %s recorded",
+			got.Session, got.SessionAgent, laterAgent)
 	}
 }
 
@@ -503,43 +503,36 @@ func TestAStartOfALeftIssueRetiresItsUnstartedClaim(t *testing.T) {
 	}
 }
 
-// A start that names no agent does not run a claim the step preparation suspended as the daemon for
-// another agent (prepareClaimForStep, Claim.StepSuspended): the claim holds that agent's session and
-// waits, suspended, for the start of its step's own agent. The boot's rule resume (RuleResume),
-// which names none, finishes without acting and leaves the suspension. The control is a claim a
-// linger suspended, which the mark leaves false: the same resume resumes it.
-// The fault: without the mark the no-agent resume of the step-suspended claim resumes it, continuing
-// the earlier agent's session for work another agent owns.
-func TestANoAgentResumeLeavesAStepSuspendedClaimSuspended(t *testing.T) {
+// A start that names no agent does not run a queued claim whose session is of another agent than
+// the step the issue stands at names for its role (startOnAnotherAgentsSession,
+// workflow.StandingStepAgent): the claim holds that agent's session and waits, queued, for the
+// start of its step's own agent. The boot's rule resume (RuleResume), which names none, finishes
+// without acting. The control is the same claim with no plan step naming another agent: the same
+// resume resumes it. The fault: the no-agent resume resumes the claim on another agent's step,
+// continuing the earlier agent's session for work another agent owns.
+func TestANoAgentResumeLeavesAClaimOnAnotherAgentsSessionQueued(t *testing.T) {
 	t.Parallel()
-	ruleResume := func(t *testing.T, r *agentStartRig) record.OutboxRow {
-		return mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
-			Phase: phase.Implementing, ResumeTask: true, RuleResume: true, Task: "Continue. Reason: the boot resumed it.", Generation: 1, Agent: ""}, time.Now())
-	}
 	for _, tc := range []struct {
-		name          string
-		stepSuspended bool
-		row           func(*testing.T, *agentStartRig) record.OutboxRow
-		wantResumed   bool
+		name string
+		// otherAgentsStep is whether the issue stands at a step of the role whose agent is not the
+		// one whose session the claim holds (putTwoStepPlan).
+		otherAgentsStep bool
+		wantResumed     bool
 	}{
-		{name: "the boot's rule resume leaves a step-suspended claim suspended", stepSuspended: true, row: ruleResume},
-		{name: "control: the boot's rule resume resumes a lingered claim", stepSuspended: false, row: ruleResume, wantResumed: true},
+		{name: "the boot's rule resume leaves a claim on another agent's session queued", otherAgentsStep: true},
+		{name: "control: the boot's rule resume resumes a claim no step of another agent waits for", wantResumed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newAgentStartRig(t, false)
-			reason := "its claim's next work is another agent's"
-			if !tc.stepSuspended {
-				reason = "the tree lingers"
+			r := newAgentStartRig(t, true)
+			if tc.otherAgentsStep {
+				putTwoStepPlan(t, r)
 			}
-			if err := r.machine.Handle(r.ctx, supervise.RequestSuspend{Claim: r.token, By: supervise.SuspendedByDaemon,
-				Reason: reason, StepSuspend: tc.stepSuspended}); err != nil {
-				t.Fatalf("suspend the claim: %v", err)
-			}
-			if c := r.machine.Claim(); c.State != supervise.StateSuspended || c.StepSuspended != tc.stepSuspended {
-				t.Fatalf("the claim is %+v, want it suspended with StepSuspended=%v", c, tc.stepSuspended)
+			if c := r.machine.Claim(); c.State != supervise.StateQueued {
+				t.Fatalf("the claim is %+v, want it queued", c)
 			}
 			spawns, resumes := r.launches()
-			start := tc.row(t, r)
+			start := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
+				Phase: phase.Implementing, ResumeTask: true, RuleResume: true, Task: "Continue. Reason: the boot resumed it.", Generation: 1, Agent: ""}, time.Now())
 			start.ID = 81
 			if err := r.runner.execute(r.ctx, start); err != nil {
 				t.Fatalf("the no-agent resume = %v, want it to finish without error", err)
@@ -550,67 +543,26 @@ func TestANoAgentResumeLeavesAStepSuspendedClaimSuspended(t *testing.T) {
 				t.Fatalf("the no-agent resume resumed=%v (spawns +%d, resumes +%d), want resumed=%v",
 					resumed, nowSpawns-spawns, nowResumes-resumes, tc.wantResumed)
 			}
-			if c := r.machine.Claim(); !tc.wantResumed && c.State != supervise.StateSuspended {
-				t.Fatalf("after the no-agent resume the claim is %s, want it still suspended", c.State)
+			if c := r.machine.Claim(); !tc.wantResumed && c.State != supervise.StateQueued {
+				t.Fatalf("after the no-agent resume the claim is %s, want it still queued", c.State)
 			}
 		})
 	}
 }
 
-// A start that names no agent does not drop a step suspension held for the claim's turn: while the
-// claim is in the other agent's turn the suspension is only held, so the claim reads StepSuspended
-// false, and the outbox fence reads the held mark from one snapshot (supervise.Claim.StepSuspends) and
-// finishes the start without acting. The held suspension stands, and when the turn ends it lands,
-// suspending the claim for its step's own agent rather than handing the resume to the running
-// session. The fault: the no-agent start reached StartedBy, which dropped the held suspension, and
-// its task was queued onto the other agent's running session.
-func TestANoAgentStartDoesNotDropAHeldStepSuspension(t *testing.T) {
-	t.Parallel()
-	r := newAgentStartRig(t, false)
-	if err := r.machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: r.token}); err != nil {
-		t.Fatalf("start a turn: %v", err)
-	}
-	if err := r.machine.Handle(r.ctx, supervise.RequestSuspend{Claim: r.token, By: supervise.SuspendedByDaemon,
-		Reason: "its claim's next work is another agent's", StepSuspend: true}); !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatalf("the step suspension mid-turn = %v, want it held", err)
-	}
-	if !r.machine.Claim().StepSuspends() {
-		t.Fatalf("the step suspension is not held after it was asked mid-turn")
-	}
-	spawns, resumes := r.launches()
-	// The boot's rule resume names no agent, so it finishes on the held step suspension too.
-	start := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
-		Phase: phase.Implementing, ResumeTask: true, RuleResume: true, Task: "Continue. Reason: the boot resumed it.", Generation: 1}, time.Now())
-	start.ID = 81
-	if err := r.runner.execute(r.ctx, start); err != nil {
-		t.Fatalf("the no-agent resume = %v, want it finished without acting", err)
-	}
-	if !r.machine.Claim().StepSuspends() {
-		t.Fatalf("the no-agent resume dropped the held step suspension")
-	}
-	if nowSpawns, nowResumes := r.launches(); nowSpawns != spawns || nowResumes != resumes {
-		t.Fatalf("the no-agent resume made %d spawns and %d resumes, want none", nowSpawns-spawns, nowResumes-resumes)
-	}
-	if err := r.machine.Handle(r.ctx, supervise.StreamTurnEnd{Claim: r.token}); err != nil {
-		t.Fatalf("end the turn: %v", err)
-	}
-	if c := r.machine.Claim(); c.State != supervise.StateSuspended || !c.StepSuspended {
-		t.Fatalf("after the turn the claim is %+v, want it suspended for its step's own agent with the mark", c)
-	}
-}
-
-// A start that names no agent and must act on a claim the step preparation suspended decides on the
-// step the issue stands at now (workflow.StandingStepAgent, startOnStepSuspension). The fault: the
-// wait read the agent the claim's steps name, which an issue's move does not change, so a start that
-// must act held for ever on a mark the issue had moved past.
+// A start that names no agent and must act on a queued claim whose session is another agent's
+// decides on the step the issue stands at now (workflow.StandingStepAgent,
+// startOnAnotherAgentsSession). The fault: the wait read the agent the claim's steps name, which an
+// issue's move does not change, so a start that must act held for ever on a step the issue had
+// moved past.
 func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedPast(t *testing.T) {
 	t.Parallel()
 
 	t.Run("an owner step waits while the issue stands at its role's step whose agent differs", func(t *testing.T) {
 		r := newAgentStartRig(t, true)
 		putTwoStepPlan(t, r)
-		if c := r.machine.Claim(); c.State != supervise.StateSuspended || !c.StepSuspended {
-			t.Fatalf("the claim is %+v, want it step-suspended", c)
+		if c := r.machine.Claim(); c.State != supervise.StateQueued {
+			t.Fatalf("the claim is %+v, want it queued", c)
 		}
 		spawns, resumes := r.launches()
 		// An owner step names no agent and carries no resume mark; the issue stands at the implementer's
@@ -625,25 +577,25 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 		if nowSpawns, nowResumes := r.launches(); nowSpawns != spawns || nowResumes != resumes {
 			t.Fatalf("the waiting start made %d spawns and %d resumes, want none", nowSpawns-spawns, nowResumes-resumes)
 		}
-		if c := r.machine.Claim(); c.State != supervise.StateSuspended || !c.StepSuspended {
-			t.Fatalf("after the waiting start the claim is %+v, want it still step-suspended", c)
+		if c := r.machine.Claim(); c.State != supervise.StateQueued {
+			t.Fatalf("after the waiting start the claim is %+v, want it still queued", c)
 		}
 	})
 
-	// Each case moves the issue off the suspended implementer step — one past it, one to another
-	// role's step — so a start that names no agent acts rather than waits, and shares the checks that
-	// the start launches the claim and clears the step mark.
+	// Each case moves the issue off the implementer step the claim's end served — one past it, one
+	// to another role's step — so a start that names no agent acts rather than waits, and shares the
+	// check that the start launches the claim.
 	for _, tc := range []struct {
 		name  string
 		setup func(t *testing.T, r *agentStartRig) record.OutboxRow
 	}{
 		{
-			name: "a check look acts once the issue has moved past the step the suspension serves",
+			name: "a check look acts once the issue has moved past the step the end served",
 			setup: func(t *testing.T, r *agentStartRig) record.OutboxRow {
 				putProductionCheck(t, r.runner.pool, r.runner.records, openCheck(r.issue, "a1b2c3d4"))
 				// The issue moves past the implementer's step — closed, its tree lingering — with its
 				// step_starts and plan_steps left as they are: only where the issue stands has changed, so
-				// the agent the steps name is still the suspended step's (step:1:p).
+				// the agent the steps name is still the ended step's (step:1:p).
 				moved := r.issue
 				until := time.Now().Add(time.Hour)
 				moved.Phase, moved.Status, moved.LingerUntil = phase.Done, "done", &until
@@ -658,7 +610,7 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 			name: "an implementer start acts while the issue stands at another role's step",
 			setup: func(t *testing.T, r *agentStartRig) record.OutboxRow {
 				// The issue stands at the reviewer's step (step:2:p of putTwoStepPlan), another role's than
-				// the suspended implementer claim's: the step the claim was suspended for is no longer the
+				// the queued implementer claim's: the step the claim was ended for is no longer the
 				// one the issue stands at, so the implementer's start acts rather than waits. The control is
 				// the stepRole == payload.Role test removed, which would wait because the reviewer's step
 				// agent step:2:p is not the session's (step:1:a).
@@ -683,8 +635,8 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 			if nowSpawns, nowResumes := r.launches(); nowSpawns+nowResumes <= spawns+resumes {
 				t.Fatalf("the start made %d spawns and %d resumes, want it to launch the claim", nowSpawns-spawns, nowResumes-resumes)
 			}
-			if c := r.machine.Claim(); c.State == supervise.StateSuspended || c.StepSuspended {
-				t.Fatalf("after acting the claim is %+v, want it brought back with the step mark cleared", c)
+			if c := r.machine.Claim(); c.State == supervise.StateQueued {
+				t.Fatalf("after acting the claim is %+v, want it brought back", c)
 			}
 		})
 	}
@@ -754,20 +706,20 @@ func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 	}
 }
 
-// A move that commits between the outbox's fences and prepareClaimForStep's suspension can leave the
-// claim suspended for a step the issue has since left: the suspension is judged on the fences' read
-// alone. It is undone without a cut — the start of the issue's new step brings the claim back for
-// its own agent, as any start of the agent whose work the claim next does. The fault, the control:
-// the guard reads no agent (payload.Agent == "") before it leaves a step-suspended claim suspended, so
-// the new step's start, which names its agent, resumes it; without that condition the new step's
-// start is refused and the claim is left stuck.
-func TestAStaleStepSuspensionIsUndoneByTheNextStepsStart(t *testing.T) {
+// A move that commits between the outbox's fences and prepareClaimForStep's end can leave the
+// claim queued for a step the issue has since left: the end is judged on the fences' read alone.
+// It is undone without a cut — the start of the issue's new step brings the claim back for its own
+// agent, as any start of the agent whose work the claim next does. The fault, the control: the
+// guard reads no agent (payload.Agent == "") before it leaves a queued claim on another agent's
+// session queued, so the new step's start, which names its agent, resumes it; without that
+// condition the new step's start is refused and the claim is left stuck.
+func TestAStaleStepEndIsUndoneByTheNextStepsStart(t *testing.T) {
 	t.Parallel()
 	r := newAgentStartRig(t, true)
-	if c := r.machine.Claim(); c.State != supervise.StateSuspended || !c.StepSuspended {
-		t.Fatalf("the rig claim is %+v, want it step-suspended", c)
+	if c := r.machine.Claim(); c.State != supervise.StateQueued {
+		t.Fatalf("the rig claim is %+v, want it queued", c)
 	}
-	// The issue moves to a later entry: the step the suspension was for is left behind.
+	// The issue moves to a later entry: the step the end was for is left behind.
 	seedEntryRun(t, r.runner.pool, r.issue.Key, claim.RoleImplementer, record.RunEntry{Entry: 4}, time.Time{})
 	spawns, resumes := r.launches()
 	start := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
@@ -779,7 +731,7 @@ func TestAStaleStepSuspensionIsUndoneByTheNextStepsStart(t *testing.T) {
 	if nowSpawns, nowResumes := r.launches(); nowSpawns == spawns && nowResumes == resumes {
 		t.Fatalf("the new step's start brought the claim back with no spawn or resume; want it resumed or spawned")
 	}
-	if c := r.machine.Claim(); c.State == supervise.StateSuspended || c.StepSuspended {
-		t.Fatalf("after the new step's start the claim is still suspended or marked: %+v", c)
+	if c := r.machine.Claim(); c.State == supervise.StateQueued {
+		t.Fatalf("after the new step's start the claim is still queued: %+v", c)
 	}
 }

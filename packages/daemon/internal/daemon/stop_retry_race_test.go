@@ -198,9 +198,8 @@ func TestAStopRowStopsTheClaimARetryInFlightLaunches(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		row  func(t *testing.T, r *podStopRig) record.OutboxRow
-		by   supervise.SuspendSource
 	}{
-		{name: "the outbox's suspend row", row: testerSuspendRow, by: supervise.SuspendedByDaemon},
+		{name: "the outbox's suspend row", row: testerSuspendRow},
 	} {
 		// The retry's launch parks at the pod's gate behind the load (supervise's askPod), so the
 		// stop takes it out of the gate.
@@ -212,7 +211,7 @@ func TestAStopRowStopsTheClaimARetryInFlightLaunches(t *testing.T) {
 			if err := stopRacingARetry(t, r.runner, held, pair, func() record.OutboxRow { return tc.row(t, r) }); err != nil {
 				t.Fatalf("%s: %v", tc.name, err)
 			}
-			pair.wantStopped(t, r.rt, r.logs, supervise.StateSuspended, tc.by)
+			pair.wantStopped(t, r.rt, r.logs, supervise.StateQueued)
 		})
 	}
 
@@ -226,7 +225,6 @@ func TestAStopRowStopsTheClaimARetryInFlightLaunches(t *testing.T) {
 	t.Run("a pause's stop", func(t *testing.T) {
 		p := newPauseRig(t)
 		sup, rt := p.supervisor()
-		sup.deps.PauseStopped = p.pauses.stopped
 		p.pauses.supervisor = sup
 		logs := podGated(sup)
 		held := holdingLaunch(t, sup, mustClaimToken(t, pauseIssue, claim.RoleTester))
@@ -239,7 +237,7 @@ func TestAStopRowStopsTheClaimARetryInFlightLaunches(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("the pause's stop: %v", err)
 		}
-		pair.wantNeverStarted(t, rt, supervise.StateSuspended, supervise.SuspendedByDaemon)
+		pair.wantNeverStarted(t, rt, supervise.StateQueued)
 		if pod, paused := pair.testerLines(t, logs, waitsAtGateLine), pair.testerLines(t, logs, pauseHeldLine); pod != 0 || paused != 1 {
 			t.Fatalf("the tester's launch waited at the pod's gate %d times and at the pause's %d times, want 0 and 1; log:\n%s",
 				pod, paused, logs.String())

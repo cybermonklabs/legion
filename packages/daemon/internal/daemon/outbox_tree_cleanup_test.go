@@ -204,7 +204,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 				t.Fatal(err)
 			}
 			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, TreeEpoch: 1, Issue: child.Key, Role: claim.RolePlanner,
-				Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses-planner", SessionFile: "/legion/sessions/planner.jsonl"}, "")
+				Generation: 1, State: supervise.StateQueued, Session: "ses-planner", SessionFile: "/legion/sessions/planner.jsonl"}, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -485,10 +485,10 @@ func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 						"want it suspended once in %s, then its session resumed once in %s", got.State, got.Tree, suspends, resumes, rootKey, childKey)
 				}
 			default:
-				if got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon || got.Tree != rootKey ||
+				if got.State != supervise.StateQueued || got.Tree != rootKey ||
 					got.Session != "ses-planner" || got.SessionFile != "/tmp/planner.jsonl" || suspends != 1 {
-					t.Fatalf("the carried planner after the old tree's %s = %s by %q in %s, session %q at %q, suspended %d times; "+
-						"want it suspended once by the daemon in %s, its session kept", tc.op, got.State, got.SuspendedBy, got.Tree, got.Session,
+					t.Fatalf("the carried planner after the old tree's %s = %s in %s, session %q at %q, suspended %d times; "+
+						"want it suspended once by the daemon in %s, its session kept", tc.op, got.State, got.Tree, got.Session,
 						got.SessionFile, suspends, rootKey)
 				}
 			}
@@ -521,7 +521,7 @@ func TestAStartThatFindsAnAlreadySuspendedCarriedClaimDoesNotWakeAnOldTreeClose(
 	fixture := newCarryFixture(t, now, root, child, rootKey, childKey)
 	planner := launchedClaim(t, fixture.sup, rootKey, childKey, claim.RolePlanner)
 	machine, _ := fixture.sup.Machine(planner)
-	if err := machine.Handle(fixture.ctx, supervise.RequestSuspend{Claim: planner, By: supervise.SuspendedByDaemon}); err != nil {
+	if err := machine.Handle(fixture.ctx, supervise.RequestEnd{Claim: planner}); err != nil {
 		t.Fatalf("suspend the old-tree planner: %v", err)
 	}
 	future := now.Add(time.Hour)
@@ -590,7 +590,7 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 				planner = launchedClaim(t, sup, tc.machineTree, childKey, claim.RolePlanner)
 				if tc.closeUnmoved {
 					machine, _ := sup.Machine(planner)
-					if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: planner, By: supervise.SuspendedByDaemon}); err != nil {
+					if err := machine.Handle(ctx, supervise.RequestEnd{Claim: planner}); err != nil {
 						t.Fatalf("suspend the old-tree planner before its stale stop: %v", err)
 					}
 				}
@@ -746,10 +746,10 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 	run("the old tree's close")
 
 	got := machine.Claim()
-	if got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon || got.Tree != rootKey ||
+	if got.State != supervise.StateQueued || got.Tree != rootKey ||
 		got.Session != "ses-tester" || got.SessionFile != "/tmp/tester.jsonl" {
-		t.Errorf("the carried tester = %s by %q in %s, session %q at %q; want it suspended by the daemon in %s, its session kept",
-			got.State, got.SuspendedBy, got.Tree, got.Session, got.SessionFile, rootKey)
+		t.Errorf("the carried tester = %s in %s, session %q at %q; want it queued in %s, its session kept",
+			got.State, got.Tree, got.Session, got.SessionFile, rootKey)
 	}
 	if live, err := trees.TreeLive(ctx, "legion", rootKey); err != nil || live {
 		var lastError string
@@ -829,7 +829,7 @@ func TestALeftTreeSuspendNamingAnAgentSuspendsIt(t *testing.T) {
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("the left-tree suspend naming %s: %v", second, err)
 	}
-	if got := machine.View().Claim.State; got != supervise.StateSuspended {
+	if got := machine.View().Claim.State; got != supervise.StateQueued {
 		t.Fatalf("implementer-2 after the left-tree suspend = %s, want suspended: the suspend reached its claim", got)
 	}
 }

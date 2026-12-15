@@ -389,7 +389,7 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 	}
 	if _, err := st.AdmitClaim(ctx, supervise.Claim{
 		Token: token, Project: r.project, Tree: tree, Issue: key, Role: claim.RoleImplementer, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		State: supervise.StateQueued,
 	}); err != nil {
 		r.t.Fatalf("record the suspended implementer of %s: %v", key, err)
 	}
@@ -761,8 +761,8 @@ func (r *idleWakeRig) claimLines(issue idleRigIssue) []string {
 		if c.Pending != nil {
 			task = c.Pending.ID
 		}
-		lines = append(lines, fmt.Sprintf("%s: %s by %q, session %q, process %t, task %q",
-			c.Token, c.State, c.SuspendedBy, c.Session, c.Locator != nil, task))
+		lines = append(lines, fmt.Sprintf("%s: %s, session %q, process %t, task %q",
+			c.Token, c.State, c.Session, c.Locator != nil, task))
 	}
 	slices.Sort(lines)
 	return lines

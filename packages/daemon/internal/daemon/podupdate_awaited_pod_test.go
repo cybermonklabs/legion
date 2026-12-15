@@ -524,7 +524,7 @@ func TestPodUpdateReadsThroughTheLauncherForAClaimWhoseLaunchWaitsOnThePod(t *te
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
-		suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon),
+		queuedRole(claim.RolePlanner),
 	)
 	token := rig.tokens[claim.RoleImplementer]
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
@@ -596,7 +596,7 @@ func wantToldTaken(t *testing.T, rig *podUpdateRig, named ...string) string {
 func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
 	t.Parallel()
 	planner := supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, claim.RolePlanner), Issue: podUpdateIssue, Role: claim.RolePlanner,
-		State: supervise.StateSuspended, Session: "ses_planner", UpdateRound: podUpdateRound}
+		State: supervise.StateQueued, Session: "ses_planner", UpdateRound: podUpdateRound}
 	for name, tc := range map[string]struct {
 		work   runtime.WorkspaceWork
 		failed error
@@ -668,7 +668,7 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 			group: []supervise.Claim{waitingOn(t, claim.RoleImplementer, podUpdateReplacementPod, "", true), runningIn(t, claim.RoleTester, podUpdatePod, "")}, split: true},
 		"no claim records a process or a pod": {
 			group: []supervise.Claim{{Token: mustClaimToken(t, podUpdateIssue, claim.RoleTester), Issue: podUpdateIssue, Role: claim.RoleTester,
-				State: supervise.StateSuspended, Session: "ses_tester"}}},
+				State: supervise.StateQueued, Session: "ses_tester"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if pod, split := groupPod(tc.group); pod != tc.pod || split != tc.split {
@@ -734,7 +734,7 @@ func TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 	// released is a claim the daemon suspended, with its session, before its pod was released.
 	released := func(set supervise.RegisteredPods) supervise.Claim {
 		return registeredIn(supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, claim.RoleImplementer), Issue: podUpdateIssue,
-			Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+			Role: claim.RoleImplementer, State: supervise.StateQueued,
 			Session: "ses_implementer", UpdateRound: round}, set)
 	}
 	queued := func(set supervise.RegisteredPods) supervise.Claim {

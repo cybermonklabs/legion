@@ -68,7 +68,7 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 // daemon's own that has stopped. A tree has stopped when all of this holds: its root is one
 // the daemon runs (record.RunningRoots), it has been quiet for longer than
 // `stalled_tree_notice_hours` (record.TreeQuiet.Quiet, UseStalledTreeNotice), no claim of it
-// is at work as R6 reads it (workingTrees: every state but idle, suspended, failed and retired,
+// is at work as R6 reads it (workingTrees: every state but idle, queued, failed and retired,
 // save a phase worker the daemon itself names silent), its newest movement stands after the
 // stall its root was last told about (record.Issue.TreeStalledToldAt), and some issue of it has
 // stopped (everyIssueWaitsByDesign over lineHolds, from what the caller handed over, given the
@@ -359,7 +359,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 }
 
 // workingTrees is the trees of the project that R6 counts at work, keyed by root: every tree a
-// claim of which is at work, a claim being at work in every state but idle, suspended, failed
+// claim of which is at work, a claim being at work in every state but idle, queued, failed
 // and retired, save a phase worker the daemon itself names silent. claims is the rows the
 // measure was taken from (quietTrees), read through the measure's own membership
 // (record.TreeMember), so a claim of an issue that is no member makes no tree work, exactly as
@@ -818,7 +818,7 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //
 //  1. the claim term: some tree of the project is at work as R6 reads it, taken from the set
 //     the caller built once for the pass (workingTrees, its working argument): some claim in a
-//     state other than idle, suspended, failed and retired, save a phase worker the daemon
+//     state other than idle, queued, failed and retired, save a phase worker the daemon
 //     itself names silent. The per-tree refusal above reads the same set, so the two read one
 //     statement of what being at work is, and the spec's one term. A silent worker is no part
 //     of the line moving: it makes no phase change and no status change, so it gives no slot
@@ -929,8 +929,8 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 // issues, facts and slots places it in the line or leaves it behind with a word
 // (record.Waiting), and the table beside it says what the word means, so a member held by
 // something this measure has never heard of is named rather than excused. A task, a notice or
-// a message queued for a role is no hold of the daemon's at all: a notice queued to a suspended
-// role waits for a role nothing brings back, so an issue with one in the outbox has stopped
+// a message queued for a role is no hold of the daemon's at all: a notice queued for a role whose
+// session ended waits for a role nothing brings back, so an issue with one in the outbox has stopped
 // like any other, and nothing of the outbox reaches the walk. An issue in `held` is no wait
 // either — it waits for its architect, which is the tree's own work — and it stands in a phase
 // already started, so it waits for nothing of the daemon's and its tree is told like any other

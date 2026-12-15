@@ -1,6 +1,14 @@
 {
   "answers": [
     {
+      "answer": "agent-action",
+      "removeKeyPaths": [
+        "suspendedBy",
+        "suspensionHeld",
+        "suspensionHeldBy"
+      ]
+    },
+    {
       "answer": "state",
       "removeKeyPaths": [
         "strandedClaims",

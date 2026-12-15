@@ -53,7 +53,7 @@ func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (
 	token := claim.ControllerToken("legion")
 	c.Token, c.Project, c.Role, c.Generation = token, "legion", claim.RoleController, 1
 	c.SessionFile = controllerSessionFile
-	if c.State != supervise.StateFailed && c.State != supervise.StateSuspended {
+	if c.State != supervise.StateFailed && c.State != supervise.StateQueued {
 		c.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "31999:999999",
 			Tmux: &runtime.TmuxLocator{Window: "@99", Pane: "%99"}}
 	}

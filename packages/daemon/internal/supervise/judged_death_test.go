@@ -428,16 +428,16 @@ func TestASuspensionAtTheEndOfATurnAfterARunningReadRecordsNoTurnCutOff(t *testi
 	}
 	h.reportActivity()
 	h.must(StreamPromptResult{Claim: h.token, DeliveryID: p.ID, AgentInvoked: true})
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestEnd{Claim: h.token}); !errors.Is(err, ErrInTurn) {
 		t.Fatalf("the suspension answered %v, want it held for the turn", err)
 	}
 	h.must(StreamTurnEnd{Claim: h.token})
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	if got := h.claim().EndedWork; got.Tells() {
 		t.Fatalf("the suspension at the turn's end left the record %+v telling, want nothing told of a turn no end cut off", got)
 	}
 	sent := len(h.prompts())
-	h.must(RequestResume{Claim: h.token, By: AskedByOperator})
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	if h.m.View().WakeWaiting != nil {
 		h.advanceToTurn(h.m)
 	}

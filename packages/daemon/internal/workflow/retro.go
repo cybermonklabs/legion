@@ -1194,7 +1194,7 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 	return e.store.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
 }
 
-// retroWake wakes the architect of a tree root whose claim the tree's close suspended, or the
+// retroWake wakes the architect of a tree root whose claim the tree's close ended (queued), or the
 // linger's end retired, on a message somebody published to its role topic while no live session
 // held it (a listener's role_message report naming held, as read by Pods.ClaimByToken): the agent
 // of a retro after a close of the tree
@@ -1204,11 +1204,11 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 // Envoy keeps the message), for a claim in any other state (a live one hears the message itself),
 // and where such a wake is already queued. The wake is a start of
 // the architect with the wake's kind, no phase and no run, marked as a retro's wake
-// (record.SuperviseRequest.RetroWake), which the outbox lets past the guard that drops a wake of a
-// claim the daemon suspended.
+// (record.SuperviseRequest.RetroWake), which the outbox fences on the retro rather than on the
+// issue's phase.
 func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim) error {
 	if held.Role != claim.RoleArchitect ||
-		!(held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon || held.State == supervise.StateRetired) {
+		!(held.State == supervise.StateQueued || held.State == supervise.StateRetired) {
 		return nil
 	}
 	token := held.Token

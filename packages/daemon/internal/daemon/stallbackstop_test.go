@@ -936,15 +936,14 @@ func TestTheStallBackstopTellsASuspendedEndAsSuspended(t *testing.T) {
 	if !ok {
 		t.Fatal("the stalled claim is not supervised")
 	}
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: stalled.Token,
-		By: supervise.SuspendedByDaemon}); !errors.Is(err, supervise.ErrSuspendHeld) {
+	if err := m.Handle(context.Background(), supervise.RequestEnd{Claim: stalled.Token}); !errors.Is(err, supervise.ErrInTurn) {
 		t.Fatalf("a suspension mid-turn = %v, want it held for the turn", err)
 	}
 
 	rig.sweep(claims)
 
 	testwait.Eventually(t, "the held suspension to end the stalled turn", func() bool {
-		return m.Claim().State == supervise.StateSuspended
+		return m.Claim().State == supervise.StateQueued
 	})
 	notices := rig.awaitNotices("LEGION-222", 1)
 	if resumes := rig.resumes(stalled.Token); len(resumes) != 0 {
@@ -1024,8 +1023,7 @@ func TestTheStallBackstopTellsAStopTheRuntimeWouldNotMake(t *testing.T) {
 	if !ok {
 		t.Fatal("the stalled claim is not supervised")
 	}
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: stalled.Token,
-		By: supervise.SuspendedByDaemon}); !errors.Is(err, supervise.ErrSuspendHeld) {
+	if err := m.Handle(context.Background(), supervise.RequestEnd{Claim: stalled.Token}); !errors.Is(err, supervise.ErrInTurn) {
 		t.Fatalf("a suspension mid-turn = %v, want it held for the turn", err)
 	}
 	rig.rt.FailSuspend(errors.New("the pod would not stop"))
@@ -1033,7 +1031,7 @@ func TestTheStallBackstopTellsAStopTheRuntimeWouldNotMake(t *testing.T) {
 	rig.sweep(claims)
 
 	testwait.Eventually(t, "the held suspension to end the stalled turn", func() bool {
-		return m.Claim().State == supervise.StateSuspended
+		return m.Claim().State == supervise.StateQueued
 	})
 	notices := rig.awaitNotices("LEGION-227", 1)
 	if !strings.Contains(notices[0].Reason, stallStopRefused) {

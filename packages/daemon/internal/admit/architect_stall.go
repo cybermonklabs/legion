@@ -308,7 +308,7 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 // stood so more than workflow.NoTurnBound since the moment the arm counts it from
 // (tookNothingSince): while the claim's agent is up to take a prompt, the later of when a task of
 // that entry was first queued to the claim and that agent's last ready; for a task no let-go took
-// back, held by a claim that is suspended, failed or retired, when that task was first queued;
+// back, held by a claim that is failed or retired, when that task was first queued;
 // and in every case no earlier than the end of the project's latest pause (floor). While the
 // claim's agent is not up, which is where a launch the wake pacing has parked stands, it counts
 // nothing. The pause keeps such a task unsent (supervise's sendPending), and stops at its ready
@@ -404,16 +404,15 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 //
 // A task a let-go took back from a turn (supervise.Delivery.Interrupted) is one a turn of the
 // architect did confirm. Every relaunch takes the claim's task back so (supervise's
-// Machine.interrupted): a death, an out-of-memory kill, the stale-plugin relaunch, a repoint, the
-// stall backstop and a held suspension's deadline. The take-back keeps the task's id and its
+// Machine.interrupted): a death, an out-of-memory kill, the stale-plugin relaunch, a repoint and
+// the stall backstop. The take-back keeps the task's id and its
 // QueuedAt, clears its confirmation and marks it, and the task waits for the relaunch to
 // send it again, whose ready counts it again. The mark is never cleared, so a task a later refusal
 // takes back again is still counted from that ready, which is then the later moment anyway. In
-// suspended, failed and retired such a task counts nothing: a suspended claim has no process, and
-// its task waits for the resume, whose ready counts it again; a failed or a retired claim has no
-// process either, and no start reaches it without a relaunch, which is the second arm's reading.
+// a failed or a retired claim such a task counts nothing: neither has a process, and no start
+// reaches it without a relaunch, which is the second arm's reading.
 //
-// A task no let-go took back, held by a suspended, failed or retired claim, is counted from the
+// A task no let-go took back, held by a failed or retired claim, is counted from the
 // first queueing of its entry: no turn ever confirmed it, so the architect took nothing of it,
 // and a failed claim that holds it raises the second arm beside this one.
 //

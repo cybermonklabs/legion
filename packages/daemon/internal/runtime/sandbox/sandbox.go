@@ -1526,8 +1526,8 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // replaceSupersededSandbox, do), whatever claims are known: a launch passes its claim's lifecycle check
 // before it creates a Sandbox, so what this runtime launches is never swept. The project
 // controller's Sandbox is owned by the controller's claim: it is an orphan once that claim is
-// retired or gone. known is every claim the daemon has not retired, a suspended one included
-// (knownClaims), so a retired controller's Sandbox goes and a suspended one's, which owns the
+// retired or gone. known is every claim the daemon has not retired, a queued one included
+// (knownClaims), so a retired controller's Sandbox goes and a queued one's, which owns the
 // volume its working root is on, stays; known was read before this listing, so a controller
 // launched in between is missing from it, and a Sandbox known does not name is kept while the
 // store holds its claim unretired, read again under the pod's launch turn (controllerOwned). Every

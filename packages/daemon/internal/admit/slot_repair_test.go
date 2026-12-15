@@ -26,19 +26,19 @@ const seededEntry = 3
 
 func seededEntryTask(issue string) string { return "Carry the work of " + issue + " on." }
 
-// putWorkerClaim records the claim of key's role on the tree root, in state and suspended by by,
-// in the columns every claim fixture of this package writes (owed_start_test.go's midPhaseChild).
-// It answers the claim's token, which the phases row and the claim's task are written against.
+// putWorkerClaim records the claim of key's role on the tree root, in state, in the columns every
+// claim fixture of this package writes (owed_start_test.go's midPhaseChild). It answers the
+// claim's token, which the phases row and the claim's task are written against.
 func putWorkerClaim(t *testing.T, pool *pgxpool.Pool, root, key string, role claim.Role, generation uint64,
-	state supervise.ClaimState, by supervise.SuspendSource,
+	state supervise.ClaimState,
 ) claim.Token {
 	t.Helper()
-	return putWorkerClaimForProject(t, pool, testProject, root, key, role, generation, state, by)
+	return putWorkerClaimForProject(t, pool, testProject, root, key, role, generation, state)
 }
 
 // putWorkerClaimForProject is putWorkerClaim under a Dispatch project key of its own.
 func putWorkerClaimForProject(t *testing.T, pool *pgxpool.Pool, dispatchProject, root, key string, role claim.Role,
-	generation uint64, state supervise.ClaimState, by supervise.SuspendSource,
+	generation uint64, state supervise.ClaimState,
 ) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken(dispatchProject)
@@ -49,20 +49,20 @@ func putWorkerClaimForProject(t *testing.T, pool *pgxpool.Pool, dispatchProject,
 	if err != nil {
 		t.Fatalf("claim token of the %s of %s: %v", role, key, err)
 	}
-	putWorkerClaimAs(t, pool, project, root, key, token, role, generation, state, by)
+	putWorkerClaimAs(t, pool, project, root, key, token, role, generation, state)
 	return token
 }
 
 // putWorkerClaimAs is putWorkerClaim of the claim token, a claim of role in project (already a
 // claim.ProjectToken): a numbered agent's claim beside the role's own among them.
 func putWorkerClaimAs(t *testing.T, pool *pgxpool.Pool, project, root, key string, token claim.Token, role claim.Role, generation uint64,
-	state supervise.ClaimState, by supervise.SuspendSource,
+	state supervise.ClaimState,
 ) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		serving_generation, last_start_row, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, $2, $3, $4, $5, $6, 'ses_worker', '/sessions/ses_worker.jsonl', $7, $6, 0, 0, 0, 0, 0, $8)`,
-		string(token), project, root, key, string(role), int64(generation), string(state), string(by)); err != nil {
+		serving_generation, last_start_row, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, $3, $4, $5, $6, 'ses_worker', '/sessions/ses_worker.jsonl', $7, $6, 0, 0, 0, 0, 0)`,
+		string(token), project, root, key, string(role), int64(generation), string(state)); err != nil {
 		t.Fatalf("record the %s %s claim %s of %s: %v", state, role, token, key, err)
 	}
 }
@@ -216,9 +216,8 @@ type slotRepairRow struct {
 	// lingers records the root as a park left it: phase done at a status that is not todo, with
 	// a linger deadline ahead, which the project's live read leaves out.
 	lingers bool
-	// state and suspendedBy are the claim's.
-	state       supervise.ClaimState
-	suspendedBy supervise.SuspendSource
+	// state is the claim's.
+	state supervise.ClaimState
 	// taskGeneration is the generation of the task the claim holds, 0 for a claim holding none,
 	// and confirmed whether the claim confirmed it. The task's phase is always the member's.
 	taskGeneration uint64
@@ -247,7 +246,7 @@ func seedSlotRepairRow(t *testing.T, pool *pgxpool.Pool, row slotRepairRow) {
 	seedTreeAndMember(t, pool, row.root, row.key, row.stands, row.generation, row.lingers)
 	takeSlot(t, pool, row.key)
 	role := recordtest.LineRole(row.stands)
-	token := putWorkerClaim(t, pool, row.root, row.key, role, row.generation, row.state, row.suspendedBy)
+	token := putWorkerClaim(t, pool, row.root, row.key, role, row.generation, row.state)
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
 	if row.given != 0 {
 		markGivenEntry(t, pool, token, row.given)
@@ -275,9 +274,8 @@ type owedRepairRow struct {
 	root, key string
 	// stands is the phase the member is in, which the owed row names and the fences compare.
 	stands phase.Phase
-	// state and suspendedBy are the claim's.
-	state       supervise.ClaimState
-	suspendedBy supervise.SuspendSource
+	// state is the claim's.
+	state supervise.ClaimState
 	// stoppedAfterTheRow marks the claim with a write mark taken after the owed row was written,
 	// which is what the write that records a retirement takes (store's putClaim): the row was
 	// already written when the worker was stopped. Without it the claim carries the column's
@@ -299,7 +297,7 @@ func seedOwedRepairRow(t *testing.T, pool *pgxpool.Pool, row owedRepairRow) {
 	t.Helper()
 	seedTreeAndMember(t, pool, row.root, row.key, row.stands, 1, false)
 	role := recordtest.LineRole(row.stands)
-	token := putWorkerClaim(t, pool, row.root, row.key, role, 1, row.state, row.suspendedBy)
+	token := putWorkerClaim(t, pool, row.root, row.key, role, 1, row.state)
 	if row.holdsTask {
 		putWorkerTask(t, pool, token, 1, row.stands, false)
 	}
@@ -327,7 +325,7 @@ func capFiller(t *testing.T, pool *pgxpool.Pool, root, key string) {
 	t.Helper()
 	seedTreeAndMember(t, pool, root, key, phase.Testing, 1, false)
 	takeSlot(t, pool, key)
-	putWorkerClaim(t, pool, root, key, claim.RoleTester, 1, supervise.StateWorking, "")
+	putWorkerClaim(t, pool, root, key, claim.RoleTester, 1, supervise.StateWorking)
 }
 
 // An operator's `legion claims stop` of a phase worker holds against both repairs admission runs
@@ -368,10 +366,10 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("the repair of a slot whose worker has no task", func(t *testing.T) {
 		rows := []slotRepairRow{
-			{name: "a claim the daemon suspended", root: "LEGION-510", key: "LEGION-511", stands: phase.Testing,
-				generation: 1, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon,
+			{name: "a claim whose session the daemon ended", root: "LEGION-510", key: "LEGION-511", stands: phase.Testing,
+				generation: 1, state: supervise.StateQueued,
 				taskGeneration: 1, confirmed: true, repaired: true,
-				why: "the daemon's own suspend leaves a worker with no task and nothing else to start it, which is what this repair exists for"},
+				why: "the daemon's own end of a worker's session leaves it with no task and nothing else to start it, which is what this repair exists for"},
 			{name: "a failed claim", root: "LEGION-520", key: "LEGION-521", stands: phase.Testing,
 				generation: 1, state: supervise.StateFailed, taskGeneration: 1, confirmed: true, repaired: true,
 				why: "a claim that spent its launch budget runs nothing, so its slot holds a worker with no task"},
@@ -379,19 +377,19 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 				generation: 1, state: supervise.StateQueued, taskGeneration: 1, confirmed: true, repaired: true,
 				why: "nothing was ever launched for a queued claim, so its slot holds a worker with no task"},
 			{name: "a claim holding a task of an older generation", root: "LEGION-540", key: "LEGION-541", stands: phase.Testing,
-				generation: 2, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon,
+				generation: 2, state: supervise.StateQueued,
 				taskGeneration: 1, repaired: true,
 				why: "the task the claim holds is of the run before this one, which no claim still works whatever its state (supervise.Delivery.StillWorked)"},
 			{name: "an architect's role", root: "LEGION-560", key: "LEGION-561", stands: phase.Accepting,
-				generation: 1, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon,
+				generation: 1, state: supervise.StateQueued,
 				taskGeneration: 1, confirmed: true, slotGivenBack: true,
 				why: "this row changes the phase alone, to the one an architect works: the repair starts phase workers, and an architect is started by its tree's own admission. Accepting keeps no row, so the release takes the member's row back (record.KeepsSlot) and the repair reaches it on no row at all; the skip of the role is what answers it"},
 			{name: "a slot whose root lingers", root: "LEGION-570", key: "LEGION-571", stands: phase.Testing,
-				generation: 1, lingers: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon,
+				generation: 1, lingers: true, state: supervise.StateQueued,
 				taskGeneration: 1, confirmed: true, slotGivenBack: true,
 				why: "this row changes the root's own record alone, to the one a park left: nothing of a tree that has left the workflow is started again until its re-admission. The pass answers before the repair reads the slots — a member of a lingering tree is at work for nothing — so what this row reads is the pass's whole answer rather than the repair's own skip of the root"},
 			{name: "a role with a start already queued", root: "LEGION-580", key: "LEGION-581", stands: phase.Testing,
-				generation: 1, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon,
+				generation: 1, state: supervise.StateQueued,
 				taskGeneration: 1, confirmed: true, queuedStart: true,
 				why: "this row changes the queued rows alone, adding the start the workflow has already written for this very entry: the worker is started by that row when its slot comes, and a second start would give the phase two tasks (workflow.OwedEntry)"},
 		}
@@ -461,9 +459,9 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 			{name: "a live claim", root: "LEGION-610", key: "LEGION-611", stands: phase.Implementing,
 				state: supervise.StateWorking, stoppedAfterTheRow: true, kept: true,
 				why: "the claim's state alone tells this row from one the stop rule ends: a worker that runs is under no stop, whatever older one its mark records, and its start acts the moment its slot comes"},
-			{name: "a claim the daemon suspended", root: "LEGION-620", key: "LEGION-621", stands: phase.Implementing,
-				state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon, stoppedAfterTheRow: true, kept: true,
-				why: "the claim's state alone tells this row from one the stop rule ends: the daemon's suspend is undone by the start itself, which resumes the session it kept"},
+			{name: "a claim whose session the daemon ended", root: "LEGION-620", key: "LEGION-621", stands: phase.Implementing,
+				state: supervise.StateQueued, stoppedAfterTheRow: true, kept: true,
+				why: "the claim's state alone tells this row from one the stop rule ends: the start itself starts the session it kept"},
 		}
 		pool := migratedPool(t)
 		// One slot, taken, so the pass promotes none of these issues: each owes a start and would
@@ -484,13 +482,13 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 	t.Run("the stop that ends a start owed a worker the operator stopped", func(t *testing.T) {
 		rows := []owedRepairRow{
 			{name: "a retired claim stopped before its owed row was written", root: "LEGION-710", key: "LEGION-711",
-				stands: phase.Implementing, state: supervise.StateRetired, kept: true,
+				stands: phase.Implementing, state: supervise.StateQueued, kept: true,
 				why: "this row changes the claim's mark alone, leaving it below the owed row: a row written after the stop is the workflow's next start of this worker — the re-admission's, the held phase's retry — and ending it would take the issue out of the waiting line with nothing left to start its phase"},
 			{name: "a retired claim holding an unconfirmed task of the row's own run", root: "LEGION-720", key: "LEGION-721",
-				stands: phase.Implementing, state: supervise.StateRetired, stoppedAfterTheRow: true, holdsTask: true, kept: true,
+				stands: phase.Implementing, state: supervise.StateQueued, stoppedAfterTheRow: true, holdsTask: true, kept: true,
 				why: "this row changes the task the claim holds alone, giving it this row's own generation and phase unconfirmed: the claim kept the work of this very row, so the row is not a start the stop outlived"},
 			{name: "a retired claim whose owed row stood in the outbox when it was stopped", root: "LEGION-730", key: "LEGION-731",
-				stands: phase.Implementing, state: supervise.StateRetired, stoppedAfterTheRow: true,
+				stands: phase.Implementing, state: supervise.StateQueued, stoppedAfterTheRow: true,
 				why: "all three terms hold: the operator stopped the worker, the row was already in the outbox when they did, and the claim works no task of this row, so the row's only effect when a slot came would be to start the stopped worker"},
 		}
 		pool := migratedPool(t)
@@ -583,7 +581,7 @@ func theOwedStart(t *testing.T, pool *pgxpool.Pool, key string) record.OwedStart
 func TestTheRetryOfAStoppedWorkerKeepsTheStartItWrote(t *testing.T) {
 	t.Parallel()
 	row := owedRepairRow{root: "LEGION-810", key: "LEGION-811", stands: phase.Implementing,
-		state: supervise.StateRetired, stoppedAfterTheRow: true, kept: true,
+		state: supervise.StateQueued, stoppedAfterTheRow: true, kept: true,
 		why: "the retry wrote this row after the stop, through the row the issue already owed, so it is the workflow's own next start of this worker"}
 	pool := migratedPool(t)
 	// One slot, taken, so the pass promotes nothing and the issue stands where the retry left

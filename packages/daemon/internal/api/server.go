@@ -519,10 +519,6 @@ type server struct {
 	// otherViews spaces the warning for a state request whose `view` is other than exactly one
 	// `observed` (otherViewWarnings).
 	otherViews otherViewWarnings
-	// beforeForgetSessionHandle is a seam a test runs code in just before a forget's decision of
-	// the machine on the operator's forget-session route (after its preflight): the concurrency
-	// regression tests change the claim there. Nil outside those tests.
-	beforeForgetSessionHandle func()
 }
 
 // NewServer builds the daemon's HTTP server on bind:port, the configured address: every interface
@@ -760,7 +756,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/claims/{token}/stop", s.operator(s.claimRequest("stop", stopEvent, s.answeredStatus))},
 		{"POST /legion/v1/operator/claims/{token}/retry", s.operator(s.retryClaim)},
 		{"POST /legion/v1/operator/claims/{token}/compact", s.operator(s.compactClaim)},
-		{"POST /legion/v1/operator/claims/{token}/forget-session", s.operator(s.forgetSession)},
+		{"POST /legion/v1/operator/claims/{token}/forget-session", s.removedSuspensionRoute},
 		{"POST /legion/v1/operator/claims/{token}/release-names", s.operator(s.releaseNames)},
 		{"POST /legion/v1/operator/claims/{token}/close", s.operator(s.closeTree)},
 		{"POST /legion/v1/operator/intake/replay", s.operator(s.operatorIntakeReplay)},

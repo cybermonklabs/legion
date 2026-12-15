@@ -160,8 +160,8 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		for token := range claims {
 			machine, _ := sup.Machine(token)
 			got := machine.Claim()
-			if got.State == supervise.StateSuspended || got.SuspensionHeld && got.SuspensionHeldBy.ByRule() {
-				t.Fatalf("%s: %s = %+v, want live without a suspension by any daemon rule", stage, token, got)
+			if got.State == supervise.StateQueued {
+				t.Fatalf("%s: %s = %+v, want live, its session never ended by a daemon rule", stage, token, got)
 			}
 		}
 		var stopping int
@@ -259,7 +259,7 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 	t.Run("tree move", func(t *testing.T) {
 		carriedChildStops(t, "LEGION-811", "LEGION-812", func(apply func(string, intake.Fact)) {
 			apply("carry", intake.DispatchIssue{Key: "LEGION-812", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-811", Rank: "B", HandedOver: true})
-		}, false, turnEnds)
+		}, false)
 	})
 
 	for _, status := range []string{"done", "icebox"} {

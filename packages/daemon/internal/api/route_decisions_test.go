@@ -18,7 +18,7 @@ import (
 )
 
 // Once the daemon's stop has begun, every operator request that would change a claim — spawn,
-// deliver, stop, retry, forget-session, close — is refused with 503 before it
+// deliver, stop, retry, close — is refused with 503 before it
 // decides anything: one decided then would run without its claim's worker stream connection. The
 // stop closes that connection, and under tmux its stop would end the agent without its shutdown frame. Nothing reaches the runtime,
 // nothing stays held, and the operator's listing, which changes nothing, still answers
@@ -65,7 +65,6 @@ func TestTheOperatorsRequestsThatWouldChangeAClaimAreRefusedOnceTheStopHasBegun(
 		{"deliver", claims + "legion-legion-legion-209-implementer/deliver", DeliverRequest{Task: "the task"}},
 		{"stop", claims + "legion-legion-legion-209-implementer/stop", nil},
 		{"retry", claims + "legion-legion-legion-209-implementer/retry", nil},
-		{"forget-session", claims + "legion-legion-legion-210-tester/forget-session", ForgetSessionRequest{Session: "ses_tester"}},
 		{"close", claims + string(architectToken) + "/close", nil},
 	} {
 		recorder := h.operator(http.MethodPost, request.target, request.body)

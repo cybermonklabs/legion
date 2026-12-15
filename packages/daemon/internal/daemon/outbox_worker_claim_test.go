@@ -144,7 +144,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	if err := runner.execute(ctx, stop); err != nil {
 		t.Fatalf("the tester's step stop: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateSuspended {
+	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("key a's claim after the tester's step stop = %s, want suspended", got)
 	}
 }
@@ -198,7 +198,7 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 			if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, request, time.Now())); err != nil {
 				t.Fatalf("the old tree's suspend of the tester: %v", err)
 			}
-			for token, want := range map[claim.Token]supervise.ClaimState{stopped: supervise.StateSuspended, runs: supervise.StateReady} {
+			for token, want := range map[claim.Token]supervise.ClaimState{stopped: supervise.StateQueued, runs: supervise.StateReady} {
 				machine, _ := sup.Machine(token)
 				if got := machine.Claim().State; got != want {
 					t.Fatalf("%s after the old tree's suspend of the tester = %s, want %s: the suspend reaches %s alone", token, got, want, stopped)
@@ -244,7 +244,7 @@ func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *tes
 			t.Fatalf("the suspend of the tester naming %q: %v", named, err)
 		}
 	}
-	for token, want := range map[claim.Token]supervise.ClaimState{own: supervise.StateSuspended, other: supervise.StateSuspended,
+	for token, want := range map[claim.Token]supervise.ClaimState{own: supervise.StateQueued, other: supervise.StateQueued,
 		excepted: supervise.StateReady} {
 		machine, _ := sup.Machine(token)
 		if got := machine.Claim().State; got != want {

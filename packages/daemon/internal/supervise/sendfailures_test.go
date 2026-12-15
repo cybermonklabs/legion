@@ -168,7 +168,7 @@ func TestDeliveryBudgets(t *testing.T) {
 		// holds some count, so it reads the same against whichever write settle makes
 		// (putClaimAndPending today) and fails if settle stops making one at all.
 		h.store.fail("PutDelivery", nil)
-		h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"})
+		h.must(RequestSpawn{Claim: testToken})
 
 		stored := h.store.load(testToken).Pending
 		if stored == nil {

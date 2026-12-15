@@ -74,7 +74,7 @@ func (w *outsideWalk) check() {
 	if w.alive && !w.closing && c.Generation != w.generation {
 		w.fail("a launch replaced the process a running verdict found running, want no launch to let it go for the death that verdict ended")
 	}
-	if c.State == StateSuspended || c.Generation != w.generation || c.Locator == nil {
+	if c.State == StateQueued || c.Generation != w.generation || c.Locator == nil {
 		w.alive = false
 	}
 	if w.alive || w.closing {

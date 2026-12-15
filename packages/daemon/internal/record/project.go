@@ -2269,10 +2269,10 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []D
 // close, and the root is not itself waiting in the line for that tree to be opened (QueuedRoot).
 //
 // It is the one statement of "the tree runs", and the two readers that must agree both call it:
-// the boot's resume of a suspended phase worker (workflow's booted) and the question whether a
+// the boot's start of a queued phase worker (workflow's booted) and the question whether a
 // session's status write lands on a running tree (workflow's sessionStatusWrite). Each of them
 // acts on the tree as it stands now, and a root waiting in the line runs nothing yet: its
-// architect's first task comes with its promotion, so a suspended worker of it is not resumed,
+// architect's first task comes with its promotion, so a queued worker of it is not started,
 // and a status write on it is a person's move. The last clause is what a re-admission inside a
 // linger needs: readmit clears the linger while the lifecycle of the run that ended still
 // stands open, so the lifecycle alone would call such a root running.

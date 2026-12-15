@@ -216,7 +216,7 @@ func (r *startsRig) suspendedMerger() *supervise.Machine {
 	r.t.Helper()
 	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: mustClaimToken(r.t, startsRoot, claim.RoleMerger),
 		Project: "legion", Tree: startsRoot, Issue: startsRoot, Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		State:   supervise.StateQueued,
 		Session: "ses-merger", SessionFile: r.t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
 		r.t.Fatalf("create the suspended merger's claim: %v", err)

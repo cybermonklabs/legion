@@ -79,8 +79,7 @@ func loadingPair(t *testing.T, sup *supervisor, waiting supervise.ClaimState) po
 	tester := supervise.Claim{Token: p.waitingToken, Project: "legion", Tree: pauseIssue, Issue: pauseIssue, Role: claim.RoleTester,
 		Generation: 1, ServingGeneration: 1, State: waiting, Session: "ses-tester", SessionFile: t.TempDir() + "/session.jsonl"}
 	switch waiting {
-	case supervise.StateSuspended:
-		tester.SuspendedBy = supervise.SuspendedByDaemon
+	case supervise.StateQueued:
 	case supervise.StateFailed:
 		tester.Failure = "launch failures ran out: the runtime refused the start"
 	}
@@ -100,10 +99,10 @@ func loadingPair(t *testing.T, sup *supervisor, waiting supervise.ClaimState) po
 // test there rather than holding it until go test's own deadline.
 func parkedBehindALoad(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *testlog.Buffer) podPair {
 	t.Helper()
-	p := loadingPair(t, sup, supervise.StateSuspended)
+	p := loadingPair(t, sup, supervise.StateQueued)
 	resumed := make(chan error, 1)
 	go func() {
-		resumed <- p.waiting.Handle(context.Background(), supervise.RequestRuleResume{Claim: p.waitingToken, Reason: "its issue's phase starts"})
+		resumed <- p.waiting.Handle(context.Background(), supervise.RequestSpawn{Claim: p.waitingToken})
 	}()
 	if err := actsPromptly(t, "the tester's resume by rule", resumed); err != nil {
 		t.Fatalf("resume the tester by rule: %v", err)
@@ -135,21 +134,20 @@ func (p podPair) testerLines(t *testing.T, logs *testlog.Buffer, msg string) int
 
 // wantStopped is wantNeverStarted with the tester's start taken out of the pod's gate, which its
 // launch writes once.
-func (p podPair) wantStopped(t *testing.T, rt *fake.Runtime, logs *testlog.Buffer, state supervise.ClaimState, by supervise.SuspendSource) {
+func (p podPair) wantStopped(t *testing.T, rt *fake.Runtime, logs *testlog.Buffer, state supervise.ClaimState) {
 	t.Helper()
-	p.wantNeverStarted(t, rt, state, by)
+	p.wantNeverStarted(t, rt, state)
 	if cut := p.testerLines(t, logs, cutShortLine); cut != 1 {
 		t.Fatalf("the tester's lines that its launch was cut short at the gate = %d, want 1; log:\n%s", cut, logs.String())
 	}
 }
 
-// wantNeverStarted is the tester after its stop: in state, suspended by by where state is
-// suspended, and its process never asked of the runtime; and the implementer still loading, on the
-// process the gate let start.
-func (p podPair) wantNeverStarted(t *testing.T, rt *fake.Runtime, state supervise.ClaimState, by supervise.SuspendSource) {
+// wantNeverStarted is the tester after its stop: in state, and its process never asked of the
+// runtime; and the implementer still loading, on the process the gate let start.
+func (p podPair) wantNeverStarted(t *testing.T, rt *fake.Runtime, state supervise.ClaimState) {
 	t.Helper()
-	if c := p.waiting.View().Claim; c.State != state || state == supervise.StateSuspended && c.SuspendedBy != by {
-		t.Fatalf("the tester is %s by %s after its stop, want %s by %s", c.State, c.SuspendedBy, state, by)
+	if c := p.waiting.View().Claim; c.State != state {
+		t.Fatalf("the tester is %s after its stop, want %s", c.State, state)
 	}
 	if launched := launchesOf(rt, p.waitingToken); len(launched) != 0 {
 		t.Fatalf("the tester was launched %d times, want none: its process is never asked of the runtime", len(launched))
@@ -249,9 +247,8 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		// row is the stop row of the tester, made on the rig.
 		row   func(t *testing.T, r *podStopRig) record.OutboxRow
 		state supervise.ClaimState
-		by    supervise.SuspendSource
 	}{
-		{name: "the outbox's suspend row", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon, row: testerSuspendRow},
+		{name: "the outbox's suspend row", state: supervise.StateQueued, row: testerSuspendRow},
 		{name: "the outbox's issue_close row", state: supervise.StateRetired,
 			row: func(t *testing.T, _ *podStopRig) record.OutboxRow {
 				return mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "issue_close", Tree: pauseIssue, Role: claim.RoleTester,
@@ -275,14 +272,13 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			if err := runsPromptly(t, r.runner, tc.name, tc.row(t, r)); err != nil {
 				t.Fatalf("%s: %v", tc.name, err)
 			}
-			pair.wantStopped(t, r.rt, r.logs, tc.state, tc.by)
+			pair.wantStopped(t, r.rt, r.logs, tc.state)
 		})
 	}
 
 	t.Run("a pause's stop", func(t *testing.T) {
 		p := newPauseRig(t)
 		sup, rt := p.supervisor()
-		sup.deps.PauseStopped = p.pauses.stopped
 		p.pauses.supervisor = sup
 		logs := podGated(sup)
 		// The tester's launch waits at the gate before the pause: a launch asked while the project
@@ -294,7 +290,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		if err := runsPromptly(t, runner, "the pause's stop", testerPauseStopRow(t, held.ID)); err != nil {
 			t.Fatalf("the pause's stop: %v", err)
 		}
-		pair.wantStopped(t, rt, logs, supervise.StateSuspended, supervise.SuspendedByDaemon)
+		pair.wantStopped(t, rt, logs, supervise.StateQueued)
 		if got := p.stops(held.ID, claim.RoleTester); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopStopped, owed: true}) {
 			t.Fatalf("the tester's stops = %+v, want one stopped and owed the launch it waited for", got)
 		}
@@ -302,7 +298,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 
 	t.Run("a stop row behind a start row whose launch waits, on the issue's lifecycle lane", func(t *testing.T) {
 		r := newPodStopRig(t, podIssueRecord(), true)
-		pair := loadingPair(t, r.sup, supervise.StateSuspended)
+		pair := loadingPair(t, r.sup, supervise.StateQueued)
 		// The tester's start, then its stop: two rows of the issue's lifecycle lane, which runs them
 		// one at a time in the order they were queued.
 		for _, row := range []record.OutboxRow{
@@ -324,7 +320,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		launched := func() bool { return pair.waiting.View().Claim.Generation > 1 }
 		testwait.Eventually(t, "the start row to launch the tester", launched)
 		testwait.WithinPolling(t, podStopBound, testwait.Poll, "the suspend row behind the start row to act within a second", func() bool {
-			return pair.waiting.View().Claim.State == supervise.StateSuspended
+			return pair.waiting.View().Claim.State == supervise.StateQueued
 		})
 		if done := testwait.Receive(t, "the lane's drain", drained); !done {
 			t.Fatal("the lane did not drain its rows")
@@ -332,6 +328,6 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		if left := unfinishedSuperviseRows(t, r.pool); left != 0 {
 			t.Fatalf("unfinished supervise rows = %d, want the start and the stop both finished", left)
 		}
-		pair.wantStopped(t, r.rt, r.logs, supervise.StateSuspended, supervise.SuspendedByDaemon)
+		pair.wantStopped(t, r.rt, r.logs, supervise.StateQueued)
 	})
 }

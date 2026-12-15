@@ -113,7 +113,7 @@ func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPass
 		},
 		{
 			name:   "the claim is suspended",
-			change: func(s *silentRun) { inState(s, supervise.StateSuspended) },
+			change: func(s *silentRun) { inState(s, supervise.StateQueued) },
 		},
 		{
 			name:   "the claim failed",

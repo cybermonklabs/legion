@@ -380,7 +380,7 @@ func (r *claimCompactionLive) seed() {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, seeded.issue, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", seeded.issue, err)
 		}
-		r.seedClaim(ctx, seeded.issue, seeded.role, supervise.StateLaunching, "")
+		r.seedClaim(ctx, seeded.issue, seeded.role, supervise.StateLaunching)
 		if seeded.role == claim.RoleArchitect {
 			continue
 		}
@@ -394,7 +394,7 @@ func (r *claimCompactionLive) seed() {
 			t.Fatalf("record the task %s's start left pending: %v", token, err)
 		}
 	}
-	r.seedClaim(ctx, r.ladder, r.onClaude, supervise.StateRetired, "")
+	r.seedClaim(ctx, r.ladder, r.onClaude, supervise.StateRetired)
 	r.note("seeded %s (%s, %s), %s (%s, %s), %s (%s, %s) and %s (%s, %s), each with its worker mid-launch — every phase "+
 		"worker holding the task its start left pending, which is what admission's repair of a slotted worker passes "+
 		"over — and %s's %s stopped",
@@ -410,13 +410,13 @@ func startTask(role claim.Role) string {
 }
 
 // seedClaim records one claim of issue in state, with the prompt file every launch reads.
-func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) {
+func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role claim.Role, state supervise.ClaimState) {
 	t := r.t
 	t.Helper()
 	token := r.token(issue, role)
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role,
-		Generation: 1, State: state, SuspendedBy: by,
+		Generation: 1, State: state,
 		BootTokenHash: supervise.HashBootToken("seeded-" + randomSuffix(t)), ServingGeneration: 1,
 	}); err != nil {
 		t.Fatalf("record the claim %s: %v", token, err)

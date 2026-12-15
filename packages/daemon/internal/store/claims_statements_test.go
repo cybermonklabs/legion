@@ -37,14 +37,14 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 	('LEGION-45', 'LEGION-5', 'legion', 'a child whose pod is released', 'implementing', 1, 'in_progress', '000045', 0),
 	('LEGION-46', 'LEGION-9', 'legion', 'a second child that left the workflow done', 'done', 1, 'done', '000046', 0),
 	('LEGION-47', 'LEGION-9', 'legion', 'a second child whose claims stopped', 'implementing', 1, 'in_progress', '000047', 0);
-insert into claims (token, project, tree, issue, role, generation, session, session_file, state, suspended_by,
+insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
-	('legion-legion-legion-44-implementer', 'legion', 'LEGION-5', 'LEGION-44', 'implementer', 1, 'ses-44a', '', 'suspended', 'daemon', 0, 0, 0, 0),
-	('legion-legion-legion-44-tester', 'legion', 'LEGION-5', 'LEGION-44', 'tester', 1, 'ses-44b', '', 'retired', '', 0, 0, 0, 0),
-	('legion-legion-legion-45-implementer', 'legion', 'LEGION-5', 'LEGION-45', 'implementer', 1, 'ses-45a', '', 'suspended', 'daemon', 0, 0, 0, 0),
-	('legion-legion-legion-45-reviewer', 'legion', 'LEGION-5', 'LEGION-45', 'reviewer', 1, 'ses-45b', '', 'suspended', 'daemon', 0, 0, 0, 0),
-	('legion-legion-legion-46-implementer', 'legion', 'LEGION-9', 'LEGION-46', 'implementer', 1, 'ses-46a', '', 'retired', '', 0, 0, 0, 0),
-	('legion-legion-legion-47-implementer', 'legion', 'LEGION-9', 'LEGION-47', 'implementer', 1, 'ses-47a', '', 'failed', '', 0, 0, 0, 0);
+	('legion-legion-legion-44-implementer', 'legion', 'LEGION-5', 'LEGION-44', 'implementer', 1, 'ses-44a', '', 'queued', 0, 0, 0, 0),
+	('legion-legion-legion-44-tester', 'legion', 'LEGION-5', 'LEGION-44', 'tester', 1, 'ses-44b', '', 'retired', 0, 0, 0, 0),
+	('legion-legion-legion-45-implementer', 'legion', 'LEGION-5', 'LEGION-45', 'implementer', 1, 'ses-45a', '', 'queued', 0, 0, 0, 0),
+	('legion-legion-legion-45-reviewer', 'legion', 'LEGION-5', 'LEGION-45', 'reviewer', 1, 'ses-45b', '', 'queued', 0, 0, 0, 0),
+	('legion-legion-legion-46-implementer', 'legion', 'LEGION-9', 'LEGION-46', 'implementer', 1, 'ses-46a', '', 'retired', 0, 0, 0, 0),
+	('legion-legion-legion-47-implementer', 'legion', 'LEGION-9', 'LEGION-47', 'implementer', 1, 'ses-47a', '', 'failed', 0, 0, 0, 0);
 insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row, kind) values
 	('legion', 'LEGION-45', 1, 5, 0, '', 1, 10, 'unowned');
 with paused as (insert into project_pauses (project, began_at, by_kind, reason)
@@ -364,8 +364,6 @@ func fixtureRows(t *testing.T) []planRow {
 	}
 	kept := []byte(`{"decisions": [{"ref": "r-1", "at": "2026-12-05T00:00:00Z", "issue": "LEGION-7", "decision": "approve", "actor": "sami"}], "approved": 1, "latest": 2}`)
 	release := byIssueScan(2)
-	// The pause's two stopped claims are each looked up by token.
-	stoppedClaims := scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2})
 	// A decline of planIssue's pod pod that no path can read, with its two notices.
 	const pod = "pod-plan"
 	noReader := noReaderDeclineOf(t, planIssue, pod, at, PodReleaseLeftPodClose)
@@ -567,15 +565,6 @@ func fixtureRows(t *testing.T) []planRow {
 				return err
 			}),
 		},
-		one("internal/store PauseStoppedClaimsTx 1", stoppedClaims, func(ctx context.Context, f *planFixture) error {
-			var held Pause
-			held.Project = "LEGION"
-			if err := f.st.pool.QueryRow(ctx, `select id, began_at from project_pauses where project = $1`, held.Project).Scan(&held.ID, &held.Since); err != nil {
-				return err
-			}
-			_, err := f.st.PauseStoppedClaims(ctx, held, []string{"backlog", "done", "canceled"})
-			return err
-		}),
 		// The reads of LEGION-41's plan steps, which resolve the own role of each distinct named
 		// agent of the steps they reach (pods.AgentRolesSQL), among the fixture's 10,000 retired
 		// claims of other issues: the keep of its pod reads its running steps, its implementer's

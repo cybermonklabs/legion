@@ -186,7 +186,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 			}
 			if from == phase.Reviewing {
 				session := "ses-reviewer-" + key
-				seedRunClaim(t, r.pool, key, run.Role, run.Ref.Generation(), "working", "", session)
+				seedRunClaim(t, r.pool, key, run.Role, run.Ref.Generation(), "working", session)
 				for _, pull := range reviewPulls {
 					id := run.Kept.ID + ":" + prName(pull.Repo, pull.Number)
 					// Only open PRs wait on GitHub's merge state (pullRound, mergeStateOwed).
@@ -319,7 +319,7 @@ func (r *retroRig) owner(t *testing.T, key, status string) {
 // seedOwner records the root architect's claim holding ownerSession, as its launch leaves it.
 func (r *retroRig) seedOwner(t *testing.T) {
 	t.Helper()
-	seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "working", "", ownerSession)
+	seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "working", ownerSession)
 }
 
 // report is the report of key's retro after its close, from the implementer's claim, on run
@@ -429,15 +429,15 @@ func lingering(t *testing.T, pool *pgxpool.Pool, key string) {
 }
 
 // seedRunClaim records the claim of role on issue in LEGION-208's tree, serving run generation, in
-// state (suspended where suspendedBy names who suspended it), holding session.
-func seedRunClaim(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, generation uint64, state, suspendedBy, session string) {
+// state, holding session.
+func seedRunClaim(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, generation uint64, state, session string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', 'LEGION-208', $2, $3, 1, $4, '', $5, $6, $7, 0, 0, 0, 0)
-		on conflict (token) do update set state = excluded.state, suspended_by = excluded.suspended_by, session = excluded.session,
+		serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', 'LEGION-208', $2, $3, 1, $4, '', $5, $6, 0, 0, 0, 0)
+		on conflict (token) do update set state = excluded.state, session = excluded.session,
 		serving_generation = excluded.serving_generation`,
-		treeRoleToken(t, issue, role), issue, string(role), session, state, suspendedBy, int64(generation)); err != nil {
+		treeRoleToken(t, issue, role), issue, string(role), session, state, int64(generation)); err != nil {
 		t.Fatalf("seed the %s claim of %s: %v", role, issue, err)
 	}
 }
@@ -453,7 +453,7 @@ func deliverRetro(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("deliver the start of %s's retro: %d rows, %v; want its one queued start", key, tag.RowsAffected(), err)
 	}
-	seedRunClaim(t, pool, key, claim.RoleImplementer, generation, "working", "", "ses-implementer-"+key)
+	seedRunClaim(t, pool, key, claim.RoleImplementer, generation, "working", "ses-implementer-"+key)
 }
 
 // rowsSince is issue's outbox rows of kind newer than mark, oldest first.
@@ -1776,7 +1776,7 @@ func TestAWokenRootArchitectIsSuspendedOnceNoRetroOfItsTreeIsOpen(t *testing.T) 
 	r.person(t, "LEGION-210", "done")
 	r.person(t, "LEGION-208", "done")
 	lingering(t, r.pool, "LEGION-208")
-	seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "idle", "", ownerSession)
+	seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "idle", ownerSession)
 
 	for _, open := range []struct {
 		key        string
@@ -1827,7 +1827,7 @@ func TestTheEndOfATreesLastRetroLeavesTheRootArchitectToTheWakeQueuedForIt(t *te
 			r.runTo(t, "LEGION-208", phase.Implementing)
 			r.person(t, "LEGION-208", "done")
 			lingering(t, r.pool, "LEGION-208")
-			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
+			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "queued", "session-architect")
 			if tc.wake {
 				woken := lastOutboxID(t, r.pool)
 				r.apply("finding", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: treeRoleToken(t, "LEGION-208", claim.RoleArchitect),
@@ -1864,7 +1864,7 @@ func TestTheEndOfATreesLastRetroLeavesTheRootArchitectToTheWakeQueuedForIt(t *te
 // hours, as the default's, so the hour after that end passes well inside it. In the tree
 // newHourAfterRetros stands up, the root LEGION-208 closes while its child LEGION-209, whose run
 // started the root's, still works in implementing, so the root's own retro is the tree's one open
-// retro, and the root architect's claim is the one the close suspended, as the daemon's own; the
+// retro, and the root architect's claim is queued, its session ended by the close; the
 // table of every end of such a retro (TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState)
 // stands up trees of its own. ended is when that end was, and stop and id are the fact of the
 // linger_close row that end queued for the hour after it and the end's own event it applies under
@@ -1890,7 +1890,7 @@ func newHourAfterRetros(t *testing.T, wake bool) *hourAfterRetros {
 	h.runTo(t, "LEGION-209", phase.Implementing)
 	h.person(t, "LEGION-208", "done")
 	lingering(t, h.pool, "LEGION-208")
-	seedRunClaim(t, h.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
+	seedRunClaim(t, h.pool, "LEGION-208", claim.RoleArchitect, 1, "queued", "session-architect")
 	if wake {
 		h.wakeArchitect(t, "finding")
 	}
@@ -1996,11 +1996,11 @@ func (h *hourAfterRetros) ranWake(t *testing.T) {
 	}
 }
 
-// architectAt records the root architect's claim in state (suspended by suspendedBy), holding the
-// task of a retro's wake (supervise.RetroWakeTaskID) where wakeTask is set, and no task otherwise.
-func (h *hourAfterRetros) architectAt(t *testing.T, state, suspendedBy string, wakeTask bool) {
+// architectAt records the root architect's claim in state, holding the task of a retro's wake
+// (supervise.RetroWakeTaskID) where wakeTask is set, and no task otherwise.
+func (h *hourAfterRetros) architectAt(t *testing.T, state string, wakeTask bool) {
 	t.Helper()
-	seedRunClaim(t, h.pool, "LEGION-208", claim.RoleArchitect, 1, state, suspendedBy, "session-architect")
+	seedRunClaim(t, h.pool, "LEGION-208", claim.RoleArchitect, 1, state, "session-architect")
 	token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
 	if _, err := h.pool.Exec(t.Context(), `delete from pending_task_deliveries where claim_token = $1`, token); err != nil {
 		t.Fatalf("clear the root architect's task: %v", err)
@@ -2092,7 +2092,7 @@ func TestAWokenRootArchitectIsStoppedOnceTheHourAfterItsTreesLastRetroHasPassed(
 			h := newHourAfterRetros(t, tc.wake)
 			if tc.wake {
 				h.ranWake(t)
-				h.architectAt(t, "working", "", true)
+				h.architectAt(t, "working", true)
 				h.after(50 * time.Minute)
 				mark := lastOutboxID(t, h.pool)
 				if err := h.applyStop(); !errors.Is(err, wait.ErrWaiting) {
@@ -2102,12 +2102,12 @@ func TestAWokenRootArchitectIsStoppedOnceTheHourAfterItsTreesLastRetroHasPassed(
 					t.Fatalf("before the hour has passed the stop wrote stops %+v and %d issue_suspend rows of the root, want none", stops, suspensions)
 				}
 				h.after(51 * time.Minute)
-				h.architectAt(t, "idle", "", false)
+				h.architectAt(t, "idle", false)
 			} else {
 				h.after(55 * time.Minute)
 				h.wakeArchitect(t, "finding-again")
 				h.ranWake(t)
-				h.architectAt(t, "working", "", true)
+				h.architectAt(t, "working", true)
 				h.after(pods.RetroWakeWindow + time.Minute)
 				mark := lastOutboxID(t, h.pool)
 				if err := h.applyStop(); !errors.Is(err, wait.ErrWaiting) {
@@ -2117,7 +2117,7 @@ func TestAWokenRootArchitectIsStoppedOnceTheHourAfterItsTreesLastRetroHasPassed(
 					t.Fatalf("while the architect's turn on the wake runs the stop wrote stops %+v and %d issue_suspend rows of the root, want none", stops, suspensions)
 				}
 				h.after(pods.RetroWakeWindow + 5*time.Minute)
-				h.architectAt(t, "idle", "", false)
+				h.architectAt(t, "idle", false)
 			}
 
 			h.after(pods.RetroWakeWindow + 6*time.Minute)
@@ -2152,7 +2152,7 @@ func TestAStopDuePastTheLingersDeadlineLeavesTheTreeToTheLingersEnd(t *testing.T
 	t.Parallel()
 	h := newHourAfterRetros(t, true)
 	h.ranWake(t)
-	h.architectAt(t, "idle", "", false)
+	h.architectAt(t, "idle", false)
 	if _, err := h.pool.Exec(t.Context(), `update issues set linger_until = $1 where key = 'LEGION-208'`, h.ended.Add(30*time.Minute)); err != nil {
 		t.Fatalf("bring the root's linger deadline to half an hour after the retro's end: %v", err)
 	}
@@ -2185,7 +2185,7 @@ func TestARootArchitectIsNotStoppedAtTheHoursEndWhileItsTreeStillHoldsIt(t *test
 	}{
 		{name: "a retro of the tree opened again before the hour's end", arrange: func(t *testing.T, h *hourAfterRetros) {
 			h.ranWake(t)
-			h.architectAt(t, "idle", "", false)
+			h.architectAt(t, "idle", false)
 			h.after(30 * time.Minute)
 			h.person(t, "LEGION-209", "done")
 			if row, found := runRetroOf(t, h.pool, "LEGION-209", 3); !found || !row.open() {
@@ -2195,11 +2195,11 @@ func TestARootArchitectIsNotStoppedAtTheHoursEndWhileItsTreeStillHoldsIt(t *test
 		{name: "the start of a retro's wake of the architect is still queued", waits: true, arrange: func(*testing.T, *hourAfterRetros) {}},
 		{name: "the architect's claim holds the task of a retro's wake its turn took", waits: true, arrange: func(t *testing.T, h *hourAfterRetros) {
 			h.ranWake(t)
-			h.architectAt(t, "working", "", true)
+			h.architectAt(t, "working", true)
 		}},
 		{name: "the architect's claim runs nothing, a retro wake's task kept on it", arrange: func(t *testing.T, h *hourAfterRetros) {
 			h.ranWake(t)
-			h.architectAt(t, "suspended", "daemon", true)
+			h.architectAt(t, "queued", true)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2410,7 +2410,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			if tc.tree != treeRuns {
 				h.person(t, root, "done")
 				lingering(t, h.pool, root)
-				seedRunClaim(t, h.pool, root, claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
+				seedRunClaim(t, h.pool, root, claim.RoleArchitect, 1, "queued", "session-architect")
 				if result := h.report(t, first, firstRun); result.Refusal != nil {
 					t.Fatalf("the report of %s's retro was refused: %+v", first, result.Refusal)
 				}
@@ -2418,7 +2418,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			if tc.tree == treePast {
 				h.lingerEnds(t)
 				// The linger's end's tree_close retires the root architect once the outbox runs it.
-				h.architectAt(t, "retired", "", false)
+				h.architectAt(t, "retired", false)
 			}
 			retro, found := runRetroOf(t, h.pool, key, run)
 			if !found || !retro.open() || retro.tree != root {
@@ -2474,7 +2474,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			h.endedBy(t, key, run, mark)
 			if tc.wake {
 				h.ranWake(t)
-				h.architectAt(t, "idle", "", false)
+				h.architectAt(t, "idle", false)
 			}
 			h.after(pods.RetroWakeWindow + time.Minute)
 			hour := lastOutboxID(t, h.pool)

@@ -403,8 +403,8 @@ func (c *Claim) lastLaunchFailureCause() string {
 // due at until (WakeLaunchHeld, publish), so the state read shows when the claim runs again.
 //
 // What can end the hold first: a retry a person or the controller asks, which starts the count over
-// and launches the claim at once (retryHeldLaunch), a suspension, which is decided where it
-// arrives (holdSuspendUntilReady), and a stop or a close, whose let-go takes the retry with it
+// and launches the claim at once (retryHeldLaunch), an end of its session, which is decided where
+// it arrives (endSession), and a stop or a close, whose let-go takes the retry with it
 // (letGo). A restart forgets the retry, and the boot's launch of the claim it finds launching with
 // no process meets the window again, which the store keeps.
 func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool) error {
@@ -542,7 +542,7 @@ func (m *Machine) readmissionNew(r Readmission) bool {
 // phase's start and a start of an older re-admission of the same issue carry r or an older one
 // again, or carry none, and leave the failures counted since the reset in place, whatever
 // re-admission of another issue the claim took between. revive's admitted runs it where the
-// admission has bound the claim and before the launch reads the hour (spawn, resumeByRule, retry),
+// admission has bound the claim and before the launch reads the hour (spawn, retry),
 // and TakeReadmission runs it for every other start that carries r — one that brings the claim
 // back by no decision, and one whose decision was refused — so r is taken at the first start of it
 // that reaches the claim, whatever the claim's state.
@@ -723,11 +723,9 @@ func (m *Machine) turnOpen() bool {
 // prompt count left at the limit, under the prompt budget's own word: what ran out is the
 // retirements, whichever event spent the last of them (CausePromptRetiresExhausted).
 //
-// Three guards here are not outcome questions, and stay this function's. A
-// relaunch the tree lifecycle refuses is checked before the suspension so the process is kept
-// (checkLaunch): it asks whether the tree may launch at all. A retirement while an operator's
-// suspension is held is that suspension's stop instead, charged nothing (suspendHeld): the
-// operator decided what becomes of the process. And the last retirement fails the claim (fail)
+// Two guards here are not outcome questions, and stay this function's. A
+// relaunch the tree lifecycle refuses is checked before the retirement so the process is kept
+// (checkLaunch): it asks whether the tree may launch at all. And the last retirement fails the claim (fail)
 // rather than relaunching it, which is the budget running out, not an event's charge. A retirement
 // that relaunches and whose suspension fails charges nothing: the next failure reaches the limit
 // again and tries the retirement again. The last retirement writes the claim failed first, and a
@@ -754,9 +752,6 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 		m.log.Warn("supervise: prompt failure", "outcome", string(o), "promptFailures", failures,
 			"limit", m.deps.Limits.PromptFailures)
 		return m.persist(ctx)
-	}
-	if m.held != nil {
-		return m.suspendHeld(ctx)
 	}
 	retires := m.claim.Budgets.PromptRetires + 1
 	last := retires >= m.deps.Limits.PromptRetires

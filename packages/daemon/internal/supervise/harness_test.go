@@ -1410,10 +1410,10 @@ func (h *harness) relaunched() {
 func (h *harness) reach(state ClaimState) {
 	h.t.Helper()
 	steps := []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
-	if state == StateSuspended {
+	if state == StateQueued {
 		h.reach(StateIdle)
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
-		h.wantState(StateSuspended)
+		h.must(RequestEnd{Claim: h.token})
+		h.wantState(StateQueued)
 		return
 	}
 	from, target := slices.Index(steps, h.state()), slices.Index(steps, state)

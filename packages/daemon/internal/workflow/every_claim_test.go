@@ -39,7 +39,7 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	for _, seed := range []struct {
 		token claim.Token
 		state string
-	}{{keyed, "idle"}, {fresh, "suspended"}} {
+	}{{keyed, "idle"}, {fresh, "queued"}} {
 		if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 			values ($1, 'legion', $2, $3, 'tester', 1, '', '', $4, 0, 0, 0, 0)`, string(seed.token), issue.Tree, issue.Key, seed.state); err != nil {

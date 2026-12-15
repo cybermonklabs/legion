@@ -80,13 +80,13 @@ func (r *podUpdateRig) operatorResumes() error {
 	if !ok {
 		r.t.Fatal("the checker is not supervised")
 	}
-	return m.Handle(r.ctx, supervise.RequestResume{Claim: r.tokens[checkerRole], By: supervise.AskedByOperator})
+	return m.Handle(r.ctx, supervise.RequestSpawn{Claim: r.tokens[checkerRole], Exempt: true})
 }
 
 // suspendedChecker is the checker's claim suspended by the daemon, with no session and no process:
 // the claim a resume launches.
 func suspendedChecker() podUpdateRole {
-	return podUpdateRole{role: checkerRole, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon}
+	return podUpdateRole{role: checkerRole, state: supervise.StateQueued}
 }
 
 // wantCheckerWaitsUncharged holds err, the checker's refused launch, to the runtime's wait for the

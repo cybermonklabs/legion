@@ -38,7 +38,7 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 		tree, state string
 	}{
 		{claim.RoleTester, closedRoot, "working"},
-		{claim.RoleArchitect, closedRoot, "suspended"},
+		{claim.RoleArchitect, closedRoot, "queued"},
 		{claim.RoleImplementer, closedRoot, "retired"},
 		{claim.RoleReviewer, "LEGION-999", "ready"},
 	} {

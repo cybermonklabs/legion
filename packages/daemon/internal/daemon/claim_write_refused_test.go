@@ -178,7 +178,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			}
 			refusal := supervise.WriteRefusal{
 				Claim: supervise.Claim{Token: mustClaimToken(t, tc.issue, tc.role), Project: "legion", Tree: "LEGION-1", Issue: tc.issue,
-					Role: tc.role, Generation: 3, State: supervise.StateSuspended},
+					Role: tc.role, Generation: 3, State: supervise.StateQueued},
 				Store: call, Stored: supervise.StateIdle,
 				SQLState: tc.sqlstate, Constraint: tc.constraint, Err: err,
 			}
@@ -306,7 +306,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 		t.Fatalf("add the constraint that refuses the claim's suspension: %v", err)
 	}
 
-	err = rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon})
+	err = rig.handle(claim.RoleImplementer, supervise.RequestEnd{Claim: token})
 	var refusal *pgconn.PgError
 	if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != constraint {
 		t.Fatalf("the suspension answered %v, want the server's 23514 naming %s", err, constraint)
@@ -376,11 +376,11 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 		t.Fatalf("drop the constraint: %v", err)
 	}
 	clock.advance(rig.sup.deps.Timeouts.Probe)
-	if err := rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon}); err != nil {
+	if err := rig.handle(claim.RoleImplementer, supervise.RequestEnd{Claim: token}); err != nil {
 		t.Fatalf("the second suspension answered %v", err)
 	}
 	machine.Wait()
-	if held, stored := rig.held(claim.RoleImplementer), rig.stored(claim.RoleImplementer); held != supervise.StateSuspended || stored != supervise.StateSuspended {
+	if held, stored := rig.held(claim.RoleImplementer), rig.stored(claim.RoleImplementer); held != supervise.StateQueued || stored != supervise.StateQueued {
 		t.Fatalf("after the second suspension memory reads %s and the row %s, want both suspended", held, stored)
 	}
 	testwait.Eventually(t, "the suspension written to revoke the agent's capability", func() bool {

@@ -202,8 +202,8 @@ func stopElsewhereReachesSecondClaim(t *testing.T) {
 		if !found {
 			t.Fatalf("no machine for %s after the stop", token)
 		}
-		if got := machine.Claim(); got.SuspendedBy != supervise.SuspendedByDaemon {
-			t.Fatalf("the %s claim is suspended by %q (state %s), want the daemon: stopElsewhere must reach every claim of the role", token, got.SuspendedBy, got.State)
+		if got := machine.Claim(); got.State != supervise.StateQueued {
+			t.Fatalf("the %s claim is %s, want it queued: stopElsewhere must reach every claim of the role", token, got.State)
 		}
 	}
 }

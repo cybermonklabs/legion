@@ -40,7 +40,7 @@ func seedWorkerWithLostTask(t *testing.T, pool *pgxpool.Pool, key string, stands
 	t.Helper()
 	seedStarted(t, pool, key, stands, nil)
 	role := recordtest.LineRole(stands)
-	token := putWorkerClaim(t, pool, key, key, role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	token := putWorkerClaim(t, pool, key, key, role, 1, supervise.StateQueued)
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 	putWorkerTask(t, pool, token, 1, stands, true)
 	return token
@@ -75,7 +75,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		seedStarted(t, pool, waiter, phase.Implementing, nil)
 		seedMirror(t, pool, waiter, "in_progress", blocker)
 		seedMirror(t, pool, blocker, "in_progress")
-		token := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateWorking, "")
+		token := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateWorking)
 		putWorkerTask(t, pool, token, 1, phase.Implementing, true)
 		before := claimStates(t, pool)
 
@@ -360,8 +360,8 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t
 	seedStarted(t, pool, control, phase.Implementing, nil)
 	seedMirror(t, pool, control, "in_progress")
 	seedMirror(t, pool, blocker, "in_progress")
-	waiting := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateReady, "")
-	working := putWorkerClaim(t, pool, control, control, claim.RoleImplementer, 1, supervise.StateReady, "")
+	waiting := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateReady)
+	working := putWorkerClaim(t, pool, control, control, claim.RoleImplementer, 1, supervise.StateReady)
 	quietUnderADay := fixedNow.Add(-2 * time.Hour)
 	steppedAt(t, pool, waiting, quietUnderADay)
 	steppedAt(t, pool, working, quietUnderADay)
@@ -416,7 +416,7 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsSentItsTaskOnceItsBlockerIs
 	seedStarted(t, pool, waiter, phase.Implementing, nil)
 	seedMirror(t, pool, waiter, "in_progress", blocker)
 	seedMirror(t, pool, blocker, "in_progress")
-	token := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateReady, "")
+	token := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateReady)
 	lastStep := fixedNow.Add(-2 * time.Hour)
 	steppedAt(t, pool, token, lastStep)
 

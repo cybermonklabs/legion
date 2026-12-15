@@ -119,7 +119,7 @@ func TestAnUnownedReleaseCannotBeCancelledAfterCommitOrRecord(t *testing.T) {
 					t.Fatalf("record again = %d, %t, %v; want the existing record %d", again, wrote, err, id)
 				}
 			}
-			rootClaim(t, st, claim.RoleImplementer, supervise.StateWorking, "")
+			rootClaim(t, st, claim.RoleImplementer, supervise.StateWorking)
 			got, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow)
 			if err != nil {
 				t.Fatal(err)
@@ -163,40 +163,40 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 		wantCause ReleaseCause
 		wantWait  string
 	}{
-		{name: "every role released", state: supervise.StateSuspended, want: ReleaseActs},
-		{name: "no mark: the release was cancelled or is over", state: supervise.StateSuspended, noMark: true, want: ReleaseOver},
+		{name: "every role released", state: supervise.StateQueued, want: ReleaseActs},
+		{name: "no mark: the release was cancelled or is over", state: supervise.StateQueued, noMark: true, want: ReleaseOver},
 		// A claim holding a process is the pod being used again, which the teardown must not
 		// take: it is cancelled rather than waited on, since the check's read of the workspace is
 		// already older than whatever that process is doing.
 		{name: "held turn", state: supervise.StateWorking, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
-		{name: "uncertain launch", state: supervise.StateLaunchUncertain, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
+		{name: "uncertain launch", state: supervise.StateLaunching, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
 		{name: "a role resumed into the pod", state: supervise.StateIdle, wantWait: "stored claim"},
 		{
-			name: "the issue left the workflow", state: supervise.StateSuspended, want: ReleaseCancel,
+			name: "the issue left the workflow", state: supervise.StateQueued, want: ReleaseCancel,
 			wantCause: ReleaseCauseUnauthorized,
 			change:    "update issues set status='backlog' where key='LEGION-208'",
 		},
 		{
-			name: "the issue is done", state: supervise.StateSuspended, want: ReleaseCancel,
+			name: "the issue is done", state: supervise.StateQueued, want: ReleaseCancel,
 			wantCause: ReleaseCauseUnauthorized,
 			moved: func(t *testing.T, st *Store) {
 				moveRunIssue(t, st, rootIssue, phase.Done, func(root *record.Issue) { root.Status = "done" })
 			},
 		},
 		{
-			name: "the tree lingers", state: supervise.StateSuspended, want: ReleaseCancel,
+			name: "the tree lingers", state: supervise.StateQueued, want: ReleaseCancel,
 			wantCause: ReleaseCauseUnauthorized,
 			change:    "update issues set linger_until = now() + interval '1 hour' where key='LEGION-208'",
 		},
 		{
-			name: "a re-admission moved the generation", state: supervise.StateSuspended, want: ReleaseCancel,
+			name: "a re-admission moved the generation", state: supervise.StateQueued, want: ReleaseCancel,
 			wantCause: ReleaseCauseUnauthorized,
 			moved: func(t *testing.T, st *Store) {
 				moveRunIssue(t, st, rootIssue, phase.Implementing, func(root *record.Issue) { root.Generation = 2 })
 			},
 		},
 		{
-			name: "the tree's cleanup is reserved", state: supervise.StateSuspended, want: ReleaseCancel,
+			name: "the tree's cleanup is reserved", state: supervise.StateQueued, want: ReleaseCancel,
 			wantCause: ReleaseCauseUnauthorized,
 			change:    "update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208'",
 		},
@@ -205,17 +205,17 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 			// have caught it, so the claim is in the pod again and the teardown would take it.
 			// The cause is the one a role stop reads for the same start, so the records of a
 			// deployment carry one reason and not two.
-			name: "a role started again since the mark", state: supervise.StateSuspended,
+			name: "a role started again since the mark", state: supervise.StateQueued,
 			lastStart: 7, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken,
 		},
 		{
-			name: "a start of a role of the pod is queued above the release's rows", state: supervise.StateSuspended,
+			name: "a start of a role of the pod is queued above the release's rows", state: supervise.StateQueued,
 			want: ReleaseCancel, wantCause: ReleaseCauseOvertaken,
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values
 				(30,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`,
 		},
 		{
-			name: "a close's suspend of the same run is still unrun", state: supervise.StateSuspended, wantWait: "role stop effects",
+			name: "a close's suspend of the same run is still unrun", state: supervise.StateQueued, wantWait: "role stop effects",
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values
 				(9,'supervise','LEGION-208','{"op":"suspend","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`,
 		},
@@ -223,14 +223,14 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 			// The release's own workspace check, row 5 of its range, still in the outbox after
 			// failed attempts and under a lease that has expired: whatever its attempts, retry time
 			// or lease, nobody has read the workspace the teardown would delete.
-			name: "the release's own workspace check is still queued", state: supervise.StateSuspended, wantWait: "workspace check",
+			name: "the release's own workspace check is still queued", state: supervise.StateQueued, wantWait: "workspace check",
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error,lease_token,lease_until) values
 				(5,'issue_bundle','LEGION-208','{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"architect"}',
 				3,now() + interval '1 hour','the workspace could not be read','expired',now() - interval '1 minute')`,
 		},
 		{
 			// A check below the mark's range is an earlier release's, and holds no pod of this one.
-			name: "an earlier release's check is still queued", state: supervise.StateSuspended, want: ReleaseActs,
+			name: "an earlier release's check is still queued", state: supervise.StateQueued, want: ReleaseActs,
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values
 				(4,'issue_bundle','LEGION-208','{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"architect"}',
 				2,now() + interval '1 hour','the workspace could not be read')`,
@@ -238,7 +238,7 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 		{
 			// A pending check is a wait, and a wait never stands in for a cancel the store decides
 			// first: a reserved cleanup deletes the Sandbox itself.
-			name: "the tree's cleanup is reserved while the check is queued", state: supervise.StateSuspended, want: ReleaseCancel,
+			name: "the tree's cleanup is reserved while the check is queued", state: supervise.StateQueued, want: ReleaseCancel,
 			wantCause: ReleaseCauseUnauthorized,
 			change: `update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208';
 				insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values
@@ -246,7 +246,7 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 				1,now() + interval '1 hour','the workspace could not be read')`,
 		},
 		{
-			name: "a role started again while the check is queued", state: supervise.StateSuspended,
+			name: "a role started again while the check is queued", state: supervise.StateQueued,
 			lastStart: 7, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken,
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values
 				(5,'issue_bundle','LEGION-208','{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"architect"}',
@@ -262,7 +262,7 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 			}
 			c := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
 				Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: tc.state,
-				LastStartRow: tc.lastStart, SuspendedBy: supervise.SuspendedByDaemon}
+				LastStartRow: tc.lastStart}
 			if err := st.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
 			}
@@ -304,8 +304,7 @@ func TestTheTeardownIsCancelledByAPhaseStartQueuedAfterTheReleaseAndNotByAStartO
 	openRunningTree(t, st)
 	markRelease(t, st, 5, 6, 10, 0)
 	if err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
-		Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
+		Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 	queue := func(id int64, payload string) {
@@ -355,7 +354,7 @@ func TestTheTeardownIsNotCancelledByAStartThatWaitsForItsPod(t *testing.T) {
 			ctx := context.Background()
 			openRunningTree(t, st)
 			markRelease(t, st, 5, 6, 10, 0)
-			suspendedImplementer(t, st, supervise.SuspendedByDaemon)
+			endedImplementer(t, st)
 			queueTriedStart(t, st, 30, "checker", tc.lastError, tc.awaitsPod)
 			release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}
 			if decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow); err != nil || decision.Act != tc.want {
@@ -484,7 +483,7 @@ func TestADeclineWritesItsRowAndItsMessageOnceWithTheCancel(t *testing.T) {
 	ctx := context.Background()
 	openRunningTree(t, st)
 	markRelease(t, st, first, boundary, last, 0)
-	rootClaim(t, st, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	rootClaim(t, st, claim.RoleArchitect, supervise.StateQueued)
 	if _, err := st.Pool().Exec(ctx, `update claims set last_start_row = 9 where issue = $1`, rootIssue); err != nil {
 		t.Fatal(err)
 	}
@@ -569,7 +568,7 @@ func TestADeclineOfTheSameWorkKeepsItsMomentAndTellsNobody(t *testing.T) {
 	declineAt := func(first, started int64, d IdleReleaseDecline) ReleaseCancelled {
 		t.Helper()
 		markRelease(t, st, first, first+2, first+4, started)
-		rootClaim(t, st, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByDaemon)
+		rootClaim(t, st, claim.RoleArchitect, supervise.StateQueued)
 		if _, err := st.Pool().Exec(ctx, `update claims set last_start_row = $2 where issue = $1`, rootIssue, started); err != nil {
 			t.Fatal(err)
 		}
@@ -819,13 +818,12 @@ func TestAFailedReadInAnotherPodKeepsNoWork(t *testing.T) {
 	}
 }
 
-// rootClaim records the root issue's claim of role in state, suspended by by ("" for a claim
-// that is not suspended).
-func rootClaim(t *testing.T, st *Store, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) {
+// rootClaim records the root issue's claim of role in state.
+func rootClaim(t *testing.T, st *Store, role claim.Role, state supervise.ClaimState) {
 	t.Helper()
 	if err := st.PutClaim(context.Background(), supervise.Claim{
 		Token: claim.Token("legion-legion-legion-208-" + string(role)), Project: "legion", Tree: rootIssue,
-		Issue: rootIssue, Role: role, TreeEpoch: 1, Generation: 1, State: state, SuspendedBy: by}); err != nil {
+		Issue: rootIssue, Role: role, TreeEpoch: 1, Generation: 1, State: state}); err != nil {
 		t.Fatalf("seed the %s %s: %v", state, role, err)
 	}
 }

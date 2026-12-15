@@ -347,7 +347,7 @@ func TestRetiredIsTheStateRetired(t *testing.T) {
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	c.State = supervise.StateRetired
+	c.State = supervise.StateQueued
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}

@@ -1046,9 +1046,9 @@ var keysOfThisContract = []string{`"lowestPluginContract"`, `"updateState"`, `"w
 // contract and reads no pod-decided body (podContracts).
 func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
 	stopped := []supervise.Claim{
-		{Token: "legion-legion-legion-207-tester", State: supervise.StateRetired, PluginContract: 30},
+		{Token: "legion-legion-legion-207-tester", State: supervise.StateQueued, PluginContract: 30},
 		{Token: "legion-legion-legion-207-reviewer", State: supervise.StateFailed, PluginContract: 31},
-		{Token: "legion-legion-legion-207-merger", State: supervise.StateSuspended, PluginContract: 32},
+		{Token: "legion-legion-legion-207-merger", State: supervise.StateQueued, PluginContract: 32},
 	}
 	for _, c := range stopped {
 		if c.Locator != nil {
@@ -1263,11 +1263,11 @@ func strandedServed(t *testing.T, body []byte) (stranded []map[string]string, ca
 }
 
 // processlessClaims is a project whose claims record contract and hold no process, as every
-// suspended, failed and retired claim does (supervise's letGo): no claim of it is in any pod.
+// queued, failed and retired claim does (supervise's letGo): no claim of it is in any pod.
 func processlessClaims(contract int) []supervise.Claim {
 	return []supervise.Claim{
-		{Token: "legion-legion-legion-208-planner", State: supervise.StateSuspended, PluginContract: contract},
-		{Token: "legion-legion-legion-208-implementer", State: supervise.StateRetired, PluginContract: contract},
+		{Token: "legion-legion-legion-208-planner", State: supervise.StateQueued, PluginContract: contract},
+		{Token: "legion-legion-legion-208-implementer", State: supervise.StateQueued, PluginContract: contract},
 	}
 }
 

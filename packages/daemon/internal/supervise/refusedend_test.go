@@ -131,7 +131,7 @@ func TestTheWindowStillHoldsBackTheDaemonsOwnWrites(t *testing.T) {
 		{"an outbox delivery", RequestDeliver{Claim: testToken, Task: "the phase's task", ID: "outbox:9", Generation: 1}},
 		{"the workflow's close", RequestTreeClose{Claim: testToken}},
 		{"the boot's stop of a controller an earlier boot launched, which nothing asks again", RequestStop{Claim: testToken, By: AskedByDaemon}},
-		{"the daemon's suspension", RequestSuspend{Claim: testToken, Reason: "the tree lingers", By: SuspendedByDaemon}},
+		{"the daemon's suspension", RequestEnd{Claim: testToken, Reason: "the tree lingers"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, counted := newCountedHarness(t)
@@ -329,35 +329,21 @@ func TestAnEndAskedInTheWindowUnderAStandingRefusalFailsWithIt(t *testing.T) {
 	}
 }
 
-// An asked stop passes the refused-write window and first repairs a pause stop owed in that window.
-func TestAPausesStopWaitsOutTheWindowAndAnAskedStopRepairsIt(t *testing.T) {
-	h, flag, stops := pauseHarness(t, queuedClaim())
+// A pause's end asked in the refused-write window waits it out: it writes nothing and leaves the
+// claim as it stood, and an asked stop then passes the window and ends the session.
+func TestAPausesEndWaitsOutTheWindowAndAnAskedStopPassesIt(t *testing.T) {
+	h, flag := pauseHarness(t, queuedClaim())
 	h.reach(StateIdle)
 	refusedEnd(t, h, operatorStop, StateRetired)
 
 	flag.set(7)
-	before := len(stops.made())
-	if err := h.handleQuiet(pauseStop(h.token, 7)); !errors.Is(err, errWritesWait) {
-		t.Fatalf("the pause's stop in the window answered %v, want its write held back", err)
+	if err := h.handleQuiet(pauseEnd(h.token, 7)); !errors.Is(err, errWritesWait) {
+		t.Fatalf("the pause's end in the window answered %v, want its write held back", err)
 	}
-	if made := stops.made()[before:]; len(made) != 0 {
-		t.Fatalf("the pause's stop in the window made writes %+v, want none", made)
-	}
-	h.wantRow(StateIdle, "the pause's stop in the window")
-	if owed := h.owedStopsNow(); len(owed) != 1 {
-		t.Fatalf("the machine owes %+v, want the pause stop", owed)
-	}
+	h.wantRow(StateIdle, "the pause's end in the window")
 
-	before = len(stops.made())
 	if err := h.handle(operatorStop); err != nil {
 		t.Fatalf("the operator's stop in the window answered %v", err)
 	}
-	repairs := stops.made()[before:]
-	if len(repairs) != 1 || !repairs[0].landed || repairs[0].claim.SuspendedBy != SuspendedByDaemon || repairs[0].stop.Pause != 7 {
-		t.Fatalf("the asked stop made pause writes %+v, want the owed stop repaired", repairs)
-	}
-	h.wantRow(StateRetired, "the asked stop after the pause repair")
-	if owed := h.owedStopsNow(); len(owed) != 0 {
-		t.Fatalf("the machine still owes %+v after the asked stop", owed)
-	}
+	h.wantRow(StateRetired, "the asked stop after the pause's end")
 }

@@ -219,7 +219,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/operator/claims/{token}/stop":           noBody,
 		"POST /legion/v1/operator/claims/{token}/retry":          noString,
 		"POST /legion/v1/operator/claims/{token}/compact":        noBody,
-		"POST /legion/v1/operator/claims/{token}/forget-session": reads("session"),
+		"POST /legion/v1/operator/claims/{token}/forget-session": noBody,
 		"POST /legion/v1/operator/claims/{token}/release-names":  noBody,
 		"POST /legion/v1/operator/claims/{token}/close":          noBody,
 		"POST /legion/v1/operator/intake/replay":                 reads("consumer"),

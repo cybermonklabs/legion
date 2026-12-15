@@ -97,7 +97,7 @@ func TestReplacementRefusesToReapAVolumeWithALegacySession(t *testing.T) {
 		t.Fatal("replacement succeeded, want it to refuse reaping the legacy session volume")
 	}
 	for _, want := range []string{string(rootToken), "ses_unimported", IssueClaimName(workerToken),
-		"run legion sessions import first", "then run legion claims forget-session"} {
+		"run legion sessions import first", "then run legion claims retry --claim " + string(rootToken) + " --fresh-session"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("replacement refusal %q does not name %q", err, want)
 		}

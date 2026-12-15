@@ -5,11 +5,11 @@ import (
 	"testing"
 )
 
-// A reader below the suspension-removed entry requires `strandedClaims`, so it is served the key,
-// always `[]`; a reader at the entry or above it is served no such key. The source's state holds
-// no report at all, so what each caller reads is the stand-in and nothing of the state.
-func TestSuspensionRemovedContractServesTheStrandedStandInBelowItsEntry(t *testing.T) {
-	entry := entryNumber(suspensionRemovedContract)
+// A reader below the claim-suspension-removed entry requires `strandedClaims`, so it is served the
+// key, always `[]`; a reader at the entry or above it is served no such key. The source's state
+// holds no report at all, so what each caller reads is the stand-in and nothing of the state.
+func TestClaimSuspensionRemovedContractServesTheStrandedStandInBelowItsEntry(t *testing.T) {
+	entry := entryNumber(claimSuspensionRemovedContract)
 	handler := stateServer(t, State{}, nil)
 	for _, tc := range []struct {
 		contract int

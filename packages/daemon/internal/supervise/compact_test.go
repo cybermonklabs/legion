@@ -620,8 +620,8 @@ func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T
 	if view.WakeWaiting != nil {
 		t.Fatalf("the claim names wake %+v, want none: the turn ran and its launch was refused", view.WakeWaiting)
 	}
-	if view.Compacting || view.SuspensionHeld {
-		t.Fatalf("the claim reports Compacting %v and a suspension held %v, want neither", view.Compacting, view.SuspensionHeld)
+	if view.Compacting {
+		t.Fatalf("the claim reports Compacting %v, want no compaction", view.Compacting)
 	}
 	if !view.ProcessGone {
 		t.Fatal("the claim reports nothing of its process, want the gone verdict that raised the refused relaunch")
@@ -1221,165 +1221,36 @@ func TestACompactionWhoseClaimItsDeathFailedGivesItBackNothing(t *testing.T) {
 	}
 }
 
-// A daemon's suspension that arrives under the compaction is held for its end, and its deadline
-// is what ends the wait when the compaction outlasts it: the process is stopped and the claim
-// suspended. The end of the compaction finds a claim with no compaction recorded, which it must
-// give nothing back — taken for a compaction that ran it would idle the suspended claim and prompt
-// the process the stop ended.
-func TestACompactionAHeldSuspensionStoppedGivesTheClaimBackNothing(t *testing.T) {
+// The daemon's end of a claim being compacted cuts nothing off: it answers ErrInTurn and changes
+// nothing, so the compaction ends as it would have and gives the claim back to its agent (nil);
+// the same end asked once the compaction is over ends the session.
+func TestTheDaemonsEndOfAClaimInACompactionCutsNothingOff(t *testing.T) {
 	notices := 0
 	h := ladderStuck(t, &notices)
 	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
+	stops := len(h.calls("Suspend"))
 
-	held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers", Deadline: h.clock.Now().Add(testStop)}
-	if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the suspension answered %v, want it held for the compaction's end", err)
+	if err := h.handle(RequestEnd{Claim: h.token, Reason: "the tree lingers"}); !errors.Is(err, ErrInTurn) {
+		t.Fatalf("the end of a claim in a compaction answered %v, want ErrInTurn", err)
 	}
-	h.advance(testStop)
-	h.wantState(StateSuspended)
+	h.wantCalls("Suspend", stops)
 	release()
 
-	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
-		t.Fatalf("a compaction a held suspension's deadline stopped answered %v, want ErrCompactProcessGone", err)
+	if err := <-compacted; err != nil {
+		t.Fatalf("the compaction answered %v, want nil: the end changed nothing of the claim it gives back", err)
 	}
 	h.m.Wait()
-	h.wantState(StateSuspended)
-	if got := h.claim().SuspendedBy; got != SuspendedByDaemon {
-		t.Fatalf("the claim is suspended by %q, want the daemon whose stop ended it", got)
+	if got := h.claim(); got.State == StateQueued || got.Locator == nil {
+		t.Fatalf("the claim is %s with process %+v after its compaction, want it running", got.State, got.Locator)
 	}
-	h.wantPrompts(ladderSends)
-}
+	h.wantCalls("Suspend", stops)
 
-// A daemon's suspension that arrives under the compaction and lands at its end leaves the claim
-// suspended with its process stopped, so the compaction answers what became of the claim rather
-// than nil: nil is the claim back and its task gone again, which its caller reports as a recovery
-// that worked (ErrCompactSuspended, api's CompactResponse).
-func TestACompactionAHeldSuspensionEndsSaysTheClaimWasNotGivenBack(t *testing.T) {
-	notices := 0
-	h := ladderStuck(t, &notices)
-	release := h.conn.HoldCompact()
-	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
-
-	held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers"}
-	if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the suspension answered %v, want it held for the compaction's end", err)
-	}
-	release()
-
-	if err := <-compacted; !errors.Is(err, ErrCompactSuspended) {
-		t.Fatalf("a compaction whose end ran the held suspension answered %v, want ErrCompactSuspended", err)
-	}
-	h.m.Wait()
-	h.wantState(StateSuspended)
-	if got := h.claim().SuspendedBy; got != SuspendedByDaemon {
-		t.Fatalf("the claim is suspended by %q, want the daemon whose hold ended the compaction", got)
-	}
-	h.wantPrompts(ladderSends)
-}
-
-// A turn Oh My Pi started under the compaction keeps the claim working at the compaction's end,
-// and a suspension held meanwhile runs at that turn's end instead (turnEnded). The claim is
-// back on neither its agent nor its task — the hold stops it when the turn is over — so the
-// compaction says so as the end that runs the hold itself does: the two endings differ in when
-// the stop lands and in nothing the answer may promise.
-func TestACompactionThatEndsInATurnUnderAHeldSuspensionSaysTheClaimWasNotGivenBack(t *testing.T) {
-	notices := 0
-	h := ladderStuck(t, &notices)
-	owed := h.pending().ID
-	release := h.conn.HoldCompact()
-	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
-
-	h.must(StreamTurnStart{Claim: h.token})
-	held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers"}
-	if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the suspension answered %v, want it held for the turn's end", err)
-	}
-	release()
-
-	if err := <-compacted; !errors.Is(err, ErrCompactSuspended) {
-		t.Fatalf("a compaction that ended in a turn under a held suspension answered %v, want ErrCompactSuspended", err)
-	}
-	h.m.Wait()
-	h.wantState(StateWorking)
-	if got := h.claim(); !got.SuspensionHeld || got.Compacting {
-		t.Fatalf("the claim holds %v and reports Compacting %v, want the hold kept for the turn's end and the compaction over",
-			got.SuspensionHeld, got.Compacting)
-	}
-	h.wantPrompts(ladderSends)
-	if got := h.pending(); got.ID != owed || !got.ConfirmedAt.IsZero() {
-		t.Fatalf("the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
-	}
-
-	// The turn's end is where that hold lands, and the claim is suspended with the task still
-	// owed: what the compaction answered is what became of it.
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-
-	h.wantState(StateSuspended)
-	h.wantPrompts(ladderSends)
-}
-
-// A compaction asked for over a claim a suspension is already held over is taken for nothing:
-// the hold's end stops the process more often than not, so the ten minutes of a model reading
-// the transcript would be spent on a session that is about to go, and the compaction's own end
-// would hand the claim to that hold rather than back to its agent. The claim is left exactly
-// where the request found it, which here is ready with the daemon's hold intact — a ready-time
-// stop the runtime refused, waiting on its retry at the probe interval.
-//
-// It is refused in that state, as every other action refuses a held claim, so the api door
-// answers the hold once for both recoveries rather than writing a second sentence of its own
-// (RefusedError, api's refuseState and refuseHeldSuspension).
-func TestACompactionOfAClaimASuspensionIsHeldOverIsNotTaken(t *testing.T) {
-	h := newHarness(t)
-	suspendedBy(h, SuspendedByDaemon)
-	h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"})
-	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the daemon suspended it", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend during launch = %v, want ErrSuspendHeld", err)
-	}
-	h.connect()
-	h.register()
-	h.rt.FailSuspend(errors.New("the runtime refused the stop"))
-	if err := h.handle(RequestReady{Claim: testToken, Generation: h.generation(), Session: session}); err == nil {
-		t.Fatal("ready with a failed suspend succeeded, want the runtime failure")
-	}
-	if got := h.claim(); got.State != StateReady || !got.SuspensionHeld {
-		t.Fatalf("after the failed ready-time stop %+v, want ready with the hold intact", got)
-	}
-	h.rt.FailSuspend(nil)
-
-	err := h.m.Compact(h.ctx, testCompactInstructions)
-
-	var refused *RefusedError
-	if !errors.As(err, &refused) {
-		t.Fatalf("a compaction of a claim a suspension is held over answered %v, want a *RefusedError", err)
-	}
-	if refused.State != StateReady {
-		t.Fatalf("the refusal names state %s, want %s: the state the hold found the claim in",
-			refused.State, StateReady)
-	}
-	if errors.Is(err, ErrCompactNotTaken) {
-		t.Fatalf("the refusal answers %v, want no ErrCompactNotTaken: a held claim is refused in its state", err)
-	}
-	h.m.Wait()
-	if asked := h.conn.Compactions(); len(asked) != 0 {
-		t.Fatalf("Oh My Pi was asked %+v, want nothing: the claim was never taken", asked)
-	}
-	h.wantState(StateReady)
-	if got := h.claim(); !got.SuspensionHeld || got.SuspensionHeldBy != SuspendedByDaemon || got.Compacting {
-		t.Fatalf("the refused claim holds %v by %q and reports Compacting %v, want the daemon's hold and no compaction",
-			got.SuspensionHeld, got.SuspensionHeldBy, got.Compacting)
-	}
-
-	// The hold's own retry is what the claim was left waiting for, and it lands.
-	h.advance(testProbe)
-
-	h.wantState(StateSuspended)
+	h.must(RequestEnd{Claim: h.token, Reason: "the tree lingers"})
+	h.wantState(StateQueued)
+	h.wantCalls("Suspend", stops+1)
 }
 
 // restartedMidCompaction is the daemon that stopped while one of its claims was being compacted,

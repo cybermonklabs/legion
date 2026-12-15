@@ -48,8 +48,7 @@ func runningReport(c supervise.Claim, kinds ...string) supervise.Claim {
 // (supervise.SuspendSource.Holds).
 func inState(c supervise.Claim, state supervise.ClaimState) supervise.Claim {
 	c.State = state
-	if state == supervise.StateSuspended {
-		c.SuspendedBy = supervise.SuspendedByDaemon
+	if state == supervise.StateQueued {
 	}
 	return c
 }
@@ -116,7 +115,7 @@ func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 			group: func(t *testing.T) []supervise.Claim {
 				return []supervise.Claim{
 					roundMember(t, claim.RoleImplementer, podUpdatePod),
-					inState(runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "subagent"), supervise.StateSuspended),
+					inState(runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "subagent"), supervise.StateQueued),
 				}
 			},
 			now:  before,

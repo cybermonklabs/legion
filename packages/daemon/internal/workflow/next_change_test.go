@@ -587,7 +587,7 @@ func TestANextChangeOfARootLeavesEachOtherMemberAsItIs(t *testing.T) {
 	approvedGate(t, rig, waitChild)
 	st := openStore(t, rig)
 	for _, key := range []string{waitChild, done} {
-		putMemberClaim(t, st, key, supervise.StateIdle, "")
+		putMemberClaim(t, st, key, supervise.StateIdle)
 	}
 	rig.mergeRoot()
 	before := map[string]map[string][]string{waitChild: memberRows(t, rig, waitChild), done: memberRows(t, rig, done)}
@@ -1836,14 +1836,14 @@ func openStore(t *testing.T, rig *waitRig) *store.Store {
 }
 
 // putMemberClaim records key's architect claim in the rig's tree at the rig's generation, in state.
-func putMemberClaim(t *testing.T, st *store.Store, key string, state supervise.ClaimState, by supervise.SuspendSource) {
+func putMemberClaim(t *testing.T, st *store.Store, key string, state supervise.ClaimState) {
 	t.Helper()
 	token, err := claim.NewToken("legion", key, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutClaim(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: waitRoot, Issue: key, Role: claim.RoleArchitect,
-		TreeEpoch: waitGeneration, Generation: waitGeneration, State: state, SuspendedBy: by}); err != nil {
+		TreeEpoch: waitGeneration, Generation: waitGeneration, State: state}); err != nil {
 		t.Fatalf("record the claim of %s: %v", key, err)
 	}
 }
@@ -1881,8 +1881,8 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 		values ('legion', $1, $2, 5, 6, 10, 0, '', 'unowned', now())`, waitChild, waitGeneration); err != nil {
 		t.Fatalf("mark the release of %s: %v", waitChild, err)
 	}
-	putMemberClaim(t, st, waitChild, supervise.StateSuspended, supervise.SuspendedByDaemon)
-	putMemberClaim(t, st, leftDone, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	putMemberClaim(t, st, waitChild, supervise.StateQueued)
+	putMemberClaim(t, st, leftDone, supervise.StateQueued)
 	rig.mergeRoot()
 	treeRun := rig.issue(waitRoot).TreeRun()
 

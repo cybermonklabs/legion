@@ -22,8 +22,7 @@ import (
 
 // refusingStore is the store double of a refused claim write: it counts every claim write of the
 // machine that a decision asks for, the refused one included, and refuses each call that refuse
-// picks with err, writing nothing, as a server that judged the row refuses it. It is the project
-// pause's stop transaction too (PauseStopped, written as stopTransaction writes it), so every claim
+// picks with err, writing nothing, as a server that judged the row refuses it, so every claim
 // write is counted in one place. It counts the reads of the claim too (ReadClaim), which are
 // memStore's, as is the rest of the store. Where now is set (refusingHarness sets the harness
 // clock's), it records the clock's time of each claim write it is asked for and of each read
@@ -45,7 +44,7 @@ func refusingHarness(t *testing.T, c Claim, tune ...func(h *harness)) (*harness,
 	t.Helper()
 	h := newBareHarness(t)
 	s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
-	h.deps.Store, h.deps.PauseStopped = s, s.PauseStopped
+	h.deps.Store = s
 	for _, set := range tune {
 		set(h)
 	}
@@ -148,16 +147,6 @@ func (s *refusingStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold)
 	return s.memStore.ReleaseHolds(ctx, c, holds)
 }
 
-func (s *refusingStore) PauseStopped(ctx context.Context, c Claim, _ PauseStop) error {
-	if err := s.asked("PauseStopped", c); err != nil {
-		return err
-	}
-	if c.Pending != nil {
-		return s.memStore.PutClaimAndDelivery(ctx, StoredClaim(c), *c.Pending)
-	}
-	return s.memStore.PutClaim(ctx, c)
-}
-
 func (s *refusingStore) ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error) {
 	s.mu.Lock()
 	s.reads++
@@ -236,7 +225,7 @@ func TestARefusalRebuildKeepsUnwrittenBackgroundLoss(t *testing.T) {
 			}
 			mark := s.mark()
 			s.refuseCalls("PutClaim")
-			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, NeverHold: true}); !errors.Is(err, s.err) {
+			if err := h.handle(RequestEnd{Claim: h.token}); !errors.Is(err, s.err) {
 				t.Fatalf("the suspension returned %v, want the store's refusal", err)
 			}
 			s.wantOneRefusalLast(t, mark, "PutClaim")
@@ -293,9 +282,9 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			return h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
 		}},
 		{"AdmitClaim", func(h *harness, _ *pauseFlag, refuse func()) error {
-			h.reach(StateSuspended)
+			h.reach(StateQueued)
 			refuse()
-			return h.handle(RequestResume{Claim: h.token, By: AskedByOperator})
+			return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 		}},
 		{"ReleaseHolds", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateReady)
@@ -304,13 +293,6 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			_, err := h.m.ReleaseNames(h.ctx)
 			h.m.Wait()
 			return err
-		}},
-		{"PauseStopped", func(h *harness, pause *pauseFlag, refuse func()) error {
-			h.reach(StateIdle)
-			h.reportActivity()
-			pause.set(7)
-			refuse()
-			return h.handle(pauseStop(h.token, 7))
 		}},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
@@ -659,13 +641,13 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			name: "idle: a daemon suspension", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn { h.reach(StateIdle); h.reportActivity(); return nil },
 			refuse: refuseMethod("PutClaim"),
-			decide: func(h *harness) error { return h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}) },
+			decide: func(h *harness) error { return h.handle(RequestEnd{Claim: h.token}) },
 		},
 		{
 			name: "suspended: a RequestResume asked by the operator", claim: queuedClaim(),
-			before: func(h *harness) *orderedConn { h.reach(StateSuspended); return nil },
+			before: func(h *harness) *orderedConn { h.reach(StateQueued); return nil },
 			refuse: refuseMethod("AdmitClaim"),
-			decide: func(h *harness) error { return h.handle(RequestResume{Claim: h.token, By: AskedByOperator}) },
+			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, Exempt: true}) },
 		},
 		{
 			name: "failed: a retry", claim: failed,
@@ -874,13 +856,13 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		h := podHarness(t, "")
 		s := &refusingStore{memStore: h.store, err: checkRefusal()}
 		h.deps.Store = s
-		first := h.podRole(claim.RoleImplementer, StateSuspended)
-		second := h.podRole(claim.RoleTester, StateSuspended)
-		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: AskedByOperator})
-		h.parks(second, RequestResume{Claim: second.token, By: AskedByOperator}, 0)
+		first := h.endedPodRole(claim.RoleImplementer)
+		second := h.endedPodRole(claim.RoleTester)
+		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+		h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
 
 		s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.Token == second.token })
-		if err := h.postTo(second.m, RequestSuspend{Claim: second.token, By: SuspendedByDaemon}); !errors.Is(err, s.err) {
+		if err := h.postTo(second.m, RequestEnd{Claim: second.token}); !errors.Is(err, s.err) {
 			t.Fatalf("the suspension of the parked start returned %v, want the store's refusal", err)
 		}
 
@@ -1296,13 +1278,13 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 		},
 		{
 			name: "an operator's resume", claim: queuedClaim(),
-			before: func(h *harness) { h.reach(StateSuspended) },
+			before: func(h *harness) { h.reach(StateQueued) },
 			refuse: func(method string, _ Claim) bool { return method == "AdmitClaim" },
 			open: func(h *harness) error {
-				return h.handle(RequestResume{Claim: h.token, By: AskedByOperator})
+				return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 			},
 			inside: func(t *testing.T, h *harness, _ time.Time) bool {
-				if err := h.handle(RequestResume{Claim: h.token, By: AskedByOperator}); err != nil {
+				if err := h.handle(RequestSpawn{Claim: h.token, Exempt: true}); err != nil {
 					t.Errorf("the resume inside the window answered %v, want it taken", err)
 				}
 				return false

@@ -327,13 +327,10 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	}
 	m.confirmWork(c.WorkAdvance)
 	// The write was the claim as memory holds it, the mark aside, so it is also any claim write
-	// the machine owed (settleOwedWrite) — but for a pause's stop the mark holds, which only its
-	// own transaction records (putStops), so the mark stays for the repair to make.
+	// the machine owed (settleOwedWrite).
 	m.rowState = c.State
 	m.claim.Abandoned.Released = c.Abandoned.Released
-	if len(m.owedStops()) == 0 {
-		m.settleOwedWrite(ctx, "ReleaseHolds")
-	}
+	m.settleOwedWrite(ctx, "ReleaseHolds")
 	m.recorded(ctx, nil)
 	m.log.Info("supervise: released the names of a claim's other sessions",
 		"freed", len(released.Freed), "checked", released.Checked, "abandoned", released.Abandoned)

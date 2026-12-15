@@ -365,35 +365,6 @@ func TestHealthGolden(t *testing.T) {
 	golden(t, "health.json", Health{Status: "ok", Project: "legion"})
 }
 
-// Every plugin parses the state with the schema of the contract it was built at, and a
-// Kubernetes deployment relaunches no stale session (INFRA-945 spec R10), so a session on the
-// contract before this one reads this daemon's state for as long as its pod lives: a key added
-// to a session-facing body refuses the whole of it at every plugin whose answer side predates
-// INFRA-1048, and is dropped at every plugin after it, which loses the field rather than the
-// state. `suspendedBy` is the key this change was tempted to add, and it belongs to the
-// operator claim routes and to four of the six agent actions alone
-// (AgentActionResponse), which no plugin below the contract that added them calls; the guard
-// beside `legion-api.test.ts`'s schema tests holds the same property on the schema side.
-func TestNoSessionFacingBodyCarriesSuspendedBy(t *testing.T) {
-	// The body where the key does live, so a guard over nothing cannot pass for a clean one.
-	operator, err := json.Marshal(OperatorClaims{Claims: []OperatorClaim{
-		{Issue: "LEGION-211", Role: claim.RoleImplementer, State: "suspended", SuspendedBy: "daemon"},
-	}})
-	if err != nil {
-		t.Fatalf("marshal the operator claim list: %v", err)
-	}
-	if !bytes.Contains(operator, []byte("suspendedBy")) {
-		t.Fatalf("the operator claim list does not carry suspendedBy either: %s", operator)
-	}
-	encoded, err := json.Marshal(populatedState(t))
-	if err != nil {
-		t.Fatalf("marshal the state: %v", err)
-	}
-	if bytes.Contains(encoded, []byte("suspendedBy")) {
-		t.Fatalf("the state body carries suspendedBy: %s", encoded)
-	}
-}
-
 // stubPauses is a pause service that answers what a golden asks of it: the pause routes are held
 // to the real service by TestPauseRoutes, and these goldens pin what the routes write of each
 // answer and each refusal, through the routes themselves.
@@ -718,7 +689,6 @@ func operatorClaim() OperatorClaim {
 			LastSendFailureAt: &lastSendFailure,
 			LastSendError:     "prompt the agent: context deadline exceeded",
 		},
-		SuspensionHeld: true,
 		// A plugin round an earlier daemon opened over this claim, whose process speaks a plugin
 		// contract this daemon does not. This release opens none — the stale-plugin lane asks
 		// its worker nothing and relaunches instead — and a boot takes every claim out of one it
@@ -743,30 +713,29 @@ func operatorClaim() OperatorClaim {
 	}
 }
 
-// What the spawn, deliver, suspend, resume, and stop routes answer.
+// What the spawn, deliver and stop routes answer.
 func TestOperatorClaimGolden(t *testing.T) {
 	golden(t, "operator-claim.json", operatorClaim())
 }
 
-// What a successful forget-session answers: the failed claim whose session the operator
-// abandoned, carrying why it failed. This is the fixture that holds the operator wire's failure
-// record, because operatorClaim's is working and a working claim has none: the launch that ran
-// it again cleared it (supervise's launchNow), which is why the record stands on a failed claim
-// alone.
-func TestForgetSessionOperatorClaimGolden(t *testing.T) {
+// What the operator routes answer of a failed claim, carrying why it failed. This is the fixture
+// that holds the operator wire's failure record, because operatorClaim's is working and a working
+// claim has none: the launch that ran it again cleared it (supervise's launchNow), which is why the
+// record stands on a failed claim alone.
+func TestFailedOperatorClaimGolden(t *testing.T) {
 	failedAt := time.Date(2026, 9, 22, 9, 28, 41, 0, time.UTC)
-	golden(t, "operator-forget-session.json", OperatorClaim{
-		Token:                "legion-legion-legion-208-architect",
-		Tree:                 "LEGION-208",
-		Issue:                "LEGION-208",
-		Role:                 claim.RoleArchitect,
-		Generation:           4,
-		State:                "failed",
-		ForgottenSession:     "ses_architect",
-		ForgottenSessionFile: "/sessions/ses_architect.jsonl",
-		Budgets:              BudgetsView{LaunchFailures: 3},
-		UncertainStreak:      0,
-		PluginContract:       38,
+	golden(t, "operator-failed-claim.json", OperatorClaim{
+		Token:           "legion-legion-legion-208-architect",
+		Tree:            "LEGION-208",
+		Issue:           "LEGION-208",
+		Role:            claim.RoleArchitect,
+		Generation:      4,
+		State:           "failed",
+		Session:         "ses_architect",
+		SessionFile:     "/sessions/ses_architect.jsonl",
+		Budgets:         BudgetsView{LaunchFailures: 3},
+		UncertainStreak: 0,
+		PluginContract:  38,
 		Failure: &ClaimFailureView{
 			Cause:    supervise.CauseLaunchRefused,
 			Detail:   "launch failures ran out: resume the pane: the session table holds no such session",
@@ -851,7 +820,7 @@ func TestTask310RouteGoldens(t *testing.T) {
 	})
 	golden(t, "fresh-session.json", FreshSessionResponse{})
 	golden(t, "compact.json", CompactResponse{Reason: "Nothing to hand off (already compacted)"})
-	golden(t, "agent-stop.json", AgentActionResponse{State: string(supervise.StateRetired)})
+	golden(t, "agent-stop.json", AgentActionResponse{State: string(supervise.StateQueued)})
 	// The controller's retry of a failed tester whose phase's start waits for its issue's slot
 	// (dispatch://INFRA-5649 R1): the claim stays failed, and the sentence names the wait.
 	golden(t, "agent-retry.json", AgentActionResponse{

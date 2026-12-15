@@ -184,10 +184,6 @@ func (k *controllerKeeper) keep() error {
 		// it comes up ahead of the queue it is reading: holding it behind a wave of workers
 		// would leave nobody able to say what that wave is doing.
 		request = supervise.RequestSpawn{Claim: token}
-	case supervise.StateSuspended:
-		// The daemon keeps its controller running by rule, so its own suspension of the
-		// controller ends here.
-		request = supervise.RequestRuleResume{Claim: token, Reason: "the daemon keeps its controller running"}
 	case supervise.StateFailed, supervise.StateRetired:
 		now := k.now()
 		if k.retryAt.IsZero() {
@@ -283,10 +279,9 @@ func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 // each one runs its controller start step before any wake (ControllerStartMessage).
 // A start message still pending from an
 // earlier launch — its turn interrupted by the death this launch replaced — is sent on this ready
-// instead, so none is queued behind it. The message is the daemon's own and resumes nothing
-// (RequestDeliver.ResumesNothing): a claim suspended at or after this ready — between the ready
-// and the message, or while it was launching, the suspension held until this ready and ended
-// there — refuses it and stays suspended, and the next launch's ready sends it again.
+// instead, so none is queued behind it. A claim whose session an end let go at or after this ready
+// is queued, and the delivery queues the message on it and launches nothing
+// (supervise.RequestDeliver): its next launch's ready sends it.
 //
 // First it confirms the record of the generation whose ready the machine took (confirmLaunch),
 // which a deployment reads as the profile its controller came up on.
@@ -298,7 +293,7 @@ func (k *controllerKeeper) ready(c supervise.Claim) {
 	k.confirmLaunch(c)
 	// The ready route calls this on its own goroutine, beside the keeper's loop, so the decision
 	// takes a fresh hold mark at the call.
-	err := m.Handle(store.ForConcurrentWorker(k.ctx), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage, ResumesNothing: true})
+	err := m.Handle(store.ForConcurrentWorker(k.ctx), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage})
 	var refused *supervise.RefusedError
 	switch {
 	case err == nil:
@@ -339,10 +334,9 @@ func (k *controllerKeeper) confirmLaunch(c supervise.Claim) {
 }
 
 // startMessageRefusedLine is the keeper's Info line for a start message the machine refused with a
-// *RefusedError (ready): a controller that left its ready before the message — suspended, by an
-// operator at or after this ready or by anyone else (supervise.RequestDeliver.ResumesNothing), or
-// failed, retired or launch-uncertain, each of which ignores a delivery. The next launch's ready
-// sends the message again.
+// *RefusedError (ready): a controller that left its ready before the message — failed, retired or
+// launch-uncertain, each of which ignores a delivery. The next launch's ready sends the message
+// again.
 const startMessageRefusedLine = "controller: the start message is not sent: the controller left its ready before it"
 
 // stopLaunchedController ends the daemon's own controller on a daemon that leaves the controller to

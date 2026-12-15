@@ -36,14 +36,14 @@ func TestARetiredWorkersSlotIsNotRepaired(t *testing.T) {
 	// to the stop are one fixture: the root waiting in accepting while its member works, seeded
 	// with no slot of its own, so the member's is the one slot the cap gives out; the member
 	// slotted mid-testing at generation 1; the tester's phases row naming the entry whose work a
-	// repair hands back; and the claim in state with suspendedBy, holding that phase's task confirmed.
+	// repair hands back; and the claim in state, holding that phase's task confirmed.
 	// Nothing else differs between the two runs: the claim's session, its task and the slot are
 	// the same in both.
-	stopped := func(t *testing.T, state supervise.ClaimState, suspendedBy supervise.SuspendSource) *pgxpool.Pool {
+	stopped := func(t *testing.T, state supervise.ClaimState) *pgxpool.Pool {
 		t.Helper()
 		pool := migratedPool(t)
 		seedSlotRepairRow(t, pool, slotRepairRow{root: root, key: member, stands: phase.Testing, generation: 1,
-			state: state, suspendedBy: suspendedBy, taskGeneration: 1, confirmed: true})
+			state: state, taskGeneration: 1, confirmed: true})
 		return pool
 	}
 	// The fact that drives the Dispatch pass: a todo issue of the project nobody handed to Legion,
@@ -53,7 +53,7 @@ func TestARetiredWorkersSlotIsNotRepaired(t *testing.T) {
 	elsewhere := intake.DispatchIssue{Key: "LEGION-900", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated",
 		Status: "todo", Title: "an issue of another team", Rank: "Z"}
 
-	pool := stopped(t, supervise.StateRetired, "")
+	pool := stopped(t, supervise.StateQueued)
 	admission := quiet(t, 1)
 	for _, pass := range []struct {
 		name string
@@ -77,7 +77,7 @@ func TestARetiredWorkersSlotIsNotRepaired(t *testing.T) {
 	// The same fixture, the claim suspended by the daemon instead of stopped. The repair reaches
 	// it and starts the phase again, as the one row that carries the task, held for the issue's
 	// own slot (workflow.StartOrOwe).
-	resumable := stopped(t, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	resumable := stopped(t, supervise.StateQueued)
 	resumableAdmission := quiet(t, 1)
 	applyMirrored(t, resumable, resumableAdmission, "dispatch-1", elsewhere, resumableAdmission.engine)
 	rows := startsOf(t, resumable, member)

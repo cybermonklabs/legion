@@ -10,13 +10,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A project's resume starts each claim the pause stopped that owns its issue's phase through a
-// start row carrying the phase's work, as the boot starts a suspended owner: the pause's stop is
-// the daemon's suspension, which retires the phase task the claim held, so a bare relaunch would
-// bring the agent back with nothing to do. A claim behind its run's entry is sent that entry's
-// work, one level with it the phase's resume task. A claim of an issue in backlog is started by
-// nothing.
-func TestTheResumeStartsEachStoppedPhaseOwnerOnItsPhasesWork(t *testing.T) {
+// A project's resume starts each queued claim that owns its issue's phase through a start row
+// carrying the phase's work, as the boot starts a queued owner: the pause's end of the claim's
+// session retires the phase task the claim held, so a bare relaunch would bring the agent back
+// with nothing to do. A claim behind its run's entry is sent that entry's work, one level with it
+// the phase's resume task. Whether the pause recorded a stop of the claim decides nothing: the
+// desired state does. A claim of an issue in backlog is started by nothing.
+func TestTheResumeStartsEachQueuedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
@@ -24,14 +24,14 @@ func TestTheResumeStartsEachStoppedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 		given         int64
 		want          string
 		starts        int
-		notStopped    bool
+		stopRecorded  bool
 		backlogPaused bool
 	}{
-		{name: "behind the entry its run names", status: "in_progress", given: seededEntry - 1, want: seededEntryTask, starts: 1},
-		{name: "level with the entry its run names", status: "in_progress", given: seededEntry, starts: 1},
-		{name: "not stopped by this pause", status: "in_progress", given: seededEntry, notStopped: true},
-		{name: "of an issue in backlog", status: "backlog", given: seededEntry - 1},
-		{name: "returned to todo but its backlog pause remains", status: "todo", given: seededEntry, backlogPaused: true},
+		{name: "behind the entry its run names", status: "in_progress", given: seededEntry - 1, want: seededEntryTask, starts: 1, stopRecorded: true},
+		{name: "level with the entry its run names", status: "in_progress", given: seededEntry, starts: 1, stopRecorded: true},
+		{name: "with no stop of this pause recorded", status: "in_progress", given: seededEntry, starts: 1},
+		{name: "of an issue in backlog", status: "backlog", given: seededEntry - 1, stopRecorded: true},
+		{name: "returned to todo but its backlog pause remains", status: "todo", given: seededEntry, backlogPaused: true, stopRecorded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -50,10 +50,10 @@ func TestTheResumeStartsEachStoppedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 			}
 			seedEntryRow(t, pool, claim.RoleImplementer, token)
 			if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-				values ($1, $2, 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+				values ($1, $2, 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses', '/sessions/ses.jsonl', 'queued', 0, 0, 0, 0)`,
 				string(token), project); err != nil {
-				t.Fatalf("seed the implementer the pause stopped: %v", err)
+				t.Fatalf("seed the implementer whose session the pause ended: %v", err)
 			}
 			if tc.backlogPaused {
 				if _, err := pool.Exec(ctx, `update issues set backlog_paused_at = now(), backlog_saved_at = now() where key = $1`, entryIssue); err != nil {
@@ -65,7 +65,7 @@ func TestTheResumeStartsEachStoppedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 				values ('LEGION', now() - interval '1 minute', 'operator', 'test pause', now(), 'operator', '') returning id`).Scan(&pauseID); err != nil {
 				t.Fatal(err)
 			}
-			if !tc.notStopped {
+			if tc.stopRecorded {
 				if _, err := pool.Exec(ctx, `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)
 					values ($1, 'LEGION', $2, $3, 'implementer', now(), now(), 'stopped')`, pauseID, string(token), entryIssue); err != nil {
 					t.Fatal(err)

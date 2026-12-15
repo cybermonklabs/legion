@@ -25,24 +25,20 @@ import (
 // what a machine does while the project is paused the supervisor's (internal/supervise/pause.go).
 // What is the daemon's is what joins them:
 //
-//   - the stop transaction a machine's pause suspension ends in (projectPause.stopped,
-//     supervise.Deps.PauseStopped);
 //   - what runs after a pause or a resume commits (projectPause.Paused and projectPause.Resumed,
 //     the service's Effects);
 //   - the boot's read of the flag before any claim is restored, and its pass over the claims a
 //     restart finds live while paused (supervision.start);
 //   - the outbox's `pause_stop` executor (outbox.pauseStop).
 //
-// A pause stops each live role's process and keeps its session, as the daemon's own suspension
-// (supervise.SuspendedByDaemon). It leaves the issue's pod as it is and arms nothing: the resume
-// starts each claim the pause stopped whose issue still stands in the workflow.
+// A pause ends each live role's session, keeping it (supervise.RequestEnd), and leaves the claim
+// queued. It leaves the issue's pod as it is and arms nothing: no stored stop keeps a role down,
+// and the resume starts what the project's desired state wants, as the boot does.
 
 // pauseStopWait is how long a `pause_stop` row waits before it asks its claim again while the
-// claim holds the stop for its turn or its launch (ErrSuspendHeld), or a launch whose outcome is
-// uncertain stands. The wait is bounded rather than the backoff's minute, so a turn of an hour
-// asks six times and logs no warning a minute; what ends it sooner is the stop
-// transaction, which makes the row due at once when it records the claim stopped
-// (store.ExpeditePauseStopRowsTx) and wakes its lane.
+// claim is in a turn (supervise.ErrInTurn), whose end the pause does not cut short, or a launch
+// whose outcome is uncertain stands. The wait is bounded rather than the backoff's minute, so a
+// turn of an hour asks six times and logs no warning a minute.
 const pauseStopWait = 10 * time.Minute
 
 // startPausedReason is the reason of the pause a boot under `start_paused` opens
@@ -99,118 +95,10 @@ func newProjectPause(cfg config.Config, st *store.Store, w *workflowRuntime, clo
 	return p, nil
 }
 
-// stopped is the stop transaction (supervise.Deps.PauseStopped): the claim write a pause's
-// suspension ends in, with the pause's records, in one store transaction, whose context carries
-// the machine's claim-write deadline. In order:
-//
-//   - the issue's lock (store.LockIssueForPause), so two stops of one issue's roles run one after
-//     another; then the row of the suspension's pause for share (store.LockPauseTx), open or
-//     ended, so a resume of it waits; and where that pause has ended, the project's open pause for
-//     share too (store.LockOpenPauseTx), taken before anything is written so a later pause's
-//     resume waits for this transaction rather than meeting it halfway;
-//   - the claim, and its pending delivery where it holds one, as the plain write writes them
-//     (store.PutClaimTx, store.PutClaimAndDeliveryTx);
-//   - the stop's record, with the launch the machine says the role is owed
-//     (store.RecordPauseStoppedTx); then the claim's `pause_stop` rows made due at once
-//     (store.ExpeditePauseStopRowsTx), so a stop that waited for this turn's end ends now. Once
-//     the transaction commits, the lifecycle lane of each row it made due is woken, under the
-//     row's own key (pause.StopKey).
-//
-// A stop that commits after its pause has ended, with no later pause open, stopped a role the
-// resume did not see stopped: the machine decided it while the resume's transaction was in flight,
-// with the flag still set, and this transaction waited on the pause's row until the resume
-// committed. Once it commits, the resume's start of the claims the pause stopped runs again
-// (resumeLateStop). A stop under a later open pause is left to that pause's resume.
-//
-// It is safe to make again: the machine owes a stop whose commit's answer was lost and makes it
-// again with its next claim write, store.RecordPauseStoppedTx keeps one record of it, and a resume
-// by rule of a claim that already runs does nothing. It writes no log line of the stop itself:
-// the machine writes supervise.PauseRoleStoppedMessage once it lands.
-func (p *projectPause) stopped(ctx context.Context, c supervise.Claim, stop supervise.PauseStop) error {
-	at := p.now().UTC()
-	if err := store.Transact(ctx, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		made, err := p.stopTx(ctx, tx, c, stop, at)
-		if err != nil {
-			return err
-		}
-		store.OnCommit(ctx, func() { p.stopCommitted(c.Token, made) })
-		return nil
-	}); err != nil {
-		return fmt.Errorf("write %s stopped for pause %d: %w", c.Token, stop.Pause, err)
-	}
-	return nil
-}
-
-// pauseStopMade is what one stop transaction wrote that its caller acts on once it commits: the
-// keys of the claim's `pause_stop` rows it made due (expedited), whose lanes are woken, and the
-// stop's pause where it had ended with no later pause open (ended), nil otherwise.
-type pauseStopMade struct {
-	expedited []string
-	ended     *store.Pause
-}
-
-// stopCommitted is what a committed stop transaction of token owes (pauseStopMade). It runs inside
-// the machine's decision, so the late stop's resume reads the store on a goroutine of its own.
-func (p *projectPause) stopCommitted(token claim.Token, made pauseStopMade) {
-	for _, key := range made.expedited {
-		p.workflow.wakeOutbox(key, record.OutboxKindSupervise)
-	}
-	if made.ended != nil {
-		go p.resumeLateStop(*made.ended, token)
-	}
-}
-
-// stopTx is stopped's transaction.
-func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, stop supervise.PauseStop, at time.Time) (pauseStopMade, error) {
-	var made pauseStopMade
-	if err := store.LockIssueForPause(ctx, tx, c.Issue); err != nil {
-		return made, err
-	}
-	held, err := store.LockPauseTx(ctx, tx, stop.Pause)
-	if err != nil {
-		return made, err
-	}
-	later := false
-	if held.Ended() {
-		if _, later, err = store.LockOpenPauseTx(ctx, tx, held.Project); err != nil {
-			return made, err
-		}
-	}
-	if c.Pending != nil {
-		err = p.store.PutClaimAndDeliveryTx(ctx, tx, supervise.StoredClaim(c), *c.Pending)
-	} else {
-		err = p.store.PutClaimTx(ctx, tx, c)
-	}
-	if err != nil {
-		return made, err
-	}
-	if _, err := store.RecordPauseStoppedTx(ctx, tx, held, pauseStopClaimOf(c), at, stop.LaunchOwed); err != nil {
-		return made, err
-	}
-	if made.expedited, err = store.ExpeditePauseStopRowsTx(ctx, tx, p.project, c.Issue, c.Role, at); err != nil {
-		return made, err
-	}
-	if c.State == supervise.StateSuspended && held.Ended() && !later {
-		made.ended = &held
-	}
-	return made, nil
-}
-
-// resumeLateStop runs ended's resume again for token, a claim whose stop committed after ended's
-// resume read the stopped claims (stopped), under a bound of its own: the resume's fact under an
-// event of that late stop, so it is applied once for it (applyResumePass), and the resume by rule
-// of the claims the pause stopped (resumeStoppedClaims).
-func (p *projectPause) resumeLateStop(ended store.Pause, token claim.Token) {
-	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
-	defer cancel()
-	p.applyResumePass(ctx, ended, fmt.Sprintf("project-resumed:%s:%d:late:%s", p.project, ended.ID, token))
-	p.resumeStoppedClaims(ctx, ended)
-}
-
 // Paused is the catch-up once a pause has committed and the flag is set (pause.Effects): every
 // live role of the project's machines but the controller's that the pause's
 // transaction did not name — a launch that passed the gate before the flag was set, a claim the
-// store held suspended while its machine was already bringing it back — is asked to stop through
+// store held queued while its machine was already bringing it back — is asked to stop through
 // the store, a stop row and a `pause_stop` row each (store.Store.AskPauseStops), so a restart
 // keeps the ask. Then the lifecycle lane of every stop's row is woken, under the row's own key
 // (pause.StopKey), so the stops run now rather than at the next sweep. The catch-up's line and the
@@ -221,10 +109,10 @@ func (p *projectPause) resumeLateStop(ended store.Pause, token claim.Token) {
 // hold the catch-up for a launch's whole start in the runtime. A launch that passed the gate before
 // the flag was set and whose first write was published before this read is read launching and
 // asked to stop. One whose first write was not published yet is read as the claim stood before it.
-// A claim that stood suspended, failed or retired reads gone and is asked nothing: its launch
-// checks the pause again after its first write, which comes after this read and so after the flag
-// was set, and the pause's gate holds it there (supervise's launchTries). A claim that stood
-// queued (a spawn) or live (a relaunch) reads not gone and is asked to stop, as any live role is.
+// A claim that stood gone (supervise.Claim.Gone) is asked nothing: its launch checks the pause
+// again after its first write, which comes after this read and so after the flag was set, and the
+// pause's gate holds it there (supervise's launchTries). A claim that stood queued (a spawn) or
+// live (a relaunch) reads not gone and is asked to stop, as any live role is.
 func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []store.PauseStopClaim) {
 	named := make(map[claim.Token]bool, len(asked))
 	lanes := map[string]bool{}
@@ -265,38 +153,21 @@ func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []sto
 
 // Resumed is what follows a resume's commit once the flag is cleared (pause.Effects), in its
 // order: every machine of the project is posted the end of the pause (supervise.ResumePause),
-// which drops a hold of that pause, lets a launch its gate held go on and sends the task the claim
-// holds where it may now go; the resume's fact is applied (applyResumePass), whose workflow handler
-// queues the start of each claim the pause stopped that owns its issue's phase, on that phase's
-// work, and whose admission handler runs one pass; each claim the pause stopped is resumed by rule
-// where its issue still stands in the workflow, an operator's spawn among them, whose launch no
-// start row can carry (resumeStoppedClaims); and every outbox lane of the project with a row is
+// which lets a launch its gate held go on and sends the task the claim holds where it may now go;
+// the resume's fact is applied (applyResumePass), whose workflow handler queues the start of each
+// queued owner of an open step in a running tree, as the boot does (workflow's projectResumed),
+// and whose admission handler runs one pass; and every outbox lane of the project with a row is
 // woken, so the starts just queued and the rows the pause held run now (outbox.wakeUnfinished).
-// Every launch goes through the wake pacing, which paces every resume of the rule.
+// No record of what the pause stopped decides what starts. Every launch goes through the wake
+// pacing.
 func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
 	for _, m := range p.supervisor.supervised() {
 		token := m.Published().Token
 		p.supervisor.post(token, supervise.ResumePause{Claim: token, Pause: ended.ID})
 	}
 	p.applyResumePass(ctx, ended, fmt.Sprintf("project-resumed:%s:%d", p.project, ended.ID))
-	p.resumeStoppedClaims(ctx, ended)
 	if r := p.workflow.outboxWake.Load(); r != nil {
 		r.wakeUnfinished(ctx)
-	}
-}
-
-// resumeStoppedClaims resumes each claim the pause stopped that still stands suspended by it,
-// provided its issue remains in the workflow, or it is an operator's spawn owing a launch.
-func (p *projectPause) resumeStoppedClaims(ctx context.Context, ended store.Pause) {
-	stopped, err := p.store.PauseStoppedClaims(ctx, ended, record.OutOfWorkflowStatuses)
-	if err != nil {
-		p.log.Error("pause: the resume could not read the claims the pause stopped; each stays suspended until an operator's task or fresh session starts it",
-			"pause", ended.ID, "error", err)
-		return
-	}
-	for _, token := range stopped {
-		p.supervisor.post(token, supervise.RequestRuleResume{Claim: token,
-			Reason: fmt.Sprintf("the project's resume: pause %d stopped it", ended.ID)})
 	}
 }
 
@@ -317,10 +188,8 @@ func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause, e
 // meet the gate meanwhile, so the boot launches nothing but the controller.
 //
 // The stops the pause still waits on are asked again at once as well (store.Store.ExpeditePauseStops):
-// a stop its claim held for a turn waits on its row's bounded retry, up to pauseStopWait out, and
-// the hold itself was in the stopped daemon's memory. Left to that wait, the restarted machine
-// holds no suspension, so a turn that ends inside it leaves the role idle and unstopped until the
-// row comes due (a restart holds the stop again).
+// a stop its claim answered in a turn waits on its row's bounded retry, up to pauseStopWait out,
+// and that turn may have ended while no daemon ran.
 //
 // Each of the two writes logs what it did as the hook of its own commit.
 func (p *projectPause) askBootStops(ctx context.Context, open store.Pause) error {
@@ -350,8 +219,8 @@ func (p *projectPause) askBootStops(ctx context.Context, open store.Pause) error
 	})
 }
 
-// pausable is whether a pause stops c: a live claim — not gone (supervise.Claim.Gone: suspended,
-// failed or retired) — that is not the controller's, which the pause never stops (store's
+// pausable is whether a pause stops c: a claim that is not gone (supervise.Claim.Gone) and is not
+// the controller's, which the pause never stops (store's
 // liveClaimsOf reads the same rule).
 func pausable(c supervise.Claim) bool {
 	return !c.Gone() && !claim.IsController(c.Role, c.Issue, c.Tree)
@@ -373,23 +242,18 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 
 // pauseStop is the `pause_stop` executor: one role's stop for one pause. A row whose
 // pause has ended finishes without acting, since the resume ended what it asked. Otherwise the
-// claim's machine is asked to suspend for the pause (RequestSuspend, By daemon, the pause's id,
-// no deadline), and the row ends the pause's stop row with what the claim answers:
+// claim's session is ended for that pause, keeping it (supervise.RequestEnd with the pause's id),
+// and the row ends the pause's stop row with what the claim answers:
 //
-//   - suspended: the claim is stopped. A stop the pause's suspension made has ended its stop row
-//     already, through the stop transaction (projectPause.stopped); a stop row still open is ended
-//     `taken_over`, since something else stopped the claim first (pauseStopAnswered);
+//   - nil: the claim is ended or runs nothing, and the stop row ends by what the claim holds now
+//     (pauseStopAnswered);
 //   - the pause has ended (supervise.ErrPauseEnded): the resume committed after this row read its
-//     pause open and before the machine decided the stop, so nothing was stopped, and the row
+//     pause open and before the machine decided the end, so nothing was ended, and the row
 //     finishes without acting, as a row that reads its pause ended does;
-//   - held for the agent's turn or its launch (supervise.ErrSuspendHeld): the row asks again after
-//     pauseStopWait, or as soon as the stop transaction records the claim stopped and makes the
-//     row due;
-//   - refused as not registered: a queued claim runs nothing and has no launch under way, and the
-//     pause holds the start row that would launch it, so its stop row ends `stopped` with no
-//     launch owed; a launch whose outcome is uncertain asks again after the same wait, since the
-//     boot's relaunch of it meets the pause's gate, whose stop ends the stop row through the stop
-//     transaction;
+//   - in a turn (supervise.ErrInTurn): the turn runs on, and the row asks again after
+//     pauseStopWait;
+//   - refused as launch-uncertain: the row asks again after the same wait, since the boot's
+//     relaunch of that launch meets the pause's gate;
 //   - failed or retired, or no machine at all: the stop row ends `failed`.
 //
 // The claim is the row's claim (record.SuperviseRequest.ClaimOf): the claim it names, else its
@@ -418,11 +282,11 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 		return r.endPauseStop(ctx, row, issue, held, token, store.PauseStopFailed, "the daemon supervises no claim of the role")
 	}
 	// The read before the stop is claimToStop's. The read after it is the published view
-	// (supervise.Machine.View), which never waits: what the stop's own decision left.
+	// (supervise.Machine.View), which never waits: what the end's own decision left.
 	if _, stoppable := claimToStop(machine); !stoppable {
 		return r.endPauseStop(ctx, row, issue, held, token, store.PauseStopFailed, "the claim has failed or retired")
 	}
-	err = machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Pause: held.ID, Reason: payload.Reason})
+	err = machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason, Pause: held.ID})
 	var refused *supervise.RefusedError
 	switch {
 	case err == nil:
@@ -430,12 +294,9 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 	case errors.Is(err, supervise.ErrPauseEnded):
 		r.pauseStopEnded(row, issue, payload.Role, held.ID)
 		return nil
-	case errors.Is(err, supervise.ErrSuspendHeld):
+	case errors.Is(err, supervise.ErrInTurn):
 		return wait.Until(r.now().UTC().Add(pauseStopWait),
-			fmt.Sprintf("pause %d's stop of %s is held for the claim's turn or its launch", held.ID, token))
-	case errors.As(err, &refused) && refused.State == supervise.StateQueued:
-		return r.endPauseStop(ctx, row, issue, held, token, store.PauseStopStopped,
-			"the claim is queued: no process runs, no launch is under way, and the pause holds the start that would launch it")
+			fmt.Sprintf("pause %d's stop of %s waits for the claim's turn to end", held.ID, token))
 	case errors.As(err, &refused) && refused.State == supervise.StateLaunchUncertain:
 		return wait.Until(r.now().UTC().Add(pauseStopWait),
 			fmt.Sprintf("pause %d's stop of %s waits for the relaunch of its uncertain launch, which the pause's gate stops", held.ID, token))
@@ -445,35 +306,31 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 }
 
 // pauseStopEnded logs a `pause_stop` row that finishes without acting because its pause has ended:
-// read ended by the row, or found ended by the machine that decided the stop. issue is the
-// claim's.
+// read ended by the row, or found ended by the machine that decided the end. issue is the claim's.
 func (r *outbox) pauseStopEnded(row record.OutboxRow, issue string, role claim.Role, pause int64) {
 	r.log.Info("outbox pause stop finished without acting: its pause has ended", "row", row.ID, "issue", issue,
 		"role", role, "pause", pause)
 }
 
-// pauseStopAnswered ends the pause's stop row of a claim that answered its stop with nil, by what
-// the claim holds now. A suspended claim's stop row is ended `taken_over` where it is still open:
-// one this pause's own suspension stopped was ended by its stop transaction, so what is left open
-// was stopped first by a park, a close, the operator or an earlier pause's late stop — or by this
-// pause's suspension whose write the machine still owes, whose stop transaction then records the
-// stop (store.RecordPauseStoppedTx) when it lands.
+// pauseStopAnswered ends the pause's stop row of a claim that answered its end with nil, by what
+// the claim holds now: `stopped` for a queued claim, which runs nothing and has no launch under way
+// (one the pause ended, or one whose start the pause holds), `failed` for a failed or retired one.
+// A claim that runs again by then is asked again after pauseStopWait.
 func (r *outbox) pauseStopAnswered(ctx context.Context, row record.OutboxRow, held store.Pause, c supervise.Claim) error {
 	switch {
 	case supervise.FailedOrRetired(c.State):
 		return r.endPauseStop(ctx, row, c.Issue, held, c.Token, store.PauseStopFailed, "the claim has failed or retired")
-	case c.State != supervise.StateSuspended:
+	case c.State != supervise.StateQueued:
 		return wait.Until(r.now().UTC().Add(pauseStopWait),
 			fmt.Sprintf("pause %d's stop of %s was answered while the claim is %s", held.ID, c.Token, c.State))
 	default:
-		return r.endPauseStop(ctx, row, c.Issue, held, c.Token, store.PauseStopTakenOver,
-			fmt.Sprintf("a suspension by %s stopped the claim first", c.SuspendedBy))
+		return r.endPauseStop(ctx, row, c.Issue, held, c.Token, store.PauseStopStopped,
+			"the claim runs nothing and no launch is under way")
 	}
 }
 
 // endPauseStop ends held's open stop of token, a claim of issue, as end, logging why where one was
-// open, as the hook of the end's commit: none is open once the stop transaction recorded the stop,
-// or once a resume cancelled it.
+// open, as the hook of the end's commit: none is open once a resume cancelled it.
 func (r *outbox) endPauseStop(ctx context.Context, row record.OutboxRow, issue string, held store.Pause, token claim.Token, end store.PauseStopEnd, why string) error {
 	return store.Transact(ctx, r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		ended, err := r.trees.EndPauseStop(ctx, held.ID, token, end, r.now().UTC())

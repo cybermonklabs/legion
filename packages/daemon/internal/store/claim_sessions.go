@@ -153,8 +153,8 @@ func scanHold(row pgx.CollectableRow) (supervise.Hold, error) {
 // SessionConflict is one name of a session (supervise.Hold) that claims of a project record without
 // holding it: a name the table holds for no claim (Holder empty), or one it holds for another claim,
 // Holder. Claims is every claim not holding it whose current session records it, which the daemon
-// suspends at boot; Abandoned is every claim not holding it that records it only in the session it
-// last abandoned, which nothing resumes or enrolls, so the boot suspends none of them. Unholdable
+// fails at boot; Abandoned is every claim not holding it that records it only in the session it
+// last abandoned, which nothing resumes or enrolls, so the boot fails none of them. Unholdable
 // marks a name no row can hold (supervise.UnholdableNames: longer than claim.MaxSessionNameBytes,
 // or a session file that is not a clean path), which only a daemon from before the hold recorded:
 // Holder is empty, as for a name held for no claim, and Claims is every claim whose current session
@@ -300,7 +300,7 @@ const conflictHoldersQuery = `select r.kind, r.name, h.claim
 // daemon from before the hold let a claim record; and one no row can hold (Unholdable), which such
 // a daemon recorded past the bound or as a path that is not clean. A name no row holds and a row
 // could is not one, since HoldRecordedSessions holds it first. The daemon logs each at boot and
-// suspends the claims whose current session records it, for an operator to settle by hand (the
+// fails the claims whose current session records it, for an operator to settle by hand (the
 // claim_sessions migration gives the steps).
 //
 // It is two reads whatever the project's size: the claims, and the holders of the names they

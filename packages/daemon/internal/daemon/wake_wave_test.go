@@ -1549,12 +1549,11 @@ func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 	testwait.Eventually(t, "the suspend row to finish with the claim whose wake waited", func() bool {
 		return outboxRows(t, tree.pool) == 0
 	})
-	if c := machine.Claim(); c.State != supervise.StateSuspended || c.SuspensionHeld {
-		t.Fatalf("the claim whose wake waited is %s with suspensionHeld %v, want %s with nothing held",
-			c.State, c.SuspensionHeld, supervise.StateSuspended)
+	if c := machine.Claim(); c.State != supervise.StateQueued {
+		t.Fatalf("the claim whose wake waited is %s, want %s", c.State, supervise.StateQueued)
 	}
 	if still := machine.View().WakeWaiting; still != nil {
-		t.Fatalf("the pacing holds %+v over the suspended claim, want the wake gone with the suspension", *still)
+		t.Fatalf("the pacing holds %+v over the queued claim, want the wake gone with the end", *still)
 	}
 
 	// The moment the wake would have had: its place went with the suspension, so the turn the
@@ -1564,8 +1563,8 @@ func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 	if fired := tree.clock.fire(wake.At.Sub(reservedAt)); fired != 1 {
 		t.Fatalf("%d timers fired at the turn the dropped wake held, want the pacer's own turn alone: the suspension gave the wake's place up", fired)
 	}
-	if c := machine.Claim(); c.State != supervise.StateSuspended {
-		t.Fatalf("the suspended claim is %s at the turn its wake held, want it left %s", c.State, supervise.StateSuspended)
+	if c := machine.Claim(); c.State != supervise.StateQueued {
+		t.Fatalf("the suspended claim is %s at the turn its wake held, want it left %s", c.State, supervise.StateQueued)
 	}
 	if spawned := spawnedRoles(tree.rt); len(spawned) != 0 {
 		t.Fatalf("the runtime launched %v at the suspended claim's turn, want nothing", spawned)

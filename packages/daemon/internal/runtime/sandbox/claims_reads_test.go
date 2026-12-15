@@ -28,7 +28,7 @@ func retiredElsewhere() []supervise.Claim {
 		issue := fmt.Sprintf("LEGION-%d", 1000+n/5)
 		claims = append(claims, supervise.Claim{
 			Token: claim.Token(fmt.Sprintf("legion-legion-legion-%d-%s", 1000+n/5, roles[n%5])), Project: testProject,
-			Tree: fmt.Sprintf("LEGION-%d", 1000+n/20*4), Issue: issue, Role: roles[n%5], State: supervise.StateRetired,
+			Tree: fmt.Sprintf("LEGION-%d", 1000+n/20*4), Issue: issue, Role: roles[n%5], State: supervise.StateQueued,
 		})
 	}
 	return claims
@@ -104,7 +104,7 @@ func TestTheGitHubRefreshLetsARetiredClaimDecideItsSlotsApp(t *testing.T) {
 	g.store.claims = append(g.store.claims, retiredElsewhere()...)
 	g.store.claims = append(g.store.claims, supervise.Claim{
 		Token: implementerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester,
-		State: supervise.StateRetired, Generation: 3,
+		State: supervise.StateQueued, Generation: 3,
 	})
 	g.store.mu.Unlock()
 	editSecret(g, roleSecretName(name, claim.RoleImplementer), func(s *corev1.Secret) {
@@ -178,9 +178,9 @@ func TestTheVolumeReapGuardReadsOnlyItsIssuesClaims(t *testing.T) {
 	g.store.mu.Lock()
 	g.store.claims = append(retiredElsewhere(),
 		supervise.Claim{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester,
-			State: supervise.StateRetired, Session: "ses-tester"},
+			State: supervise.StateQueued, Session: "ses-tester"},
 		supervise.Claim{Token: claim.Token("legion-legion-long-implementer"), Project: testProject, Tree: longIssue, Issue: longIssue,
-			Role: claim.RoleImplementer, State: supervise.StateSuspended, Session: "ses-long"},
+			Role: claim.RoleImplementer, State: supervise.StateQueued, Session: "ses-long"},
 		supervise.Claim{Token: controller, Project: testProject, Role: claim.RoleController, State: supervise.StateIdle, Session: "ses-controller"})
 	g.store.mu.Unlock()
 	volume := func(labels map[string]string, issue string) *sandbox {

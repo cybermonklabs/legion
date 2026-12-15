@@ -145,23 +145,21 @@ func init() {
 // agentActionStates is every value of the agent actions' `state` (AgentActionResponse,
 // AnswerAgentAction): the claim view's states, recorded at agentActionsContract, the
 // contract the answer arrived at with its four routes, since no reader below it parses that
-// answer at all.
+// answer at all. `suspended` is literal: no claim is suspended any more, and its readers still
+// admit the word.
 var agentActionStates = valuesFrom(agentActionsContract,
 	supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
 	supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
-	supervise.StateWorking, supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed,
+	supervise.StateWorking, supervise.StateIdle, supervise.ClaimState("suspended"), supervise.StateFailed,
 	supervise.StateRetired)
 
-// suspendSources is every source a suspension can be recorded under (supervise.SuspendSource),
-// which the agent actions' `suspendedBy` and `suspensionHeldBy` share. Both arrived with that
-// answer at agentActionsContract, so the list is recorded there whole, `controller` among it. It
-// names each constant rather than reading a roster, as failureCauses does its causes, because a
-// source added later arrives at its own contract. `operator` and `controller` are literal: the
-// suspension-removed entry took both sources, and a reader of every contract since this one
-// admits them.
+// suspendSources is every source a suspension could be recorded under, which the agent actions'
+// `suspendedBy` and `suspensionHeldBy` shared. Both arrived with that answer at
+// agentActionsContract, so the list is recorded there whole. Every value is literal: the
+// claim-suspension-removed entry took both keys off the answer and no claim is suspended any
+// more, and the readers of the contracts below it still admit the six words.
 var suspendSources = valuesFrom(agentActionsContract,
-	supervise.SuspendedByUnknown, supervise.SuspendSource("operator"), supervise.SuspendSource("controller"),
-	supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendSource("released"))
+	"unknown", "operator", "controller", "daemon", "exit", "released")
 
 const AnswerAgentAction AnswerID = "agent-action"
 

@@ -78,12 +78,13 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // the pod nor cancels the release.
 //
 // A kept role message, a row the daemon publishes with keep and no source session, whose claim
-// the issue does not have, or whose claim failed, was retired or was suspended
-// (heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for). Such a claim
-// comes back only by a start, an operator's task, a retry, or a fresh session, each bringing a pod
-// of its own, so a release under the row loses it nothing: the row waits on and ends undelivered
-// once its hour has passed, as its executor ends it (the daemon's keptRoleMessageEnded). A claim
-// that runs or is starting holds the pod, since its session is in this pod or coming to it.
+// the issue does not have, or whose claim is queued (its session ended or its launch not begun),
+// failed or was retired (heldMessageForNoClaimThisPodAnswers, which says which claim each such row
+// is for). Such a claim comes back only by a start, an operator's task, a retry, or a fresh session,
+// each bringing a pod of its own, so a release under the row loses it nothing: the row waits on and
+// ends undelivered once its hour has passed, as its executor ends it (the daemon's
+// keptRoleMessageEnded). A claim that runs or is launching holds the pod, since its session is in
+// this pod or coming to it.
 //
 // Both reads take this one rule, so the rule that holds a pod and the rule that cancels its
 // release never disagree.
@@ -125,7 +126,7 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
 		and c.token = coalesce(outbox.payload->>'claim',
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
-		and c.state not in ('suspended', 'failed', 'retired'))`
+		and c.state not in ('queued', 'failed', 'retired'))`
 
 // retroHoldsPod is the predicate, over an issue row aliased i, of a pod a retro Legion runs after
 // a close holds (pods.IdleView.RetroHolds, pods.Standing.RetroHolds): a retro after the close of
@@ -237,8 +238,8 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 }
 
 // UnownedPods is every issue of project whose pod no role can use, in key order: one that holds
-// at least one claim, holds no claim whose state is outside ('failed', 'retired', 'suspended')
-// — no live claim, that is — and whose own row and whose tree root's row both still stand in
+// at least one claim, holds no claim whose state is outside ('queued', 'failed', 'retired')
+// — no live claim, that is (pods.IdleClaim.Live) — and whose own row and whose tree root's row both still stand in
 // the workflow, or whose pod an open production check or a retro after a close holds, which the
 // pod gate reads as the workflow's to release too. It is the candidate list of the release of a
 // pod no claim owns (workflow.UnownedPodRelease). Such a pod holds its reservation (2 CPU and 8 GiB
@@ -274,7 +275,7 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // whose open check the gate counts: one in verifying, or one out of the workflow by its phase or
 // its status (pods.InWorkflowNotLingering). An issue running again with an earlier run's check
 // still open is the live part's while its tree runs, and no candidate under a linger: the root's
-// close that began the linger suspended it, since a member that runs again is never spared
+// close that began the linger ended it, since a member that runs again is never spared
 // (workflow's beginLinger). The statement is the union
 // of three parts, so that each keeps the index that serves it. The partial index issues_live
 // (migrations/0062_live_issue_reads.up.sql) serves the issue rows of the live part: its
@@ -324,7 +325,7 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 // issue that holds at least one claim and no live one (UnownedPods).
 const unownedClaims = `exists (select 1 from claims c where c.issue = i.key and c.project = $3)
 	and not exists (select 1 from claims c where c.issue = i.key and c.project = $3
-		and c.state not in ('failed', 'retired', 'suspended'))`
+		and c.state not in ('queued', 'failed', 'retired'))`
 
 // LeftPods is every child issue of project that has left the workflow while its tree runs on —
 // its phase done and its status one outOfWorkflow names, under a tree root that is in the

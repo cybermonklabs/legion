@@ -660,9 +660,9 @@ func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 	// The claim is in the turn the last send started, as a claim climbing the ladder is; the
 	// fresh session the controller asks for comes between turns, which is where this one is.
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
-	h.must(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for", By: SuspendedByDaemon})
+	h.must(RequestEnd{Claim: testToken, Reason: "a fresh session was asked for"})
 
-	h.must(RequestForgetSession{Claim: testToken, Session: session, By: AskedByOperator})
+	h.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
 
 	if got := h.claim().ProviderErrorRun; got != 0 {
 		t.Errorf("the run of provider errors is %d after the session was forgotten, want 0", got)

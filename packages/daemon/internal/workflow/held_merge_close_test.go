@@ -395,7 +395,7 @@ func TestTheChildsOwnArchitectsDoneLeavesAStoppedMergedChildWhereItStands(t *tes
 	t.Parallel()
 	rig := stoppedMergedChild(t, stoppedBeforeItsFirstStep)
 	// seedArchitectClaimIn records the claim under the session ses.
-	seedArchitectClaimIn(t, rig.pool, waitRoot, waitChild, waitGeneration, supervise.StateWorking, "")
+	seedArchitectClaimIn(t, rig.pool, waitRoot, waitChild, waitGeneration, supervise.StateWorking)
 	doneBy(rig, "ses")
 	staysStopped(rig, "its own architect's done")
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskStopped, record.TaskPlace{})

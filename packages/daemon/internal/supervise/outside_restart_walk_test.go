@@ -824,13 +824,13 @@ func (w *outsideWalk) suspend() {
 	w.ending = true
 	w.step("a daemon suspension", func() error {
 		h := w.h
-		err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
+		err := h.handle(RequestEnd{Claim: h.token})
 		switch {
-		case errors.Is(err, ErrSuspendHeld):
+		case errors.Is(err, ErrInTurn):
 			w.held++
 			w.ending = false
 			return nil
-		case h.claim().State == StateSuspended:
+		case h.claim().State == StateQueued:
 			w.suspended++
 			w.alive = false
 		}
@@ -1032,16 +1032,16 @@ func (w *outsideWalk) replay() {
 // gives it (advanceToTurn).
 func (w *outsideWalk) relaunch() {
 	h := w.h
-	if c := h.claim(); c.Generation == w.generation && c.State != StateSuspended {
+	if c := h.claim(); c.Generation == w.generation && c.State != StateQueued {
 		if waiting := h.m.View().WakeWaiting; waiting == nil || waiting.Kind != WakeLaunch {
 			w.fail("the claim waits for %+v, want its relaunch waiting its turn", waiting)
 		}
 		w.ending = true
 		w.step("the relaunch's turn", func() error { h.advanceToTurn(h.m); return nil })
 	}
-	if h.claim().State == StateSuspended {
+	if h.claim().State == StateQueued {
 		w.step("a RequestResume asked by the operator", func() error {
-			return h.handle(RequestResume{Claim: h.token, By: AskedByOperator})
+			return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 		})
 		if h.m.View().WakeWaiting != nil {
 			w.step("the resumed launch's turn", func() error { h.advanceToTurn(h.m); return nil })

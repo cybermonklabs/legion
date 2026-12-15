@@ -717,7 +717,7 @@ func (r *upgradeRun) stands(s *upgradeStep) {
 				time.Since(began).Round(time.Second), pods, r.pod1.UID, r.images[0])
 		}
 		listed := r.listed(r.implementer)
-		if state, _ := listed["state"].(string); state == string(supervise.StateSuspended) || state == string(supervise.StateFailed) {
+		if state, _ := listed["state"].(string); state == string(supervise.StateQueued) || state == string(supervise.StateFailed) {
 			s.fail("%s after the upgrade the daemon lists the implementer %s, where it stays in its pod",
 				time.Since(began).Round(time.Second), upgradeClaimLine(listed))
 		}
@@ -738,7 +738,7 @@ func (r *upgradeRun) stands(s *upgradeStep) {
 		s.await(3*time.Minute, "the operator's suspension of the implementer", func() (bool, string) {
 			listed := r.listed(r.implementer)
 			state, _ := listed["state"].(string)
-			return state == string(supervise.StateSuspended), upgradeClaimLine(listed)
+			return state == string(supervise.StateQueued), upgradeClaimLine(listed)
 		})
 		r.operator(s, "forget-session", api.ForgetSessionRequest{Session: r.session})
 		r.operator(s, "resume", nil)

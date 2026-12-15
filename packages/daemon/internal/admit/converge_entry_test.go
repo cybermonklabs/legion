@@ -45,11 +45,10 @@ type convergeRow struct {
 	lingers bool
 	// unslotted leaves the member holding none of the cap's slots.
 	unslotted bool
-	// claimed records a claim of the role, in state and suspended by suspendedBy. A row without
+	// claimed records a claim of the role, in state. A row without
 	// one is a role the daemon holds no claim of at all, which was given nothing.
-	claimed     bool
-	state       supervise.ClaimState
-	suspendedBy supervise.SuspendSource
+	claimed bool
+	state   supervise.ClaimState
 	// given is the entry the claim was last queued a task of (record.RoleClaim.GivenEntry).
 	given int64
 	// holdsTask gives the claim a confirmed delivery of the member's own generation and phase:
@@ -91,9 +90,9 @@ func convergeRows() []convergeRow {
 			name: "a retired claim", root: "LEGION-920", key: "LEGION-921", stands: phase.Testing,
 			flipRoot: "LEGION-922", flipKey: "LEGION-923",
 			flip: func(r *convergeRow) {
-				r.state, r.suspendedBy, r.started = supervise.StateSuspended, supervise.SuspendedByDaemon, true
+				r.state, r.started = supervise.StateQueued, true
 			},
-			claimed: true, state: supervise.StateRetired, given: seededEntry - 1,
+			claimed: true, state: supervise.StateQueued, given: seededEntry - 1,
 			why: "this row changes the claim's state alone, to the one a stop leaves: starting the phase again would hand the operator back the worker they stopped",
 		},
 		{
@@ -196,7 +195,7 @@ func seedConvergeRow(t *testing.T, pool *pgxpool.Pool, row convergeRow) {
 		t.Fatalf("claim token of the %s of %s: %v", role, row.key, err)
 	}
 	if row.claimed {
-		if seeded := putWorkerClaim(t, pool, row.root, row.key, role, convergeGeneration, row.state, row.suspendedBy); seeded != token {
+		if seeded := putWorkerClaim(t, pool, row.root, row.key, role, convergeGeneration, row.state); seeded != token {
 			t.Fatalf("the claim of the %s of %s is %s, want the %s its phases row names", role, row.key, seeded, token)
 		}
 		if row.given != 0 {

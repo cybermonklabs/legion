@@ -299,7 +299,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/operator/claims/{token}/stop":           {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/retry":          {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/compact":        {none: noRequester},
-		"POST /legion/v1/operator/claims/{token}/forget-session": {none: noRequester},
+		"POST /legion/v1/operator/claims/{token}/forget-session": {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/operator/claims/{token}/release-names":  {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/close":          {none: noRequester},
 		"POST /legion/v1/operator/intake/replay":                 {none: noRequester},

@@ -519,7 +519,7 @@ func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 			s.claim("working", 1, 0)
 			s.enqueue("suspend", 0)
 		}, want: 0},
-		{name: "a suspended claim serving the generation", setup: func(s seed) { s.claim("suspended", 1, 7) }, want: 1},
+		{name: "a queued claim serving the generation", setup: func(s seed) { s.claim("queued", 1, 7) }, want: 1},
 		{name: "a failed claim serving the generation", setup: func(s seed) { s.claim("failed", 1, 7) }, want: 1},
 		{name: "a launch-uncertain claim holding the phase's task", setup: func(s seed) {
 			s.claim("launch_uncertain", 1, 7)
@@ -546,8 +546,8 @@ func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 			s.claim("retired", 1, 7)
 			s.pending(1, phase.Testing)
 		}, want: 1},
-		{name: "a suspended claim holding the phase's task", setup: func(s seed) {
-			s.claim("suspended", 1, 7)
+		{name: "a queued claim on its kept session holding the phase's task", setup: func(s seed) {
+			s.claim("queued", 1, 7)
 			s.pending(1, phase.Testing)
 		}, want: 1},
 		{name: "a queued claim holding the phase's task", setup: func(s seed) {

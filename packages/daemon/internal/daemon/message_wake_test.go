@@ -92,8 +92,8 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	c := liveClaim(r.issue, token, r.sup.deps.PluginContract)
 	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", issue, issue, claim.RoleImplementer
 	c.State, c.ServingGeneration = state, 1
-	if state == supervise.StateSuspended {
-		c.Locator, c.SuspendedBy = nil, supervise.SuspendedByExit
+	if state == supervise.StateQueued {
+		c.Locator = nil
 	} else if state == supervise.StateQueued || state == supervise.StateLaunching {
 		c.Locator = nil
 	}
@@ -107,7 +107,7 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 // (runStart), which resumes it by rule: a paced launch that waits in the queue its class names.
 func (r *priorityWakeRig) start(kind string) supervise.Claim {
 	r.t.Helper()
-	c := r.seed(supervise.StateSuspended)
+	c := r.seed(supervise.StateQueued)
 	r.runStart(c, kind)
 	return c
 }
@@ -326,7 +326,7 @@ func TestARestartKeepsTheMessageMark(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
 	older := r.start(pods.WakeChecks)
-	message := r.seed(supervise.StateSuspended)
+	message := r.seed(supervise.StateQueued)
 	r.runStart(message, pods.WakeRoleMessage)
 	r.restart(older.Token, message.Token)
 }

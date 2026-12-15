@@ -295,7 +295,6 @@ func (m *Machine) rereadWait() error {
 func (m *Machine) giveBackHeld() {
 	m.disarmAll()
 	m.wake, m.relaunch = nil, nil
-	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint, m.pluginRelaunch = nil, nil, nil
 	m.forgetSend()
 	m.forgetOutstanding()
@@ -359,9 +358,9 @@ func (m *Machine) giveBackHeld() {
 //     none of the row's (build).
 //   - previous, stopUnconfirmed: a process this daemon let go still runs in this runtime, which a
 //     restart has none of; but a previous the row records is the claim's process again, and is
-//     cleared with the mark of its stop. That is the process a suspension of a live process or a
+//     cleared with the mark of its stop. That is the process an end of a live process or a
 //     stop or a close stopped or released before its record, where the store then refused that
-//     record (suspendNow, end): the rebuilt claim records it as the row does, and the next
+//     record (endNow, end): the rebuilt claim records it as the row does, and the next
 //     observation finds it gone and recovers it as a daemon start over the same row would.
 //   - registration, registrationRefused, identity, enrollmentSent, helloKey: kept where the row
 //     records the process each is for, since that process's shim sends this daemon no second
@@ -379,10 +378,10 @@ func (m *Machine) giveBackHeld() {
 // does not — a start whose locator write was refused — is stopped, and it becomes the process the
 // claim last ran (previous): no row names it, and in this daemon's run no orphan sweep stops it. A
 // stop the runtime refuses is logged at Error and leaves stopUnconfirmed set. A process a refused
-// decision let go after the runtime stopped it, which the row still records (suspendNow, end), is
+// decision let go after the runtime stopped it, which the row still records (endNow, end), is
 // no such process: memory's claim records none any more, so it is not stopped again. And a row that
-// names a launch no process carries (Claim.UnfinishedLaunch) — a live state with no process, or a
-// released launch, the two shapes a daemon start repairs as unfinished — is left to be launched
+// names a launch no process carries (Claim.UnfinishedLaunch) — a live state with no process, the
+// shape a daemon start repairs as unfinished — is left to be launched
 // again at the probe interval (relaunchLater), uncharged and paced, since nothing else would
 // relaunch it; the launch's first step is its own claim write (writeTry), so a store that refuses
 // every write starts no process.

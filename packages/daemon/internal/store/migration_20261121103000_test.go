@@ -130,9 +130,8 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "acme", Tree: issue.Key, Issue: issue.Key,
-		Role: claim.RoleImplementer, Generation: 1, TreeEpoch: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
-		t.Fatalf("record the suspended claim: %v", err)
+		Role: claim.RoleImplementer, Generation: 1, TreeEpoch: 1, State: supervise.StateQueued}); err != nil {
+		t.Fatalf("record the queued claim: %v", err)
 	}
 
 	const notices = `select payload->>'kind' || case when payload ? 'slots' then ' with slots' else '' end from outbox

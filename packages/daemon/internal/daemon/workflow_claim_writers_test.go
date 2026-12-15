@@ -92,7 +92,7 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 	}
 	stopped, _ := sup.Machine(worker)
 	untouched, _ := sup.Machine(other)
-	if got := stopped.Claim().State; got != supervise.StateSuspended {
+	if got := stopped.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("the agent that ran the stopped step = %s, want suspended", got)
 	}
 	if got := untouched.Claim().State; got != supervise.StateReady {

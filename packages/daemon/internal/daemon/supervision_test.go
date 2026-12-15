@@ -1092,7 +1092,7 @@ func TestRunPrunesTheSecretFilesOfClaimsWithNoProcess(t *testing.T) {
 	})
 	putClaim(t, cfg, supervise.Claim{
 		Token: suspended, Project: project, Tree: "LEGION-2", Issue: "LEGION-2", Role: claim.RoleArchitect, Generation: 1,
-		State: supervise.StateSuspended, Session: "ses_suspended", SessionFile: "/sessions/suspended.jsonl",
+		State: supervise.StateQueued, Session: "ses_suspended", SessionFile: "/sessions/suspended.jsonl",
 	})
 	secrets := filepath.Join(cfg.StateDir, "secrets")
 	for _, name := range []string{string(live), string(live) + "-envoy_token", string(live) + "-nats_nkey_seed", string(suspended), string(suspended) + "-envoy_token", string(suspended) + "-nats_nkey_seed", "left-by-a-crash"} {
@@ -1234,7 +1234,7 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
 	for token, want := range map[claim.Token]supervise.ClaimState{
-		root: supervise.StateSuspended, failed: supervise.StateFailed,
+		root: supervise.StateQueued, failed: supervise.StateFailed,
 		retired: supervise.StateRetired,
 	} {
 		if c := d.claim(token); c.State != string(want) || c.Locator != nil {

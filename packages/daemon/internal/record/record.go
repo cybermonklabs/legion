@@ -417,7 +417,7 @@ type Issue struct {
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
 	MembersOwed bool
 	// TreeGeneration is the tree's run, read on a tree root: what fences each member's idle
-	// release, its suspension and its design-news credits, and the run of the tree's architect.
+	// release, the end of its sessions and its design-news credits, and the run of the tree's architect.
 	// A root's next change raises the root's Generation and leaves it, so the members and the
 	// tree's architect run on. Only a rerun of the whole tree raises it (ClearTreeGeneration). A
 	// record starts at its own generation where it gives none, and it is read through TreeRun,
@@ -4168,7 +4168,7 @@ type Store interface {
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
 	// the tree, and whether it holds one. It reads the claim in any state, as SessionClaimsTree
-	// does: a suspended architect's session is still the session of its claim, and a write in
+	// does: a queued architect's session is still the session of its claim, and a write in
 	// Dispatch names that session.
 	ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error)
 	// SessionOfTree says whether a claim of the tree recorded the agent session: as its session now,
@@ -5413,7 +5413,7 @@ type QueuedSupervise struct {
 }
 
 // RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what
-// last failed it (failure_cause), the tree it is in, who suspended it while it is suspended, the
+// last failed it (failure_cause), the tree it is in, the
 // newest start the outbox ran against it (last_start_row), the update round it is in
 // (update_round), the write mark its retirement took (retired_at_write_mark), the phase entry
 // it was last given work of (given_entry), the moment its agent last said it was ready
@@ -5441,7 +5441,6 @@ type RoleClaim struct {
 	Session        string
 	CompletedPhase supervise.PhaseCompletion
 	WorkRevision   supervise.WorkRevision
-	SuspendedBy    supervise.SuspendSource
 	LastStartRow   int64
 	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod
 	// or its own plugin round (supervise.Claim.UpdateRound). A rule over a run reads it to tell
@@ -5538,6 +5537,10 @@ type RoleClaim struct {
 	ServingCheckLook supervise.CheckLook
 	Pending          *supervise.Delivery
 }
+
+// RunsNothing is whether the claim has no process of its own, running or coming up: queued,
+// failed or retired (supervise.Claim.RunsNothing, read off the state alone).
+func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.State) }
 
 // GivenEntryOf is the entry of role's last task the claim was queued (supervise.GivenEntryOf):
 // GivenEntry for the claim's own role, and what RoleEntries records of any other, 0 for a role

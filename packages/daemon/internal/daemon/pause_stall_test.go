@@ -15,14 +15,14 @@ import (
 // leaves it alone — no relaunch, no report from its machine, and no notice to its owner.
 //
 // Two guards keep it so: the sweep posts the backstop only over a claim in StateWorking
-// (backstopStalledTurns), and the machine's table ignores the backstop over a suspended claim
+// (backstopStalledTurns), and the machine's table ignores the backstop over a queued claim
 // (supervise's onStallBackstop rows). The negative control undoes both: the backstop then ends
 // the stopped agent's "turn", brings its session back and tells its owner a worker-stalled notice.
 func TestTheStallBackstopTellsNobodyOfAnAgentThePauseStopped(t *testing.T) {
 	t.Parallel()
 	rig := newBackstopRig(t)
 	stopped := rig.claim(claim.RoleImplementer, "LEGION-218", backstopBound+time.Hour, true)
-	stopped.State, stopped.SuspendedBy, stopped.Locator = supervise.StateSuspended, supervise.SuspendedByDaemon, nil
+	stopped.State, stopped.Locator = supervise.StateQueued, nil
 	claims := rig.supervising(stopped)
 
 	rig.sweep(claims)
@@ -39,8 +39,8 @@ func TestTheStallBackstopTellsNobodyOfAnAgentThePauseStopped(t *testing.T) {
 	}
 }
 
-// A round over a pod whose one role a project's pause stopped (suspended by the daemon, its
-// process let go) is no stalled round: past its bound it tells nobody — neither the controller nor
+// A round over a pod whose one role a project's pause stopped (its session ended, its process let
+// go) is no stalled round: past its bound it tells nobody — neither the controller nor
 // an architect — because the pause stopped the role on purpose and holds every round until its
 // resume (podlessRound, roundClock.held).
 //
@@ -56,11 +56,11 @@ func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 
 	pause := openLegionPause(t, rig.pool, podUpdateStart.Add(time.Minute))
 	flag.id.Store(pause)
-	rig.handle(claim.RoleImplementer, supervise.RequestSuspend{
-		Claim: rig.tokens[claim.RoleImplementer], By: supervise.SuspendedByDaemon, Pause: pause, Reason: "the project is paused",
+	rig.handle(claim.RoleImplementer, supervise.RequestEnd{
+		Claim: rig.tokens[claim.RoleImplementer], Pause: pause, Reason: "the project is paused",
 	})
 	rig.awaitClaim(claim.RoleImplementer, "the pause's stop to let its process go", func(c supervise.Claim) bool {
-		return c.State == supervise.StateSuspended && c.Locator == nil
+		return c.State == supervise.StateQueued && c.Locator == nil
 	})
 
 	rig.clockAt(podUpdateBound.Add(time.Hour))

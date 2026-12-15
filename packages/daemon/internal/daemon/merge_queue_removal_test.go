@@ -172,23 +172,23 @@ const dequeueRetry = 20 * time.Millisecond
 func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	t.Parallel()
 	rig := newDequeueRig(t)
-	resumed := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
-	merged := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
-	implementing := rig.seed(t, phase.Implementing, supervise.StateSuspended, false)
-	moved := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
-	unread := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
-	leaves := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
+	resumed := rig.seed(t, phase.Merging, supervise.StateQueued, false)
+	merged := rig.seed(t, phase.Merging, supervise.StateQueued, false)
+	implementing := rig.seed(t, phase.Implementing, supervise.StateQueued, false)
+	moved := rig.seed(t, phase.Merging, supervise.StateQueued, false)
+	unread := rig.seed(t, phase.Merging, supervise.StateQueued, false)
+	leaves := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	retired := rig.seed(t, phase.Merging, supervise.StateRetired, false)
 	failed := rig.seed(t, phase.Merging, supervise.StateFailed, true)
-	gated := rig.seed(t, phase.Merging, supervise.StateSuspended, true)
+	gated := rig.seed(t, phase.Merging, supervise.StateQueued, true)
 	lingering := rig.seedUnderSecondRoot(t, true)
-	closed := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
+	closed := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	lingersLater := rig.seedUnderSecondRoot(t, false)
-	closedLater := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
-	outOfWorkflow := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
-	mergedRecord := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
-	renumbered := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
-	owed := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
+	closedLater := rig.seed(t, phase.Merging, supervise.StateQueued, false)
+	outOfWorkflow := rig.seed(t, phase.Merging, supervise.StateQueued, false)
+	mergedRecord := rig.seed(t, phase.Merging, supervise.StateQueued, false)
+	renumbered := rig.seed(t, phase.Merging, supervise.StateQueued, false)
+	owed := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	rig.oweNews(t, owed)
 	rig.boot(t)
 
@@ -524,9 +524,9 @@ func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.Cla
 	claims := []supervise.Claim{r.claim(t, key, claim.RoleMerger, merger)}
 	issue.merger = claims[0].Token
 	issue.topic = notify.RoleTopicPrefix + string(issue.merger)
-	issue.resumedByBoot = stands == phase.Merging && merger == supervise.StateSuspended && !gateClosed
+	issue.resumedByBoot = stands == phase.Merging && merger == supervise.StateQueued && !gateClosed
 	if stands == phase.Implementing {
-		claims = append(claims, r.claim(t, key, claim.RoleImplementer, supervise.StateSuspended))
+		claims = append(claims, r.claim(t, key, claim.RoleImplementer, supervise.StateQueued))
 	}
 	seedWorkflowTree(t, r.cfg.PostgresDSN, r.project, startedAgainIssue(r.cfg, key, key, stands), claims...)
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -560,7 +560,7 @@ func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIs
 	key := r.cfg.Project + "-" + strconv.Itoa(index)
 	rootKey := r.cfg.Project + "-" + strconv.Itoa(100+index)
 	issue := dequeueIssue{key: key, number: 300 + index, head: dequeueHead(300 + index)}
-	merger := r.claim(t, key, claim.RoleMerger, supervise.StateSuspended)
+	merger := r.claim(t, key, claim.RoleMerger, supervise.StateQueued)
 	merger.Tree = rootKey
 	issue.merger = merger.Token
 	issue.topic = notify.RoleTopicPrefix + string(issue.merger)
@@ -710,8 +710,7 @@ func (r *dequeueRig) claim(t *testing.T, key string, role claim.Role, state supe
 	}
 	held := supervise.Claim{Token: token, Project: r.project, Tree: key, Issue: key, Role: role, Generation: 1, ServingGeneration: 1,
 		State: state, Session: "ses_" + string(role) + "_" + key, SessionFile: filepath.Join(r.cfg.StateDir, key+"-"+string(role)+".jsonl")}
-	if state == supervise.StateSuspended {
-		held.SuspendedBy = supervise.SuspendedByDaemon
+	if state == supervise.StateQueued {
 	}
 	return held
 }

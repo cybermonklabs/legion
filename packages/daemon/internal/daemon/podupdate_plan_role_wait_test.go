@@ -147,7 +147,7 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 		{"by claim", readyWorker(claim.RoleImplementer), func(r *podUpdateRig) { r.driftsBy(image) }},
 		// The implementer is suspended and records no pod, so the boot's reading is the issue's
 		// (podlessBootReading).
-		{"by issue", suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon), func(r *podUpdateRig) {
+		{"by issue", queuedRole(claim.RoleImplementer), func(r *podUpdateRig) {
 			r.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			r.rt.ScriptIssuePodDrift(podUpdateIssue, image)
 		}},

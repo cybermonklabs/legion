@@ -137,7 +137,7 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 		// A second claim, so the line the teardown writes has more than one state to name: the
 		// architect the daemon suspended beside the implementer whose launch budget ran out.
 		// Neither can take a turn, which is the case the line states.
-		rig.suspendedArchitect(t)
+		rig.queuedArchitect(t)
 		logs, log := watchedLog()
 		rig.runner.log = log
 		began := time.Now().UTC()
@@ -188,7 +188,7 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 			t.Fatalf("the rig's runtime holds no Sandbox name for %s, so the line has none to carry", rig.issue.Key)
 		}
 		states := store.ClaimStates{
-			{Role: claim.RoleArchitect, State: supervise.StateSuspended},
+			{Role: claim.RoleArchitect, State: supervise.StateQueued},
 			{Role: claim.RoleImplementer, State: supervise.StateFailed},
 		}
 		for _, want := range []string{"issue=" + rig.issue.Key, "sandbox=" + sandbox, states.String()} {

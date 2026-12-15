@@ -314,7 +314,7 @@ func linkReason(waitsOn []string) string {
 // The tree is this arm's own term: running is the roots whose trees run (record.RunningRoots,
 // over record.TreeRuns), and nothing of a tree that does not run is being worked on, whatever
 // phase its members stand in. A root a person parked is the shape that proves it: its linger
-// suspends every claim of its members while their Dispatch status stands, so the record holds
+// ends every claim's session of its members while their Dispatch status stands, so the record holds
 // them in the workflow (record.InWorkflow) and whyStates reads them, and nothing of them runs
 // again until the root is admitted afresh. A parked member that reaches this arm reads
 // `unlisted` with its held word's sentence because its tree does not run. Parking returns every

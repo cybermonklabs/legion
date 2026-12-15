@@ -218,16 +218,14 @@ type EndedWork struct {
 	// one, which is a turn the stream showed begin, one an earlier daemon's process was in, or
 	// one the agent's busy answer said it was in (recordBusyTurn). A claim working for nothing
 	// that runs is in no turn (endState): one whose compaction has no turn under it (compactStart
-	// puts the claim in working in no turn), and one whose held suspension runs at the end of its
-	// turn or its compaction (suspendHeldAtEnd). TaskTurn is whether the pending task's turn was
+	// puts the claim in working in no turn). TaskTurn is whether the pending task's turn was
 	// cut off: the decision that let the process go took the task back from it (interrupted,
 	// Machine.cutTurnOf), whatever the claim's state, or a turn was running and had confirmed the
 	// task. So TaskTurn can stand without Turn: a turn that ended while its prompt's result was
 	// still to come leaves the claim idle with the task confirmed, and a death, a displacement, a
 	// repoint, a stale-plugin relaunch or a paced wake's turn takes that task back, to be sent
 	// again as interrupted (Delivery.message). A confirmed task no decision takes back is in no
-	// turn cut off: that of the held stop at a turn's end, which settle retires, and that of an
-	// idle claim whose let-go takes nothing back (suspendNow).
+	// turn cut off: that of an idle claim whose let-go takes nothing back (endNow).
 	Turn     bool `json:"turn,omitempty"`
 	TaskTurn bool `json:"taskTurn,omitempty"`
 	// Background is whether the process's own last activity report of its launch said background
@@ -404,16 +402,16 @@ func endedPastBound(bound time.Duration) string {
 	return fmt.Sprintf("its turn stayed open longer than %s, so the daemon ended it", bound)
 }
 
-// endSuspended is a suspension's cause, naming who suspended the claim.
-func endSuspended(by SuspendSource) string { return fmt.Sprintf("it was suspended (%s)", by) }
+// endEnded is the daemon's own end of a claim's session (RequestEnd, ended).
+const endEnded = "the daemon ended its session"
 
 // keepsWakePlace is whether a let-go under cause keeps a waiting launch's position for the claim's
 // next launch (Machine.keepWakePlace): the controller's or the operator's stop (endStopped). A
-// fresh session's suspension keeps one too, by its request rather than its cause
-// (RequestSuspend.KeepsWakePlace, suspendedFor). Any other end — a daemon's park or close, a pause,
-// a retirement — keeps no position of its own: the waiting launch gives its place up, and a
-// position an earlier stop kept stays as it stands unless the pacer let out a place it returned,
-// which spends it, or the claim's next let-out or ready agent ends it (Machine.letGo).
+// fresh session keeps one too, by its request rather than its cause (freshSessionOf). Any other
+// end — the daemon's end of a session, a close, a pause, a retirement — keeps no position of its
+// own: the waiting launch gives its place up, and a position an earlier stop kept stays as it
+// stands unless the pacer let out a place it returned, which spends it, or the claim's next
+// let-out or ready agent ends it (Machine.letGo).
 func keepsWakePlace(cause string) bool {
 	return cause == endStopped
 }
@@ -472,12 +470,10 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // (compactionLostProcess), until the let-go, which a parked relaunch makes a wake's turn after the
 // death or the displacement that calls this first, a turn's start or end over the claim
 // (turnStarted, turnStartedWhileBusy, turnEnded), or a running verdict that gives it back
-// (returnDroppedCompaction); and while a held suspension runs at the end of the turn or the
-// compaction the claim was working for (suspendHeldAtEnd). The let-go there cuts off no
-// turn: the record is not Turn, its task is in no turn cut off unless the let-go's own decision
-// takes it back (above), and whether the process ran a turn is read from the state that
-// compaction or that end gives the claim back in, ready or idle. A turn Oh My Pi started under
-// the compaction (compacting.inTurn) is a turn as any other.
+// (returnDroppedCompaction). The let-go there cuts off no turn: the record is not Turn, its task is
+// in no turn cut off unless the let-go's own decision takes it back (above), and whether the
+// process ran a turn is read from the state that compaction gives the claim back in, ready or
+// idle. A turn Oh My Pi started under the compaction (compacting.inTurn) is a turn as any other.
 //
 // A record written here is new words, so a prompt that carried the sentence of the record it
 // replaces carried none of this one: the mark of such a prompt goes (Machine.carried), and only a
@@ -539,8 +535,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	// result came leaves the claim idle with the task confirmed, and a take-back from there sends
 	// it again as interrupted, behind this record's sentence (Delivery.message). Where a turn was
 	// running, a task it confirmed was in it. A confirmed task no decision takes back is in no
-	// turn cut off: the turn whose end runs a held suspension (suspendHeldAtEnd), whose task
-	// settle retires instead, and an idle claim's let-go that takes nothing back (suspendNow).
+	// turn cut off: an idle claim's let-go that takes nothing back (endNow).
 	if p := m.claim.Pending; p != nil {
 		taken := m.cutTurnOf != "" && p.ID == m.cutTurnOf
 		ended.TaskTurn = taken || (ended.Turn && !p.ConfirmedAt.IsZero())
@@ -612,8 +607,7 @@ func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime
 
 // endState is the claim's state as a let-go reads it for the turn it cuts off (recordEnd): the
 // claim's own, except for a claim stored working for nothing that runs, which reads as the state
-// it is given back in. That is the state a held suspension running at the end of the turn or the
-// compaction the claim was working for finds it in (Machine.heldStopBack); and, for a claim working
+// it is given back in: for a claim working
 // for a compaction with no turn started under it, the compaction in flight or the one a gone
 // verdict dropped with its process (Machine.compacting, Machine.lostCompaction), the state that
 // compaction took the claim from, or idle once a turn ended under it (compacting.back). A turn
@@ -623,9 +617,6 @@ func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime
 func (m *Machine) endState() ClaimState {
 	if m.claim.State != StateWorking {
 		return m.claim.State
-	}
-	if m.heldStopBack != "" {
-		return m.heldStopBack
 	}
 	run := m.compacting
 	if run == nil {

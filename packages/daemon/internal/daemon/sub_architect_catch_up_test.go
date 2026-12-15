@@ -26,11 +26,11 @@ func subArchitectCatchUp(generation, launch uint64) record.Notice {
 }
 
 // subArchitectOn creates LEGION-2's architect claim in state at launch, suspended by by.
-func subArchitectOn(t *testing.T, sup *supervisor, state supervise.ClaimState, launch uint64, by supervise.SuspendSource) {
+func subArchitectOn(t *testing.T, sup *supervisor, state supervise.ClaimState, launch uint64) {
 	t.Helper()
 	if _, _, err := sup.Create(context.Background(), supervise.Claim{
 		Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect,
-		State: state, Session: "ses_sub", Generation: launch, SuspendedBy: by,
+		State: state, Session: "ses_sub", Generation: launch,
 	}, ""); err != nil {
 		t.Fatalf("create the sub-architect's claim: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 		noticeTree(t, pool, records, false)
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 		architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-		subArchitectOn(t, sup, supervise.StateReady, 1, "")
+		subArchitectOn(t, sup, supervise.StateReady, 1)
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
 		var logged bytes.Buffer
 		publisher := &holderPublisher{}
@@ -90,13 +90,12 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 		for _, tc := range []struct {
 			name  string
 			state supervise.ClaimState
-			by    supervise.SuspendSource
 			// held is whether the catch-up still waits for the sub-architect after the ticks.
 			held bool
 		}{
 			{name: "its claim failed", state: supervise.StateFailed},
 			{name: "its claim retired", state: supervise.StateRetired},
-			{name: "its claim suspended, its issue in the workflow", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon, held: true},
+			{name: "its claim suspended, its issue in the workflow", state: supervise.StateQueued, held: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool := isolatedOutboxPool(t)
@@ -104,7 +103,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				noticeTree(t, pool, records, false)
 				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 				architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-				subArchitectOn(t, sup, tc.state, 1, tc.by)
+				subArchitectOn(t, sup, tc.state, 1)
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
 				// A later notice the root owns, written after the catch-up: the catch-up held for
 				// the child's architect holds nothing of the root's back.
@@ -136,10 +135,9 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 		for _, tc := range []struct {
 			name, status string
 			state        supervise.ClaimState
-			by           supervise.SuspendSource
 		}{
 			// A park suspends the child's architect and keeps its claim (workflow's leave).
-			{name: "parked to backlog", status: "backlog", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
+			{name: "parked to backlog", status: "backlog", state: supervise.StateQueued},
 			// A close as done retires it, its session kept for a reopen (supervise's issue close).
 			{name: "closed as done", status: "done", state: supervise.StateRetired},
 		} {
@@ -155,7 +153,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 					Parent: &root, Title: "Child", Phase: phase.Done, Generation: 1, Status: tc.status})
 				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 				architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-				subArchitectOn(t, sup, tc.state, 1, tc.by)
+				subArchitectOn(t, sup, tc.state, 1)
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
 				var logged bytes.Buffer
 				publisher := &holderPublisher{}
@@ -210,7 +208,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 					Parent: &root, Title: "Child", Phase: phase.Planning, Generation: tc.childGeneration, Status: "in_progress"})
 				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 				architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-				subArchitectOn(t, sup, supervise.StateReady, tc.launch, "")
+				subArchitectOn(t, sup, supervise.StateReady, tc.launch)
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(tc.catchUpGeneration, tc.catchUpLaunch), time.Now()))
 				var logged bytes.Buffer
 				publisher := &holderPublisher{}

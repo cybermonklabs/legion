@@ -192,8 +192,7 @@ async function agentAction(
       // restart, and naming the refusal where the agent came back owing no task and the workflow
       // refused the restart that would have handed it one.
       return jsonSuccess(await client.freshSession(request));
-    // Two of the four agent actions (stop, retry) answer the claim's state after the action, with
-    // whose suspension is over the agent.
+    // Two of the four agent actions (stop, retry) answer the claim's state after the action.
     case "stop":
       return jsonSuccess(await client.stopAgent(request));
     case "retry":
@@ -1184,7 +1183,7 @@ export function createLegionTool(deps: {
         "backlog pauses an issue: Legion saves its unpushed work, stops its agents and, once its pod goes with nothing unsaved, " +
         "gives back its slot, and a later todo brings it back where it stands, with the same agents and work. " +
         "To restart a root, set it to icebox. Use read_state on the root to check its architect and worker claims. " +
-        "Set it to todo only when all those claims are suspended, failed or retired. Read last_seq again before that write. " +
+        "Set it to todo only when all those claims are queued, failed or retired. Read last_seq again before that write. " +
         "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the icebox write. " +
         "Start the comment with 'Parked by Legion while it waits on:' and name the reason the restart cannot finish. " +
         "End the turn and check again on the next wake. " +
@@ -1243,24 +1242,21 @@ export function createLegionTool(deps: {
         "phaseNotRestarted says why nothing " +
         "restarted the agent's phase, where the agent came back owing no task and the workflow refused that restart: the " +
         "agent is running, and no work was handed to it. It names a start that waits for an admission slot, where the issue " +
-        "holds none while its phase keeps one, and the issues the issue waits on: a suspended agent runs again at once and " +
-        "only its phase's task waits, and a failed or retired agent's claim stays failed or retired, with its session " +
-        "forgotten, until the slot comes; ask for nothing more of it. It names a start refused after the session was " +
-        "forgotten, which leaves the agent's claim failed, retired or suspended with no session. It says what was refused, " +
-        "where this request stopped the agent and a step that would have started it again was refused, and the state its " +
-        "claim stands in after that: read that state " +
-        "in read_state, and ask for a fresh session again only where the claim is suspended. " +
+        "holds none while its phase keeps one, and the issues the issue waits on: a failed or retired agent's claim stays " +
+        "failed or retired, with its session left behind, until the slot comes; ask for nothing more of it. It names a start " +
+        "refused after this request let the agent go, and the state its claim stands in after that: read that state " +
+        "in read_state. " +
         "It reaches an agent whose claim is stored working and that no process stands behind: the daemon reads that agent's " +
-        "process when the request arrives, suspends the agent where it stands, and starts it again with the task its dead turn held. " +
+        "process when the request arrives, ends its session over the dead process, and starts it again in a new session " +
+        "with the task its dead turn held. " +
         "The daemon refuses it for an agent whose claim's process that read finds running " +
         "(CLAIM_IN_A_TURN; where the claim is no longer working after that read, the sentence says " +
         "so and names its state), for an agent whose session is being compacted, whose process is not read at " +
         "all (CLAIM_IN_A_TURN), for an agent whose process the runtime would not answer for, for " +
         "one whose claim records no process to read, and for one whose claim moved under the request and that a later view " +
         "finds no longer working before a second read or that a second read finds gone once more, each left exactly as the request found it " +
-        "(CLAIM_UNSETTLED; an agent whose claim moved is otherwise answered as that second read finds it), for an agent a " +
-        "suspension is held over, in whatever state the hold found it (CLAIM_IN_A_TURN where " +
-        "its claim is working, CLAIM_UNSETTLED where it is not), for an agent whose claim is between states — " +
+        "(CLAIM_UNSETTLED; an agent whose claim moved is otherwise answered as that second read finds it), for an agent " +
+        "whose claim is between states — " +
         "queued, with its launch in flight, or left working under a relaunch the " +
         "wake pacing parked (CLAIM_UNSETTLED) — and for role controller. " +
         "compact (issue, role) shortens one agent's session instead: the daemon has Oh My Pi write a text summary of the " +
@@ -1268,16 +1264,14 @@ export function createLegionTool(deps: {
         "whatever task it owes again. Try compact first for an agent whose session a provider keeps refusing, and " +
         "fresh_session for an agent whose claim no process stands behind, which compact refuses and fresh_session reaches. The answer " +
         "says whether the session was compacted and, when it was not, why; the agent is back either way. The daemon " +
-        "refuses it for an agent whose claim is suspended, failed or retired, and for one whose claim is stored working " +
+        "refuses it for an agent whose claim is queued, failed or retired, and for one whose claim is stored working " +
         "and that no process stands behind (CLAIM_NOT_RUNNING: fresh_session reaches both), for an " +
         "agent whose process the daemon reads as running (CLAIM_IN_A_TURN; where the claim is no " +
         "longer working after that read, the sentence says so and names its state), for an agent whose " +
         "session is being compacted already (CLAIM_IN_A_TURN), for an agent whose process the " +
         "runtime would not answer for, for one whose claim records no process to read, and for one " +
         "whose claim moved out of working before that read " +
-        "(CLAIM_UNSETTLED), for an agent a " +
-        "suspension is held over (CLAIM_IN_A_TURN where its claim is working, CLAIM_UNSETTLED " +
-        "where it is not), for an agent whose claim is between states — queued, with its launch in " +
+        "(CLAIM_UNSETTLED), for an agent whose claim is between states — queued, with its launch in " +
         "flight, registered and not ready yet, which fresh_session " +
         "reaches, or left working under a relaunch the wake pacing parked " +
         "(CLAIM_UNSETTLED) — for an agent whose role runs on Claude Code (CLAIM_NOT_ON_OMP) " +
@@ -1285,8 +1279,7 @@ export function createLegionTool(deps: {
         "stop and retry (issue, role), with fresh_session and compact, are the actions on an agent, " +
         "each naming one agent by its issue and role; the two " +
         "are the operator's own. Each answers " +
-        "the claim's state after it, with whose suspension is over it: suspendedBy while the claim is " +
-        "suspended, and suspensionHeld with suspensionHeldBy while a suspension waits for a turn to end. " +
+        "the claim's state after it. " +
         "stop ends the agent: the daemon stops it at once, also in a turn, which loses that turn, and " +
         "retires it with its session kept on record. Only retry, or a start of its issue's phase, runs " +
         "it again. The daemon refuses stop for a tree's root architect, which ends only with its tree: to " +
@@ -1296,9 +1289,7 @@ export function createLegionTool(deps: {
         "phase's work, and the answer can show it failed or retired until that start runs. Where that start waits " +
         "for an admission slot its issue does not hold, the answer's phaseNotRestarted says so, naming the issues " +
         "its issue waits on, and the agent stays failed or retired until the slot comes. The daemon refuses " +
-        "retry for an agent whose claim is stored working (CLAIM_IN_A_TURN) and for a suspended agent: its " +
-        "phase's next start or task resumes it, fresh_session starts it now in a new session, and stop and then " +
-        "retry start it now in the session its claim recorded. The two " +
+        "retry for an agent whose claim is stored working (CLAIM_IN_A_TURN). The two " +
         "refuse role controller as fresh_session and compact do. " +
         "Each refusal says what the claim does now and which operation reaches each state. It " +
         "names no moment to come back at: ask again later, and read the claim's state in " +

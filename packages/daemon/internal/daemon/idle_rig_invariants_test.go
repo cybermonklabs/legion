@@ -99,12 +99,12 @@ func TestTheReleaseChecksTheWorkspaceWhileTheRolesProcessIsStillRunning(t *testi
 	if checks != 1 {
 		t.Fatalf("the close read the workspace %d times, want exactly once", checks)
 	}
-	if atCheck.State == supervise.StateSuspended || atCheck.Locator == nil {
-		t.Fatalf("at the check the claim was %s by %q with locator %v; want its role process still running",
-			atCheck.State, atCheck.SuspendedBy, atCheck.Locator)
+	if atCheck.State == supervise.StateQueued || atCheck.Locator == nil {
+		t.Fatalf("at the check the claim was %s with locator %v; want its role process still running",
+			atCheck.State, atCheck.Locator)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon {
-		t.Fatalf("after the close the claim = %s by %s, want suspended by the daemon", got.State, got.SuspendedBy)
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued {
+		t.Fatalf("after the close the claim = %s, want it queued", got.State)
 	}
 	if rig.declined(t) {
 		t.Fatal("the close of a clean workspace recorded a decline")

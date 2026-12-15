@@ -496,7 +496,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			// process on this daemon's plugin by itself.
 			name: "no process, any event",
 			drive: func(t *testing.T) {
-				for _, state := range []ClaimState{StateSuspended, StateFailed, StateLaunching, StateQueued} {
+				for _, state := range []ClaimState{StateQueued, StateFailed, StateLaunching, StateQueued} {
 					t.Run(string(state), func(t *testing.T) {
 						h := newHarnessOf(t, fixture(state))
 						h.m.deps.PluginRelaunchable = true

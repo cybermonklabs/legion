@@ -548,8 +548,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "compact.json",
     ],
     // Two of the four agent actions (stop, retry) take the body of the other two, the
-    // recoveries, and answer the claim's state after each, with whose suspension is over the
-    // agent.
+    // recoveries, and answer the claim's state after each.
     [
       "stopAgent",
       "/legion/v1/agents/stop",

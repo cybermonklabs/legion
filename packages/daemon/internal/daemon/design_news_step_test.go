@@ -46,7 +46,7 @@ func TestDesignNewsReachesTheRoleOfARunningDeploymentStep(t *testing.T) {
 		return err
 	})
 	r.told(reconcileChild, record.AudienceHolder, 4)
-	r.holder(reconcileChild, "checker", supervise.StateIdle, "", 1)
+	r.holder(reconcileChild, "checker", supervise.StateIdle, 1)
 
 	if err := r.reconcile(0); err != nil {
 		t.Fatalf("reconcile the tree's news: %v", err)

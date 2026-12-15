@@ -419,11 +419,11 @@ func TestATaskThatEndsTakesItsDeathsWithIt(t *testing.T) {
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: testToken})
 	}
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestEnd{Claim: testToken}); !errors.Is(err, ErrInTurn) {
 		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
 	}
 	h.observe(runtime.Gone)
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("pending %+v after the daemon's suspension, want the finished phase's task retired", p)
 	}

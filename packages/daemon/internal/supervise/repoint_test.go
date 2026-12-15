@@ -5,11 +5,10 @@ package supervise
 // does when the daemon restarts with advertise_host, bind with no advertise_host, or
 // worker_stream_port changed) — is not a death: these tests pin that the claim is relaunched at once
 // through the launch path a death uses (a Resume of its recorded session, or a Spawn when it has
-// none), that the stale observation itself is never charged though a relaunch the runtime refuses
-// is, and that a held suspension ends in a suspension instead.
+// none), and that the stale observation itself is never charged though a relaunch the runtime
+// refuses is.
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -59,9 +58,9 @@ func TestAStaleAddressRelaunchesTheClaimChargingNothing(t *testing.T) {
 func TestAStaleAddressWhileLaunchingRelaunchesAgainChargingNothing(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
-	h.wantState(StateSuspended)
-	h.must(RequestResume{Claim: testToken, By: AskedByOperator})
+	h.must(RequestEnd{Claim: testToken})
+	h.wantState(StateQueued)
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 	h.wantState(StateLaunching)
 
 	h.observe(runtime.StaleAddress)
@@ -116,39 +115,6 @@ func TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
 	h.relaunched()
 	if resent := h.wantPrompts(2)[1]; resent.DeliveryID != sent {
 		t.Fatalf("re-sent %+v, want the task under its id %s", resent, sent)
-	}
-}
-
-// A held suspension — the workflow asked to suspend a working claim, and the machine is waiting
-// for its turn to end before it acts — is not waited out for a process at a stale address, which
-// is replaced at once whatever it is doing (repoint), and whose turn may never report its end at
-// all when the address that moved is the worker stream's. The stale observation ends the hold as a
-// death does (endHeld): the claim is suspended at once and charged nothing, and no pod is launched
-// only to be suspended by the suspension's retry.
-func TestAStaleAddressWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-	h.must(StreamTurnStart{Claim: testToken})
-	loc := h.locator()
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-	}
-	if claim := h.claim(); !claim.SuspensionHeld {
-		t.Fatalf("claim %+v after a mid-turn suspend, want a held suspension", claim)
-	}
-
-	h.observe(runtime.StaleAddress)
-
-	h.wantState(StateSuspended)
-	h.wantBudgets(Budgets{})
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
-		t.Fatalf("suspended %+v, want the stale process %+v", suspend.Locator, loc)
-	}
-	h.wantCalls("Spawn", 1)
-	h.wantCalls("Resume", 0)
-	if claim := h.claim(); claim.SuspensionHeld {
-		t.Fatalf("claim %+v after the stale observation, want the held suspension ended", claim)
 	}
 }
 

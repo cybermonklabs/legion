@@ -265,7 +265,7 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), string(c.Token)+":queued") || releaser.calls != 0 {
 		t.Fatalf("cleanup with a queued claim = %v after %d releases; want a wait naming it and no release", err, releaser.calls)
 	}
-	first.State = supervise.StateRetired
+	first.State = supervise.StateQueued
 	if err := store.PutClaim(ctx, first); err != nil {
 		t.Fatal(err)
 	}

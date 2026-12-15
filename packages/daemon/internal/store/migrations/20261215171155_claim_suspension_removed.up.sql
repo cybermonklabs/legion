@@ -1,0 +1,29 @@
+-- 20261215171155_claim_suspension_removed.up.sql — no claim is suspended.
+--
+-- No stored state keeps an agent stopped. The daemon's own end of a session lets the process go,
+-- keeps the recorded session and leaves the claim queued; what the issue's workflow, its backlog and
+-- the project's pause want decides when the agent starts again. So each suspended claim becomes
+-- queued with its session kept, claims.suspended_by (who suspended it) and claims.step_suspended
+-- (whether a step's preparation suspended it) are dropped, and the check of claims.state no longer
+-- admits `suspended`.
+--
+-- The way back, run with every daemon stopped before an older release boots, restores both columns
+-- with their defaults and checks, and the check of claims.state as it stood. The claims this
+-- migration moved stay queued, which the release before starts by its own rules.
+--
+-- begin;
+-- alter table claims drop constraint if exists claims_state_check;
+-- alter table claims add constraint claims_state_check check (state in ('queued', 'launch_uncertain', 'launching', 'shim_connected', 'registered', 'ready', 'working', 'idle', 'suspended', 'failed', 'retired'));
+-- alter table claims add column if not exists suspended_by text not null default '';
+-- alter table claims drop constraint if exists claims_suspended_by_check;
+-- alter table claims add constraint claims_suspended_by_check check (suspended_by in ('', 'unknown', 'daemon', 'exit'));
+-- alter table claims add column if not exists step_suspended boolean not null default false;
+-- delete from schema_version where version = 20261215171155;
+-- commit;
+update claims set state = 'queued' where state = 'suspended';
+alter table claims drop column if exists suspended_by;
+alter table claims drop column if exists step_suspended;
+alter table claims drop constraint if exists claims_state_check;
+alter table claims add constraint claims_state_check check (state in (
+  'queued', 'launch_uncertain', 'launching', 'shim_connected', 'registered', 'ready',
+  'working', 'idle', 'failed', 'retired'));

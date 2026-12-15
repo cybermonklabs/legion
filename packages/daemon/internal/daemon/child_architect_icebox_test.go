@@ -40,9 +40,9 @@ func TestAChildsArchitectIsSuspendedByTheOwnersIceboxAndItsRerunResumesItsSessio
 		t.Fatalf("the child after its owning architect's icebox = %s, %s; want it out of the workflow, done and in icebox", got.Phase, got.Status)
 	}
 	suspended := rig.machine(doorChild, claim.RoleArchitect).Claim()
-	if suspended.State != supervise.StateSuspended || suspended.SuspendedBy != supervise.SuspendedByDaemon ||
+	if suspended.State != supervise.StateQueued ||
 		suspended.Session != before.Session || suspended.SessionFile != before.SessionFile || suspended.Issue != doorChild {
-		t.Fatalf("the child's architect after the icebox = %+v, want it suspended by the daemon with its session %s kept", suspended, before.Session)
+		t.Fatalf("the child's architect after the icebox = %+v, want it queued with its session %s kept", suspended, before.Session)
 	}
 	suspends := 0
 	for _, call := range rig.rt.Calls() {
@@ -69,7 +69,7 @@ func TestAChildsArchitectIsSuspendedByTheOwnersIceboxAndItsRerunResumesItsSessio
 		t.Fatalf("the rerun launched the child's architect %+v, want one resume of the session file %s", launches, before.SessionFile)
 	}
 	resumed := machine.Claim()
-	if resumed.Session != before.Session || resumed.SessionFile != before.SessionFile || resumed.State == supervise.StateSuspended {
+	if resumed.Session != before.Session || resumed.SessionFile != before.SessionFile || resumed.State == supervise.StateQueued {
 		t.Fatalf("the child's architect after the rerun = %+v, want it resumed on its session %s", resumed, before.Session)
 	}
 

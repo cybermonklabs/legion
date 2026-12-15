@@ -49,7 +49,7 @@ func TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus(t *testing.
 		Parent: &root, Title: "Child", Phase: moved.Phase, Generation: 1, Status: moved.Status})
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-	subArchitectOn(t, sup, supervise.StateSuspended, 1, supervise.SuspendedByDaemon)
+	subArchitectOn(t, sup, supervise.StateQueued, 1)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
 	var logged bytes.Buffer
 	publisher := &holderPublisher{}

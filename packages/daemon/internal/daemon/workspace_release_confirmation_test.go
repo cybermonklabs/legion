@@ -112,7 +112,7 @@ func TestNoReaderConfirmationAllowsLeftPodClose(t *testing.T) {
 	if suspended := suspendedPods(rig); suspended != parked+1 {
 		t.Fatalf("Sandbox suspensions = %d after the confirmation, want the park's and the close's (%d)", suspended, parked+1)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended {
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued {
 		t.Fatalf("the planner = %s, want it stopped by the close", got.State)
 	}
 	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseLeftPodClose)
@@ -326,7 +326,7 @@ func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testi
 	t.Run("nonbreaking_replacement_after_a_clean_read", func(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, controllers(answeredThenSuspended(claim.RoleTester)),
-			controllers(podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByDaemon, false)))
+			controllers(podlessMember(claim.RoleReviewer, supervise.StateQueued, false)))
 		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 		readsClean(rig.rt, podUpdateIssue, podUpdatePod)
 		rig.rt.HoldReplaceIssuePod(func() { rig.rt.ScriptIssuePod(podUpdateIssue, readerOtherPod) })

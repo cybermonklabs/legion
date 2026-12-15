@@ -615,8 +615,8 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			}
 			h.reportActivity("subagent")
 			if tc.held {
-				held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers"}
-				if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
+				held := RequestEnd{Claim: h.token, Reason: "the tree lingers"}
+				if err := h.handle(held); !errors.Is(err, ErrInTurn) {
 					t.Fatalf("the suspension answered %v, want it held for the turn's end", err)
 				}
 			}
@@ -629,8 +629,8 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			h.wantEndedLine(tc.cause)
 			sent := len(h.prompts())
 			if tc.held {
-				h.wantState(StateSuspended)
-				h.must(RequestResume{Claim: h.token, By: AskedByOperator})
+				h.wantState(StateQueued)
+				h.must(RequestSpawn{Claim: h.token, Exempt: true})
 				h.reach(StateReady)
 			} else {
 				h.relaunched()

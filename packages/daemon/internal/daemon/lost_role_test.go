@@ -90,25 +90,24 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 			t.Fatalf("%s's owner was told %d task-stopped notices, want one", stopped.key, len(notices))
 		}
 	}
-	// The checker was in its turn when its task stopped, and a suspension of a claim in a turn is
-	// held for that turn's end (supervise's holdSuspension): the daemon's suspension is held, and
-	// once the checker's agent ends its turn the claim is suspended, its session kept.
+	// The checker was in its turn when its task stopped, and the daemon's end of a claim in a turn
+	// changes nothing (supervise.ErrInTurn): the checker stays working, and once its agent ends its
+	// turn the stop's row ends the claim on its retry, queued with its session kept.
 	r.on(running)
 	checker := r.worker(deploymentChecker)
 	var got api.OperatorClaim
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		got = r.d.claim(checker.token)
-		return got.State == string(supervise.StateWorking) && got.SuspensionHeld && got.SuspensionHeldBy == string(supervise.SuspendedByDaemon)
+		return got.State == string(supervise.StateWorking)
 	}) {
-		t.Fatalf("%s is %s with a suspension held %v by %q after its task stopped, want working with the daemon's suspension held for its turn",
-			checker.token, got.State, got.SuspensionHeld, got.SuspensionHeldBy)
+		t.Fatalf("%s is %s after its task stopped, want it still working in its turn", checker.token, got.State)
 	}
 	checker.endTurn()
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		got = r.d.claim(checker.token)
-		return got.State == string(supervise.StateSuspended) && got.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return got.State == string(supervise.StateQueued)
 	}) {
-		t.Fatalf("%s is %s by %q once its turn ended, want suspended by the daemon", checker.token, got.State, got.SuspendedBy)
+		t.Fatalf("%s is %s once its turn ended, want it queued", checker.token, got.State)
 	}
 	if got.Session != checker.session {
 		t.Fatalf("%s holds the session %q once suspended, want its own %s kept", checker.token, got.Session, checker.session)

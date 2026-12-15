@@ -395,11 +395,7 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 			r.sup.deps.Timeouts.RPC = testwait.Remaining(t)
 			flag := &orderPause{}
 			if tc.pause {
-				st := r.sup.deps.Store.(*store.Store)
-				pauses := &projectPause{store: st, project: "LEGION", now: time.Now, log: quietLogger(), supervisor: r.sup,
-					workflow: &workflowRuntime{pool: r.pool, log: quietLogger()}}
 				r.sup.deps.Paused = flag.Paused
-				r.sup.deps.PauseStopped = pauses.stopped
 			}
 			r.told(pathRoot, record.AudienceHolder, 3)
 			r.told(pathRoot, record.AudienceArchitect, 4)
@@ -418,8 +414,8 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 			if tc.pause {
 				id := openLegionPause(t, r.pool, time.Now())
 				flag.id.Store(id)
-				err := reviewer.Handle(r.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Pause: id})
-				if !errors.Is(err, supervise.ErrSuspendHeld) {
+				err := reviewer.Handle(r.ctx, supervise.RequestEnd{Claim: token})
+				if !errors.Is(err, supervise.ErrInTurn) {
 					t.Fatalf("pause stop during the news task's turn = %v, want it held", err)
 				}
 			}
@@ -450,7 +446,7 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 				t.Fatalf("the reviewer holds %+v after its news task's result and acknowledgement, want nothing", held)
 			}
 			if tc.pause {
-				if state := reviewer.Claim().State; state != supervise.StateSuspended {
+				if state := reviewer.Claim().State; state != supervise.StateQueued {
 					t.Fatalf("reviewer state after the result = %s, want suspended by the held pause stop", state)
 				}
 				var pending bool

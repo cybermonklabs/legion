@@ -132,7 +132,7 @@ type PauseRequest struct {
 // daemon's fact serializer first (treelifecycle.Serialize), as ReleaseIdleIssue does, so a pause
 // and a fact's writes never interleave. It refuses a second open pause with an
 // *AlreadyPausedError naming the pause that stands, writes the pause row, reads the project's live
-// claims — every claim of the project that is not suspended, failed or retired, the controller's
+// claims — every claim of the project that is not failed or retired (goneStates), the controller's
 // claim excepted (claim.IsController) — and writes for each one stop row and one `pause_stop`
 // outbox row (req.StopRow), then queues the controller's notice when req.Notice is given. It
 // answers the pause and the claims it asked to stop, in token order.
@@ -236,7 +236,7 @@ func (s *Store) AskPauseStops(ctx context.Context, pause int64, claims []PauseSt
 }
 
 // AskLivePauseStops is AskPauseStops over every live claim of the pause's project as the claims
-// table holds it in the same transaction (liveClaimsOf: not suspended, failed or retired, the
+// table holds it in the same transaction (liveClaimsOf: not failed or retired, the
 // controller's excepted): the boot's pass while the project is paused (decision 18 and R5 of
 // dispatch://INFRA-3759), run once the supervisor has restored every claim, so a role a restart
 // finds live is stopped for the pause whatever the daemon that stopped knew of it.
@@ -495,12 +495,11 @@ func LockOpenPauseByTokenTx(ctx context.Context, tx pgx.Tx, token string) (Pause
 	return readOpenPauseByToken(ctx, tx, token, " for share")
 }
 
-// LockPauseTx is pause id read with its row locked for share: the stop transaction of decision 6
-// takes it on the pause its suspension carries, open or ended, so a resume that would end it
-// waits for the stop's records to commit. A pause no row holds is an error, and the store's own
-// refusal of a pause stop's records (supervise.RulePauseStop): the stop names a pause the store
-// never held, and the same stop meets the same answer every time, so the claim write a pause's
-// stop makes reads it as refused (supervise.Deps.PauseStopped). It still carries pgx.ErrNoRows.
+// LockPauseTx is pause id read with its row locked for share: the asking of a pause's stops takes
+// it (AskPauseStops, AskLivePauseStops), open or ended, so a resume that would end it waits for
+// the stops' records to commit. A pause no row holds is an error, and the store's own refusal of a
+// pause stop's records (supervise.RulePauseStop): the stop names a pause the store never held, and
+// the same stop meets the same answer every time. It still carries pgx.ErrNoRows.
 func LockPauseTx(ctx context.Context, tx pgx.Tx, id int64) (Pause, error) {
 	p, err := scanPause(tx.QueryRow(ctx, `select `+pauseColumns+` from project_pauses where id = $1 for share`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -565,7 +564,7 @@ func OpenOrLastPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, b
 }
 
 // liveClaimsOf is every live claim of the project whose token is project, in token order: one
-// that is not suspended, failed or retired, and is not the controller's (claim.IsController),
+// that is not failed or retired (goneStates), and is not the controller's (claim.IsController),
 // which the pause never stops (spec Design item 8). A claim of another project's issue, which the
 // operator's spawn makes under this project's token, is one of them: the daemon runs it.
 func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string) ([]PauseStopClaim, error) {

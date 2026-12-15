@@ -219,7 +219,7 @@ func launchRoundOverRead(t *testing.T, read readerRead) readerOutcome {
 	t.Helper()
 	const launching = claim.RoleTester
 	rig := newPodUpdateRig(t, controllers(releasedUnasked(launching)), controllers(answeredThenSuspended(claim.RoleImplementer)),
-		controllers(podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByDaemon, false)))
+		controllers(podlessMember(claim.RoleReviewer, supervise.StateQueued, false)))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	read(rig.rt, podUpdateIssue, podUpdatePod)
 	rig.intoRoundPod(launching)
@@ -349,7 +349,7 @@ func TestLeftPodCloseDeletesAfterCompatibleFallback(t *testing.T) {
 	if !out.acted || out.reason != "" {
 		t.Fatalf("the close suspended the pod %t and the decline reads %q, want the pod closed over the clean fallback read", out.acted, out.reason)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended {
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued {
 		t.Fatalf("the planner = %s, want it stopped by the close", got.State)
 	}
 }

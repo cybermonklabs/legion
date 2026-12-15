@@ -85,12 +85,12 @@ func resumedWithTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *s
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	publisher.setAbsent(notify.RoleTopicPrefix + string(token))
-	machine := recordedSuspendedClaim(t, runner, claim.RoleImplementer)
+	machine := recordedQueuedClaim(t, runner, claim.RoleImplementer)
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	// The listener resolves the role to the session the claim records, as it does once that
 	// session claimed its role.
 	publisher.holdBy(func() string { return machine.View().Claim.Session })
-	if err := machine.Handle(context.Background(), supervise.RequestResume{Claim: token, By: supervise.AskedByOperator}); err != nil {
+	if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
 		t.Fatalf("RequestResume of the implementer: %v", err)
 	}
 	machine.Wait()

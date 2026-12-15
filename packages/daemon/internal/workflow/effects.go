@@ -159,8 +159,6 @@ func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
 // issue is silent to each of them only past WaitSilenceBound.
 //
 // Terms the code does not show:
-//   - a suspension held for the agent's turn is not a term: no record carries it
-//     (supervise.Claim.SuspensionHeld), and the outbox refuses the start while it holds.
 //   - a finished phase or an accepted completion is not a term: this reads no store, so its
 //     callers ask PhaseWorkerOwedTurn as well.
 func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,

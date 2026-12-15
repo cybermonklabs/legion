@@ -54,7 +54,8 @@ var errOneRefusal = errors.New("v-controller refuses this one start")
 //
 // Its controls, each one patch of scripts/e2e/v-controller.sh: the pod release after the old idle
 // minutes put back fails `quiet past the old sleep`; the hand-over gate put back fails `ready task
-// in another agent's turn`; and the killed agent stored suspended fails `kill`.
+// in another agent's turn`; and a stored stop that keeps the killed agent from being started again
+// fails `kill`.
 func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 	t.Parallel()
 	w := newOpenStepWalk(t)
@@ -337,8 +338,8 @@ func (w *openStepWalk) point(name, status string, body func()) {
 }
 
 // sessionWord is R42's word for the daemon's record of a session, and false for a record that is
-// none of the three. A process the daemon itself stopped with the session kept stands suspended by
-// the daemon until the cores integration's projection reads it queued, which is starting.
+// none of the three. A process the daemon itself stopped with the session kept stands queued,
+// which is starting.
 func sessionWord(c api.OperatorClaim) (string, bool) {
 	switch supervise.ClaimState(c.State) {
 	case supervise.StateQueued, supervise.StateLaunching, supervise.StateShimConnected, supervise.StateRegistered:
@@ -350,10 +351,6 @@ func sessionWord(c api.OperatorClaim) (string, bool) {
 		return wordFailed, true
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		return wordRunning, true
-	case supervise.StateSuspended:
-		if c.SuspendedBy == string(supervise.SuspendedByDaemon) && c.Locator == nil {
-			return wordStarting, true
-		}
 	}
 	return "", false
 }
@@ -364,8 +361,8 @@ func recordText(c api.OperatorClaim) string {
 	if !ok {
 		word = "no word"
 	}
-	return fmt.Sprintf("%s %s (state %s, suspendedBy %q, process %s, session %s, lastStartFailure %q)",
-		c.Token, word, c.State, c.SuspendedBy, incarnationOf(c), c.Session, c.LastStartFailure)
+	return fmt.Sprintf("%s %s (state %s, process %s, session %s, lastStartFailure %q)",
+		c.Token, word, c.State, incarnationOf(c), c.Session, c.LastStartFailure)
 }
 
 // incarnationOf is the process a claim records, "none" where it records none.

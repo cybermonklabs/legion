@@ -194,7 +194,7 @@ const repositoriesAt152 = z.object({
 
 /** The state body a caller below 202 is served: this contract's state, every other key as
  * this schema reads it, with the repositories block in contract 152's shape and `strandedClaims`
- * as the suspension-removed entry's stand-in writes it for a caller below that entry, always
+ * as the claim-suspension-removed entry's stand-in writes it for a caller below that entry, always
  * empty. */
 const stateWithRepositoriesAt152 = LegionStateResponse.extend({
   repositories: repositoriesAt152,
@@ -274,7 +274,7 @@ const schemas: Record<string, z.ZodType> = {
   "controller-github-credential.json": LegionControllerCredentialResponse,
   "error.json": LegionErrorResponse,
   "operator-claim.json": LegionOperatorClaimResponse,
-  "operator-forget-session.json": LegionOperatorClaimResponse,
+  "operator-failed-claim.json": LegionOperatorClaimResponse,
   "operator-claims.json": LegionOperatorClaimsResponse,
   // One page of the operator's list (contract entry 20261205113131 operator-claims-page), with the
   // `next` cursor of a page after which more claims follow.
@@ -2288,7 +2288,7 @@ test("an operator's claim carries what the daemon last saw its agent do", () => 
 // `supervise.FailureCause`, the sentence beside it, the moment and the counts it failed with —
 // and a held issue says which phase its hold stopped, beside the reason the hold may have. The
 // state golden carries LEGION-210, held from implementing after its implementer failed, and the
-// forget-session golden carries the operator's shape of the same record. A claim that never
+// failed-claim golden carries the operator's shape of the same record. A claim that never
 // failed carries no `failure`, a backfilled one carries no `at`, and a word the seven do not
 // name is refused rather than read.
 test("a failed claim carries its cause", () => {
@@ -2342,7 +2342,7 @@ test("a failed claim carries its cause", () => {
   held.heldFrom = undefined;
   expect(LegionStateResponse.safeParse(state).error?.issues ?? []).toEqual([]);
 
-  const claim = fixture("operator-forget-session.json") as { failure?: Record<string, unknown> };
+  const claim = fixture("operator-failed-claim.json") as { failure?: Record<string, unknown> };
   expect(claim.failure).toEqual({
     cause: "launch_refused",
     detail: "launch failures ran out: resume the pane: the session table holds no such session",
@@ -4051,7 +4051,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // it and every other row as the state golden holds them. The gate-basis entry's value strips take
   // nothing more here: the strip of its two step statuses takes the `gatedSteps` its band has taken
   // already, and the golden holds no issue in `awaiting_children` and no held row of it. One key
-  // goes the other way: the suspension-removed entry took `strandedClaims` off the route, and its
+  // goes the other way: the claim-suspension-removed entry took `strandedClaims` off the route, and its
   // stand-in writes the key back, always empty, for this caller, whose reader requires it
   // (`withStrandedClaimsStandIn`).
   const recordedBelow = daemonApiRecords(fixtureDir)
@@ -4304,20 +4304,14 @@ function belowDeploymentRoles(state: Record<string, unknown>): Record<string, un
   };
 }
 
-/** The responses an operator's bearer opens, the only ones of the operator's that may name a
- * suspension. */
-const operatorSchemas: Record<string, true> = {
-  LegionOperatorClaimResponse: true,
-  LegionOperatorClaimsResponse: true,
-};
+/** The keys of a suspension, which the claim-suspension-removed entry took off every answer: no
+ * claim is suspended any more. The agent-actions entry's records still name `suspendedBy` and
+ * `suspensionHeldBy`, frozen at the contract that answer arrived at, for the readers below the
+ * removal. */
+const suspensionKeys = ["suspendedBy", "suspensionHeld", "suspensionHeldBy"];
 
-/** The one session-facing exception: two of the controller's four agent actions
- * (`POST /legion/v1/agents/stop|retry`) answer whose suspension is over the agent. The reason the
- * guard exists does not reach them: they arrived with the agent-actions contract, so only a plugin
- * at that contract or later calls them, and no reader of these bodies predates the key. The schema
- * and the two fixtures it pins are named here, and nothing else; a new session-facing body that
- * names a suspender still fails the walk below. */
-const agentActionSchemas: Record<string, true> = { LegionAgentActionResponse: true };
+/** The two fixtures of the controller's agent actions (`POST /legion/v1/agents/stop|retry`),
+ * whose answer last carried the keys. */
 const agentActionFixtures: Record<string, true> = {
   "agent-stop.json": true,
   "agent-retry.json": true,
@@ -4352,30 +4346,32 @@ function schemaKeys(
   return found;
 }
 
-// The guard the INFRA-945 plan's departure 1 chose in place of serving two shapes of one body: a
-// session reads whatever this daemon serves with the schema of its own contract, so a key no
-// older contract knows refuses the whole body at a plugin whose answer side predates INFRA-1048,
-// and is dropped at every plugin after it, which loses the field rather than the body.
-// `suspendedBy` is served to the operator's bearer and, from the agent-actions contract, to the
-// controller's two agent actions (agentActionSchemas), and nowhere else; this holds that for every
-// schema the module exports, present and future.
-test("no session-facing response carries suspendedBy", () => {
+// No answer of this build carries a suspension: the claim-suspension-removed entry took the keys
+// off the operator's claims and the controller's agent actions, the last two answers that served
+// them. This holds that for every schema the module exports, present and future, and for every
+// fixture of the daemon's answers; the composition of the daemon's records names the keys at the
+// agent-action answer alone, frozen at the entry that answer arrived at.
+test("no response carries a suspension", () => {
   let walked = 0;
   for (const [name, schema] of Object.entries(legionApi)) {
-    if (!isSchema(schema) || operatorSchemas[name] === true || agentActionSchemas[name] === true)
-      continue;
+    if (!isSchema(schema)) continue;
     walked += 1;
-    expect([...schemaKeys(schema)], `${name} carries suspendedBy`).not.toContain("suspendedBy");
+    const keys = [...schemaKeys(schema)];
+    for (const key of suspensionKeys) {
+      expect(keys, `${name} carries ${key}`).not.toContain(key);
+    }
   }
   expect(walked).toBeGreaterThan(20);
-  // The walk finds the key where it does live, so an empty walk cannot pass for a clean one.
-  expect([...schemaKeys(LegionOperatorClaimResponse)]).toContain("suspendedBy");
-  expect([...schemaKeys(LegionAgentActionResponse)]).toContain("suspendedBy");
+  // The walk finds a key where it does live, so an empty walk cannot pass for a clean one.
+  expect([...schemaKeys(LegionAgentActionResponse)]).toContain("phaseNotRestarted");
+  expect([...schemaKeys(LegionOperatorClaimResponse)]).toContain("compacting");
 
   const fixtures = readdirSync(fixtureDir);
   for (const name of fixtures.filter((entry) => entry.endsWith(".json"))) {
-    if (name.startsWith("operator-") || agentActionFixtures[name] === true) continue;
-    expect(readFileSync(path.join(fixtureDir, name), "utf8"), name).not.toContain("suspendedBy");
+    const text = readFileSync(path.join(fixtureDir, name), "utf8");
+    for (const key of suspensionKeys) {
+      expect(text, `${name} names ${key}`).not.toContain(`"${key}"`);
+    }
   }
   const build = daemonApiRecords(fixtureDir);
   const naming = [...build.records, ...build.enumeratedFields].filter((row) =>

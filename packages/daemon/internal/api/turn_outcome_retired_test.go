@@ -30,7 +30,7 @@ func TestTurnOutcomeAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	if err := machine.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
 		t.Fatalf("close claim: %v", err)
 	}
-	if got := h.stored(token); got.State != supervise.StateRetired || len(got.CapabilityHash) != 0 {
+	if got := h.stored(token); got.State != supervise.StateQueued || len(got.CapabilityHash) != 0 {
 		t.Fatalf("claim after close = %+v, want retired without a capability", got)
 	}
 	for _, report := range []claim.TurnOutcomeRequest{request, wrong} {

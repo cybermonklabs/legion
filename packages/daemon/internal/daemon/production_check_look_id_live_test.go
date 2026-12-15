@@ -948,7 +948,7 @@ func (f *lookIDFixture) stopImplementer() {
 	token := f.token(claim.RoleImplementer)
 	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the close to stop the implementer's claim", func() bool {
 		state := f.d.claim(token).State
-		return state == string(supervise.StateRetired) || state == string(supervise.StateSuspended)
+		return state == string(supervise.StateRetired) || state == string(supervise.StateQueued)
 	})
 	_ = f.implementer.sh.conn.Close()
 	f.implementer = nil
@@ -1371,8 +1371,8 @@ func (f *lookIDFixture) awaitSuspended(role claim.Role, what string) {
 	f.t.Helper()
 	token := f.token(role)
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
-		return f.d.claim(token).State == string(supervise.StateSuspended) &&
-			storedClaimState(f.t, f.st.Pool(), token) == supervise.StateSuspended
+		return f.d.claim(token).State == string(supervise.StateQueued) &&
+			storedClaimState(f.t, f.st.Pool(), token) == supervise.StateQueued
 	})
 }
 
@@ -1571,7 +1571,7 @@ func (f *lookIDFixture) seedImplementerCheck() time.Time {
 	implementer := f.token(claim.RoleImplementer)
 	if _, err := f.st.AdmitClaim(ctx, supervise.Claim{
 		Token: implementer, Project: f.project, Tree: f.root, Issue: f.key, Role: claim.RoleImplementer, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer",
+		State: supervise.StateQueued, Session: "ses_implementer",
 		SessionFile: "/sessions/ses_implementer.jsonl", ServingGeneration: 1,
 	}); err != nil {
 		t.Fatalf("record the implementer's suspended claim: %v", err)

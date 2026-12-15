@@ -156,6 +156,7 @@ GROUPS = [
         "TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry",
         "TestAParkedDecisionIsPublishedOnTheControllersRoleTopic",
         "TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers",
+        "TestAPauseStopEndsTheSessionOfAReadyRoleAndLeavesItQueued",
         "TestAPauseStopTheResumeOvertakesStopsNothing",
         "TestAPauseStopWhoseCommitReplyIsLostKeepsItsSuccessWork",
         "TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue",

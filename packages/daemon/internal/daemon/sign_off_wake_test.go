@@ -373,7 +373,7 @@ func (r *priorityWakeRig) pausable() *projectPause {
 	if err != nil {
 		r.t.Fatalf("build the project's pause: %v", err)
 	}
-	r.sup.deps.Paused, r.sup.deps.PauseStopped = pauses.service.Paused, pauses.stopped
+	r.sup.deps.Paused = pauses.service.Paused
 	pauses.supervisor = r.sup
 	return pauses
 }

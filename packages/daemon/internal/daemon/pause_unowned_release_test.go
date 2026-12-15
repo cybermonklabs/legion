@@ -13,7 +13,7 @@ import (
 func TestTheUnownedSweepKeepsThePodWhileTheProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
-	rig.suspendedArchitect(t)
+	rig.queuedArchitect(t)
 	// The rig's idle implementer, suspended in the store by the daemon half an hour ago: the pod
 	// now has no live claim. It is not restored again (its machine is the rig's), so the supervisor
 	// feeds one goroutine for the token, not two.

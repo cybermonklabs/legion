@@ -366,27 +366,23 @@ func TestPodUpdateLeavesTheTaskAWorkingClaimHolds(t *testing.T) {
 	}
 }
 
-// A suspended claim is recorded in the round and is not revived for it, whoever suspended it: the
-// ask is a message on the role's topic, a topic no live session holds is asked nothing, and the
-// round ends at its bound whether or not the role answers (dispatch://INFRA-2981 R1).
-func TestPodUpdateRecordsTheRoundOnASuspendedClaimAndRevivesNothing(t *testing.T) {
-	for _, by := range []SuspendSource{SuspendedByDaemon} {
-		t.Run(string(by), func(t *testing.T) {
-			h := updateHarness(t, PodUpdateContract)
-			h.reach(StateIdle)
-			h.must(RequestSuspend{Claim: h.token, By: by})
-			h.wantState(StateSuspended)
-			sent := len(h.prompts())
+// A claim whose session was ended is recorded in the round and is not revived for it: the ask is a
+// message on the role's topic, a topic no live session holds is asked nothing, and the round ends
+// at its bound whether or not the role answers (dispatch://INFRA-2981 R1).
+func TestPodUpdateRecordsTheRoundOnAnEndedClaimAndRevivesNothing(t *testing.T) {
+	h := updateHarness(t, PodUpdateContract)
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token})
+	h.wantState(StateQueued)
+	sent := len(h.prompts())
 
-			h.openUpdate(testRound, testReasons)
+	h.openUpdate(testRound, testReasons)
 
-			h.wantState(StateSuspended)
-			h.wantCalls("Resume", 0)
-			h.wantPrompts(sent)
-			if c := h.wantRound(testRound); c.Pending != nil || c.UpdateTaskedAt != nil {
-				t.Errorf("the suspended claim = %+v, want the round recorded and no task queued for it", c)
-			}
-		})
+	h.wantState(StateQueued)
+	h.wantCalls("Resume", 0)
+	h.wantPrompts(sent)
+	if c := h.wantRound(testRound); c.Pending != nil || c.UpdateTaskedAt != nil {
+		t.Errorf("the ended claim = %+v, want the round recorded and no task queued for it", c)
 	}
 }
 
@@ -576,46 +572,32 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 	h.markAsked(testRound)
 }
 
-// An ask to a suspended claim publishes and marks nothing: no process can receive it.
-// Exit and unknown sources are restored from the store rather than requested directly.
-func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T) {
-	suspend := func(h *harness, by SuspendSource) {
-		h.t.Helper()
-		switch by {
-		case SuspendedByDaemon:
-			h.must(RequestSuspend{Claim: h.token, By: by})
-		default:
-			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
-			c := h.claim()
-			c.SuspendedBy = by
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
-				h.t.Fatal(err)
-			}
-			h.restart()
-		}
-		if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != by {
-			h.t.Fatalf("the claim is %s, suspended by %q, want it suspended by %q", c.State, c.SuspendedBy, by)
-		}
-	}
-	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByExit, SuspendedByUnknown} {
-		t.Run(string(by), func(t *testing.T) {
+// An ask to a claim whose session was ended publishes and marks nothing: no process can receive
+// it, whether the end was made by this daemon or restored from the store by a later one.
+func TestPublishUpdateAskPublishesNothingToAnEndedClaim(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(map[bool]string{false: "ended here", true: "restored ended"}[restart], func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
 			h.reach(StateIdle)
-			suspend(h, by)
+			h.must(RequestEnd{Claim: h.token})
+			if restart {
+				h.restart()
+			}
+			h.wantState(StateQueued)
 			h.openUpdate(testRound, testReasons)
 			h.wantRound(testRound)
 
 			reached := &askPublisher{delivered: true}
 			if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskSuspended {
-				t.Fatalf("the ask to a claim suspended by %s = %v, %v; want UpdateAskSuspended", by, outcome, err)
+				t.Fatalf("the ask to an ended claim = %v, %v; want UpdateAskSuspended", outcome, err)
 			}
 			if reached.calls != 0 {
-				t.Fatalf("the ask to a claim suspended by %s was published %d times, want none", by, reached.calls)
+				t.Fatalf("the ask to an ended claim was published %d times, want none", reached.calls)
 			}
 			if c, stored := h.claim(), h.store.load(h.token); c.UpdateTaskedAt != nil || stored.UpdateTaskedAt != nil {
 				t.Fatalf("UpdateTaskedAt = %v, stored %v; want no mark: no ask reached the claim", c.UpdateTaskedAt, stored.UpdateTaskedAt)
 			}
-			h.wantState(StateSuspended)
+			h.wantState(StateQueued)
 		})
 	}
 }
@@ -1380,8 +1362,8 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 			h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
 			h.wantPrompts(sent + 1)
 			if tc.suspend {
-				h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
-				h.wantState(StateSuspended)
+				h.must(RequestEnd{Claim: h.token})
+				h.wantState(StateQueued)
 			}
 
 			h.must(PodUpdateEnded{Claim: h.token, Round: round})
@@ -1405,7 +1387,7 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 				// round or none (sendPending): the resume is what brings its process back and
 				// sends the task the round no longer holds.
 				h.wantPrompts(sent + 1)
-				h.must(RequestResume{Claim: h.token, By: AskedByOperator})
+				h.must(RequestSpawn{Claim: h.token, Exempt: true})
 				h.relaunched()
 			}
 
@@ -1857,9 +1839,9 @@ func TestPodUpdateASuspensionKeepsAClaimOutOfTheRoundItLeft(t *testing.T) {
 	h.wantPrompts(1)
 	h.diesIntoPod(testOtherPod)
 
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
+	h.must(RequestEnd{Claim: h.token})
 
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	c := h.claim()
 	if c.Locator != nil {
 		t.Fatalf("the suspended claim records the process %+v; this test is about the claim whose locator the suspension took", c.Locator)

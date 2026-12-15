@@ -120,8 +120,8 @@ func TestEveryAbandonmentIsRecordedWithItsOwnReason(t *testing.T) {
 		event Event
 		why   string
 	}{
-		{"the operator forgetting the session", RequestForgetSession{Claim: testToken, Session: session, By: AskedByOperator}, "forget-session"},
-		{"the controller's fresh session", RequestForgetSession{Claim: testToken, Session: session, By: AskedByController},
+		{"the operator forgetting the session", RequestFreshSession{Claim: testToken, By: AskedByOperator}, "forget-session"},
+		{"the controller's fresh session", RequestFreshSession{Claim: testToken, By: AskedByController},
 			"the project's controller asked for a fresh session of this agent"},
 		{"a retry asking for a new session", RequestRetry{Claim: testToken, FreshSession: true}, "the retry asked for a new session"},
 	} {

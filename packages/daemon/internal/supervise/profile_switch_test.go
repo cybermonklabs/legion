@@ -108,8 +108,8 @@ var (
 		name: "an operator's delivery to a claim suspended across a daemon restart", task: proofTask,
 		bring: func(r *profileRig) {
 			r.reach(StateReady)
-			r.must(RequestSuspend{Claim: r.token, By: SuspendedByDaemon})
-			r.wantState(StateSuspended)
+			r.must(RequestEnd{Claim: r.token})
+			r.wantState(StateQueued)
 		},
 		raise: func(r *profileRig) {
 			r.restart()
@@ -312,7 +312,7 @@ func TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession(t *tes
 	r.store.fail("HoldSessions", errors.New("connection refused"))
 	from := len(r.rt.Calls())
 
-	if err := r.handle(RequestResume{Claim: r.token, By: AskedByOperator}); !errors.Is(err, errHoldUnanswered) {
+	if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, errHoldUnanswered) {
 		t.Fatalf("the resume with the store not answering the hold = %v, want errHoldUnanswered", err)
 	}
 	if starts := r.starts(from); len(starts) != 0 {
@@ -374,7 +374,7 @@ func TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow(t *testing
 				r.store.fail("PutClaim", tc.err)
 				return nil
 			}
-			if err := r.handle(RequestResume{Claim: r.token, By: AskedByOperator}); !errors.Is(err, tc.err) {
+			if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, tc.err) {
 				t.Fatalf("the locator write = %v, want %v", err, tc.err)
 			}
 			if atSpawn.Session != "" || atSpawn.SessionFile != "" || atSpawn.Abandoned.Session != session ||
@@ -450,7 +450,7 @@ func TestAClaudeCodeProfileSwitchWaitsForItsForgetWrite(t *testing.T) {
 			r.deps.Store = store
 			r.restart()
 			from := len(r.rt.Calls())
-			if err := r.handle(RequestResume{Claim: r.token, By: AskedByOperator}); !errors.Is(err, tc.err) {
+			if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, tc.err) {
 				t.Fatalf("the forget write = %v, want %v", err, tc.err)
 			}
 			if starts := r.starts(from); len(starts) != 0 {

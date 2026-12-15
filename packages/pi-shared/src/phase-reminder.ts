@@ -46,8 +46,8 @@ import type { StallLimits } from "./stall-limits";
  *
  * The first reminder of a run is the `session_stop` continuation, which the host turns into one
  * more turn of the same session, and it is the only one of that run: every one after it is a
- * timer, so the run settles and the daemon sees the turn end, can deliver a queued task and can
- * land a held suspension. A turn the provider refused earns no continuation, since the worker
+ * timer, so the run settles and the daemon sees the turn end and can deliver a queued task.
+ * A turn the provider refused earns no continuation, since the worker
  * never read the last reminder and the next turn would be refused the same way; it earns one
  * timer instead, so a single transient refusal cannot leave the worker idle. The host's timer
  * cannot be cancelled (`SessionContext.setTimeout` returns void and there is no clearTimeout), so
@@ -443,8 +443,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * through the tool, from the shell, or by a move of the issue it did not make, and a claim the
    * daemon has failed, which is the daemon's own word that this process is finished: a claim the
    * daemon failed runs no further turn in this process — its retry relaunches this session in a
-   * new process, or starts a new session once the daemon's `forgetSession` (its supervise package)
-   * has dropped this one — and a reminder written now reaches nobody who can act on it. That is
+   * new process, or starts a new session where the retry asks for one (`--fresh-session`) —
+   * and a reminder written now reaches nobody who can act on it. That is
    * what ends the reminding of a session whose provider refuses a turn with a status that cannot
    * clear (dispatch://INFRA-4508); a refusal that can clear fails no claim, so its reminders keep
    * their pace. An architect's claim owes nothing by the daemon's own rule, since it works no phase

@@ -290,8 +290,8 @@ func (r *mainPathRig) runSuspend() {
 		r.t.Fatalf("run the architect suspend row %d: %v", row.ID, err)
 	}
 	r.waitMachine()
-	if got := r.machine().Claim().State; got != supervise.StateSuspended {
-		r.t.Fatalf("the architect after its tree's suspend = %s, want %s", got, supervise.StateSuspended)
+	if got := r.machine().Claim().State; got != supervise.StateQueued {
+		r.t.Fatalf("the architect after its tree's suspend = %s, want %s", got, supervise.StateQueued)
 	}
 }
 

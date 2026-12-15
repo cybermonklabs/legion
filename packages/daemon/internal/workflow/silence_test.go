@@ -400,7 +400,7 @@ func TestASilenceTheRecordAnswersForChangesNothing(t *testing.T) {
 		}()},
 		{name: "the claim is suspended", rec: func() silenceRecord {
 			rec := aSilentTester()
-			rec.state = supervise.StateSuspended
+			rec.state = supervise.StateQueued
 			return rec
 		}()},
 		{name: "the claim has failed", rec: func() silenceRecord {
