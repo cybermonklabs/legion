@@ -254,7 +254,10 @@ def go_tests() -> dict:
     """
     tests, inners, wrappers, services = {}, {}, [], []
     internal, rules = set(), {}
-    for line in bazel_query('kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...)', "streamed_jsonproto"):
+    # The rig's test executables (a rig_binaries collector's binaries) are no test CI runs: the
+    # skill-scenario rig runs them with its own -test.run selection (ci-targets/targets.py).
+    for line in bazel_query('kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) '
+                            'except labels(binaries, kind("^rig_binaries rule$", //packages/...))', "streamed_jsonproto"):
         rule = json.loads(line).get("rule") or {}
         label = rule.get("name", "")
         package = label[2:].partition(":")[0]

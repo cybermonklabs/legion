@@ -2869,6 +2869,10 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 		w := startWatch(ctx, fake, interval, dial, 1, deadline, true)
 		defer w.stop()
 		fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
+		// The watch arms the cut after arming its first tick timer. A move between
+		// reading the fake and arming the cut could put it an interval past D, so wait
+		// for the cut at D before the first move.
+		fake.AwaitArmedAt(t, "the attempt's cut", deadline)
 		fake.Advance(interval)
 		testwait.Receive(t, "the pre-D reading to stall", preDStalled)
 		fake.AwaitArmedCountAt(t, "the watch's deadline timer and the pre-D reading's deadline", deadline, 2)

@@ -2,9 +2,24 @@ load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
+load(":rig_binaries.bzl", "rig_binaries")
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
+
+# The current checkout's three label executables; historical labels compile their own trees. The
+# executables are inputs of the skill-scenario rig, not tests to run: CI's selection leaves out
+# every test a rig_binaries collector holds (.github/scripts/ci-targets/targets.py).
+rig_binaries(
+    name = "rig_test_binaries",
+    testonly = True,
+    binaries = {
+        "//packages/daemon/internal/api:rig_binary": "api.test",
+        "//packages/daemon/internal/daemon:rig_binary": "daemon.test",
+        "//packages/daemon/internal/workflow:rig_binary": "workflow.test",
+    },
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
 
 # Job test-x86_64: the worker image's image target. It runs the build that the step "Build and
 # push" of .github/workflows/worker-image.yaml publishes, a workflow release.yaml calls and that

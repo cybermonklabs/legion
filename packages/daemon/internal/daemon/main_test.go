@@ -32,7 +32,9 @@ import (
 // server allows (the shared one allows 483). Four is the runner's own count, the one the race
 // step's measurements were taken at.
 //
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
+// go test parses its flags inside m.Run, so a -parallel on the command line still wins:
+// daemon_test's Bazel target passes -test.parallel=8 (BUILD.bazel), since its tests mostly wait
+// on processes and clocks, and the group targets keep four.
 const daemonTestParallelism = 4
 
 // processDSN is LEGION_TEST_PG_DSN as this test process started with it, after the guard: the

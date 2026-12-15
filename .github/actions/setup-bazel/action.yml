@@ -27,7 +27,8 @@ description: >-
   In a job that uses the remote cache below, it also exports versioned input identities:
   LEGION_RUNNER_TOOLS hashes the actual
   runner executables, their loader-resolved libraries, Git helpers and templates,
-  named compiler support files and the files python3 loads for PyYAML and libpq;
+  named compiler support files, the files python3 loads for PyYAML and libpq, and the host's
+  PostgreSQL under /usr/lib/postgresql and /usr/share/postgresql;
   LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS initially hold
   the identities of no services. The service step of .github/scripts/ci-leg.sh records running
   services' identities in a frozen runtime rc file for its ordinary and daily test invocations.
