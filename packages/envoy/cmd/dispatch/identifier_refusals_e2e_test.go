@@ -4008,7 +4008,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						}
 						env := &identifierCaseEnv{Stack: target, Project: idRefProjectKey, Form: form, Seq: h.caseSeq(id, form)}
 						req := reg.Builder(t, env, entry, form)
-						if inputs.Mode == idRefModeComplete {
+						if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) {
 							req.inventoryEffects = &identifierRequestEffectDelta{}
 						}
 						if req.UserAgent == "" {
@@ -4239,7 +4239,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								}
 
 								// Every entry (including warningBuild absent/ignores) asserts B's warning-only acceptance + warning line.
-								if inputs.Mode == idRefModeComplete && targetBase != nil {
+								if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
@@ -4315,7 +4315,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									t.Errorf("%s (%s, compat): layered R4 scanner detected leak: %s", id, form, formatLeakFindingsSummary(findings))
 								}
 
-								if inputs.Mode == idRefModeComplete && targetBase != nil {
+								if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
@@ -4377,7 +4377,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 
 								headPairedGET := targetHead.sendPairedGETWitnessed(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead, headClocks)
 								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
-								if inputs.Mode == idRefModeComplete && targetBase != nil {
+								if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.inventoryEffects = &identifierRequestEffectDelta{}

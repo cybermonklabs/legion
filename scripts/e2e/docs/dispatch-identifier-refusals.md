@@ -159,6 +159,7 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
 - `r4-native`: the R4 groups `native`, `target-read`, `scalars`, `listener-reason`, `refusal` and `claim-title`.
 
 - `main-control`: the family `main-control`, the R4 group `historical`, and every unit no rule above names, such as an entry whose ID has no `rNN-` prefix.
+  The family `main-control` sends every registered entry's forms to `B` alone inside a whole-schema window and holds each to the tables its request may change and to rows that carry an identifier of the request or its answer, while `refusal-build` compares the values of those rows with `W`'s, column by column (`TestIdentifierMainControlFormsAreComparedInRefusalBuild` holds that every such form is compared).
 
 Before the first shard starts, choose the tested main every shard will use, `main`'s tip at that moment (`git ls-remote https://github.com/cybermonklabs/legion refs/heads/main`), and the recovery image `R` that the recovery exercise runs (`--recovery-image` and `--recovery-index-digest` of `dispatch-identifier-refusals-recovery.sh`).
 The proof command for one shard (complete mode with no development selector; `--pr-base main` supplies `H`'s exact incorporated main as `B`; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling) names the shard, the chosen main and `R`, and stores its evidence directory; run it once for each shard at the same pushed head:
