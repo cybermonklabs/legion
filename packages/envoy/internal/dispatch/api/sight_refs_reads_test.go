@@ -752,13 +752,16 @@ func TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects(t *testing.T) 
 // proved that session, reads the file in SEEN's issue's linked_from and in the document's
 // referenced_by, in both versions, and sightOutsider, who sees no project the session wrote in,
 // reads neither. The count and the list judge that source alike: the file's edge raises SEEN's
-// issue's referenced_by_count and its linked_from for the same reader, and neither for the other.
-// The two are read before the file mentions anything and again after it, because they count
+// issue's referenced_by_count and its linked_from for the same reader, and neither for the other,
+// and it raises the document's referenced_by, in both versions, as it does the issue's list.
+// Each is read before the file mentions anything and again after it, because they count
 // different things besides: the count holds the structural arms of an issue too, HIDDEN's child
 // of SEEN's issue among them (sight_test.go's hiddenChild, counted by the child_of arm of
 // refs/backlink_counts.go's backlinkArms), while the references read lists a mention and a typed
 // block's pointer alone (refs/closure.go's blockRefLinked), so the two differ by more than this
-// file and only their movement under it can be compared.
+// file and only their movement under it can be compared. The rows are counted, not searched for a
+// name: the answer hold blanks a hidden session's address in any row it lets through, so a row the
+// filter kept would still stand, its excerpt and kind with it, with no name a search could find.
 //
 // The seeds are the rows a write leaves. The two mentions are the indexer's, because no route
 // writes a mention from a row of no project: a conversation file takes no comment and no ask (400
@@ -773,8 +776,9 @@ func TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects(t *testing.T) 
 //   - in seenReferences, keep every link of no project (write `return false` in link's first
 //     arm): the outsider reads the file, and the test fails at "the outsider reads
 //     /api/v1/issues/SEEN-1/references naming HIDDEN's session's file";
-//   - in seenReferencedBy, do the same: the test fails at "the outsider reads
-//     /api/v1/artifacts/<SEEN's document>/references naming" it;
+//   - in seenReferencedBy, do the same: the answer hold blanks the row's ref_key, so no search
+//     finds it, and the test fails at "the file's edge raises outsider@example.com's
+//     referenced_by of SEEN's document by 1, want 0" (and its /api/v2 twin);
 //   - in seenReferences, drop every link of no project (write `return true`): the control reads
 //     none, failing at "the control reads /api/v1/issues/SEEN-1/references without HIDDEN's
 //     session's file", and its list no longer moves with its count, failing at "the file's edge
@@ -819,10 +823,24 @@ func TestAReferenceRowOfNoProjectIsJudgedByItsOwnKind(t *testing.T) {
 			} `json:"linked_from"`
 		}](t, dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/issues/"+f.seen.issue+"/references", nil, login)).LinkedFrom)
 	}
+	// documentListed is how many rows the document's referenced_by answers login, in /api/v1's
+	// list and in /api/v2's total, its whole count whatever page it answers.
+	documentListed := func(login string) (v1, v2 int) {
+		t.Helper()
+		v1 = len(decodeBody[model.ArtifactReferences](t, dispatchRequest(t, f.rig.handler, http.MethodGet,
+			"/api/v1/artifacts/"+f.seen.document+"/references", nil, login)).ReferencedBy)
+		v2 = decodeBody[struct {
+			Total int `json:"total"`
+		}](t, dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/artifacts/"+f.seen.document+"/references?direction=in", nil, login)).Total
+		return v1, v2
+	}
 	readers := []string{sightControl, sightOutsider}
 	countedBefore, listedBefore := map[string]int{}, map[string]int{}
+	documentBefore := map[string][2]int{}
 	for _, login := range readers {
 		countedBefore[login], listedBefore[login] = counted(login), listed(login)
+		v1, v2 := documentListed(login)
+		documentBefore[login] = [2]int{v1, v2}
 	}
 	// The file's two mentions, written as the indexer writes them, after each reader's count and
 	// list have been read: what each answers beside them is what the fixture holds, and what this
@@ -870,6 +888,13 @@ func TestAReferenceRowOfNoProjectIsJudgedByItsOwnKind(t *testing.T) {
 		}
 		if byList := listed(login) - listedBefore[login]; byList != moved {
 			t.Errorf("the file's edge raises %s's linked_from of SEEN's issue by %d, want %d", login, byList, moved)
+		}
+		v1, v2 := documentListed(login)
+		if byV1 := v1 - documentBefore[login][0]; byV1 != moved {
+			t.Errorf("the file's edge raises %s's referenced_by of SEEN's document by %d, want %d", login, byV1, moved)
+		}
+		if byV2 := v2 - documentBefore[login][1]; byV2 != moved {
+			t.Errorf("the file's edge raises %s's /api/v2 referenced_by of SEEN's document by %d, want %d", login, byV2, moved)
 		}
 	}
 }
