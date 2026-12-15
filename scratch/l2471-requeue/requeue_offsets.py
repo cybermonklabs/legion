@@ -28,6 +28,8 @@ QUERIES = {
     'put-back-withholds-result': rb'let ' + W + rb'=' + W + rb'\.count>0;if\(!' + W + rb'\)' + W + rb'=' + W + rb';',
     'put-back-skips-onResult': rb'=' + W + rb'\?void 0:this\.onResult\(' + W + rb',' + W + rb'\)',
     'prompt-check-result': rb'errors:\["prompt_check: the turn was stopped before its prompt was checked"\]',
+    # a cut prompt's uuid goes on the turn's interruption marker row as droppedPromptUuids
+    'cut-prompt-marked-dropped': rb'let ' + W + rb'=' + W + rb'\.findLast\(' + W + rb'\);if\(' + W + rb'\.size>0&&' + W + rb'\?\.type==="user"\)' + W + rb'\.droppedPromptUuids=\[\.\.\.' + W + rb'\]',
     # requeueTaken: only a command consumed absorbed_mid_turn becomes the candidate, and only with
     # the SDK field requeue_if_interrupted_within_ms does it carry withinMs
     'requeue-candidate-absorbed-only': rb'\.reason==="absorbed_mid_turn"\)for\(let ' + W + rb' of ' + W + rb'\)\{if\(' + W + rb'\.mode!=="prompt"',

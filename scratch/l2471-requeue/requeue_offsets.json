@@ -145,6 +145,17 @@
           "match": "errors:[\"prompt_check: the turn was stopped before its prompt was checked\"]"
         }
       ],
+      "cut-prompt-marked-dropped": [
+        {
+          "offset": 275533518,
+          "excerpt_range": [
+            275533318,
+            275533796
+          ],
+          "excerpt_sha256": "5c2aa76131236fbb8ea1d1090721ab0ff5311516b8a92ac35b2a53fa7b91ba3f",
+          "match": "let h=e.findLast(vm);if(s.size>0&&h?.type===\"user\")h.droppedPromptUuids=[...s]"
+        }
+      ],
       "requeue-candidate-absorbed-only": [
         {
           "offset": 247256899,
@@ -346,6 +357,17 @@
           ],
           "excerpt_sha256": "229cf180d828ed7e577a2869639a09563f71a5287ea10f95c048e2e695827b07",
           "match": "errors:[\"prompt_check: the turn was stopped before its prompt was checked\"]"
+        }
+      ],
+      "cut-prompt-marked-dropped": [
+        {
+          "offset": 277219296,
+          "excerpt_range": [
+            277219096,
+            277219574
+          ],
+          "excerpt_sha256": "49d1179944f3d6cbd1f194f90b6c9cf791c68bd73ecc9bac2c37956c990a2659",
+          "match": "let h=e.findLast(Zp);if(s.size>0&&h?.type===\"user\")h.droppedPromptUuids=[...s]"
         }
       ],
       "requeue-candidate-absorbed-only": [
