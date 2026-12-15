@@ -463,13 +463,15 @@ func (t *transcriptRows) syncFile(file *os.File, inode transcriptInode, path, di
 	if info, err = file.Stat(); err != nil {
 		return r, false
 	}
-	r.synced = info.Size()
 	if err := fsync(file); err != nil {
 		r.err, r.at, r.failed = err, path, r.synced
 		if after, statErr := file.Stat(); statErr == nil {
 			r.failed = max(r.failed, after.Size())
 		}
 		return r, true
+	}
+	if info, err = file.Stat(); err == nil {
+		r.synced = info.Size()
 	}
 	if directory {
 		return r, true
