@@ -27,14 +27,15 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 bin="$work/bin"
 mkdir -p "$bin"
-seed=8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a
+seed=seed1
 
 # The stand-in gh answers from $FIX: times-runs.json (the runs of test-times.yaml), artifact/ (the
 # test-times artifact, or no directory where the download fails), ci-<event>.json (the runs of
-# ci.yaml of each event), run-<id>.json, artifacts-<id>.json, zips/<artifact id>.zip and seed.json
-# (main's committed table at the seed commit). A commit is on main unless a file off-main-<sha>
-# exists. A file fail-<what> makes that call fail, and fail-<what>-404 makes it fail as GitHub does
-# for a path it does not know. It logs each call to $FIX/calls.
+# ci.yaml of each event), run-<id>.json, artifacts-<id>.json, zips/<artifact id>.zip, commits.json
+# (the last commit on main that touched the committed table) and tables/<commit>.json (that table
+# at each commit that holds it). A commit is on main unless a file off-main-<sha> exists. A file
+# fail-<what> makes that call fail, and fail-<what>-404 makes it fail as GitHub does for a path it
+# does not know. It logs each call to $FIX/calls.
 cat > "$bin/gh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -92,8 +93,11 @@ case "${args[0]}:${args[1]}" in
     id=${args[1]#repos/owner/repo/actions/artifacts/}
     cat "$FIX/zips/${id%%/*}.zip"
     ;;
-  "api:repos/owner/repo/contents/.github/ci/test-times.json?ref=8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a")
-    answer seed "$FIX/seed.json"
+  "api:repos/owner/repo/commits?path=.github/ci/test-times.json&sha=main&per_page=1") answer commits "$FIX/commits.json" ;;
+  "api:repos/owner/repo/contents/.github/ci/test-times.json?ref="*)
+    ref=${args[1]##*ref=}
+    [ -f "$FIX/tables/$ref.json" ] || { [ -e "$FIX/fail-seed" ] || echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    answer seed "$FIX/tables/$ref.json"
     ;;
   *) echo "stand-in gh: unexpected $*" >&2; exit 2 ;;
 esac
@@ -137,16 +141,18 @@ PY
 fixture() {
   FIX="$work/fix.$1"
   rm -rf "$FIX"
-  mkdir -p "$FIX/artifact" "$FIX/zips"
+  mkdir -p "$FIX/artifact" "$FIX/zips" "$FIX/tables"
   printf '{"workflow_runs": [%s, %s, %s]}\n' "$(run 2003 pull_request main sjawhar "$fork")" \
     "$(run 2002 push main sjawhar "$fork")" "$(run 2001 push main)" > "$FIX/times-runs.json"
   echo '{"artifacts": [{"id": 7001, "name": "test-times", "expired": false}]}' > "$FIX/artifacts-2001.json"
   echo '{"runs": {"read": ["104", "105", "107"]}, "targets": {"//old:test": {"uncached_seconds": 9}}, "limits": {}}' \
     > "$FIX/artifact/test-times.json"
-  # main's committed table in its own form, with the fields the artifact does not hold.
+  # main's committed table in its own form, with the fields the artifact does not hold, at seed1:
+  # the last commit on main that touched it, del1, deleted it.
   echo '{"head": "61b3", "runs": {"pack": ["90", "91"]}, "supplemental_heads": {"91": "9442"},
     "targets": {"//seed:test": {"uncached_seconds": 700, "uncached_runs": ["90", "91"]}},
-    "limits": {"test-arm64": {"ordinary_minutes": null, "pair_minutes": 180, "setup_minutes": null}}}' > "$FIX/seed.json"
+    "limits": {"test-arm64": {"ordinary_minutes": null, "pair_minutes": 180, "setup_minutes": null}}}' > "$FIX/tables/seed1.json"
+  echo '[{"sha": "del1", "parents": [{"sha": "seed1"}]}]' > "$FIX/commits.json"
   printf '{"workflow_runs": [%s, %s, %s, %s, %s, %s, %s]}\n' \
     "$(run 111 workflow_dispatch force-march/gM11 someone-else)" \
     "$(run 109 workflow_dispatch force-march/gM9 sjawhar "$fork")" \
@@ -235,6 +241,16 @@ for why in "no-run:test-times.yaml has no successful run on main with a test-tim
   check "names why in a notice" \
     "$(contains "$out" "::notice::test times: ${why#*:}; main's last committed table, at $seed, packs the legs")"
 done
+
+echo "case: fetch packs by the table at the last commit on main that touched it, where that commit kept it"
+fixture seed-kept
+echo '[{"sha": "mod1", "parents": [{"sha": "seed1"}]}]' > "$FIX/commits.json"
+jq '.targets["//mod:test"] = {"uncached_seconds": 5, "uncached_runs": ["92"]}' "$FIX/tables/seed1.json" > "$FIX/tables/mod1.json"
+rm -rf "$FIX/artifact" "$work/got"
+times fetch "$work/got"
+check "writes mod1's table" "$(is "$(jq -c '.targets | keys' "$work/got/test-times.json")" '["//mod:test","//seed:test"]')"
+check "writes its run as mod1" "$(is "$(cat "$work/got/run")" "seed-mod1")"
+check "reads no parent" "$(is "$(grep -c 'ref=seed1' "$FIX/calls" || true)" 0)"
 
 echo "case: fetch with neither the artifact nor main's table writes nothing and fails nothing"
 fixture neither

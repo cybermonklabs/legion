@@ -8,7 +8,7 @@
 #                              run whose artifact it is. Where it cannot (test-times.yaml not on
 #                              main yet, no such run or artifact, a file that is no table), it
 #                              writes main's last committed table in their place, with the run
-#                              seed-<SEED_COMMIT>, and a notice saying why; where that cannot be
+#                              seed-<commit>, and a notice saying why; where that cannot be
 #                              read either, it writes neither, and targets.py estimates each test.
 #                              It exits 0.
 #   test-times.sh write <dir>  For test-times.yaml: writes <dir>/test-times.json, the newest table
@@ -38,11 +38,11 @@ repo=${GITHUB_REPOSITORY:?}
 GROUP_RUNS=5
 # The accounts whose force-march/ dispatches ci.yaml runs as the train (its rule ALL).
 TRAIN_ACTORS='["sjawhar", "sjawhar-agent[bot]"]'
-# main's last commit that held the committed table, .github/ci/test-times.json. Where there is no
-# earlier artifact, or every one has expired, the first table starts from it, and fetch packs by it
-# where it cannot read the artifact, so a test no group run read executed keeps main's measurement
-# rather than falling to the estimate, and the pair limits keep main's.
-SEED_COMMIT=8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a
+# main's last committed table, which the first table starts from where there is no earlier
+# artifact, or every one has expired, and which fetch packs by where it cannot read the artifact,
+# so a test no group run read executed keeps main's measurement rather than falling to the
+# estimate, and the pair limits keep main's.
+TABLE_PATH=.github/ci/test-times.json
 
 notice() { echo "::notice::test times: $*" >&2; }
 
@@ -111,23 +111,41 @@ newest_table() {
   return 1
 }
 
-# seed_table <file>: main's last committed table, .github/ci/test-times.json at SEED_COMMIT, in the
-# artifact's form: each row one sample of its last run, each family's limits with no runs. Fails,
-# writing nothing, where it cannot be read.
+# seed_table <file>: main's last committed table, TABLE_PATH, into <file> in the artifact's form
+# (each row one sample of its last run, each family's limits with no runs), and its commit on
+# stdout: the last commit on main that touched the file, or, where that commit deleted it, that
+# commit's parent. Fails, writing nothing, where it cannot be read.
 seed_table() {
-  if ! gh api -H 'Accept: application/vnd.github.raw' "repos/$repo/contents/.github/ci/test-times.json?ref=$SEED_COMMIT" |
-    jq '{runs: {group: [], fresh: [], ordinary: [], pair: [], unmeasured: [], read: []},
-      targets: (.targets | map_values({uncached_seconds, uncached_runs,
-        samples: [{run: .uncached_runs[-1], seconds: .uncached_seconds}]})),
-      limits: (.limits | map_values(. + {ordinary_runs: [], pair_runs: []}))}' > "$1.new"; then
-    rm -f "$1.new"
-    return 1
-  fi
-  mv "$1.new" "$1"
+  local touched touch parent commit error
+  touched=$(gh api "repos/$repo/commits?path=$TABLE_PATH&sha=main&per_page=1" \
+    --jq '.[0] // empty | "\(.sha) \(.parents[0].sha // "")"') || return 1
+  read -r touch parent <<< "$touched"
+  [ -n "$touch" ] || return 1
+  error=$(mktemp) || return 1
+  for commit in "$touch" "$parent"; do
+    [ -n "$commit" ] || continue
+    if gh api -H 'Accept: application/vnd.github.raw' "repos/$repo/contents/$TABLE_PATH?ref=$commit" > "$1.raw" 2> "$error"; then
+      rm -f "$error"
+      if ! jq '{runs: {group: [], fresh: [], ordinary: [], pair: [], unmeasured: [], read: []},
+        targets: (.targets | map_values({uncached_seconds, uncached_runs,
+          samples: [{run: .uncached_runs[-1], seconds: .uncached_seconds}]})),
+        limits: (.limits | map_values(. + {ordinary_runs: [], pair_runs: []}))}' "$1.raw" > "$1.new"; then
+        rm -f "$1.raw" "$1.new"
+        return 1
+      fi
+      rm -f "$1.raw"
+      mv "$1.new" "$1" && echo "$commit"
+      return
+    fi
+    # Only a commit that deleted the file sends the read to its parent.
+    grep -q 'HTTP 404' "$error" || break
+  done
+  rm -f "$1.raw" "$error"
+  return 1
 }
 
 fetch() {
-  local dir=$1 status=0 why reason line
+  local dir=$1 status=0 why reason line seed
   why=$(mktemp)
   newest_table "$dir" 2> "$why" || status=$?
   reason=$(tail -n 1 "$why")
@@ -140,9 +158,9 @@ fetch() {
   fi
   rm -f "$why"
   rm -f "$dir/test-times.json" "$dir/run"
-  if seed_table "$dir/test-times.json"; then
-    printf 'seed-%s\n' "$SEED_COMMIT" > "$dir/run"
-    notice "$reason; main's last committed table, at $SEED_COMMIT, packs the legs"
+  if seed=$(seed_table "$dir/test-times.json"); then
+    printf 'seed-%s\n' "$seed" > "$dir/run"
+    notice "$reason; main's last committed table, at $seed, packs the legs"
   else
     notice "$reason, and main's last committed table could not be read; each selected test runs at its estimate"
   fi
@@ -217,7 +235,7 @@ pair_run() {
 }
 
 write() {
-  local out=$1 work pair_after=0 status=0 measured candidates id event newest given=()
+  local out=$1 work pair_after=0 status=0 measured candidates id event newest seed given=()
   local groups=() unmeasured=() pairs=()
   work=$(mktemp -d)
   mkdir -p "$out"
@@ -229,8 +247,8 @@ write() {
       echo "test times: the table of run $(cat "$work/previous/run") has read $(jq '.runs.read | length' "$out/test-times.json") runs" >&2
       ;;
     1)
-      echo "test times: no earlier table; main's last committed table, at $SEED_COMMIT, starts the first" >&2
-      seed_table "$out/test-times.json" || { echo "test times: main's table at $SEED_COMMIT could not be read" >&2; return 1; }
+      seed=$(seed_table "$out/test-times.json") || { echo "test times: main's last committed table could not be read" >&2; return 1; }
+      echo "test times: no earlier table; main's last committed table, at $seed, starts the first" >&2
       ;;
     *) return 1 ;;
   esac
