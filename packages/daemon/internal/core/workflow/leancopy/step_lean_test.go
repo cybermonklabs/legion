@@ -366,9 +366,38 @@ func seedRuns(seed uint64) []seedRun {
 	waitStart, waitEvents := generateAttestationWait(seed)
 	settleStart, settleEvents := generateSettle(seed)
 	handStart, handEvents := generateAwaitAgent(seed)
+	heldStart, heldEvents := generateHeldCompletion(seed)
 	return []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
 		{"attestation wait", waitStart, waitEvents}, {"settle", settleStart, settleEvents},
-		{"await agent", handStart, handEvents}}
+		{"await agent", handStart, handEvents}, {"held completion", heldStart, heldEvents}}
+}
+
+// generateHeldCompletion draws, on a stream of its own, task a whose implementer completed at `h2`
+// while the record held no pull request, so the task stands held at its implementing step; the tree
+// lingers by chance. The events are the issue's own pull requests: at the completion's commit, which
+// moves the task on unless the tree lingers (held.go:27), and at another head, which tells the owner.
+func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6538))
+	s := caseAt(2, false)
+	s.Lingers = r.IntN(2) == 0
+	s.Implementer = genClaim(workflow.Implementer)
+	// The completion stands in the record, which held no pull request when it was taken.
+	s.Rows = append(slices.Clone(s.Rows), caseImplemented())
+	s.PullRequest = workflow.PullRequest{}
+	heads := []string{"h2", "h2", "h9"}
+	at := core.Time(200)
+	var events []workflow.Event
+	for range 1 + r.IntN(2) {
+		pr := workflow.PullRequest{State: workflow.PullRequestOpen, Head: heads[r.IntN(len(heads))], Repo: genRepo,
+			Number: 42, Branch: "legion/LEG-7"}
+		if r.IntN(4) == 0 {
+			pr.State, pr.MergedIntoIssueBase = workflow.PullRequestMerged, r.IntN(3) == 0
+		}
+		events = append(events, workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", PullRequest: pr,
+			Own: r.IntN(5) != 0, Tells: r.IntN(3) != 0}))
+		at += core.Time(1 + r.IntN(50))
+	}
+	return s, events
 }
 
 // generateSettle draws, on a stream of its own, task a of a line whose retro runs before its merge,
@@ -2108,6 +2137,7 @@ var stepRules = []string{
 	"merger receipt kept", "merger repeat recorded by its receipt", "no run, the completion recorded in an earlier generation",
 	"pull request event moves a held completion on", "pull request event tells another head",
 	"pull request event of another pull request", "pull request event changes nothing more",
+	"pull request event at the held completion's commit moves nothing in a lingering tree",
 	"task held before its retro", "retro hold told already", "owner's retro owed to its own architect",
 	"retro held under a resting root with no steps", "review round counted on an input", "conflict round counted on an input",
 	"report of a run whose start recorded another phase", "report of a role its task gives no place",
@@ -2415,6 +2445,20 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			}
 			return
 		case workflow.EventPullRequest:
+			// pullRequestEvent's linger test (held.go:27): in a lingering tree, an own pull request at
+			// the held completion's commit that would let the implementation move moves nothing.
+			if p, pr := e.PullRequest, e.PullRequest.PullRequest; p.Own && before.Lingers && (pr.State == workflow.PullRequestOpen ||
+				pr.State == workflow.PullRequestMerged) && !pr.MergedIntoIssueBase {
+				t, ok := genTask(before.Tasks, p.Task)
+				if ok && (t.State == workflow.TaskRunning || t.State == workflow.TaskPassed) && t.At >= 1 &&
+					t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase == workflow.Implementing {
+					row, _ := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: genRolePlace(t, workflow.Implementer), Role: workflow.Implementer})
+					if u, _ := genTask(after.Tasks, t.ID); row.Commit != "" && row.Commit == pr.Head && len(effects) == 0 &&
+						after.MovedAt == before.MovedAt && u.At == t.At {
+						seen["pull request event at the held completion's commit moves nothing in a lingering tree"] = true
+					}
+				}
+			}
 			switch {
 			case !e.PullRequest.Own:
 				seen["pull request event of another pull request"] = true
@@ -2541,6 +2585,15 @@ func genRowOf(rows []workflow.Row, row workflow.Row) (workflow.Row, bool) {
 		}
 	}
 	return workflow.Row{}, false
+}
+
+// genRolePlace is the place of role on t's line as the step reads it (rolePlace): the place t stands
+// at where its step is role's, else role's first place, 0 for none.
+func genRolePlace(t workflow.Task, role string) int64 {
+	if t.At >= 1 && t.At <= int64(len(t.Line)) && t.Line[t.At-1].Role == role {
+		return t.At
+	}
+	return int64(slices.IndexFunc(t.Line, func(l workflow.LineStep) bool { return l.Role == role }) + 1)
 }
 
 func genHolds(d workflow.ReviewDecision, hold string) int {

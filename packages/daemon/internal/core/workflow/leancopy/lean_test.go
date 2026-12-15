@@ -261,11 +261,50 @@ func TestLean_valid_report_advances_coverage_27(t *testing.T) {
 }
 
 var l15 = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.L15", "Workflow.Faults.L15.refutes",
-	"Workflow.Faults.L15.refuses_the_valid_pass")
+	"Workflow.Faults.L15.refuses_without_owe", "Workflow.Faults.L15.other_events_kept")
 
 func TestLean_Faults_L15_refutes(t *testing.T) { l15.Check(t, "Workflow.Faults.L15.refutes") }
-func TestLean_Faults_L15_refuses_the_valid_pass(t *testing.T) {
-	l15.Check(t, "Workflow.Faults.L15.refuses_the_valid_pass")
+func TestLean_Faults_L15_refuses_without_owe(t *testing.T) {
+	l15.Check(t, "Workflow.Faults.L15.refuses_without_owe")
+}
+func TestLean_Faults_L15_other_events_kept(t *testing.T) {
+	l15.Check(t, "Workflow.Faults.L15.other_events_kept")
+}
+
+var c5Answers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Answers",
+	"Workflow.await_agent_holds_start", "Workflow.delivered_closes", "Workflow.await_agent_holds_coverage",
+	"Workflow.delivered_closes_coverage")
+
+func TestLean_await_agent_holds_start(t *testing.T) {
+	c5Answers.Check(t, "Workflow.await_agent_holds_start")
+}
+func TestLean_delivered_closes(t *testing.T) { c5Answers.Check(t, "Workflow.delivered_closes") }
+func TestLean_await_agent_holds_coverage(t *testing.T) {
+	c5Answers.Check(t, "Workflow.await_agent_holds_coverage")
+}
+func TestLean_delivered_closes_coverage(t *testing.T) {
+	c5Answers.Check(t, "Workflow.delivered_closes_coverage")
+}
+
+var silentAnswers = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SilentAnswers",
+	"Workflow.Faults.SilentAnswers.refutes_await", "Workflow.Faults.SilentAnswers.refutes_delivered",
+	"Workflow.Faults.SilentAnswers.unchanged")
+
+func TestLean_Faults_SilentAnswers_refutes_await(t *testing.T) {
+	silentAnswers.Check(t, "Workflow.Faults.SilentAnswers.refutes_await")
+}
+func TestLean_Faults_SilentAnswers_refutes_delivered(t *testing.T) {
+	silentAnswers.Check(t, "Workflow.Faults.SilentAnswers.refutes_delivered")
+}
+func TestLean_Faults_SilentAnswers_unchanged(t *testing.T) {
+	silentAnswers.Check(t, "Workflow.Faults.SilentAnswers.unchanged")
+}
+
+var workStandsGap = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.WorkStandsGap",
+	"Workflow.Witnesses.WorkStandsGap.old_guard_settles_uncompleted")
+
+func TestLean_Witnesses_WorkStandsGap_old_guard_settles_uncompleted(t *testing.T) {
+	workStandsGap.Check(t, "Workflow.Witnesses.WorkStandsGap.old_guard_settles_uncompleted")
 }
 
 var refusalReceipt = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RefusalReceipt",

@@ -22,6 +22,49 @@ func TestStepAgreesWithLean(t *testing.T) {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
 	}
+	// R7: the expiry of a result bound after a turn ends, and of a restart's doubt, owe a started
+	// task again, so each opens its deliver obligation (step.go:217-228). A seed run that reaches
+	// neither expiry shows nothing about them.
+	for rule, reached := range expiriesReached(l) {
+		if !reached {
+			t.Errorf("no seed reaches the %s, so the comparison shows nothing about what it opens", rule)
+		}
+	}
+}
+
+// expiriesReached runs the seeds through the Go step and says, for each expiry of a started task,
+// whether one came: at a deadline the task leaves its running or doubting phase for the queue, where
+// the expiry owes it again.
+func expiriesReached(l delivery.Limits) map[string]bool {
+	reached := map[string]bool{"expiry of a started task's result bound": false, "expiry of a started task's doubt": false}
+	for _, seed := range seeds {
+		s := delivery.State{}
+		for _, e := range leancopy.Generate(120, seed) {
+			next, _ := delivery.Step(l, s, e)
+			for _, u := range s.Tasks {
+				v, found := taskOfSeq(next.Tasks, u.Seq)
+				if !found || v.Phase != delivery.TaskQueued || u.Phase == delivery.TaskQueued {
+					continue
+				}
+				if u.Doubt {
+					reached["expiry of a started task's doubt"] = true
+				} else if u.Phase == delivery.TaskRunning {
+					reached["expiry of a started task's result bound"] = true
+				}
+			}
+			s = next
+		}
+	}
+	return reached
+}
+
+func taskOfSeq(tasks []delivery.Task, seq int64) (delivery.Task, bool) {
+	for _, u := range tasks {
+		if u.Seq == seq {
+			return u, true
+		}
+	}
+	return delivery.Task{}, false
 }
 
 // The deep run fuzzes the same comparison: each seed is another sequence of the same world.

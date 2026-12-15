@@ -22,11 +22,13 @@ go_test(
     name = "delivery_test",
     srcs = [
         "activity_test.go",
+        "blocked_controller_test.go",
         "coverage_lean_test.go",
         "episodes_test.go",
         "notices_test.go",
         "obligations_test.go",
         "relaunch_id_test.go",
+        "requeue_owes_test.go",
         "requeues_test.go",
         "roundtrip_lean_test.go",
         "stalls_lean_test.go",

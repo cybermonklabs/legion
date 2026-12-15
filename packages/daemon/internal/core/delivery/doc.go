@@ -85,15 +85,17 @@
 //     Owes is Activity turn or a task not withdrawn; Queued is a queued task not withdrawn whose
 //     SendAt has come; Quiet is not Busy, no Background, no task's effect in flight and no
 //     compaction.
-//   - A publish goes to an agent only when it is Known, its session is Up on the launch its facts
-//     name, and the facts say Ready and Recipient: the composed step applies a down before the facts
-//     that follow it, so a voided notice is never published again to the launch that ended.
+//   - A publish goes to an agent only when it is Known and not blocked, its session is Up on the
+//     launch its facts name, and the facts say Ready and Recipient: the composed step applies a down
+//     before the facts that follow it, so a voided notice is never published again to the launch
+//     that ended, and no blocked agent is ever published to.
 //   - Routing: a notice to an agent that is blocked or has no Known session goes to the controller;
 //     else to the first of the agent and its Owners that is a recipient; else to the controller. The
-//     controller is the agent whose Known facts say Controller, and "operator" where none does; a
-//     notice to "operator" goes there. A notice routed to "operator" is never published or needed:
-//     it waits for the composed step to take it to a person, and since a waiting notice is routed
-//     again in every round, it leaves "operator" once a controller's facts come.
+//     controller is the agent whose Known facts say Controller, and "operator" where none does or
+//     where that agent is itself blocked; a notice to "operator" goes there. A notice routed to
+//     "operator" is never published or needed: it waits for the composed step to take it to a
+//     person, and since a waiting notice is routed again in every round, it leaves "operator" once
+//     an unblocked controller's facts come.
 //   - Every event that carries an Obs and passes its guard advances Seen when that Obs is newer,
 //     prompt_result and turn_outcome included; prompt_result and late_refusal advance it only when
 //     they name the session's launch. Such an event changes Activity only when its Obs is newer,

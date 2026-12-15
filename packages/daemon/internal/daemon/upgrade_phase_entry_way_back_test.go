@@ -25,15 +25,16 @@ import (
 // of the migrations it goes past newest first.
 const reviewedHeadMigration = 20261116234034
 
-// coreRunnerMigration is the version of 20261214120540_core_runner, the newest migration this
-// release adds. Its way back drops the runner's tables and takes the owedEffect key off every
-// queued supervise start, which the release before refuses to decode (SuperviseRequest.OwedEffect).
+// coreRunnerMigration is the version of 20261214120540_core_runner, the oldest migration of the
+// composed workflow core. Its way back drops the runner's tables and takes the owedEffect,
+// obligation and obligationGeneration keys off every queued supervise start, which the release
+// before refuses to decode (SuperviseRequest.OwedEffect, Obligation and ObligationGeneration).
 const coreRunnerMigration = 20261214120540
 
 // handoffReportMigration is the version of 20261214115944_phase_handoff_report. Its way back
 // re-adds phases.last_handoff and drops the two report columns, so the release before reads the
-// record it left. A rollback past the phase entry runs the two newest migrations' ways back first
-// (newest first), coreRunnerMigration then handoffReportMigration.
+// record it left. A rollback past the phase entry runs the ways back of the newer migrations first
+// (newest first); of those this fixture runs coreRunnerMigration's, then handoffReportMigration's.
 const handoffReportMigration = 20261214115944
 
 // headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
