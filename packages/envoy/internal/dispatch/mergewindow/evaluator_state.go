@@ -440,7 +440,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 			}
 			continue
 		}
-		found, err := recoverLostCreates(ctx, lease, repo, head, o.unanswered, observation, posted, now)
+		found, err := e.recoverLostCreates(ctx, lease, repo, head, o.unanswered, observation, posted, now)
 		if err != nil {
 			e.log().Error("dispatch: merge window: record the runs of lost creates", "head", head, "error", err)
 			unread[head], all = true, false
@@ -494,8 +494,9 @@ func createExternalID(head string, attempt int64) string {
 // as that attempt's receipt, as the create's answer would have. Where that run is GitHub's latest
 // at the head, it becomes the head's posted run in the same transaction, posted at now, and once
 // that commits posted holds the row it wrote, so the plan patches the run the lost create made
-// rather than create a second one. It answers the attempts it recorded a receipt for.
-func recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head string, unanswered []int64, observed publicationObservation,
+// rather than create a second one. It logs each run it found, since no answer logged it (post),
+// and answers the attempts it recorded a receipt for.
+func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head string, unanswered []int64, observed publicationObservation,
 	posted map[string]verdictRow, now time.Time) ([]int64, error) {
 	var found []int64
 	adopt := false
@@ -540,6 +541,11 @@ func recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head str
 	}
 	if adopt {
 		posted[head] = latest
+	}
+	for _, attempt := range found {
+		run := observed.byExternalID[createExternalID(head, attempt)]
+		e.log().Info("dispatch: merge window: found the run of a lost create", "repository", repo, "head", head, "attempt", attempt,
+			"check_run", run, "adopted", run == latest.id)
 	}
 	return found, nil
 }

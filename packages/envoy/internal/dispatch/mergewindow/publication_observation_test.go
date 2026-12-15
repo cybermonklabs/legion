@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -432,8 +434,11 @@ func TestALostCreateAndTheNextPassMakeOneRun(t *testing.T) {
 	lost := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
 	h.Clock.Advance(time.Minute)
 	writes, posted := h.GitHub.Attempts(), len(h.Posted())
+	logged := logJSON(h.Evaluator)
 
 	h.Pass()
+
+	requireFoundLines(t, logged, foundLine(lost, true))
 
 	if got := h.GitHub.Attempts(); got != writes {
 		t.Fatalf("the pass after the lost create made %d writes, want none: %+v", got-writes, h.Posted()[posted:])
@@ -448,6 +453,31 @@ func TestALostCreateAndTheNextPassMakeOneRun(t *testing.T) {
 	var unresolved int
 	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 0 {
 		t.Fatalf("P's unresolved check writes = %d (%v), want the lost create's attempt retired", unresolved, err)
+	}
+}
+
+// foundLine is the line the window logs for run, the run of a create whose answer was lost, where
+// adopted says the run became its head's posted run. The head and the attempt are the ones the
+// create's external_id names.
+func foundLine(run mergewindowtest.PostedCheckRun, adopted bool) string {
+	head, attempt, _ := strings.Cut(run.ExternalID, ":")
+	return fmt.Sprintf("%s %s %d %t", head, attempt, run.ID, adopted)
+}
+
+// requireFoundLines fails the test unless the lines logged for the runs of lost creates are exactly
+// want, in any order, each as foundLine renders it.
+func requireFoundLines(t *testing.T, logged *logtest.Buffer, want ...string) {
+	t.Helper()
+	var got []string
+	for _, record := range logtest.JSONLines(t, logged.String()) {
+		if record["msg"] == "dispatch: merge window: found the run of a lost create" {
+			got = append(got, fmt.Sprintf("%v %v %v %v", record["head"], record["attempt"], record["check_run"], record["adopted"]))
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the runs of lost creates logged\n  %s\nwant\n  %s\nlog:\n%s", strings.Join(got, "\n  "), strings.Join(want, "\n  "), logged.String())
 	}
 }
 
@@ -483,6 +513,40 @@ func TestARunAdoptedBesideAHigherRunIsNotConfirmed(t *testing.T) {
 
 	h.Pass()
 
+	requireFoundLines(t, logged, foundLine(lost, true))
 	again := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
 	requireCreatedLines(t, logged, createdLine(x.p, "posted run not confirmed", again.ID))
+}
+
+// A lost create's run that is not GitHub's latest at its head, as one that completed before the run
+// GitHub shows, gets only its receipt: the head keeps its posted run, which the higher id leaves
+// unconfirmed, and the pass's own rules decide the rest. Here P's held failure is posted, then its
+// success is created with a completion an hour earlier and the answer lost; the next pass finds that
+// run, does not adopt it, and creates P's success again because the conclusion changed.
+func TestALostCreateThatIsNotGitHubsLatestGetsOnlyItsReceipt(t *testing.T) {
+	x := newPair(t)
+	h := x.h
+	h.Approve(2, x.q)
+	h.Pass()
+	held := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+	// Another process, whose client stamps its creates an hour back: a client's tokens are its own.
+	h.Evaluator = replica(h.Evaluator)
+	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{time.Now().UTC().Add(-time.Hour)}}))
+	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
+	h.Settle(2, x.q, "ci-ok")
+	h.Pass()
+	lost := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+	if lost.ID <= held.ID {
+		t.Fatal("GitHub did not take P's success")
+	}
+	h.Evaluator = replica(h.Evaluator)
+	h.Evaluator.GitHub = h.GitHubClient()
+	h.Clock.Advance(time.Minute)
+	logged := logJSON(h.Evaluator)
+
+	h.Pass()
+
+	requireFoundLines(t, logged, foundLine(lost, false))
+	again := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+	requireCreatedLines(t, logged, createdLine(x.p, "conclusion changed", again.ID))
 }
