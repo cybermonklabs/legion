@@ -707,6 +707,22 @@ func drainSearchItems(t testing.TB, ctx context.Context, database *store.Store) 
 	}
 }
 
+// drainThenAnalyze drains search_items_queue (drainSearchItems) and then runs analyze, the
+// statement `analyze` or `vacuum analyze`, for a fixture whose plan checks read the planner's
+// statistics. A fixture analyzes so that every plan is priced on its own rows, and search_items
+// takes its rows only from that queue, which no worker drains on a test server. Autovacuum is off
+// on search_items in each clone of storetest.Open's template and of its Filled and Built copies
+// (storetest's searchItemsStatistics), and in such a clone the last analyze is the statistics every
+// later plan reads: an analyze before the drain leaves search_items priced as the table it was
+// before the fixture's writes, for the rest of the test.
+func drainThenAnalyze(t testing.TB, ctx context.Context, database *store.Store, analyze string) {
+	t.Helper()
+	drainSearchItems(t, ctx, database)
+	if _, err := database.Pool.Exec(ctx, analyze); err != nil {
+		t.Fatalf("%s the fixture: %v", analyze, err)
+	}
+}
+
 // presentSearchArguments is the whole argument list a statement of the present for parameters
 // binds: arguments, the statement's own (searchQueryArguments, or searchMeaningQueryArguments for
 // a meaning statement), then the words, the conditions and the bm25 read's answer

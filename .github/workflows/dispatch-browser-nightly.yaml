@@ -1,4 +1,7 @@
 name: Dispatch browser nightly
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # Two jobs on a schedule: the full browser lane, and the re-record of the stubbed layer's
 # recordings. The full lane - all eight parallel projects, the three `-alone` ones, the three stub
@@ -35,6 +38,12 @@ on:
     # the full lane's, so it never competes with a nightly for the account's capacity.
     - cron: "41 13 * * *"
   workflow_dispatch:
+    inputs:
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
 
 # One nightly at a time. A run that overran into the next night would otherwise run beside the
 # new one on the same runners; `cancel-in-progress: false` queues the new run instead of killing
