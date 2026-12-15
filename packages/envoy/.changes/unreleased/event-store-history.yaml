@@ -7,8 +7,8 @@ body: |-
   that the store's schema change creates, which must be applied first. Rows Dispatch keeps for
   their parties alone are not copied: a session's document with its versions and events, and every
   event with no owner but `priority.updated`, `access_group.changed` and `references.published` of
-  a document that has a project. A field set at or after the cut with a time of its own, an event's
-  `published_at` or a node's attribute, is left out. It refuses to start while a family has no
-  stored message, rereads its projected token before every request, halves an insert the history
-  profile's limits stop, connects again when Postgres ends an idle session, and resumes after the
-  last row it stored.
+  a document that has a project. A step or plan node's attributes are copied as they stood at the
+  cut, from their value tuples, and an event's `published_at` at or after the cut is left out. It
+  refuses to start while a family has no stored message, rereads its projected token before every
+  request, halves an insert the history profile's limits stop, connects again when Postgres ends an
+  idle session, and resumes after the last row it stored.

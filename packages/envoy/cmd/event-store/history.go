@@ -82,6 +82,23 @@ var historyBodyColumns = []string{"markdown", "content", "search"}
 
 const nilUUID = "00000000-0000-0000-0000-000000000000"
 
+// nodeAttributesAtCut is a node's attributes as they stood at the cut $2, read from its value
+// tuples, each the record of one attribute's setting with its time. An attribute no tuple sets at or
+// after the cut keeps the value the node holds; one set again after the cut takes the newest value
+// tuple before it, in the attribute's JSON type where the tuple's text reads as one; and one set
+// only at or after the cut is left out.
+const nodeAttributesAtCut = `(SELECT coalesce(jsonb_object_agg(a.key, held.value), '{}')
+	FROM jsonb_each(n.attributes) a
+	CROSS JOIN LATERAL (SELECT CASE
+		WHEN NOT EXISTS (SELECT FROM workflow_tuples v WHERE v.from_kind = n.kind AND v.from_id = n.id
+			AND v.kind = a.key AND v.to_kind = 'value' AND v.at >= $2) THEN a.value
+		ELSE (SELECT coalesce(CASE WHEN pg_input_is_valid(v.to_id, 'jsonb') THEN
+				CASE WHEN jsonb_typeof(v.to_id::jsonb) = jsonb_typeof(a.value) THEN v.to_id::jsonb END END, to_jsonb(v.to_id))
+			FROM workflow_tuples v WHERE v.from_kind = n.kind AND v.from_id = n.id AND v.kind = a.key
+				AND v.to_kind = 'value' AND v.at < $2 ORDER BY v.at DESC, v.seq DESC LIMIT 1)
+		END AS value) held
+	WHERE held.value IS NOT NULL)`
+
 // historyTables are the tables the copy reads, in the order it copies them. A Dispatch event, a
 // handoff (which appends handoff.recorded) and a document version are published on Dispatch's
 // lanes; the daemon's field changes and its steps reach the bus as its state lane's changes. The
@@ -98,13 +115,12 @@ const nilUUID = "00000000-0000-0000-0000-000000000000"
 // copied.
 //
 // A row written before the cut can still change after it, and the bus carries what changes then.
-// So the copy leaves out each field whose own time is at or after the cut: an event's published_at,
-// and each attribute of a step or plan node whose value tuple, the record of when the attribute was
-// set, is at or after the cut. The other fields that change keep no time of their own and are
-// copied as they stand at the copy: an event's outbox bookkeeping (attempts, the next attempt,
-// destinations, refusals, owed keys) and a payload Dispatch adds to later (an approval's digest),
-// and a document version's summary, rename and acceptance by a comment and its render stamp. The
-// observations, the handoffs and the tuples never change.
+// So the copy writes a step or plan node's attributes as they stood at the cut (nodeAttributesAtCut)
+// and leaves out an event's published_at when it is at or after the cut. The other fields that
+// change keep no time of their own and are copied as they stand at the copy: an event's outbox
+// bookkeeping (attempts, the next attempt, destinations, refusals, owed keys) and a payload Dispatch
+// adds to later (an approval's digest), and a document version's summary, rename and acceptance by
+// a comment and its render stamp. The observations, the handoffs and the tuples never change.
 func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) {
 	metadata, err := metadataColumns(ctx, db)
 	if err != nil {
@@ -140,9 +156,7 @@ func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) 
 		page: historyPage("n.kind || '/' || n.id", "n.made_at", "true",
 			historyLine("workflow_nodes", "n.kind || '/' || n.id", "n.made_at",
 				"coalesce(n.attributes ->> 'project', '')", "coalesce(n.attributes ->> 'issue', '')",
-				"(to_jsonb(n) || jsonb_build_object('attributes', (SELECT coalesce(jsonb_object_agg(a.key, a.value), '{}') "+
-					"FROM jsonb_each(n.attributes) a WHERE NOT EXISTS (SELECT FROM workflow_tuples v WHERE v.from_kind = n.kind "+
-					"AND v.from_id = n.id AND v.kind = a.key AND v.to_kind = 'value' AND v.at >= $2))))"),
+				"(to_jsonb(n) || jsonb_build_object('attributes', "+nodeAttributesAtCut+"))"),
 			"workflow_nodes n", `(n.kind || '/' || n.id) COLLATE "C" > $1::text`, `(n.kind || '/' || n.id) COLLATE "C"`),
 	}, {
 		name: "workflow_tuples", family: legionFamily, numeric: true, start: "0",
@@ -283,7 +297,7 @@ func (h *history) run(ctx context.Context, databaseURL string) error {
 		return fmt.Errorf("parse DISPATCH_DATABASE_URL: %w", err)
 	}
 	config.RuntimeParams["application_name"] = "event-store-history"
-	// row_to_json writes each timestamp in the session's zone.
+	// Each row's JSON writes its timestamps in the session's zone.
 	config.RuntimeParams["timezone"] = "UTC"
 	db, err := connectDispatch(ctx, config)
 	if err != nil {

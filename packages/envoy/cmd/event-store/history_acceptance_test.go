@@ -478,10 +478,10 @@ func TestHistoryAcceptance(t *testing.T) {
 	t.Logf("history acceptance took %s", time.Since(start).Round(time.Second))
 }
 
-// checkRows compares every stored row with its source: the row as row_to_json reads it, less the
-// body columns of a document version and less each field set at or after the row's cut (an event
-// published after it, and a node's attribute whose value tuple is after it); its write time at
-// milliseconds; and its project and issue, derived here from the source rows by the copy's rules.
+// checkRows compares every stored row with its source: the row's JSON, less the body columns of a
+// document version and an event's published_at at or after its cut, and with a node's attributes
+// as they stood at its cut, each read here from its value tuples; its write time at milliseconds;
+// and its project and issue, derived here from the source rows by the copy's rules.
 func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, query func(string) string) {
 	t.Helper()
 	ctx := context.Background()
@@ -498,28 +498,52 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, quer
 			}
 			found[key] = [2]string{a, b}
 		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
 		return found
 	}
 	issues := lookup("SELECT key, project_key, '' FROM issues")
 	artifacts := lookup("SELECT id::text, coalesce(project_key, ''), coalesce(issue_key, '') FROM artifacts")
 	nodes := lookup("SELECT kind || '/' || id, coalesce(attributes ->> 'project', ''), coalesce(attributes ->> 'issue', '') FROM workflow_nodes")
-	setLate := map[string]map[string]bool{}
-	setAt, err := dispatch.Query(ctx, "SELECT from_kind || '/' || from_id, kind, at FROM workflow_tuples WHERE to_kind = 'value'")
+	// Each node attribute's settings, from its value tuples: whether one is at or after the cut,
+	// and the text of the newest before it.
+	type setting struct {
+		late   bool
+		before bool
+		at     time.Time
+		seq    int64
+		text   string
+	}
+	settings := map[string]map[string]*setting{}
+	setAt, err := dispatch.Query(ctx, "SELECT from_kind || '/' || from_id, kind, at, seq, to_id FROM workflow_tuples WHERE to_kind = 'value'")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for setAt.Next() {
-		var node, attribute string
+		var node, attribute, text string
 		var at time.Time
-		if err := setAt.Scan(&node, &attribute, &at); err != nil {
+		var seq int64
+		if err := setAt.Scan(&node, &attribute, &at, &seq, &text); err != nil {
 			t.Fatal(err)
 		}
-		if !at.Before(cuts[legionFamily]) {
-			if setLate[node] == nil {
-				setLate[node] = map[string]bool{}
-			}
-			setLate[node][attribute] = true
+		if settings[node] == nil {
+			settings[node] = map[string]*setting{}
 		}
+		s := settings[node][attribute]
+		if s == nil {
+			s = &setting{}
+			settings[node][attribute] = s
+		}
+		switch {
+		case !at.Before(cuts[legionFamily]):
+			s.late = true
+		case !s.before || at.After(s.at) || at.Equal(s.at) && seq > s.seq:
+			s.before, s.at, s.seq, s.text = true, at, seq, text
+		}
+	}
+	if err := setAt.Err(); err != nil {
+		t.Fatal(err)
 	}
 	lateCompared := 0
 	sources := map[string]string{
@@ -558,14 +582,23 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, quer
 				}
 			case "workflow_nodes":
 				attributes, _ := row["attributes"].(map[string]any)
-				for attribute := range setLate[key] {
-					if _, held := attributes[attribute]; held {
+				for attribute, value := range attributes {
+					s := settings[key][attribute]
+					switch {
+					case s == nil || !s.late:
+						continue
+					case !s.before:
 						delete(attributes, attribute)
-						dropped[key]++
+					default:
+						attributes[attribute] = asStoodAtTheCut(s.text, value)
 					}
+					dropped[key]++
 				}
 			}
 			source[key] = row
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
 		}
 		out := query("SELECT source_id, toString(at) AS at_text, project, issue_key, row FROM " + historyTarget + " FINAL WHERE source_table = '" + table + "' FORMAT JSONEachRow")
 		decoder := json.NewDecoder(strings.NewReader(out))
@@ -625,10 +658,20 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, quer
 			lateCompared += dropped[got.SourceID]
 		}
 	}
-	t.Logf("compared %d stored rows with their sources, %d fields left out as set after their cut", compared, lateCompared)
+	t.Logf("compared %d stored rows with their sources, %d fields set after their cut left out or taken as they stood at it", compared, lateCompared)
 	if compared == 0 || lateCompared == 0 {
 		t.Fatalf("compared %d stored rows and %d fields set after their cut: want some of each", compared, lateCompared)
 	}
+}
+
+// asStoodAtTheCut is an attribute's value from the text of its value tuple: the JSON the text holds
+// where it holds JSON of the kind the attribute's value is, and the text itself otherwise.
+func asStoodAtTheCut(text string, now any) any {
+	var decoded any
+	if json.Unmarshal([]byte(text), &decoded) == nil && fmt.Sprintf("%T", decoded) == fmt.Sprintf("%T", now) {
+		return decoded
+	}
+	return text
 }
 
 func jsonText(v any) string {

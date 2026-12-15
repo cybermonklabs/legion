@@ -175,10 +175,11 @@ Run `bash scripts/forced-order.sh ./cmd/event-store/` for its coverage check on 
 cluster whose durable's leader has not stored a message the stream acknowledged.
 
 `event-store history` copies, once, the rows Dispatch's Postgres wrote before the writer's first
-stored message into `events.dispatch_history_by_issue`, each row's `row_to_json` beside its source
-table, id, write time, project and issue: the event log, the daemon's field changes
-(`legion_observations`), the handoffs, the steps (`workflow_nodes` and `workflow_tuples`) and the
-document versions less their text and bytes.
+stored message into `events.dispatch_history_by_issue`, each row's JSON, with the fields set after
+its cut left out or taken as they stood at it (below), beside its source table, id, write time,
+project and issue: the event log, the daemon's field changes (`legion_observations`), the
+handoffs, the steps (`workflow_nodes` and `workflow_tuples`) and the document versions less their
+text and bytes.
 The store's schema change that orders history by issue creates that table and grants the history
 login its reads and inserts there; this command runs only once that change is applied.
 Rows Dispatch keeps for their parties alone are not copied: the versions and events of a document a
@@ -195,9 +196,13 @@ A table's cut is the publish time of the oldest message `events.bus` holds in th
 carries its facts from then on: Dispatch's lanes for the events, handoffs and versions, the
 daemon's state lane for its field changes and steps.
 A row written before its cut can change after it, and the bus carries what changes then, so the
-copy leaves out each field whose own time is at or after the cut: an event's `published_at`, and
-each attribute of a step or plan node whose value tuple, which records when it was set, is at or
+copy writes the fields whose changes Dispatch times as they stood at the cut: a step or plan node's
+attributes from its value tuples, each attribute the newest value set before the cut and none
+where every setting is at or after it; and an event without its `published_at` when that is at or
 after the cut.
+A step's result that reached Dispatch after the cut never reaches the store: the copy leaves it out,
+and Dispatch publishes no event for a step's write, so the bus does not carry it either; this
+includes a run that ended before the cut whose end the daemon's retrying outbox delivered after it.
 The other fields that change keep no time of their own, so the moment they changed cannot be known
 and they are copied as they stand at the copy: an event's outbox bookkeeping (`attempt_count`,
 `next_attempt_at`, `published_destinations`, `refused_destinations`, `publish_error`, `owed_keys`,
