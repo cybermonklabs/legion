@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -697,7 +697,7 @@ type unholding struct {
 	retry map[string]bool
 }
 
-func (u unholding) Apply(ctx context.Context, subject, key string, e coreworkflow.Event) (corerun.Result[coreworkflow.Effect], error) {
+func (u unholding) Apply(ctx context.Context, subject, key string, e composed.WorkflowDeliveryEvent) (corerun.Result[composed.WorkflowDeliveryEffect], error) {
 	if u.retry[subject] {
 		if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
@@ -708,7 +708,7 @@ func (u unholding) Apply(ctx context.Context, subject, key string, e coreworkflo
 			_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
 			return err
 		}); err != nil {
-			return corerun.Result[coreworkflow.Effect]{}, err
+			return corerun.Result[composed.WorkflowDeliveryEffect]{}, err
 		}
 	}
 	return u.CompletionRunner.Apply(ctx, subject, key, e)
