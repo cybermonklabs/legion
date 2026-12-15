@@ -157,9 +157,12 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 					t.Fatal(err)
 				}
 				if control {
+					// The control calls the batch's function with no bound of the store's, which the
+					// key alone keeps from racing a writer: the bound's 1 ms lock_timeout would end the
+					// wait the control shows.
 					filled := make(chan error, 1)
 					go func() {
-						_, err := db.FillMeaningVectorsBatch(context.Background())
+						_, err := db.Pool.Exec(context.Background(), `select written from public.meaning_vectors_fill_batch(200)`)
 						filled <- err
 					}()
 					testwait.Eventually(t, "the fill to wait for the re-embed's uncommitted copy", func() bool {
@@ -182,7 +185,7 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 					}
 					return
 				}
-				_, err = db.FillMeaningVectorsBatch(ctx)
+				_, err = db.FillMeaningVectorsBatch(ctx, 200)
 				var pgErr *pgconn.PgError
 				if !errors.Is(err, ErrMeaningVectorsFillPaused) || !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
 					t.Fatalf("a batch over a key the re-embed holds returned %v, want the retry sentinel with 55P03 at once", err)
@@ -190,7 +193,7 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 				if err := reembed.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := db.FillMeaningVectorsBatch(ctx); err != nil {
+				if _, err := db.FillMeaningVectorsBatch(ctx, 200); err != nil {
 					t.Fatal(err)
 				}
 				var current bool
@@ -264,7 +267,7 @@ func TestMeaningVectorFillLeavesEmbeddingsFrozen(t *testing.T) {
 	})
 	var written int64
 	for {
-		batch, err := db.FillMeaningVectorsBatch(ctx)
+		batch, err := db.FillMeaningVectorsBatch(ctx, 200)
 		if err != nil {
 			t.Fatal(err)
 		}

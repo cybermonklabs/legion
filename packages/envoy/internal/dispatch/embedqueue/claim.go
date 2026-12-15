@@ -250,11 +250,23 @@ func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 	// reason - the row's new content_hash makes it eligible again immediately otherwise.
 	for start, end := 0, 0; start < len(rows); start = end {
 		end = statementEnd(rows, start)
-		err := runBounded(ctx, deps.Store.Pool, execResult, `
-			update embeddings e set next_attempt_at = now() + $4
-			from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
-			where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		`, kinds[start:end], ids[start:end], hashes[start:end], claimWindow)
+		var heldKinds, heldIDs []string
+		err := runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) error {
+			return results.QueryRow().Scan(&heldKinds, &heldIDs)
+		}, `
+			with v as (
+				select * from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
+			),
+			locked as materialized (
+				select e.kind, e.id from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+				for update of e skip locked
+			),
+			changed as (
+				update embeddings e set next_attempt_at = now() + $4
+				from locked l where e.kind = l.kind and e.id = l.id
+			)
+			`+heldRows, kinds[start:end], ids[start:end], hashes[start:end], claimWindow)
+		logHeldRows("renew", heldKinds, heldIDs)
 		if err != nil {
 			warnRolledBackRows(err, "renewal", rows[start:end])
 			return err

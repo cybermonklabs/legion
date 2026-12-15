@@ -141,6 +141,14 @@ func TestCommitEmbeddingsWritesABatchInStatementsOfBoundedHNSWInserts(t *testing
 			     or position(quote_literal($1::text) in pg_get_expr(i.indpred, i.indrelid)) > 0)`, kind).Scan(&indexes); err != nil {
 			t.Fatal(err)
 		}
+		var copied bool
+		if err := database.Pool.QueryRow(ctx, `select position(quote_literal($1::text) in pg_get_triggerdef(oid)) > 0
+			from pg_trigger where tgname = 'meaning_vectors_insert'`, kind).Scan(&copied); err != nil {
+			t.Fatal(err)
+		}
+		if copied {
+			indexes++
+		}
 		if indexes != hnswInserts(kind) {
 			t.Errorf("%s has %d HNSW indexes, queue weighs it as %d", kind, indexes, hnswInserts(kind))
 		}

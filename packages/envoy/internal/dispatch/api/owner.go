@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -329,6 +330,12 @@ func (s *server) beginCommentHolding(ctx context.Context, id string) (pgx.Tx, er
 	return s.beginOwnerReadHolding(ctx, `select issue_key, artifact_id::text from comments where id = $1`, id)
 }
 
+// beginCommentDeleteHolding is beginCommentHolding for the delete of the comment, which deletes
+// its windows and so runs their vector trigger: last, it holds them (refs.OwnerWindowsHold).
+func (s *server) beginCommentDeleteHolding(ctx context.Context, id string) (pgx.Tx, error) {
+	return s.beginOwnerReadHolding(ctx, `select issue_key, artifact_id::text from comments where id = $1`, id, refs.ItemComment)
+}
+
 func (s *server) beginAskHolding(ctx context.Context, id string) (pgx.Tx, error) {
 	return s.beginOwnerReadHolding(ctx, `select issue_key, artifact_id::text from asks where id = $1`, id)
 }
@@ -398,6 +405,12 @@ func (s *server) beginMessageHolding(ctx context.Context, id string) (pgx.Tx, er
 	return s.beginOwnerReadHolding(ctx, `select issue_key, null::text from messages where id = $1`, id)
 }
 
+// beginMessageDeleteHolding is beginMessageHolding for the delete of the message, which deletes
+// its windows and so runs their vector trigger: last, it holds them (refs.OwnerWindowsHold).
+func (s *server) beginMessageDeleteHolding(ctx context.Context, id string) (pgx.Tx, error) {
+	return s.beginOwnerReadHolding(ctx, `select issue_key, null::text from messages where id = $1`, id, refs.ItemMessage)
+}
+
 // beginArtifactHolding holds the owner ownerForArtifact names: the issue, or the document itself
 // for a project document.
 func (s *server) beginArtifactHolding(ctx context.Context, id string) (pgx.Tx, error) {
@@ -409,17 +422,24 @@ func (s *server) beginResultHolding(ctx context.Context, id string) (pgx.Tx, err
 	return s.beginOwnerReadHolding(ctx, `select check_issue_key, null::text from check_results where id = $1`, id)
 }
 
-func (s *server) beginOwnerReadHolding(ctx context.Context, statement, id string) (pgx.Tx, error) {
+// beginOwnerReadHolding holds the owner statement reads of the row id names, and then, for each
+// kind of windowed, the windows that row's delete deletes (refs.OwnerWindowsHold).
+func (s *server) beginOwnerReadHolding(ctx context.Context, statement, id string, windowed ...refs.ItemKind) (pgx.Tx, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
 	}
 	var own owner
+	steps := []store.HoldStep{{}}
 	if parsed, err := uuid.Parse(id); err == nil {
 		err = pool.QueryRow(ctx, statement, parsed.String()).Scan(&own.IssueKey, &own.ArtifactID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
+		for _, kind := range windowed {
+			steps = append(steps, refs.OwnerWindowsHold(kind.WindowKind(), kind.WindowOwnerKey(parsed.String())))
+		}
 	}
-	return s.beginHolding(ctx, own.hold())
+	steps[0] = own.hold()
+	return s.beginHolding(ctx, steps...)
 }

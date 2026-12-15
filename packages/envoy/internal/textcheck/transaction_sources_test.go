@@ -149,6 +149,44 @@ var transactionWays = map[string]transactionWay{
 	},
 }
 
+// inventoriedTransaction is one transaction of the server program: the way it opens
+// (transactionWays) and the bound its whole transaction keeps, or none and why.
+type inventoriedTransaction struct {
+	way   string
+	bound transactionBound
+}
+
+// transactions is the inventory of the transactions of the meaning vector work and the task
+// progress beside it, keyed by the function that opens each, as transactionSources keys a
+// function. Each function must be in the server program, its way in transactionWays, and its bound
+// held where it names one.
+var transactions = map[string]inventoriedTransaction{
+	"internal/dispatch/store.repairOneMeaningVectorOwner": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
+		why: "statement_timeout 5 s per statement and lock_timeout 1 ms, so each lock is a try (meaningVectorOwnerRepairBounds), and the owner's key a try of the repair function; the 10 s client deadline of RepairMeaningVectorOwners spans up to 100 repairs; no whole-transaction timeout"}},
+	"internal/dispatch/store.observeMeaningVectorOwnerRepairs": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
+		why: "the same per-statement bounds as the repair; one skip-locked update"}},
+	"internal/dispatch/store.(*Store).attachMeaningVectorPartition": {way: "Pool.Begin", bound: transactionBound{text: "none",
+		why: "its locks are tries (NOWAIT, then lock_timeout 1 ms), so it waits for no lock; no statement_timeout, so the move of the project's rows out of the default partition and ATTACH's scan of it have no bound"}},
+	"internal/dispatch/store.(*Store).FillMeaningVectorsBatch": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
+		function: "internal/dispatch/store.(*Store).FillMeaningVectorsBatch", text: "meaningVectorsFillBounds",
+		why: "the batch's statement is its whole implicit transaction, under statement_timeout MeaningVectorsFillStatementBound (3.5 s) and lock_timeout 1 ms"}},
+	"internal/dispatch/store.(*Store).MeaningVectorsFillDone": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
+		why: "one read of a one-row table by its key"}},
+	"internal/dispatch/store.(*Store).EnsureMeaningVectorPartitions": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
+		why: "one catalog read"}},
+	"internal/dispatch/store.(*Store).BuildMeaningVectorIndexes": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
+		why: "the pending read reads catalogs and the default partition's planner estimate, taking no lock of it; the build session's reads have PinSession's lock_timeout; the graph build is the concurrent index build's way"}},
+	"internal/dispatch/store.(*Store).fillEmbeddingProjectKeysBatch": {way: "Pool.Begin", bound: transactionBound{text: "none",
+		why: "lock_timeout 1 ms, and each meaning vector owner key a try of the batch statement; no statement_timeout"}},
+	"internal/dispatch/docs.(*Service).runTaskProgressTransaction": {way: "Pool.BeginTx", bound: transactionBound{
+		function: "internal/dispatch/docs.(taskProgressBounds).beginQuery", text: "set local transaction_timeout = ",
+		why: "transaction_timeout 4 s ends the whole transaction on the server and the 4 s client deadline ends it on the client; lock_timeout 1 ms makes each lock a try"}},
+	"internal/dispatch/docs.(*Service).SeedStoredVersionForTest": {way: "Pool.Begin", bound: transactionBound{text: "none",
+		why: "a test hook's, mounted only under Deps.TestHooksEnabled, which no deployment sets; its waits are a test's"}},
+	"internal/dispatch/api.(*server).writeBlockCut": {way: "Pool.Begin", bound: transactionBound{text: "none",
+		why: "a test hook's, mounted only under Deps.TestHooksEnabled, which no deployment sets; its waits are a test's"}},
+}
+
 // transactionWatchCases is each case of the transaction log's tests: each test of
 // internal/dispatch/store/transaction_watch_test.go that runs every way of transactionWays, and the
 // cases of the observation contract beside them, in that file and in transaction_observer_test.go.
@@ -359,6 +397,17 @@ func TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory(t *tes
 		}
 		if fault := boundFault(program, entry.bound); fault != "" {
 			faults = append(faults, fmt.Sprintf("way %q: %s", way, fault))
+		}
+	}
+	for function, transaction := range transactions {
+		if _, ok := program.functions[function]; !ok {
+			faults = append(faults, fmt.Sprintf("transaction %s: no function of the server program has that name", function))
+		}
+		if _, ok := transactionWays[transaction.way]; !ok {
+			faults = append(faults, fmt.Sprintf("transaction %s opens by %q, which transactionWays does not list", function, transaction.way))
+		}
+		if fault := boundFault(program, transaction.bound); fault != "" {
+			faults = append(faults, fmt.Sprintf("transaction %s: %s", function, fault))
 		}
 	}
 	for _, test := range transactionWatchCases {

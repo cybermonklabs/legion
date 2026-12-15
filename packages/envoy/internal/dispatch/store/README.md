@@ -398,12 +398,22 @@ tries an exclusive transaction-level advisory lock on each source owner's key (t
 document, comment, message or ask whose window it is;
 `hashtextextended('meaning_vectors:' || kind || '/' || split_part(id, '#', 1), 0)`). The source
 triggers' sync, and the statement-level delete and clear triggers, take the same key in shared
-mode before they read. A writer that deletes, clears or re-embeds a source while the fill's copy is
-uncommitted waits for the fill, then removes or replaces the copy. A batch that meets a key a
-writer holds yields without waiting and leaves its
-cursor unchanged; the leased fill logs `dispatch: meaning vector fill yielded to a writer;
-retrying` and retries after a jittered 60–66 seconds
+mode before they read (`store.MeaningVectorOwnerKey`). No Dispatch writer waits for that key inside
+its transaction: a comment or message delete and an issue title change hold it, with the owner's
+source rows taken without waiting, before their transaction begins; the embedding queue's
+statements, the coverage pass's vector clears, the block index's window writes, the project-key
+fill and a spec version's trigger try it in their statement and leave a busy owner for their next
+pass. A refusal is logged at INFO as `dispatch: meaning vectors: a try was refused; the write is
+left for the next pass`, with its `site` and `owner`. The trigger's own wait stays for a writer
+outside Dispatch, which deletes, clears or re-embeds a source while the fill's copy is
+uncommitted, waits for the fill, then removes or replaces the copy. A batch that meets a key a
+writer holds, its progress row held, or a copy or a partition held past its 1 ms `lock_timeout`
+yields without waiting and leaves its cursor unchanged; the leased fill logs `dispatch: meaning
+vector fill yielded to a writer; retrying` and retries after a jittered 60–66 seconds
 (`TestMeaningVectorFillRaceLeavesNoStaleCopy`, `TestMeaningVectorFillLeavesEmbeddingsFrozen`).
+Each batch runs under a 3.5 s `statement_timeout`, holding each owner's key until it ends; one that
+passes it rolls back, and the next reads half as many sources. `DISPATCH_MEANING_FILL_BATCH`
+(default `200`) sets the first batch's size, which the fill logs as it begins.
 Writers do not wait on one another through this
 key: shared locks avoid a deadlock between a document rewrite and an embedding commit that already
 holds a window's row lock (`TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock`). One key per
@@ -429,8 +439,9 @@ after such a source, is an exceptional enqueue. Enqueue triggers take no owner-r
 no vectors.
 The maintenance pass records when it first sees each committed entry. It repairs that owner only
 after earlier transactions of the Dispatch login in this database end and no prepared transactions
-remain. Repair takes source embedding locks without waiting and leaves a busy owner queued. It
-takes no owner-row locks and warns rather than repairing if transaction activity is hidden. When
+remain. Repair tries the owner's key exclusively, with every lock it then takes a try of 1 ms, and
+leaves a busy owner queued. It takes no owner-row locks and warns rather than repairing if
+transaction activity is hidden. When
 an observed entry has waited ten minutes, it logs a prepared transaction blocking repairs, or an
 older transaction blocking the drain when no entry is eligible. A busy source lock alone does not
 produce this warning.

@@ -183,10 +183,13 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		rig := newLifetimeRig(t, database)
 		bounds := taskProgressLimits
 		bounds.statement = time.Millisecond
+		// The lock bound is 1 ms too, so it is set past the statement bound here: the row is the
+		// statement bound's.
+		bounds.lock = time.Second
 		rig.test.bounds = &bounds
 		// A statement the server finishes within the millisecond would pass the bound, so each
 		// snapshot waits behind a lock past it: the statement bound, at 1 ms, ends the wait
-		// before the lock bound's 200 ms could.
+		// before the lock bound could.
 		hold := &lockstep.Hold{Name: "issue_task_progress_rules in access exclusive mode"}
 		lockstep.Begin(t, database, hold)
 		if _, err := hold.Tx.Exec(ctx, `lock table issue_task_progress_rules in access exclusive mode`); err != nil {
@@ -268,7 +271,7 @@ func (r *lifetimeRig) requireNoLockWait(t *testing.T) {
 }
 
 // requireLockTimeoutEndedThePublish fails unless the first publish of records ended with the lock
-// timeout's SQLSTATE: the 200 ms lock bound, not a later one, ended its wait.
+// timeout's SQLSTATE: the publish's 1 ms try, not a later bound, ended its wait.
 func requireLockTimeoutEndedThePublish(t *testing.T, records []*taskProgressTransaction) {
 	t.Helper()
 	for _, record := range records {

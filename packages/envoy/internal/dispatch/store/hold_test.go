@@ -634,6 +634,13 @@ func TestEveryHoldKeySpellsItsLockInFull(t *testing.T) {
 			Unlock:  `select pg_advisory_unlock_shared($1, hashtext($2::text))`,
 			Args:    []any{PersonMarksLockNamespace, "alice@example.com"},
 		}},
+		{MeaningVectorOwnerKey("comment_block", "comment/c1#b2"), AdvisoryKey{
+			What:    "meaning vector owner comment_block/comment/c1",
+			Session: `select pg_advisory_lock_shared(hashtextextended('meaning_vectors:' || $1::text || '/' || split_part($2::text, '#', 1), 0))`,
+			Xact:    `select pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || $1::text || '/' || split_part($2::text, '#', 1), 0))`,
+			Unlock:  `select pg_advisory_unlock_shared(hashtextextended('meaning_vectors:' || $1::text || '/' || split_part($2::text, '#', 1), 0))`,
+			Args:    []any{"comment_block", "comment/c1#b2"},
+		}},
 	} {
 		if !reflect.DeepEqual(c.got, c.want) {
 			t.Errorf("%s: got %#v, want %#v", c.want.What, c.got, c.want)
@@ -662,6 +669,7 @@ func TestEveryHoldKeyIsTheLockItsTransactionTakes(t *testing.T) {
 		"the deployment's issue dependencies": DeploymentDependenciesKey(),
 		"a person's marks":                    PersonMarksKey("alice@example.com", false),
 		"a person's marks shared":             PersonMarksKey("alice@example.com", true),
+		"a meaning vector owner":              MeaningVectorOwnerKey("issue", "HLD-1"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			holder := connectForTest(t, ctx, s)
@@ -1256,6 +1264,7 @@ func TestEveryUnlockSpellingReadsItsOwnGrant(t *testing.T) {
 		DeploymentDependenciesKey(),
 		PersonMarksKey("alice", false),
 		PersonMarksKey("alice", true),
+		MeaningVectorOwnerKey("comment_block", "comment/c1#b2"),
 		searchItemsKey,
 		sessionOwnerKey("alice"),
 		{What: "api/spec_terms.go", Session: `select pg_advisory_lock(hashtext('spec-terms:' || $1))`,

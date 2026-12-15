@@ -1,5 +1,7 @@
 package store
 
+import "strings"
+
 // The advisory keys a hold can take besides the owner locks (HoldKeys), one constructor per lock,
 // each spelling the lock as its helper inside a transaction spells it: that helper runs the key's
 // Xact, so a hold and the transaction it precedes take one lock. TestEveryHoldKeyIsTheLockItsTransactionTakes
@@ -41,7 +43,45 @@ var (
 	deploymentDependenciesLock = statementsOf(`hashtext('dispatch-issue-dependencies-deployment'), 0`, false)
 	personMarksLock            = statementsOf(`$1, hashtext($2::text)`, false)
 	personMarksSharedLock      = statementsOf(`$1, hashtext($2::text)`, true)
+	meaningVectorOwnerLock     = statementsOf(meaningVectorOwnerHash(`$1::text`, `$2::text`), true)
 )
+
+// meaningVectorOwnerHash is the key of the meaning vector owner of a source of kind kind and id
+// id, each a SQL expression of type text: the expression migration 20261212052520's sync and
+// statement triggers take in shared mode before they read a source, and that the fill and the
+// owner repair try exclusively (20261215120225).
+func meaningVectorOwnerHash(kind, id string) string {
+	return `hashtextextended('meaning_vectors:' || ` + kind + ` || '/' || split_part(` + id + `, '#', 1), 0)`
+}
+
+// MeaningVectorKinds are the kinds of embeddings whose vectors meaning_vectors copies.
+var MeaningVectorKinds = []string{"issue", "document_block", "comment_block", "message_block", "ask_part"}
+
+// MeaningVectorKindList is MeaningVectorKinds as a SQL list of literals.
+const MeaningVectorKindList = `('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')`
+
+// MeaningVectorOwnerKey is the key, in shared mode, of the meaning vector owner of the source of
+// kind and id: the issue, or the document, comment, message or ask whose window it is (id up to
+// its first '#'). A request transaction whose write runs a vector trigger holds it last
+// (HoldKeys), so the trigger's own request of it is granted at once.
+func MeaningVectorOwnerKey(kind, id string) AdvisoryKey {
+	return meaningVectorOwnerLock.key("meaning vector owner "+kind+"/"+strings.SplitN(id, "#", 2)[0], kind, id)
+}
+
+// MeaningVectorOwnerTry is the try, in shared mode and without waiting, of MeaningVectorOwnerKey
+// over the SQL expressions kind and id: true once the statement holds the key to its
+// transaction's end. A statement that writes sources of many owners tries each owner's key beside
+// its row lock, and leaves an owner whose key the fill or an owner repair holds as it leaves a
+// held row.
+func MeaningVectorOwnerTry(kind, id string) string {
+	return `pg_try_advisory_xact_lock_shared(` + meaningVectorOwnerHash(kind, id) + `)`
+}
+
+// MeaningVectorOwnerBusy is the message of the line each site that tries a meaning vector owner's
+// key, or a lock it takes in its place, writes at INFO when the try is refused, with the site and
+// the owner (kind/owner, or the project of a partition attach): the write is left for the site's
+// next pass.
+const MeaningVectorOwnerBusy = "dispatch: meaning vectors: a try was refused; the write is left for the next pass"
 
 // RoomKey is a document room's lock, the hashtext of the room's name, which is the document's id:
 // the lock every writer of the document's stored history takes (docs' lockDocumentRoom, and its

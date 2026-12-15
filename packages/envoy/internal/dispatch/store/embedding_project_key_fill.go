@@ -151,12 +151,20 @@ const fillEmbeddingProjectKeysCursorQuery = `select kind, id from embeddings_pro
 // is set when the batch took no further row, which is the pass finished; the cursor then stays
 // where it is.
 //
+// A label of a row of the five meaning vector kinds runs the sync, which takes the row's meaning
+// vector owner key in shared mode, and the meaning vector fill or an owner repair may hold it
+// exclusively. So `tried` tries each such key without waiting (MeaningVectorOwnerTry), `labelled`
+// writes only the rows whose key it holds, and the cursor stops before the first row it was
+// refused (`refused`), which the next batch reads again; the statement answers that row's owner.
+// A row another transaction holds ends the batch at the transaction's 1 ms lock_timeout
+// (fillEmbeddingProjectKeysBatch).
+//
 // `batch` is read once and kept. Two references to a CTE already mean `as materialized`, which
 // is written out here because the defect this statement replaced was a side the planner read
 // again for every candidate row, and an edit that left this CTE with one reference would
 // quietly inline it into the two statements that read it - and inlined, the owner lookup in its
 // target list would be made once per reference rather than once.
-const fillEmbeddingProjectKeysBatchQuery = `
+var fillEmbeddingProjectKeysBatchQuery = `
 	with batch as materialized (
 		select e.kind, e.id,
 		       case when e.project_key is null then embeddings_owner_project_key(e.kind, e.id) end as owner_project_key
@@ -164,23 +172,33 @@ const fillEmbeddingProjectKeysBatchQuery = `
 		 where (e.kind, e.id) > ($1::text, $2::text)
 		 order by e.kind, e.id
 		 limit $3
+	), tried as materialized (
+		select b.kind, b.id, b.owner_project_key,
+		       b.kind not in ` + MeaningVectorKindList + ` or ` + MeaningVectorOwnerTry("b.kind", "b.id") + ` as taken
+		  from batch b
+		 where b.owner_project_key is not null
+	), refused as (
+		select t.kind, t.id from tried t where not t.taken order by t.kind, t.id limit 1
 	), last as (
-		select b.kind, b.id from batch b order by b.kind desc, b.id desc limit 1
+		select b.kind, b.id from batch b
+		 where not exists (select 1 from refused) or (b.kind, b.id) < (select r.kind, r.id from refused r)
+		 order by b.kind desc, b.id desc limit 1
 	), labelled as (
 		update embeddings e
-		   set project_key = b.owner_project_key
-		  from batch b
-		 where e.kind = b.kind and e.id = b.id and e.project_key is null
-		   and b.owner_project_key is not null
+		   set project_key = t.owner_project_key
+		  from tried t
+		 where e.kind = t.kind and e.id = t.id and e.project_key is null and t.taken
 		returning e.project_key
 	), moved as (
 		update embeddings_project_key_backfill
 		   set kind = coalesce((select kind from last), embeddings_project_key_backfill.kind),
 		       id = coalesce((select id from last), embeddings_project_key_backfill.id),
-		       done = not exists (select 1 from last)
+		       done = not exists (select 1 from batch)
 		returning done
 	)
-	select (select count(project_key) from labelled), (select done from moved)`
+	select (select count(project_key) from labelled), (select done from moved),
+	       coalesce((select r.kind || '/' || split_part(r.id, '#', 1) from refused r), ''),
+	       exists (select 1 from last)`
 
 // EmbeddingProjectKeyFillDone answers whether the pass has recorded itself finished, which is
 // the one column of the cursor row a reader outside the pass needs: the process that keeps
@@ -244,12 +262,22 @@ func (s *Store) FillEmbeddingProjectKeys(ctx context.Context) (int64, error) {
 	var labelled, batches int64
 	said := started
 	for {
-		rows, finished, err := s.fillEmbeddingProjectKeysBatch(ctx)
+		rows, finished, stalled, err := s.fillEmbeddingProjectKeysBatch(ctx)
 		if err != nil {
 			return labelled, err
 		}
 		labelled += rows
 		batches++
+		if stalled {
+			pause := time.NewTimer(embeddingProjectKeyStalledPause)
+			select {
+			case <-ctx.Done():
+				pause.Stop()
+				return labelled, ctx.Err()
+			case <-pause.C:
+			}
+			continue
+		}
 		if finished {
 			slog.Info("dispatch: the embeddings project_key fill finished",
 				"rows", labelled, "batches", batches, "duration", time.Since(started))
@@ -266,37 +294,62 @@ func (s *Store) FillEmbeddingProjectKeys(ctx context.Context) (int64, error) {
 	}
 }
 
+// embeddingProjectKeyStalledPause is how long the fill waits, holding nothing, after a batch whose
+// first row it could not label: a key the meaning vector fill or an owner repair held, or a row a
+// writer held. Their statements end within 3.5 s (MeaningVectorsFillStatementBound) and 5 s, so
+// the pass tries a few times across one of them rather than at once and again.
+const embeddingProjectKeyStalledPause = time.Second
+
 // fillEmbeddingProjectKeysBatch runs one batch in a transaction of its own and commits it,
-// answering the rows it labelled and whether the batch took no further row, which is the pass
-// finished.
+// answering the rows it labelled, whether the batch took no further row, which is the pass
+// finished, and whether it stalled: its cursor did not move, because a try of its first row was
+// refused (fillEmbeddingProjectKeysBatchQuery) or a row or a lock was held past the
+// transaction's 1 ms lock_timeout, which rolls the batch back. Each refusal is logged
+// (MeaningVectorOwnerBusy).
 //
 // Two statements, one transaction: the cursor is read and locked first and the batch is then
 // planned against its values. Both properties the one statement had are the transaction's and
 // not the statement's - the row lock is held to the commit, and the batch and the cursor it
 // moves commit together or not at all - so splitting it costs a round trip to a one-row table
 // and buys the plan fillEmbeddingProjectKeysCursorQuery's comment measures.
-func (s *Store) fillEmbeddingProjectKeysBatch(ctx context.Context) (int64, bool, error) {
+func (s *Store) fillEmbeddingProjectKeysBatch(ctx context.Context) (labelled int64, finished, stalled bool, err error) {
 	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
 	// may take a second pooled connection while it is open.
 	ctx = WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return 0, false, fmt.Errorf("begin an embeddings project_key fill batch: %w", err)
+		return 0, false, false, fmt.Errorf("begin an embeddings project_key fill batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	busy := func(err error) (int64, bool, bool, error) {
+		slog.Info(MeaningVectorOwnerBusy, "site", "project-key-fill", "owner", "", "error", err)
+		return 0, false, true, nil
+	}
+	if _, err := tx.Exec(ctx, `set local lock_timeout = '1ms'`); err != nil {
+		return 0, false, false, fmt.Errorf("bound an embeddings project_key fill batch's lock waits: %w", err)
+	}
 	var fromKind, fromID string
 	if err := tx.QueryRow(ctx, fillEmbeddingProjectKeysCursorQuery).Scan(&fromKind, &fromID); err != nil {
-		return 0, false, fmt.Errorf("take the embeddings project_key fill's cursor: %w",
+		if IsLockNotAvailable(err) {
+			return busy(err)
+		}
+		return 0, false, false, fmt.Errorf("take the embeddings project_key fill's cursor: %w",
 			progressRowGone(ErrEmbeddingProjectKeyProgressGone, err))
 	}
-	var labelled int64
-	var finished bool
+	var refused string
+	var advanced bool
 	if err := tx.QueryRow(ctx, fillEmbeddingProjectKeysBatchQuery, fromKind, fromID, EmbeddingProjectKeyBatch).
-		Scan(&labelled, &finished); err != nil {
-		return 0, false, fmt.Errorf("label a batch of embeddings rows with their project: %w", err)
+		Scan(&labelled, &finished, &refused, &advanced); err != nil {
+		if IsLockNotAvailable(err) {
+			return busy(err)
+		}
+		return 0, false, false, fmt.Errorf("label a batch of embeddings rows with their project: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, false, fmt.Errorf("commit an embeddings project_key fill batch: %w", err)
+		return 0, false, false, fmt.Errorf("commit an embeddings project_key fill batch: %w", err)
 	}
-	return labelled, finished, nil
+	if refused != "" {
+		slog.Info(MeaningVectorOwnerBusy, "site", "project-key-fill", "owner", refused)
+	}
+	return labelled, finished, refused != "" && !advanced, nil
 }

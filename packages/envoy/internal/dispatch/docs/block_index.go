@@ -801,9 +801,9 @@ func readDocumentWindowSource(ctx context.Context, q store.Queryer, artifactID s
 }
 
 // windowPrewriteChunksPerTick is the most prewrite transactions one tick's window arm runs across
-// all its owners, each rewriting one row holding a vector (refs.WindowStatementRows): 32 rows, 64
-// HNSW inserts at most, so an owner with more changed vectors than that stays owed and resumes on
-// a later tick.
+// all its owners, each rewriting one row holding a vector (refs.WindowStatementRows): 32 rows, 96
+// HNSW inserts at most (refs.WindowHNSWInserts), so an owner with more changed vectors than that
+// stays owed and resumes on a later tick.
 //
 // windowWorkTimeout is the server's bound on a window transaction: the statement_timeout its
 // statements run under, what is left of it from the transaction's start (windowTransaction), and

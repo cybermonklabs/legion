@@ -358,5 +358,12 @@ func meaningVectorsFillPacing(env settingValues) (api.MeaningVectorsPacing, erro
 		}
 		pacing.WALBytesPerSecond = rate
 	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_BATCH")); raw != "" {
+		size, err := strconv.Atoi(raw)
+		if err != nil || size <= 0 {
+			return api.MeaningVectorsPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_BATCH=%q (expected a positive whole number of sources, such as 200)", raw)
+		}
+		pacing.Batch = size
+	}
 	return pacing, nil
 }

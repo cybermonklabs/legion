@@ -599,7 +599,9 @@ const issueClosedRead = `select closed_at is not null from issues where key = $1
 //   - for a close or a reopen, each of the issue's documents' flush, writer slot and room lock, in
 //     the order the write writes them (askStatesHold);
 //   - for a reparent, the lock of the list of terms the move joins (SpecForm.specTermsHoldOfMove),
-//     whose inputs the deployment dependency lock and the issue's owner pin.
+//     whose inputs the deployment dependency lock and the issue's owner pin;
+//   - for a write of the title, last, the issue's meaning vector owner key and its embeddings row
+//     (issueVectorHold).
 //
 // Once the owners are held the hold reads again the issue's parent (errPatchParentMoved where it
 // moved), its closed state and its documents (store.ErrHoldStale), each of which only a writer
@@ -739,7 +741,21 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 		}
 		hold.steps = append(hold.steps, s.deps.SpecForm.specTermsHoldOfMove(root, current, p0.parent))
 	}
+	if input.Title != nil {
+		hold.steps = append(hold.steps, issueVectorHold(key))
+	}
 	return hold, nil
+}
+
+// issueVectorHold is the last step of the hold of an issue write that writes its title: the title
+// trigger's upsert of the issue's embeddings row (embeddings_enqueue) can relabel it, which runs the
+// vector trigger, so the write holds the issue's meaning vector owner key, and takes the row without
+// waiting in its first round trip, waiting for it outside the transaction where another holds it
+// (store.HoldStep.AwaitingRows): an owner repair of a build before 20261215120225 holds it FOR
+// SHARE for its whole transaction.
+func issueVectorHold(key string) store.HoldStep {
+	row := `select 1 from embeddings where kind = 'issue' and id = $1 for update`
+	return store.HoldKeys(store.MeaningVectorOwnerKey("issue", key)).AwaitingRows(row, row+` nowait`, key)
 }
 
 // inheritingBelow is the keys of the issues under key that take their priority from it, where the

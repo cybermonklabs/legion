@@ -207,6 +207,9 @@ type coverStatement struct {
 	seen     bool
 	// keepsVectors is whether a row change writes still holds its vector.
 	keepsVectors bool
+	// refusals is whether the change answers its count and the ids it was refused the meaning
+	// vector owner key of (vectorClear), rather than a command tag.
+	refusals bool
 }
 
 // coverFind renders a coverStatement's find from its window, a select of the window's rows named
@@ -399,23 +402,44 @@ var recordIssueSources = coverStatement{
 // differently never drop each other's vectors in turn, and only once the configured embedder has
 // answered (decideIdentitySteps): a vector dropped for an embedder that cannot embed leaves its
 // item with no vector at all. The row it writes holds no vector, so no HNSW index takes it again.
+// It clears a vector, so it changes only the rows whose meaning vector owner key it holds too
+// (vectorClear).
 var dropForeignVectors = coverStatement{
 	find:     embeddingsWindow("embedding is not null and model is distinct from $2", "$3", "$4", "$5"),
 	findArgs: 2,
-	change: `
-	with picked as (
-		select kind, id from embeddings
+	change: vectorClear(`
+		select kind, id, true as vector from embeddings
 		where kind = $1 and id = any($3::text[]) and embedding is not null and model is distinct from $2
-		for update skip locked
+		for update skip locked`, `
+		embedding = null, model = null, embedded_hash = null, embedded_at = null,
+		attempt_count = case when e.embedded_hash = e.content_hash then 0 else e.attempt_count end,
+		confirmed_failures = case when e.embedded_hash = e.content_hash then 0 else e.confirmed_failures end,
+		next_attempt_at = case when e.embedded_hash = e.content_hash then now() else e.next_attempt_at end,
+		pending_since = case when e.embedded_hash = e.content_hash then now() else e.pending_since end`),
+	refusals: true,
+}
+
+// vectorClear renders a change that can clear vectors, over picked, which selects the rows to
+// change as (kind, id, vector) and locks them FOR UPDATE SKIP LOCKED, and set, the update's SET
+// over e. A cleared vector runs the clear trigger, which takes the row's meaning vector owner key,
+// and the meaning vector fill or an owner repair may hold it, so owned keeps a row that holds a
+// vector only where the statement holds that key too, tried without waiting
+// (store.MeaningVectorOwnerTry), and the update changes only owned's rows. It answers how many
+// rows it changed and the ids of the rows it was refused the key of, which the pass changes again.
+func vectorClear(picked, set string) string {
+	return `
+	with picked as materialized (` + picked + `),
+	owned as materialized (
+		select kind, id from picked
+		where not vector or kind not in ` + store.MeaningVectorKindList + ` or ` + store.MeaningVectorOwnerTry("kind", "id") + `
+	),
+	changed as (
+		update embeddings e set ` + set + `
+		from owned where e.kind = owned.kind and e.id = owned.id
+		returning 1
 	)
-	update embeddings e
-	set embedding = null, model = null, embedded_hash = null, embedded_at = null,
-	    attempt_count = case when e.embedded_hash = e.content_hash then 0 else e.attempt_count end,
-	    confirmed_failures = case when e.embedded_hash = e.content_hash then 0 else e.confirmed_failures end,
-	    next_attempt_at = case when e.embedded_hash = e.content_hash then now() else e.next_attempt_at end,
-	    pending_since = case when e.embedded_hash = e.content_hash then now() else e.pending_since end
-	from picked
-	where e.kind = picked.kind and e.id = picked.id`,
+	select (select count(*) from changed),
+	       array(select id from picked where (kind, id) not in (select kind, id from owned))`
 }
 
 // readmitForeignDead gives each of the window's rows of the kind confirmed dead under another
@@ -450,16 +474,11 @@ var readmitForeignDead = coverStatement{
 var settleDeadNothingToEmbed = coverStatement{
 	find:     embeddingsWindow("dead and "+nothingToEmbed("text_snapshot"), "$2", "$3", "$4"),
 	findArgs: 1,
-	change: `
-	with picked as (
-		select kind, id from embeddings
-		where kind = $1 and id = any($3::text[]) and dead and ` + nothingToEmbed("text_snapshot") + `
-		for update skip locked
-	)
-	update embeddings e
-	set ` + settledNothingToEmbed("$2") + `
-	from picked
-	where e.kind = picked.kind and e.id = picked.id`,
+	change: vectorClear(`
+		select kind, id, embedding is not null as vector from embeddings
+		where kind = $1 and id = any($3::text[]) and dead and `+nothingToEmbed("text_snapshot")+`
+		for update skip locked`, settledNothingToEmbed("$2")),
+	refusals: true,
 }
 
 // foreignRows tells whether any row of the covered kinds (coverageKinds) holds what
@@ -681,6 +700,14 @@ func (s coverStatement) apply(ctx context.Context, q querier, own []any, kind st
 			for _, key := range window.keys[start:end] {
 				warnRolledBack("coverage", kind, key)
 			}
+		}
+	} else if s.refusals {
+		bounded, cancel := context.WithTimeout(ctx, statementBound)
+		var refused []string
+		err = q.QueryRow(bounded, s.change, args...).Scan(&n, &refused)
+		cancel()
+		for _, id := range refused {
+			slog.Info(store.MeaningVectorOwnerBusy, "site", "coverage", "owner", meaningOwner(kind, id))
 		}
 	} else {
 		bounded, cancel := context.WithTimeout(ctx, statementBound)

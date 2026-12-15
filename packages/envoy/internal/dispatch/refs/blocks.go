@@ -1329,7 +1329,7 @@ const WindowStatementInserts = 1
 
 // WindowStatementRows is how many rows retaining a vector of kind one bounded statement may
 // rewrite: WindowStatementInserts over the HNSW inserts each makes (WindowHNSWInserts), and never
-// fewer than one, so the ask and message windows, two inserts a row, are written too.
+// fewer than one, so every window kind, two or three inserts a row, is written too.
 func WindowStatementRows(kind string) int64 {
 	return int64(max(1, WindowStatementInserts/WindowHNSWInserts(kind)))
 }
@@ -1525,10 +1525,14 @@ func WriteChangedWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, 
 // TryLockOwnerWindows locks every existing window row of the owner without waiting. The whole-set
 // write touches them all, including unchanged rows: ON CONFLICT locks a row even when its WHERE
 // rejects the update. Prewrites take the same set so a held row stops the owner before any chunk.
-// False leaves the owner owed; the caller must make no write in this transaction.
-// The literal kinds let both scans use embeddings_window_owner with a generic plan.
+// In the same statement it tries the owner's meaning vector key in shared mode
+// (store.MeaningVectorOwnerTry), which the vector triggers of the writes take, so a write never
+// waits for the meaning vector fill or an owner repair that holds it; a refusal is logged
+// (store.MeaningVectorOwnerBusy). False leaves the owner owed; the caller must make no write in
+// this transaction. The literal kinds let both scans use embeddings_window_owner with a generic
+// plan.
 func TryLockOwnerWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string) (bool, error) {
-	var free bool
+	var free, keyed bool
 	err := tx.QueryRow(ctx, `
 		with taken as materialized (
 			select 1 from embeddings
@@ -1537,22 +1541,39 @@ func TryLockOwnerWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string) 
 		)
 		select (select count(*) from taken) =
 		       (select count(*) from embeddings
-		        where kind = $1 and kind in `+WindowKinds+` and split_part(id, '#', 1) = $2)
-	`, kind, ownerKey).Scan(&free)
+		        where kind = $1 and kind in `+WindowKinds+` and split_part(id, '#', 1) = $2),
+		       `+store.MeaningVectorOwnerTry("$1::text", "$2::text")+`
+	`, kind, ownerKey).Scan(&free, &keyed)
 	if err != nil {
 		return false, fmt.Errorf("try the row locks of the windows of %s %s: %w", kind, ownerKey, err)
 	}
-	return free, nil
+	if !keyed {
+		slog.Info(store.MeaningVectorOwnerBusy, "site", "window-write", "owner", kind+"/"+ownerKey)
+	}
+	return free && keyed, nil
+}
+
+// OwnerWindowsHold is the last hold step of a request transaction that deletes every window of
+// the owner ownerKey of kind (TombstoneItem), whose delete runs the vector trigger: the owner's
+// meaning vector key (store.MeaningVectorOwnerKey), and its window rows, taken NOWAIT in the
+// transaction's first round trip and waited for outside it where another transaction holds one
+// (store.HoldStep.AwaitingRows): an owner repair of a build before 20261215120225 holds them FOR
+// SHARE for its whole transaction.
+func OwnerWindowsHold(kind, ownerKey string) store.HoldStep {
+	rows := `select 1 from embeddings where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2 for update`
+	return store.HoldKeys(store.MeaningVectorOwnerKey(kind, ownerKey)).AwaitingRows(rows, rows+` nowait`, kind, ownerKey)
 }
 
 // WindowHNSWInserts is how many HNSW indexes hold a vector of kind, as embedqueue.hnswInserts
-// counts them: embeddings_cosine holds every kind, and the ask and message window kinds each
-// have their own index too (migrations 20261206023336 and 20261206023337).
+// counts them: embeddings_cosine holds every kind, the ask and message window kinds each have
+// their own index too (migrations 20261206023336 and 20261206023337), and each window kind's
+// vector is copied into its project's meaning vector partition, whose graph holds it once the fill
+// is done (20261212052520).
 func WindowHNSWInserts(kind string) int {
 	if kind == ItemMessage.WindowKind() || kind == ItemAsk.WindowKind() {
-		return 2
+		return 3
 	}
-	return 1
+	return 2
 }
 
 // documentBlockState is the state of a document's blocks that its windows are stamped with

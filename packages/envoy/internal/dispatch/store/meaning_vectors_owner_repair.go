@@ -13,7 +13,11 @@ import (
 // MeaningVectorOwnerRepairBatch bounds each maintenance pass.
 const MeaningVectorOwnerRepairBatch = 100
 
-const meaningVectorOwnerRepairBounds = `set local lock_timeout = '100ms'; set local statement_timeout = '5s'`
+// meaningVectorOwnerRepairBounds makes each lock a repair takes a try: the owner's key it tries
+// exclusively (20261215120225) keeps every Dispatch writer of the owner's sources off its rows, so
+// what is left to wait for is a relation an attach or a migration holds, or a row a writer outside
+// Dispatch wrote, and the owner stays queued for the next pass instead.
+const meaningVectorOwnerRepairBounds = `set local lock_timeout = '1ms'; set local statement_timeout = '5s'`
 
 // ErrMeaningVectorOwnerRepairStatisticsUnavailable means an open transaction's
 // start cannot be read, so the worker must leave the observed repairs queued.
@@ -124,6 +128,7 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	}
 	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner); err != nil {
 		if IsLockNotAvailable(err) {
+			slog.Info(MeaningVectorOwnerBusy, "site", "repair", "owner", kind+"/"+owner, "error", err)
 			return false, id, nil
 		}
 		return false, 0, fmt.Errorf("repair meaning vector owner %s/%s: %w", kind, owner, err)

@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -421,8 +422,8 @@ func (s *Service) countTaskProgress(snapshot []taskProgressIssue) []taskProgress
 // primary document's latest version is still that version and whose count is still drift, and
 // stamps each of them (stampTaskProgress), in one statement that answers the keys it wrote. It
 // runs no separate locking select: its update takes the rows' locks under the caller's owner
-// locks, and an update of a row another transaction holds without that lock waits for the row at
-// most the transaction's lock_timeout.
+// locks, and is sent as a try (store.TryWriteRows), so a row another transaction holds without
+// that lock ends it at once.
 const taskProgressPublish = `
 	with batch(key, version, done, total) as (
 		select * from unnest($1::text[], $2::int[], $3::int[], $4::int[])
@@ -447,7 +448,9 @@ const taskProgressRemaining = `select exists(select 1 from issues i where ` + Ta
 // version moved, or whose count another writer recorded, after the snapshot; then reads whether
 // drift remains anywhere (taskProgressRemaining); and commits. After its begin it runs those four
 // statements, and one more where TryLockOwners takes owner rows beside an earlier build. It
-// answers the keys it wrote.
+// answers the keys it wrote. The write is a try (store.TryWriteRows): a lock it would wait for,
+// a row a writer holds without the owner lock or a table a migration holds, rolls the publish
+// back, is logged with the issues, and leaves the batch drift for the next pass.
 func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgressIssue) (written []string, remaining bool, err error) {
 	err = s.runTaskProgressTransaction(ctx, "publish", len(counted), func(ctx context.Context, tx pgx.Tx) error {
 		owners := make([]store.Owner, len(counted))
@@ -476,11 +479,14 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 					total = append(total, issue.progress.Total)
 				}
 			}
-			rows, err := tx.Query(ctx, taskProgressPublish, keys, versions, done, total)
-			if err != nil {
-				return fmt.Errorf("record drifted issues' task progress: %w", err)
-			}
-			if written, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			if err := store.TryWriteRows(ctx, tx, func(rows pgx.Rows) error {
+				keysWritten, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				written = keysWritten
+				return err
+			}, taskProgressPublish, keys, versions, done, total); err != nil {
+				if errors.Is(err, store.ErrRowsBusy) {
+					s.log().Info(taskProgressPublishRefused, "site", "task-progress", "issues", keys, "error", err)
+				}
 				return fmt.Errorf("record drifted issues' task progress: %w", err)
 			}
 		}
@@ -489,11 +495,18 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 		}
 		return nil
 	})
+	if errors.Is(err, store.ErrRowsBusy) {
+		return nil, true, nil
+	}
 	if err != nil {
 		return nil, false, err
 	}
 	return written, remaining, nil
 }
+
+// taskProgressPublishRefused is the line a publish writes, at INFO with its site and issues, when
+// its write was refused a lock (publishTaskProgress).
+const taskProgressPublishRefused = "dispatch: issue task progress: the publish was refused a lock; the batch is left for the next pass"
 
 // The bounds of each transaction a reconciliation batch opens, which keep it inside the five
 // seconds a transaction of Dispatch may last, on the work the server does in it (it cannot end a
@@ -503,9 +516,9 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 //     connection (pgconn's DeadlineContextWatcherHandler) and the server rolls the transaction
 //     back once it finds the client gone, at the latest when one of these bounds ends it;
 //   - taskProgressStatementTimeout is its statement_timeout (store.StatementTimeoutSetting);
-//   - taskProgressLockTimeout is its lock_timeout, which ends any wait for a lock the owner lock's
-//     try does not prevent: a row another transaction holds without the issue's owner lock, or a
-//     table a migration holds;
+//   - taskProgressLockTimeout is its lock_timeout, 1 ms, a try: it ends any wait for a lock the
+//     owner lock's try does not prevent, a row another transaction holds without the issue's owner
+//     lock or a table a migration holds, and the publish leaves its batch drift for the next pass;
 //   - taskProgressIdleTimeout is its idle_in_transaction_session_timeout, which ends the session
 //     when the client stops between two statements.
 //
@@ -515,7 +528,7 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 const (
 	taskProgressTransactionTimeout = 4 * time.Second
 	taskProgressStatementTimeout   = time.Second
-	taskProgressLockTimeout        = 200 * time.Millisecond
+	taskProgressLockTimeout        = time.Millisecond
 	taskProgressIdleTimeout        = 500 * time.Millisecond
 	taskProgressRollbackTimeout    = 500 * time.Millisecond
 )
