@@ -15,12 +15,12 @@ body: |-
   after its own request, not after the sweep began. `redeliver-webhooks --since` still lists back
   to its own window and leaves the cursor alone; one that stops at its cap keeps where it stopped
   under `since`, one stopped before its first page keeps its whole window there, and the next takes
-  it up after its own window. A sweep whose last answer from
-  GitHub leaves less than a fifth of the App's budget (`X-RateLimit-Limit`) sends GitHub nothing
-  more, and no sweep sends a request until GitHub's `X-RateLimit-Reset`, so the App's token mints
-  and installation lookups keep that fifth; an answer that names no budget is logged at most once
-  an hour for each hook. The
-  pass line `webhook redelivery sweep`, and the line of a sweep that fails, carry
+  it up after its own window. A sweep whose last answer from GitHub leaves less than a fifth of the
+  App's budget (`X-RateLimit-Limit`) sends GitHub nothing more, and no sweep sends a request until
+  GitHub's `X-RateLimit-Reset`, so the App's token mints and installation lookups keep that fifth,
+  only when GitHub's answers carry `X-RateLimit-*`; the App-key answers measured over 14 days
+  carried none. An answer that names no budget is logged once, at INFO, for each sweeper process.
+  The pass line `webhook redelivery sweep`, and the line of a sweep that fails, carry
   `listing_requests`, `deliveries_in_window`, `app_calls`, `rate_resource`, `rate_limit`,
   `rate_remaining` and `budget_stop`; the pass line also carries `resumed`.
 

@@ -252,9 +252,9 @@ type Sweeper struct {
 	// state is the bucket Open opened, the zero KeyValue until a sweep has opened it (openState).
 	// Every read and write of the sweep's state goes to it.
 	state bus.KeyValue
-	// budgetUnknownSaid is when, in Unix nanoseconds, the sweeper last said an answer named no
-	// App budget (sweepRun.observe), zero before it first did.
-	budgetUnknownSaid atomic.Int64
+	// budgetUnknownSaid is whether the sweeper has said an answer named no App budget
+	// (sweepRun.observe), which it says once.
+	budgetUnknownSaid atomic.Bool
 }
 
 // webhookRedeliveryLease names the lease one sweep of Run's loop runs under. It is not what makes

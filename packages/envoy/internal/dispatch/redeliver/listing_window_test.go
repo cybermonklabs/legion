@@ -179,9 +179,10 @@ func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 	}
 }
 
-// An answer that names no App budget leaves the floor nothing to judge, so the sweeper says so, and
-// goes on as one whose budget is unknown. It says so at most once an hour: GitHub may answer every
-// call of an App's JWT so, and a line every sweep would be 720 a day saying the same.
+// An answer that names no App budget leaves the floor nothing to judge, so the sweeper says so, at
+// INFO, and goes on as one whose budget is unknown. It says so once for the sweeper's process:
+// GitHub may answer every call of an App's JWT so, a lasting condition and not a fault, and a line
+// every sweep would be 720 a day saying the same.
 func TestASweepSaysWhenGitHubNamesNoBudget(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -191,18 +192,15 @@ func TestASweepSaysWhenGitHubNamesNoBudget(t *testing.T) {
 	if got := outcome(runSweep(t, sweeper), "guid-failed"); got != redeliver.Redelivered {
 		t.Fatalf("outcome %q, want %q", got, redeliver.Redelivered)
 	}
-	if got := h.logs.count(msg); got != 1 {
-		t.Fatalf("the sweep whose two answers named no budget said so %d times, want once:\n%s", got, h.logs)
+	if got := h.logs.count(msg, "level=INFO"); got != 1 {
+		t.Fatalf("the sweep whose two answers named no budget said so at INFO %d times, want once:\n%s", got, h.logs)
 	}
-	h.clock.Advance(redeliver.Interval)
-	runSweep(t, sweeper)
-	if got := h.logs.count(msg); got != 1 {
-		t.Fatalf("the sweeper said so %d times within the hour, want once:\n%s", got, h.logs)
+	for _, step := range []time.Duration{redeliver.Interval, time.Hour, 24 * time.Hour} {
+		h.clock.Advance(step)
+		runSweep(t, sweeper)
 	}
-	h.clock.Advance(time.Hour)
-	runSweep(t, sweeper)
-	if got := h.logs.count(msg); got != 2 {
-		t.Fatalf("the sweeper said so %d times over an hour and more, want twice:\n%s", got, h.logs)
+	if got := h.logs.count(msg); got != 1 {
+		t.Fatalf("the sweeper said so %d times over a day of sweeps, want once:\n%s", got, h.logs)
 	}
 }
 
