@@ -2624,6 +2624,57 @@ func TestAStopWithdrawsACardQueuedAfterDispatchShowedItNotWithdrawn(t *testing.T
 	}
 }
 
+// A claude-envoy 7.3.0 card that Dispatch's record shows not withdrawn starts a turn, and a stop
+// of that turn comes while the card's own handover record is being made durable (stopRecording).
+// The stop withdraws the card as a saved line, identified by its envelope: the card is never
+// written, and once its withdrawn record, which names the card's Send, is durable, the card is
+// answered withdrawn and the stop's answer names that Send. The card the relay offers twice more,
+// the relay's notice once it gives the card up, and the card offered after a restart are each
+// answered withdrawn, and Claude Code reads none of them. A head whose stop knows a Send only by
+// its line's message withdraws no card here and names nothing.
+func TestAStopWhileACardsOwnHandoverIsRecordedWithdrawsTheCard(t *testing.T) {
+	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
+	files := &journalFiles{}
+	files.holdSyncs(t)
+	holding(files, false)
+	r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.Held, cfg.journalFile = held, files.open })
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	w := r.idleWatch()
+	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card must not run"))
+	cards := r.dialInbox()
+	holding(files, true)
+	cards.writeLine(card)
+	handover := heldSyncWithin(t, r, files, JournalHandover, heldTag(releasedCardEvent))
+	turn := w.turnState("watch", true)
+	r.expect("agent_start", nil)
+	stop := r.requestStop("stop", turn)
+	r.logged("stop stop withdraws Envoy delivery " + releasedCardEvent + ", whose handover record the journal has not made durable")
+	handover.free()
+	freeHeldSyncs(files)
+	stop.stopAnswer("stop", "stopped", releasedCardMessage)
+	r.expect("agent_end", nil)
+	if withdrawal := r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)); withdrawal == nil || withdrawal.Message != releasedCardMessage {
+		t.Fatalf("the card's withdrawn record is %+v, want one naming its Send %s:\n%+v", withdrawal, releasedCardMessage, r.journal())
+	}
+	cards.withdrawnAnswer(releasedCardEvent)
+	for range 2 {
+		cards.writeLine(card)
+		cards.withdrawnAnswer(releasedCardEvent)
+	}
+	cards.writeLine(releasedNoticeLine(releasedNoticeID, releasedNotice(releasedCardEvent, "say the card must not run", "the Legion inbox withdrew "+releasedCardEvent)))
+	cards.withdrawnAnswer(releasedNoticeID)
+	r.quiet()
+	r.expectInterrupts(0)
+	again := r.restarted()
+	offered := again.dialInbox()
+	offered.writeLine(card)
+	offered.withdrawnAnswer(releasedCardEvent)
+	again.quiet()
+	if read := claudeRead(r.recorded()) + claudeRead(again.recorded()); strings.Contains(read, "must not run") || strings.Contains(read, "message not shown") {
+		t.Fatalf("Claude Code read the withdrawn card's Send:\n%s", read)
+	}
+}
+
 // After a restart, before any read of the transcript has succeeded, a stop of the turn running
 // does not withdraw a claude-envoy 7.3.0 card of a Send the bridge holds no attempt of, held on
 // Dispatch's read or queued once read: Claude Code may have run that Send before the restart. The
