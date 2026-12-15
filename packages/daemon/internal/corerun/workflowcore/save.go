@@ -153,8 +153,8 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 }
 
 // saveTasks writes each task of next that the step changed onto its plan row, and answers the task
-// whose move puts the issue where it stands, "" for none: its place and state, a stop with its
-// reason, a hold for its children before its retro with the marks of the holds told for the
+// whose move puts the issue where it stands, "" for none: its place and state, a hold for its
+// children before its retro with the marks of the holds told for the
 // retro's latest run, its counts of returns, its passed and joined heads, and what its step waits
 // for, a join at the attempt the core raised. A move into a running step at another place whose
 // step waits for nothing, or into verifying at the merge by a merge already made, is its carrier's
@@ -198,8 +198,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
-			case task.State == workflow.TaskStopped:
-				err = c.flow.StopStep(ctx, tx, issue, task.ID, task.StoppedReason)
 			case task.State == workflow.TaskHeldForChildren:
 				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
@@ -218,7 +216,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			switch {
 			case task.State == workflow.TaskAwaitingChildren:
 				awaiting = true
-			case standing == "" && !deferredMove(ctx, task.ID) && task.State != workflow.TaskStopped:
+			case standing == "" && !deferredMove(ctx, task.ID):
 				standing = task.ID
 			}
 		}

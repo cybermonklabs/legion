@@ -37,15 +37,9 @@ type Engine interface {
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
 	// move into merging: a link of the issue's set holds its close, or the boot has not taken the links.
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// LostSteps is the reason each step of task's line is lost to the deployment, by place, read on
-	// stored, the plan the loader read.
-	LostSteps(issue record.Issue, stored *record.StoredPlan, task string) map[record.TaskPlace]string
 	// TellCloseHolds tells the architect of each link of the issue's set that holds the close of a
 	// merge already made, once each.
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// StopStep stops task where it stands through the engine's own stop: the task stopped, the issue
-	// written and its hold dated, the movement marked and the stopped step's process stopped.
-	StopStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task, why string) error
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 		owed record.ObligationRef, obligationGeneration uint64) error
@@ -208,7 +202,7 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 	switch f.Kind {
 	case workflow.EffectOweTask, workflow.EffectOweEntry:
 		view.Carry, view.Keep = true, !f.Owe.Resent
-	case workflow.EffectStop, workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
+	case workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
 		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectAwaitChildren, workflow.EffectPost,
 		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin,
 		workflow.EffectTakeMerge, workflow.EffectAwaitAgent, workflow.EffectTellCloseHolds:

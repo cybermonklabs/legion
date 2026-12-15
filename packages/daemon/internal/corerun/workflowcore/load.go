@@ -81,7 +81,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	lines := linesOf(stored)
 	for _, l := range lines {
-		task, err := c.task(ctx, tx, *issue, stored, l)
+		task, err := c.task(ctx, tx, *issue, l)
 		if err != nil {
 			return workflow.State{}, err
 		}
@@ -180,26 +180,21 @@ func reportTask(s workflow.State, r workflow.Report) string {
 	return ""
 }
 
-// task is l's task as the core reads it: its line, each step's reason it is lost to the deployment
-// (Engine.LostSteps), place and standing, its counts of returns, the owner's retro and the holds of
-// its retro already told, its needs, heads and joins, what its step waits for, whether a running
-// task's join wait has no task_branch row of the issue's generation and the task's attempt to make it
-// (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head of its own pull request.
-func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, l line) (workflow.Task, error) {
+// task is l's task as the core reads it: its line, place and standing, its counts of returns, the
+// owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
+// waits for, whether a running task's join wait has no task_branch row of the issue's generation and
+// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
+// of its own pull request.
+func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
 		return workflow.Task{}, err
 	}
-	state, why := l.state(issue)
 	counts := l.task.Counts
-	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: state, StoppedReason: why,
+	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue),
 		Pass: int64(counts.Pass), Rounds: int64(counts.Rounds), ConflictRounds: int64(counts.ConflictRounds), CapTold: int64(counts.CapTold)}
 	if !l.planned {
 		return t, nil
-	}
-	lost := c.flow.LostSteps(issue, stored, l.task.Task)
-	for i := range t.Line {
-		t.Line[i].Lost = lost[l.taskPlace(int64(i+1))]
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)

@@ -122,9 +122,9 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 }
 
 // stepStanding is the place of the step t stands in (the engine's standingStep): its place where it
-// runs, or is held for a cause other than its stop or its children, and its step waits for nothing.
-// A task whose step waits for its join, its agent or its attestation, a stopped task, one held for
-// its children or waiting on them, and one past its steps stand in none.
+// runs, or is held for a cause other than its children, and its step waits for nothing. A task
+// whose step waits for its join, its agent or its attestation, one held for its children or
+// waiting on them, and one past its steps stand in none.
 func stepStanding(t Task) (int64, bool) {
 	if t.State != TaskRunning && t.State != TaskHeld || t.Wait != "" {
 		return 0, false

@@ -152,20 +152,11 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	reported := reportedPhase(s, r, stands)
 	current := reported == stands && (stands != StepPhase || runsAt(s.Tasks, StepPhase, r.Role))
-	late := false
-	if !current {
-		left := leftItsPhase(s, t, row, entry, r)
-		late = !left && t.State == TaskStopped && stoodAt(t) == reported && stepOfRole(t, r.Role) == t.At &&
-			isStepPlace(t, t.At) && ranUnreported(row, entry, r.Claim)
-		if !left && !late {
-			return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
-		}
+	if !current && !leftItsPhase(s, t, row, entry, r) {
+		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
 	}
 	if s.Lingers {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
-	}
-	if late {
-		return st.refuseSpent(r, "TASK_STOPPED", lateReportWords(s.Issue, t.ID, t.StoppedReason, t.At, t.Line[t.At-1].Role))
 	}
 	if r.ReturnTo > 0 {
 		site := stepOfRole(t, r.Role)
@@ -302,15 +293,18 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 }
 
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
-// last place, telling the owner the step it left finished (ended), and ends that step's run passed
-// (worked); on an attesting plan a pass the merge's gate holds moves and tells nothing, and ends
-// its run passed where the task was not already waiting for attestation (passAttested, the
+// last place, telling the owner the step it left finished (ended), and ends that step's run as
+// worked says: passed, unless the caller named another Result (failed, for a failure no return can
+// take back, defectOf). On an attesting plan a pass the merge's gate holds moves and tells nothing,
+// and ends its run where the task was not already waiting for attestation (passAttested, the
 // engine's waitAttestation).
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
+	if worked.Result == "" {
+		worked.Result = ResultPassed
+	}
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.passAttested(ti) {
 		if !waited {
-			worked.Result = ResultPassed
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})
 		}
 		return
@@ -322,27 +316,32 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.tellEnded(ended)
 	} else {
-		if t.Line[t.At].Lost != "" {
-			worked.Result = ResultPassed
-			st.stopLost(ti, t.At+1, worked)
-			return
-		}
 		t.At++
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.enter(t, false, carried, "", ended)
 	}
-	worked.Result = ResultPassed
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
-// returnWork sends the work of the task at index ti back to returnTo, or where it names none to the
-// first step before it that implements, with reason for its task, counting a review round where
-// round says so, telling the owner the step it left finished (ended), and ends that step's run
-// failed, returning to the place it sends the work to (worked); with neither place the task stops
-// and its owner is told that instead, the run ending failed, returning nowhere. A task that attests
-// inputs and implements none returns the inputs its failure failed instead (returnAttested), its
-// run ending failed, returning nowhere, where it was not already waiting for attestation.
+// returnWork sends the work of the task at index ti back to the place returnPlace names, with
+// reason for its task, counting a review round where round says so or the step runs again itself,
+// telling the owner the step it left finished (ended), and ends that step's run failed, returning
+// to that place (worked). For a task that implements nothing, a failure no return can take back
+// (defectOf) records a defect of the issue and the task moves on, its run ending failed, returning
+// nowhere; a task that attests inputs returns the inputs its failure failed instead
+// (returnAttested), its run ending failed, returning nowhere, where it was not already waiting for
+// attestation. Each of these comes before returnPlace.
+//
+// returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
+// task stands at; returnWork keeps target != 0 as a precondition it does not reach.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, round bool, ended Notice, worked StepRecord) {
+	if why, ok := defectOf(st.s, st.s.Tasks[ti], returnTo); ok {
+		t := st.s.Tasks[ti]
+		st.emit(Effect{Kind: EffectRecordDefect, Defect: Defect{Task: t.ID, Place: t.At, Why: why}})
+		worked.Result = ResultFailed
+		st.moveOn(ti, carried, ended, worked)
+		return
+	}
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.returnAttested(ti, carried, round) {
 		if !waited {
@@ -352,37 +351,19 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		return
 	}
 	t := st.s.Tasks[ti]
+	target, again := returnPlace(t, returnTo)
+	if target == 0 {
+		return
+	}
 	// A return leaves its step's wait behind, as passAttested does for a move on; otherwise the
 	// settle pass would see WaitAttestation still set and move the returned task on a second time,
 	// owing it at the place it just left.
 	t.Wait = ""
-	target := returnTo
-	if target == 0 {
-		target = returnTarget(t)
-	}
 	worked.Result, worked.ReturnedTo = ResultFailed, target
-	if target == 0 {
-		why := unreturnedReason(t.At, t.Line[t.At-1].Role)
-		t.State, t.StoppedReason = TaskStopped, why
-		st.forgetRunningAgent(t.ID)
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.mootAgentTask(t.ID, core.TaskStopped)
-		st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.TaskStopped)
-		stop := st.emit(Effect{Kind: EffectStop, Notice: Notice{To: st.s.Owner, Kind: NoticeTaskStopped, Task: t.ID, Place: t.At,
-			Why: stoppedSentence(st.s.Issue, t.ID, why)}})
-		st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: core.WorkflowNoticeSubject(st.s.Issue, t.ID), Episode: int64(stop),
-			Owner: st.s.Owner, WorkLimit: core.NoticeBound}})
-		st.emit(Effect{Kind: EffectEndStep, Step: worked})
-		return
-	}
-	if t.Line[target-1].Lost != "" {
-		st.stopLost(ti, target, worked)
-		return
-	}
 	from := t.At
 	t.At, t.Pass = target, t.Pass+1
 	var tells []Effect
-	if round {
+	if round || again {
 		t, tells = countRound(st.s, t, st.s.PullRequest, from)
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
@@ -393,23 +374,44 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
-// stopLost stops the task at index ti where it stands, since the step at lost, the place its move
-// reaches, is one no role may start (the engine's stopLostRole): its owed tasks are mooted as task
-// stopped, its owner is told the step and the role in a task-stopped notice whose wait opens, and
-// the step it left ends as worked says, the move's end.
-func (st *stepping) stopLost(ti int, lost int64, worked StepRecord) {
-	t := st.s.Tasks[ti]
-	step := t.Line[lost-1]
-	st.forgetRunningAgent(t.ID)
-	t.State, t.StoppedReason = TaskStopped, step.Lost
-	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.mootAgentTask(t.ID, core.TaskStopped)
-	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.TaskStopped)
-	stop := st.emit(Effect{Kind: EffectStop, Notice: Notice{To: st.s.Owner, Kind: NoticeTaskStopped, Task: t.ID, Place: t.At,
-		Role: step.Role, Phase: t.Line[t.At-1].Phase, Why: lostStopWords(t.ID, st.s.Issue, step.Lost)}})
-	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: core.WorkflowNoticeSubject(st.s.Issue, t.ID), Episode: int64(stop),
-		Owner: st.s.Owner, WorkLimit: core.NoticeBound}})
-	st.emit(Effect{Kind: EffectEndStep, Step: worked})
+// returnPlace is the place a fail of t's step at its place returns the work to, and whether the
+// step runs again itself: returnTo, where the report names a step; else the first step before it of
+// the type implementation (returnTarget); else, where none stands before it, the step itself, a
+// return that counts a round. A failed fix with no step of that type before it so returns to
+// itself, as does a failed first step of a task.
+func returnPlace(t Task, returnTo int64) (int64, bool) {
+	if returnTo > 0 {
+		return returnTo, false
+	}
+	if target := returnTarget(t); target != 0 {
+		return target, false
+	}
+	return t.At, true
+}
+
+// defectOf is the defect a failure of t's step at its place records where no return can take its
+// work back, and whether it is one: t implements nothing, its step attests (Attests), and either its
+// run attests no input (attestedInputs: the issue's run does not attest, or the step reads no task
+// that implements) and the report names no step, or each input the failure failed (failedInputs) is
+// done. Each is recorded as a defect of the issue, which starts its next change (R22), and the task
+// goes on. A step that does not attest falls to returnPlace, and runs again itself.
+func defectOf(s State, t Task, returnTo int64) (string, bool) {
+	step, ok := stepAt(t, t.At)
+	if implements(t) || !ok || !step.Attests {
+		return "", false
+	}
+	summary := rowAt(s.Rows, t.ID, t.At, step.Role).Summary
+	if len(attestedInputs(s, t, t.At)) == 0 {
+		return noInputDefectWords(s.Issue, t.ID, t.At, step.Role, summary), returnTo == 0
+	}
+	entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
+	failed := failedInputs(s, t, t.At, entry.Entry)
+	for _, id := range failed {
+		if input, ok := taskOf(s.Tasks, id); !ok || !isDone(input) {
+			return "", false
+		}
+	}
+	return doneInputsDefectWords(s.Issue, t.ID, t.At, step.Role, summary, failed), len(failed) > 0
 }
 
 // enter starts t's step at the place it stands at, where the move holds no start there (holdsStart):
@@ -644,7 +646,7 @@ func standing(t Task) Phase {
 			return step.Phase
 		}
 		return Admitted
-	case TaskStopped, TaskHeldForChildren, TaskHeld:
+	case TaskHeldForChildren, TaskHeld:
 		return Held
 	case TaskAwaitingChildren:
 		return AwaitingChildren
@@ -655,7 +657,7 @@ func standing(t Task) Phase {
 }
 
 func stoodAt(t Task) Phase {
-	if step, ok := stepAt(t, t.At); ok && (t.State == TaskStopped || t.State == TaskHeldForChildren) {
+	if step, ok := stepAt(t, t.At); ok && t.State == TaskHeldForChildren {
 		return step.Phase
 	}
 	return standing(t)
@@ -671,17 +673,13 @@ func runsAt(tasks []Task, p Phase, role string) bool {
 }
 
 // workingRoles is the role of each running task's step standing at p, a parent's retro step held for
-// its children among them, and t's stopped step's where t stopped there: a stopped step is no running
-// step, yet a report of it meets its stop.
-func workingRoles(tasks []Task, t Task, p Phase) []string {
+// its children among them.
+func workingRoles(tasks []Task, p Phase) []string {
 	var roles []string
 	for _, u := range tasks {
 		if step, ok := stepAt(u, u.At); ok && (u.State == TaskRunning || u.State == TaskHeldForChildren) && step.Phase == p {
 			roles = append(roles, step.Role)
 		}
-	}
-	if step, ok := stepAt(t, t.At); ok && t.State == TaskStopped && step.Phase == p {
-		roles = append(roles, step.Role)
 	}
 	return roles
 }
@@ -771,7 +769,7 @@ func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
 	if at == Admitted {
 		return false
 	}
-	works := workingRoles(s.Tasks, t, at)
+	works := workingRoles(s.Tasks, at)
 	if len(works) == 0 || slices.Contains(works, r.Role) {
 		return false
 	}
@@ -877,8 +875,8 @@ func owes(owed []Owed, claim string, run Run) bool {
 // scopeTask is the task r is read on (the engine's completionScope): an issue with no plan rows is
 // its one task; else the task r names; for one that names none, the task of its claim's run of the
 // highest entry; with no claim, the first running task whose step is its role's; with a claim, the
-// first stopped or held task whose step is its role's, else, for the role's own claim, the task that
-// merges.
+// first held task (held for its children too) whose step is its role's, else, for the role's own
+// claim, the task that merges.
 // "" where none is, which no task of a plan holds.
 func scopeTask(s State, r Report) string {
 	if len(s.Tasks) == 1 && s.Tasks[0].ID == "" {
@@ -905,7 +903,7 @@ func scopeTask(s State, r Report) string {
 		return latest.Task
 	}
 	for _, t := range s.Tasks {
-		if step, ok := stepAt(t, t.At); ok && (t.State == TaskStopped || t.State == TaskHeld || t.State == TaskHeldForChildren) && step.Role == r.Role {
+		if step, ok := stepAt(t, t.At); ok && (t.State == TaskHeld || t.State == TaskHeldForChildren) && step.Role == r.Role {
 			return t.ID
 		}
 	}

@@ -86,23 +86,6 @@ func lingeringWords(tree, role string, reported Phase, issue string) string {
 	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the %s's completion of phase %s of %s changed nothing", tree, role, reported, issue)
 }
 
-// stoppedSentence takes an owner's stop reason as it stands, since it names the task already.
-func stoppedSentence(issue, task, reason string) string {
-	if strings.HasPrefix(reason, fmt.Sprintf("task %s of %s ", task, issue)) {
-		return reason
-	}
-	return fmt.Sprintf("task %s of %s was stopped: %s", task, issue, reason)
-}
-
-func lateReportWords(issue, task, reason string, place int64, role string) string {
-	return fmt.Sprintf("%s. Step %d (%s) has ended. This report moved nothing. dispatch steps --issue %s shows how that run ended.",
-		stoppedSentence(issue, task, reason), place, role, issue)
-}
-
-func lostStopWords(task, issue, why string) string {
-	return fmt.Sprintf("task %s of %s was stopped: %s", task, issue, why)
-}
-
 func returnNoPlanWords(n int64, issue string) string {
 	return fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing",
 		n, issue)
@@ -152,6 +135,16 @@ func invalidReturnToWords(returnTo int64) string {
 	return fmt.Sprintf("returnTo is %d, and it names a step of the task by its place, 1 for its first; nothing was recorded", returnTo)
 }
 
-func unreturnedReason(place int64, role string) string {
-	return fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place, role)
+// noInputDefectWords is the defect a failure of step place (role) of task records where the step
+// attests no task (defectOf): summary is the failure's.
+func noInputDefectWords(issue, task string, place int64, role, summary string) string {
+	return fmt.Sprintf("step %d (%s) of task %s of %s failed: %s. The step attests no task, so no return takes its work back.",
+		place, role, task, issue, summary)
+}
+
+// doneInputsDefectWords is the defect a failure of step place (role) of task records where each task
+// it failed is done (defectOf): summary is the failure's.
+func doneInputsDefectWords(issue, task string, place int64, role, summary string, failed []string) string {
+	return fmt.Sprintf("step %d (%s) of task %s of %s failed %s: %s. Each of them is done, so no return takes its work back.",
+		place, role, task, issue, strings.Join(failed, ", "), summary)
 }

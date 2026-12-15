@@ -10,9 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A step whose role the deployment no longer defines is lost, in the words the task's stop gives,
-// and a step a role may start is not.
-func TestAStepOfARoleTheDeploymentLostReadsLost(t *testing.T) {
+// A step whose role the deployment no longer defines loads as the plan writes it, its role read
+// plainly: the core keeps no lost state, since the daemon boots with no deployment that loses a
+// role a registered plan uses.
+func TestAStepOfARoleTheDeploymentLostLoadsAsThePlanWritesIt(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Planning, nil)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -20,7 +21,7 @@ func TestAStepOfARoleTheDeploymentLostReadsLost(t *testing.T) {
 		return err
 	})
 	line := r.load(workflow.NewRestart(0)).Tasks[0].Line
-	if line[2].Lost != "step 3 names the role gone-role, which the deployment no longer defines" || line[1].Lost != "" {
-		t.Fatalf("the line reads %+v, want step 3 lost to the deployment and step 2 not", line)
+	if len(line) < 3 || line[2].Role != "gone-role" {
+		t.Fatalf("the line reads %+v, want step 3 read with its role gone-role", line)
 	}
 }

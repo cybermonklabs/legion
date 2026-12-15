@@ -35,7 +35,7 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 		return c.oweTask(ctx, tx, subject, f)
 	case workflow.EffectTakeMerge:
 		return c.queueTakeMerge(ctx, tx, subject, f)
-	case workflow.EffectStop, workflow.EffectNotice, workflow.EffectPost, workflow.EffectRoleMessage, workflow.EffectTell:
+	case workflow.EffectNotice, workflow.EffectPost, workflow.EffectRoleMessage, workflow.EffectTell:
 		if q, ok := ctx.Value(startsKey{}).(*starts); ok && len(q.queued) > 0 {
 			q.queued = append(q.queued, queued{subject: subject, message: f})
 			return nil
@@ -96,12 +96,12 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 	return nil
 }
 
-// message queues the row of f, a notice, a stop, a post, a role message or a tell, through the
-// engine's queue of each (Engine.Enqueue); a notice carries the role and phase the core names, else
-// its place's (notice).
+// message queues the row of f, a notice, a post, a role message or a tell, through the engine's
+// queue of each (Engine.Enqueue); a notice carries the role and phase the core names, else its
+// place's (notice).
 func (c Core) message(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 	switch f.Kind {
-	case workflow.EffectStop, workflow.EffectNotice:
+	case workflow.EffectNotice:
 		return c.notice(ctx, tx, subject, f.Notice)
 	case workflow.EffectPost:
 		return c.flow.Enqueue(ctx, tx, subject, record.MessagePost{Body: f.Message.Body})

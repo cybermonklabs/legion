@@ -748,7 +748,7 @@ func ownPull(t Task) PullRequest {
 func (st *stepping) tellInputHead(input, source, verdict, head string) {
 	for _, id := range tasksWaitingOn(st.s.Tasks, input) {
 		t, _ := taskOf(st.s.Tasks, id)
-		if !implements(t) || t.At == 0 || !(t.State == TaskRunning || t.State == TaskStopped || t.State == TaskPassed) {
+		if !implements(t) || t.At == 0 || !(t.State == TaskRunning || t.State == TaskPassed) {
 			continue
 		}
 		place := t.At
@@ -827,8 +827,7 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // (rejoinAttester) has each task still owed for it withdrawn as entry superseded. A task moved on
 // (moveOn) opens what the entry of its next place opens (the step obligation of the task it owes
 // there, or the start obligation of a busy agent's held start) and withdraws what that entry
-// supersedes, or, at a lost step, withdraws the task's owed tasks as task stopped and opens the
-// notice obligation of its stop. Making a task done opens, closes and withdraws none.
+// supersedes. Making a task done opens, closes and withdraws none.
 func (st *stepping) settleAttestations() {
 	if !st.s.Attests || st.s.Lingers {
 		return
