@@ -432,10 +432,6 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 				}
 				body := r4PreparedJSON(t, map[string]any{"actor": map[string]string{"kind": "session", "id": claimant}})
 				stack.openWindow(t, role.Name+" before "+prefix)
-				// The table guard spans the route's call and its replays, longer than quiesce's lead,
-				// so the suggestion outcome pass any pending row makes due is waited out first: the
-				// next pass then comes no sooner than its minimum gap after it.
-				r4AwaitDuePasses(t, stack.identifierRoleStack, role.Name+" before "+prefix, identifierSuggestionSettle)
 				before := captureR4Probes(t, stack.Probes)
 				beforeEffects := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, nil)
 				win := identifierTimeWindow{Start: time.Now()}

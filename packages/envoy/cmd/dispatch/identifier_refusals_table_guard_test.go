@@ -1869,19 +1869,6 @@ const (
 	identifierSuggestionPassGrace = time.Minute + 5*time.Second
 )
 
-// identifierSuggestionPassOwed reports when the suggestion outcome pass is due to move its cursor,
-// given the age of the oldest row it has yet to judge (nil when none is pending), and whether that
-// falls within lead, so that a settle waits it out. A pass due later lands after the window; one
-// already due is owed too. An earlier write's events are what make such a pass due: a request's
-// own events are younger than the settle for the whole of its window.
-func identifierSuggestionPassOwed(oldest *time.Duration, lead time.Duration) (dueIn time.Duration, owed bool) {
-	if oldest == nil {
-		return 0, false
-	}
-	dueIn = identifierSuggestionSettle - *oldest
-	return dueIn, dueIn <= lead
-}
-
 // r4LeasedPassesIn counts the passes of the leased loop lease that a process's own log, output,
 // records: duty.Exclusive writes one line naming the lease for each pass that ran and for each pass
 // a shutdown cut short (duty/exclusive.go:416 and :431 at W 6cece6d2, :415 and :430 at B d6f876b1
@@ -3487,30 +3474,6 @@ func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 			t.Errorf("presented=%+v, want %+v", got, want)
 		}
 	})
-}
-
-// TestIdentifierSuggestionPassSettleWaitsOutADuePass holds identifierSuggestionPassOwed: a pass
-// due within the lead, or already due, is waited for; one due past the lead and an empty backlog
-// are not.
-func TestIdentifierSuggestionPassSettleWaitsOutADuePass(t *testing.T) {
-	t.Parallel()
-	const lead = 20 * time.Second
-	age := func(d time.Duration) *time.Duration { return &d }
-	for _, c := range []struct {
-		name   string
-		oldest *time.Duration
-		dueIn  time.Duration
-		owed   bool
-	}{
-		{"nothing pending", nil, 0, false},
-		{"due past the lead", age(10 * time.Second), 50 * time.Second, false},
-		{"due within the lead", age(45 * time.Second), 15 * time.Second, true},
-		{"already due", age(70 * time.Second), -10 * time.Second, true},
-	} {
-		if dueIn, owed := identifierSuggestionPassOwed(c.oldest, lead); dueIn != c.dueIn || owed != c.owed {
-			t.Errorf("%s: dueIn=%s owed=%t, want %s %t", c.name, dueIn, owed, c.dueIn, c.owed)
-		}
-	}
 }
 
 // TestIdentifierOnePassWindowCountsTheProcessesPasses holds r4OnePassIn to the lines duty.Exclusive
