@@ -835,8 +835,9 @@ func TestAReadThatFailsStaysOwedAndARefusalIsStored(t *testing.T) {
 
 // A re-owe during the read retains a newer revision and both issue keys. The first pass's
 // settlement reads the issues the row holds by then, both held as missing, so its answer wakes
-// both, and the row it keeps holds each of them as stale. The second pass deletes the row but
-// sends no wake for an equal answer.
+// both, and the row it keeps holds each of them as stale. The second pass finds the answer stored
+// fresh, asks GitHub nothing (answeredAlready), deletes the row and sends no wake for an equal
+// answer.
 func TestAnOweMadeDuringTheReadStaysForTheNextPass(t *testing.T) {
 	t.Parallel()
 	rig := newOwedReadsRig(t)
@@ -883,8 +884,8 @@ func TestAnOweMadeDuringTheReadStaysForTheNextPass(t *testing.T) {
 	if left := rig.owed(); len(left) != 0 {
 		t.Errorf("the next pass left %+v owed, want none", left)
 	}
-	if sent := rig.count("GET /repos/acme/widgets"); sent != 2 {
-		t.Errorf("the two passes read the default branch %d times, want twice", sent)
+	if sent := rig.count("GET /repos/acme/widgets"); sent != 1 {
+		t.Errorf("the two passes read the default branch %d times, want once: the second finds it stored fresh", sent)
 	}
 	for _, issue := range []string{first, second} {
 		if got := rig.landed(issue); len(got) != 1 {
@@ -896,8 +897,8 @@ func TestAnOweMadeDuringTheReadStaysForTheNextPass(t *testing.T) {
 // An owe that lands after the answer it owes was stored still wakes its issue. HEAD-2's results
 // read finds acme/widgets's default branch missing, as HEAD-1's did, but its owe lands only once
 // the pass that read the branch for HEAD-1 has stored it, woken HEAD-1 and deleted HEAD-1's row:
-// it is a new row, holding HEAD-2 as missing. The next pass reads the branch from GitHub again
-// and stores the same answer, and wakes HEAD-2 once, since HEAD-2's read answered it unknown.
+// it is a new row, holding HEAD-2 as missing. The next pass finds the branch stored fresh, asks
+// GitHub nothing, and wakes HEAD-2 once, since HEAD-2's read answered it unknown.
 // HEAD-1 is woken no more.
 func TestAnOweThatLandsAfterTheAnswerIsStoredStillWakesItsIssue(t *testing.T) {
 	t.Parallel()
@@ -937,8 +938,8 @@ func TestAnOweThatLandsAfterTheAnswerIsStoredStillWakesItsIssue(t *testing.T) {
 
 	rig.reconcile().runOnce(rig.ctx)
 
-	if sent := rig.count("GET /repos/acme/widgets"); sent != 2 {
-		t.Errorf("the two passes read the default branch %d times, want twice", sent)
+	if sent := rig.count("GET /repos/acme/widgets"); sent != 1 {
+		t.Errorf("the two passes read the default branch %d times, want once: the second finds it stored fresh", sent)
 	}
 	if got := rig.text(`select format('%s %s', branch, readable::text) from repository_default_branches where repo = 'acme/widgets'`); got != "main true" {
 		t.Errorf("the second pass stored the default branch as %s, want the same main true", got)
@@ -1074,6 +1075,9 @@ func TestAnAnsweredEmptyCommitLookupWakesEveryOwingIssue(t *testing.T) {
 		}
 	}
 	// Later reads, past the answer's span, find it stale and owe it again.
+	if _, err := rig.pool.Exec(rig.ctx, `update commit_pull_reads set not_before = now() - interval '1 second'`); err != nil {
+		t.Fatalf("let the answer go stale: %v", err)
+	}
 	for _, issue := range issues {
 		rig.owe(OwedRead{Kind: OwedCommitPulls, Repo: "acme/widgets", SHA: owedPullsCommit, IssueKey: issue, Freshness: AnswerStale})
 	}
@@ -1134,6 +1138,9 @@ func TestABehindHeadCommitLookupWakesEveryOwingIssueOnce(t *testing.T) {
 	}
 
 	// Later reads, past CommitPullSettledFor, find the answer stale and owe it again.
+	if _, err := rig.pool.Exec(rig.ctx, `update commit_pull_reads set not_before = now() - interval '1 second'`); err != nil {
+		t.Fatalf("let the answer go stale: %v", err)
+	}
 	owe(AnswerStale)
 	rig.reconcile().runOnce(rig.ctx)
 
@@ -1147,6 +1154,56 @@ func TestABehindHeadCommitLookupWakesEveryOwingIssueOnce(t *testing.T) {
 		if got := rig.landed(issue); !slices.Equal(got, wakes) {
 			t.Errorf("a repeated equal behind-head answer changed %s's wakes to %v, want %v", issue, got, wakes)
 		}
+	}
+}
+
+// TestARepeatedAnswerAtAClosedHeadWakesNobody: pull request 9 is closed with its head at
+// owedPullsCommit, so no open or merged head stands there, and the answered read of the commit has
+// gone stale. One issue's read found it stale and owes it again; another's found it missing (the
+// control). GitHub names 9, closed, at the commit, as Dispatch holds it: the open and merged heads
+// stored at the commit are none before and after the read, so the answer is the one the stale
+// reader read and wakes it not; the missing reader is woken.
+func TestARepeatedAnswerAtAClosedHeadWakesNobody(t *testing.T) {
+	t.Parallel()
+	rig := newOwedReadsRig(t)
+	stale, missing := seedHeadIssue(t, rig.ctx, rig.pool, 1), seedHeadIssue(t, rig.ctx, rig.pool, 2)
+	updated := time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
+	readAt := updated.Add(time.Hour)
+	if err := UpsertPullRequestHead(rig.ctx, rig.pool, nil, PullRequestHead{
+		Repo: "acme/widgets", Number: 9, HeadSHA: owedPullsCommit, HeadRef: "legion/" + stale, BaseRef: "main", State: "closed",
+		IssueKey: &stale, AttributionSource: "branch", AttributionComplete: true,
+		Title: stale + " the work", URL: "https://github.com/acme/widgets/pull/9", EventAt: &updated, CheckedAt: &readAt,
+	}); err != nil {
+		t.Fatalf("store pull request 9 closed at the commit: %v", err)
+	}
+	if _, err := rig.pool.Exec(rig.ctx, `
+		insert into commit_pull_reads (repo, sha, not_before, answered) values ('acme/widgets', $1, now() - interval '1 second', true)
+	`, owedPullsCommit); err != nil {
+		t.Fatalf("store the stale answered read of the commit: %v", err)
+	}
+	rig.fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{map[string]any{
+			"number": 9, "title": stale + " the work", "body": "", "html_url": "https://github.com/acme/widgets/pull/9",
+			"state": "closed", "merged": false, "updated_at": updated.Format(time.RFC3339),
+			"head": map[string]any{"ref": "legion/" + stale, "sha": owedPullsCommit, "repo": map[string]any{"full_name": "acme/widgets"}},
+			"base": map[string]any{"ref": "main"},
+		}})
+	})
+	rig.owe(
+		OwedRead{Kind: OwedCommitPulls, Repo: "acme/widgets", SHA: owedPullsCommit, IssueKey: stale, Freshness: AnswerStale},
+		OwedRead{Kind: OwedCommitPulls, Repo: "acme/widgets", SHA: owedPullsCommit, IssueKey: missing, Freshness: AnswerMissing},
+	)
+
+	rig.reconcile().runOnce(rig.ctx)
+
+	if sent := rig.count("GET /repos/acme/widgets/commits/" + owedPullsCommit + "/pulls"); sent != 1 {
+		t.Errorf("the pass read the commit's pull requests %d times, want once", sent)
+	}
+	if got := rig.landed(stale); len(got) != 0 {
+		t.Errorf("the repeated answer woke %s, which read it stale, with %v: nothing it reads changed", stale, got)
+	}
+	if got, want := rig.landed(missing), []string{"commit_pulls acme/widgets"}; !slices.Equal(got, want) {
+		t.Errorf("the answer woke %s, which read it missing, with %v, want %v", missing, got, want)
 	}
 }
 

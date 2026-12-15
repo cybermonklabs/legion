@@ -405,7 +405,8 @@ func listOwedReads(ctx context.Context, q store.Queryer, limit int) ([]owedReadR
 // and is the step's error.
 //
 // It logs one line for the pass, with the rows it read, the answers that landed, the reads that
-// failed and the rows still owed after it.
+// failed, the rows still owed after it, and how many of those are reads of a commit's pull
+// requests (left_commit_pulls).
 func (r *Reconcile) readOwedComparisonReads(ctx context.Context, now time.Time) error {
 	owed, err := listOwedReads(ctx, r.pool, owedReadsPerPass)
 	if err != nil {
@@ -439,13 +440,14 @@ func (r *Reconcile) readOwedComparisonReads(ctx context.Context, now time.Time) 
 			"ref", row.key.ref, "sha", row.key.sha, "number", row.key.number, "error", err)
 		githubreads.NoteFailuref(ctx, "read the owed %s of %s: %w", row.key.kind, row.key.repo, err)
 	}
-	var left any
-	if count, err := countOwedReads(ctx, r.pool); err != nil {
-		left, stepErr = "unknown", errors.Join(stepErr, err)
+	var left, leftCommitPulls any
+	if rows, commitPulls, err := countOwedReads(ctx, r.pool); err != nil {
+		left, leftCommitPulls, stepErr = "unknown", "unknown", errors.Join(stepErr, err)
 	} else {
-		left = count
+		left, leftCommitPulls = rows, commitPulls
 	}
-	slog.Info("dispatch delivery: owed comparison reads", "read", landed+failed, "landed", landed, "failed", failed, "left", left)
+	slog.Info("dispatch delivery: owed comparison reads", "read", landed+failed, "landed", landed, "failed", failed,
+		"left", left, "left_commit_pulls", leftCommitPulls)
 	return stepErr
 }
 
@@ -507,17 +509,34 @@ func (r *Reconcile) readOwed(ctx context.Context, row owedReadRow, now time.Time
 	return r.settleOwedRead(ctx, row, answer)
 }
 
+// answeredAlready is the owedAnswer of a row whose answer another writer stored fresh since it was
+// owed (a read that ran while an owe moved the row's revision, the record route, a head write): it
+// stores nothing and settles as answerSame, so GitHub is not asked again and the issues held as
+// missing are woken.
+func answeredAlready(context.Context, pgx.Tx) (storedAnswer, error) {
+	return answerSame, nil
+}
+
 // readOwedCommitPulls reads the pull requests GitHub names for the owed commit and writes each
 // one's head row (Attributor.readThroughCommitPulls, on the reconcile's clock), before the
-// settlement and in the head writer's own transactions. The settlement records the answered read in
+// settlement and in the head writer's own transactions. A fresh answered read stored since the owe
+// already answers it (answeredAlready). The settlement records the answered read in
 // commit_pull_reads (recordCommitPullRead), which the results read reads before it owes the commit
-// again (ReadStoredCommitPulls). That answered read stands once stored: answerChanged where a pull
-// request GitHub named heads the commit, which no stored head did when the read was owed (the
-// results read owes the read of a commit no stored head names), or where no answered read was
-// stored before, since a first answer that names no pull request, or none headed at the commit,
-// turns the result's unknown into an answer; answerSame otherwise. How many pull requests GitHub
+// again (ReadStoredCommitPulls). That answered read stands once stored: answerChanged where no
+// answered read was stored before, since a first answer turns the result's unknown into an
+// answer, or where the open or merged heads stored at the commit are other than they were before
+// the read (headsAtCommit), since the results read places a result by them; answerSame otherwise,
+// as for a commit that heads a closed pull request or a head whose attribution stays incomplete,
+// which the results read owes again each time its answer is stale. How many pull requests GitHub
 // named says nothing of a change; a head write that moved an attribution appended its own event.
 func (r *Reconcile) readOwedCommitPulls(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
+	if stored, err := ReadStoredCommitPulls(ctx, r.pool, key.repo, key.sha, now); err != nil || stored == AnswerFresh {
+		return answeredAlready, err
+	}
+	headsBefore, err := headsAtCommit(ctx, r.pool, key.repo, key.sha)
+	if err != nil {
+		return nil, err
+	}
 	named, atHead, err := r.attributor.readThroughCommitPulls(ctx, r.clock, r.pool, r.github, r.events, key.repo, key.sha, now)
 	if err != nil {
 		if cannotSeeRepository(err) {
@@ -533,8 +552,29 @@ func (r *Reconcile) readOwedCommitPulls(ctx context.Context, key owedReadKey, no
 		if err := recordCommitPullRead(ctx, tx, key.repo, key.sha, commitPullReadStands(now, named, atHead)); err != nil {
 			return answerNone, err
 		}
-		return standingAnswer(atHead || before == AnswerMissing), nil
+		headsAfter, err := headsAtCommit(ctx, tx, key.repo, key.sha)
+		if err != nil {
+			return answerNone, err
+		}
+		return standingAnswer(before == AnswerMissing || headsAfter != headsBefore), nil
 	}, nil
+}
+
+// headsAtCommit is the open and merged pull request heads stored at sha in repoFull, compared
+// without case, as the results read places a result by them (HeadStoredAt): each one's number,
+// state, issue and whether its attribution is complete, in one text a settlement compares with
+// the one before its read.
+func headsAtCommit(ctx context.Context, q store.Queryer, repoFull, sha string) (string, error) {
+	var heads string
+	if err := q.QueryRow(ctx, `
+		select coalesce(string_agg(format('%s#%s:%s:%s:%s', repo, number, state, coalesce(issue_key, ''), attribution_complete),
+			',' order by repo, number), '')
+		from pull_request_heads
+		where lower(repo) = lower($1) and head_sha = $2 and state in ('open', 'merged')
+	`, repoFull, sha).Scan(&heads); err != nil {
+		return "", fmt.Errorf("read the pull request heads stored at %s@%s: %w", repoFull, sha, err)
+	}
+	return heads, nil
 }
 
 // commitPullReadStands is until when an answered read of a commit's pull requests made at now
@@ -564,8 +604,12 @@ func recordCommitPullRead(ctx context.Context, q dbWriter, repo, sha string, not
 // readable, or, on a refusal, stores the repository unreadable with the branch it held before (""
 // where none). Either answer stands once stored: answerChanged where no row was stored, where the
 // readability stored before is another, or where a readable answer names another branch than the
-// one stored before; answerSame otherwise.
+// one stored before; answerSame otherwise. A fresh stored answer, which another writer stored since
+// the owe, already answers it (answeredAlready).
 func (r *Reconcile) readOwedDefaultBranch(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
+	if stored, err := ReadStoredDefaultBranch(ctx, r.pool, key.repo, now); err != nil || stored.Freshness == AnswerFresh {
+		return answeredAlready, err
+	}
 	branch, err := repositoryDefaultBranch(ctx, r.github, key.repo)
 	if err != nil && !cannotSeeRepository(err) {
 		return nil, err
@@ -607,8 +651,13 @@ func compareRefused(err error) bool {
 // GitHub gave stands once stored: answerChanged where no answer was stored for the commit, where
 // the answer branch_commits holds once written is another than the one it held before, or where a
 // refusal was dropped; answerSame otherwise. So a no GitHub answers after a merge stored its yes
-// (UpsertPullRequestHead) leaves the yes, and is answerSame.
+// (UpsertPullRequestHead) leaves the yes, and is answerSame. A fresh stored answer, which another
+// writer stored since the owe (a yes stored for good among them), already answers it
+// (answeredAlready).
 func (r *Reconcile) readOwedCommitOnBranch(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
+	if _, stored, err := ReadStoredCommitOnBranch(ctx, r.pool, key.repo, key.ref, key.sha, now); err != nil || stored == AnswerFresh {
+		return answeredAlready, err
+	}
 	onBranch, err := askGitHubCommitOnBranch(ctx, r.github, key.repo, key.ref, key.sha)
 	if err != nil {
 		if !compareRefused(err) {
@@ -669,8 +718,12 @@ func storeBranchRefusal(ctx context.Context, tx pgx.Tx, key owedReadKey, now tim
 // The settlement stores the answer for good (storeCommitHold): an answer stands once it ran, the
 // one it stored (answerChanged) or the one a pair that held an answer keeps (answerSame). A
 // refusal (compareRefused: the App cannot see the repository, or GitHub answers the pair with a 404
-// or a 422 `No commit found`) is a nil owedAnswer, which stores nothing.
+// or a 422 `No commit found`) is a nil owedAnswer, which stores nothing. A hold stored since the
+// owe already answers it (answeredAlready).
 func (r *Reconcile) readOwedCommitHolds(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
+	if stored, err := ReadStoredCommitHolds(ctx, r.pool, key.repo, key.sha, key.ref); err != nil || stored != HoldUnknown {
+		return answeredAlready, err
+	}
 	holds, err := askGitHubCommitHolds(ctx, r.github, key.repo, key.sha, key.ref)
 	if err != nil {
 		if compareRefused(err) {
@@ -879,11 +932,14 @@ func oweAgain(ctx context.Context, db refs.Execer, key owedReadKey) error {
 	return nil
 }
 
-// countOwedReads is how many rows comparison_reads_owed holds.
-func countOwedReads(ctx context.Context, q store.Queryer) (int64, error) {
-	var count int64
-	if err := q.QueryRow(ctx, `select count(*) from comparison_reads_owed`).Scan(&count); err != nil {
-		return 0, fmt.Errorf("count the owed GitHub reads: %w", err)
+// countOwedReads is how many rows comparison_reads_owed holds, and how many of them are owed reads
+// of a commit's pull requests: the count a deploy watches fall to zero, since a check whose results
+// sit at commits no stored head names reads unknown until those commits are read.
+func countOwedReads(ctx context.Context, q store.Queryer) (rows, commitPulls int64, err error) {
+	if err := q.QueryRow(ctx, `
+		select count(*), count(*) filter (where kind = $1) from comparison_reads_owed
+	`, string(OwedCommitPulls)).Scan(&rows, &commitPulls); err != nil {
+		return 0, 0, fmt.Errorf("count the owed GitHub reads: %w", err)
 	}
-	return count, nil
+	return rows, commitPulls, nil
 }
