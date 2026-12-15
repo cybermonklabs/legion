@@ -63,11 +63,54 @@ type Query struct {
 // the ask's own text. The count on a card and the rows its panel opens read the same exclusion.
 var AskBacklinkExclusions = []string{"replies_to", "part_of"}
 
-// resolvedEdge is a graph edge plus the ref_key of an artifact node, which the legacy
+// resolvedEdge is an edge a read answers plus the ref_key of an artifact node, which the legacy
 // referenced-by shape still reports.
 type resolvedEdge struct {
-	model.GraphEdge
+	Edge
 	refKey string
+}
+
+// Edge carries a graph edge and the source its excerpt was cut from. The unexported source stays
+// off the wire; JSON has exactly model.GraphEdge's fields. ReplaceExcerpt changes the excerpt
+// and its source together, and the source names the excerpt it was recorded for, so an excerpt
+// written to the embedded field any other way carries no source.
+type Edge struct {
+	model.GraphEdge
+	source   ExcerptSource
+	sourceOf *model.GraphExcerpt
+}
+
+// Source is what the edge's excerpt was cut from: none for an edge with no excerpt, none for an
+// excerpt cut from a text the read does not hold, and none for an excerpt that ReplaceExcerpt did
+// not set.
+func (e *Edge) Source() ExcerptSource {
+	if e.Excerpt == nil || e.Excerpt != e.sourceOf {
+		return ExcerptSource{}
+	}
+	return e.source
+}
+
+// ReplaceExcerpt sets the edge's excerpt to excerpt, which was cut from source: the zero
+// ExcerptSource where the read holds no text the excerpt was cut from, as for a stored cut
+// (StoredExcerpts).
+func (e *Edge) ReplaceExcerpt(excerpt *model.GraphExcerpt, source ExcerptSource) {
+	e.Excerpt, e.source, e.sourceOf = excerpt, source, excerpt
+}
+
+// ExcerptSource is what an edge's excerpt was cut from, as the read that answers the edge knows
+// it (Edge.Source): a reader that draws the excerpt reads the excerpt's text against it.
+type ExcerptSource struct {
+	// Head is the text the read cut the excerpt from: the string the node's loader scanned - an
+	// issue's title, a document's name, an ask's question, a comment's or a message's body, a
+	// component's title, a finding's or a run's words, and each other node's own text - whose head
+	// the excerpt is (resolvedNode.name). It is "" for an excerpt the read did not cut, a block's
+	// stored excerpt.
+	Head string
+	// BlockSum is, for a document block's stored excerpt, the text_sha256 of its document_blocks
+	// row: the SHA-256 (hex, BlockTextSum) of the block's text, which the index writes in the row
+	// that holds the excerpt it cut from that text (BlockIndexing). It is "" for every other
+	// excerpt, a block of an ask, a comment or a message among them.
+	BlockSum string
 }
 
 type edgeRow struct {
@@ -407,15 +450,17 @@ func blockKindAt(kind string) string {
 //
 // who is the person or session the read acts for, which decides which nodes it answers at all:
 // an edge whose other end is reserved for its author is absent for every other reader, and so
-// is one at a block that is (visibility.go).
-func Edges(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]model.GraphEdge, error) {
+// is one at a block that is (visibility.go). Each edge carries what its excerpt was cut from
+// (Edge.Source): the string the node's loader scanned where the read cut the excerpt from it, and
+// a document block's text_sha256 where the excerpt is the block's stored one.
+func Edges(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]Edge, error) {
 	resolved, err := resolveEdges(ctx, q, who, query)
 	if err != nil {
 		return nil, err
 	}
-	edges := make([]model.GraphEdge, len(resolved))
-	for index, edge := range resolved {
-		edges[index] = edge.GraphEdge
+	edges := make([]Edge, len(resolved))
+	for index := range resolved {
+		edges[index] = resolved[index].Edge
 	}
 	return edges, nil
 }
@@ -443,13 +488,13 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 			continue
 		}
 		edge := resolvedEdge{
-			GraphEdge: model.GraphEdge{
+			Edge: Edge{GraphEdge: model.GraphEdge{
 				Kind:      row.kind,
 				Direction: query.Direction,
 				Node:      node.GraphNode,
 				CreatedAt: row.createdAt,
 				SourceSeq: row.sourceSeq,
-			},
+			}},
 			refKey: node.refKey,
 		}
 		if row.atBlock != nil {
@@ -459,7 +504,9 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 			}
 			edge.Block = &block.GraphNode
 		}
-		edge.Excerpt = excerptOf(node, query.Origins)
+		if excerpt := excerptOf(node, query.Origins); excerpt != nil {
+			edge.ReplaceExcerpt(excerpt, excerptSourceOf(node))
+		}
 		edges = append(edges, edge)
 	}
 	return edges, nil
@@ -479,6 +526,17 @@ func excerptOf(node resolvedNode, origins text.Origins) *model.GraphExcerpt {
 		return &model.GraphExcerpt{Text: node.name(origins)}
 	}
 	return nil
+}
+
+// excerptSourceOf is what the excerpt an edge at node shows was cut from (excerptOf): the node's
+// own text, where the read cuts the excerpt from it (resolvedNode.name), and for a block's stored
+// excerpt the sum of the text its document's index cut it from, which only a document's block
+// carries (resolvedNode.textSum).
+func excerptSourceOf(node resolvedNode) ExcerptSource {
+	if node.Kind == graphstore.KindLensBlock || node.BlockID == "" {
+		return ExcerptSource{Head: node.text}
+	}
+	return ExcerptSource{BlockSum: node.textSum}
 }
 
 // readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
@@ -1033,11 +1091,14 @@ func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.A
 // documentName the name of the project document an ask or a comment is written on
 // (projectDocumentName), on that item's node and on the node of a block of it; each is "" on every
 // other node. An issue's carries its status too, as its issues.status column stores it. Only
-// loadIssueNodes reads a status, so every other node's is "".
+// loadIssueNodes reads a status, so every other node's is "". A document's block carries textSum,
+// the text_sha256 its row holds beside its stored excerpt (loadBlockNodes), and every other node's
+// is "".
 type resolvedNode struct {
 	model.GraphNode
 	text         string
 	textMath     bool
+	textSum      string
 	refKey       string
 	wholeText    bool
 	askPart      string
@@ -1306,6 +1367,8 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 // restore brings each edge at them back as it was. A block is made by the authors of the version
 // that first held it, when Dispatch knows that version (blockFirstVersion); its last change is its
 // changed version, by that version's authors. It belongs to its document at its changed version.
+// Its text_sha256 is read with its stored excerpt, which its document's index wrote beside it
+// (resolvedNode.textSum).
 //
 // Its stored excerpt is a cut of its latest text, which the block index cut from the markdown of
 // its changed version and read by that version's renderer stamp (storedBlocks), so the excerpt's
@@ -1320,7 +1383,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 	held, args := blockNodesAddressed(ids, who)
 	storedJoin, storedColumns, seen := visibleStoredKind("block", "d.node_id", "$2")
 	rows, err := q.Query(ctx, `
-		select d.node_id, d.block_id, d.excerpt, d.changed_version, d.changed_at, changed.authors, changed.renderer_version,
+		select d.node_id, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors, changed.renderer_version,
 		       `+documentColumns("a")+`, `+blockFirstColumns("first")+`, `+storedColumns+`
 		from document_blocks d
 		cross join lateral (
@@ -1341,7 +1404,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var nodeID, blockID, excerpt string
+		var nodeID, blockID, excerpt, textSum string
 		var changedVersion int
 		var changedAt time.Time
 		var changedBy []byte
@@ -1349,7 +1412,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 		var document documentParent
 		var first blockFirst
 		var stored StoredNode
-		targets := append([]any{&nodeID, &blockID, &excerpt, &changedVersion, &changedAt, &changedBy, &stamp}, document.targets()...)
+		targets := append([]any{&nodeID, &blockID, &excerpt, &textSum, &changedVersion, &changedAt, &changedBy, &stamp}, document.targets()...)
 		if err := rows.Scan(append(append(targets, first.targets()...), &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan block node: %w", err)
 		}
@@ -1376,7 +1439,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 			return fmt.Errorf("decode the maker of block %s: %w", nodeID, err)
 		}
 		setStored(&node, stored)
-		nodes[[2]string{"block", nodeID}] = resolvedNode{GraphNode: node, text: excerpt, textMath: pmdoc.StampReadsMath(stamp)}
+		nodes[[2]string{"block", nodeID}] = resolvedNode{GraphNode: node, text: excerpt, textMath: pmdoc.StampReadsMath(stamp), textSum: textSum}
 	}
 	return rows.Err()
 }

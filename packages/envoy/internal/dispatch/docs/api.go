@@ -25,6 +25,7 @@ type API interface {
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
 	InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error
+	SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress) (model.Version, error)
 	Text(ctx context.Context, artifactID string) (string, bool, error)
 	AskRenderings(ctx context.Context, artifactID string, blockIDs []string) (map[string]AskBlockRendering, error)
 	TextWithToken(ctx context.Context, artifactID string) (string, string, bool, error)

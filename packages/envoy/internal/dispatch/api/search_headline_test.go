@@ -15,20 +15,20 @@ import (
 )
 
 // searchRowShape is one row of the column shape every search statement's page shares, in the
-// order scanSearchRows reads it (search.go, the select of searchPageAndTailReading): the totals, the
-// hit's kind and owner, its artifact, its ids, its score, its headline, the text the headline was
-// cut from, the row's sentinel pair, here markStart and markEnd, free, the stamp of the text, here
-// none, which reads in the base grammar, whether the hit is a block ask, here not, and last
-// whether the total stopped at searchTotalCap (total_capped), here not. The values are a document
-// hit of an issue, which is the shape a document whose markdown is missing arrives in; $1 is that
-// row's headline and $2 its text, so one call gives the scan a row with a headline and another
-// gives it a row with none.
+// order scanSearchRows reads it (search.go, the select of searchPageAndTailReading): the totals,
+// hit identity, score, headline/window/sentinels, window start 1, the same full source and no
+// ask pieces, the stamp of the text, here none, which reads in the base grammar, whether the hit
+// is a block ask, here not, and last whether the total stopped at searchTotalCap, here false.
+// The sentinels are markStart/markEnd. The values are a document hit of an issue, which is the
+// shape a document whose markdown is missing arrives in; $1 is that row's headline and $2 its
+// text, so one call gives the scan a row with a headline and another gives it a row with none.
 const searchRowShape = `select 1::int, 1::int, 'document'::text, 'issue'::text,
 	'SRCH-1'::text, 'Navigation instruments'::text, 'open'::text,
 	null::text, null::text, null::text, null::text,
 	'spec'::text, 'spec.md'::text, true,
 	'0f3b7c1e-8f0a-4a2b-9c6d-2b1f5a7e4c10'::text, null::text, null::text, 0.42::float8, $1::text, $2::text,
-	'` + markStart + `'::text, '` + markEnd + `'::text, true, null::integer, false, false`
+	'` + markStart + `'::text, '` + markEnd + `'::text, true,
+	1::int, $2::text, null::text[], null::integer, false, false`
 
 // markStart and markEnd are the first pair of searchSentinelLateralSQL, the one a row whose text
 // holds no private-use character is cut and read with.
@@ -247,7 +247,7 @@ func TestMathSearchHeadlineBoundariesKeepWholeFormulas(t *testing.T) {
 				t.Fatal("ordinary measurement requires math creation to be disabled")
 			}
 			ordinaryGrammar := pmdoc.DisplayGrammarNow()
-			ordinarySnippet := pmdoc.SearchSnippet(headline, source, markStart, markEnd, pmdoc.DisplayBody, ordinaryGrammar)
+			ordinarySnippet := pmdoc.SearchSnippet(headline, source, markStart, markEnd, pmdoc.DisplayBody, ordinaryGrammar).Markdown
 			ordinaryTree := pmdoc.DisplaySnippetJSON(ordinarySnippet, markStart, markEnd, pmdoc.DisplayBody, ordinaryGrammar)
 			var tree json.RawMessage
 			func() {
@@ -263,7 +263,7 @@ func TestMathSearchHeadlineBoundariesKeepWholeFormulas(t *testing.T) {
 					}
 				}
 				grammar := pmdoc.DisplayGrammarNow()
-				snippet := pmdoc.SearchSnippet(headline, source, markStart, markEnd, pmdoc.DisplayBody, grammar)
+				snippet := pmdoc.SearchSnippet(headline, source, markStart, markEnd, pmdoc.DisplayBody, grammar).Markdown
 				tree = pmdoc.DisplaySnippetJSON(snippet, markStart, markEnd, pmdoc.DisplayBody, grammar)
 			}()
 			sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree))

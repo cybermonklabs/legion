@@ -7,6 +7,7 @@ import { fixture, type PmdocFixture } from "../../__tests__/pmdoc-fixtures";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { WHOLE_TEXT } from "./task-comments";
 
 const environment = fixture("math-display-environment");
 const mathFixtures = JSON.parse(
@@ -35,9 +36,19 @@ for (const host of ["MarkdownPreview", "inline MarkdownBody"] as const) {
     const view = render(
       <QueryClientProvider client={client}>
         {host === "MarkdownPreview" ? (
-          <MarkdownPreview lines={1} markdown={environment.markdown} tree={tree} />
+          <MarkdownPreview
+            lines={1}
+            markdown={environment.markdown}
+            taskComments={WHOLE_TEXT}
+            tree={tree}
+          />
         ) : (
-          <MarkdownBody markdown={environment.markdown} tree={tree} variant="inline" />
+          <MarkdownBody
+            markdown={environment.markdown}
+            taskComments={WHOLE_TEXT}
+            tree={tree}
+            variant="inline"
+          />
         )}
       </QueryClientProvider>
     );
@@ -68,9 +79,19 @@ for (const host of ["MarkdownPreview", "inline MarkdownBody"] as const) {
     const view = render(
       <QueryClientProvider client={client}>
         {host === "MarkdownPreview" ? (
-          <MarkdownPreview lines={2} markdown={compact.markdown} tree={compactTree} />
+          <MarkdownPreview
+            lines={2}
+            markdown={compact.markdown}
+            taskComments={WHOLE_TEXT}
+            tree={compactTree}
+          />
         ) : (
-          <MarkdownBody markdown={compact.markdown} tree={compactTree} variant="inline" />
+          <MarkdownBody
+            markdown={compact.markdown}
+            taskComments={WHOLE_TEXT}
+            tree={compactTree}
+            variant="inline"
+          />
         )}
       </QueryClientProvider>
     );

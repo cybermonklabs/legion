@@ -73,14 +73,27 @@ import (
 // version, null for every other hit (searchPresentTexts, searchAsOfTexts), and whether the hit is
 // a block ask (searchBlockAskSQL). The pair is written as that lateral answers for a text that
 // holds no private-use character, which no text of these tests holds: U+E000 and U+E001, free
-// wherever the row has a text. The stamp is read from the version main's own text lateral reads.
-// The oracles and document_search_oracle_test.go's share it.
+// wherever the row has a text. The oracles and document_search_oracle_test.go's share it.
+// The window start, full source and authored pieces match the source-context scanner shape. These
+// oracle reads request no trees, so the full source and authored pieces are null; the start is the
+// frozen window's own PostgreSQL expression, not a current-state lookup. The stamp is read from
+// the version main's own text lateral reads.
 const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || U&'\E000' || ', StopSel=' || U&'\E001' || ', ' || $5) as headline,
        src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null,
+       case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
+            then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500) else 1 end,
+       null::text, null::text[],
        (select v.renderer_version from artifact_versions v
          where r.kind = 'document' and v.artifact_id = r.artifact_id order by v.number desc limit 1),
        case when r.kind = 'ask' then exists (select 1 from asks k where k.id = r.id::uuid and k.block_id is not null) else false end`
+
+// searchArgumentsWithoutOrigins removes the two trailing snippet-origin arguments for frozen
+// statements that predate those inputs. The ranking, filters, credential and viewer stay
+// unchanged; withoutViewer then removes the viewer for a statement that predates it too.
+func searchArgumentsWithoutOrigins[T any](arguments []T) []T {
+	return arguments[:len(arguments)-2]
+}
 
 // mainAt4975VisibilityHead is the opening of refs' visibility predicate as main rendered it, up
 // to its comparison with the acting credential: the read of the node's graph_nodes row and the
@@ -2313,7 +2326,7 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 	}
 	parameters.limit, parameters.offset = len(searchIndexedKinds)*contracts.SearchKindDepth, 0
 	answer := readStatementAnswer(t, ctx, database, mainAt4975Statements(uint8(parameters.kinds)).keyword,
-		mainAt4975Arguments(searchQueryArguments(parameters), false), searchScanSettings(searchKeywordScan, searchStatementBound))
+		mainAt4975Arguments(searchQueryArguments(ctx, parameters), false), searchScanSettings(searchKeywordScan, searchStatementBound))
 	if int64(len(answer.items)) != answer.reachable {
 		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", parameters.limit, len(answer.items), answer.reachable)
 	}
@@ -2443,9 +2456,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					}
 					bind := func(parameters searchParameters) []any {
 						if statement.meaning {
-							return searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
+							return searchMeaningQueryArguments(ctx, parameters, vectors[0], fixture.embedder.Identity())
 						}
-						return searchQueryArguments(parameters)
+						return searchQueryArguments(ctx, parameters)
 					}
 					for _, filter := range filters {
 						parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
@@ -2635,10 +2648,10 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.scoped && parameters.project == "" {
 					continue
 				}
-				arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
+				arguments, settings := searchQueryArguments(ctx, parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 				live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds)
 				if statement.meaning {
-					arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
+					arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], w.embedder.Identity())
 					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 				}

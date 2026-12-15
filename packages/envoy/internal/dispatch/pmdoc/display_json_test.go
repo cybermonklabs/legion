@@ -185,7 +185,7 @@ func TestASearchSnippetIsDrawnInTheGrammarOfTheTextItIsCutFrom(t *testing.T) {
 		{"a text with no stamp", DisplayGrammarNow(), createsMath()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			snippet := SearchSnippet(headline, source, start, stop, DisplayLatest, row.grammar)
+			snippet := SearchSnippet(headline, source, start, stop, DisplayLatest, row.grammar).Markdown
 			tree := DisplaySnippetJSON(snippet, start, stop, DisplayLatest, row.grammar)
 			var text, highlighted strings.Builder
 			var formulas []string
@@ -256,7 +256,7 @@ func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 		"after it for the rest of the week until friday comes around again"
 	headline := "eight nine ten eleven twelve thirteen fourteen fifteen sixteen the new " + start + "anchor" + stop +
 		" build today** and then more words after it for the rest"
-	tree := DisplaySnippetJSON(SearchSnippet(headline, source, start, stop, DisplayLatest, DisplayGrammarNow()), start, stop, DisplayLatest, DisplayGrammarNow())
+	tree := DisplaySnippetJSON(SearchSnippet(headline, source, start, stop, DisplayLatest, DisplayGrammarNow()).Markdown, start, stop, DisplayLatest, DisplayGrammarNow())
 	if bytes.Contains(tree, []byte("**")) {
 		t.Errorf("the cut's unmatched delimiter reached the tree: %s", tree)
 	}
@@ -349,7 +349,7 @@ func TestASnippetMarksALinksWordsAndNeverItsAddress(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			snippet := SearchSnippet(test.headline, test.source, start, stop, DisplayLatest, DisplayGrammarNow())
+			snippet := SearchSnippet(test.headline, test.source, start, stop, DisplayLatest, DisplayGrammarNow()).Markdown
 			tree := DisplaySnippetJSON(snippet, start, stop, DisplayLatest, DisplayGrammarNow())
 			var text, highlighted strings.Builder
 			linked := false
@@ -422,12 +422,12 @@ func TestASnippetMarksAMatchInsideHTML(t *testing.T) {
 	for _, test := range []struct{ name, snippet, text string }{
 		{
 			name:    "a block of HTML set back into its headline",
-			snippet: SearchSnippet("Notes \nThe  "+start+"zqai"+stop, details, start, stop, DisplayLatest, DisplayGrammarNow()),
+			snippet: SearchSnippet("Notes \nThe  "+start+"zqai"+stop, details, start, stop, DisplayLatest, DisplayGrammarNow()).Markdown,
 			text:    details,
 		},
 		{
 			name:    "a short body whose headline stands in it as it is",
-			snippet: SearchSnippet(start+"zqai"+stop, "<p>Use the zqai rig</p>", start, stop, DisplayLatest, DisplayGrammarNow()),
+			snippet: SearchSnippet(start+"zqai"+stop, "<p>Use the zqai rig</p>", start, stop, DisplayLatest, DisplayGrammarNow()).Markdown,
 			text:    "<p>Use the zqai rig</p>",
 		},
 	} {
@@ -709,7 +709,7 @@ func TestMathSearchWindowsKeepOnlyWholeSourceFormulas(t *testing.T) {
 	} {
 		t.Run("search-result: "+row.name, func(t *testing.T) {
 			headline := strings.Replace(row.window, "anchor", snippetStart+"anchor"+snippetStop, 1)
-			snippet := SearchSnippet(headline, row.source, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
+			snippet := SearchSnippet(headline, row.source, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow()).Markdown
 			raw := DisplaySnippetJSON(snippet, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
 			if sources := snippetMathSources(t, raw); !slices.Equal(sources, row.want) {
 				t.Fatalf("snippet %q draws %q, want %q: %s", snippet, sources, row.want, raw)
@@ -750,7 +750,7 @@ func TestMathSearchWindowsDrawNoFormulaFromInsideAnInlineSource(t *testing.T) {
 					{starts, starts[len(lead)+at : len(lead)+len(line)+1+len(words)]},
 				} {
 					headline := strings.Replace(window.headline, "anchor", snippetStart+"anchor"+snippetStop, 1)
-					snippet := SearchSnippet(headline, window.source, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
+					snippet := SearchSnippet(headline, window.source, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow()).Markdown
 					raw := DisplaySnippetJSON(snippet, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
 					if sources := snippetMathSources(t, raw); len(sources) > 0 && !slices.Equal(sources, []string{formula}) {
 						t.Fatalf("snippet %q of headline %q draws %q, want %q whole or no formula: %s", snippet, headline, sources, formula, raw)
@@ -775,7 +775,7 @@ func TestMathSearchRunStopsAfterACompleteFormula(t *testing.T) {
 	source := words + "\n\n" + fence + "\n\nAfter."
 	headline := strings.Replace(words, "anchor", snippetStart+"anchor"+snippetStop, 1) + "\n\n" + fence[:strings.IndexByte(fence, '\n')+4]
 	t.Run("search-result: a complete fence at the end of a containing-block run needs no following line feed", func(t *testing.T) {
-		got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
+		got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow()).Markdown
 		want := strings.Replace(words, "anchor", snippetStart+"anchor"+snippetStop, 1) + "\n\n" + fence
 		if got != want {
 			t.Fatalf("containing-block run = %q, want %q without the unrelated paragraph", got, want)

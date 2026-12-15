@@ -77,6 +77,8 @@
     "./block-nesting": "./src/block-nesting.ts",
     "./list-tab-exit": "./src/list-tab-exit.ts",
     "./math": "./src/math-dom.ts",
+    "./task-check-outside-item": "./src/task-check-outside-item.ts",
+    "./task-form-comment": "./src/task-form-comment.ts",
     "./style.css": "./src/lib.css"
   },
   "main": "src/lib.ts",
@@ -113,7 +115,8 @@
     "katex": "^0.16.22",
     "lib0": "^0.2.119",
     "mdast-util-directive": "^3.1.0",
-    "mdast-util-from-markdown": "^2.0.3",
+    "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-gfm-task-list-item": "2.0.0",
     "mdast-util-math": "3.0.0",
     "mdast-util-to-markdown": "^2.1.2",
     "micromark-core-commonmark": "^2.0.3",

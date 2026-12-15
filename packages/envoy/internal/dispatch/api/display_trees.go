@@ -698,7 +698,11 @@ type graphEdgeRead struct {
 // graphEdgeReads is a read's edges shaped for the dashboard, an absent list staying absent, each
 // excerpt's tree registered for a caller that asked for the trees (registerGraphExcerpt), in the
 // mode of the edge's node, with the footnotes in excerpts under the edge's index (graphFootnotes).
-func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockTreeSource) []graphEdgeRead {
+// An excerpt whose index hidden names leaves out of its tree the task-form comments at the Starts
+// it lists (graph_excerpt_comments.go): its tree is read where it stands, from the source
+// registerGraphExcerpt reads it with (graphExcerptSource), with those nodes taken out
+// (excerptTreeWithout), and its text keeps every byte.
+func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]blockTreeSource, hidden map[int][]int) []graphEdgeRead {
 	if edges == nil {
 		return nil
 	}
@@ -710,10 +714,16 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockT
 				Kind: edge.Kind, Direction: edge.Direction, Node: edge.Node, Block: edge.Block,
 				CreatedAt: edge.CreatedAt, SourceSeq: edge.SourceSeq,
 			}
-			if edge.Excerpt != nil {
-				read.Excerpt = &graphExcerptRead{GraphExcerpt: *edge.Excerpt}
-				registerGraphExcerpt(reader, edge.Node, *edge.Excerpt, &read.Excerpt.TextTree, excerpts[index])
+			if edge.Excerpt == nil {
+				continue
 			}
+			read.Excerpt = &graphExcerptRead{GraphExcerpt: *edge.Excerpt}
+			if left := hidden[index]; reader != nil && len(left) > 0 {
+				read.Excerpt.TextTree = excerptTreeWithout(graphTextMode(edge.Node), edge.Excerpt.Text,
+					graphExcerptSource(edge.Node, *edge.Excerpt, excerpts[index]), left)
+				continue
+			}
+			registerGraphExcerpt(reader, edge.Node, *edge.Excerpt, &read.Excerpt.TextTree, excerpts[index])
 		}
 	})
 	return reads
@@ -736,10 +746,17 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockT
 // excerpt keeps the tree of its text alone (registerBlockTree), so every excerpt with a text
 // carries a tree (graphExcerptRead).
 func registerGraphExcerpt(reader *displayTreeReader, node model.GraphNode, excerpt model.GraphExcerpt, field *displaymodel.DisplayTree, footnotes blockTreeSource) {
+	registerBlockTree(reader, graphTextMode(node), field, excerpt.Text, graphExcerptSource(node, excerpt, footnotes))
+}
+
+// graphExcerptSource is the source excerpt of node is read with (registerGraphExcerpt): the
+// grammar its origin gives (graphTextSource), footnotes' labels, and whether it is a piece
+// (graphTextPiece).
+func graphExcerptSource(node model.GraphNode, excerpt model.GraphExcerpt, footnotes blockTreeSource) blockTreeSource {
 	_, document := graphDocumentBlock(node, excerpt.BlockID)
 	source := graphTextSource(footnotes, document, node.FlatText, excerpt.TextMath)
 	source.piece = graphTextPiece(node, document)
-	registerBlockTree(reader, graphTextMode(node), field, excerpt.Text, source)
+	return source
 }
 
 // graphReferencesRead is what GET /api/v1/references answers, and the read GET /api/v2/references

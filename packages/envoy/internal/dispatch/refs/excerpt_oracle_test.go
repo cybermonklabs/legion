@@ -1058,7 +1058,7 @@ func (o *excerptOracle) each(step string, write func(excerptSide) any) {
 // it: the edges refs.Edges lists, and, where answered, each artifact mention's excerpt replaced by
 // the one s's build stores for it (StoredExcerpts), the document's name staying where it stores
 // none, as api's documentMentionExcerpts replaces it.
-func (o *excerptOracle) routeEdges(s excerptSide, target Target, answered bool) []model.GraphEdge {
+func (o *excerptOracle) routeEdges(s excerptSide, target Target, answered bool) []Edge {
 	o.t.Helper()
 	ctx := context.Background()
 	edges, err := Edges(ctx, s.database.Pool, privateAuthor, Query{Origins: testOrigins, Direction: "in", Kind: target.Kind, ID: target.ID})
@@ -1078,7 +1078,7 @@ func (o *excerptOracle) routeEdges(s excerptSide, target Target, answered bool) 
 			continue
 		}
 		if excerpt, found := stored[edge.Node.ID]; found {
-			edge.Excerpt = &excerpt
+			edge.ReplaceExcerpt(&excerpt, ExcerptSource{})
 		}
 	}
 	return edges
@@ -1086,7 +1086,7 @@ func (o *excerptOracle) routeEdges(s excerptSide, target Target, answered bool) 
 
 // routeLines is edges as the oracle compares a route's answers: each edge's kind, the node it
 // comes from, a document by its name, and its excerpt.
-func (o *excerptOracle) routeLines(edges []model.GraphEdge) []string {
+func (o *excerptOracle) routeLines(edges []Edge) []string {
 	lines := []string{}
 	for _, edge := range edges {
 		from := edge.Node.Kind + " " + edge.Node.ID

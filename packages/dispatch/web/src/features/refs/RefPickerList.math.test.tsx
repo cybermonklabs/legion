@@ -15,6 +15,7 @@ import {
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { RefRowLabel } from "./RefPickerList";
 import type { RefPickerRow } from "./ref-picker";
+import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(warmMarkdownRenderer);
 afterEach(cleanup);
@@ -34,7 +35,7 @@ test("ref-picker-row-label: a block's row shows its label as written until the e
       id: "ref-picker-block-block-1",
       kind: "comment-block",
       label: READING_MATH_WRITTEN_WORDS,
-      prose: { markdown: READING_MATH_TEXT, source: undefined, tree },
+      prose: { markdown: READING_MATH_TEXT, source: undefined, taskComments: WHOLE_TEXT, tree },
       reference: "dispatch://CORE-1/comment/comment-1#b-block-1",
     };
     const drawn: (string | null)[] = [];

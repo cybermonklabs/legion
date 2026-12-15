@@ -80,6 +80,7 @@ import {
   usePublishReferenceNames,
 } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { writesOf } from "../writes/write-store";
@@ -736,7 +737,7 @@ test("the whole tree is one tab stop, and the focused row's keys work its contro
           {
             answered: true,
             gone: false,
-            reading: { tree: readingOf("The spec block") },
+            reading: { taskComments: WHOLE_TEXT, tree: readingOf("The spec block") },
             ref: `dispatch://${KEY}/spec#b-r1`,
           },
         ],
@@ -1332,7 +1333,7 @@ test("f steps through a row's chips, links and then the controls no key presses"
           {
             answered: true,
             gone: false,
-            reading: { tree: readingOf("The spec block") },
+            reading: { taskComments: WHOLE_TEXT, tree: readingOf("The spec block") },
             ref: `dispatch://${KEY}/spec#b-r1`,
           },
         ],
@@ -1446,7 +1447,7 @@ test("Home from a chip of the first row brings the row back on screen after the 
           {
             answered: true,
             gone: false,
-            reading: { tree: readingOf("The spec block") },
+            reading: { taskComments: WHOLE_TEXT, tree: readingOf("The spec block") },
             ref: `dispatch://${KEY}/spec#b-r1`,
           },
         ],
@@ -6784,7 +6785,7 @@ test("z holds the focused row on screen as the page grows, with the focus on a c
           {
             answered: true,
             gone: false,
-            reading: { tree: readingOf("The spec block") },
+            reading: { taskComments: WHOLE_TEXT, tree: readingOf("The spec block") },
             ref: `dispatch://${KEY}/spec#b-r1`,
           },
         ],
@@ -9518,7 +9519,7 @@ test("a chip drawn once the store holds its block's line draws it in the render 
   const chip: NodeChip = {
     answered: true,
     gone: false,
-    reading: { tree: readingOf("## Keep it\n\nKeep the model pure.") },
+    reading: { taskComments: WHOLE_TEXT, tree: readingOf("## Keep it\n\nKeep the model pure.") },
     ref: `dispatch://${KEY}/spec#b-r1`,
   };
   const row = (id: string) => node({ chips: [chip], id, text: "The words.", type: "comment" });

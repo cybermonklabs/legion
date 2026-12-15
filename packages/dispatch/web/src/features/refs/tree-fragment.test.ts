@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-
 import { READING_MATH_TEXT_TREE, READING_MATH_TREE } from "../../__tests__/reading-math";
 import type { DisplayTree } from "../../api/types";
 import { nameOf } from "../issue-page/projection-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { WHOLE_TEXT } from "./task-comments";
 import { firstWordedBlock, treeHead, wordsOf } from "./tree-fragment";
 
 /** One run of text, with the marks it is drawn in. */
@@ -97,7 +97,7 @@ test("a chip naming a block that opens with a list reads the first item alone", 
     nameOf({
       answered: true,
       gone: false,
-      reading: { tree },
+      reading: { taskComments: WHOLE_TEXT, tree },
       ref: "dispatch://CORE-1/artifact/plan-md#b-t1",
     })
   ).toBe("Keep the old page");

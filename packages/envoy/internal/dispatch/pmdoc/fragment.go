@@ -53,6 +53,26 @@ const SearchSnippetWords = 24
 // snippet widened past every such link leaves the balancer no link of that shape to mend.
 var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen + `*\)`)
 
+// SearchCut is a search snippet and the byte provenance of its unchanged marked Markdown.
+// Pieces are transient: they map back to the SQL window, never to a display-tree cache.
+// A headline read alone has no source provenance.
+type SearchCut struct {
+	Markdown string
+	pieces   []sourcePiece
+	// Whole/token-widened returns retain the placement without allocating a piece ledger
+	// unless an origin-aware reader needs it.
+	placement headlineSetBack
+	from, to  int
+	placed    bool
+}
+
+func (cut SearchCut) sourcePieces() []sourcePiece {
+	if cut.pieces != nil || !cut.placed {
+		return cut.pieces
+	}
+	return cut.placement.pieces(nil, 0, cut.from, cut.to)
+}
+
 // SearchSnippet is the Markdown to read for a search hit: headline, the text ts_headline answered
 // with the start and stop sentinels around what the query matched, set back into source, the
 // text ts_headline read, and widened to the constructs of source it cut into. start and stop are
@@ -200,7 +220,7 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // No headline holds a byte of a tag, so where the first place the source holds the headline's text
 // takes a byte of one, as it does where a comment holds a copy of the words after it, that is no
 // place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
-func SearchSnippet(headline, source, start, stop string, mode DisplayMode, grammar DisplayGrammar) string {
+func SearchSnippet(headline, source, start, stop string, mode DisplayMode, grammar DisplayGrammar) SearchCut {
 	grammar = grammar.Cut()
 	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
 		return readDisplayPlaces(markdown, mode, grammar, start, stop)
@@ -208,7 +228,7 @@ func SearchSnippet(headline, source, start, stop string, mode DisplayMode, gramm
 }
 
 // searchSnippet is SearchSnippet with read for its display reads, which a test counts.
-func searchSnippet(headline, source, start, stop string, read func(markdown string) displayPlaces) string {
+func searchSnippet(headline, source, start, stop string, read func(markdown string) displayPlaces) SearchCut {
 	plain := strings.NewReplacer(start, "", stop, "").Replace(headline)
 	// tags is every tag the text-search parser reads in source, read once and only where the source
 	// holds a `<`, which opens every tag: for the place of the headline and the widening of its cut.
@@ -242,23 +262,23 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		// fewer matches, or draws code where the headline, its own source here, draws none, or its
 		// tree marks fewer matches than the headline's.
 		if countWords(headline) < SearchSnippetWords {
-			return headline
+			return SearchCut{Markdown: headline}
 		}
 		balanced, kept := balanceCutMarkdown(headline)
 		if balanced == headline || marksFewer(balanced, headline, start, stop) {
-			return headline
+			return SearchCut{Markdown: headline}
 		}
 		if drawn := read(balanced); drawn.drawsVerbatim() || drawn.marks < marks {
 			if held := read(headline); drawn.marks < held.marks || held.drawsOutside(drawn, kept, takenFrom(kept, len(headline))) {
-				return headline
+				return SearchCut{Markdown: headline}
 			}
 		}
-		return balanced
-	}
-	if countWords(source) <= SearchSnippetWords {
-		return source[:at] + headline + source[end:]
+		return SearchCut{Markdown: balanced}
 	}
 	setBack := headlineSetBack{headline: headline, start: start, stop: stop, at: at, end: end}
+	if countWords(source) <= SearchSnippetWords {
+		return SearchCut{Markdown: source[:at] + headline + source[end:], placement: setBack, to: len(source), placed: true}
+	}
 	code := text.CodeRanges(source)
 	// whole is the whole hit, the headline set back in source, and held where its display read
 	// draws code, as places of source, and how many matches its tree marks. readWhole reads them
@@ -303,7 +323,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		from, to = widenSnippet(source, at, end, code, tags)
 		snippet := source[from:at] + headline + source[end:to]
 		if from == 0 && to == len(source) {
-			return snippet
+			return SearchCut{Markdown: snippet, placement: setBack, to: len(source), placed: true}
 		}
 		answer, pieces = snippet, setBack.pieces(nil, 0, from, to)
 		if balanced, kept := balanceCutMarkdown(snippet); balanced != snippet && !marksFewer(balanced, snippet, start, stop) {
@@ -327,19 +347,19 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	// than the source.
 	drawn := read(answer)
 	if !drawn.drawsVerbatim() && drawn.marks >= marks {
-		return answer
+		return SearchCut{Markdown: answer, pieces: pieces}
 	}
 	readWhole()
 	if drawn.marks >= held.marks && !held.drawsOutside(drawn, pieces, taken) {
-		return answer
+		return SearchCut{Markdown: answer, pieces: pieces}
 	}
 	if from, to = held.run(source, from, to); from > 0 || to < len(source) {
 		run, runPieces := pieceSpelled(source[from:at]+headline+source[end:to], setBack.pieces(nil, 0, from, to))
 		if ran := read(run); ran.marks >= held.marks && !held.drawsOutside(ran, runPieces, nil) {
-			return run
+			return SearchCut{Markdown: run, pieces: runPieces}
 		}
 	}
-	return whole
+	return SearchCut{Markdown: whole, placement: setBack, to: len(source), placed: true}
 }
 
 // headlineSetBack is a headline set back into its source in place of source[at:end]: the headline
