@@ -969,7 +969,12 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       # The only step that holds the deploy key. release-push.sh push-tag writes it to a directory
       # of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the key again.
-      # A lightweight tag has no tagger, so no git user is configured.
+      # A lightweight tag has no tagger, so no git user is configured. push-pin then pushes the
+      # branch release-pin/<tag>, which moves the cacheable two-build tests' previous release to
+      # this release, with the same key; INFRA's controller opens its pull request. A failed pin
+      # push leaves the release whole and the pin where it was, which the scheduled run's
+      # comparison with the newest release still covers.
+      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-pushes-release-pintag
       - name: Tag release
         if: steps.confirm.outputs.release == 'true'
         env:
@@ -979,6 +984,8 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" tag "$VERSION" "$TAG"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG" ||
+            echo "::warning::release-pin/$TAG was not pushed, so the two-build tests' previous release stays at its pin; push it again with this step's re-run"
       # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-dispatch-builds-of-ci-cachesyaml
       - name: Fill the cache of the earlier Dispatch builds with this release
         if: steps.confirm.outputs.release == 'true'
