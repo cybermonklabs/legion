@@ -8,6 +8,7 @@ package api
 // project rule. It also gives the mounted walk (sight_walk_test.go) what those rows read of HIDDEN.
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,7 +16,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // sightNobodysID is a uuid no row holds, the value a row read by id is sent at a project's values
@@ -45,8 +49,9 @@ func (tour *routeTour) listSessions(t *testing.T, sessions ...map[string]any) {
 
 // seedHiddenSessionReads writes what this file's rows read of HIDDEN, before HIDDEN turns private:
 // HIDDEN's session in the listener's session list, a related check of HIDDEN's issue, a near-copy
-// record of a create in HIDDEN, and one of a create in SEEN under HIDDEN's issue, which a read of
-// SEEN's records must not name to a viewer that does not see HIDDEN.
+// record of a create in HIDDEN, one of a create in SEEN under HIDDEN's issue, which a read of
+// SEEN's records must not name to a viewer that does not see HIDDEN, and a word sightControl asked
+// about in HIDDEN.
 func seedHiddenSessionReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	tour.listSessions(t, rosterEntry(f.hiddenSession, "HIDDEN's session"))
@@ -63,10 +68,21 @@ func seedHiddenSessionReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			values ($1, 'user', 'alice', 'passed', false, 'A near copy', repeat('0', 64), nullif($2::text, ''), $3, 0.9, 0.5)`,
 			record.project, record.parent, record.issue)
 	}
+	seedWordAsked(t, tour.database, sightControl, sightHidden, "HIDDEN-jargon")
 }
 
-// sessionQueries are the calls the reads of a session by id take: HIDDEN's own session at
-// HIDDEN's values, and a session nothing records at another project's.
+// seedWordAsked records that person asked about word with a Define in project.
+func seedWordAsked(t *testing.T, database *store.Store, person, project, word string) {
+	t.Helper()
+	seedExec(t, database, person+" asked about "+word, `
+		insert into word_questions (source, text_key, person, project, written_at, day, verdict, words, state)
+		values ('define', 'sight:' || $1 || ':' || $3, $1, $2, now(), current_date, 'asks_word_meaning', array[$3::text], 'done')`,
+		person, project, word)
+}
+
+// sessionQueries are the calls the reads of a session by id take, HIDDEN's own session at HIDDEN's
+// values and a session nothing records at another project's, and the call the words read takes,
+// sightControl's words.
 func (f *sightFixture) sessionQueries(route apiRoute, of projectFixture) []url.Values {
 	switch route.Pattern {
 	case "/api/v2/agents/states", "/api/v1/agents/known", "/api/v2/known-sessions":
@@ -75,6 +91,8 @@ func (f *sightFixture) sessionQueries(route apiRoute, of projectFixture) []url.V
 			session = f.hiddenSession
 		}
 		return []url.Values{{"id": {session}}}
+	case "/api/v2/words":
+		return []url.Values{{"reader": {sightControl}}}
 	}
 	return nil
 }
@@ -361,5 +379,67 @@ func TestAStopOfAHiddenSessionsTurnAnswersAsOneNoSessionHears(t *testing.T) {
 	}
 	if sent := tour.agentStream.Interrupts(session); len(sent) != 1 {
 		t.Errorf("a stop as %s reached HIDDEN's session %d times, want once", sightControl, len(sent))
+	}
+}
+
+// TestAReferenceTargetsReadWithNoViewerAnswersEveryTargetGone: the reference-target read made on
+// a context that carries no viewer answers HIDDEN's issue and SEEN's alike as targets nothing
+// addresses, and the same read carrying sightControl's viewer names both.
+func TestAReferenceTargetsReadWithNoViewerAnswersEveryTargetGone(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	ctx := context.Background()
+	control, err := access.Resolve(ctx, f.rig.database.Pool, model.BrowserActor(sightControl))
+	if err != nil {
+		t.Fatalf("resolve %s's viewer: %v", sightControl, err)
+	}
+	reader := model.Actor{Kind: "user", ID: sightControl}
+	wanted := []string{"dispatch://" + f.hidden.issue, "dispatch://" + f.seen.issue}
+	for _, read := range []struct {
+		name string
+		ctx  context.Context
+		gone bool
+	}{
+		{"no viewer", ctx, true},
+		{sightControl + "'s viewer", context.WithValue(ctx, viewerKey{}, control), false},
+	} {
+		targets, err := tour.served.referenceTargets(read.ctx, reader, wanted, nil)
+		if err != nil {
+			t.Fatalf("read the targets with %s: %v", read.name, err)
+		}
+		if len(targets) != len(wanted) {
+			t.Fatalf("read the targets with %s: %d targets, want %d", read.name, len(targets), len(wanted))
+		}
+		for index, target := range targets {
+			if target.Gone != read.gone {
+				t.Errorf("%s read with %s: gone %t, want %t: %+v", wanted[index], read.name, target.Gone, read.gone, target)
+			}
+		}
+	}
+}
+
+// TestARestrictedReadersWordsHoldOnlyTheWordsOfItsProjects: sightRestricted, reading its own words,
+// reads the word it asked about in SEEN and not the one it asked about in HIDDEN; sightControl reads
+// both of its own.
+func TestARestrictedReadersWordsHoldOnlyTheWordsOfItsProjects(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	for _, login := range []string{sightRestricted, sightControl} {
+		seedWordAsked(t, f.rig.database, login, sightSeen, "seenword")
+		seedWordAsked(t, f.rig.database, login, sightHidden, "hiddenword")
+	}
+	for _, viewer := range []struct {
+		login      string
+		seesHidden bool
+	}{{sightRestricted, false}, {sightControl, true}} {
+		response := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/words?reader="+url.QueryEscape(viewer.login), nil, viewer.login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("words of %s as itself: %d %s", viewer.login, response.Code, response.Body.String())
+		}
+		body := response.Body.String()
+		if !strings.Contains(body, "seenword") || strings.Contains(body, "hiddenword") != viewer.seesHidden {
+			t.Errorf("words of %s as itself hold seenword and, %t, hiddenword: %s", viewer.login, viewer.seesHidden, body)
+		}
 	}
 }

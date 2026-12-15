@@ -166,7 +166,7 @@ func TestADefineUseIsItsReadersWordsAndNoOneElses(t *testing.T) {
 		{"bob", 50, 2, []ReaderWord{}, 2},
 		{"carol", 50, 1, []ReaderWord{}, 0},
 	} {
-		words, total, err := store.ReaderWordsPage(ctx, page.login, time.Time{}, page.limit, page.offset)
+		words, total, err := store.ReaderWordsPage(ctx, page.login, time.Time{}, nil, page.limit, page.offset)
 		if err != nil {
 			t.Fatalf("read %s's words, %d from %d: %v", page.login, page.limit, page.offset, err)
 		}

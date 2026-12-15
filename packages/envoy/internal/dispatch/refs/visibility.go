@@ -905,9 +905,8 @@ var seenKinds = []string{
 //     between no parties; a constraint a lens's issue holds is in that issue's project
 //     (StoredNodeSeen);
 //   - a run of the command bar by the project its caller named (StoredNodeSeen), and one that named
-//     none passes, since the node rule answers a run to the credential that asked it alone
-//     (credentialAuthoredKind): its reader is its asker, as a viewer's own session passes
-//     access.SessionClause.
+//     none by its maker, the credential its made_by records (seenMakerSQL): a run is a person's or a
+//     session's act, not the catalogue's, so it passes only a viewer who sees who made it.
 func seenKindSQL(kind, address string, byRefKey bool, param string) string {
 	switch kind {
 	case "issue":
@@ -945,10 +944,14 @@ func seenKindSQL(kind, address string, byRefKey bool, param string) string {
 			access.SessionClause(`substr(`+address+`, `+strconv.Itoa(len(session)+1)+`)`, param) + ` end)`
 	case graphstore.KindLensKind:
 		return `true`
-	case graphstore.KindConstraint, graphstore.KindInteraction:
+	case graphstore.KindConstraint:
 		return `exists (select 1 from graph_nodes seen_node where seen_node.kind = '` + kind +
 			`' and seen_node.id = ` + address + ` and (seen_node.project_key is null and seen_node.parties is null or ` +
 			StoredNodeSeen("seen_node", param) + `))`
+	case graphstore.KindInteraction:
+		return `exists (select 1 from graph_nodes seen_node where seen_node.kind = '` + kind +
+			`' and seen_node.id = ` + address + ` and (case when seen_node.project_key is not null then ` +
+			access.ProjectClause("seen_node.project_key", param) + ` else ` + seenMakerSQL("seen_node.made_by", param) + ` end))`
 	}
 	return `exists (select 1 from graph_nodes seen_node where seen_node.kind = '` + StoredKindOf(kind) +
 		`' and seen_node.id = ` + address + ` and ` + StoredNodeSeen("seen_node", param) + `)`
@@ -966,6 +969,17 @@ func seenItemSQL(kind ItemKind, id, param string) string {
 	}
 	return `exists (select 1 from ` + table + ` seen_item where seen_item.id = ` + id + ` and ` +
 		access.ItemOwnerClause("seen_item.issue_key", "seen_item.artifact_id", param) + `)`
+}
+
+// seenMakerSQL is whether the viewer bound at param sees the maker a node's made_by column records
+// (a credential: graphstore's authorCredential): a session by access.SessionClause, a credential
+// acting for a person (its owner, or a person at a browser) by access.PersonClause, and a credential
+// that names neither, the shared bearer or a service, by nobody.
+func seenMakerSQL(madeBy, param string) string {
+	return `(case when ` + madeBy + `->>'kind' = 'session' then ` + access.SessionClause(madeBy+`->>'id'`, param) +
+		` when coalesce(` + madeBy + `->>'owner', '') <> '' then ` + access.PersonClause(madeBy+`->>'owner'`, param) +
+		` when ` + madeBy + `->>'kind' = 'user' then ` + access.PersonClause(madeBy+`->>'id'`, param) +
+		` else false end)`
 }
 
 // StoredNodeSeen is the project rule over a graph_nodes row a read already holds as alias, for the

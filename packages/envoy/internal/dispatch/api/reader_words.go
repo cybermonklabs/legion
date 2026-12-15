@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // reader_words.go serves the words a reader asked about: the words of their
@@ -38,7 +39,9 @@ func readsWordsOf(caller model.Actor, human bool, login string) bool {
 
 // getReaderWords is GET /words?reader=<login>: one page of the reader's words, the most recently
 // asked first, and how many words they asked about. It serves the caller readsWordsOf lets read the
-// reader's words, and refuses every other person, 403 READER_WORDS_FORBIDDEN.
+// reader's words, and refuses every other person, 403 READER_WORDS_FORBIDDEN. A word is read from
+// the records of the projects the caller sees alone (store.ProjectSight), since a Define's words are
+// words of the ask or the document it was used on; a caller that sees every row reads every record.
 func (s *server) getReaderWords(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -55,7 +58,16 @@ func (s *server) getReaderWords(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.ReaderWordsForbidden, "a person reads their own recorded words alone; an agent's token reads any reader's")
 		return
 	}
-	words, total, err := s.deps.Store.ReaderWordsPage(r.Context(), login, time.Time{}, query.Limit, query.Offset)
+	viewer, err := s.viewerOf(r, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var seen *store.ProjectSight
+	if !viewerSeesEveryRow(viewer) {
+		seen = &store.ProjectSight{Projects: viewer.Sees, Open: viewer.Open}
+	}
+	words, total, err := s.deps.Store.ReaderWordsPage(r.Context(), login, time.Time{}, seen, query.Limit, query.Offset)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
