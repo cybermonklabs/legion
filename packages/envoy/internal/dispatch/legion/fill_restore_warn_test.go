@@ -9,8 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // TestAFillThatFailsAfterItsFirstTakeStillNamesTheRestoredMessagesItPassed: a legacy cursor at
@@ -78,9 +76,9 @@ func TestAFillThatFailsAfterItsFirstTakeStillNamesTheRestoredMessagesItPassed(t 
 				}
 				reader := in.stored
 				in.stored = interceptedStoredMessages{storedMessages: reader,
-					next: func(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+					next: func(ctx context.Context, subject string, seq uint64) (storedMessage, error) {
 						if seq == failAt && infraPositioned(ctx, rig) && failed.CompareAndSwap(false, true) {
-							return bus.StoredMessage{}, errors.New("temporary stream-get failure")
+							return storedMessage{}, errors.New("temporary stream-get failure")
 						}
 						return reader.NextStoredMessage(ctx, subject, seq)
 					}}
@@ -179,9 +177,9 @@ func TestAReplayThatFailsAfterItsFirstCommitStillNamesTheMessagesItPassed(t *tes
 				in.scanBudget = 1
 				reader := in.stored
 				in.stored = interceptedStoredMessages{storedMessages: reader,
-					next: func(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+					next: func(ctx context.Context, subject string, seq uint64) (storedMessage, error) {
 						if seq == failAt && infraPositioned(ctx, rig) && failed.CompareAndSwap(false, true) {
-							return bus.StoredMessage{}, errors.New("temporary stream-get failure")
+							return storedMessage{}, errors.New("temporary stream-get failure")
 						}
 						return reader.NextStoredMessage(ctx, subject, seq)
 					}}
