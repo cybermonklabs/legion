@@ -126,10 +126,18 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 // list of answers is null. It still names the set model and the model that answered it last.
 func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	t.Parallel()
+	// The cases run one after another, each its own daemon over a project of its own, and all of
+	// them over one scratch Dispatch, which keeps each project's issues apart: a Dispatch per case
+	// would cost a server boot each and prove nothing more.
+	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{})
+	rig := func(t *testing.T) *stepRecordsRig {
+		t.Helper()
+		return newStepRecordsRigWith(t, newLiveProofOn(t, workflowNATS(t)), dispatch, 1)
+	}
 	// The implementer's launch exits in its second run with no final totals, and its claim is
 	// launched again. The calls the first launch made after the start's read are lost.
 	t.Run("a launch that exited with no final totals", func(t *testing.T) {
-		r := newStepRecordsRig(t, 1)
+		r := rig(t)
 		implementer := implementAgain(r)
 		implementer.take()
 		implementer.exit(false)
@@ -142,7 +150,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	// The architect's stop reads no totals of it, at once, with no bound fired. The stop answers
 	// although no bound ever fires on the held clock, and no bound stays armed after it.
 	t.Run("an agent with no connection when its step stops", func(t *testing.T) {
-		r := newStepRecordsRig(t, 1)
+		r := rig(t)
 		clock := holdReadClock(r)
 		implementer := implementAgain(r)
 		implementer.take()
@@ -159,7 +167,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	// The implementer answers no read of its calls, and completes in its second run. The completion
 	// waits for its read until the walk fires the read's bound on the held clock.
 	t.Run("an agent that answers no read within the bound", func(t *testing.T) {
-		r := newStepRecordsRig(t, 1)
+		r := rig(t)
 		clock := holdReadClock(r)
 		implementer := implementAgain(r)
 		implementer.take()
@@ -178,7 +186,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	// The planner's model answers once under a name with a space, outside the form a model's name
 	// takes. The shim counts that call outside the form, so no list names it.
 	t.Run("a model whose name is outside the form", func(t *testing.T) {
-		r := newStepRecordsRig(t, 1)
+		r := rig(t)
 		planner := r.worker(claim.RolePlanner)
 		planner.take()
 		planner.model = "stand-in/model with space"
@@ -190,7 +198,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	})
 	// Seventeen models answer the planner, one more than a record names (steprecord.AnswersMax).
 	t.Run("more models than a record names", func(t *testing.T) {
-		r := newStepRecordsRig(t, 1)
+		r := rig(t)
 		planner := r.worker(claim.RolePlanner)
 		planner.take()
 		for n := range 16 {
@@ -204,7 +212,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	// launch then exits with no final totals and is made again. So the fact's only read of the
 	// implementer is of a launch gone by its transaction. The second run's start has no usable read.
 	t.Run("a launch that exited after the fact's read", func(t *testing.T) {
-		r := newStepRecordsRig(t, 1)
+		r := rig(t)
 		r.plan()
 		r.implement()
 		r.test()
@@ -274,7 +282,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	// A person's done on the root lingers its tree, which stops a child's step. That fact reads the
 	// root's agents and never the child's implementer, so the child's step ends with no end read.
 	t.Run("a child's step stopped by a fact that reads only its root's agents", func(t *testing.T) {
-		r := newStepRecordsRig(t, 1)
+		r := rig(t)
 		child, number := r.seedChildInReviewing()
 		own := r.tokenOf(child, claim.RoleImplementer)
 		if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
@@ -309,7 +317,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	// runs on the issue's lane behind the merger's held start, and the merge waits for no retro, so
 	// the walk does no retro.
 	t.Run("a merge whose merger is still starting", func(t *testing.T) {
-		r := newStepRecordsRig(t, 1)
+		r := rig(t)
 		r.plan()
 		r.implement()
 		r.test()

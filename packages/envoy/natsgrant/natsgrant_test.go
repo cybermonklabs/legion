@@ -273,7 +273,7 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 			_, uri := testnats.StartConfig(t, config, []string{"-js"}, true)
 			adminConn := testnats.Connect(t, uri)
 			t.Cleanup(adminConn.Close)
-			adminStore, err := consumernames.CreateSessionBucket(ctx, adminConn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone})
+			adminStore, err := consumernames.CreateSessionBucket(ctx, adminConn, bus.ConnRequester{Conn: adminConn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone})
 			require.NoError(t, err)
 			_, err = adminStore.Write(ctx, "ses-measured", consumernames.Record{Current: "session~N", Start: 7}, 0)
 			require.NoError(t, err)
@@ -300,7 +300,7 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 
 			readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
-			record, _, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn}).Read(readCtx, "ses-measured")
+			record, _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: conn}).Read(readCtx, "ses-measured")
 			if !tc.reads {
 				require.Error(t, err, "the grant without the leader read read the record")
 				refused(leaderRead)

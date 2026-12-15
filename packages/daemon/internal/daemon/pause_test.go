@@ -294,6 +294,8 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 		{name: "a held hook prompt due before the pause", hook: true, dueBefore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The cases run one at a time: each boots a daemon over 85 pods, and side by side four
+			// such rigs slowed each other and the target's other tests more than they overlapped.
 			const others = 84
 			r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = others + 10 })
 			// The update rounds' sweep runs beside the machines (overrides.orphanSweep), reading the
@@ -360,8 +362,11 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 
 			before, resumedAt := len(r.rt.launches()), r.clock.Now()
 			r.resumeProject()
+			// The wakes are read from the daemon's machines (pacedLaunches), not the state, at each
+			// ask of these waits and at each turn of the pacing: runPacing checks once that the state
+			// names the same.
 			testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every other worker's launch to reserve its turn", func() bool {
-				return len(r.rt.launches())-before+len(r.state().WakesWaiting) == others
+				return len(r.rt.launches())-before+len(r.pacedLaunches()) == others
 			})
 			if got := r.count(`select count(*) from project_pause_pod_holds where issue = $1 and ended_why = 'resumed'`, P); got != 1 {
 				t.Fatalf("P's holds the resume ended = %d, want the one the pause put on it, ended because P's architect is live", got)
@@ -371,13 +376,13 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 			}
 			// The outbox's sweep, every pauseRigOutboxSweep of the wall clock, wakes P's lane.
 			testwait.WithinPolling(t, 2*time.Minute, 200*time.Millisecond, "P's worker's launch to reserve the last turn", func() bool {
-				return len(r.rt.launches())-before+len(r.state().WakesWaiting) == others+1
+				return len(r.rt.launches())-before+len(r.pacedLaunches()) == others+1
 			})
 			if tc.hook {
 				r.applyFact("listener", "wake-1", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(worker(P)),
 					At: r.clock.Now(), Report: "report-1"})
 				testwait.WithinPolling(t, time.Minute, 100*time.Millisecond, "the message to move P's worker's launch behind every other worker's", func() bool {
-					waiting := r.state().WakesWaiting
+					waiting := r.pacedLaunches()
 					last := slices.MaxFunc(waiting, func(a, b api.WakeWaiting) int { return a.DueAt.Compare(b.DueAt) })
 					return len(waiting) > 1 && last.Claim == worker(P)
 				})
@@ -394,7 +399,7 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 					t.Fatalf("P's pod was replaced %d times by %s after the resume, at the launch of %s, while P's worker had not yet been let out of the pacing",
 						replaced, r.clock.Now().Sub(resumedAt), launch.claim)
 				}
-			}, func(api.State) {})
+			}, nil)
 			if got := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer' and pause_id = $2`, P, pause.ID); got != 1 {
 				t.Fatalf("P's worker's resumes held by pause %d = %d, want its wake marked with the pause", pause.ID, got)
 			}

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# The stand-in Bazel of coverage-list.test.sh's manual-target cases: the graph and the explicitly
+# named target from $STUB_QUERY, no rig_binaries collector, and a suite of another repository that
+# Bazel expands to the three tests, the explicitly subtracted one left out.
+set -euo pipefail
+query=
+format=label
+for arg in "$@"; do
+  case $arg in
+    --query_file=*) query=$(cat "${arg#--query_file=}") ;;
+    --output=*) format=${arg#--output=} ;;
+  esac
+done
+if [ "$format" = streamed_jsonproto ] && { [ "$query" = 'tests("//...")' ] || [ "$query" = 'set(//manual:chosen)' ]; }; then
+  cat "$STUB_QUERY"
+elif [ "$format" = label ] && [[ "$query" == 'labels(binaries, '* ]]; then
+  : # This graph has no rig_binaries collector.
+elif [ "$format" = label ] && [[ "$query" == *'@external//:suite'* ]]; then
+  printf '%s\n' '//manual:plain' '//manual:idle'
+  if [[ "$query" != *'- "//manual:chosen"'* ]]; then printf '%s\n' '//manual:chosen'; fi
+else
+  echo "stand-in bazel: unexpected $format query $query" >&2
+  exit 2
+fi
