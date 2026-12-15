@@ -1681,10 +1681,13 @@ func TestAStopWithNoResultByItsBoundLeavesACardToTheFirstGoodRead(t *testing.T) 
 // own: the stop cancels F and Claude Code drops it unrun, but the turn has no result by the stop's
 // bound. Claude Code may drop F before the bound, answering the cancel true; after it, answering a
 // held cancel true late; or after it, at F's dispatch, reporting F cancelled with no started state
-// though it answered the cancel false. Either way the stop did not take, so F goes back to the
-// queue and, once the turn ends, is handed over again, before G, which came after it: each runs
-// once more in that order, and nothing withdraws F. A restart after F's second handover decides F
-// by that handover, withdrawing nothing. A head that withdraws F late leaves it unrun.
+// though it answered the cancel false, before or after its turn's result, as Claude Code drops a
+// line it dequeues for the next turn. Either way the stop did not take, so F goes back to the queue
+// and, once the turn ends, is handed over again, before G, which came after it: each runs once
+// more in that order, and nothing withdraws F. A restart after F's second handover decides F by
+// that handover, withdrawing nothing. A head that withdraws F late leaves it unrun; one that holds
+// nothing while F's released record is pending hands G over first where F is dropped after the
+// turn's result.
 func TestAStopWithNoResultByItsBoundHandsOverAgainAFrameItsCancelDropped(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -1697,6 +1700,8 @@ func TestAStopWithNoResultByItsBoundHandsOverAgainAFrameItsCancelDropped(t *test
 			after: []string{"late-cancel", "no-result"}},
 		{name: "cancel false, dropped unstarted after the bound", script: "cancelscript once,queued,init,line:F-queued,cancel:false,waitinterrupt,gate:late-cancel,cancelled,gate:no-result,aborted",
 			after: []string{"late-cancel", "no-result"}},
+		{name: "cancel false, dropped unstarted after the result", script: "cancelscript once,queued,init,line:F-queued,cancel:false,waitinterrupt,gate:no-result,aborted,cancelled",
+			after: []string{"no-result"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			files, clock := &journalFiles{}, &stopClock{}
