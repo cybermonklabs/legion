@@ -137,12 +137,19 @@ go_test(
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",  # keep
-        "//packages/envoy:dispatch_listener_go_srcs",  # keep
-        "//packages/envoy:fixturebuckets_go_srcs",  # keep
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain",  # keep
+        "//packages/envoy/cmd/listener:listener_test_plain",  # keep
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",  # keep
         "//scripts:e2e/consumer-lag-judge.sh",  # keep
     ],
     embed = [":intake"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    env = {
+        "LEGION_TEST_BUILD_BAZEL": "1",
+        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
+        "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+    },  # keep
+    # Tests reach the runner's Docker daemon and Postgres; sandbox compatibility is not established.
     tags = [
         "no-sandbox",
         "requires-network",

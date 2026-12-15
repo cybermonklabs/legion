@@ -56,8 +56,14 @@ type SearchResult struct {
 	// SnippetTree is the ProseMirror tree the snippet is shown as, with the match marked
 	// (pmdoc.DisplaySnippetJSON): present only for a caller that sent `Dispatch-Trees: 1`.
 	SnippetTree DisplayTree `json:"snippet_tree,omitempty"`
-	Rank        float64     `json:"rank"`
-	Href        string      `json:"href"`
+	// SnippetTreeTaskComments is the sorted zero-based ordinals among only snippet_tree's
+	// html nodes whose whole value is "<!-- -->". Each listed occurrence was the sole
+	// content of a boolean task's first paragraph in its full authored source. Present only
+	// with Dispatch-Trees: 1 and a nonempty list; absence means cut context with no eligible
+	// occurrences, never permission to infer ancestry from the cut tree.
+	SnippetTreeTaskComments []int   `json:"snippet_tree_task_comments,omitempty"`
+	Rank                    float64 `json:"rank"`
+	Href                    string  `json:"href"`
 	// EditedAt is the time a comment's or a message's author last edited it, absent on a hit of
 	// another kind and on a post never edited.
 	EditedAt *time.Time `json:"edited_at,omitempty"`
