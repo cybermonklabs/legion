@@ -33,10 +33,8 @@ type cachedRecord struct {
 	Claim          *SettlementClaim
 	VerifiedRev    uint64
 	VerifyRetryAt  int64
-	// VerifyHeldRev and VerifyHeldAt are the record's: Dispatch's last hold of a verify request
-	// (Writer.MarkHeld), which checkVerify reads.
-	VerifyHeldRev uint64
-	VerifyHeldAt  int64
+	VerifyHeldRev  uint64
+	VerifyHeldAt   int64
 	// ready is settlementReady of the record.
 	ready bool
 	// waiting is waitsOnAnEnd of a record a webhook wrote (State.Webhook): it holds a check run

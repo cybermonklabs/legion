@@ -877,9 +877,6 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		slog.String("waited", (time.Duration(now-wait.since) * time.Millisecond).String()),
 	}
 	if st.VerifyHeldRev >= wait.requested && st.VerifyHeldAt != wait.heldAt {
-		// Dispatch held its answer since the last look: GitHub still runs a check suite of the
-		// head (Writer.MarkHeld). That is no failure of Dispatch's, so the count towards the
-		// ERROR starts again.
 		wait.heldAt, wait.timeouts = st.VerifyHeldAt, 0
 		logger.Info("checks verify request held; Dispatch read that GitHub still runs a check suite of the head",
 			append(fields, slog.String("held_at", time.UnixMilli(st.VerifyHeldAt).UTC().Format(time.RFC3339Nano)))...)
