@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -169,7 +170,14 @@ func (r *durableForcedRig) sameNameControl(t *testing.T) {
 		t.Fatalf("control: delete %s: %v", name, err)
 	}
 	config.DeliverSubject = natsgo.NewInbox()
-	if _, err := js.AddConsumer(bus.Stream, config); err != nil {
+	// On a cluster, no member answers the consumer read AddConsumer sends before its create until
+	// the meta leader has applied the delete, and nats.go sends that read once
+	// (docs/testing/a-request-after-a-delete-on-a-cluster.md), so the create is sent again while no
+	// server answers it.
+	if err := testnats.AwaitReply(t, "control: create "+name+" again", func(wait time.Duration) error {
+		_, err := js.AddConsumer(bus.Stream, config, natsgo.MaxWait(wait))
+		return err
+	}); err != nil {
 		t.Fatalf("control: create %s again: %v", name, err)
 	}
 	r.AwaitNewerWrites(t, mark, bus.Stream, held.Stores)
@@ -211,12 +219,30 @@ func (r *durableForcedRig) heldDurable(t *testing.T) (string, forcedorder.Held, 
 // (testnats.StoreCreate) on every host, lets the removed durable's held writes land first, and only
 // then lets the replacement load: of the same name, it loads the removed one's state, its ack floor
 // and the messages the removed one left unacknowledged marked delivered and pending, none of which
-// it delivers within the ack wait; of a fresh name, it loads nothing.
+// it delivers within the ack wait; of a fresh name, it loads nothing. A create that answers before
+// every host has made the replacement's store created nothing (the server answers a create only once
+// it is made, and every host's store is held): a rebuild whose probe read no removal skips its
+// create so, and the row fails there at once rather than at the holds' wait.
 func (r *durableForcedRig) createAfterTheHeldWrite(t *testing.T, held forcedorder.Held, create func() error) {
 	t.Helper()
 	loading := r.HoldNewer(testnats.StoreCreate, bus.Stream, held.Stores)
+	allHeld := make(chan struct{})
+	var unheld atomic.Int32
+	unheld.Store(int32(len(loading)))
+	for _, hold := range loading {
+		testnats.SetOnReached(hold, func() {
+			if unheld.Add(-1) == 0 {
+				close(allHeld)
+			}
+		})
+	}
 	done := make(chan error, 1)
 	go func() { done <- create() }()
+	select {
+	case <-allHeld:
+	case err := <-done:
+		t.Fatalf("the create of the replacement answered %v before %d of %d hosts had made its store: nothing was created after the removal", err, int32(len(loading))-unheld.Load(), len(loading))
+	}
 	for _, hold := range loading {
 		t.Logf("held the replacement's store before it loads: %s", hold.Reached(t))
 	}
@@ -310,9 +336,7 @@ func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryM
 	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
 		r.sameNameControl(t)
 		physical, held, seqs := r.heldDurable(t)
-		if err := r.js(t).DeleteConsumer(bus.Stream, physical); err != nil {
-			t.Fatalf("remove %s: %v", physical, err)
-		}
+		r.RemoveFromOutside(t, r.conn, bus.Stream, physical)
 		received := make(chan *natsgo.Msg, 4*durableMessages)
 		probe := func() error { return durableProbe(context.Background(), r.client, r.durable) }
 		r.createAfterTheHeldWrite(t, held, func() error {
@@ -334,9 +358,7 @@ func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMes
 	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
 		r.sameNameControl(t)
 		physical, held, seqs := r.heldDurable(t)
-		if err := r.js(t).DeleteConsumer(bus.Stream, physical); err != nil {
-			t.Fatalf("remove %s: %v", physical, err)
-		}
+		r.RemoveFromOutside(t, r.conn, bus.Stream, physical)
 		received := make(chan *natsgo.Msg, 4*durableMessages)
 		r.createAfterTheHeldWrite(t, held, func() error {
 			_, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { received <- msg })

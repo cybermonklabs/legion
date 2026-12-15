@@ -725,9 +725,9 @@ func TestForcedOrderARegistrationAfterADeleteUnderAHeldWriteDeliversEveryRequest
 }
 
 // A registration after the server removed the session's consumer (an inactivity removal, played by
-// a raw delete of that consumer, which removeFromOutside confirms the cluster has applied) creates
-// it again at the start the session's own position proves. The removed consumer's held write must
-// not reach the new one.
+// a raw delete of that consumer, which forcedorder's RemoveFromOutside confirms the cluster has
+// applied) creates it again at the start the session's own position proves. The removed consumer's
+// held write must not reach the new one.
 func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEveryRequestedMessage(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
 	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
@@ -736,7 +736,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_removed")
-		r.removeFromOutside(t, s.name)
+		r.RemoveFromOutside(t, r.conn, Stream, s.name)
 		mark := r.Hooks.Mark()
 		again, err := r.consumers.Ensure(context.Background(), s.id, []string{s.agent}, 0)
 		if err != nil {
@@ -765,7 +765,8 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 // whole request bound (storedMessageWait). Here the meta leader is held before it applies a decoy consumer's
 // assignment, committed before the removal, and let go once its API worker has taken a second read
 // of the removed consumer, which only a removal that reads the consumer again sends
-// (removeFromOutside). The registration after the removal must be answered with a new consumer.
+// (forcedorder's RemoveFromOutside). The registration after the removal must be answered with a
+// new consumer.
 // A removal that does not wait for the meta leader to apply it fails here every time, with the
 // row's own error.
 func TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval(t *testing.T) {
@@ -825,7 +826,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMet
 		}
 		meta.Release()
 	}()
-	r.removeFromOutside(t, start.Name)
+	r.RemoveFromOutside(t, r.conn, Stream, start.Name)
 	again, err := r.consumers.Ensure(ctx, id, []string{agent}, 0)
 	if err != nil {
 		t.Fatalf("register again: %v", err)

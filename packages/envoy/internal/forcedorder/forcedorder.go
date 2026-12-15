@@ -120,6 +120,53 @@ func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream s
 	s.Cluster.AwaitStreamStored(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, stream, s.Topology.Replicas, info.State.LastSeq)
 }
 
+// RemovalApplied bounds how long RemoveFromOutside reads a removed consumer before the cluster
+// answers that it is gone; its wait for every member to apply the removal
+// (testnats.Cluster.AwaitMetaApplied) is bounded by the test's deadline instead.
+const RemovalApplied = 10 * time.Second
+
+// RemoveFromOutside deletes consumer name of stream on conn as the server's inactivity removal
+// would, and returns once the removal is applied, before the row's code reads the consumer: every
+// row that removes a consumer from outside removes it here. On a cluster the delete answers once the
+// consumer's own leader has applied the removal, and the other members, the meta leader among them,
+// apply it later. Until the meta leader has, no member of an R1 cluster answers the consumer's info
+// at all, so a read the code sends once, as a registration's read of its current is, waits out its
+// whole bound (internal/bus's
+// TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval),
+// and until each replica has, that replica can still answer the info. So the consumer is read until
+// the cluster answers that it is gone, which only a meta leader that has applied the removal
+// answers, within RemovalApplied, and then every running member is waited for to apply it. Each
+// read is sent again while no member answers it (testnats.ReadAgain), so one send the server leaves
+// unanswered does not take the rest of RemovalApplied.
+func (s *Servers) RemoveFromOutside(t *testing.T, conn *natsgo.Conn, stream, name string) {
+	t.Helper()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteConsumer(stream, name); err != nil {
+		t.Fatalf("remove %s from outside: %v", name, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), RemovalApplied)
+	defer cancel()
+	reads := testnats.NewReadLimit()
+	var last error
+	for ; ; time.Sleep(20 * time.Millisecond) {
+		_, last = testnats.ReadAgain(ctx, reads, func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+			return js.ConsumerInfo(stream, name, natsgo.Context(ctx))
+		})
+		if errors.Is(last, natsgo.ErrConsumerNotFound) {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("control: %s read %v %s after its removal, want no consumer", name, last, RemovalApplied)
+		}
+	}
+	if s.Cluster != nil {
+		s.Cluster.AwaitMetaApplied(t)
+	}
+}
+
 // Hosts are the servers that store consumer on stream: the lone server, or the members its cluster
 // information names, its leader and its replicas, read on conn. A consumer created a moment ago can
 // answer its info before its replica group has formed, with no cluster information or no leader,

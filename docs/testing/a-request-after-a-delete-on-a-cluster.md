@@ -32,4 +32,4 @@ Two real three-member-hub proofs cover these orders in `packages/envoy/internal/
 
 One hooked R1-cluster proof covers a request the code under test sends:
 
-- `TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval` in `packages/envoy/internal/bus/forced_order_test.go` holds the meta leader, another member than the consumer's, before it applies the removal, so the registration's read of its removed current, which it sends once, draws no answer and fails at its bound unless the removal waits for the meta leader to apply it (`removeFromOutside`).
+- `TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval` in `packages/envoy/internal/bus/forced_order_test.go` holds the meta leader, another member than the consumer's, before it applies the removal, so the registration's read of its removed current, which it sends once, draws no answer and fails at its bound unless the removal waits for the meta leader to apply it (`forcedorder.Servers.RemoveFromOutside`, which the forced-order rows of `internal/bus` and `cmd/listener` remove a consumer through).
