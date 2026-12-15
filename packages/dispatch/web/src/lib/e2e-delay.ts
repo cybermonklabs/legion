@@ -8,7 +8,7 @@ import { seededDelay } from "./seeded-delay";
 declare const __DISPATCH_E2E_DELAY__: { event: string; oneIn: number; seed: number } | null;
 
 /** Whether this build is a delay control's. Every other build folds it to false, and the
- *  minifier drops each branch it guards. */
+ *  bundler's tree-shaking drops each branch it guards. */
 export const E2E_DELAY_BUILD =
   typeof __DISPATCH_E2E_DELAY__ === "object" && __DISPATCH_E2E_DELAY__ !== null;
 
@@ -55,3 +55,9 @@ export function useE2EDelayedValue<T>(value: T): T {
   });
   return shown;
 }
+
+/** `value` as this build draws the thread: one frame late after an armed event in a delay
+ *  control's build, and `value` itself in every other, where the bundler drops the hook. */
+export const useE2EDrawnValue: <T>(value: T) => T = E2E_DELAY_BUILD
+  ? useE2EDelayedValue
+  : (value) => value;

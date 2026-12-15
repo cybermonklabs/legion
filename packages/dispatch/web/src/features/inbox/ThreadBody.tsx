@@ -23,7 +23,6 @@ import {
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { type QueryObserverResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  type ComponentProps,
   memo,
   type ReactNode,
   use,
@@ -51,7 +50,7 @@ import type {
 } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
-import { E2E_DELAY_BUILD, useE2EDelayedValue } from "../../lib/e2e-delay";
+import { useE2EDrawnValue } from "../../lib/e2e-delay";
 import { InboxOpenBylineContext } from "../../lib/inbox-open-paint";
 import {
   badgePrimary,
@@ -794,7 +793,7 @@ const AgentThreadView = memo(function AgentThreadView({
   live,
   markNewest,
   openAtFirstUnread,
-  read,
+  read: answered,
   thread,
 }: {
   bylines: string | undefined;
@@ -805,6 +804,7 @@ const AgentThreadView = memo(function AgentThreadView({
   read: MessageRead | undefined;
   thread: MyReplyAgentRow;
 }): ReactNode {
+  const read = useE2EDrawnValue(answered);
   const sessionId = thread.session.id;
   const agent = registeredAgent(live.agents, sessionId);
   const sendKey = threadSendKey(thread.thread_id);
@@ -903,16 +903,6 @@ const AgentThreadView = memo(function AgentThreadView({
     </>
   );
 });
-
-/** The thread comparison's delay controls (`lib/e2e-delay.ts`): the Agent thread with the answer
- *  an armed live event brings drawn one animation frame after it lands. */
-function DelayedAgentThreadView(props: ComponentProps<typeof AgentThreadView>): ReactNode {
-  return <AgentThreadView {...props} read={useE2EDelayedValue(props.read)} />;
-}
-
-/** The Agent thread as this build draws it; every build but a delay control's folds this to
- *  `AgentThreadView`. */
-const ShownAgentThreadView = E2E_DELAY_BUILD ? DelayedAgentThreadView : AgentThreadView;
 
 /**
  * A one-off message the reader sent an agent session, with every message under it: the reader's
@@ -1083,7 +1073,7 @@ function AgentThreadBody({
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
   return (
-    <ShownAgentThreadView
+    <AgentThreadView
       bylines={bylines}
       dataAt={drawnAt}
       live={live}
