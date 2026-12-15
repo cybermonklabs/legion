@@ -3,7 +3,6 @@
     "file": "stored-refusal-T11-r1-name-crlf.body",
     "sha256": "a7984908d25e194fc28d76d5e0ea45f708f22f6404c4293e98d9eb2773edc58e"
   },
-  "command": "curl -sS -D stored-refusal-T11-r1-name-crlf.headers -o stored-refusal-T11-r1-name-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: multipart/form-data; boundary=b4940bb22db7e0c81c323396b9550a3c593da2b7b0aec32ba0a87f2c29e3' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T11-r1-name-crlf.request \"$CAPTURE_BASE_URL/api/v1/issues/KABW-1/artifacts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_ROLE_NAME",

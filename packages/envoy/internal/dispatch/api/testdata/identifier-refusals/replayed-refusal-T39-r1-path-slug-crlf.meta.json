@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T39-r1-path-slug-crlf.body",
     "sha256": "b2c1130d417b8032533394dd35e6972ec0b13060244fc0b959ed7848a0cf752a"
   },
-  "command": "curl -sS -D replayed-refusal-T39-r1-path-slug-crlf.headers -o replayed-refusal-T39-r1-path-slug-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T39-r1-path-slug-crlf.request \"$CAPTURE_BASE_URL/api/v1/issues/KADN-1/artifacts/capture-missing%0D%0Apremortem/premortem-convert\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_NOT_FOUND",

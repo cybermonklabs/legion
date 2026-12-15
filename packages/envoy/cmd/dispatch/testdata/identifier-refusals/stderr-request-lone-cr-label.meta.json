@@ -3,7 +3,6 @@
     "file": "stderr-request-lone-cr-label.body",
     "sha256": "da4eaf4dda721496a0097dfdfe2e1bd8af41f476f20c4d68ac04ea0de75da844"
   },
-  "command": "curl -sS -D stderr-request-lone-cr-label.headers -o stderr-request-lone-cr-label.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -A \"$CAPTURE_USER_AGENT\" --data-binary @requests/stderr-request-lone-cr-label.request \"$CAPTURE_BASE_URL/api/v1/issues\"",
   "content_type": "application/json",
   "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
   "fixture": "stderr-request-lone-cr-label",

@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T2-r1-url-trailing-crlf.body",
     "sha256": "2a1848e70cb7d2912170ef86cb4bf2ebcd160587d34ab1861b806ec2efc0512b"
   },
-  "command": "curl -sS -D replayed-refusal-T2-r1-url-trailing-crlf.headers -o replayed-refusal-T2-r1-url-trailing-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" -X PATCH --data-binary @requests/stored-refusal-T2-r1-url-trailing-crlf.request \"$CAPTURE_BASE_URL/api/v1/issues/KAAP-1\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "EXTERNAL_LINK_TAKEN",

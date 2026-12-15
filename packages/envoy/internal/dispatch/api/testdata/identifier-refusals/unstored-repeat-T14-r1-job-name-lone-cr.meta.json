@@ -3,7 +3,6 @@
     "file": "unstored-repeat-T14-r1-job-name-lone-cr.body",
     "sha256": "415e434aa703174a4df1335cb491d8ee6544fe7d1f192967bd46e7a1c387072f"
   },
-  "command": "curl -sS -D unstored-repeat-T14-r1-job-name-lone-cr.headers -o unstored-repeat-T14-r1-job-name-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" -X PUT --data-binary @requests/unstored-refusal-T14-r1-job-name-lone-cr.request \"$CAPTURE_BASE_URL/api/v2/settings/delivery\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "DELIVERY_SETTINGS_INPUT",

@@ -3,7 +3,6 @@
     "file": "stored-refusal-T46-r1-claim-lone-cr.body",
     "sha256": "52ec4654e58c566eae90bb942c3ab25daa95913dcb435d1c1986b96cbbdbce69"
   },
-  "command": "curl -sS -D stored-refusal-T46-r1-claim-lone-cr.headers -o stored-refusal-T46-r1-claim-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" -X PUT --data-binary @requests/stored-refusal-T46-r1-claim-lone-cr.request \"$CAPTURE_BASE_URL/api/v2/issues/KAEI-1/role-holder-session-set\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "INVALID_ROLE_HOLDER",

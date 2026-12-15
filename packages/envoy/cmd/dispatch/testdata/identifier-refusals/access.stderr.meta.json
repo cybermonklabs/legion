@@ -1,5 +1,4 @@
 {
-  "command": "the warning process's stderr, written to a private file; the requests are the stderr-request-* fixtures beside it",
   "content_type": "text/plain; slog text lines",
   "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
   "fixture": "access.stderr",

@@ -3,7 +3,6 @@
     "file": "stderr-request-ordinary-label.body",
     "sha256": "c2b23dcd95f682d0f075c91a79022fc1733358b0fe17254291c4dd1351fd9d5f"
   },
-  "command": "curl -sS -D stderr-request-ordinary-label.headers -o stderr-request-ordinary-label.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -A \"$CAPTURE_USER_AGENT\" --data-binary @requests/stderr-request-ordinary-label.request \"$CAPTURE_BASE_URL/api/v1/issues\"",
   "content_type": "application/json",
   "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
   "fixture": "stderr-request-ordinary-label",

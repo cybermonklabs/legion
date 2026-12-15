@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T1-s5-architect-backslash-r.body",
     "sha256": "a2df3a5b569d08c81aca89e3f4157edfc483e38e9ac138bc3279f28d2610b65c"
   },
-  "command": "curl -sS -D replayed-refusal-T1-s5-architect-backslash-r.headers -o replayed-refusal-T1-s5-architect-backslash-r.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T1-s5-architect-backslash-r.request \"$CAPTURE_BASE_URL/api/v1/issues/KAAL-1/artifacts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "DOCUMENT_WRITER_NOT_ARCHITECT",

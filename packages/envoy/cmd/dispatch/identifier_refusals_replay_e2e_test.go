@@ -1041,7 +1041,7 @@ func famReplaySeedMarks(r *famReplayRig) {
 
 func famReplaySeedDaemonWrites(r *famReplayRig) {
 	for _, form := range famReplayCRForms() {
-		r.keyed("T45", "r1-session-"+form.name, "STEP_INPUT", func() (famReplayExchange, famReplayOpts) {
+		r.keyed("T45", "r1-session-"+form.name, contracts.StepInputCode, func() (famReplayExchange, famReplayOpts) {
 			key := r.newIssue(nil)
 			daemon := famReplayActor("legion-daemon:" + strings.Split(key, "-")[0])
 			return famReplayExchange{method: http.MethodPut, path: "/api/v2/issues/" + key + "/steps/" + uuid.NewString(), credential: "agent",

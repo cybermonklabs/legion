@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T22-s2-name-lone-cr.body",
     "sha256": "eac04d44e74ec970c5de438b2d4ae211f8bdcb00f00260c946310a8c2361b3a4"
   },
-  "command": "curl -sS -D replayed-refusal-T22-s2-name-lone-cr.headers -o replayed-refusal-T22-s2-name-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" -X DELETE --data-binary @requests/stored-refusal-T22-s2-name-lone-cr.request \"$CAPTURE_BASE_URL/api/v2/artifacts/fbeb9f2c-0587-4572-8730-1802a00545b3\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_NOT_UNTOUCHED",

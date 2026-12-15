@@ -3,7 +3,6 @@
     "file": "stored-refusal-T33-r1-path-slug-backslash-lone-cr.body",
     "sha256": "4be8a253a68a13c9e0f72d9e6ed0337c44c02850e8e1589e262f42a24ffe5262"
   },
-  "command": "curl -sS -D stored-refusal-T33-r1-path-slug-backslash-lone-cr.headers -o stored-refusal-T33-r1-path-slug-backslash-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T33-r1-path-slug-backslash-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/issues/KADR-1/artifacts/capture-missing%5C%0Ddoc/edits\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_NOT_FOUND",

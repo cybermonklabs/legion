@@ -3,7 +3,6 @@
     "file": "stored-refusal-T26-s1-s4-name-crlf.body",
     "sha256": "9316a24050717395825d893d31a715316a791327347a4f715e1a68ecbddbf34b"
   },
-  "command": "curl -sS -D stored-refusal-T26-s1-s4-name-crlf.headers -o stored-refusal-T26-s1-s4-name-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T26-s1-s4-name-crlf.request \"$CAPTURE_BASE_URL/api/v1/artifacts/89bd0662-c044-4d45-b2b9-0227f323fcc5/plan-reviews\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "NOT_PLAN_DOCUMENT",

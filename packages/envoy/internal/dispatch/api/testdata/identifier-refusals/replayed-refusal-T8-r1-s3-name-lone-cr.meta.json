@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T8-r1-s3-name-lone-cr.body",
     "sha256": "b35a4b37c22eebd310dda02acfecde9929ddd33c8012c737938bb7dd4dad6772"
   },
-  "command": "curl -sS -D replayed-refusal-T8-r1-s3-name-lone-cr.headers -o replayed-refusal-T8-r1-s3-name-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T8-r1-s3-name-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/issues/KAAU-1/artifacts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_KIND_MISMATCH",

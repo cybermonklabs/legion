@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -131,7 +132,7 @@ var storedRefusalTemplates = []storedRefusalTemplate{
 	storedRefusal("INVALID_JSON", storedMarkRoutes, "the agent mark on %S: %s"),
 	storedRefusal("INVALID_QUERY", storedMarkRoutes, "items names the agent mark on %S twice"),
 	storedRefusal("INVALID_STATE", storedMarkRoutes, "session id %Q is not one Dispatch can route"),
-	storedRefusal("STEP_INPUT", `PUT /api/v2/issues/[^/]+/steps/[^/]+(?:/rating)?`, "step input: session %Q is not an agent's text: %s"),
+	storedRefusal(contracts.StepInputCode, `PUT /api/v2/issues/[^/]+/steps/[^/]+(?:/rating)?`, "step input: session %Q is not an agent's text: %s"),
 	storedRefusal("INVALID_ROLE_HOLDER", storedRoleRoutes, "%S is no role of an issue. %s"),
 	storedRefusal("INVALID_ROLE_HOLDER", storedRoleRoutes, "%S is no claim of %w. A claim is the Legion claim token of an agent of the issue."),
 	storedRefusal("INVALID_ROLE_HOLDER", storedRoleRoutes, "claim %S is named twice. A claim holds one role of an issue."),

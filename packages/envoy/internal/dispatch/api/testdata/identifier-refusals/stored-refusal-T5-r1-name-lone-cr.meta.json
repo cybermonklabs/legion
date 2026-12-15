@@ -3,7 +3,6 @@
     "file": "stored-refusal-T5-r1-name-lone-cr.body",
     "sha256": "9e2ea16896b733e5d87914dbf4b4d1e6ccb1d24b2f441ec2b3e94da18e2de127"
   },
-  "command": "curl -sS -D stored-refusal-T5-r1-name-lone-cr.headers -o stored-refusal-T5-r1-name-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T5-r1-name-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/issues/KAAS-1/artifacts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "PRECONDITION_FAILED",

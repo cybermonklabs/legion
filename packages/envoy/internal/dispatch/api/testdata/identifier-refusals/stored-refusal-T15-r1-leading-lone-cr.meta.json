@@ -3,7 +3,6 @@
     "file": "stored-refusal-T15-r1-leading-lone-cr.body",
     "sha256": "ec2ba5213807719c3a680f425c33b7e64037a1bf6926d6db2d5cdd5a3ea2b58d"
   },
-  "command": "curl -sS -D stored-refusal-T15-r1-leading-lone-cr.headers -o stored-refusal-T15-r1-leading-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T15-r1-leading-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/issues/CAPA-1/results\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "RESULT_INPUT",

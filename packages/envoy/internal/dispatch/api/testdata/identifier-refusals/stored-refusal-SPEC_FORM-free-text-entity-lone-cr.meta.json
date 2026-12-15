@@ -3,7 +3,6 @@
     "file": "stored-refusal-SPEC_FORM-free-text-entity-lone-cr.body",
     "sha256": "015e783d7ebbba6966bc4a21599bb4c711d3604dd6203131ce9253ca76e7c402"
   },
-  "command": "curl -sS -D stored-refusal-SPEC_FORM-free-text-entity-lone-cr.headers -o stored-refusal-SPEC_FORM-free-text-entity-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-SPEC_FORM-free-text-entity-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/artifacts/2260140c-159b-4891-b064-1ecd5e10237f/approval-requests\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "SPEC_FORM",
