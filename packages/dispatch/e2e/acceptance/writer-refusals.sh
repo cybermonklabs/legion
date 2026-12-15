@@ -255,6 +255,8 @@ sections:
   close         close/reopen/status-change rows plus the parent-status-rule child run
   close-rule    parent-status-rule refusal check (DISPATCH_PARENT_STATUS_RULE_PROJECTS lists the
                 project WRITER_REFUSALS_PROJECT names)
+  project       makes the project WRITER_REFUSALS_PROJECT names and runs no row: close's close-rule
+                run makes its project before the stack that lists it starts
   spec          spec.md and verification.md writes on /api/v1 and /api/v2 plus spec-inventory
   tree          create, reparent, label removal and unlink_children on a labelled tree
   person-scope  rename, suggestion accept/reject and reopen by the shared token and its
@@ -278,7 +280,7 @@ fi
 
 readonly section="$1"
 case "$section" in
-  close | close-rule | spec | tree | person-scope | own-post | reads | kept | setting | text) ;;
+  close | close-rule | project | spec | tree | person-scope | own-post | reads | kept | setting | text) ;;
   *)
     printf 'unknown section: %s\n' "$section" >&2
     usage
@@ -612,15 +614,17 @@ curl -sS -o /dev/null -c "$work/jar" "${base}/auth/_dev/signin?login=$(q "$dev_l
 [[ -s "$work/jar" ]] || fixture_fail "sign in $dev_login" "dev sign-in set no cookie"
 
 # The project every row writes in: a fresh key made from the time (valid ^[A-Z][A-Z0-9]{1,9}$),
-# unless WRITER_REFUSALS_PROJECT names one. close's close-rule run names the key its stack lists in
-# DISPATCH_PARENT_STATUS_RULE_PROJECTS, which the server reads at its start, before the project is
-# made.
+# unless WRITER_REFUSALS_PROJECT names one. close's close-rule run names the key its second stack
+# lists in DISPATCH_PARENT_STATUS_RULE_PROJECTS, which a first stack made (section project), and
+# sets WRITER_REFUSALS_PROJECT_MADE for the second, which makes no project.
 project="${WRITER_REFUSALS_PROJECT:-$(printf 'WR%06d%02d' "$(( $(date +%s) % 1000000 ))" "$(( $$ % 100 ))")}"
 readonly project
 
-person_send POST "/api/v1/projects" "$(jq -cn --arg k "$project" --arg n "Writer refusals $project" --arg d "$dev_login" \
-  '{key: $k, name: $n, default_assignee: $d}')"
-fixture_want_status 201 "create project $project"
+if [[ -z "${WRITER_REFUSALS_PROJECT_MADE:-}" ]]; then
+  person_send POST "/api/v1/projects" "$(jq -cn --arg k "$project" --arg n "Writer refusals $project" --arg d "$dev_login" \
+    '{key: $k, name: $n, default_assignee: $d}')"
+  fixture_want_status 201 "create project $project"
+fi
 
 # --- reusable tree & document fixtures -----------------------------------------------------------
 
@@ -1020,39 +1024,34 @@ run_close() {
   fi
 
   # 9. close-rule on a separate stack, on a new database, that keeps the parent-status rule in the
-  # project the child run writes in: the server reads DISPATCH_PARENT_STATUS_RULE_PROJECTS at its
-  # start, so the key is made here and handed to the child run (WRITER_REFUSALS_PROJECT).
+  # project the child run writes in. The server reads DISPATCH_PARENT_STATUS_RULE_PROJECTS at its
+  # start and refuses a key that no project has, so a first stack on the new database, which lists
+  # no project, makes the project (section project), and the second stack lists it and runs
+  # close-rule there, the project made already (WRITER_REFUSALS_PROJECT_MADE).
   row="close-rule"
   local rule_project
   rule_project="$(printf 'CR%06d%02d' "$(( $(date +%s) % 1000000 ))" "$(( $$ % 100 ))")"
   make_child_db e2e_6654_cr
 
+  local -a fresh_stack=(
+    -u DISPATCH_E2E_REUSE_SERVERS -u DISPATCH_E2E_STACKS -u DISPATCH_E2E_STACK_COUNT
+    -u DISPATCH_E2E_FILE_STORE_BUCKET -u DISPATCH_E2E_PROCESSES -u PLAYWRIGHT_BASE_URL
+    -u DEV_OIDC_ISSUER_PORT -u DISPATCH_E2E_PORT -u DISPATCH_E2E_PORT_A -u DISPATCH_E2E_PORT_B
+    -u FAKE_BROKER_PORT -u FAKE_EMBEDDER_PORT -u FAKE_ENVOY_PORT -u FAKE_GITHUB_PORT
+    -u FAKE_MODEL_PORT -u PLAIN_HTTP_PORT -u REAL_BROKER_PORT -u DISPATCH_E2E_SIGNIN_ISSUER_PORT
+    -u DISPATCH_PARENT_STATUS_RULE_PROJECTS
+  )
   local child_rc=0
   (
     cd -- "$dispatch_dir"
-    env \
-      -u DISPATCH_E2E_REUSE_SERVERS \
-      -u DISPATCH_E2E_STACKS \
-      -u DISPATCH_E2E_STACK_COUNT \
-      -u DISPATCH_E2E_FILE_STORE_BUCKET \
-      -u DISPATCH_E2E_PROCESSES \
-      -u PLAYWRIGHT_BASE_URL \
-      -u DEV_OIDC_ISSUER_PORT \
-      -u DISPATCH_E2E_PORT \
-      -u DISPATCH_E2E_PORT_A \
-      -u DISPATCH_E2E_PORT_B \
-      -u FAKE_BROKER_PORT \
-      -u FAKE_EMBEDDER_PORT \
-      -u FAKE_ENVOY_PORT \
-      -u FAKE_GITHUB_PORT \
-      -u FAKE_MODEL_PORT \
-      -u PLAIN_HTTP_PORT \
-      -u REAL_BROKER_PORT \
-      -u DISPATCH_E2E_SIGNIN_ISSUER_PORT \
-      DISPATCH_PARENT_STATUS_RULE_PROJECTS="$rule_project" \
-      WRITER_REFUSALS_PROJECT="$rule_project" \
-      DATABASE_URL="$child_db_url" \
-      bash e2e/acceptance/with-harness.sh bash e2e/acceptance/writer-refusals.sh close-rule
+    env "${fresh_stack[@]}" WRITER_REFUSALS_PROJECT="$rule_project" DATABASE_URL="$child_db_url" \
+      bash e2e/acceptance/with-harness.sh bash e2e/acceptance/writer-refusals.sh project &&
+      env "${fresh_stack[@]}" \
+        DISPATCH_PARENT_STATUS_RULE_PROJECTS="$rule_project" \
+        WRITER_REFUSALS_PROJECT="$rule_project" \
+        WRITER_REFUSALS_PROJECT_MADE=1 \
+        DATABASE_URL="$child_db_url" \
+        bash e2e/acceptance/with-harness.sh bash e2e/acceptance/writer-refusals.sh close-rule
   ) >"$work/close-rule.out" 2>&1 || child_rc=$?
 
   drop_child_db
@@ -3646,6 +3645,7 @@ run_text() {
 case "$section" in
   close)      run_close ;;
   close-rule) run_close_rule ;;
+  project)    ;;
   spec)       run_spec ;;
   tree)       run_tree ;;
   person-scope) run_person_scope ;;
