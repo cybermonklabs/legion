@@ -72,6 +72,10 @@ const (
 	idRefHAPIHostBinEnv        = "IDENTIFIER_REFUSALS_E2E_H_APIHOST_BIN"
 	idRefPreStageSeedBinEnv    = "IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_BIN"
 	idRefPreStageSeedCommitEnv = "IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_COMMIT"
+	idRefHeadTreeEnv           = "IDENTIFIER_REFUSALS_E2E_HEAD_TREE"
+	idRefBaseTreeEnv           = "IDENTIFIER_REFUSALS_E2E_BASE_TREE"
+	idRefWarningTreeEnv        = "IDENTIFIER_REFUSALS_E2E_WARNING_TREE"
+	idRefPreStageSeedTreeEnv   = "IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_TREE"
 	idRefIssuerBinEnv          = "IDENTIFIER_REFUSALS_E2E_ISSUER_BIN"
 	idRefEvidenceDirEnv        = "IDENTIFIER_REFUSALS_E2E_EVIDENCE_DIR"
 	idRefManifestEnv           = "IDENTIFIER_REFUSALS_E2E_MANIFEST"
@@ -82,10 +86,12 @@ const (
 const (
 	idRefHistoricalBaseSeedBinEnv         = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_BIN"
 	idRefHistoricalBaseSeedCommitEnv      = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_COMMIT"
+	idRefHistoricalBaseSeedTreeEnv        = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_TREE"
 	idRefHistoricalBaseSeedCLIEnv         = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_CLI"
 	idRefHistoricalBaseSeedListenerBinEnv = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_LISTENER_BIN"
 	idRefHistoricalWarningSeedBinEnv      = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_BIN"
 	idRefHistoricalWarningSeedCommitEnv   = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_COMMIT"
+	idRefHistoricalWarningSeedTreeEnv     = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_TREE"
 	idRefHistoricalWarningSeedCLIEnv      = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_CLI"
 	idRefHistoricalWarningSeedListenerEnv = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_LISTENER_BIN"
 )
@@ -547,11 +553,13 @@ type identifierRoleInput struct {
 	DispatchCLI    string
 	ListenerBin    string
 	APIHostBin     string
+	SourceTree     identifierSourceTree
 }
 
 type identifierSeedBuildInput struct {
-	Bin    string
-	Commit string
+	Bin        string
+	Commit     string
+	SourceTree identifierSourceTree
 }
 
 type identifierRefusalsInputs struct {
@@ -608,7 +616,7 @@ func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
 		in.IssuerBin = requireExecutableFile(t, idRefIssuerBinEnv, in.IssuerBin)
 	}
 
-	loadRole := func(role, binEnv, commitEnv, cliEnv, listenerEnv, apihostEnv string) identifierRoleInput {
+	loadRole := func(role, binEnv, commitEnv, cliEnv, listenerEnv, apihostEnv, treeEnv string) identifierRoleInput {
 		commit := strings.TrimSpace(os.Getenv(commitEnv))
 		if !idRefFullCommitRe.MatchString(commit) {
 			t.Fatalf("%s=%q must be a full 40-char lowercase hex commit SHA for role %s", commitEnv, commit, role)
@@ -624,34 +632,36 @@ func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
 			DispatchCLI:    requireReadableFile(t, cliEnv, strings.TrimSpace(os.Getenv(cliEnv))),
 			ListenerBin:    requireExecutableFile(t, listenerEnv, strings.TrimSpace(os.Getenv(listenerEnv))),
 			APIHostBin:     apiHostBin,
+			SourceTree:     requireSourceTree(t, treeEnv, "role "+role),
 		}
 	}
-	loadSeedBuild := func(label, binEnv, commitEnv string) identifierSeedBuildInput {
+	loadSeedBuild := func(label, binEnv, commitEnv, treeEnv string) identifierSeedBuildInput {
 		commit := strings.TrimSpace(os.Getenv(commitEnv))
 		if !idRefFullCommitRe.MatchString(commit) {
 			t.Fatalf("%s=%q must be a full 40-char lowercase hex commit SHA for %s", commitEnv, commit, label)
 		}
 		return identifierSeedBuildInput{
-			Bin:    requireExecutableFile(t, binEnv, strings.TrimSpace(os.Getenv(binEnv))),
-			Commit: commit,
+			Bin:        requireExecutableFile(t, binEnv, strings.TrimSpace(os.Getenv(binEnv))),
+			Commit:     commit,
+			SourceTree: requireSourceTree(t, treeEnv, label),
 		}
 	}
 
 	switch mode {
 	case idRefModeWarningOnly:
-		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv)
+		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv, idRefWarningTreeEnv)
 	case idRefModeProduction:
-		in.Head = loadRole("P", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv)
-		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv)
-		in.WarningSeedAPIHost = loadSeedBuild("warning-stage fixture seeder", idRefWAPIHostBinEnv, idRefWarningCommitEnv)
-		in.HistoricalBaseSeed = loadRole("HISTORICAL-BASE-SEED", idRefHistoricalBaseSeedBinEnv, idRefHistoricalBaseSeedCommitEnv, idRefHistoricalBaseSeedCLIEnv, idRefHistoricalBaseSeedListenerBinEnv, "")
-		in.HistoricalWarningSeed = loadRole("HISTORICAL-WARNING-SEED", idRefHistoricalWarningSeedBinEnv, idRefHistoricalWarningSeedCommitEnv, idRefHistoricalWarningSeedCLIEnv, idRefHistoricalWarningSeedListenerEnv, "")
+		in.Head = loadRole("P", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv, idRefHeadTreeEnv)
+		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv, idRefPreStageSeedTreeEnv)
+		in.WarningSeedAPIHost = loadSeedBuild("warning-stage fixture seeder", idRefWAPIHostBinEnv, idRefWarningCommitEnv, idRefWarningTreeEnv)
+		in.HistoricalBaseSeed = loadRole("HISTORICAL-BASE-SEED", idRefHistoricalBaseSeedBinEnv, idRefHistoricalBaseSeedCommitEnv, idRefHistoricalBaseSeedCLIEnv, idRefHistoricalBaseSeedListenerBinEnv, "", idRefHistoricalBaseSeedTreeEnv)
+		in.HistoricalWarningSeed = loadRole("HISTORICAL-WARNING-SEED", idRefHistoricalWarningSeedBinEnv, idRefHistoricalWarningSeedCommitEnv, idRefHistoricalWarningSeedCLIEnv, idRefHistoricalWarningSeedListenerEnv, "", idRefHistoricalWarningSeedTreeEnv)
 	case idRefModeComplete:
-		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv)
-		in.Base = loadRole("B", idRefBaseBinEnv, idRefBaseCommitEnv, idRefBaseCLIEnv, idRefBaseListenerBinEnv, idRefBAPIHostBinEnv)
-		in.Head = loadRole("H", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv)
-		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv)
-		in.WarningSeedAPIHost = identifierSeedBuildInput{Bin: in.Warning.APIHostBin, Commit: in.Warning.DispatchCommit}
+		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv, idRefWarningTreeEnv)
+		in.Base = loadRole("B", idRefBaseBinEnv, idRefBaseCommitEnv, idRefBaseCLIEnv, idRefBaseListenerBinEnv, idRefBAPIHostBinEnv, idRefBaseTreeEnv)
+		in.Head = loadRole("H", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv, idRefHeadTreeEnv)
+		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv, idRefPreStageSeedTreeEnv)
+		in.WarningSeedAPIHost = identifierSeedBuildInput{Bin: in.Warning.APIHostBin, Commit: in.Warning.DispatchCommit, SourceTree: in.Warning.SourceTree}
 		in.HistoricalBaseSeed = in.Base
 		in.HistoricalWarningSeed = in.Warning
 	}

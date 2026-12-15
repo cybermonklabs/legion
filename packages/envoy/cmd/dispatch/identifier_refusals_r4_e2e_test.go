@@ -221,7 +221,7 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 					if spec.Class == formClassCompat {
 						before = captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)
 					}
-					defaulted := identifierDefaulted(t, stack.Pool, stack.Input.DispatchCommit)
+					defaulted := identifierDefaulted(t, stack.Pool, stack.Input.SourceTree)
 					window := beginR4Window(t, stack.Pool, "B main-control "+id+"/"+form)
 					ans, _, logLines := stack.sendBuilt(t, req)
 					delta := window.end(t)

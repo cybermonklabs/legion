@@ -140,8 +140,9 @@ func r4PreparedArchFailPrior(name, raw string) *string {
 }
 
 // r4PreparedArchFailSuppressed names the cases where B appends a sync_failed event for source A
-// that H does not: H judges a change on the LF view of the prior (spec v9 P12), and these priors
-// differ from B's new text only where that view writes a lone CR as LF.
+// that H does not (P12): H records a failure only where its text, each lone CR written as LF as H
+// stores it (architecture/importer.go recordFailure, :906 at H), differs from the prior, and these
+// priors differ from B's new text only where a lone CR is written as LF.
 func r4PreparedArchFailSuppressed(name string) bool {
 	return name == "cr-lf-equivalent" || name == "other-source-event"
 }
