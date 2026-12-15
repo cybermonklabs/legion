@@ -2145,12 +2145,13 @@ type Machine struct {
 	// refusedEarly is an unawaited refusal of the send in flight, by its request id, that reached
 	// the machine before the send's outcome did (fence, sending.request). The outcome comes from the
 	// send's goroutine after a store write, and the refusal from the stream's queue, so either can
-	// be first; before its outcome the send is no held prompt and has set no read mark, and the
-	// fence would drop a refusal of it. The row that decides the outcome reads it once decided, as
-	// though it came then (acked, ackedInTurn, refused: takeRefusedEarly, readRefusedEarly). An
-	// outcome no row decides — dropped at the fence, or ignored by a claim with no process to
-	// prompt — leaves it unread, and a new send, a let-go and a rebuild forget it, as they do
-	// heldSend. It is memory only.
+	// be first; before its outcome the send is no held prompt and has set no read mark, so the fence
+	// would drop a refusal of it, or admit it only to clear an earlier mark under the same id. The
+	// fence keeps it before any other check, and the row that decides the outcome reads it once
+	// decided, as though it came then (acked, ackedInTurn, refused: takeRefusedEarly,
+	// readRefusedEarly). An outcome no row decides — dropped at the fence, or ignored by a claim
+	// with no process to prompt — leaves it unread, and a new send, a let-go and a rebuild forget
+	// it, as they do heldSend. It is memory only.
 	refusedEarly *StreamLateRefusal
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
 	// it the store did not take (saved), a row a rotation the daemon never heard of left under
@@ -4402,25 +4403,29 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamLateRefusal:
+		// An unawaited refusal of the send still in flight, by its request id, is kept for that
+		// send's outcome to read (Machine.refusedEarly), whatever else would admit or drop it: it
+		// came first, and only the outcome says whether the send is the task's held prompt, whose
+		// refusal this is, or an acknowledged prompt, whose read mark it clears. The outcome's row
+		// reads it through this fence again (readRefusedEarly), with no send in flight. Admitted
+		// here as the refusal of the prompt that set the mark, it was used up clearing that mark, and
+		// the outcome then kept the prompt as held.
+		if send := m.send; ev.Unawaited && ev.SendID != "" && send != nil && send.request == ev.SendID {
+			early := ev
+			m.refusedEarly = &early
+			m.log.Info("supervise: a refusal of the send in flight came before the send's outcome; the outcome reads it",
+				"delivery", ev.DeliveryID, "send", ev.SendID, "outcome", string(ev.Outcome))
+			return false, nil
+		}
 		// A refusal naming the prompt that set the mark always reaches the table. One naming the
 		// pending id, or a prompt of the pending task still outstanding, does when it answers no
 		// earlier send (answersEarlierSend): a refusal of its connection's acknowledged prompt, or
 		// of the task's held prompt, which is outstanding. So does one that takes back a task a
 		// turn not its own confirmed (takesBackConfirmed). Any other unawaited refusal answers an
-		// earlier send, and the pending id may be the one its connection re-sent. An unawaited
-		// refusal of the send still in flight, by its request id, is kept instead, for that send's
-		// outcome to read (Machine.refusedEarly): it came first, and only the outcome says whether
-		// the send is the task's held prompt, whose refusal this is.
+		// earlier send, and the pending id may be the one its connection re-sent.
 		named := pending != nil && pending.MarkedBy == ev.DeliveryID
 		pendingNamed := pending != nil && (pending.ID == ev.DeliveryID || m.outstandingPrompt(ev.DeliveryID)) && !m.answersEarlierSend(ev)
 		if pending == nil || !(named || pendingNamed || m.takesBackConfirmed(ev)) {
-			if send := m.send; ev.Unawaited && ev.SendID != "" && send != nil && send.request == ev.SendID {
-				early := ev
-				m.refusedEarly = &early
-				m.log.Info("supervise: a refusal of the send in flight came before the send's outcome; the outcome reads it",
-					"delivery", ev.DeliveryID, "send", ev.SendID, "outcome", string(ev.Outcome))
-				return false, nil
-			}
 			m.dropStale("StreamLateRefusal", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}

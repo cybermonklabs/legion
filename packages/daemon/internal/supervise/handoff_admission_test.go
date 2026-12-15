@@ -312,7 +312,12 @@ func TestARefusalOfThePromptTheHandoffHeldTakesTheTaskBackAtOnce(t *testing.T) {
 // refusal the fence dropped for coming first would leave the task to the wait for the held
 // prompt's turn, which sends it again under the refused prompt's id. A refusal read while the
 // machine's compaction still runs finds the claim working, so it is the agent's busy answer
-// whatever its code (agentRefusalOutcome), and charged nothing, in either order.
+// whatever its code (agentRefusalOutcome), and charged nothing, in either order. The row "marked"
+// has the task's read mark name its own id, as a restart's re-send of an acknowledged task under
+// that id leaves it (TestAReplayedRefusalLeavesTheReSendUnderItsIdUnanswered shows the re-send):
+// the fence would admit a refusal of that id as the one naming the mark, so a refusal of the send
+// in flight is kept before that check; admitted first, it was used up clearing the mark, and the
+// outcome then kept the prompt as held.
 func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -325,10 +330,13 @@ func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t 
 		// afterOutcome has the refusal come after the send's outcome: the order keepHeldPrompt
 		// already met.
 		afterOutcome bool
+		// marked has the task's read mark name the task's own id when the refusal comes.
+		marked bool
 	}{
 		{name: "busy, on the connection that sent it", outcome: runtime.OutcomeAgentBusy},
 		{name: "refused, replayed on a later connection", outcome: runtime.OutcomePromptRefused, later: 1},
 		{name: "refused, while the compaction runs", outcome: runtime.OutcomePromptRefused, compactionRuns: true},
+		{name: "busy, marked by the task's own id", outcome: runtime.OutcomeAgentBusy, marked: true},
 		{name: "busy, after the outcome", outcome: runtime.OutcomeAgentBusy, afterOutcome: true},
 		{name: "refused, after the outcome, while the compaction runs", outcome: runtime.OutcomePromptRefused,
 			compactionRuns: true, afterOutcome: true},
@@ -372,6 +380,11 @@ func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t 
 				endCompaction()
 			}
 			if !tc.afterOutcome {
+				if tc.marked {
+					h.m.mu.Lock()
+					h.m.claim.Pending.MarkedBy = sent
+					h.m.mu.Unlock()
+				}
 				refuse()
 				if c := h.claim(); c.Pending == nil || c.Pending.ID != sent {
 					t.Fatalf("with the send's outcome still to come the refusal left the claim holding %+v, want %s pending", c.Pending, sent)
