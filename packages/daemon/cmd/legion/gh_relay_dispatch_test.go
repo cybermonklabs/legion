@@ -472,7 +472,10 @@ func TestAnUnkeyedResendWhoseAnswerIsLostFailsItsCallAndHoldsNothing(t *testing.
 				t.Fatalf("the first run sent %d dispatches, want two: the keyed one and the agent's own", len(posts))
 			}
 			said := run.stdout + run.stderr
-			for _, want := range []string{"outcome is unknown", "a run may have started", "gh run list --workflow <w> --event workflow_dispatch", "Unexpected inputs provided", "request_id"} {
+			// The new read showed the workflow no longer takes the key, so the message tells the
+			// agent what the workflow would need to have its dispatches keyed.
+			for _, want := range []string{"outcome is unknown", "a run may have started", "gh run list --workflow <w> --event workflow_dispatch", "Unexpected inputs provided", "request_id",
+				"declare request_id in it as a string input"} {
 				if run.code == 0 || !strings.Contains(said, want) {
 					t.Fatalf("the dispatch whose resend has %s = exit %d, stdout %q, stderr %q; want a failure that says %q", name, run.code, run.stdout, run.stderr, want)
 				}
@@ -495,10 +498,12 @@ func TestAnUnkeyedResendWhoseAnswerIsLostFailsItsCallAndHoldsNothing(t *testing.
 }
 
 // A 422 to a keyed dispatch whose workflow the relay cannot read again may be the key's fault, so
-// the dispatch goes again without the key, and that send's lost answer fails the call as above.
-// The workflow still takes the key, so the next identical dispatch is keyed: it takes an id of its
-// own and goes out at once. A relay that left the refused attempt open would have that dispatch
-// look for a run of that id, which no send made, for up to 3 minutes before it went out.
+// the dispatch goes again without the key, and that send's lost answer fails the call as above. No
+// read showed the workflow without the key, so the message does not tell the agent to declare
+// request_id: the workflow may declare it already, and the 422 be the agent's own. The workflow
+// still takes the key, so the next identical dispatch is keyed: it takes an id of its own and goes
+// out at once. A relay that left the refused attempt open would have that dispatch look for a run
+// of that id, which no send made, for up to 3 minutes before it went out.
 func TestAnUnkeyedResendAfterAFailedReadHoldsNoKeyedDispatch(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -519,6 +524,9 @@ func TestAnUnkeyedResendAfterAFailedReadHoldsNoKeyedDispatch(t *testing.T) {
 	if posts := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath); len(posts) != 2 || run.code == 0 || !strings.Contains(run.stdout+run.stderr, "outcome is unknown") {
 		t.Fatalf("the first run sent %d dispatches and = exit %d, stderr %q; want the keyed one, the agent's own, and a failure that says the outcome is unknown",
 			len(posts), run.code, run.stderr)
+	}
+	if strings.Contains(run.stdout+run.stderr, "declare request_id") {
+		t.Fatalf("the first run's failure = %q; want no word on declaring request_id: no read showed the workflow without it", run.stderr)
 	}
 
 	next := ghRelayRun(t, env, args...)

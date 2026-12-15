@@ -259,10 +259,12 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	// send started no run, so the agent's own body goes once more, unkeyed, and gh reads GitHub's
 	// answer to it, or, where that answer is lost or a 5xx, the relay's own that its outcome is
 	// unknown, which carries the 422's message: its body is read for that, then closed.
-	if write.refusedForKey(response.StatusCode) && write.staleKey(r, upstream) {
-		refusal, _ := io.ReadAll(io.LimitReader(response.Body, ghRefusalBound))
-		response.Body.Close()
-		response = write.refused(r, upstream, refusal)
+	if write.refusedForKey(response.StatusCode) {
+		if stale, shown := write.staleKey(r, upstream); stale {
+			refusal, _ := io.ReadAll(io.LimitReader(response.Body, ghRefusalBound))
+			response.Body.Close()
+			response = write.refused(r, upstream, refusal, shown)
+		}
 	}
 	defer response.Body.Close()
 	ghRelayStripHopHeaders(response.Header)

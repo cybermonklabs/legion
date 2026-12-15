@@ -166,25 +166,25 @@ func (k *ghKeyedWrite) refusedForKey(status int) bool {
 	return k != nil && k.dispatch != nil && status == http.StatusUnprocessableEntity
 }
 
-// staleKey says whether a 422 to a keyed dispatch (refusedForKey) may be its key's fault. It drops
-// the kept read of the workflow and reads the workflow's file at the ref again (declares), which
-// keeps the new read. Where the workflow still takes the key, the 422 is the agent's own, and gh is
-// handed it as GitHub wrote it, with nothing sent again. Where the workflow no longer takes the
-// key, or the journal or the file cannot be read, the key may be the fault, and the dispatch goes
-// again without it (refused).
-func (k *ghKeyedWrite) staleKey(r *ghRelay, upstream *http.Request) bool {
+// staleKey says whether a 422 to a keyed dispatch (refusedForKey) may be its key's fault, and
+// whether a read showed it is (shown). It drops the kept read of the workflow and reads the
+// workflow's file at the ref again (declares), which keeps the new read. Where the workflow still
+// takes the key, the 422 is the agent's own, and gh is handed it as GitHub wrote it, with nothing
+// sent again. Where the workflow no longer takes the key, shown, or the journal or the file cannot
+// be read, the key may be the fault, and the dispatch goes again without it (refused).
+func (k *ghKeyedWrite) staleKey(r *ghRelay, upstream *http.Request) (stale, shown bool) {
 	if err := k.writes.update(upstream.Context(), false, func(journal *ghKeyedJournal, _ time.Time) {
 		delete(journal.Workflows, ghWorkflowKey(k.dispatch))
 	}); err != nil {
 		fmt.Fprintf(r.owner.stderr, "legion gh: could not drop the kept read of the workflow, so the refused dispatch is sent again without its key: %v\n", err)
-		return true
+		return true, false
 	}
 	declared, err := k.writes.declares(r, upstream, k.dispatch)
 	if err != nil {
 		fmt.Fprintf(r.owner.stderr, "legion gh: could not read whether the workflow still takes a request_id, so the refused dispatch is sent again without it: %v\n", err)
-		return true
+		return true, false
 	}
-	return !declared
+	return !declared, !declared
 }
 
 // refused answers a 422 to a keyed dispatch whose key may be its fault (staleKey), whose send
@@ -194,8 +194,9 @@ func (k *ghKeyedWrite) staleKey(r *ghRelay, upstream *http.Request) bool {
 // fault. That send carries no request_id, so no look could tell its run from another agent's.
 // Where its answer is lost, or GitHub answers it with a 5xx, its outcome is unknown, and gh is told
 // so (ghUnknownDispatch), never handed a 422 that may name an input the agent never wrote, or a run
-// that may be another agent's. refusal is the 422's body.
-func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request, refusal []byte) *http.Response {
+// that may be another agent's. refusal is the 422's body, and shown says a read showed the workflow
+// no longer takes the key (staleKey).
+func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request, refusal []byte, shown bool) *http.Response {
 	k.answered(upstream.Context(), http.StatusUnprocessableEntity)
 	request, err := http.NewRequestWithContext(upstream.Context(), http.MethodPost, upstream.URL.String(), bytes.NewReader(k.original))
 	if err != nil {
@@ -210,10 +211,10 @@ func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request, refusal []byt
 	switch {
 	case err != nil:
 		r.failed(request, err)
-		return ghUnknownDispatch(refusal, http.StatusBadGateway, "that send's answer was lost")
+		return ghUnknownDispatch(refusal, http.StatusBadGateway, "that send's answer was lost", shown)
 	case response.StatusCode >= http.StatusInternalServerError:
 		response.Body.Close()
-		return ghUnknownDispatch(refusal, response.StatusCode, "GitHub answered that send with "+strconv.Itoa(response.StatusCode))
+		return ghUnknownDispatch(refusal, response.StatusCode, "GitHub answered that send with "+strconv.Itoa(response.StatusCode), shown)
 	}
 	return response
 }
@@ -225,22 +226,30 @@ const ghRefusalBound = 64 << 10
 // relay does not have: GitHub's message in the 422, then what became of the send again.
 const ghUnknownDispatchText = "legion gh: GitHub refused this dispatch with 422 (%s), where the relay had added a request_id input, " +
 	"so the relay sent it again as written, without request_id, and %s. Its outcome is unknown: a run may have started. " +
-	"Check gh run list --workflow <w> --event workflow_dispatch, with <w> the workflow you dispatched, before you dispatch it again. " +
-	"To have this workflow's dispatches keyed, declare request_id in it as a string input and carry inputs.request_id in its run-name."
+	"Check gh run list --workflow <w> --event workflow_dispatch, with <w> the workflow you dispatched, before you dispatch it again."
+
+// ghUnknownDispatchKeyed ends ghUnknownDispatchText where a read showed the workflow no longer takes
+// the key: what it would need to have its dispatches keyed. Where the read failed, the workflow may
+// take the key already, and the 422 be the agent's own, so the message says nothing of it.
+const ghUnknownDispatchKeyed = " To have this workflow's dispatches keyed, declare request_id in it as a string input and carry inputs.request_id in its run-name."
 
 // ghUnknownDispatch is gh's answer to a dispatch the relay sent again without its key and has no
 // answer for (refused): status, and a JSON message that says the outcome is unknown, where to look,
-// and GitHub's own message in refusal, the 422, which names the request_id input the workflow
-// would need. It names the workflow by its place, as legion gh prints no value a person gave it
-// (ghroute.Shown).
-func ghUnknownDispatch(refusal []byte, status int, what string) *http.Response {
+// and GitHub's own message in refusal, the 422, and, where shown, what the workflow would need to
+// have its dispatches keyed (ghUnknownDispatchKeyed). It names the workflow by its place, as legion
+// gh prints no value a person gave it (ghroute.Shown).
+func ghUnknownDispatch(refusal []byte, status int, what string, shown bool) *http.Response {
 	var refused struct {
 		Message string `json:"message"`
 	}
 	if json.Unmarshal(refusal, &refused) != nil || refused.Message == "" {
 		refused.Message = "GitHub gave no message"
 	}
-	body, _ := json.Marshal(map[string]string{"message": fmt.Sprintf(ghUnknownDispatchText, refused.Message, what)})
+	message := fmt.Sprintf(ghUnknownDispatchText, refused.Message, what)
+	if shown {
+		message += ghUnknownDispatchKeyed
+	}
+	body, _ := json.Marshal(map[string]string{"message": message})
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json; charset=utf-8"}},
 		ContentLength: int64(len(body)), Body: io.NopCloser(bytes.NewReader(body))}
 }
