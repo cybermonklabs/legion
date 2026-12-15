@@ -1079,18 +1079,19 @@ func (s *server) attachAskDocumentArtifacts(ctx context.Context, eventPayloads [
 	return nil
 }
 
-// namedRow is the kind of row an event's payload names besides the event's own owner, which
-// leaveOutHiddenNames reads: an issue by its key, and an ask or a document by its id.
+// namedRow is the kind of row an event names besides the event's own owner, which
+// leaveOutHiddenNames reads: an issue by its key, and an ask, a document or a session by its id.
 type namedRow int
 
 const (
 	namedIssueKey namedRow = iota
 	namedAskID
 	namedDocumentID
+	namedSession
 )
 
 // rowNames is a set of names of each kind of row (namedRow).
-type rowNames [3]map[string]bool
+type rowNames [4]map[string]bool
 
 // eventIssueKeyFields are the payload fields whose value is one issue's key: an issue's parent and
 // the issue its resolved priority comes from (model.Issue), a child's key on its parent's child.*
@@ -1103,9 +1104,10 @@ var eventIssueKeyFields = []string{"parent", "priority_from", "child_key", "from
 // blocked_by and needs, and its parent chain (ancestors).
 var eventIssueKeyListFields = []string{"blocked_by", "needs", "ancestors"}
 
-// eventNamingKeys are the keys of every payload field leaveOutNames reads, as both spellings of a
-// payload write a key (the database's and encoding/json's): its name in quotes and the colon. A
-// payload that holds none of them names no row a read could leave out, and is not decoded.
+// eventNamingKeys are the keys of every payload field leaveOutNames reads of an issue, an ask or a
+// document, as both spellings of a payload write a key (the database's and encoding/json's): its
+// name in quotes and the colon. A payload that holds none of them and no sessionMark names no row a
+// read could leave out, and is not decoded.
 var eventNamingKeys = func() [][]byte {
 	fields := slices.Concat(eventIssueKeyFields, eventIssueKeyListFields,
 		[]string{"forced", model.ReferencesChangedKey, "anchor", "scope_artifact_id"})
@@ -1116,13 +1118,21 @@ var eventNamingKeys = func() [][]byte {
 	return keys
 }()
 
-// hiddenNodesStatement is which of the asks ($1) and the documents ($2), each named by its id as
-// text, the viewer bound at $3 does not see: an ask by the issue or the document that owns it
-// (access.OwnedRowClause over the owner it joins, ItemOwnerClause's rule), and a document by its
-// project or its conversation (access.DocumentClause). An id no row holds is none of them. Each id
-// is matched as text, through asks_id_text and artifacts_id_text, so an id in a payload that is no
-// uuid fails nothing. Every table is named by its schema, so a read at a cut reads them as they
-// stand now, as hiddenIssueKeys does.
+// sessionMark is the word every name of a session leaveOutSessions reads holds, in its field's name
+// or in its value (an actor's kind, a route's session:), so a payload that does not hold it names
+// no session.
+var sessionMark = []byte("session")
+
+// hiddenNodesStatement is which of the asks ($1), the documents ($2) and the sessions ($4), each
+// named by its id as text, the viewer bound at $3 does not see: an ask by the issue or the document
+// that owns it (access.OwnedRowClause over the owner it joins, ItemOwnerClause's rule), a document
+// by its project or its conversation (access.DocumentClause), and a session by
+// access.SessionClause. An ask or a document no row holds is none of them; a session that neither a
+// pair nor a listener record places is one while a project is private, since SessionClause then
+// passes it to no viewer but its own. Each ask and document id is matched as text, through
+// asks_id_text and artifacts_id_text, so an id in a payload that is no uuid fails nothing.
+// hiddenRowNames runs it with no cut, so a read at a cut reads each row as it stands now, as
+// hiddenIssueKeys does.
 var hiddenNodesStatement = `select 'ask', a.id::text from public.asks a
 		left join public.issues ask_issue on ask_issue.key = a.issue_key
 		left join public.artifacts ask_document on ask_document.id = a.artifact_id
@@ -1130,24 +1140,35 @@ var hiddenNodesStatement = `select 'ask', a.id::text from public.asks a
 	access.OwnedRowClause("coalesce(ask_issue.project_key, ask_document.project_key)", "ask_document.session_id", "$3") + `
 	union all
 	select 'document', d.id::text from public.artifacts d
-		where d.id::text = any($2::text[]) and not ` + access.DocumentClause("d", "$3")
+		where d.id::text = any($2::text[]) and not ` + access.DocumentClause("d", "$3") + `
+	union all
+	select 'session', named_session.id from unnest($4::text[]) as named_session (id)
+		where not ` + access.SessionClause("named_session.id", "$3")
 
-// leaveOutHiddenNames leaves out of the payload of each of events every name of a row viewer does
-// not see, for a handler that holds its rows to viewer (heldViewer). An event the caller sees can
-// name a row of a project it does not see: an issue's blocker, parent, child or ancestor, the
-// issue a check result or a pull request was recorded on, a node a write moved the references of
-// (model.ChangedReference), or the document an ask or a comment anchors. Each such name is left out
-// (leaveOutNames), and every other payload stays as the database returned it. Which rows hide is
-// read as it stands now, at a cut too (hiddenIssueKeys), and a name of no row hides nothing.
+// leaveOutHiddenNames leaves out of each of events every name of a row viewer does not see, for a
+// handler that holds its rows to viewer (heldViewer). An event the caller sees can name a row of a
+// project it does not see: an issue's blocker, parent, child or ancestor, the issue a check result
+// or a pull request was recorded on, a node a write moved the references of
+// (model.ChangedReference), or the document an ask or a comment anchors. It can also name a session
+// the caller may not see (access.SessionClause): as its own actor (leaveOutActorSession), or in its
+// payload as an author, a target, a delivery's recipient or a role's holder (leaveOutSessions).
+// Each such name is left out (leaveOutNames), and every other payload stays as the database
+// returned it. Which rows hide is read as it stands now, at a cut too (hiddenIssueKeys), and a name
+// of no issue, ask or document hides nothing.
 func (s *server) leaveOutHiddenNames(ctx context.Context, viewer model.Viewer, events []model.Event) error {
 	payloads := make([]map[string]any, len(events))
-	named := rowNames{{}, {}, {}}
+	named := rowNames{{}, {}, {}, {}}
+	collect := func(kind namedRow, name string) bool {
+		named[kind][name] = true
+		return false
+	}
 	for index := range events {
+		leaveOutActorSession(&events[index].Actor, func(id string) bool { return collect(namedSession, id) })
 		raw, ok := events[index].Payload.(json.RawMessage)
 		if !ok {
 			return fmt.Errorf("decode %s payload: expected raw JSON", events[index].Type)
 		}
-		if !slices.ContainsFunc(eventNamingKeys, func(key []byte) bool { return bytes.Contains(raw, key) }) {
+		if !bytes.Contains(raw, sessionMark) && !slices.ContainsFunc(eventNamingKeys, func(key []byte) bool { return bytes.Contains(raw, key) }) {
 			continue
 		}
 		// A number keeps the text it has, so a payload written again reads each one unchanged.
@@ -1158,20 +1179,19 @@ func (s *server) leaveOutHiddenNames(ctx context.Context, viewer model.Viewer, e
 			payloads[index] = nil
 			continue
 		}
-		leaveOutNames(payloads[index], func(kind namedRow, name string) bool {
-			named[kind][name] = true
-			return false
-		})
+		leaveOutNames(payloads[index], collect)
 	}
 	hidden, err := s.hiddenRowNames(ctx, viewer, named)
 	if err != nil {
 		return err
 	}
-	if len(hidden[namedIssueKey]) == 0 && len(hidden[namedAskID]) == 0 && len(hidden[namedDocumentID]) == 0 {
+	if !slices.ContainsFunc(hidden[:], func(names map[string]bool) bool { return len(names) > 0 }) {
 		return nil
 	}
+	hides := func(kind namedRow, name string) bool { return hidden[kind][name] }
 	for index, payload := range payloads {
-		if payload == nil || !leaveOutNames(payload, func(kind namedRow, name string) bool { return hidden[kind][name] }) {
+		leaveOutActorSession(&events[index].Actor, func(id string) bool { return hides(namedSession, id) })
+		if payload == nil || !leaveOutNames(payload, hides) {
 			continue
 		}
 		encoded, err := json.Marshal(payload)
@@ -1184,32 +1204,35 @@ func (s *server) leaveOutHiddenNames(ctx context.Context, viewer model.Viewer, e
 }
 
 // hiddenRowNames is each of named that names a row viewer does not see: an issue by its project
-// (hiddenIssueKeys), and an ask and a document in one statement (hiddenNodesStatement), which runs
-// only for a page that names one.
+// (hiddenIssueKeys), and an ask, a document and a session in one statement (hiddenNodesStatement),
+// which runs only for a page that names one.
 func (s *server) hiddenRowNames(ctx context.Context, viewer model.Viewer, named rowNames) (rowNames, error) {
 	issues, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, viewer, slices.Collect(maps.Keys(named[namedIssueKey])))
 	if err != nil {
 		return rowNames{}, err
 	}
-	hidden := rowNames{issues, {}, {}}
-	if len(named[namedAskID]) == 0 && len(named[namedDocumentID]) == 0 {
+	hidden := rowNames{issues, {}, {}, {}}
+	if len(named[namedAskID]) == 0 && len(named[namedDocumentID]) == 0 && len(named[namedSession]) == 0 {
 		return hidden, nil
 	}
 	rows, err := s.deps.Store.Pool.Query(asof.WithoutCut(ctx), hiddenNodesStatement, slices.Collect(maps.Keys(named[namedAskID])),
-		slices.Collect(maps.Keys(named[namedDocumentID])), access.VisibilityArgument(viewer))
+		slices.Collect(maps.Keys(named[namedDocumentID])), access.VisibilityArgument(viewer), slices.Collect(maps.Keys(named[namedSession])))
 	if err != nil {
-		return rowNames{}, fmt.Errorf("read which named asks and documents the caller does not see: %w", err)
+		return rowNames{}, fmt.Errorf("read which named asks, documents and sessions the caller does not see: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var kind, id string
 		if err := rows.Scan(&kind, &id); err != nil {
-			return rowNames{}, fmt.Errorf("read which named asks and documents the caller does not see: %w", err)
+			return rowNames{}, fmt.Errorf("read which named asks, documents and sessions the caller does not see: %w", err)
 		}
-		if kind == "ask" {
+		switch kind {
+		case "ask":
 			hidden[namedAskID][id] = true
-		} else {
+		case "document":
 			hidden[namedDocumentID][id] = true
+		default:
+			hidden[namedSession][id] = true
 		}
 	}
 	return hidden, rows.Err()
@@ -1221,7 +1244,8 @@ func (s *server) hiddenRowNames(ctx context.Context, viewer model.Viewer, named 
 // A list of keys (eventIssueKeyListFields, a forced create's past) and references_changed keep
 // every other entry. An anchor on a hidden document reads null, with no anchor_artifact, since its
 // quote is that document's text, and an ask's scope_artifact_id, absent from a payload of no
-// document, is left out. It reports whether it left out any.
+// document, is left out. So is every name of a session, at any depth (leaveOutSessions). It reports
+// whether it left out any.
 func leaveOutNames(payload map[string]any, hides func(kind namedRow, name string) bool) bool {
 	names := func(kind namedRow, value any) bool {
 		name, ok := value.(string)
@@ -1265,7 +1289,7 @@ func leaveOutNames(payload map[string]any, hides func(kind namedRow, name string
 		delete(payload, "scope_artifact_id")
 		left = true
 	}
-	return left
+	return leaveOutSessions(payload, func(id string) bool { return hides(namedSession, id) }) || left
 }
 
 // changedReferenceHides reports whether the references_changed entry value names a row names
@@ -1310,6 +1334,126 @@ func withoutHiddenValues(values []any, hidden func(any) bool) ([]any, bool) {
 		return values, false
 	}
 	return kept, true
+}
+
+// hiddenSessionActor is the actor an answer gives in place of a session its caller may not see: a
+// session with no id. It keeps the actor's shape, the one a personal token's actor already has
+// (personalTokenActor), where a null would not: an event's actor and a post's author are never
+// null, and a null deleted_by or resolved_by would say that nobody acted.
+var hiddenSessionActor = model.Actor{Kind: "session"}
+
+// leaveOutActorSession passes hides the session actor is and the one its act names, and leaves out
+// each one hides answers true for: a session actor reads as hiddenSessionActor, and an act names no
+// session and proves none.
+func leaveOutActorSession(actor *model.Actor, hides func(id string) bool) {
+	if actor.Kind == "session" && actor.ID != "" && hides(actor.ID) {
+		*actor = hiddenSessionActor
+		return
+	}
+	if actor.Act != nil && actor.Act.Session != "" && hides(actor.Act.Session) {
+		actor.Act.Session, actor.Act.SessionProven = "", false
+	}
+}
+
+// leaveOutSessions passes hides the id of every session object names, at any depth, and leaves out
+// each one hides answers true for. A field's name says how it names a session: an actor (kind
+// session) by its id and its act by act.session, a field whose name ends in session or session_id
+// by an id, one whose name ends in route or target by a route (session:<id>), and a list whose name
+// ends in sessions or targets by ids or by routes. Such an actor keeps its shape with no id
+// (hiddenSessionActor), an act names no session and proves none, and a field reads null. A list
+// leaves out each entry that names the session (sessionEntryHides): an id, a route, an actor, or a
+// record of the session, a delivery attempt, a mention, a follower or a role holder. An object
+// whose own session_id or target names the session is such a record as a whole, a receipt or a
+// follow, so its title and its error, the listener's name for the session and its reason, which
+// can spell the session's id, read null too. It reports whether it left out any.
+func leaveOutSessions(object map[string]any, hides func(id string) bool) bool {
+	left, record := false, false
+	for key, value := range object {
+		switch value := value.(type) {
+		case string:
+			if sessionFieldHides(key, value, hides) {
+				object[key], left = nil, true
+				record = record || key == "session_id" || key == "target"
+			}
+		case map[string]any:
+			switch {
+			case sessionActorHides(value, hides):
+				object[key], left = map[string]any{"kind": hiddenSessionActor.Kind, "id": hiddenSessionActor.ID}, true
+			case key == "act":
+				if session, ok := value["session"].(string); ok && session != "" && hides(session) {
+					delete(value, "session")
+					delete(value, "session_proven")
+					left = true
+				}
+			default:
+				left = leaveOutSessions(value, hides) || left
+			}
+		case []any:
+			kept, dropped := withoutHiddenValues(value, func(entry any) bool { return sessionEntryHides(key, entry, hides) })
+			if dropped {
+				object[key], left = kept, true
+			}
+			for _, entry := range kept {
+				if entry, ok := entry.(map[string]any); ok {
+					left = leaveOutSessions(entry, hides) || left
+				}
+			}
+		}
+	}
+	if record {
+		for _, field := range [...]string{"title", "error"} {
+			if _, carried := object[field]; carried {
+				object[field] = nil
+			}
+		}
+	}
+	return left
+}
+
+// sessionFieldHides reports whether the field key, holding value, names a session hides answers
+// true for: a field whose name ends in session or session_id by its id, and one whose name ends in
+// route or target by a route that is session:<id>. An empty id names no session.
+func sessionFieldHides(key, value string, hides func(id string) bool) bool {
+	switch {
+	case strings.HasSuffix(key, "session"), strings.HasSuffix(key, "session_id"):
+		return value != "" && hides(value)
+	case strings.HasSuffix(key, "route"), strings.HasSuffix(key, "target"):
+		id, ok := strings.CutPrefix(value, "session:")
+		return ok && id != "" && hides(id)
+	}
+	return false
+}
+
+// sessionEntryHides reports whether entry, of the list named key, names a session hides answers
+// true for: an id in a list whose name ends in sessions, a route in one whose name ends in targets,
+// an actor that is the session, or a record whose own session, session_id or target names it. It
+// asks hides of each name the entry holds, whatever the one before it answered.
+func sessionEntryHides(key string, entry any, hides func(id string) bool) bool {
+	switch entry := entry.(type) {
+	case string:
+		switch {
+		case strings.HasSuffix(key, "sessions"):
+			return sessionFieldHides("session", entry, hides)
+		case strings.HasSuffix(key, "targets"):
+			return sessionFieldHides("target", entry, hides)
+		}
+	case map[string]any:
+		hidden := sessionActorHides(entry, hides)
+		for _, field := range [...]string{"session", "session_id", "target"} {
+			if value, ok := entry[field].(string); ok {
+				hidden = sessionFieldHides(field, value, hides) || hidden
+			}
+		}
+		return hidden
+	}
+	return false
+}
+
+// sessionActorHides reports whether value is an actor that is a session (kind session) hides
+// answers true for.
+func sessionActorHides(value map[string]any, hides func(id string) bool) bool {
+	id, ok := value["id"].(string)
+	return value["kind"] == "session" && ok && id != "" && hides(id)
 }
 
 func parseNonNegativeInt(raw, field string) (int64, error) {

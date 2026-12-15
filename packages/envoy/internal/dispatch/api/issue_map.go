@@ -117,7 +117,8 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 // Materialize the reads before returning so layout and response writes hold no connection. Where
 // sees is not nil, the viewer of a caller that does not see every row, the walk takes the issues of
 // the projects it sees alone (issueMapWalkHeldStatement), and the map leaves out every link to an
-// issue sees does not see and the key of each such issue a card's priority comes from.
+// issue sees does not see, and each card's priority that comes from such an issue with that
+// issue's key (keptPriority), before the layout orders the cards by it.
 func (s *server) readIssueMap(ctx context.Context, key string, sees *model.Viewer) (issueMapRows, error) {
 	pool := s.deps.Store.Pool
 	// Keep the walk, inherited priorities and blockers in one snapshot: a concurrent reparent
@@ -213,7 +214,7 @@ func (s *server) readIssueMap(ctx context.Context, key string, sees *model.Viewe
 	if sees != nil {
 		named := slices.Collect(maps.Keys(outsideKeys))
 		for index := range nodes {
-			named = namedKeys(named, nodes[index].PriorityFrom)
+			named = withNamedKeys(named, nodes[index].PriorityFrom)
 		}
 		hidden, err := hiddenIssueKeys(ctx, tx, *sees, named)
 		if err != nil {
@@ -221,7 +222,8 @@ func (s *server) readIssueMap(ctx context.Context, key string, sees *model.Viewe
 		}
 		links = slices.DeleteFunc(links, func(link issueMapLink) bool { return hidden[link.Target] })
 		for index := range nodes {
-			nodes[index].PriorityFrom = keptKey(nodes[index].PriorityFrom, hidden)
+			node := &nodes[index]
+			node.ResolvedPriority, node.PriorityFrom = keptPriority(node.ResolvedPriority, node.PriorityFrom, hidden)
 		}
 		for hiddenKey := range hidden {
 			delete(outsideKeys, hiddenKey)

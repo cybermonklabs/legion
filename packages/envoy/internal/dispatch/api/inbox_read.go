@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"errors"
 	"context"
 	"fmt"
 	"maps"
@@ -72,6 +73,13 @@ import (
 // at INFRA-450's a14 seed is 101,540 rows read to mark 1,300. The owners are a term of their own
 // (`owned`), so the walk's `subjects` and the answer read them once.
 func inboxReplyMatchQuery(source, mark string) string {
+	return inboxReplyMatchQueryResolving(source, mark, refs.IssuePriorityResolved)
+}
+
+// inboxReplyMatchQueryResolving is inboxReplyMatchQuery narrowing by resolved, the priority each
+// thread's issue resolves to over refs.IssuePriorityJoinOn: refs.IssuePriorityResolved, or the one
+// a caller that does not see every row sees it resolve to (inboxReplyMatchHeld).
+func inboxReplyMatchQueryResolving(source, mark, resolved string) string {
 	return `
 	with recursive matched as materialized (
 		select u.thread_id, u.` + mark + `
@@ -98,8 +106,8 @@ func inboxReplyMatchQuery(source, mark string) string {
 	select o.thread_id::text, o.issue_key, o.artifact_id::text, o.version
 	from owned o
 	` + refs.IssuePriorityJoinOn("o.issue_key") + `
-	where $5::int[] is null or ` + refs.IssuePriorityResolved + ` = any($5::int[])
-	   or ($6::boolean and ` + refs.IssuePriorityResolved + ` is null)
+	where $5::int[] is null or ` + resolved + ` = any($5::int[])
+	   or ($6::boolean and ` + resolved + ` is null)
 	order by o.thread_id`
 }
 
@@ -107,6 +115,27 @@ func inboxReplyMatchQuery(source, mark string) string {
 // (myRepliesUnread, read through user_threads_unread) whose newest reply is at or before the read
 // mark.
 var inboxReadReplyThreads = inboxReplyMatchQuery(myRepliesUnread, "replied_at")
+
+// inboxReplyMatchHeld is the form of each read of the threads a filtered request matches that a
+// caller that does not see every row runs, keyed by the read every other caller runs: the
+// mark-all's (inboxReadReplyThreads), the dismissal's and the restore's (inboxDismissReplyThreads,
+// inboxRestoreReplyThreads, api/inbox_dismiss.go). Each narrows by the priority the caller sees
+// each thread's issue resolve to (issuePrioritySeenBy), none where it comes from an issue the
+// caller does not see, which is the priority the Inbox shows the caller the row at
+// (myRepliesHidePriorities), so a narrowing to a priority reaches the rows shown under it and no
+// other. The viewer is bound at inboxReplyMatchViewer, which inboxReplyRowsSeen appends.
+var inboxReplyMatchHeld = map[string]string{
+	inboxReadReplyThreads:    inboxReplyMatchQueryResolving(myRepliesUnread, "replied_at", inboxReplyMatchSeen),
+	inboxDismissReplyThreads: inboxReplyMatchQueryResolving(myRepliesInbox, "replied_at", inboxReplyMatchSeen),
+	inboxRestoreReplyThreads: inboxReplyMatchQueryResolving(myRepliesDismissed, "dismissed_at", inboxReplyMatchSeen),
+}
+
+// inboxReplyMatchViewer is the parameter inboxReplyRowsSeen binds the viewer at in a read
+// readInboxReadThreads makes: the one after its eight arguments. inboxReplyMatchSeen is the
+// priority a thread's issue resolves to for that viewer.
+const inboxReplyMatchViewer = "$9"
+
+var inboxReplyMatchSeen, _ = issuePrioritySeenBy(inboxReplyMatchViewer)
 
 // inboxAgentRootsQuery builds the Agent read both write routes make over one state's roots: each
 // root the request changes, its session - which one event names - the replies a write that
@@ -622,13 +651,22 @@ func (s *server) commitInboxMarks(
 // read_through, the dismiss route with its plan's two and dismiss_through
 // (readInboxDismissThreads, api/inbox_dismiss.go) - which is why the two statements and the mark
 // are given to it rather than named in it. The mark is bound rather than read here, so it is
-// whatever the caller binds its own text as: the mark-all's string, the dismissal's *string.
+// whatever the caller binds its own text as: the mark-all's string, the dismissal's *string. A
+// caller that does not see every row reads the Reply threads by the statement's held form
+// (inboxReplyMatchHeld).
 func readInboxReadThreads(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, login string,
 	replyThreads, agentThreads string, mark any, scope inboxReadScope,
 ) (inboxReadThreads, error) {
 	read := newInboxReadThreads()
 	if scope.wantsReplyThreads() {
+		if viewerHidesRows(ctx) {
+			held, known := inboxReplyMatchHeld[replyThreads]
+			if !known {
+				return read, errors.New("read the inbox's threads: the statement has no form for a caller that does not see every row")
+			}
+			replyThreads = held
+		}
 		if err := readInboxReplyRows(ctx, tx, &read, replyThreads,
 			login, scope.issue, scope.artifact, mark,
 			scope.priorities, scope.priorityNone, scope.projects, scope.types); err != nil {
