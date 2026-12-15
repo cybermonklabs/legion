@@ -447,18 +447,23 @@ func TestTheStalePluginPassNamesWhatItPosted(t *testing.T) {
 type stalePosts struct {
 	mu       sync.Mutex
 	triggers map[claim.Token][]string
+	// hold, where set, keeps each StalePlugin event from its machine until the test closes it.
+	hold chan struct{}
 }
 
 // note is the feeds' hook (podUpdateRigOptions.beforeDecision): it keeps the trigger of each
-// StalePlugin event and passes over every other event.
+// StalePlugin event, waits for hold where it is set, and passes over every other event.
 func (p *stalePosts) note(token claim.Token, ev supervise.Event) {
 	stale, ok := ev.(supervise.StalePlugin)
 	if !ok {
 		return
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.triggers[token] = append(p.triggers[token], stale.Trigger)
+	p.mu.Unlock()
+	if p.hold != nil {
+		<-p.hold
+	}
 }
 
 // of is the trigger of each StalePlugin event token's feed took, in order.
@@ -472,18 +477,24 @@ func (p *stalePosts) of(token claim.Token) []string {
 // lane takes the claim by the lane's own rule (raiseStaleRefresh, staleForTheLane). A reviewer and
 // an implementer in an issue pod each send the settled report between turns through the activity
 // route: it is written and answered 204, and each machine is posted one StalePlugin with the
-// trigger `activity` and relaunched once, at the next generation.
+// trigger `activity` and relaunched once, at the next generation. The relaunch's launch write
+// clears the report, so the raised refresh is held from the machine until the row is read.
 func TestASettledReportRaisesTheRefreshOfAWorkerTheLaneTakes(t *testing.T) {
 	t.Parallel()
 	const secret = "the-stale-worker-secret"
 	for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleImplementer} {
 		t.Run(string(role), func(t *testing.T) {
 			t.Parallel()
-			posts := &stalePosts{triggers: map[claim.Token][]string{}}
+			posts := &stalePosts{triggers: map[claim.Token][]string{}, hold: make(chan struct{})}
+			var released sync.Once
+			release := func() { released.Do(func() { close(posts.hold) }) }
 			rig := newPodUpdateRigWith(t, podUpdateRigOptions{
 				beforeDecision: posts.note,
 			}, podUpdateRole{role: role, state: supervise.StateIdle, session: true, inPod: true,
 				contract: api.DaemonAPIVersion() - 1, secret: secret})
+			// Registered after the rig's own cleanups, so it runs before them: a feed held here
+			// would otherwise keep the rig from stopping when the test ends early.
+			t.Cleanup(release)
 			token := rig.tokens[role]
 			handler := api.NewServer("127.0.0.1", 0, api.Options{
 				Supervisor: rig.sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
@@ -506,6 +517,7 @@ func TestASettledReportRaisesTheRefreshOfAWorkerTheLaneTakes(t *testing.T) {
 			if report, held, err := rig.st.ClaimActivity(rig.ctx, token, 1); err != nil || !held || !report.At.Equal(settled.At) || report.Background {
 				t.Fatalf("the %s's row holds the report %+v (held %v, %v), want the settled one read at %s", role, report, held, err, settled.At)
 			}
+			release()
 			// Whatever the report raised was posted before its 204, so the mark goes behind it.
 			rig.awaitPosted(role)
 
