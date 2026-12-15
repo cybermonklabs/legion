@@ -2,7 +2,8 @@ kind: Changed
 body: |-
   Dispatch's refusals, log lines and newly recorded diagnostics no longer print an identifier
   that holds a lone carriage return: such a value shows as `a value that holds a lone carriage
-  return`, a request or workflow path as `a path that holds a lone carriage return`, and an
+  return`, a request or workflow path as `a path that holds a lone carriage return` (the access
+  log, its member lines included, names the route's pattern in its place), and an
   approval request's question as `a question that holds a lone carriage return`. A refusal an
   `Idempotency-Key` stored under an earlier build is delivered again with the same words, its
   status, code, headers and other members as stored and its stored answer unchanged; a `claim`,
