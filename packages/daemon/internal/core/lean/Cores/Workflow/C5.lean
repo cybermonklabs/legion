@@ -1,5 +1,6 @@
 import Cores.Workflow.C5Frames
 import Cores.Workflow.C5Reach
+import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.PullRequestMergeWitness
 
 /-!
@@ -33,10 +34,12 @@ and every event:
   kind `step` names a task owed before the step or by an owe effect in it, by `Core.TaskStopped` where
   the step stops that task, or by `Core.EntrySuperseded` where the step owes the task's place and role
   again or holds its start (`await_agent`), asks it to rejoin, takes its merge, or enters a merge place
-  after the pull request merged into the issue base. A `Moot` of kind `start` names an open start
+  after the pull request merged into the issue base; a merge cause holds only where the event entered
+  that task at that place (`MergeEntered`). A `Moot` of kind `start` names an open start
   (`NamesStart`) that the event withdraws (`StartWithdrawn`): a withdrawal of the start's generation by
-  its word, an agent-available fact of the state's generation that finds the start stale (`StaleBy`),
-  or a stop or new entry of its task, by `RunEnd` where the start is of a prior generation.
+  its word, an agent-available fact of the state's generation that finds the start stale by that word
+  (`staleWait`, the rule `AgentWaitRules` shares with `Proofs.lean`), or a stop or new entry of its task,
+  by `RunEnd` where the start is of a prior generation.
 - (d) `work_point_closes_nothing`: the work point of a step's delivery or of a notice changes nothing
   and emits nothing; the work point of a held start closes only that start, `started`.
 
@@ -176,41 +179,15 @@ def TaskWithdrawnBy (s : State) (e : Event) (effs : List Effect) (task : String)
       (∃ g ∈ effs, g.kind = EffectStop ∧ g.notice.kind = NoticeTaskStopped ∧ g.notice.task = task) ∨
     by_ = Core.EntrySuperseded ∧ EnteredAgain s e effs task
 
-/-- Task `t` still waits for an agent at `place`, in a state that keeps a retained start. -/
-def WaitsAt (t : Task) (place : Int64) : Prop :=
-  t.wait = WaitAgent ∧ t.«at» = place ∧
-    (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨ t.state = TaskHeld)
-
-/-- Task `t`'s step at `w`'s place is the one `w` waits to start: its role, its claim, and for a
-core-owned start its agents and the start it records. -/
-def Wants (s : State) (t : Task) (w : AgentWaiter) : Prop :=
-  let step := (stepAt t w.place).1
-  (stepAt t w.place).2 = true ∧ step.role = w.role ∧ claimOf s t w.place = w.claim ∧
-    (w.episode ≠ 0 → w.agent = (agentOfStep step w.claim).planned ∧
-      w.claimAgent = (agentOfStep step w.claim).claim ∧ w.start.task = w.task ∧ w.start.place = w.place ∧
-      w.start.role = w.role ∧ w.start.claim = w.claim ∧ w.start.phase = step.phase)
-
-/-- The retained start `w` is stale in `s`, by `by_` (`doc.go`, "AgentAvailable reconciles retained
-starts"): a prior generation's by `RunEnd`; else a removed task's by `TaskWithdrawn`, a stopped task's
-by `TaskStopped`, a task that no longer waits at that place by `EntrySuperseded`, and a task whose
-step there changed by `NoLongerWanted`. -/
-def StaleBy (s : State) (w : AgentWaiter) (by_ : Core.Withdrawal) : Prop :=
-  w.generation ≠ s.generation ∧ by_ = Core.RunEnd ∨
-  w.generation = s.generation ∧
-    ((∀ t ∈ s.tasks, t.id ≠ w.task) ∧ by_ = Core.TaskWithdrawn ∨
-     ∃ t ∈ s.tasks, t.id = w.task ∧
-       (t.state = TaskStopped ∧ by_ = Core.TaskStopped ∨
-        t.state ≠ TaskStopped ∧ ¬ WaitsAt t w.place ∧ by_ = Core.EntrySuperseded ∨
-        t.state ≠ TaskStopped ∧ WaitsAt t w.place ∧ ¬ Wants s t w ∧ by_ = Core.NoLongerWanted))
-
 /-- The step's event withdraws the held start `w` by `by_` (`doc.go`, "Rules of Step"): a withdrawal of
-`w`'s generation by its word; an agent-available fact of the state's generation that finds `w` stale;
-or a stop or a new entry of `w`'s task, by its word, and by `RunEnd` where `w` is of a prior generation. -/
+`w`'s generation by its word; an agent-available fact of the state's generation that finds `w` stale by
+its word (`staleWait`, doc.go 339-340); or a stop or a new entry of `w`'s task, by its word, and by
+`RunEnd` where `w` is of a prior generation. -/
 def StartWithdrawn (s : State) (e : Event) (effs : List Effect) (w : AgentWaiter) (by_ : Core.Withdrawal) :
     Prop :=
   e.kind = EventAgentWaitsWithdrawn ∧ w.generation = e.agentGeneration ∧ by_ = e.agentWithdrawal ∧
       (by_ = Core.RunEnd ∨ by_ = Core.Backlog ∨ by_ = Core.ProjectPause) ∨
-    e.kind = EventAgentAvailable ∧ e.agentGeneration = s.generation ∧ StaleBy s w by_ ∨
+    e.kind = EventAgentAvailable ∧ e.agentGeneration = s.generation ∧ by_ ≠ "" ∧ staleWait s w = by_ ∨
     ∃ word, TaskWithdrawnBy s e effs w.task word ∧
       (w.generation = s.generation ∧ by_ = word ∨ w.generation ≠ s.generation ∧ by_ = Core.RunEnd)
 
@@ -475,7 +452,15 @@ theorem StartWithdrawn.word {effs : List Effect} {w : AgentWaiter} {by_ : Core.W
   unfold StartWithdrawalWord
   rcases h with ⟨-, -, -, h⟩ | ⟨-, -, h⟩ | ⟨word, hw, hg⟩
   · rcases h with h | h | h <;> simp [h]
-  · rcases h with ⟨-, h⟩ | ⟨-, ⟨-, h⟩ | ⟨t, -, -, ⟨-, h⟩ | ⟨-, -, h⟩ | ⟨-, -, -, h⟩⟩⟩ <;> simp [h]
+  · obtain ⟨hne, hb⟩ := h
+    have hc : by_ = Core.RunEnd ∨ by_ = Core.TaskWithdrawn ∨ by_ = Core.TaskStopped ∨
+        by_ = Core.EntrySuperseded ∨ by_ = Core.NoLongerWanted ∨ by_ = "" := by
+      rw [← hb]
+      unfold staleWait
+      repeat' split
+      all_goals simp
+    rcases hc with h | h | h | h | h | h
+    all_goals first | exact absurd h hne | simp [h]
   · rcases hg with ⟨-, rfl⟩ | ⟨-, h⟩
     · rcases hw with ⟨h, -⟩ | ⟨h, -⟩ <;> simp [h]
     · simp [h]
@@ -2758,65 +2743,82 @@ theorem invalidAgentWait_congr {s1 s2 : State} (hg : s1.generation = s2.generati
   unfold invalidAgentWait claimOf
   simp only [hg, ht, ho]
 
-/-- `invalidAgentWait`'s word is the rule's (`StaleBy`). -/
-theorem invalidAgentWait_stale (s : State) (w : AgentWaiter) (h : invalidAgentWait s w ≠ "") :
-    StaleBy s w (invalidAgentWait s w) := by
-  unfold invalidAgentWait at h ⊢
-  simp only [Id.run] at h ⊢
-  split
-  · next hg => exact Or.inl ⟨by simpa using hg, rfl⟩
-  next hg =>
-  refine Or.inr ⟨by simpa using hg, ?_⟩
-  split
-  · next hok => exact Or.inl ⟨C5Frames.taskIndex_absent (by simpa using hok), rfl⟩
-  next hok =>
-  obtain ⟨-, hmem, hid⟩ := C5Frames.taskIndex_found (by simpa using hok)
-  generalize s.tasks.getD (taskIndex s.tasks w.task).fst default = T at h hmem hid ⊢
-  refine Or.inr ⟨T, hmem, hid, ?_⟩
-  split
-  · next hs => exact Or.inl ⟨by simpa using hs, rfl⟩
-  next hs =>
-  have hs' : T.state ≠ TaskStopped := by simpa using hs
-  split
-  · next hw =>
-    refine Or.inr (Or.inl ⟨hs', fun ⟨h1, h2, _⟩ => ?_, rfl⟩)
-    simp [h1, h2] at hw
-  next hw =>
-  split
-  · next hst =>
-    refine Or.inr (Or.inl ⟨hs', fun ⟨_, _, h3⟩ => ?_, rfl⟩)
-    rcases h3 with h3 | h3 | h3 | h3 <;> simp [h3] at hst
-  next hst =>
-  have hW : WaitsAt T w.place := by
-    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hw
-    refine ⟨hw.1, hw.2, ?_⟩
-    by_cases a1 : T.state = TaskRunning
-    · exact Or.inl a1
-    by_cases a2 : T.state = TaskAwaitingChildren
-    · exact Or.inr (Or.inl a2)
-    by_cases a3 : T.state = TaskHeldForChildren
-    · exact Or.inr (Or.inr (Or.inl a3))
-    by_cases a4 : T.state = TaskHeld
-    · exact Or.inr (Or.inr (Or.inr a4))
-    exact absurd (by simp [a1, a2, a3, a4]) hst
-  split
-  · next hn =>
-    refine Or.inr (Or.inr ⟨hs', hW, fun ⟨h1, h2, h3, _⟩ => ?_, rfl⟩)
-    simp [h1, h2, h3] at hn
-  next hn =>
-  split
-  · next hep =>
-    split
-    · next hid' =>
-      refine Or.inr (Or.inr ⟨hs', hW, fun ⟨_, _, _, h4⟩ => ?_, rfl⟩)
-      obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := h4 (by simpa using hep)
-      simp [a1, a2, a3, a4, a5, a6, a7] at hid'
-    · next hid' =>
-      simp [hg, hok, hs, hw, hst, hn, hep, hid'] at h
-      exact absurd rfl h
-  · next hep =>
-    simp [hg, hok, hs, hw, hst, hn, hep] at h
-    exact absurd rfl h
+/-- Two tasks of a list with distinct ids and one id are one task. -/
+theorem eq_of_ids_nodup : ∀ {l : List Task} {a b : Task}, (l.map (·.id)).Nodup → a ∈ l → b ∈ l →
+    a.id = b.id → a = b
+  | [], _, _, _, ha, _, _ => absurd ha List.not_mem_nil
+  | x :: l, a, b, hN, ha, hb, hab => by
+    rw [List.map_cons, List.nodup_cons] at hN
+    rcases List.mem_cons.mp ha with rfl | ha' <;> rcases List.mem_cons.mp hb with rfl | hb'
+    · rfl
+    · exact absurd (by rw [hab]; exact List.mem_map_of_mem hb') hN.1
+    · exact absurd (by rw [← hab]; exact List.mem_map_of_mem ha') hN.1
+    · exact eq_of_ids_nodup hN.2 ha' hb' hab
+
+/-- With distinct task ids, the held start `w` is stale by `by_` (`staleWait`) exactly where doc.go's
+reading over any task with the start's id gives `by_`: a prior generation's by `RunEnd`; else no such
+task, by `TaskWithdrawn`; else that task stopped, by `TaskStopped`; no longer waiting for an agent at the
+start's place, by `EntrySuperseded`; or its step there no longer wanting the start, by `NoLongerWanted`.
+With two tasks of one id the readings differ, as `staleWait` reads the first. -/
+theorem staleWait_iff (s : State) (w : AgentWaiter) (by_ : Core.Withdrawal) (hd : C5Frames.DistinctTasks s) :
+    (by_ ≠ "" ∧ staleWait s w = by_) ↔
+      (w.generation ≠ s.generation ∧ by_ = Core.RunEnd ∨
+       w.generation = s.generation ∧
+        ((∀ t ∈ s.tasks, t.id ≠ w.task) ∧ by_ = Core.TaskWithdrawn ∨
+         ∃ t ∈ s.tasks, t.id = w.task ∧
+           (t.state = TaskStopped ∧ by_ = Core.TaskStopped ∨
+            t.state ≠ TaskStopped ∧ ¬ KeepsWaitAt t w.place ∧ by_ = Core.EntrySuperseded ∨
+            t.state ≠ TaskStopped ∧ KeepsWaitAt t w.place ∧ ¬ WantsWait s t w ∧ by_ = Core.NoLongerWanted))) := by
+  unfold staleWait
+  by_cases hg : w.generation = s.generation
+  · rw [ite_eq_right (not_not_intro hg)]
+    cases hf : taskWithId s w.task with
+    | none =>
+      have hnone : ∀ t ∈ s.tasks, t.id ≠ w.task := fun t ht hid => by
+        have := List.find?_eq_none.mp hf t ht
+        simp [hid] at this
+      constructor
+      · rintro ⟨-, rfl⟩
+        exact Or.inr ⟨hg, Or.inl ⟨hnone, rfl⟩⟩
+      · rintro (⟨h, -⟩ | ⟨-, ⟨-, rfl⟩ | ⟨t, ht, hid, -⟩⟩)
+        · exact absurd hg h
+        · exact ⟨by decide, rfl⟩
+        · exact absurd hid (hnone t ht)
+    | some T =>
+      have hT : T ∈ s.tasks := List.mem_of_find?_eq_some hf
+      have hTid : T.id = w.task := by simpa using List.find?_some hf
+      dsimp only
+      constructor
+      · rintro ⟨hne, hb⟩
+        refine Or.inr ⟨hg, Or.inr ⟨T, hT, hTid, ?_⟩⟩
+        by_cases hs : T.state = TaskStopped
+        · rw [ite_eq_left hs] at hb
+          exact Or.inl ⟨hs, hb.symm⟩
+        rw [ite_eq_right hs] at hb
+        by_cases hk : KeepsWaitAt T w.place
+        · rw [ite_eq_right (not_not_intro hk)] at hb
+          by_cases hw : WantsWait s T w
+          · rw [ite_eq_right (not_not_intro hw)] at hb
+            exact absurd hb.symm hne
+          · rw [ite_eq_left hw] at hb
+            exact Or.inr (Or.inr ⟨hs, hk, hw, hb.symm⟩)
+        · rw [ite_eq_left hk] at hb
+          exact Or.inr (Or.inl ⟨hs, hk, hb.symm⟩)
+      · rintro (⟨h, -⟩ | ⟨-, ⟨hall, -⟩ | ⟨t, ht, hid, hc⟩⟩)
+        · exact absurd hg h
+        · exact absurd hTid (hall T hT)
+        obtain rfl := eq_of_ids_nodup hd ht hT (hid.trans hTid.symm)
+        rcases hc with ⟨hs, rfl⟩ | ⟨hs, hk, rfl⟩ | ⟨hs, hk, hw, rfl⟩
+        · exact ⟨by decide, by rw [ite_eq_left hs]⟩
+        · exact ⟨by decide, by rw [ite_eq_right hs, ite_eq_left hk]⟩
+        · exact ⟨by decide, by rw [ite_eq_right hs, ite_eq_right (not_not_intro hk), ite_eq_left hw]⟩
+  · rw [ite_eq_left hg]
+    constructor
+    · rintro ⟨-, rfl⟩
+      exact Or.inl ⟨hg, rfl⟩
+    · rintro (⟨-, rfl⟩ | ⟨h, -⟩)
+      · exact ⟨by decide, rfl⟩
+      · exact absurd h hg
 
 /-- A held start withdrawn by a moot that names it and the event that withdraws it. -/
 theorem Ok.mootAgentWait {st : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : Ok s e A st)
@@ -2953,7 +2955,7 @@ macro "reconcile_pass" : tactic => `(tactic| (
       have hsm := (StartMoots.refl b.1 (fun _ => True)).mootAgentWait b.2
         (invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default)) trivial
       refine ⟨Ok.mootAgentWait hbo ⟨_, ⟨hep', Or.inl (hbw _ (waiter_mem hep')), rfl, by rw [hbo.issue]; rfl⟩,
-        Or.inr (Or.inl ⟨hrec'.1, hrec'.2, by rw [hinv]; exact invalidAgentWait_stale s _ hne⟩)⟩,
+        Or.inr (Or.inl ⟨hrec'.1, hrec'.2, by rw [hinv, staleWait_eq]; exact ⟨hne, rfl⟩⟩)⟩,
         fun x hx => hbw x (hsm.waiters x hx), hsm.tasks.trans hbt, ?_⟩
       simp only [mootAgentWait, emit_eq, removeAgentWait]
       exact hba
@@ -3837,8 +3839,8 @@ info: 'Workflow.restart_changes_nothing_coverage' depends on axioms: [propext, C
 #guard_msgs in #print axioms taskMoot_ok
 /-- info: 'Workflow.Ok.mootAgentWait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Ok.mootAgentWait
-/-- info: 'Workflow.invalidAgentWait_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms invalidAgentWait_stale
+/-- info: 'Workflow.staleWait_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms staleWait_iff
 /-- info: 'Workflow.ok_moot_waitAgent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms ok_moot_waitAgent
 /-- info: 'Workflow.good_agentAvailable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
