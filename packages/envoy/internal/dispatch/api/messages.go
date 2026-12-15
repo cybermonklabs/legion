@@ -1698,6 +1698,11 @@ func scanMessage(row pgx.Row, extra ...any) (model.Message, error) {
 // no replies maps to an empty (never nil) slice. Seeds must not be replies of one another: a
 // reply is grouped under exactly one seed. For a sees that is not nil the walk takes only the
 // replies that viewer may read (messageReplyChainsHeld).
+//
+// The held walk's session rule costs several times running the walk to plan, and PostgreSQL never
+// picks its generic plan on its own, so it would plan it afresh on every read. The batch takes the
+// generic plan from the first run, which the connection keeps, for the batch's own implicit
+// transaction alone, as attachAskReadFields does.
 func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs []string, sees *model.Viewer) (map[string][]model.Message, error) {
 	chains := make(map[string][]model.Message, len(seedIDs))
 	for _, id := range seedIDs {
@@ -1706,11 +1711,22 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	if len(seedIDs) == 0 {
 		return chains, nil
 	}
-	query, args := messageReplyChains, []any{seedIDs}
-	if sees != nil {
-		query, args = messageReplyChainsHeld, append(args, access.VisibilityArgument(*sees))
+	var rows pgx.Rows
+	var held pgx.BatchResults
+	var err error
+	if sees == nil {
+		rows, err = q.Query(ctx, messageReplyChains, seedIDs)
+	} else {
+		batch := &pgx.Batch{}
+		batch.Queue(heldReplyWalkPlan)
+		batch.Queue(messageReplyChainsHeld, seedIDs, access.VisibilityArgument(*sees))
+		held = q.SendBatch(ctx, batch)
+		defer held.Close()
+		if _, err := held.Exec(); err != nil {
+			return nil, err
+		}
+		rows, err = held.Query()
 	}
-	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1729,6 +1745,11 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 		return nil, err
 	}
 	rows.Close()
+	if held != nil {
+		if err := held.Close(); err != nil {
+			return nil, err
+		}
+	}
 	// A reply in the thread may itself have been delivered (a human's follow-up on a targeted
 	// thread); its attempts belong to the chain a reader sees.
 	deliveries, err := s.loadMessageDeliveries(ctx, q, replyIDs)
@@ -1742,6 +1763,9 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	}
 	return chains, nil
 }
+
+// heldReplyWalkPlan is what loadMessageReplyChains's batch sets before the held walk.
+const heldReplyWalkPlan = `set local plan_cache_mode = force_generic_plan`
 
 // messageReplyChains is loadMessageReplyChains's statement: every message transitively replying
 // to one of the seeds $1, with its seed.
