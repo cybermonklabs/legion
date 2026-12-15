@@ -367,6 +367,7 @@ func (r *r4PreparedRosterRun) async(step string, s *r4PreparedStack, path string
 	closed := make(chan struct{})
 	req := r4PreparedRequest(r.t, s, http.MethodGet, path).WithContext(ctx)
 	window := beginR4Window(r.t, s.Pool, r.obs.Role+" held agents read")
+	identifierRecordPresentation(req.URL.String(), req.Header)
 	win := identifierTimeWindow{Start: time.Now()}
 	go func() {
 		defer close(closed)

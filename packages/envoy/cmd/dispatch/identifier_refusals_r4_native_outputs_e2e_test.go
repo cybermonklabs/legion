@@ -3504,6 +3504,7 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
+		identifierRecordPresentation(req.URL.String(), req.Header)
 		resp, err := client.Do(req)
 		if err != nil {
 			return httpAnswer{}, err
