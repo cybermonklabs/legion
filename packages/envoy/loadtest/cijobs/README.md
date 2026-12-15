@@ -209,6 +209,7 @@ The directory holds these files, each line tab-separated:
 - `jobs/YYYY-MM-DD.tsv`: the job lines of each finished attempt of the runs created on that UTC day: run id, attempt, job id, status, `started_at`, `completed_at`, labels joined by commas, runner name, runner group name, conclusion and job name.
   An attempt with no job has the one marker line `<run id>`, `<attempt>`, `-`, `none`.
   The current attempt of a run still going has no line.
+  The loader writes no empty job file, so an empty one is outside the format: it would say nothing of its day.
 
 A repository's span starts at the later of its listing's start and a day the job files give, and ends at its listing's end.
 That day is the first day of the newest unbroken run of job-file days, or the day after the newest job file of that run that holds a run runs.tsv lacks.
@@ -216,7 +217,7 @@ The loader cuts runs.tsv at 00:00Z of a day, and deletes the job files of the da
 A loader run with a past window adds job files of days before the cut and deletes none, so a day with no job file ends the run.
 The first run list the directory could answer reads the job files of that run of days to find that day.
 The command reads `owner`, listed.tsv and runs.tsv when it starts, and a job file when the collection first needs it.
-A line outside the format stops it: exit 2 at the start, exit 1 for a job file.
+A line outside the format, or an empty job file, stops it: exit 2 at the start, exit 1 for a job file.
 
 An answer from the directory is saved with the other answers, with `"source": "actions-state"`, status 200, no headers and the empty list GitHub sends.
 The collector neither admits, charges nor paces it: it adds nothing to `calls`, `own_calls`, the request-charge ledger or the rate-limit reading.

@@ -532,6 +532,40 @@ func TestActionsStateSpanStartsWhereRunsTSVHoldsEveryRun(t *testing.T) {
 			t.Error("the store did not answer an empty range of repo-a on 12-08, inside the job files of 12-07 to 12-12")
 		}
 	})
+	t.Run("an empty job file", func(t *testing.T) {
+		t.Parallel()
+		// runs.tsv is cut at 12-07, and the hourly runs keep the job files of 12-07 to 12-12. repo-b is
+		// listed no more, its listing of 12-02 to 12-07 stays, and runs.tsv no longer holds its run 416
+		// of 12-06. The loader writes no empty job file, so an empty jobs/2026-12-06.tsv is outside the
+		// format, and must not start a span on 12-06.
+		open := func(day6 string) *ActionsState {
+			return openActionsState(t, writeActionsState(t, map[string]string{
+				"listed.tsv": listedRow("repo-a", december(7, 0), december(15, 0).Add(40*time.Minute)) + listedRow("repo-b", december(2, 0), december(7, 0)),
+				"runs.tsv": runRow("repo-a", 417, "2026-12-07T10:00:00Z", "success", 1) + runRow("repo-a", 418, "2026-12-08T10:00:00Z", "success", 1) +
+					runRow("repo-a", 419, "2026-12-09T10:00:00Z", "success", 1) + runRow("repo-a", 420, "2026-12-10T10:00:00Z", "success", 1) +
+					runRow("repo-a", 421, "2026-12-11T10:00:00Z", "success", 1) + runRow("repo-a", 422, "2026-12-12T10:00:00Z", "success", 1),
+				"jobs/2026-12-06.tsv": day6,
+				"jobs/2026-12-07.tsv": "417\t1\t-\tnone\n",
+				"jobs/2026-12-08.tsv": "418\t1\t-\tnone\n",
+				"jobs/2026-12-09.tsv": "419\t1\t-\tnone\n",
+				"jobs/2026-12-10.tsv": "420\t1\t-\tnone\n",
+				"jobs/2026-12-11.tsv": "421\t1\t-\tnone\n",
+				"jobs/2026-12-12.tsv": "422\t1\t-\tnone\n",
+			}))
+		}
+		_, ok, err := open("").answer("owner-a/repo-b", Request{Purpose: "runs", From: december(6, 9), To: december(6, 11), Page: 1}, 0)
+		if ok || err == nil || !strings.Contains(err.Error(), "jobs/2026-12-06.tsv") {
+			t.Errorf("with an empty jobs/2026-12-06.tsv, the store answered repo-b's run list of 12-06: %t, error %v; want a refusal that names the file", ok, err)
+		}
+		// Control: a 12-06 file with the line of its cut run starts the span on 12-07.
+		h := open("416\t1\t-\tnone\n")
+		if answered(t, h, "owner-a/repo-b", runList(december(6, 9), december(6, 11)), 0) {
+			t.Error("the store answered repo-b's run list of 12-06, whose job file holds run 416, which runs.tsv lacks")
+		}
+		if !answered(t, h, "owner-a/repo-a", runList(december(8, 12), december(8, 13)), 0) {
+			t.Error("the store did not answer an empty range of repo-a on 12-08, inside the job files of 12-07 to 12-12")
+		}
+	})
 }
 
 // GitHub holds a fork's run for a maintainer's approval as a completed attempt with the conclusion

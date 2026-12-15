@@ -226,7 +226,9 @@ func (h *ActionsState) spanFloor() (time.Time, error) {
 	return h.floor, nil
 }
 
-// day is the attempts one job file holds, or nil when the directory has no file of that day.
+// day is the attempts one job file holds, or nil when the directory has no file of that day. The
+// loader writes a job file only with a line in it, so it refuses an empty one: it would say nothing
+// of its day, and spanFloor would start a span over a day runs.tsv may no longer hold.
 func (h *ActionsState) day(day string) (map[heldAttempt]bool, error) {
 	if held, ok := h.attempts[day]; ok || !h.days[day] {
 		return held, nil
@@ -248,6 +250,9 @@ func (h *ActionsState) day(day string) (map[heldAttempt]bool, error) {
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+	if len(held) == 0 {
+		return nil, fmt.Errorf("%s holds no line; the loader writes a job file only with a line in it", name)
 	}
 	h.attempts[day] = held
 	return held, nil
