@@ -2943,6 +2943,10 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-re
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md`](rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md#rolling-back-the-release-that-records-each-tasks-needs).
 
+#### Rolling out and rolling back the release that keeps an undecided Send held
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-out-and-rolling-back-the-release-that-keeps-an-undecided-send-held.md`](rollbacks/sections/rolling-out-and-rolling-back-the-release-that-keeps-an-undecided-send-held.md#rolling-out-and-rolling-back-the-release-that-keeps-an-undecided-send-held).
+
 #### Rolling back the release that wakes a role on a followed topic
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md`](rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md#rolling-back-the-release-that-wakes-a-role-on-a-followed-topic).
