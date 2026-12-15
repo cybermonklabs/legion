@@ -180,10 +180,10 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
 			continue
 		}
-		if len(fields) != 5 {
+		if len(fields) != 4 {
 			return nil, fmt.Errorf("invalid claims plan row %q", scanner.Text())
 		}
-		methods = append(methods, claimsMethod{key: strings.Join(fields[:3], " "), kind: fields[4]})
+		methods = append(methods, claimsMethod{key: strings.Join(fields[:3], " "), kind: fields[3]})
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
@@ -197,8 +197,7 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 // claimsPlumbingFrames are the frames that sit between a pgx send and the catalog function that
 // owns it: the tracer, the pool and transaction send wrappers, the transaction runners, and the
 // shared claim readers that are not catalog entries. recognizeClaimsRead skips them to reach the
-// catalog function. Every line of store/testdata/claims-statements.txt was read against its
-// function body. A line whose function sends its own statement — tx.Query/QueryRow/Exec in its
+// catalog function. A line whose function sends its own statement — tx.Query/QueryRow/Exec in its
 // own body or in a closure of its own TransactWith/ReadOnly/Transact — needs nothing here, since
 // that closure is the innermost daemon frame. A line that delegates to a shared sender names that
 // sender below:

@@ -28,7 +28,7 @@ insert into claim_sessions (project, kind, name, claim) values
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
 	values ('legion-legion-legion-1-architect', 'plan-delivery', 'Continue.', now(), 0, '');
 insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
-	values ('LEGION-5', 'r-1', 'ask-answered', 'user:alice', '2026-01-02 03:04:05+00',
+	values ('LEGION-5', 'r-1', 'ask-answered', 'user:operator', '2026-01-02 03:04:05+00',
 		'legion-legion-legion-1-architect', 'plan-delivery');
 insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
 	values ('LEGION-5', 'spec', '', 1, 2, 'legion-legion-legion-1-architect', 'plan-delivery');
@@ -88,7 +88,14 @@ func recordInventory(t *testing.T) []string {
 	var keys []string
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
-		if fields := strings.Fields(scanner.Text()); len(fields) == 5 && fields[0] == "internal/record" {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		if len(fields) != 4 {
+			t.Fatalf("invalid claims plan row %q", scanner.Text())
+		}
+		if fields[0] == "internal/record" {
 			keys = append(keys, strings.Join(fields[:3], " "))
 		}
 	}
@@ -108,6 +115,7 @@ const (
 // index key and bounded rows in both generic and custom plans, on a fixture with 10,000 retired
 // claims. RecentClaimIssues is the exception: it reads the table once at boot.
 func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
+	t.Parallel()
 	st := recordFixture(t)
 	s := NewStore()
 	since := time.Now().Add(-time.Hour)
@@ -258,6 +266,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 
 // ProjectClaims reads all and only the requested project's claims of the requested issues.
 func TestProjectClaimsSelectsRequestedIssuesAndProject(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, pgplan.ClaimsFixture); err != nil {
@@ -300,6 +309,7 @@ func TestProjectClaimsSelectsRequestedIssuesAndProject(t *testing.T) {
 
 // A pending delivery holds a decision and approval only while its claim serves their tree.
 func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, pgplan.ClaimsFixture); err != nil {
@@ -310,7 +320,7 @@ func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, ref := range []string{"held", "moved", "free"} {
 			must(t, s.AddParkedDecision(ctx, tx, ParkedDecision{
-				Issue: "LEGION-5", Ref: ref, Decision: DecisionAskAnswered, Actor: "user:alice", At: at,
+				Issue: "LEGION-5", Ref: ref, Decision: DecisionAskAnswered, Actor: "user:operator", At: at,
 			}))
 		}
 		approval := KeptApproval{Step: DesignStepSpec, Approved: 1, Latest: 2}

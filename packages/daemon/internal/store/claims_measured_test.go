@@ -89,10 +89,44 @@ func historicalTextMatches(text, sent string) bool {
 	}
 	pattern.WriteString(regexp.QuoteMeta(text[last:]))
 	pattern.WriteString("$")
-	return regexp.MustCompile(pattern.String()).MatchString(strings.Join(strings.Fields(sent), " "))
+	return regexp.MustCompile(pattern.String()).MatchString(flattenHistoricalSQL(sent))
+}
+
+// flattenHistoricalSQL removes line comments outside quoted text before collapsing whitespace.
+func flattenHistoricalSQL(text string) string {
+	var kept strings.Builder
+	var quote byte
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if quote != 0 {
+			kept.WriteByte(c)
+			if c == quote {
+				if i+1 < len(text) && text[i+1] == quote {
+					i++
+					kept.WriteByte(text[i])
+				} else {
+					quote = 0
+				}
+			}
+		} else if c == '\'' || c == '"' {
+			quote = c
+			kept.WriteByte(c)
+		} else if c == '-' && i+1 < len(text) && text[i+1] == '-' {
+			for i < len(text) && text[i] != '\n' {
+				i++
+			}
+			if i < len(text) {
+				kept.WriteByte('\n')
+			}
+		} else {
+			kept.WriteByte(c)
+		}
+	}
+	return strings.Join(strings.Fields(kept.String()), " ")
 }
 
 func TestHistoricalStatementMatching(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		historical string
 		sent       string
@@ -102,6 +136,15 @@ func TestHistoricalStatementMatching(t *testing.T) {
 		{"select * from claims where token = $1", "select * from claims", false},
 		{"select * from claims {filter}", "select * from claims where token = $1", true},
 		{"select '{2,4}' from claims", "select '{2,5}' from claims", false},
+		{"select token from claims where token = $1", "select token -- the claim\nfrom claims -- filter by token\nwhere token = $1", true},
+		{"select token from claims", "select token from claims -- trailing comment", true},
+		{"select token from claims where token = $1", "select token from claims -- where token = $1", false},
+		{"select '--' from claims", "select '--' from claims -- comment", true},
+		{"select '--' from claims", "select 'different' from claims", false},
+		{"select 'it''s -- kept' from claims", "select 'it''s -- kept' from claims -- comment", true},
+		{`select "a""--b" from claims`, "select \"a\"\"--b\" from claims -- comment", true},
+		{"select * from claims {filter}", "select * from claims -- comment\nwhere token = $1", true},
+		{"select * from claims {filter} returning token", "select * from claims -- returning token", false},
 	} {
 		if got := historicalTextMatches(tc.historical, tc.sent); got != tc.want {
 			t.Errorf("matching %q to %q = %v, want %v", tc.historical, tc.sent, got, tc.want)

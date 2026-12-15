@@ -234,6 +234,7 @@ jobs:
         with:
           persist-credentials: false
       # why: .github/ci-notes/ci-job-text-checks.md#why-the-daemons-textcheck_test-runs-in-a-job-of-its-own
+      # bazel-test uses host Go to turn executed Go test logs into test2json events.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod

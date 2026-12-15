@@ -447,7 +447,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				(r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null))
 	) `
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		// The claims inventory reads the whole query; Join avoids a left-deep expression.
+		// Join avoids a left-deep expression.
 		query := strings.Join([]string{
 			candidates, `select `, pausePodHoldColumns, `,
 				o.owed_roles, l.let_out,

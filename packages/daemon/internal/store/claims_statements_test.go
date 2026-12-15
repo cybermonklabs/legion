@@ -228,11 +228,23 @@ func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 					len(statements), len(row.bounds), row.keys, strings.Join(sent, "\n---\n"))
 			}
 			for i, statement := range statements {
-				pgplan.Require(t, row.keys[min(i, len(row.keys)-1)], statement, "claims", row.bounds[i])
+				key := row.keys[min(i, len(row.keys)-1)]
+				pgplan.Require(t, key, statement, "claims", row.bounds[i])
 				if row.bounds[i].SeqRows == 0 && len(row.bounds[i].Scans) > 0 {
 					for _, measured := range statement.Measured {
 						if len(pgplan.IndexScans(t, measured.Plan, "claims")) == 0 {
-							t.Errorf("%s: %s plan has no claims index scan", row.keys[min(i, len(row.keys)-1)], measured.Form)
+							// issueRelease's outbox read requires kind='supervise'. Its only
+							// claims subquery is inside a kind IN (hook_prompt, cap_prompt,
+							// phase_ended) branch, which PostgreSQL eliminates as impossible.
+							// Fail if a claims relation remains in that plan.
+							if key == "internal/store Store.issueRelease 1" &&
+								!slices.ContainsFunc(pgplan.Nodes(t, measured.Plan), func(node pgplan.Node) bool {
+									return node.Relation == "claims"
+								}) {
+								t.Logf("%s: %s plan eliminates the claims subquery", key, measured.Form)
+								continue
+							}
+							t.Errorf("%s: %s plan has no claims index scan", key, measured.Form)
 						}
 					}
 				}
@@ -242,12 +254,10 @@ func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 	return keys
 }
 
-// inventoryLine is one statement's line of claims-statements.txt: its key (package, function and
-// order), whether it is marked changed, and its kind.
+// inventoryLine is one catalog entry's key (package, function and order) and kind.
 type inventoryLine struct {
-	key     string
-	changed bool
-	kind    string
+	key  string
+	kind string
 }
 
 // readInventory is each statement's line of claims-statements.txt, in the file's order.
@@ -261,9 +271,14 @@ func readInventory(t *testing.T) []inventoryLine {
 	var lines []inventoryLine
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
-		if fields := strings.Fields(scanner.Text()); len(fields) == 5 && !strings.HasPrefix(fields[0], "#") {
-			lines = append(lines, inventoryLine{key: strings.Join(fields[:3], " "), changed: fields[3] == "changed", kind: fields[4]})
+		fields := strings.Fields(scanner.Text())
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+			continue
 		}
+		if len(fields) != 4 {
+			t.Fatalf("invalid claims plan row %q", scanner.Text())
+		}
+		lines = append(lines, inventoryLine{key: strings.Join(fields[:3], " "), kind: fields[3]})
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
@@ -284,10 +299,10 @@ func storeInventory(t *testing.T) []string {
 	return keys
 }
 
-// Each statement of internal/store that reads claims (each internal/store line of
-// claims-statements.txt) reads it through its kind's index, with an equality on the index's key in
-// each scan's condition, no sequential scan of claims and no lossy bitmap, and reads no more rows
-// of claims than the keys it names hold, in its generic and its custom plan, on the fixture of
+// Each cataloged internal/store statement that reads claims reads it through its kind's index, with
+// an equality on the index's key in each scan's condition, no sequential scan of claims and no lossy
+// bitmap, and reads no more rows of claims than the keys it names hold, in its generic and its
+// custom plan, on the fixture of
 // 10,000 retired claims of other issues and trees. The rows of kind project and project-page run
 // on the project fixture, and the writes of claims on copies of a roomy template; the rows' lines
 // equal the inventory's. A Tx read that a standalone read runs in a read-only transaction of its

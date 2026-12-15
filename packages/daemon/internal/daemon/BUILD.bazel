@@ -1322,8 +1322,9 @@ go_test(
     }),
 )
 
-# Group 1 also loads the daemon module's source with host Go. Only this part holds the module
-# trees and workspace files that load reads, alongside the shared test fixtures.
+# Group 1's TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord reads daemon
+# source and runs go list -deps -export through testtypes.CompiledDependencies.
+# Its declared inputs include the module trees and workspace files that go list reads.
 # keep
 go_test_part(
     name = "daemon_group1_test",
