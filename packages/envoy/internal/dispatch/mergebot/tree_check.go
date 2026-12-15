@@ -87,9 +87,7 @@ const (
 	DispatchGrace   = 5 * time.Minute
 	CISendLimit     = 3
 	// A claim outlives the lookup and POST, each bounded by OutcomeReadTimeout.
-	PostClaimGrace = 2 * OutcomeReadTimeout
-	// Keep the normal one-minute polling granularity for the five-minute CI dispatch graces.
-	TreeInterval              = StepInterval
+	PostClaimGrace            = 2 * OutcomeReadTimeout
 	TreeReconcileReadsPerStep = 8
 )
 

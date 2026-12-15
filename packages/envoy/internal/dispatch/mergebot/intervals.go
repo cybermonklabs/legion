@@ -4,7 +4,8 @@ import "time"
 
 // A deployment's pauses, which a Bot with zero Intervals takes.
 const (
-	// StepInterval is the bot's tick between window evaluations.
+	// StepInterval is the bot's tick between window evaluations, and the tree step's claim: it
+	// keeps the one-minute polling granularity the five-minute CI dispatch graces need.
 	StepInterval    = time.Minute
 	StagingInterval = 2 * time.Minute
 	StagingRunGrace = 10 * time.Minute
