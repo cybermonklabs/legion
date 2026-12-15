@@ -739,9 +739,9 @@ func (held *heldWrites) listen(listener net.Listener) net.Listener {
 	return heldListener{Listener: listener, held: held}
 }
 
-// hold makes every write the server starts from now on wait at the gate until release, however
-// long the row takes to release it. The row's cleanup releases it, ahead of the rig's, so no
-// socket's writer is left waiting at the gate.
+// hold makes selected writes wait until release, however long the row takes. By default every
+// write waits; dataOnly holds the first fragment of a text message. Cleanup releases the gate
+// ahead of the rig's cleanup, so no writer is left waiting.
 func (held *heldWrites) hold(t *testing.T) {
 	t.Helper()
 	held.mu.Lock()

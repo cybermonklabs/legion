@@ -432,10 +432,15 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			close: func(_ *testing.T, rig *relaySocketRig, token string) { rig.revoke(token) }},
 		{name: "the listener's stop", within: relaySocketCloseGrace + time.Second,
 			close: func(t *testing.T, rig *relaySocketRig, _ string) {
-				started := time.Now()
-				rig.sockets.stop()
-				if took := time.Since(started); took > relaySocketCloseGrace+time.Second {
-					t.Errorf("the listener's stop took %s with a write blocked on a client that reads nothing, want it within %s", took.Round(time.Millisecond), relaySocketCloseGrace)
+				stopped := make(chan struct{})
+				go func() {
+					rig.sockets.stop()
+					close(stopped)
+				}()
+				select {
+				case <-stopped:
+				case <-time.After(relaySocketCloseGrace + time.Second):
+					t.Fatalf("the listener's stop did not return with a write blocked on a client that reads nothing within %s", relaySocketCloseGrace+time.Second)
 				}
 			}},
 	} {
@@ -449,6 +454,7 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			held.hold(t)
 			flood(t, rig.owner.url, session, 1)
 			held.waitHeld(t, "the socket's data write to wait at the gate")
+			awaitControlWriteWaiting(t, "the socket's ping to wait for its connection's write lock")
 
 			started := time.Now()
 			row.close(t, rig, token)
