@@ -474,13 +474,18 @@ func (r *identifierPassRecord) log(t *testing.T) {
 // identifierDerivedFacts is what one observation captured that the comparison derives bindings
 // from: each live frame a table row holds, by the row column's path, the reconcile pass whose
 // diagnostics each part of the observation holds, by the prefix of its answers', tables' and logs'
-// names, and the reconcile pass the case names as the one that ran inside a window, by the
-// window's answer name.
+// names, and, by a window's answer name, the reconcile pass the case names as the one that ran
+// inside it and the earlier ones whose writes it found.
 type identifierDerivedFacts struct {
 	mu      sync.Mutex
 	frames  map[string]*identifierLiveFrame
 	passes  map[string]*identifierPassRecord
-	windows map[string]*identifierPassRecord
+	windows map[string]identifierWindowPassRecords
+}
+
+type identifierWindowPassRecords struct {
+	pass   *identifierPassRecord
+	priors map[string]*identifierPassRecord
 }
 
 type identifierDerivedKey struct {
@@ -493,7 +498,7 @@ var identifierDerivedRegistry sync.Map
 func identifierDerivedOf(t *testing.T, obs *r4Observation) *identifierDerivedFacts {
 	key := identifierDerivedKey{obs.Role, obs.Window.Start}
 	facts, loaded := identifierDerivedRegistry.LoadOrStore(key, &identifierDerivedFacts{frames: map[string]*identifierLiveFrame{},
-		passes: map[string]*identifierPassRecord{}, windows: map[string]*identifierPassRecord{}})
+		passes: map[string]*identifierPassRecord{}, windows: map[string]identifierWindowPassRecords{}})
 	if !loaded && t != nil {
 		t.Cleanup(func() { identifierDerivedRegistry.Delete(key) })
 	}
@@ -528,30 +533,43 @@ func identifierObservePass(t *testing.T, obs *r4Observation, prefix string, reco
 }
 
 // identifierObservePassWindow records that record's pass is the one that ran inside the window obs
-// holds as answer (r4ObserveWindow), whose rows and calls then bind the times they print through it
-// (identifierComparisonConfig.EffectPasses). A window the case names no pass for binds none: a
-// prefix that names a pass's diagnostics (identifierObservePass) can cover a window another pass
-// ran in.
-func identifierObservePassWindow(t *testing.T, obs *r4Observation, answer string, record *identifierPassRecord) {
+// holds as answer (r4ObserveWindow), whose calls and rows' images after it then bind the times they
+// print through it, and, by table name, the earlier pass whose writes its rows' images before it
+// hold, "" naming it for every table priors names no pass for; those images' times bind through
+// that pass (identifierComparisonConfig.EffectPasses, EffectPriorPasses). A table's own entry is
+// there for a pass whose write of that table was refused, so its rows hold an earlier pass's. A
+// window the case names no pass for binds none: a prefix that names a pass's diagnostics
+// (identifierObservePass) can cover a window another pass ran in.
+func identifierObservePassWindow(t *testing.T, obs *r4Observation, answer string, record *identifierPassRecord, priors map[string]*identifierPassRecord) {
 	facts := identifierDerivedOf(t, obs)
 	facts.mu.Lock()
 	defer facts.mu.Unlock()
-	facts.windows[answer] = record
+	facts.windows[answer] = identifierWindowPassRecords{record, priors}
 }
 
-// windowPass is the pass the case named as the one that ran inside answer's window
-// (identifierObservePassWindow), nil where it named none.
-func (f *identifierDerivedFacts) windowPass(answer string, resolved map[*identifierPassRecord]*identifierReconcilePass) *identifierReconcilePass {
+// windowPasses is the pass the case named as the one that ran inside answer's window, nil where it
+// named none, and by table the passes whose writes the window found (identifierObservePassWindow).
+func (f *identifierDerivedFacts) windowPasses(answer string, resolved map[*identifierPassRecord]*identifierReconcilePass) (*identifierReconcilePass, map[string]*identifierReconcilePass) {
 	f.mu.Lock()
-	record := f.windows[answer]
+	records := f.windows[answer]
 	f.mu.Unlock()
-	if record == nil {
-		return nil
+	witness := func(record *identifierPassRecord) *identifierReconcilePass {
+		if record == nil {
+			return nil
+		}
+		if resolved[record] == nil {
+			resolved[record] = record.pass()
+		}
+		return resolved[record]
 	}
-	if resolved[record] == nil {
-		resolved[record] = record.pass()
+	var priors map[string]*identifierReconcilePass
+	for table, record := range records.priors {
+		if priors == nil {
+			priors = map[string]*identifierReconcilePass{}
+		}
+		priors[table] = witness(record)
 	}
-	return resolved[record]
+	return witness(records.pass), priors
 }
 
 // passFor is the pass of the longest recorded prefix of name, nil where none is.
@@ -649,8 +667,9 @@ func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right 
 				identifierFragmentPaths("$", value, found)
 			}
 		}
-		windowPasses := [2]*identifierReconcilePass{lf.windowPass(name, resolved), rf.windowPass(name, resolved)}
-		windowed := windowPasses[0] != nil || windowPasses[1] != nil
+		lPass, lPriors := lf.windowPasses(name, resolved)
+		rPass, rPriors := rf.windowPasses(name, resolved)
+		windowed := lPass != nil || rPass != nil
 		if len(found) == 0 && !windowed {
 			continue
 		}
@@ -661,7 +680,8 @@ func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right 
 		for path := range found {
 			answerCfg.TimestampPaths[path] = fragment(name)
 		}
-		answerCfg.EffectPasses = windowPasses
+		answerCfg.EffectPasses = [2]*identifierReconcilePass{lPass, rPass}
+		answerCfg.EffectPriorPasses = [2]map[string]*identifierReconcilePass{lPriors, rPriors}
 		cfg.AnswerConfigs[name] = answerCfg
 	}
 	for _, table := range sortedMapKeys(left.Tables, right.Tables) {
@@ -698,8 +718,15 @@ func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right 
 	records := map[*identifierPassRecord]bool{}
 	for _, facts := range []*identifierDerivedFacts{lf, rf} {
 		facts.mu.Lock()
-		for _, record := range slices.Concat(slices.Collect(maps.Values(facts.passes)), slices.Collect(maps.Values(facts.windows))) {
+		for _, record := range facts.passes {
 			records[record] = true
+		}
+		for _, window := range facts.windows {
+			for _, record := range slices.Concat([]*identifierPassRecord{window.pass}, slices.Collect(maps.Values(window.priors))) {
+				if record != nil {
+					records[record] = true
+				}
+			}
 		}
 		facts.mu.Unlock()
 	}
@@ -797,20 +824,38 @@ func TestIdentifierDerivedConfigBindsOnlyTheNamedWindowsPass(t *testing.T) {
 			return identifierObservedAnswer{RequestEffects: &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{}}}
 		}
 		return &r4Observation{Role: role, Window: identifierTimeWindow{Start: start}, Tables: map[string][]r4TableRow{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
-			Answers: map[string]identifierObservedAnswer{"window:pass": window(), "window:other pass": window()}}
+			Answers: map[string]identifierObservedAnswer{"window:prior pass": window(), "window:failing pass": window(), "window:read": window()}}
 	}
 	left, right := observe("named-window-control-B"), observe("named-window-control-H")
 	for _, obs := range []*r4Observation{left, right} {
-		record := &identifierPassRecord{role: obs.Role}
-		identifierObservePass(t, obs, "", record)
-		identifierObservePassWindow(t, obs, "window:pass", record)
+		// The prior pass's prefix covers every name, as a case that names its diagnostics by no
+		// prefix records it; the failing pass, which ran in a window of its own, is named for that
+		// window alone, and the prior pass as the one whose writes that window found.
+		prior, failing := &identifierPassRecord{role: obs.Role + " prior"}, &identifierPassRecord{role: obs.Role + " failing"}
+		identifierObservePass(t, obs, "", prior)
+		identifierObservePassWindow(t, obs, "window:prior pass", prior, nil)
+		identifierObservePassWindow(t, obs, "window:failing pass", failing, map[string]*identifierPassRecord{"": prior})
 	}
 	var cfg r4ComparisonConfig
 	identifierDerivedConfig(t, &cfg, left, right)
-	if passes := cfg.AnswerConfigs["window:pass"].EffectPasses; passes[0] == nil || passes[1] == nil {
-		t.Fatal("the window the case named its pass for took no pass")
+	// An unlaunched record's witness is a gap that names its record's role.
+	took := func(passes [2]*identifierReconcilePass, pass string) bool {
+		return passes[0] != nil && passes[1] != nil && strings.HasPrefix(passes[0].Gap, "named-window-control-B "+pass+" ") &&
+			strings.HasPrefix(passes[1].Gap, "named-window-control-H "+pass+" ")
 	}
-	if passes := cfg.AnswerConfigs["window:other pass"].EffectPasses; passes[0] != nil || passes[1] != nil {
-		t.Fatal("a window the case named no pass for took the pass a prefix of its name names")
+	if passes := cfg.AnswerConfigs["window:prior pass"].EffectPasses; !took(passes, "prior") {
+		t.Errorf("the prior pass's window did not take the prior pass: %+v", passes)
+	}
+	if passes := cfg.AnswerConfigs["window:failing pass"].EffectPasses; !took(passes, "failing") {
+		t.Errorf("the failing pass's window did not take the failing pass, though the prior pass's prefix covers its name: %+v", passes)
+	}
+	if priors := cfg.AnswerConfigs["window:failing pass"].EffectPriorPasses; !took([2]*identifierReconcilePass{priors[0][""], priors[1][""]}, "prior") {
+		t.Errorf("the failing pass's window did not take the prior pass as the one whose writes it found: %+v", priors)
+	}
+	if priors := cfg.AnswerConfigs["window:prior pass"].EffectPriorPasses; priors[0] != nil || priors[1] != nil {
+		t.Errorf("a window the case named no earlier pass for took one: %+v", priors)
+	}
+	if passes := cfg.AnswerConfigs["window:read"].EffectPasses; passes[0] != nil || passes[1] != nil {
+		t.Error("a window the case named no pass for took the pass a prefix of its name names")
 	}
 }

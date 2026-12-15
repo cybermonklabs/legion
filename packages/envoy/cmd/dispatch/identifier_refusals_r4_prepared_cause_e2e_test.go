@@ -793,7 +793,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 		// The pass the case drives is the third process's, and its lines are the case's: the
 		// first process's pass at start can run before r4PreparedStartDeliveryStack stores the
 		// settings or after, and the second's reads from the progress that pass left.
-		r4PreparedRestartReconcile(t, stack, gh)
+		clean := r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		cleanAt, _, _, found := r4PreparedReadDeliveryCause(t, stack)
 		if !found {
@@ -815,12 +815,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 		case "shutdown":
 			gh.setOverride("graphql", &r4PreparedReconcileOverride{Block: true})
 		}
-		// The case starts no process on the database after this pass's, so its witness reads the
-		// runs backfill rows the pass left, whose windows and throughs the window's calls and rows
-		// print (identifierEffectContext.bindPassCall, bindPassRow).
-		r4PreparedForgetReconcile(t, stack)
-		window := beginR4Window(t, stack.Pool, stack.Role+" delivery reconcile pass")
-		pass := r4PreparedLaunchReconcile(t, stack, gh, r4PreparedBackfillPassScopes)
+		pass, window := r4PreparedRestartReconcileWindowed(t, stack, gh)
 		identifierObservePass(t, obs, "", pass)
 		var got outcome
 		if kind == "shutdown" {
@@ -845,7 +840,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 			r4PreparedObserveDeliveryPassLog(t, obs, "", stack)
 		}
 		r4ObserveWindow(obs, "pass", window.end(t))
-		identifierObservePassWindow(t, obs, "window:pass", pass)
+		identifierObservePassWindow(t, obs, "window:pass", pass, map[string]*identifierPassRecord{"": clean})
 		_, got.lastError = r4PreparedReadDeliveryFreshness(t, stack)
 		_, _, got.cause, _ = r4PreparedReadDeliveryCause(t, stack)
 		got.target = gh.targetOf("graphql")

@@ -466,10 +466,13 @@ type identifierComparisonConfig struct {
 	// permission verified.
 	storedMember [3]string
 	// EffectPasses is the reconcile pass each side witnessed inside this answer's window, left
-	// first (identifierDerivedConfig), through which every pass time the window's rows and calls
-	// print binds as the observed rows bind theirs (identifierEffectContext.bindPassRow,
-	// bindPassCall).
-	EffectPasses [2]*identifierReconcilePass
+	// first (identifierDerivedConfig), through which every pass time the window's calls and its
+	// rows' images after it print binds as the observed rows bind theirs
+	// (identifierEffectContext.bindPassRow, bindPassCall). EffectPriorPasses is, on each side, the
+	// earlier pass whose writes the rows' images before the window hold, by table, under "" for
+	// every table it does not name; those images' times bind through it.
+	EffectPasses      [2]*identifierReconcilePass
+	EffectPriorPasses [2]map[string]*identifierReconcilePass
 }
 
 // identifierR4EffectCopy is an effect-call permission (r4EffectCopyPermission) as an answer's
@@ -13475,20 +13478,33 @@ func (c *identifierEffectContext) bindPassCall(at string, l, r map[string]any, t
 }
 
 // bindPassRow binds, in a window whose answer names each side's witnessed reconcile pass
-// (identifierComparisonConfig.EffectPasses), each text of a row's images that prints a pass time
-// (identifierPrintsPassValue) through the two passes, as the observed rows bind theirs
-// (identifierFragmentBinding), and a runs backfill's progress through after the window as the row
-// each side's pass left (identifierBackfillThroughBinding).
+// (identifierComparisonConfig.EffectPasses), each text of a row's image after the window that
+// prints a pass time (identifierPrintsPassValue) through the two passes, as the observed rows bind
+// theirs (identifierFragmentBinding), each such text of its image before the window through the
+// earlier pass whose writes of the row's table the window found on each side (EffectPriorPasses),
+// and a runs backfill's progress through after the window as the row each side's pass left
+// (identifierBackfillThroughBinding).
 func (c *identifierEffectContext) bindPassRow(root, table string, l, r map[string]any, times map[string]identifierTimestampBinding) {
 	lp, rp := c.cfg.EffectPasses[0], c.cfg.EffectPasses[1]
+	prior := func(side int) *identifierReconcilePass {
+		if pass, ok := c.cfg.EffectPriorPasses[side][table]; ok {
+			return pass
+		}
+		return c.cfg.EffectPriorPasses[side][""]
+	}
+	for image, passes := range map[string][2]*identifierReconcilePass{"after": c.cfg.EffectPasses, "before": {prior(0), prior(1)}} {
+		if passes[0] == nil && passes[1] == nil {
+			continue
+		}
+		found := map[string]bool{}
+		identifierFragmentPaths(root+"."+image, l[image], found)
+		identifierFragmentPaths(root+"."+image, r[image], found)
+		for path := range found {
+			times[path] = identifierFragmentBinding(passes[0], passes[1])
+		}
+	}
 	if lp == nil && rp == nil {
 		return
-	}
-	found := map[string]bool{}
-	identifierFragmentPaths(root, l, found)
-	identifierFragmentPaths(root, r, found)
-	for path := range found {
-		times[path] = identifierFragmentBinding(lp, rp)
 	}
 	lAfter, _ := l["after"].(map[string]any)
 	rAfter, _ := r["after"].(map[string]any)

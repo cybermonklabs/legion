@@ -96,13 +96,13 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		// pass's (identifierPassRecord).
 		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "copies-"+name, "1h")
 		defer stack.stop(t)
-		r4PreparedRestartReconcile(t, stack, gh)
+		clean := r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		var out observed
 		out.obs = r4PreparedNewObservation(role.Name)
 		switch name {
 		case "last-error-notification", "last-error-live-frame":
-			prefixLen, _ := r4PreparedCalibrateGraphQL(t, stack, gh)
+			prefixLen, _, calibration := r4PreparedCalibrateGraphQL(t, stack, gh)
 			const tag = "R4P17CUT:"
 			failure := &r4PreparedReconcileOverride{Status: http.StatusOK, Body: r4PreparedGraphQLErrorBody(r4PreparedCRAtCutMessage(prefixLen, tag))}
 			var conn *gws.Conn
@@ -122,6 +122,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				pass, window := r4PreparedRestartReconcileWindowed(t, stack, gh)
 				passWindow = window
 				identifierObservePass(t, out.obs, "", pass)
+				identifierObservePassWindow(t, out.obs, "window:pass", pass, map[string]*identifierPassRecord{"": calibration})
 			} else {
 				// The pass is held at its search read until the live socket on its process holds
 				// its snapshot, so the hub hears the pass's own write.
@@ -130,6 +131,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				pass, window := r4PreparedRestartReconcileWindowed(t, stack, gh)
 				passWindow = window
 				identifierObservePass(t, out.obs, "", pass)
+				identifierObservePassWindow(t, out.obs, "window:pass", pass, map[string]*identifierPassRecord{"": calibration})
 				select {
 				case <-gh.blocked:
 				case <-time.After(r4PreparedWait):
@@ -167,6 +169,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 			})
 			pass, window := r4PreparedRestartReconcileWindowed(t, stack, gh)
 			identifierObservePass(t, out.obs, "", pass)
+			identifierObservePassWindow(t, out.obs, "window:pass", pass, map[string]*identifierPassRecord{"": clean})
 			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
 			r4ObserveWindow(out.obs, "pass", window.end(t))
 			r4PreparedAssertFreshnessCopies(t, stack, out.stored)
@@ -210,6 +213,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 			})
 			pass, window := r4PreparedRestartReconcileWindowed(t, stack, gh)
 			identifierObservePass(t, out.obs, "", pass)
+			identifierObservePassWindow(t, out.obs, "window:pass", pass, map[string]*identifierPassRecord{"": clean})
 			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
 			r4PreparedPoll(t, role.Name+" delivery_reconcile cause holding "+tag, r4PreparedWait, func() (string, bool) {
 				_, succeeded, cause, found := r4PreparedReadDeliveryCause(t, stack)
