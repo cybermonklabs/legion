@@ -1,4 +1,4 @@
-"""Explicit tools for a test: with_tools_test(name, test, tools).
+"""Explicit tools for a test: with_tools_test(name, test, tools) and tool_harness_test.
 
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this
@@ -6,14 +6,32 @@ target's args. The Go test macros use it around their inner Go binary or their c
 runner; deadline_test adds the outer deadline without another test target. Tool packages and the
 complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
 repository's resolved-library manifest.
+tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
+the harness run there) under with-tools.sh, for a harness that runs tools.
+
+Each tool is a declared input: a repository MODULE.bazel fetches and holds to a digest a file of
+this repository pins (bazel/ci_tools.bzl), picked for the target platform's CPU by an alias of
+bazel/tools/BUILD.bazel (linux_tool). A tool's struct names what with-tools.sh does with it:
+- path: labels whose directory goes first on PATH, so the declared tool, and no host program of
+  its name, answers its name;
+- files: variables set to the absolute path of a label's file (the variable a test reads its tool
+  from, LEGION_TEST_OMP for Oh My Pi);
+- dirs: variables set to the absolute path of the directory of a label's file (PGBIN, QUINT_HOME);
+- data: more runfiles the tool reads.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
-from a workflow step. The go tool also holds //:go_work, the workspace and module files its go reads.
+from a workflow step. The go tool also holds //:go_work, the workspace and module files its go
+reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/module_proxy.bzl),
+which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
+tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
+GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or build-cache byte
+comes from the runner.
 """
 
-load("//bazel/sh:defs.bzl", "deadline_test")
+load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "test_tags")
 
 TOOLS = {
+    "actionlint": struct(path = ["//bazel/tools:actionlint"]),
     "bun": struct(path = ["@bun//:bun"]),
     "bun_checkout": struct(
         files = {
@@ -22,9 +40,66 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
-    "go": struct(path = ["//bazel/tools:go"], data = ["//:go_work"]),
+    "changie": struct(path = ["//bazel/tools:changie"]),
+    "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
+    "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
+    "go": struct(
+        path = ["//bazel/tools:go"],
+        files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
+        data = ["//:go_work"],
+    ),
+    "helm": struct(path = ["//bazel/tools:helm"]),
+    "jj": struct(path = ["//bazel/tools:jj"]),
+    # The three nats-server releases a test starts by version, each in its own variable, since
+    # every release answers to one program name.
+    "nats_servers": struct(files = {
+        "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
+        "TESTNATS_SERVER_2_15_1": "//bazel/tools:nats_server_2_15_1",
+        "TESTNATS_SERVER_2_15_3": "//bazel/tools:nats_server_2_15_3",
+    }),
+    "omp": struct(path = ["//bazel/tools:omp"], files = {"LEGION_TEST_OMP": "//bazel/tools:omp"}),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
+    "pulumi": struct(path = ["//bazel/tools:pulumi"]),
+    # quint on PATH, and QUINT_HOME, where Quint and modelreplay find its pinned evaluator at
+    # rust-evaluator-v<version>/quint_evaluator, so Quint downloads nothing.
+    "quint": struct(
+        path = ["//bazel/tools:quint"],
+        dirs = {"QUINT_HOME": "//bazel/tools:quint_home"},
+        data = ["//bazel/tools:quint_evaluator"],
+    ),
+    "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
+    "squawk": struct(path = ["//bazel/tools:squawk"]),
 }
+
+_LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
+_LINUX_ARM64 = "@rules_go//go/platform:linux_arm64"
+
+def linux_tool(name, repository, target, arm64 = True, row = True):
+    """`name`, the target `target` of the repository `repository`_linux_amd64 or _linux_arm64, for
+    the target platform's CPU. A host other than Linux resolves it only for analysis: a test that
+    runs it is not built there. Without an arm64 build (arm64 = False) it is compatible with
+    x86_64 alone, so a test that holds it is skipped on an arm64 platform rather than run on a
+    binary the machine cannot execute. With row, `name`_row is that repository's
+    ci_tools_row.txt, the line naming the release it holds (bazel/ci_tools.bzl)."""
+    for suffix, wanted in [("", target)] + ([("_row", "ci_tools_row.txt")] if row else []):
+        amd64 = "@%s_linux_amd64//:%s" % (repository, wanted)
+        if not arm64:
+            native.filegroup(
+                name = name + suffix,
+                srcs = [amd64],
+                target_compatible_with = ["@platforms//cpu:x86_64"],
+                visibility = ["//visibility:public"],
+            )
+            continue
+        native.alias(
+            name = name + suffix,
+            actual = select({
+                _LINUX_AMD64: amd64,
+                _LINUX_ARM64: "@%s_linux_arm64//:%s" % (repository, wanted),
+                "//conditions:default": amd64,
+            }),
+            visibility = ["//visibility:public"],
+        )
 
 def tool_attributes(tools):
     """Returns the data and env with which with-tools.sh runs the named tools."""
@@ -85,6 +160,25 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         deadline = deadline,
         data = merge_data(merge_data([test], data), declared.data),
         env = test_env,
+        tags = tags,
+        cacheable = cacheable,
+        **kwargs
+    )
+
+def tool_harness_test(name, src, tools, data = [], args = [], tags = [], cacheable = False, **kwargs):
+    """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
+    runfiles' main tree copied into real files, the harness run there by its own path), under
+    with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
+    src is a file of this package; data, every file it reads; args, its arguments. A tool's own
+    repository is not copied: harness.sh copies the main tree alone."""
+    package = native.package_name()
+    with_tools_test(
+        name = name,
+        test = "//bazel/sh:harness.sh",
+        tools = tools,
+        args = [package + "/" + src if package else src] + args,
+        data = [src] + data + ["//:bazel_pins"],
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,
         **kwargs

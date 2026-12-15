@@ -1,5 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load(":defs.bzl", "go_sdk_tool")
+load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
 
 # with-tools.sh: the program of every with_tools_test (defs.bzl). bun-checkout.sh: the declared Bun
 # install's archive form and publisher, the bun_checkout tool's runfile, which with-tools.sh runs,
@@ -29,6 +29,138 @@ go_sdk_tool(
     name = "go",
     visibility = ["//visibility:public"],
 )
+
+# The declared tools of defs.bzl's TOOLS, each the repository MODULE.bazel fetches for the target
+# platform's CPU, and each with a <name>_row, the line naming the release that repository holds.
+linux_tool(
+    name = "actionlint",
+    repository = "actionlint",
+    target = "actionlint",
+)
+
+linux_tool(
+    name = "changie",
+    repository = "changie",
+    target = "changie",
+)
+
+linux_tool(
+    name = "claude",
+    repository = "claude_code",
+    target = "claude",
+)
+
+linux_tool(
+    name = "codex",
+    repository = "codex",
+    target = "codex",
+)
+
+linux_tool(
+    name = "helm",
+    repository = "helm",
+    target = "helm",
+)
+
+linux_tool(
+    name = "jj",
+    repository = "jj",
+    target = "jj",
+)
+
+linux_tool(
+    name = "nats_server_2_10_29",
+    repository = "nats_server_2_10_29",
+    target = "nats-server",
+)
+
+linux_tool(
+    name = "nats_server_2_15_1",
+    repository = "nats_server_2_15_1",
+    target = "nats-server",
+)
+
+linux_tool(
+    name = "nats_server_2_15_3",
+    repository = "nats_server",
+    target = "nats-server",
+)
+
+linux_tool(
+    name = "omp",
+    arm64 = False,
+    repository = "omp",
+    target = "bin/omp",
+)
+
+linux_tool(
+    name = "pulumi",
+    repository = "pulumi_cli",
+    target = "pulumi",
+)
+
+linux_tool(
+    name = "quint",
+    repository = "quint",
+    target = "quint",
+)
+
+linux_tool(
+    name = "quint_evaluator",
+    repository = "quint_evaluator",
+    target = "evaluator",
+)
+
+# QUINT_HOME: the evaluator repository's root, the directory of its ci_tools_row.txt.
+linux_tool(
+    name = "quint_home",
+    repository = "quint_evaluator",
+    row = False,
+    target = "ci_tools_row.txt",
+)
+
+linux_tool(
+    name = "shellcheck",
+    repository = "shellcheck",
+    target = "shellcheck",
+)
+
+linux_tool(
+    name = "squawk",
+    repository = "squawk",
+    target = "squawk",
+)
+
+# Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
+# (a program of that name first on the PATH the test is given answers nothing), it runs, and it
+# prints the release its row pins; the go tool also reads its modules from the declared tree alone,
+# and each nats-server prints the release its variable names (tools.test.sh). A test per tool, so
+# each runs again only when its own tool changes, and the x86_64-only Oh My Pi's is skipped on
+# arm64.
+[
+    tool_harness_test(
+        name = "tool_%s_test" % tool,
+        src = "tools.test.sh",
+        args = [tool] + (["$(rlocationpath :%s_row)" % tool] if row else []),
+        data = [":%s_row" % tool] if row else [],
+        tools = [tool],
+    )
+    for tool, row in [
+        ("actionlint", True),
+        ("changie", True),
+        ("claude", True),
+        ("codex", True),
+        ("go", False),
+        ("helm", True),
+        ("jj", True),
+        ("nats_servers", False),
+        ("omp", True),
+        ("pulumi", True),
+        ("quint", True),
+        ("shellcheck", True),
+        ("squawk", True),
+    ]
+]
 
 filegroup(
     name = "all_files",

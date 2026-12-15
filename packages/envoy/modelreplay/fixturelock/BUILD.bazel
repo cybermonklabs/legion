@@ -8,17 +8,16 @@ go_library(
     visibility = ["//visibility:public"],
 )
 
-# The replay runs the Quint on PATH (.bazelrc's --test_env=PATH) and its evaluator under QUINT_HOME,
-# which job test-arm64's install-model-tools step installs and exports; env_inherit passes
-# QUINT_HOME. Neither tool is a runfile, so no input keys their bytes, and the test is external.
+# The replay runs the declared Quint (bazel/tools/defs.bzl's quint tool): with-tools.sh puts the
+# Quint the .github/ci-tools.yaml row pins first on PATH and sets QUINT_HOME to the directory
+# holding its pinned evaluator, both runfiles, so their bytes key the result.
 go_test(
     name = "fixturelock_test",
     srcs = ["lock_test.go"],
     data = [
         "//tests/models:fixture/fixture.qnt",  # keep
     ],
-    env_inherit = ["QUINT_HOME"],
-    tags = ["external"],
+    tools = ["quint"],  # keep
     deps = [
         ":fixturelock",
         "//packages/envoy/modelreplay",

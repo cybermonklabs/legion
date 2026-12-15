@@ -1,0 +1,105 @@
+"""go_module_proxy: the Go modules of this repository's workspace, as a GOPROXY=file:// tree.
+
+The one Go module mechanism of the tests that run a go command (bazel/tools/defs.bzl's go tool):
+every module a go command of such a test downloads comes from this tree, which Bazel keys on the
+workspace and module files that name the modules, and on nothing else.
+
+The tree is a build action's output, not a repository rule's. A repository is fetched while its
+BUILD file is loaded, so every CI leg that analyzes a test holding it would run `go mod download`
+again, about 650 MB (measured on 2026-12-15: 657 module zips, 954 go.mod files), even for a test
+the remote cache serves. An action's output is keyed by its inputs, so a leg whose go.sum files
+match an earlier run's reads the tree from the remote cache, and only where a test that holds it
+runs.
+
+The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a scratch tree at
+their workspace paths and runs, with the SDK rules_go selects for go.work, `go mod download` in
+workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod: the modules a
+build of the workspace reads, and those a build of one module alone reads. go verifies every
+download against the go.sum entries of those files, so the tree holds no byte they do not name.
+It then keeps the .info, .mod and .zip files of the download cache, the form a GOPROXY serves.
+The action reads proxy.golang.org (requires-network); the bytes it keeps are those the go.sum
+files pin, so its key is a sound key for them.
+
+go_module_proxy_repository: a repository whose one target, :proxy, is that tree. The target is a
+build action's all the same; it sits in a repository of its own so that its runfiles are outside
+the main repository's, which bazel/sh/harness.sh copies whole into each harness's own tree.
+"""
+
+_SCRIPT = """\
+set -euo pipefail
+go=$PWD/$1
+out=$PWD/$2
+shift 2
+work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
+trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+for pair in "$@"; do
+  src=${pair%%=*}
+  dest=$work/src/${pair#*=}
+  mkdir -p "${dest%/*}"
+  cp "$src" "$dest"
+done
+export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \\
+  GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= \\
+  GOINSECURE= HOME="$work/home" GOPATH="$work/path"
+cd "$work/src"
+if [ -f go.work ]; then
+  "$go" mod download
+fi
+while IFS= read -r mod; do
+  (cd "${mod%/go.mod}" && GOWORK=off "$go" mod download)
+done < <(find . -name go.mod | LC_ALL=C sort)
+download=$GOMODCACHE/cache/download
+mkdir -p "$out"
+cd "$download"
+find . -path ./sumdb -prune -o -type f \\( -name '*.info' -o -name '*.mod' -o -name '*.zip' \\) -print0 \\
+  | xargs -0 cp --parents -t "$out"
+"""
+
+def _go_module_proxy_impl(ctx):
+    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+    out = ctx.actions.declare_directory(ctx.label.name)
+    args = ctx.actions.args()
+    args.add(sdk.go)
+    args.add(out.path)
+    for src in ctx.files.srcs:
+        if src.basename not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
+            fail("go_module_proxy %s: %s is no go.work, go.work.sum, go.mod or go.sum" % (ctx.label, src.short_path))
+        args.add("%s=%s" % (src.path, src.short_path))
+    ctx.actions.run_shell(
+        command = _SCRIPT,
+        arguments = [args],
+        inputs = depset(ctx.files.srcs + [sdk.go, sdk.root_file], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
+        outputs = [out],
+        env = {"PATH": "/usr/bin:/bin"},
+        execution_requirements = {"requires-network": "1"},
+        mnemonic = "GoModuleProxy",
+        progress_message = "Downloading the Go modules %{label} names",
+    )
+    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out]))]
+
+go_module_proxy = rule(
+    implementation = _go_module_proxy_impl,
+    attrs = {
+        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it."),
+    },
+    toolchains = ["@rules_go//go:toolchain"],
+    doc = "The modules the srcs name, downloaded and verified against their go.sum entries, as a GOPROXY=file:// tree.",
+)
+
+def _go_module_proxy_repository_impl(rctx):
+    rctx.file("BUILD.bazel", """load("@@//bazel/go:module_proxy.bzl", "go_module_proxy")
+
+go_module_proxy(
+    name = "proxy",
+    srcs = {srcs},
+    visibility = ["//visibility:public"],
+)
+""".format(srcs = json.encode(rctx.attr.srcs)))
+
+go_module_proxy_repository = repository_rule(
+    implementation = _go_module_proxy_repository_impl,
+    attrs = {
+        "srcs": attr.string_list(mandatory = True, doc = "The labels of the main repository whose modules the tree holds, written canonical: @@//:go_work."),
+    },
+    doc = "A repository whose target :proxy is the go_module_proxy of srcs.",
+)
