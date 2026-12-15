@@ -38,17 +38,18 @@ type tableRuns struct {
 	Read []string `json:"read"`
 }
 
-// readKeep is how many run ids runs.read keeps: more than the successful runs of ci.yaml that the
-// newest 100 of each event a write lists can hold, so no run a write can list is read twice for
-// having fallen out of it.
+// readKeep is how many run ids runs.read keeps. A write reads only runs that started within 12 hours
+// before the newest run the table read (test-times.sh, LOOKBACK_SECONDS), far fewer than readKeep,
+// so every run a write can still read is held. A run read twice all the same changes no row: its
+// sample replaces its own.
 const readKeep = 500
 
 type row struct {
 	UncachedSeconds float64  `json:"uncached_seconds"`
 	LeadSeconds     *float64 `json:"lead_seconds,omitempty"`
 	UncachedRuns    []string `json:"uncached_runs"`
-	// Samples are the row's most recent samples, at most window of them unless one write read
-	// more, oldest first: the row is their median, so a later write adds its samples to them.
+	// Samples are the row's window newest samples by run, oldest first: the row is their median, so
+	// a later write adds its samples to them.
 	Samples []rowSample `json:"samples"`
 }
 
@@ -212,15 +213,16 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 			reached[label] = true
 		}
 	}
-	// A test the runs executed adds their samples to its earlier row's, keeping the most recent:
-	// a row is the median of a test's recent runs, not the last run's alone, which one slow runner
-	// would set.
-	if o.previous != nil {
-		for label, fresh := range samples {
-			if r := o.previous.Targets[label]; r != nil {
-				samples[label] = recent(fresh, r.Samples)
-			}
+	// A test the runs executed adds their samples to its earlier row's, and its row is the median of
+	// its window newest samples by run, not the last run's alone, which one slow runner would set,
+	// and whatever order the runs were read in: a run read late enters only where it is among the
+	// newest, and a run read again replaces its own earlier sample.
+	for label, fresh := range samples {
+		var earlier []rowSample
+		if o.previous != nil && o.previous.Targets[label] != nil {
+			earlier = o.previous.Targets[label].Samples
 		}
+		samples[label] = newest(fresh, earlier)
 	}
 	var read []string
 	if o.previous != nil {
@@ -313,31 +315,26 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 // of kept runs below which a row is named on stderr.
 const minRuns = 3
 
-// window is how many of a row's most recent samples a later write keeps beside its own.
+// window is how many samples a row keeps: its newest, by run.
 const window = 5
 
-// recent is a test's samples from this write, and as many of its earlier row's most recent
-// samples, by run, as bring them to window. A run this write read again replaces its earlier
-// sample.
-func recent(fresh []sample, earlier []rowSample) []sample {
-	read := map[string]bool{}
-	for _, s := range fresh {
-		read[s.run] = true
-	}
-	var older []sample
+// newest is a test's window newest samples by run, oldest first, of this write's and its earlier
+// row's. A run this write read again keeps this write's sample.
+func newest(fresh []sample, earlier []rowSample) []sample {
+	byRun := map[string]sample{}
 	for _, e := range earlier {
-		if read[e.Run] {
-			continue
-		}
 		s := sample{run: e.Run, seconds: e.Seconds}
 		if e.Lead != nil {
 			s.lead, s.hasLead = *e.Lead, true
 		}
-		older = append(older, s)
+		byRun[e.Run] = s
 	}
-	slices.SortFunc(older, func(a, b sample) int { return compareRuns(a.run, b.run) })
-	older = older[len(older)-min(len(older), max(0, window-len(fresh))):]
-	return append(older, fresh...)
+	for _, s := range fresh {
+		byRun[s.run] = s
+	}
+	all := slices.Collect(maps.Values(byRun))
+	slices.SortFunc(all, func(a, b sample) int { return compareRuns(a.run, b.run) })
+	return all[len(all)-min(len(all), window):]
 }
 
 // medianRow makes a target's row from its group runs' samples. A sample more than 1.5 times above

@@ -36,6 +36,11 @@ set -euo pipefail
 
 repo=${GITHUB_REPOSITORY:?}
 GROUP_RUNS=5
+# A write reads only the group runs that started no more than this before the newest run the table
+# read: a run ends after a newer one was read only while it still runs, and no run of ci.yaml runs
+# for 12 hours, so an older run was read already, or its samples are older than the table's. A
+# re-run counts from its own start.
+LOOKBACK_SECONDS=$((12 * 3600))
 # The accounts whose force-march/ dispatches ci.yaml runs as the train (its rule ALL).
 TRAIN_ACTORS='["sjawhar", "sjawhar-agent[bot]"]'
 # main's last committed table, which the first table starts from where there is no earlier
@@ -57,56 +62,72 @@ on_main() {
 # newest_table <dir>: the newest table into <dir>/test-times.json and its run into <dir>/run: the
 # artifact test-times of the newest successful push or dispatch run of test-times.yaml, of this
 # repository, whose commit is on main (a tag named main has the head_branch main too) and whose
-# artifact has not expired. Returns 0 when fetched; 1 when there is no such run (test-times.yaml
-# not on main yet, or every listed run's artifact expired); 2 when a run or an artifact cannot be
-# listed, compared, downloaded or read. Says why on stderr, last.
+# artifact has not expired, reading the runs a page of 100 at a time until one serves. Returns 0
+# when fetched; 1 when there is no such run (test-times.yaml not on main yet, or every run's
+# artifact expired); 2 when a run or an artifact cannot be listed, compared, downloaded or read,
+# or when no run serves and runs were passed over for a commit not on main, so that runs at a tag
+# named main cannot make a write start over from main's committed table. Says why on stderr, last.
 newest_table() {
-  local dir=$1 runs run sha live download status error
+  local dir=$1 page=1 listed runs run sha live download status error off_main=()
   mkdir -p "$dir" || return 2
   error=$(mktemp) || return 2
-  if ! runs=$(gh api "repos/$repo/actions/workflows/test-times.yaml/runs?branch=main&status=success&per_page=20" \
-    --jq ".workflow_runs[] | select(.head_repository.full_name == \"$repo\" and (.event == \"push\" or .event == \"workflow_dispatch\"))
-      | \"\(.id) \(.head_sha)\"" 2> "$error"); then
-    status=2
-    grep -q 'HTTP 404' "$error" && status=1
-    rm -f "$error"
-    [ "$status" -eq 1 ] && echo "test-times.yaml is not on main yet" >&2 && return 1
-    echo "the runs of test-times.yaml could not be listed" >&2
+  while :; do
+    if ! runs=$(gh api "repos/$repo/actions/workflows/test-times.yaml/runs?branch=main&status=success&per_page=100&page=$page" \
+      --jq "(.workflow_runs | length | tostring),
+        (.workflow_runs[] | select(.head_repository.full_name == \"$repo\" and (.event == \"push\" or .event == \"workflow_dispatch\"))
+          | \"\(.id) \(.head_sha)\")" 2> "$error"); then
+      status=2
+      grep -q 'HTTP 404' "$error" && status=1
+      rm -f "$error"
+      [ "$status" -eq 1 ] && echo "test-times.yaml is not on main yet" >&2 && return 1
+      echo "the runs of test-times.yaml could not be listed" >&2
+      return 2
+    fi
+    listed=$(head -n 1 <<< "$runs")
+    while read -r run sha; do
+      [ -n "$run" ] || continue
+      status=0
+      on_main "$sha" || status=$?
+      if [ "$status" -eq 1 ]; then
+        echo "test times: run $run of test-times.yaml is at $sha, which is not on main; it is passed over" >&2
+        off_main+=("$run")
+        continue
+      elif [ "$status" -ne 0 ]; then
+        echo "run $run of test-times.yaml could not be compared with main" >&2
+        rm -f "$error"
+        return 2
+      fi
+      if ! live=$(gh api "repos/$repo/actions/runs/$run/artifacts?name=test-times" \
+        --jq '[.artifacts[] | select(.name == "test-times" and (.expired | not))] | length'); then
+        echo "the artifacts of run $run could not be listed" >&2
+        rm -f "$error"
+        return 2
+      fi
+      if [ "$live" -eq 0 ]; then
+        echo "test times: the test-times artifact of run $run has expired; an older run is tried" >&2
+        continue
+      fi
+      rm -f "$error"
+      download=$(mktemp -d) || return 2
+      if ! gh run download "$run" -R "$repo" -n test-times -D "$download"; then
+        echo "the test-times artifact of run $run could not be downloaded" >&2
+        return 2
+      fi
+      if ! jq -e '(.targets | type == "object") and (.limits | type == "object")' "$download/test-times.json" > /dev/null; then
+        echo "the test-times artifact of run $run holds no table" >&2
+        return 2
+      fi
+      mv "$download/test-times.json" "$dir/test-times.json" && printf '%s\n' "$run" > "$dir/run" || return 2
+      return 0
+    done < <(tail -n +2 <<< "$runs")
+    [ "$listed" -ge 100 ] || break
+    page=$((page + 1))
+  done
+  rm -f "$error"
+  if [ "${#off_main[@]}" -gt 0 ]; then
+    echo "no run of test-times.yaml on main has a test-times artifact, and runs not on main were passed over: ${off_main[*]}" >&2
     return 2
   fi
-  rm -f "$error"
-  while read -r run sha; do
-    [ -n "$run" ] || continue
-    status=0
-    on_main "$sha" || status=$?
-    if [ "$status" -eq 1 ]; then
-      echo "test times: run $run of test-times.yaml is at $sha, which is not on main; it is passed over" >&2
-      continue
-    elif [ "$status" -ne 0 ]; then
-      echo "run $run of test-times.yaml could not be compared with main" >&2
-      return 2
-    fi
-    if ! live=$(gh api "repos/$repo/actions/runs/$run/artifacts?name=test-times" \
-      --jq '[.artifacts[] | select(.name == "test-times" and (.expired | not))] | length'); then
-      echo "the artifacts of run $run could not be listed" >&2
-      return 2
-    fi
-    if [ "$live" -eq 0 ]; then
-      echo "test times: the test-times artifact of run $run has expired; an older run is tried" >&2
-      continue
-    fi
-    download=$(mktemp -d) || return 2
-    if ! gh run download "$run" -R "$repo" -n test-times -D "$download"; then
-      echo "the test-times artifact of run $run could not be downloaded" >&2
-      return 2
-    fi
-    if ! jq -e '(.targets | type == "object") and (.limits | type == "object")' "$download/test-times.json" > /dev/null; then
-      echo "the test-times artifact of run $run holds no table" >&2
-      return 2
-    fi
-    mv "$download/test-times.json" "$dir/test-times.json" && printf '%s\n' "$run" > "$dir/run" || return 2
-    return 0
-  done <<< "$runs"
   echo "test-times.yaml has no successful run on main with a test-times artifact" >&2
   return 1
 }
@@ -167,19 +188,28 @@ fetch() {
 }
 
 # group_runs <table>: the successful group runs of ci.yaml that <table> has not read (its
-# runs.read), whatever order they ended in, oldest first, one per line as `<id> <event>`, at most
-# GROUP_RUNS of the newest. A group run is a merge group's run, a train's (a dispatch of a
-# force-march/ branch by an account of TRAIN_ACTORS) or a scheduled run of main. Fails where a list
-# fails.
+# runs.read), whatever order they ended in, that started no more than LOOKBACK_SECONDS before the
+# newest run it read, oldest first, one per line as `<id> <event>`, at most GROUP_RUNS of the
+# newest. A group run is a merge group's run, a train's (a dispatch of a force-march/ branch by an
+# account of TRAIN_ACTORS) or a scheduled run of main. Fails where a list fails.
 group_runs() {
-  local read event list all="" filter
+  local read newest started floor=0 event list all="" filter
   read=$(jq -c '[.runs.read[]?]' "$1") || return 1
+  newest=$(jq -r '[.runs.read[]? | tonumber] | max // empty' "$1") || return 1
+  if [ -n "$newest" ]; then
+    if started=$(gh api "repos/$repo/actions/runs/$newest" --jq '.run_started_at // .created_at'); then
+      floor=$(($(date -u -d "$started" +%s) - LOOKBACK_SECONDS))
+    else
+      echo "test times: the start of run $newest, the newest the table read, could not be read; no run is left out for its age" >&2
+    fi
+  fi
   filter="$read as \$read | $TRAIN_ACTORS as \$actors | .workflow_runs[]
     | select(.head_repository.full_name == \"$repo\")
     | select(.event != \"workflow_dispatch\" or ((.head_branch | startswith(\"force-march/\"))
         and (.triggering_actor.login as \$actor | \$actors | index(\$actor))))
     | select(.event != \"schedule\" or .head_branch == \"main\")
     | select((.id | tostring) as \$id | \$read | index(\$id) | not)
+    | select((.run_started_at // .created_at | fromdateiso8601) >= $floor)
     | \"\(.id) \(.event)\""
   for event in merge_group workflow_dispatch schedule; do
     list=$(gh api "repos/$repo/actions/workflows/ci.yaml/runs?event=$event&status=success&per_page=100" --jq "$filter") || return 1

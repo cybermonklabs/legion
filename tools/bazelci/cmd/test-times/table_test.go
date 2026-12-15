@@ -420,6 +420,35 @@ func TestRowKeepsItsFiveMostRecentSamples(t *testing.T) {
 	}
 }
 
+// A row keeps its 5 newest samples by run, whatever order the runs were read in: an older run read
+// late over a row of 5 newer samples leaves the row as it was, one read among them enters it, and
+// one read again replaces its own sample rather than adding a second.
+func TestRowKeepsItsNewestSamplesWhateverOrderRunsAreRead(t *testing.T) {
+	f := newFixture(t)
+	for i := range 5 {
+		f.groupRun(110+i, result{label: "//:x", seconds: 10})
+		if _, status, _, stderr := f.table("--group-runs", fmt.Sprint(110+i)); status != 0 {
+			t.Fatalf("run %d: status %d: %s", 110+i, status, stderr)
+		}
+	}
+	f.groupRun(100, result{label: "//:x", seconds: 900})
+	got, status, _, stderr := f.table("--group-runs", "100")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if r := rowOf(t, got, "//:x"); r.UncachedSeconds != 10 || samplesOf(r) != "110:10:0 111:10:0 112:10:0 113:10:0 114:10:0" {
+		t.Errorf("x row after old run 100 = %+v, samples %s; want runs 110-114 as they were", r, samplesOf(r))
+	}
+	f.groupRun(112, result{label: "//:x", seconds: 11})
+	f.groupRun(115, result{label: "//:x", seconds: 12})
+	if got, status, _, stderr = f.table("--group-runs", "112,115"); status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if r := rowOf(t, got, "//:x"); samplesOf(r) != "111:10:0 112:11:0 113:10:0 114:10:0 115:12:0" {
+		t.Errorf("x samples after runs 112 again and 115 = %s; want 110 out, 112 replaced and 115 in", samplesOf(r))
+	}
+}
+
 // A scheduled run of main is a group run, and its legs bound the pair limits.
 func TestScheduledRunIsAGroupAndPairRun(t *testing.T) {
 	f := newFixture(t)

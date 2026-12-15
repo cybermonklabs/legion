@@ -56,7 +56,14 @@ answer() {
   jq -r "$filter" "$2"
 }
 case "${args[0]}:${args[1]}" in
-  api:repos/owner/repo/actions/workflows/test-times.yaml/runs*) answer list "$FIX/times-runs.json" ;;
+  api:repos/owner/repo/actions/workflows/test-times.yaml/runs*)
+    # Page 1 is times-runs.json, page <n> times-runs-<n>.json, and a page past them is empty.
+    page=${args[1]##*page=}
+    list="$FIX/times-runs.json"
+    [ "$page" = 1 ] || list="$FIX/times-runs-$page.json"
+    [ -f "$list" ] || { echo '{"workflow_runs": []}' > "$FIX/empty.json"; list="$FIX/empty.json"; }
+    answer list "$list"
+    ;;
   run:download)
     [ -d "$FIX/artifact" ] || { echo "stand-in gh: no artifact matches" >&2; exit 1; }
     cp "$FIX/artifact/test-times.json" "${args[8]}/"
@@ -88,7 +95,7 @@ case "${args[0]}:${args[1]}" in
     answer artifacts "$FIX/artifacts-${id%%/*}.json"
     ;;
   api:repos/owner/repo/actions/runs/*/jobs*) echo '{"jobs":[]}' ;;
-  api:repos/owner/repo/actions/runs/*) cat "$FIX/run-${args[1]##*/}.json" ;;
+  api:repos/owner/repo/actions/runs/*) answer "run-${args[1]##*/}" "$FIX/run-${args[1]##*/}.json" ;;
   api:repos/owner/repo/actions/artifacts/*/zip)
     id=${args[1]#repos/owner/repo/actions/artifacts/}
     cat "$FIX/zips/${id%%/*}.zip"
@@ -115,10 +122,13 @@ chmod +x "$bin/gh" "$bin/writer"
 
 own='"head_repository": {"full_name": "owner/repo"}'
 fork='"head_repository": {"full_name": "fork/repo"}'
-# run <id> <event> <branch> [<actor>] [<repository>]: a run as the runs API lists it, at commit sha<id>.
+# run <id> <event> <branch> [<actor>] [<repository>]: a run as the runs API lists it, at commit
+# sha<id>, started on 12-15 at 10:00 plus <id> - 100 minutes (12:00 for a run of test-times.yaml).
 run() {
-  printf '{"id": %s, "event": "%s", "head_branch": "%s", "head_sha": "sha%s", %s, "triggering_actor": {"login": "%s"}}' \
-    "$1" "$2" "$3" "$1" "${5:-$own}" "${4:-sjawhar-agent[bot]}"
+  local start=2026-12-15T12:00:00Z
+  [ "$1" -ge 1000 ] || start=$(printf '2026-12-15T10:%02d:00Z' $(($1 - 100)))
+  printf '{"id": %s, "event": "%s", "head_branch": "%s", "head_sha": "sha%s", %s, "triggering_actor": {"login": "%s"}, "run_started_at": "%s"}' \
+    "$1" "$2" "$3" "$1" "${5:-$own}" "${4:-sjawhar-agent[bot]}" "$start"
 }
 
 # leg_zip <file> <path>...: a leg artifact holding each path, and a test's log beside them.
@@ -280,6 +290,30 @@ check "unzips each leg's ordinary/bep.json and leaves its logs" \
     './102/bazel-bep-test-arm64-1/ordinary/bep.json ./103/bazel-bep-test-arm64-1/ordinary/bep.json ./106/bazel-bep-test-arm64-1/ordinary/bep.json ')"
 check "reads the pair run's jobs once" "$(is "$(grep -c 'runs/102/jobs' "$FIX/calls")" 1)"
 
+echo "case: write reads no unread run that started more than 12 hours before the newest run the table read"
+# start_103 <time>: merge group 103 started at <time>, in its list and in its own record.
+start_103() {
+  jq --arg t "$1" '.workflow_runs |= map(.run_started_at = $t)' "$FIX/ci-merge_group.json" > "$FIX/list" &&
+    mv "$FIX/list" "$FIX/ci-merge_group.json"
+  jq --arg t "$1" '.run_started_at = $t' "$FIX/run-103.json" > "$FIX/run" && mv "$FIX/run" "$FIX/run-103.json"
+}
+fixture age
+start_103 2026-12-14T22:06:00Z
+times write "$work/age"
+check "leaves out run 103, which started 12 hours and a minute before run 107" \
+  "$(is "$(writer_runs)" "--group-runs 102,106 --pair-runs 102")"
+fixture age-within
+start_103 2026-12-14T22:08:00Z
+times write "$work/age-within"
+check "control: reads run 103 a minute later" "$(is "$(writer_runs)" "--group-runs 102,103,106 --pair-runs 102")"
+fixture age-unknown
+start_103 2026-12-14T22:06:00Z
+touch "$FIX/fail-run-107"
+times write "$work/age-unknown"
+check "where run 107's start cannot be read, leaves out no run for its age" \
+  "$(is "$(writer_runs)" "--group-runs 102,103,106 --pair-runs 102")"
+check "and says so" "$(contains "$out" "the start of run 107, the newest the table read, could not be read; no run is left out for its age")"
+
 echo "case: the train's runs count only for the accounts ci.yaml runs it for"
 fixture actor
 jq '.workflow_runs |= map(if .id == 111 then .triggering_actor.login = "sjawhar" else . end)' "$FIX/ci-workflow_dispatch.json" > "$FIX/list" &&
@@ -365,6 +399,31 @@ times write "$work/none-new"
 check "exits 0" "$(is "$status" 0)"
 check "runs no writer" "$(is "$(ran_writer)" none)"
 check "keeps the earlier table" "$(is "$(cmp -s "$FIX/artifact/test-times.json" "$work/none-new/test-times.json" && echo same)" same)"
+
+echo "case: runs at a tag named main make a write fail rather than start over from main's committed table"
+fixture tag-only
+touch "$FIX/off-main-sha2001"
+times write "$work/tag-only"
+check "exits non-zero" "$(is "$([ "$status" -ne 0 ] && echo failed)" failed)"
+check "runs no writer and reads no seed" "$(is "$(ran_writer):$(grep -c 'contents/' "$FIX/calls" || true)" none:0)"
+check "names the runs it passed over" \
+  "$(contains "$out" "no run of test-times.yaml on main has a test-times artifact, and runs not on main were passed over: 2001")"
+rm -rf "$work/got"
+times fetch "$work/got"
+check "fetch still packs by main's committed table" "$(is "$(cat "$work/got/run")" "seed-$seed")"
+
+echo "case: the lookup reads further pages past a full page of runs not on main"
+fixture pages
+jq -n '{workflow_runs: [range(3100; 3000; -1) | {id: ., event: "push", head_branch: "main", head_sha: "sha\(.)",
+  head_repository: {full_name: "owner/repo"}}]}' > "$FIX/times-runs.json"
+for id in $(seq 3001 3100); do touch "$FIX/off-main-sha$id"; done
+run 2001 push main > "$FIX/run-2001-list.json"
+jq -n --slurpfile r "$FIX/run-2001-list.json" '{workflow_runs: $r}' > "$FIX/times-runs-2.json"
+rm -rf "$work/got"
+times fetch "$work/got"
+check "takes run 2001 from page 2" "$(is "$(cat "$work/got/run")" 2001)"
+check "read page 2" "$(contains "$(cat "$FIX/calls")" "test-times.yaml/runs?branch=main&status=success&per_page=100&page=2")"
+
 
 echo "case: write fails, rather than starting over, where the earlier table cannot be fetched"
 fixture unread
