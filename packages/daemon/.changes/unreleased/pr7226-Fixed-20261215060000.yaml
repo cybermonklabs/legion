@@ -10,6 +10,7 @@ body: |-
   decided. Otherwise it answers the line undecided, keeps it owed, reads the transcript again on its
   clock until a read finds the row or the restart decides the attempt, and then sends one settled
   or refused line on the receipts connection.
+  An exact line, a person's Send or a card, whose legacy UUID the transcript or an echo records is taken on that row and never written, its take journaled naming the row, rather than answered legacy_unknown; a marked Send's take waits for that row's sync like any take's. At the first start that finds no journal, a card nothing else links is taken by a restored row of its message's exact words written at or after its envelope's time, one row a card.
 time: 2026-12-15T06:00:00Z
 custom:
   Issue: pr7226

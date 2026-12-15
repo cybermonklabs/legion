@@ -40,17 +40,20 @@ const unreadBound = 30 * time.Second
 // was, counted from 1 (bridge.reads), the user UUIDs of the rows it read, where those rows lie in
 // each file, and those a hook dropped, where it ended in each transcript file, how many bytes it
 // read, each span it skipped as no transcript row, and how long it took, or why it could not be
-// read.
+// read. Where restoring, it read every file from its start at an unjournaled start, and restored
+// is the user rows it found that carry text (restoredRow).
 type nativeSnapshot struct {
-	read    uint64
-	written map[string]struct{}
-	found   []transcriptFile
-	dropped map[string]struct{}
-	files   map[string]nativeFile
-	bytes   int64
-	skipped []skippedText
-	took    time.Duration
-	err     error
+	read      uint64
+	written   map[string]struct{}
+	found     []transcriptFile
+	dropped   map[string]struct{}
+	files     map[string]nativeFile
+	bytes     int64
+	skipped   []skippedText
+	took      time.Duration
+	err       error
+	restoring bool
+	restored  []restoredRow
 }
 
 // nativeFile is where a read of one transcript file ended: the file it read, and the offset just
@@ -76,26 +79,35 @@ func (b *bridge) readNative() {
 	b.covered = len(b.unechoed)
 	b.readWanted = false
 	cfg, files, number := b.cfg, b.nativeFiles, b.reads
+	restoring := b.unjournaled && !b.restoredLoaded
 	go func() {
 		start := time.Now()
-		rows, ended, total, skipped, err := cfg.nativeWrites(files)
-		read <- nativeSnapshot{read: number, written: rows.written, found: rows.found, dropped: rows.dropped, files: ended, bytes: total, skipped: skipped, took: time.Since(start), err: err}
+		var restored []restoredRow
+		collect := (*[]restoredRow)(nil)
+		if restoring {
+			collect = &restored
+		}
+		rows, ended, total, skipped, err := cfg.nativeWritesRestoring(files, collect)
+		read <- nativeSnapshot{read: number, written: rows.written, found: rows.found, dropped: rows.dropped, files: ended, bytes: total, skipped: skipped, took: time.Since(start), err: err,
+			restoring: restoring, restored: restored}
 	}()
 }
 
 // reconciled takes the snapshot of the read readNative started. A read that succeeded adds its
 // user UUIDs to the loaded snapshot, or becomes it where none is loaded, and is where the next
-// read starts; each UUID refused because no read decided it stays refused until a read that
-// started after its step's end succeeds, so this one frees only those it is such a read for
-// (unread). One that failed proves nothing and leaves all of them as they were. The deliveries
-// whose steps ended unechoed before the read started are answered next (answerUnechoed). Then
-// each queued delivery with a native UUID is answered as deliver answers one once a snapshot is
-// loaded, in the order they came, or else keeps its place in the queue; once that pass has ended,
-// each unsent queued line whose UUID an exact line claimed is superseded (supersedeQueued). Those
-// queued before the first snapshot loaded wait for a read that succeeds, each within the bound its
-// arrival started (expireQueue). A read that fails refuses among them only a delivery of a UUID
-// already refused at such a bound, the same way and unwritten (unread, refuseUnread), and decides
-// none of the rest, since an earlier process may have written any of them.
+// read starts; at an unjournaled start the first one also loads the restored transcript's user
+// rows (bridge.restored) before any queued line is decided. Each UUID refused because no read
+// decided it stays refused until a read that started after its step's end succeeds, so this one
+// frees only those it is such a read for (unread). One that failed proves nothing and leaves all
+// of them as they were. The deliveries whose steps ended unechoed before the read started are
+// answered next (answerUnechoed). Then each queued delivery with a native UUID is answered as
+// deliver answers one once a snapshot is loaded, in the order they came, or else keeps its place
+// in the queue; once that pass has ended, each unsent queued line whose UUID an exact line claimed
+// is superseded (supersedeQueued). Those queued before the first snapshot loaded wait for a read
+// that succeeds, each within the bound its arrival started (expireQueue). A read that fails
+// refuses among them only a delivery of a UUID already refused at such a bound, the same way and
+// unwritten (unread, refuseUnread), and decides none of the rest, since an earlier process may
+// have written any of them.
 //
 // The stops whose turns ended while their withdrawals waited for a read are settled next, in
 // order, each unless its bound passed first (abandonStop). A stop whose step ended a delivery with
@@ -139,6 +151,9 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 			b.indexFamily(uuid)
 		}
 		b.nativeFiles = snapshot.files
+		if snapshot.restoring {
+			b.restored, b.restoredLoaded = snapshot.restored, true
+		}
 		b.rows.found(snapshot.found)
 		b.readFailure = nil
 		b.decideLate()
@@ -598,15 +613,20 @@ func (b *bridge) awaitUnechoed(d delivery) {
 //
 // An exact line, one that names a legacy UUID (delivery.legacy), claims that UUID for its family
 // (claimLegacy) before any of those answers or waits, since its own UUID's row or line is the
-// message's write. Where nothing above holds its own UUID, a line of its legacy UUID that the
-// snapshot records, that the bridge wrote to Claude Code, or that waits in earlier may be or become
-// the message's write (legacyWrite): d is answered legacy_unknown and claims nothing. Otherwise it
-// claims the UUID and waits in the queue. Another attempt's row of the same message is no such
-// line: each attempt's exact line is its own. A line that names no legacy UUID, and that nothing
-// above holds, is superseded where an exact line has claimed its UUID or where the snapshot
-// records a row of the same message (familyOf, superseded). Each answer is by the line's own UUID:
-// neither family's write answers the other's line taken, and a match of a message's UUIDs proves
-// no write.
+// message's write. Where nothing above holds its own UUID, a take of d's attempt the journal holds
+// answers it (answerSynced), as after a restart a take recorded from one of the rows below does.
+// Where the snapshot records its legacy UUID, Claude Code took a line of its message: d is taken
+// from that row, never written, and claims nothing (takeByLegacyRow). Where a line of its legacy
+// UUID that the bridge wrote to Claude Code, or that waits in earlier, may be or become the
+// message's write (legacyWrite), d is answered legacy_unknown and claims nothing. Where nothing
+// links d to a row, d is a card, and this start found no journal, a restored row with its
+// message's words takes it (takeByRestoredRow).
+// Otherwise it claims the UUID and waits in the queue. Another attempt's row of the same message is
+// no such line: each attempt's exact line is its own. A line that names no legacy UUID, and that
+// nothing above holds, is superseded where an exact line has claimed its UUID or where the snapshot
+// records a row of the same message (familyOf, superseded). Only the legacy UUID's own row, or such
+// a restored row, answers an exact line taken: a line that names no legacy UUID is answered by its
+// own UUID alone, and a match of a message's UUIDs proves no write.
 //
 // queued is d's being a line of the queue that a read just reconciled (reconciled). Lines that wait
 // in pending on its UUID then wait on d itself, unless a frame of that UUID is handed over, being
@@ -644,6 +664,16 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery, queued bool) b
 	case d.legacy != "" && held:
 		b.claimLegacy(d)
 	case d.legacy != "":
+		if s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]; s != nil && s.taken {
+			b.log.Printf("Envoy delivery %s is taken: the journal holds a take of it, so it is not written", d.id)
+			b.answerSynced(d)
+			b.settleWaiting(d.uuid, b.answerSynced)
+			return true
+		}
+		if _, recorded := b.native[d.legacy]; recorded {
+			b.takeByLegacyRow(d)
+			return true
+		}
 		if why := b.legacyWrite(d.legacy, earlier); why != "" {
 			b.log.Printf("Envoy delivery %s is not written: %s, so which attempt was written is unknown", d.id, why)
 			reason := why + "; this line was not written, and its answer proves no write"
@@ -653,6 +683,9 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery, queued bool) b
 				b.refusedLine(w, false)
 				w.refuse(codeLegacyUnknown, reason)
 			})
+			return true
+		}
+		if b.takeByRestoredRow(d) {
 			return true
 		}
 		b.claimLegacy(d)
@@ -717,23 +750,137 @@ func (b *bridge) joinHeld(d delivery, earlier []delivery) {
 }
 
 // legacyWrite is why a line of legacy UUID m may be, or become, the write of the message an exact
-// line names m for, and "" where nothing says so: the loaded snapshot records m, the bridge wrote
-// a line of m to Claude Code (offered), however that line was answered, or a line of m waits in
-// earlier to be written. A queued line of m that an exact line has already claimed m from is no
-// such line: it is superseded unsent (supersedeQueued).
+// line names m for, and "" where nothing says so: the bridge wrote a line of m to Claude Code
+// (offered), however that line was answered, or a line of m waits in earlier to be written. A
+// queued line of m that an exact line has already claimed m from is no such line: it is
+// superseded unsent (supersedeQueued). A row of m the loaded snapshot records is the message's
+// write, which takeByLegacyRow answers before this is asked.
 func (b *bridge) legacyWrite(m string, earlier []delivery) string {
-	_, recorded := b.native[m]
 	_, offered := b.offered[m]
 	_, claimed := b.claimed[m]
 	switch {
-	case recorded:
-		return "the native transcript records legacy UUID " + m
 	case offered:
 		return "the bridge wrote a line of legacy UUID " + m + " to Claude Code"
 	case !claimed && slices.ContainsFunc(earlier, func(other delivery) bool { return other.uuid == m }):
 		return "a line of legacy UUID " + m + " waits to be written"
 	}
 	return ""
+}
+
+// takeByLegacyRow takes d, an exact line whose legacy UUID m the loaded snapshot records, and each
+// line that waits on d's UUID (settleWaiting), on that row: Claude Code took a line of d's message,
+// an earlier release's line of the Send or a card of it, so d is never written and nothing of it
+// is handed over. Its take is recorded as any take is (answerTaken), naming m as the row it rests
+// on (takeRows), so a restart answers a later line of it from the journal. Its answer follows that
+// record as any take's does (answerSynced): a person's Send whose client takes receipts is held
+// take_unrecorded until a sync covers m's row, its settled line then going out, and answered
+// transcript_unread where no sync can cover that row; every other line is answered taken.
+func (b *bridge) takeByLegacyRow(d delivery) {
+	m := d.legacy
+	take := func(w delivery) {
+		b.log.Printf("Envoy delivery %s is taken: the native transcript records legacy UUID %s, a row of its message, so it is not written", w.id, m)
+		b.restsOn(JournalAttempt{ID: w.id, UUID: w.uuid}, m)
+		b.answerTaken(w, JournalEvidenceRow)
+	}
+	take(d)
+	b.settleWaiting(d.uuid, take)
+}
+
+// takeByRestoredRow takes d where a row of the restored transcript takes it (restoredCard), and
+// so each line that waits on its UUID, and answers whether it did. Nothing of d is handed over,
+// and its take is recorded naming that row (takeRows), so after a restart, when the rule is off,
+// a later line of it is answered from the journal and never written.
+func (b *bridge) takeByRestoredRow(d delivery) bool {
+	row := b.restoredCard(d)
+	if row == nil {
+		return false
+	}
+	take := func(w delivery) {
+		b.log.Printf("Envoy delivery %s is taken: it is a card of a message whose words row %s of the restored transcript holds, and no journal links that row to a line, so it is not written", w.id, row.uuid)
+		b.restsOn(JournalAttempt{ID: w.id, UUID: w.uuid}, row.uuid)
+		b.answerTaken(w, JournalEvidenceRow)
+	}
+	take(d)
+	b.settleWaiting(d.uuid, take)
+	return true
+}
+
+// restsOn records row as the row the take of attempt a rests on (takeRows).
+func (b *bridge) restsOn(a JournalAttempt, row string) {
+	if b.takeRows == nil {
+		b.takeRows = make(map[JournalAttempt]string)
+	}
+	b.takeRows[a] = row
+}
+
+// rowOf is the row whose sync answers the take of attempt a: the row it rests on where that is
+// not its own (takeRows), and its own row otherwise.
+func (b *bridge) rowOf(a JournalAttempt) string {
+	if row, ok := b.takeRows[a]; ok {
+		return row
+	}
+	return a.UUID
+}
+
+// restoredCard is the row of the restored transcript that takes d, and nil where none does. It is
+// the one exception to a line's identity by its UUID, for the one start where nothing else can
+// link a row to its line: this start found no journal of the session (bridge.unjournaled), so the
+// bridge before it kept no record of what it handed over, and a bridge that passed Claude Code no
+// UUID of its own leaves Claude Code to write the row under a UUID it makes. d must be a card, a
+// line that names a legacy UUID and no Dispatch message, whose content lays out the envelope of
+// the message that UUID names (cardWords). A restored row takes it where the row's text is the
+// message's body exactly, the row was written at or after the time the card's envelope gives the
+// message's event, no journal record names the row's UUID, and that UUID is no row id of d's
+// message (familyOf), which the rules before this one decide. Each row takes one card, the first
+// such row in the transcript's order that no card took yet, and a card a row took is taken by it
+// again. The match proves no write: a row of the same words that is not this Send, such as text
+// typed into the pane after the message was published, takes the card though the Send never ran.
+func (b *bridge) restoredCard(d delivery) *restoredRow {
+	if !b.unjournaled || d.message != "" {
+		return nil
+	}
+	for i := range b.restored {
+		if b.restored[i].card == d.uuid {
+			return &b.restored[i]
+		}
+	}
+	message, body, published, ok := cardWords(d.wireID(), d.content)
+	if !ok || heldTag(message) != d.legacy {
+		return nil
+	}
+	family, tagged := familyOf(d.legacy)
+	for i := range b.restored {
+		row := &b.restored[i]
+		if row.card != "" || row.text != body || row.at.Before(published) {
+			continue
+		}
+		if f, ok := familyOf(row.uuid); tagged && ok && f == family || b.journalClaims(row.uuid) {
+			continue
+		}
+		row.card = d.uuid
+		return row
+	}
+	return nil
+}
+
+// journalClaims is whether a record of the journal names uuid as a line's own or legacy UUID.
+func (b *bridge) journalClaims(uuid string) bool {
+	if b.journal == nil {
+		return false
+	}
+	return slices.ContainsFunc(b.journal.Records(), func(r JournalRecord) bool {
+		return r.UUID == uuid || r.LegacyUUID == uuid
+	})
+}
+
+// journalAbsent is whether no journal of cfg's session lies where the bridge opens it.
+func journalAbsent(cfg Config) bool {
+	path, err := cfg.JournalPath()
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(path)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // superseded is why a line of uuid that names no legacy UUID of its own must never be written, and
@@ -749,12 +896,12 @@ func (b *bridge) legacyWrite(m string, earlier []delivery) string {
 // the snapshot (expireQueue), is the one exception: it left the queue having claimed nothing, so
 // a line of uuid queued behind it meanwhile is decided as though that exact line had never come.
 // That exact line is still never left beside a write of uuid: it comes back, kept to be written,
-// behind the queue the read that loads the snapshot decides (answerUnechoed), where a line of uuid
-// that the snapshot records, that the bridge wrote or that waits ahead of it keeps it unwritten
-// (legacyWrite). A person's Send refused at that bound claimed nothing either, and superseded is
-// not asked about uuid after it: uuid stays refused with that Send for the bridge's life (unread),
-// which holds uuid itself, so a line of uuid is taken where the snapshot records its own row and
-// is otherwise refused as that Send was, never written.
+// behind the queue the read that loads the snapshot decides (answerUnechoed), where a row of uuid
+// that the snapshot records takes it (takeByLegacyRow), and a line of uuid that the bridge wrote or
+// that waits ahead of it keeps it unwritten (legacyWrite). A person's Send refused at that bound
+// claimed nothing either, and superseded is not asked about uuid after it: uuid stays refused with
+// that Send for the bridge's life (unread), which holds uuid itself, so a line of uuid is taken
+// where the snapshot records its own row and is otherwise refused as that Send was, never written.
 func (b *bridge) superseded(uuid string) string {
 	if _, claimed := b.claimed[uuid]; claimed {
 		return "an attempt's line named " + uuid + " as its legacy UUID first"
@@ -857,7 +1004,13 @@ func (b *bridge) indexFamily(uuid string) {
 // it read, and skipped each span it passed over as not a transcript row. The read syncs nothing:
 // the rows it found settle a take only once a sync covers them (transcriptRows).
 func (cfg Config) nativeWrites(from map[string]nativeFile) (rows nativeRows, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
-	rows = nativeRows{written: make(map[string]struct{}), dropped: make(map[string]struct{})}
+	return cfg.nativeWritesRestoring(from, nil)
+}
+
+// nativeWritesRestoring is nativeWrites, and where restored is set it also adds to it each user row
+// with text that it reads (restoredRowOf), in the order it reads them.
+func (cfg Config) nativeWritesRestoring(from map[string]nativeFile, restored *[]restoredRow) (rows nativeRows, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
+	rows = nativeRows{written: make(map[string]struct{}), dropped: make(map[string]struct{}), restored: restored}
 	ended = make(map[string]nativeFile)
 	if cfg.SessionID == "" || filepath.Base(cfg.SessionID) != cfg.SessionID {
 		return nativeRows{}, nil, 0, nil, errors.New("the native transcript needs this session's id")
@@ -900,7 +1053,7 @@ func (cfg Config) nativeWrites(from map[string]nativeFile) (rows nativeRows, end
 		if err != nil {
 			return nativeRows{}, nil, 0, nil, err
 		}
-		fileRows := nativeRows{written: rows.written, spans: make(map[string]rowSpan), dropped: rows.dropped}
+		fileRows := nativeRows{written: rows.written, spans: make(map[string]rowSpan), dropped: rows.dropped, restored: rows.restored}
 		end, read, spans, err := readNativeFile(file, from[path], fileRows)
 		if err == nil && len(fileRows.spans) > 0 {
 			if f, ok := foundIn(path, project, end.info, end.end-read, fileRows.spans); ok {
@@ -950,12 +1103,50 @@ func readNativeFile(file *os.File, last nativeFile, rows nativeRows) (nativeFile
 // nativeRows is what reads of the native transcript found: the user UUIDs Claude Code wrote a row
 // or a fold of (written), and those a UserPromptSubmit hook dropped from its queue (dropped). A
 // read that keeps spans keeps where in its source each written UUID's row first lies, and found
-// is those rows by file.
+// is those rows by file. A read that keeps restored adds each user row with text to it.
 type nativeRows struct {
-	written map[string]struct{}
-	spans   map[string]rowSpan
-	dropped map[string]struct{}
-	found   []transcriptFile
+	written  map[string]struct{}
+	spans    map[string]rowSpan
+	dropped  map[string]struct{}
+	found    []transcriptFile
+	restored *[]restoredRow
+}
+
+// restoredRow is a user row of the restored transcript read at an unjournaled start
+// (bridge.restored): its UUID, its text, when Claude Code wrote it, and the UUID of the card it
+// took, "" until one does (restoredCard).
+type restoredRow struct {
+	uuid, text string
+	at         time.Time
+	card       string
+}
+
+// restoredRowOf is the user row data holds, where it carries one text: its content a string, or
+// one text block, as Claude Code writes the row of a line of text. A row with no timestamp, or of
+// any other content, carries no words a card can be matched to.
+func restoredRowOf(data []byte) (restoredRow, bool) {
+	var row struct {
+		UUID      string    `json:"uuid"`
+		Timestamp time.Time `json:"timestamp"`
+		Message   struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(data, &row) != nil || row.UUID == "" || row.Timestamp.IsZero() {
+		return restoredRow{}, false
+	}
+	var text string
+	if json.Unmarshal(row.Message.Content, &text) != nil {
+		var blocks []struct {
+			Type string  `json:"type"`
+			Text *string `json:"text"`
+		}
+		if json.Unmarshal(row.Message.Content, &blocks) != nil || len(blocks) != 1 || blocks[0].Type != "text" || blocks[0].Text == nil {
+			return restoredRow{}, false
+		}
+		text = *blocks[0].Text
+	}
+	return restoredRow{uuid: row.UUID, text: text, at: row.Timestamp}, true
 }
 
 // foundIn is the rows of spans, found in the transcript file path of info in directory dir, each
@@ -997,6 +1188,11 @@ func readNativeWrites(source io.Reader, rows nativeRows) (int64, []skippedText, 
 		}
 		clear(inputs)
 		row.addUserInputs(inputs)
+		if rows.restored != nil && row.Type == "user" && row.Message.Role == "user" {
+			if r, ok := restoredRowOf(line[start:]); ok {
+				*rows.restored = append(*rows.restored, r)
+			}
+		}
 		// A fold attachment names the input it folded by source_uuid; its delivery_id is an id of
 		// Claude Code's own that no input carries.
 		if row.Type == "attachment" && row.Attachment.Type == "queued_command" && row.Attachment.SourceUUID != "" {
