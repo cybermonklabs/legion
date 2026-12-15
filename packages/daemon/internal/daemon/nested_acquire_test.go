@@ -76,4 +76,3 @@ func oneConnectionDaemonOfASuspendedWorker(t *testing.T) config.Config {
 	cfg.PostgresDSN = daemonDSN(t, pool, "legion-daemon-"+strings.ToLower(randomSuffix(t)))
 	return cfg
 }
-
