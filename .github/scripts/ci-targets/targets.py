@@ -603,13 +603,12 @@ def select(args):
         # tests' group, without the longest tests, would take more legs. The split stands only
         # where its longest leg finishes no later than the longest leg of the class packed
         # together: a leg that holds a host-go test pays the Go setup (HOST_GO_SECONDS) in either
-        # layout, and a leg without one pays none, so each layout's longest leg is the longest of
-        # its legs' test seconds plus the setup that leg pays. Where every leg of the together
-        # packing holds a host-go test, the split saves no setup and only its own longest leg
-        # moves, so the class packs together. Otherwise, and where the shared legs are one, the
-        # class packs together too, its legs that hold a host-go test first (a stable sort of
-        # pack's order), and each part's host_go fact still says whether that leg restores the
-        # caches. Either way test-arm64's leg 1, which runs the graph checks' `go list`, restores
+        # layout, and a leg without one pays none, so each layout's longest leg is its legs'
+        # longest predicted seconds plus the setup that leg pays, and nothing else decides. A
+        # split whose longest leg finishes later is dropped, and so is a split of one shared leg;
+        # the class then packs together, its legs that hold a host-go test first (a stable sort of
+        # pack's order). In either layout each part's host_go fact says whether that leg restores
+        # the caches, and test-arm64's leg 1, which runs the graph checks' `go list`, restores
         # them whenever the class has a host-go test.
         host = {label: seconds for label, seconds in others.items()
                 if job in HOST_GO_SECONDS and HOST_GO_TAG in tests[label]["tags"]}
@@ -627,8 +626,10 @@ def select(args):
                 packed, loads = pack(group, count)
                 split += packed
                 split_loads += loads
-            # Each layout's longest leg, in wall time: its test seconds plus the Go setup that leg
-            # pays, which is HOST_GO_SECONDS where the leg holds a host-go test and none otherwise.
+            # Each layout's longest leg, in predicted seconds: its tests' predicted seconds plus
+            # the Go setup that leg pays, HOST_GO_SECONDS where the leg holds a host-go test and
+            # none otherwise. The two layouts' other per-leg costs are left out, among them the
+            # ceiling check's Bazel build, which only a leg without a host-go test pays.
             split_wall = max(max(split_loads[:counts[0]]) + HOST_GO_SECONDS[job],
                              max(split_loads[counts[0]:]))
             whole_wall = max(load + (HOST_GO_SECONDS[job] if any(label in host for label in part) else 0)

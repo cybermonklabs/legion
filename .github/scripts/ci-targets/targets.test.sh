@@ -1366,14 +1366,26 @@ class HostGo(unittest.TestCase):
 
     def test_the_class_packs_together_where_the_host_go_group_holds_the_longest_leg(self):
         # Three tagged tests of 300 s and three other tests of 200 s take three legs together, each
-        # 500 s and each holding a tagged test, so no leg of that layout saves the Go setup. Split,
-        # the tagged tests would share two legs, the longest 600 s, which with the setup finishes at
-        # 703 s against 603 s together, so the class packs together.
+        # 500 s and each holding a tagged test. Split, the tagged tests would share two legs, the
+        # longest 600 s, which with the setup finishes at 703 s against 603 s together, so the
+        # class packs together.
         rows = {f"//hostgo:h{n}_test": 300 for n in range(3)} | {f"//plain:p{n}_test": 200 for n in range(3)}
         legs = self.selection_of(rows, {f"//hostgo:h{n}_test" for n in range(3)})
         self.assertEqual([host for host, _, _ in legs], [True] * 3)
         self.assertEqual([seconds for _, _, seconds in legs], [500] * 3)
         self.assertEqual(sorted(len(labels) for _, labels, _ in legs), [2, 2, 2])
+
+    def test_the_split_stands_where_every_together_leg_holds_a_host_go_test(self):
+        # The same shape, decided the other way: four tagged tests of 250 s and four others of
+        # 350 s take four legs together, each 600 s and each holding a tagged test, so the together
+        # packing's longest leg finishes at 703 s. Split, the tagged tests take two legs of 500 s
+        # (603 s with the setup) and the others two of 700 s, which pay no setup, so the split's
+        # longest leg finishes at 700 s and the split stands: what every leg of the together
+        # packing holds decides nothing by itself.
+        rows = {f"//hostgo:h{n}_test": 250 for n in range(4)} | {f"//plain:p{n}_test": 350 for n in range(4)}
+        legs = self.selection_of(rows, {f"//hostgo:h{n}_test" for n in range(4)})
+        self.assertEqual([host for host, _, _ in legs], [True, True, False, False])
+        self.assertEqual([seconds for _, _, seconds in legs], [500, 500, 700, 700])
 
     def test_the_class_packs_together_where_the_split_would_lengthen_its_longest_leg_more(self):
         # Eight other tests of 550 s and a tagged one of 100 s take eight legs together, the
