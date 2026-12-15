@@ -42,7 +42,7 @@ export type RunEnd = "republished" | "own" | "no-reply";
  * (`AgentSession.#settleAgentEnd`). The cost cap or a deadline can stop the run before it sends
  * a request (`AgentSession.#refuseOverCostCap`, `agent-loop.ts:1681-1686, 2143-2205`).
  * On the `no-assistant-message` route, the host emits `session_stop` with no
- * `last_assistant_message` before `agent_end` (`agent-session.ts:7426-7471, 8991-9006`).
+ * `last_assistant_message` before `agent_end` (`agent-session.ts:7426-7471, 9008-9023`).
  * The pass distinguishes such an end (`stopPassed`), even if the retry's start arrived first.
  *
  * The host publishes an end it defers on a background job before that run's pass

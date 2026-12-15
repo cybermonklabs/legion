@@ -12,9 +12,13 @@ body: |-
     no longer requires `reasoning_content` on every assistant turn for Kimi under the `deepseek`
     provider id.
   - An unrun streamed edit releases its native session.
-  - The served model roster (INFRA-5923/served-roster-base).
+  - A built-in provider whose `baseUrl` points at a gateway offers the ids the gateway's model
+    list names, plus the models it declares; a catalog model the gateway does not list is offered
+    to no role, picker or fallback, and the gateway's description of a listed model overrides the
+    catalog's. A session asks for the list again every 30 minutes.
 
-  No `models.json` changed, so the catalogued model ids are the same. The SQL session store is
+  No `models.json` changed, so the catalogued model ids are the same, but a provider at a gateway
+  now offers the gateway's list rather than the catalog. The SQL session store is
   unchanged from `v18.18.6-sami.20261214-190520`.
 time: 2026-12-15T00:57:47Z
 custom:

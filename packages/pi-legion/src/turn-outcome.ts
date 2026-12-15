@@ -29,10 +29,10 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * no reply of its own, no provider request since its `agent_start` (`before_provider_request`),
  * and no abort. The host gives an abort's end neither
  * a `session_stop` pass nor a wait on a background job (`AgentSession.#settleStoppedAgentEnd` and
- * `#emitSessionStopEvent`, `agent-session.ts:8860-8874, 8974-8982` there), so an end with either
+ * `#emitSessionStopEvent`, `agent-session.ts:8860-8874, 8991-8999` there), so an end with either
  * is no abort's. Its message is this plugin's own (`STOPPED_BEFORE_REQUEST`) and it
  * carries no code: the pinned host gives an extension no stop of its router (the stop stays on
- * the agent's own `agent_end`, and `#emitAgentEndNotification`, `:8834-8841`, sends no `stop`).
+ * the agent's own `agent_end`, and `#emitAgentEndNotification`, `:8851-8858`, sends no `stop`).
  * The daemon reads the stop's class from the result of its own prompt, which carries the stop's
  * code. The transcript of a run with no reply can still contain an earlier refusal, which must not
  * give this run that refusal's code or status.
