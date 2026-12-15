@@ -122,6 +122,7 @@ _PROMPT_DEFS = [
     ("main.discoveryRetryFirstBuild", "20ms"),
     ("main.ciSummaryTickBuild", "10ms"),
 ]
+
 _LISTENER_DEFS = {
     "default": [],
     "prompt": _PROMPT_DEFS,
@@ -215,7 +216,10 @@ go_binary(
 
 _LISTENER_BINARIES = [
     {
-        "flags": ["-ldflags", " ".join(["-X %s=%s" % (key, value) for key, value in defs])] if defs else [],
+        "flags": [
+            "-ldflags",
+            " ".join(["-X %s=%s" % (key, value) for key, value in defs]),
+        ] if defs else [],
         "path": "$(rlocationpath :listener_test_%s)" % name,
     }
     for name, defs in _LISTENER_DEFS.items()
@@ -718,7 +722,10 @@ go_test(
     ],
     data = ["//packages/envoy:tree"],
     embed = [":listener_lib"],
-    tags = ["no-sandbox", "requires-network"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
     deps = ["//packages/envoy/testcheckout"],
 )
 
@@ -727,8 +734,15 @@ go_test(
 go_test_part(
     name = "listener_natslive_test",
     of = "listener_test",
-    args = ["-test.skip", anchored(GROUPS[0])],
+    args = [
+        "-test.skip",
+        anchored(GROUPS[0]),
+    ],
     env = {},
     services = [],
-    tags = ["manual", "no-sandbox", "requires-network"],
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
 )
