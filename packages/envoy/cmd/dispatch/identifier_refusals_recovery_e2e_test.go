@@ -1047,7 +1047,10 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					t.Fatalf("a startup that did only what its allowances and expectation permit was refused: %v", changes)
 				}
 				type control struct {
-					name, table   string
+					name, table string
+					// dependent is the one other table the change also fails, where an allowance of
+					// that table rests on the row the control changes; "" for none.
+					dependent     string
 					before, after func(t *testing.T, in startupInputs)
 				}
 				var controls []control
@@ -1126,7 +1129,10 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					control{name: "row-of-another-instance", table: "server_process_keyword_spec_vectors",
 						after: add("server_process_keyword_spec_vectors", map[string]any{"instance": "0195d1a0-3242-7000-8000-0000000000a4", "keyword_spec_vectors": 2})},
 					control{name: "another-hold-changed", table: "duty_holds", after: set("duty_holds", 0, "token", "t9")},
-					control{name: "fill-hold-released", table: "duty_holds", after: func(t *testing.T, in startupInputs) {
+					// The fill row's holder allowance rests on the fill hold the after snapshot holds
+					// (recoveryStartupContext.fillHolder), so with that hold released the holder the
+					// startup wrote is refused too.
+					control{name: "fill-hold-released", table: "duty_holds", dependent: "search_text_versions_fill", after: func(t *testing.T, in startupInputs) {
 						in["duty_holds"].rows = in["duty_holds"].rows[:1]
 					}},
 					control{name: "boundary-moved-backward", table: "duty_passes", after: set("duty_passes", 2, "boundary", at(-3*time.Minute))},
@@ -1179,12 +1185,20 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 						if len(changes) == 0 {
 							t.Fatal("the change was accepted")
 						}
+						named := map[string]bool{}
 						for _, change := range changes {
-							if !strings.HasPrefix(change, "table "+c.table+": ") {
+							table, _, _ := strings.Cut(strings.TrimPrefix(change, "table "), ": ")
+							named[table] = true
+							if table != c.table && (c.dependent == "" || table != c.dependent) {
 								t.Errorf("a change to table %s was named %q", c.table, change)
 							}
 							if strings.Contains(change, "RCVCTL") {
 								t.Errorf("a change holds a stored value: %q", change)
+							}
+						}
+						for _, table := range []string{c.table, c.dependent} {
+							if table != "" && !named[table] {
+								t.Errorf("the change was not named under table %s: %v", table, changes)
 							}
 						}
 					})
@@ -1208,15 +1222,15 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 			})
 		}
 	})
-	t.Run("owed-at-stop", func(t *testing.T) {
+	t.Run("owed-work", func(t *testing.T) {
 		none := recoveryOwed{}
-		for _, entry := range recoveryOwedAtStop {
+		for _, entry := range recoveryOwedWork {
 			none[entry.work] = 0
 		}
 		if names := none.names(); len(names) != 0 {
 			t.Fatalf("a drained database was named as owing %v", names)
 		}
-		for _, entry := range recoveryOwedAtStop {
+		for _, entry := range recoveryOwedWork {
 			owed := maps.Clone(none)
 			owed[entry.work] = 2
 			if names := owed.names(); !slices.Equal(names, []string{entry.work + ": 2"}) {
@@ -1227,8 +1241,30 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 		for work := range all {
 			all[work] = 1
 		}
-		if names := all.names(); len(names) != len(recoveryOwedAtStop) || !slices.IsSorted(names) {
+		if names := all.names(); len(names) != len(recoveryOwedWork) || !slices.IsSorted(names) {
 			t.Errorf("every work owing a row was named as %v, not each once in name order", names)
+		}
+	})
+	// A window opens only through recoveryDrain (recoveryOpenWindow), so one opened while a
+	// suggestion is still owed fails there, before its capture and its request.
+	t.Run("window-opened-with-work-owed", func(t *testing.T) {
+		owed := recoveryOwed{"write_suggestions not swept": 1, "events past the suggestion outcome cursor": 0}
+		err := recoveryDrain(0, func() (recoveryOwed, error) { return owed, nil })
+		if err == nil || !strings.Contains(err.Error(), "write_suggestions not swept: 1") || strings.Contains(err.Error(), "events past") {
+			t.Errorf("a window opened with one suggestion owed was not refused naming it alone: %v", err)
+		}
+		reads := 0
+		if err := recoveryDrain(time.Minute, func() (recoveryOwed, error) {
+			if reads++; reads == 1 {
+				return owed, nil
+			}
+			return recoveryOwed{"write_suggestions not swept": 0}, nil
+		}); err != nil || reads != 2 {
+			t.Errorf("a window whose owed suggestion was swept while it waited did not open after the sweep (reads %d): %v", reads, err)
+		}
+		failed := errors.New("control read failure")
+		if err := recoveryDrain(time.Minute, func() (recoveryOwed, error) { return nil, failed }); !errors.Is(err, failed) {
+			t.Errorf("a read that failed was not answered: %v", err)
 		}
 	})
 	t.Run("live-registry-rows", func(t *testing.T) {
@@ -4076,7 +4112,7 @@ var recoveryStartupSideAllowance = recoveryStartupAllowance{
 // display tree build (texttreefill.RecordBuild), its dashboard build (dashboard.Publish), its build
 // announcement (startup.Announcer), the stamps of its Legion facts pass, and the keyword fill's
 // hold on its cursor row with the reach its batch stores. Every other table must keep its rows:
-// the work H owes is drained before H stops (recoveryOwedAtStop), and the target starts only once
+// the work H owes is drained before H stops (recoveryOwedWork), and the target starts only once
 // no row of another build is live in the registry (recoveryLiveRegistryRows), so its facts pass
 // finds no roll. The registry admits a process before it serves (registry.go joinRegistry), so the
 // target's /healthz answer stands for its own registry row; the allowance takes no second one.
@@ -4440,19 +4476,6 @@ func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvide
 		in.targetLabel(), len(compared), len(applied), strings.Join(slices.Concat(recoveryOnly, partitions), ", "))
 }
 
-// recoveryAwaitEditNotices waits, while H still serves, until no edit notice is due: a person's
-// document write opens one, which the sweep sends 30 s later (docs/edit_notices.go
-// defaultEditNoticeQuiet) by appending an artifact.human_edited event, so a notice still due when H
-// stops would be the recovery target's write to events at its startup.
-func recoveryAwaitEditNotices(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	testwait.Eventually(t, "document_edit_notices to hold no row with a due_at before H stops", func() bool {
-		var due int64
-		err := pool.QueryRow(context.Background(), `SELECT count(*) FROM document_edit_notices WHERE due_at IS NOT NULL`).Scan(&due)
-		return err == nil && due == 0
-	})
-}
-
 // recoveryAwaitBM25Fill waits until the recovery target's BM25 counts fill records its pass done
 // (search_items_bm25_fill.done, migration 20261213152844), after which its startup writes neither
 // BM25 table: the fill starts once the target serves, and a batch of it inside a recovery window
@@ -4466,22 +4489,46 @@ func recoveryAwaitBM25Fill(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// recoveryOwedAtStop is the work a loop of the recovery target would take up at its startup from
-// rows H left, each with the count of the rows it owes, which H must drain before it stops so that
-// the startup check holds those tables unchanged. The loops, R's and the same at H:
-//   - the suggestion outcome sweep judges each event past its cursor and each suggestion not swept,
-//     once each is a minute old, in passes at least a minute apart (api/suggestion_outcomes.go:51,
-//     :245-278);
-//   - the Legion facts consumer reads the events, observations and delivery changes past its
-//     cursors (legionfacts/feeds.go:916-1000);
+// recoveryWindowSpan bounds how long a window lasts, from its before capture to its after capture:
+// two settles, which wait out nothing due beyond identifierCaseReadyLead once recoveryAwaitNothingOwed
+// has run, and a request.
+const recoveryWindowSpan = time.Minute
+
+// recoveryPruneInterval is how often the registry's prune runs (processes.go:75, PruneInterval, at
+// H and R), deleting each row whose heartbeat is recoveryStartupPruneAge old (processes.go:795-830).
+const recoveryPruneInterval = time.Minute
+
+// recoveryOwedWork is the work a loop of H or of the recovery target takes up later from rows
+// already written, each with the count of the rows it owes: the loops that run under no lease the
+// exercise holds and come due on a clock or on a later wake, so one of them could write inside a
+// window, or at the target's startup, for work no request of that window or startup did. Before H
+// stops and before each window opens, the exercise waits until none is owed. The loops, R's and
+// the same at H:
+//   - the suggestion outcome sweep (startup_late_background.go:21, no lease) judges each event past
+//     its cursor and each suggestion not swept, once each is a minute old, in passes at least a
+//     minute apart (api/suggestion_outcomes.go:51, :245-278);
+//   - the edit notices sweep (startup_store_loops.go:194) sends each notice once its document has
+//     been quiet 30 s (docs/edit_notices.go:20, :142-157), appending an event;
+//   - the registry's prune (registry.go:83) deletes each row recoveryStartupPruneAge stale, with
+//     its rows of server_process_keyword_spec_vectors and the other per-process tables, once every
+//     recoveryPruneInterval: owed for a row that comes that stale within recoveryWindowSpan;
+//   - the maintenance sweep (startup_late_background.go:51) repairs the meaning-vector owners
+//     queued (api/maintenance.go:29-36) and sends each delivery attempt still pending
+//     (api/delivery_sweep.go owedMessageAttempt, owedCommentAttempt);
+//   - the Legion facts consumer (startup_late_background.go:32) reads the events, observations and
+//     delivery changes past its cursors (legionfacts/feeds.go:916-1000);
 //   - the reference excerpt reconciliation, the compaction sweep and the reference forms drain
 //     (startup_store_loops.go:173, :177, :209) work their queues;
-//   - delivery.DrainPending moves the pending changes at boot (startup_database.go:99-104);
-//   - the delivery sweep sends each attempt still pending (api/delivery_sweep.go owedMessageAttempt,
-//     owedCommentAttempt), which as H stops is one no live process will send.
-var recoveryOwedAtStop = []struct{ work, count string }{
+//   - delivery.DrainPending moves the pending changes at the target's boot (startup_database.go:99-104).
+var recoveryOwedWork = []struct{ work, count string }{
 	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
 	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},
+	{"document_edit_notices due", `SELECT count(*) FROM document_edit_notices WHERE due_at IS NOT NULL`},
+	{"server_processes rows the prune comes due for", fmt.Sprintf(`SELECT count(*) FROM server_processes WHERE heartbeat_at < now() - make_interval(secs => %d)`,
+		int((recoveryStartupPruneAge-recoveryWindowSpan)/time.Second))},
+	{"meaning_vectors_owner_repairs", `SELECT count(*) FROM meaning_vectors_owner_repairs`},
+	{"comment_deliveries pending", `SELECT count(*) FROM comment_deliveries WHERE state = 'pending'`},
+	{"message_deliveries pending", `SELECT count(*) FROM message_deliveries WHERE state = 'pending'`},
 	{"events past the Legion facts cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT position FROM issue_facts_cursor WHERE name = 'events'), 0)`},
 	{"legion_observations past the Legion facts cursor", `SELECT count(*) FROM legion_observations WHERE id > coalesce((SELECT position FROM issue_facts_cursor WHERE name = 'legion_observations'), 0)`},
 	{"delivery_changes past the Legion facts cursor", `SELECT count(*) FROM delivery_changes WHERE seq > coalesce((SELECT position FROM issue_facts_cursor WHERE name = 'delivery_changes'), 0)`},
@@ -4494,15 +4541,15 @@ var recoveryOwedAtStop = []struct{ work, count string }{
 	{"refs_result_forms_owed", `SELECT count(*) FROM refs_result_forms_owed`},
 	{"refs_store_forms_owed", `SELECT count(*) FROM refs_store_forms_owed`},
 	{"delivery_changes_pending", `SELECT count(*) FROM delivery_changes_pending`},
-	{"comment_deliveries pending", `SELECT count(*) FROM comment_deliveries WHERE state = 'pending'`},
-	{"message_deliveries pending", `SELECT count(*) FROM message_deliveries WHERE state = 'pending'`},
 }
 
-// recoveryDrainBound is how long H may take to drain recoveryOwedAtStop: the suggestion outcome
-// sweep judges the last row H wrote once it is identifierSuggestionSettle old, in a pass that comes
-// within identifierSuggestionPassGrace of that. A work that takes longer, as the hourly compaction
-// sweep does, must owe nothing at all, and a timeout names it.
-const recoveryDrainBound = identifierSuggestionSettle + identifierSuggestionPassGrace
+// recoveryDrainBound is how long the loops may take to drain recoveryOwedWork: an edit notice goes
+// once its document has been quiet 30 s, and the suggestion outcome sweep judges the event it
+// appends, as the last row a request wrote, once it is identifierSuggestionSettle old, in a pass
+// that comes within identifierSuggestionPassGrace of that; a prune comes due within
+// recoveryWindowSpan and runs within recoveryPruneInterval, which is less. A work that takes
+// longer, as the hourly compaction sweep does, must owe nothing at all, and a timeout names it.
+const recoveryDrainBound = 30*time.Second + identifierSuggestionSettle + identifierSuggestionPassGrace
 
 // recoveryOwed is, by the work that owes them, how many rows that work still owes.
 type recoveryOwed map[string]int64
@@ -4519,12 +4566,11 @@ func (owed recoveryOwed) names() []string {
 	return names
 }
 
-// recoveryReadOwedAtStop reads recoveryOwedAtStop's counts in one round trip.
-func recoveryReadOwedAtStop(t *testing.T, pool *pgxpool.Pool) recoveryOwed {
-	t.Helper()
+// recoveryReadOwedWork reads recoveryOwedWork's counts in one round trip.
+func recoveryReadOwedWork(ctx context.Context, pool *pgxpool.Pool) (recoveryOwed, error) {
 	owed := recoveryOwed{}
 	batch := &pgx.Batch{}
-	for _, entry := range recoveryOwedAtStop {
+	for _, entry := range recoveryOwedWork {
 		batch.Queue(entry.count).QueryRow(func(row pgx.Row) error {
 			var count int64
 			if err := row.Scan(&count); err != nil {
@@ -4534,21 +4580,50 @@ func recoveryReadOwedAtStop(t *testing.T, pool *pgxpool.Pool) recoveryOwed {
 			return nil
 		})
 	}
-	if err := pool.SendBatch(context.Background(), batch).Close(); err != nil {
-		t.Fatalf("read the work H owes: %v", err)
+	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, fmt.Errorf("read the work the loops owe: %w", err)
 	}
-	return owed
+	return owed, nil
 }
 
-// recoveryAwaitNothingOwed waits, while H still serves, until H's own loops have drained every
-// work of recoveryOwedAtStop, and fails naming what each still owes once recoveryDrainBound has
-// passed.
-func recoveryAwaitNothingOwed(t *testing.T, pool *pgxpool.Pool) {
+// recoveryDrain reads what the loops owe until it is nothing, and answers an error naming each
+// work that still owes rows once bound has passed, or the first read that fails.
+func recoveryDrain(bound time.Duration, read func() (recoveryOwed, error)) error {
+	deadline := time.Now().Add(bound)
+	for {
+		owed, err := read()
+		if err != nil {
+			return err
+		}
+		names := owed.names()
+		if len(names) == 0 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("waited %s for the timed loops to owe nothing; still owed: %s", bound, strings.Join(names, "; "))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// recoveryAwaitNothingOwed waits, before label, until no timed loop owes work (recoveryOwedWork),
+// and fails the run naming what is still owed once recoveryDrainBound has passed.
+func recoveryAwaitNothingOwed(t *testing.T, pool *pgxpool.Pool, label string) {
 	t.Helper()
-	r4PreparedPoll(t, "H's loops to drain the work it owes before it stops", recoveryDrainBound, func() (string, bool) {
-		names := recoveryReadOwedAtStop(t, pool).names()
-		return strings.Join(names, "; "), len(names) == 0
-	})
+	if err := recoveryDrain(recoveryDrainBound, func() (recoveryOwed, error) {
+		return recoveryReadOwedWork(context.Background(), pool)
+	}); err != nil {
+		t.Fatalf("before %s: %v", label, err)
+	}
+}
+
+// recoveryOpenWindow is a window's before capture: it first waits until no timed loop owes work
+// (recoveryAwaitNothingOwed), so none can write inside the window, and fails before the window's
+// request where one still does.
+func recoveryOpenWindow(t *testing.T, stack *identifierRoleStack, label string) recoveryEffects {
+	t.Helper()
+	recoveryAwaitNothingOwed(t, stack.Pool, label)
+	return recoveryCaptureEffects(t, stack, label)
 }
 
 // recoveryRegistryRow is one row of server_processes: its instance, its commit, and how long before
@@ -5164,8 +5239,8 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		hFinPath := "/api/v1/issues/" + hFinParent + "/status-change"
 		hFinBody := recoveryJSON(t, map[string]any{"status": "in_progress", "include_children": true, "actor": map[string]string{"kind": "session", "id": idRefRecoverySession}})
 		hFinKey := "rec-h-status-change-finished"
+		beforeFinished := recoveryOpenWindow(t, dbStack, "before H finished status change")
 		hFinStart := recoveryReadStatusStart(t, pool, hFinParent, hFinChild)
-		beforeFinished := recoveryCaptureEffects(t, dbStack, "before H finished status change")
 		hFinGuard := beginTableGuard(t, pool, slices.Concat(recoveryStatusChangeTables, recoveryStatusChangeWrites)...)
 		hFinAns, hFinTE, hFinWin := recoverySend(t, client, hProc.url(""), http.MethodPost, hFinPath, hFinBody,
 			recoveryHeaders(in, true, hFinKey, idRefRecoveryPreferNone, "rec-h-fsc"))
@@ -5222,7 +5297,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 				if !list[i].UseHReference {
 					continue
 				}
-				beforeRef := recoveryCaptureEffects(t, dbStack, "before H reference "+list[i].ID)
+				beforeRef := recoveryOpenWindow(t, dbStack, "before H reference "+list[i].ID)
 				refAns, refTE, refWindow := recoverySend(t, client, hProc.url(""), list[i].Method, list[i].Path, list[i].Body,
 					recoveryHeaders(in, list[i].UseAgentToken, list[i].Key, idRefRecoveryPreferNone, "rec-h-ref-"+list[i].ID))
 				if list[i].Stored.Status == nil || refAns.status != *list[i].Stored.Status {
@@ -5259,13 +5334,10 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		abandonedKeys[hResumed.Login+"|"+hResumed.Key] = true
 
 		allKeysAfterH = recoverySnapshotAllKeys(t, pool)
-		// H's own background passes finish the work its writes left (the edit notices, the work of
-		// recoveryOwedAtStop, the coverage fold, the search index) while it still runs, so the
-		// startup snapshot holds what H left and none of that work falls to the recovery target's
-		// first passes. The notices go first, since each one sends appends an event the suggestion
-		// sweep and the Legion facts consumer then owe.
-		recoveryAwaitEditNotices(t, pool)
-		recoveryAwaitNothingOwed(t, pool)
+		// H's own loops finish the work its writes left (recoveryOwedWork, the coverage fold, the
+		// search index) while it still runs, so the startup snapshot holds what H left and none of
+		// that work falls to the recovery target's first passes.
+		recoveryAwaitNothingOwed(t, pool, "H stops")
 		dbStack.quiesce(t, "before H stops")
 	}) {
 		return
@@ -5342,7 +5414,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 
 		for _, pref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferRecip, idRefRecoveryPreferMin} {
 			label := "fresh-object-replay/" + pref
-			rb := recoveryCaptureEffects(t, dbStack, "before "+label)
+			rb := recoveryOpenWindow(t, dbStack, "before "+label)
 			reqHdr := recoveryHeaders(in, false, freshObjKey, pref, "rec-r-fresh-obj-rep-"+pref)
 			ans, te, win := recoverySend(t, client, in.URL, http.MethodPost, "/api/v1/issues", freshObjBody, reqHdr)
 			ra := recoveryCaptureEffects(t, dbStack, "after "+label)
@@ -5431,7 +5503,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			}
 			for _, retryPref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferMin, idRefRecoveryPreferRecip} {
 				label := "r-fresh-204/" + firstPref + "/retry-" + retryPref
-				rb := recoveryCaptureEffects(t, dbStack, "before "+label)
+				rb := recoveryOpenWindow(t, dbStack, "before "+label)
 				rHdr := recoveryHeaders(in, false, key, retryPref, "rec-r-fresh-204-rep-"+firstPref+"-"+retryPref)
 				rAns, rTE, rWin := recoverySend(t, client, in.URL, http.MethodDelete, path, "", rHdr)
 				ra := recoveryCaptureEffects(t, dbStack, "after "+label)
@@ -5492,7 +5564,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			}
 			for _, retryPref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferMin, idRefRecoveryPreferRecip} {
 				label := "r-fresh-array/" + firstPref + "/retry-" + retryPref
-				rb := recoveryCaptureEffects(t, dbStack, "before "+label)
+				rb := recoveryOpenWindow(t, dbStack, "before "+label)
 				rHdr := recoveryHeaders(in, false, key, retryPref, "rec-r-fresh-arr-rep-"+firstPref+"-"+retryPref)
 				rAns, rTE, rWin := recoverySend(t, client, in.URL, http.MethodPost, arrPath, "", rHdr)
 				ra := recoveryCaptureEffects(t, dbStack, "after "+label)
@@ -5577,7 +5649,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			seed := seed
 			t.Run(seed.ID, func(t *testing.T) {
 				if seed.ExpectStatusChange {
-					resumeBefore := recoveryCaptureEffects(t, dbStack, "before "+seed.ID+"/resume")
+					resumeBefore := recoveryOpenWindow(t, dbStack, "before "+seed.ID+"/resume")
 					bCnt := resumeBefore.Counts
 					resumeAfter := recoveryEventHead(t, pool)
 					resHdr := recoveryHeaders(in, seed.UseAgentToken, seed.Key, idRefRecoveryPreferNone, "rec-r-resume-"+seed.ID)
@@ -5647,7 +5719,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 					}
 					for _, pref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferRecip, idRefRecoveryPreferMin} {
 						label := seed.ID + "/post-resume-replay/" + pref
-						rb := recoveryCaptureEffects(t, dbStack, "before "+label)
+						rb := recoveryOpenWindow(t, dbStack, "before "+label)
 						repHdr := recoveryHeaders(in, seed.UseAgentToken, seed.Key, pref, "rec-r-resume-rep-"+seed.ID+"-"+pref)
 						repAns, repTE, repWin := recoverySend(t, client, in.URL, seed.Method, seed.Path, seed.Body, repHdr)
 						ra := recoveryCaptureEffects(t, dbStack, "after "+label)
@@ -5677,7 +5749,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 					_, logOffset := recoveryReadLogLines(t, rLogPath, 0)
 					ua := "rec-r-rep-" + seed.ID + "-" + pref
 					label := seed.ID + "/" + pref
-					rb := recoveryCaptureEffects(t, dbStack, "before "+label)
+					rb := recoveryOpenWindow(t, dbStack, "before "+label)
 					reqHdr := recoveryHeaders(in, seed.UseAgentToken, seed.Key, pref, ua)
 					ans, te, win := recoverySend(t, client, in.URL, seed.Method, seed.Path, seed.Body, reqHdr)
 					ra := recoveryCaptureEffects(t, dbStack, "after "+label)
