@@ -18,13 +18,20 @@ check and ShellCheck share one pooled command: the contract check runs only whil
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed.
 
-lint-fast queues its twenty-five commands the same way, in two groups.
-Twenty-four are queued after checkout, Setup Bun, `bun install`, the bun.lock check and setup-bazel:
+lint-fast queues its twenty-six commands the same way, in two groups.
+Twenty-five are queued after checkout, Setup Bun, `bun install`, the bun.lock check and setup-bazel:
 the install gives them node_modules, the bun.lock check rewrites bun.lock, which
 check-playwright-version.sh and the tree-wide scans read, and setup-bazel puts bazel on the PATH.
-The first of them runs the image trigger check and then `bazel/test-inventory.sh`, the job's only
-Bazel command, and fails when either failed; the test inventory's bound, 2 minutes, is a `timeout`
-from its own start. The ignored-directories case reads tracked paths and `REPO.bazel` without Bazel.
+A plain step before setup-bazel decides whether this pull request changed a Go, `.bzl` or
+`BUILD`/`BUILD.bazel` file; the Gazelle diff and the remote cache setup-bazel starts for it both run
+only when it did, so a pull request that changed none pays for neither, and a merge group, where
+`lint` runs the full diff, runs neither.
+The first of them runs the image trigger check and then `bazel/test-inventory.sh`, both bazel query,
+and fails when either failed; the test inventory's bound, 2 minutes, is a `timeout` from its own
+start. The Gazelle diff is a second Bazel command queued after setup-bazel: `bazel run //:gazelle
+-- -mode=diff` executes an action, so when it runs lint-fast's setup-bazel reads the remote cache
+and the Gazelle binary is a cache hit; its bound, 4 minutes, is a `timeout` from its own start. The
+ignored-directories case reads tracked paths and `REPO.bazel` without Bazel.
 gofmt is queued after setup-go, since it takes the PATH setup-go leaves.
 Its wait comes before "Keep the bun test reports", since the worker tar test runs in its pool.
 
@@ -108,8 +115,9 @@ It runs the check with every proxy and package index pointed at a closed port an
 
 ## The full-tree Gazelle check
 
-Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go package, in the merge group and the daily run; the `lint` job skips a pull request ([which checks run on a pull request](#which-checks-run-on-a-pull-request)).
-It does not filter packages by the changed paths and does not write into the checkout.
-A difference or a failed Gazelle command fails lint and therefore ci-ok.
+`lint` runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go package, in the merge group and on the daily run; its `if:` skips a pull request ([which checks run on a pull request](#which-checks-run-on-a-pull-request)).
+`lint-fast` runs the same diff on a pull request, but only when the change touches a Go, `.bzl` or `BUILD`/`BUILD.bazel` file (a plain step before its setup-bazel decides), so the drift a merge group used to find first fails a pull request's own run; the Gazelle binary is a hit from the remote cache lint-fast starts for it.
+Neither filters packages by the changed paths, and neither writes into the checkout.
+A difference or a failed Gazelle command fails its job and therefore ci-ok.
 The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.
-It runs in the pool, first in the command queued after the `go-notices` restore and before the inventory cases, with the caches ci-caches.yaml fills, and before the pool's wait.
+In `lint` it runs in the pool, first in the command queued after the `go-notices` restore and before the inventory cases; in `lint-fast` it runs in the pool as its own command, each before the pool's wait.

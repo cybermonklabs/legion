@@ -481,19 +481,52 @@ jobs:
             exit 1
           fi
 
-      # Bazel for the image trigger check and the test inventory, below: before the first command
-      # is queued, so that the image trigger check, this job's longest command, starts first.
-      # This job runs only bazel query, which executes no action, and passes no cache input, so
-      # setup-bazel restores the repository cache and starts no remote cache.
-      - name: Set up Bazel
-        timeout-minutes: 2
-        uses: ./.github/actions/setup-bazel
+      # The Gazelle diff below runs on a pull request only when the change touches a file Gazelle
+      # reads or writes — a Go file, a `.bzl`, or a `BUILD`/`BUILD.bazel` — so a pull request that
+      # changes none pays neither the diff nor the remote cache this job starts for it. The merge
+      # group runs the full Gazelle diff in `lint`, so this step and the cache below stay off on
+      # every event but a pull request. It fetches the pull request's base one commit deep, without
+      # blobs, where the checkout lacks it, and lists the changed paths against it.
+      - name: Does this pull request change a Go, .bzl or BUILD file?
+        id: gazelle-scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE"
+          fi
+          if git diff --name-only --no-renames "$BASE" HEAD | grep -Eq '(^|/)BUILD(\.bazel)?$|\.bzl$|\.go$'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "A Go, .bzl or BUILD file changed, so the Gazelle diff runs."
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No Go, .bzl or BUILD file changed, so the Gazelle diff is skipped on this pull request."
+          fi
 
+      # Bazel for the image trigger check, the test inventory and the Gazelle diff, below: before
+      # the first command is queued, so the image trigger check, this job's longest command, starts
+      # first. The image trigger check and the test inventory run only bazel query, which executes
+      # no action and needs no remote cache. The Gazelle diff runs `bazel run //:gazelle`, which
+      # executes an action, so when it runs (a pull request that changed a Go, .bzl or BUILD file)
+      # this job reads the remote cache and the Gazelle binary is a cache hit, not a local build;
+      # otherwise the cache inputs are empty and the job starts no remote cache.
+      - name: Set up Bazel
+        timeout-minutes: 3
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-bucket: ${{ steps.gazelle-scope.outputs.run == 'true' && secrets.LEGION_CACHE_BUCKET || '' }}
+          cache-region: ${{ steps.gazelle-scope.outputs.run == 'true' && secrets.LEGION_CACHE_REGION || '' }}
+          cache-role: ${{ steps.gazelle-scope.outputs.run == 'true' && secrets.LEGION_CACHE_WRITER_ROLE || '' }}
+          cache-r2-endpoint: ${{ steps.gazelle-scope.outputs.run == 'true' && secrets.LEGION_CACHE_R2_ENDPOINT || '' }}
+          cache-r2-bucket: ${{ steps.gazelle-scope.outputs.run == 'true' && secrets.LEGION_CACHE_R2_BUCKET || '' }}
+          cache-r2-access-key-id: ${{ steps.gazelle-scope.outputs.run == 'true' && secrets.LEGION_CACHE_R2_ACCESS_KEY_ID || '' }}
+          cache-r2-secret-access-key: ${{ steps.gazelle-scope.outputs.run == 'true' && secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY || '' }}
       # check-image-trigger-paths.sh queries Bazel for each gated image build's image target, and
       # bazel/test-inventory.sh asks it which target holds each test file. One pooled command,
-      # queued first, runs the two one after the other, and fails when either failed. It is the
-      # one command of this job that runs Bazel. The test inventory keeps its 2 minutes, from its
-      # own start.
+      # queued first, runs the two one after the other, and fails when either failed. It runs only
+      # bazel query (no action); the Gazelle diff below is this job's other Bazel command. The test
+      # inventory keeps its 2 minutes, from its own start.
       - name: Check image triggers cover every image input, then every test file is in a Bazel test target
         run: |
           pooled_bazel_tree() {
@@ -504,6 +537,26 @@ jobs:
           }
           export -f pooled_bazel_tree
           .github/scripts/harness-pool.sh start bazel-tree bash -e -c pooled_bazel_tree
+
+      # Every Go package's BUILD.bazel is the one Gazelle writes: `bazel run //:gazelle -- -mode=diff`
+      # over the whole tree, with the Gazelle binary a hit from the remote cache this job reads. A
+      # Go change without its BUILD.bazel change fails lint-fast, so ci-ok fails the run. It runs on
+      # a pull request that changed a Go, .bzl or BUILD file, so a pull request's own run catches the
+      # drift the merge group's `lint` used to find first. The diff keeps its 4 minutes from its own
+      # start; the fix is `bazel run //:gazelle` from the repository root, committing what it writes.
+      - name: Check every Go package's BUILD.bazel is the one Gazelle writes
+        if: ${{ steps.gazelle-scope.outputs.run == 'true' }}
+        run: |
+          pooled_gazelle() {
+            timeout 4m bazel run --config=ci //:gazelle -- -mode=diff || {
+              s=$?
+              if [ "$s" = 124 ]; then echo "::error::the Gazelle diff ran past its 4 minutes" >&2
+              else echo "::error::a BUILD.bazel is not the one Gazelle writes; run bazel run //:gazelle from the repository root and commit what it changes" >&2; fi
+              exit 1
+            }
+          }
+          export -f pooled_gazelle
+          .github/scripts/harness-pool.sh start gazelle-diff bash -e -c pooled_gazelle
 
       # Check the whole tree, including fixtures and configuration files. The script also fails
       # if Biome skips a file for its size.
