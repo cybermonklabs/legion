@@ -303,9 +303,10 @@ func podPython(ctx context.Context, pods projectPods, pod string, stdin io.Reade
 // the root from / one name at a time, and each directory below relative to the one above with
 // O_NOFOLLOW, so the kernel resolves no path that passes through a link a role made. It asks no
 // O_DIRECTORY, under which gVisor follows a link despite O_NOFOLLOW, and takes what it opened only
-// where its fstat says a directory. opendir answers None where nothing, or something that is no
-// directory, is there; a link, and any other error, fail the script with the path and the error
-// on stderr.
+// where its fstat says a directory; where the open fails, the name's lstat says whether it holds a
+// link, nothing or no directory, or a directory the run cannot read (subdir). opendir answers None
+// where nothing, or something that is no directory, is there; a link, and any other error, fail
+// the script with the path and the error on stderr.
 const podScriptPrelude = `import os, stat, sys
 
 FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
@@ -328,27 +329,35 @@ def plain(path):
         return None
     return names[1:]
 
-def opendir(fd, name, path):
+def subdir(fd, name):
     try:
         child = os.open(name, FLAGS | os.O_NOCTTY, dir_fd=fd)
     except OSError as err:
         error = err
     else:
         if stat.S_ISDIR(os.fstat(child).st_mode):
-            return child
+            return child, False, None
         os.close(child)
-        return None
+        return None, False, None
     try:
         mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
-    except FileNotFoundError:
-        return None
+    except (FileNotFoundError, NotADirectoryError):
+        return None, False, None
     except OSError as err:
-        fail("%s: %s" % (shown(path), why(err)))
+        return None, False, err
     if stat.S_ISLNK(mode):
-        fail("%s %s" % (shown(path), LINK))
+        return None, True, None
     if not stat.S_ISDIR(mode):
-        return None
-    fail("%s: %s" % (shown(path), why(error)))
+        return None, False, None
+    return None, False, error
+
+def opendir(fd, name, path):
+    child, link, err = subdir(fd, name)
+    if link:
+        fail("%s %s" % (shown(path), LINK))
+    if err:
+        fail("%s: %s" % (shown(path), why(err)))
+    return child
 
 def openroot(root):
     names = plain(root)
@@ -736,26 +745,10 @@ def judge(fd, name, entries, deletion, algorithm):
 def directory(root, parent):
     fd = os.dup(root)
     for name in parent.split(b"/") if parent else []:
-        try:
-            child = os.open(name, FLAGS | os.O_NOCTTY, dir_fd=fd)
-        except (FileNotFoundError, NotADirectoryError):
-            child = None
-        except OSError as err:
-            try:
-                mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
-            except (FileNotFoundError, NotADirectoryError):
-                mode = 0
-            except OSError:
-                mode = None
-            if mode is None or stat.S_ISDIR(mode):
-                os.close(fd)
-                return None, "its directory %s could not be read: %s" % (shown(parent), why(err))
-            child = None
-        else:
-            if not stat.S_ISDIR(os.fstat(child).st_mode):
-                os.close(child)
-                child = None
+        child, _, err = subdir(fd, name)
         os.close(fd)
+        if err:
+            return None, "its directory %s could not be read: %s" % (shown(parent), why(err))
         if child is None:
             return None, ""
         fd = child
