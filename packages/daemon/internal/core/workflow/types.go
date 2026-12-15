@@ -102,6 +102,9 @@ type State struct {
 	AgentWaiters       []AgentWaiter
 	RunningAgentsKnown bool
 	RunningAgents      []AgentOccupant
+
+	OpenRuns  []OpenRun
+	TreeWaits bool
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -155,6 +158,7 @@ type Task struct {
 	JoinAttempt      int64
 	Wait             string
 	JoinBlocked      bool
+	JoinUnqueued     bool
 	PullState        string
 	PullHead         string
 	PullMergeForward MergeForward
@@ -275,6 +279,12 @@ const (
 	EventDelivered EventKind = "delivered"
 	EventWorkPoint EventKind = "work_point"
 	EventRestart   EventKind = "restart"
+	// EventSettle runs the core's settle pass over the issue's own loaded state after a legacy fact
+	// has decided it: the attestation settle, the end of the issue's own runs that are over, the
+	// release of its own retro held for children once nothing holds it, and the join of its own tasks
+	// that a re-admission carried a join wait for. It is the one settler of those decisions for the
+	// issue's own objects; what a settle decides of other issues of the tree stays the engine's.
+	EventSettle EventKind = "settle"
 
 	EventAgentAvailable      EventKind = "agent_available"
 	EventAgentWaitsWithdrawn EventKind = "agent_waits_withdrawn"
@@ -354,6 +364,11 @@ func NewWorkPoint(at core.Time, kind, subject string, episode int64) Event {
 
 func NewRestart(at core.Time) Event {
 	return Event{Kind: EventRestart, At: at}
+}
+
+// NewSettle runs the settle pass over the issue's loaded state after a legacy fact decided it.
+func NewSettle(at core.Time) Event {
+	return Event{Kind: EventSettle, At: at}
 }
 
 // NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.
@@ -438,18 +453,20 @@ type Effect struct {
 	Message Message
 }
 
-// The results a move ends a run with.
+// The results a move ends a run with, and the end of a run no move named.
 const (
-	ResultPassed = "passed"
-	ResultFailed = "failed"
+	ResultPassed  = "passed"
+	ResultFailed  = "failed"
+	ResultStopped = "stopped"
 )
 
 // StepRecord is a write to the Dispatch step record of one run, named by its Task, Place, Role,
 // Claim and Entry. end_step carries the Result of the move that ended the run, the place the work
 // returns to (ReturnedTo, 0 for none), the handoff Record the run's completion wrote and the Commit
-// the run ends at ("" where the runner reads the head of the run's pull request); report_step
-// carries the Record of a report of a run a move already ended; rate_retro carries the retro's
-// Rating of the plan and its Reason.
+// the run ends at ("" where the runner reads the head of the run's pull request); the end of a run
+// the settle finds over carries Result stopped and the run's Generation, which is 0 on every other
+// write, each of a run of the issue's own generation; report_step carries the Record of a report of
+// a run a move already ended; rate_retro carries the retro's Rating of the plan and its Reason.
 type StepRecord struct {
 	Task       string
 	Place      int64
@@ -462,6 +479,7 @@ type StepRecord struct {
 	Commit     string
 	Rating     int64
 	Reason     string
+	Generation int64
 }
 
 type Owe struct {

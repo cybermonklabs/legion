@@ -62,8 +62,8 @@
 //   - Implementer: the claim the implementer of that task works under, whose topic a notice names:
 //     the claim of the task's first open run of the implementer (record.Store.OpenRuns), where it is
 //     a claim of the project, else the implementer's own claim (workflow's taskWorkerOf).
-//   - MovedAt: the time the issue last moved: its last report taken, or its last pull request event
-//     that moved a task.
+//   - MovedAt: the time the issue last moved: its last report taken, its last pull request event
+//     that moved a task, or its last settle that released its held retro.
 //   - Tasks, by ID: each task's Line, its steps in order, place 1 the first; At, the place the task
 //     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
 //     attestation), "stopped", "held" (held for another cause than its stop or its children, its
@@ -72,7 +72,10 @@
 //     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved
 //     it holds; JoinAttempt, the join it waits for; Wait, what its step waits for ("" nothing,
-//     "join", "agent" or "attestation"); JoinBlocked, its join conflicts or is unmerged; and
+//     "join", "agent" or "attestation"); JoinBlocked, its join conflicts or is unmerged;
+//     JoinUnqueued, for a running task whose step waits for its join, that no task_branch row of
+//     the issue's generation makes the join of JoinAttempt (record.Store.TaskBranchQueued), as a
+//     re-admission leaves the join wait it carries from a generation the issue left; and
 //     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
 //     merge-forward ask on it (as PullRequest.MergeForward). A LineStep is the phase it runs
 //     as, its Role, the Claim its start runs under, Implements, whether its plan step's recorded
@@ -177,6 +180,20 @@
 //   - Of each run: BeforeWait, it started before ChildrenWaitedAt (step_starts.started_at before
 //     issues.children_waited_at), which the runner derives at each load and writes nowhere.
 //
+// What a settle reads beside these (Settle, below):
+//
+//   - OpenRuns, by (Generation, Task, Place, Role, Entry): each run of the issue's own steps the
+//     record holds open, of any generation, opened by a start or by the boot for a run no start
+//     counted (record.Store.OpenRuns, OpenUncountedRuns): the Generation it is of, its Task, its
+//     Place on the line of its own generation's plan (0 where that line holds none, the retro
+//     beside the merge among them), its Role, Claim and Entry (0 where no start raised one), and
+//     RetroOpen, that it is its generation's retro and that retro of no phase, after the close or
+//     beside the merge, is open (record.RunRetro.Open). The runner may load it only for a Settle:
+//     Step reads it nowhere else.
+//   - TreeWaits: the tree runs nothing yet for a cause other than its linger (record.TreeRunning
+//     false while Lingers is false): its lifecycle is not open under the workflow, or its root
+//     waits in the line for the promotion that opens it (record.QueuedRoot).
+//
 // No field lives only in memory.
 //
 // # Events
@@ -199,6 +216,8 @@
 //   - WorkPoint (NewWorkPoint): the composed step reached the work point of an obligation this core
 //     opened; Point names its Kind, Subject and Episode.
 //   - Restart (NewRestart): the runner started again.
+//   - Settle (NewSettle): a fact of the engine decided the issue, and the runner asks the core to
+//     settle what that decision leaves of the issue's own runs, retro and joins.
 //   - AgentAvailable (NewAgentAvailable): after a run ends or a task changes, the runner loads the
 //     current issue, running steps and ordered waiters and asks the core to reconcile and hand on
 //     the agents. AgentGeneration is the fact's generation; a stale generation does nothing.
@@ -287,12 +306,15 @@
 //     latest run.
 //   - join: Join asks the join of a task's needs at its new Attempt and holds its step's start
 //     until the join is made: the Task, the Role, Place and Phase of its step, the phase From the
-//     move left, moved back, and the Reason the start carries.
+//     move left, moved back, and the Reason the start carries. A join a settle makes again is
+//     Carried, at the task's own Attempt: the start the task's row keeps stands, and the join names
+//     no From, MovedBack or Reason.
 //   - end_step, report_step and rate_retro: Step asks for a write to the Dispatch step record of one
 //     run, named by its Task, Place, Role, Claim and Entry: end_step, the end a move gave the run
-//     (its Result, the place it ReturnedTo, its completion's Record and the Commit it ends at);
-//     report_step, the Record of a report of a run a move already ended; rate_retro, the retro's
-//     Rating of the plan and its Reason.
+//     (its Result, the place it ReturnedTo, its completion's Record and the Commit it ends at), or
+//     the end, Result stopped, of a run a settle finds over, which names the run's Generation too
+//     (0 on every other write); report_step, the Record of a report of a run a move already ended;
+//     rate_retro, the retro's Rating of the plan and its Reason.
 //   - refuse: the caller is answered Refuse: Status, Code and Words.
 //   - judge_close: the close of the issue is judged again (the engine's judgeClose), since a next
 //     change waits for the merger's completion of the generation that merged (changeDue). It
@@ -320,9 +342,12 @@
 // gate tells input heads and asks reads before the moots of the move it gates, a return of the inputs
 // tells their failed heads before it enters them and an input's round after the input's owe, and
 // the settle of the attestations emits its effects last (a step that answers the caller settles
-// nothing). A report already applied with the same body has no effect: the runner answers it
-// HANDOFF_ALREADY_RECORDED (Recorded), as it answers a merger's repeat its receipt says was taken
-// (rule 3).
+// nothing). A Settle emits the attestation settle's effects first; then, for each run it ends, in
+// OpenRuns' order, the withdrawal of the task still owed for that run and the run's end_step; then
+// the release of its held retro, as an entry emits it, or the retro-held notice of a hold that
+// still holds it; then each carried join. A report already applied with the same body has no
+// effect: the runner answers it HANDOFF_ALREADY_RECORDED (Recorded), as it answers a merger's
+// repeat its receipt says was taken (rule 3).
 //
 // # Rules of Step
 //
@@ -614,6 +639,35 @@
 // another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner.
 // Anything else changes nothing more.
 //
+// A Settle at time t settles the issue's own objects, in this order:
+//
+//   - The attestations settle (To settle the attestations, above).
+//   - Each run of OpenRuns that is over ends, in OpenRuns' order. A run is over where it is of
+//     another generation than Generation, where its Task is no task of the state, or where that task
+//     stands in no step at its Place, and never where RetroOpen. A task stands in a step at At where
+//     it is running, or held for a cause other than its stop or its children, its Wait is "" and At
+//     is a place of its line. A run a move of the same step already ended (an end_step of its Task
+//     and Place) is not ended again. For every other run that is over, each task Owed still holds
+//     for it (its Task, Role and Entry, where Entry is above 0) is mooted as run end, then end_step
+//     names the run (its Task, Place, Role, Claim, Entry and Generation) with Result stopped. Every
+//     run that is over leaves OpenRuns. The engine's end of a run whose tree's root lingers reads
+//     that root, and stays the engine's.
+//   - Where OutOfWorkflow, Lingers and TreeWaits are false, each task held_for_children at its
+//     retro, or at its merge on the line of the retro beside the merge, is released. Where one of
+//     the three holds on the acceptance still holds it, the first in their order, that hold is told
+//     as a move tells it, with no phase-finished notice before it. Where none holds it, the task
+//     runs again where it stands, MovedAt is t, and its place is entered as a move enters it, not
+//     moved back, with no reason and no notice of the move, carrying the report of its last step:
+//     that step's row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as
+//     Body, under its phase's handoff word where the step's role writes that record.
+//   - Where Lingers is false, each running task whose Wait is join, JoinUnqueued and not
+//     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
+//     and Phase of its step at At, and JoinUnqueued becomes false.
+//
+// A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
+// members (the end of their runs at a linger, their joins, and the release of a held parent above
+// the issue) stays the engine's.
+//
 // # The review round
 //
 // The round of T, at time t, is open unless T stands at reviewing. It is judged on the reviewer's
@@ -693,7 +747,9 @@
 // # What this step leaves to others
 //
 // The end of a deferred technical read (the merge-state read that decides it, or the entry sweep at
-// its deadline), the return of a parent out of its wait on its children and the release of a parent
-// held before its retro (the admission pass's and the settle's), and the judge of a merged issue's
-// close, which judge_close asks for, are not decided here.
+// its deadline), the return of a parent out of its wait on its children, the release of a parent
+// held before its retro at the admission pass, what the engine's settle of a fact decides of the
+// tree's other issues (the end of their runs at a linger, their joins and the release of the held
+// parents above the issue), and the judge of a merged issue's close, which judge_close asks for,
+// are not decided here.
 package workflow
