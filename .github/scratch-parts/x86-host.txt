@@ -1,0 +1,10 @@
+//docs/site:build
+//packages/daemon/internal/admit:admit_operation_race_test
+//packages/daemon/internal/daemon:daemon_group1_test
+//packages/daemon/internal/leakguard:leakguard_prepush_step_test
+//packages/daemon/internal/ompsessions:ompsessions_left_settings_test
+//packages/daemon/internal/shim:shim_test
+//packages/daemon/internal/supervise:supervise_test
+//packages/dispatch:e2e_cross_build_previous
+//packages/envoy/listenerwire:listenerwire_test
+//packages/envoy:operating_limits_linked

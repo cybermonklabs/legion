@@ -1,0 +1,87 @@
+name: scratch contents cost
+# Scratch measurement for INFRA-6469's repo contents cache (#9627): what a leg of each class pays
+# to restore the contents entry, against what its analysis saves. Each job is one leg's shape:
+# setup-bazel, then `bazel build --nobuild` over a leg's part from the group run 49580616480
+# (arm64) and 49580625142 (x86_64). The pairs differ in setup-bazel's repo-contents input alone.
+# Not for main: this workflow lives on the scratch branch only.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  leg:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: arm64-host-without
+            runner: ubuntu-24.04-arm
+            part: arm64-host
+            contents: "false"
+          - name: arm64-host-with
+            runner: ubuntu-24.04-arm
+            part: arm64-host
+            contents: "true"
+          - name: arm64-plain-without
+            runner: ubuntu-24.04-arm
+            part: arm64-plain
+            contents: "false"
+          - name: arm64-plain-with
+            runner: ubuntu-24.04-arm
+            part: arm64-plain
+            contents: "true"
+          - name: x86-host-without
+            runner: ubuntu-24.04
+            part: x86-host
+            contents: "false"
+          - name: x86-host-with
+            runner: ubuntu-24.04
+            part: x86-host
+            contents: "true"
+          - name: x86-plain-without
+            runner: ubuntu-24.04
+            part: x86-plain
+            contents: "false"
+          - name: x86-plain-with
+            runner: ubuntu-24.04
+            part: x86-plain
+            contents: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          export-go-env: "true"
+          repo-contents: ${{ matrix.contents }}
+      - name: Say what the job restored
+        run: |
+          set -euo pipefail
+          printf 'contents input: %s\n' "${{ matrix.contents }}"
+          grep -n 'repo_contents_cache' ~/.bazelrc || echo "no repo_contents_cache line"
+          du -sh /tmp/legion-bazel/repo-contents 2>/dev/null || echo "no repo contents directory"
+          du -sh /tmp/legion-bazel/repository-cache 2>/dev/null || echo "no repository cache directory"
+      - name: Analyse the leg's part
+        run: |
+          set -euo pipefail
+          targets=$(wc -l < ".github/scratch-parts/${{ matrix.part }}.txt")
+          printf 'part %s holds %s targets\n' "${{ matrix.part }}" "$targets"
+          bazel build --config=ci --keep_going --nobuild \
+            --target_pattern_file=".github/scratch-parts/${{ matrix.part }}.txt"
+      - name: Say what the analysis left in the caches
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          du -sh /tmp/legion-bazel/repo-contents 2>/dev/null || echo "no repo contents directory"
+          du -sh /tmp/legion-bazel/repository-cache 2>/dev/null || echo "no repository cache directory"
