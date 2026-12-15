@@ -1237,13 +1237,7 @@ var pictureSyntax = regexp.MustCompile(`!\[(?:\\.|[^\\\]\n]){0,512}\]\(dispatch:
 // out, a picture reaching Claude Code as a block of its own, and what is left trimmed line by line,
 // with the empty lines dropped, joined back by line breaks.
 func comparableWords(text string) string {
-	var lines []string
-	for line := range strings.SplitSeq(pictureSyntax.ReplaceAllString(text, ""), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			lines = append(lines, line)
-		}
-	}
-	return strings.Join(lines, "\n")
+	return text
 }
 
 // foundIn is the rows of spans, found in the transcript file path of info in directory dir, each
