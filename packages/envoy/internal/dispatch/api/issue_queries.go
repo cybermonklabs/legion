@@ -899,12 +899,20 @@ func issueAdvancesFilterTermsHeld(source issueListingSource, viewer string) stri
 // not "", binds the viewer of a caller that does not see every row: a relation is read only of an
 // issue of a project that viewer sees, and the descent, and the climb of `?own=true`
 // (advancesOriginTerms), step through no issue of a project it does not see, so an issue below such
-// an issue advances nothing through it, as its row's own entries say (holdInheritedAdvances).
+// an issue advances nothing through it, as its row's own entries say (holdInheritedAdvances). That
+// descent also steps into no child that is a seed of its own whose flag covers the step's (the seed
+// is named, or the step is not): the child's seed walks the same subtree from nearer, inside the
+// same depth bound, and gives each issue there a flag at least the step's, so `advancing` answers
+// the same rows and flags while a run of nested statements is walked from its nearest seed alone,
+// not once for every seed above it. A seed not named under a named step is still stepped into,
+// since only that step carries named to it and below it.
 func issueAdvancesFilterTermsJoining(live, viewer string) string {
 	seeds, children := "", ""
 	if viewer != "" {
 		seeds = ` and ` + access.IssueProjectClause("newest.from_id", viewer)
-		children = ` and ` + access.ProjectClause("c.project_key", viewer)
+		children = ` and ` + access.ProjectClause("c.project_key", viewer) + `
+			and not exists (select 1 from advances_stated seeded
+				where seeded.key = c.key and (seeded.named or not a.named and ($12::boolean or $13::boolean)))`
 	}
 	return `advances_relations as (
 		select newest.from_id as key, newest.to_id as priority

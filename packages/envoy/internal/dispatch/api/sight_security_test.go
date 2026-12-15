@@ -123,10 +123,12 @@ func TestAnIssueWriteAnswerNamesNoHiddenIssue(t *testing.T) {
 // HIDDEN one (TestAPriorityInheritedThroughAHiddenIssueIsNone): whether the issue's read, its
 // PATCH's answer and its row of SEEN's listing carry the inherited entry, whether the listing of
 // SEEN's issues by ?advances=, the priority's complete page and its paged page list the issue, and
-// the paged page's total.
+// the paged page's total; how many issues of the test's run the listing by ?advances= lists, and
+// whether the listing by ?advances= and none lists the run's issue that states only another
+// priority and the issue below it.
 type inheritedAnswers struct {
-	read, write, row, listing, page, paged bool
-	total                                  int
+	read, write, row, listing, page, paged, named bool
+	run, total                                    int
 }
 
 // TestAPriorityInheritedThroughAHiddenIssueIsNone: SEEN's issue under, a child of a HIDDEN issue
@@ -134,7 +136,10 @@ type inheritedAnswers struct {
 // private, sightOutsider is answered no inherited entry of it on under's read, its PATCH's answer
 // and its row of SEEN's listing, and neither the listing by ?advances=, the priority's complete page
 // nor its paged page lists under or counts it; sightControl, who sees HIDDEN, is answered all of
-// it, and so is sightOutsider once HIDDEN is public.
+// it, and so is sightOutsider once HIDDEN is public. Beside them a run of SEEN issues nested under
+// one another each states the priority, so the walks reach the run's lower issues from every issue
+// above them: every viewer is answered all six issues of the run, each counted once, and the run's
+// child that states only another priority, with the issue below it, as named by ?advances=.
 func TestAPriorityInheritedThroughAHiddenIssueIsNone(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -142,9 +147,13 @@ func TestAPriorityInheritedThroughAHiddenIssueIsNone(t *testing.T) {
 	// of one priority's issues sends the page's own statement (priorityPageSource).
 	fillPriorityMembers(t, rig.database)
 	var priority, under string
+	var run []string
 	f := sightFixtureOn(t, rig, func(*sightFixture) {
 		priority = createTestPriority(t, rig.handler, map[string]any{
 			"id": "sight-inherited", "title": "A priority a HIDDEN issue advances", "owner": "alice",
+		}, "alice").ID
+		other := createTestPriority(t, rig.handler, map[string]any{
+			"id": "sight-beside", "title": "A priority beside it", "owner": "alice",
 		}, "alice").ID
 		above := createAdvancingIssue(t, rig.handler, map[string]any{
 			"project": sightHidden, "title": "A HIDDEN issue that advances it", "force": true, "advances": []string{priority},
@@ -152,13 +161,31 @@ func TestAPriorityInheritedThroughAHiddenIssueIsNone(t *testing.T) {
 		under = createAdvancingIssue(t, rig.handler, map[string]any{
 			"project": sightSeen, "title": "A SEEN issue under it", "force": true, "parent": above.Key,
 		}, "alice").Key
+		file := func(title, parent string, advances ...string) string {
+			body := map[string]any{"project": sightSeen, "title": title, "force": true}
+			if parent != "" {
+				body["parent"] = parent
+			}
+			if len(advances) > 0 {
+				body["advances"] = advances
+			}
+			key := createAdvancingIssue(t, rig.handler, body, "alice").Key
+			run = append(run, key)
+			return key
+		}
+		top := file("The top of a run that states it", "", priority)
+		middle := file("The middle of the run", top, priority)
+		bottom := file("The bottom of the run", middle, priority)
+		file("Below the run", bottom)
+		beside := file("Beside the run, stating only another priority", top, other)
+		file("Below the issue beside the run", beside)
 	})
 	if _, served := rig.served.priorityPageSource(context.Background()); !served {
 		t.Fatal("the server sends the general listing for a listing of one priority's issues, so the pages below would not be read")
 	}
 	inherited := model.IssueAdvance{ID: priority, Inherited: true}
-	listsUnder := func(rows []model.IssueSummary) bool {
-		return slices.ContainsFunc(rows, func(row model.IssueSummary) bool { return row.Key == under })
+	lists := func(rows []model.IssueSummary, key string) bool {
+		return slices.ContainsFunc(rows, func(row model.IssueSummary) bool { return row.Key == key })
 	}
 	answeredTo := func(login string) inheritedAnswers {
 		t.Helper()
@@ -177,17 +204,27 @@ func TestAPriorityInheritedThroughAHiddenIssueIsNone(t *testing.T) {
 		for _, row := range decodeBody[[]model.IssueSummary](t, answer(http.MethodGet, "/api/v1/issues?project="+sightSeen, nil)) {
 			got.row = got.row || row.Key == under && slices.Contains(row.Advances, inherited)
 		}
-		got.listing = listsUnder(decodeBody[[]model.IssueSummary](t, answer(http.MethodGet,
-			"/api/v1/issues?project="+sightSeen+"&advances="+priority, nil)))
-		got.page = listsUnder(decodeBody[[]model.IssueSummary](t, answer(http.MethodGet, "/api/v1/issues?advances="+priority, nil)))
+		advancing := decodeBody[[]model.IssueSummary](t, answer(http.MethodGet,
+			"/api/v1/issues?project="+sightSeen+"&advances="+priority, nil))
+		got.listing = lists(advancing, under)
+		for _, key := range run {
+			if lists(advancing, key) {
+				got.run++
+			}
+		}
+		namedOrNone := decodeBody[[]model.IssueSummary](t, answer(http.MethodGet,
+			"/api/v1/issues?project="+sightSeen+"&advances="+priority+"&advances=none", nil))
+		got.named = lists(namedOrNone, run[4]) && lists(namedOrNone, run[5])
+		got.page = lists(decodeBody[[]model.IssueSummary](t, answer(http.MethodGet, "/api/v1/issues?advances="+priority, nil)), under)
 		paged := decodeBody[model.IssueSummaryPage](t, answer(http.MethodGet, "/api/v1/issues?advances="+priority+"&limit=50&offset=0", nil))
-		got.paged, got.total = listsUnder(paged.Issues), paged.Total
+		got.paged, got.total = lists(paged.Issues, under), paged.Total
 		return got
 	}
-	every := inheritedAnswers{read: true, write: true, row: true, listing: true, page: true, paged: true, total: 2}
-	if got := answeredTo(sightOutsider); got != (inheritedAnswers{}) {
-		t.Errorf("while HIDDEN is private, %s is answered %+v of %s, want nothing of the priority it inherits through HIDDEN's issue",
-			sightOutsider, got, under)
+	held := inheritedAnswers{named: true, run: 6, total: 6}
+	every := inheritedAnswers{read: true, write: true, row: true, listing: true, page: true, paged: true, named: true, run: 6, total: 8}
+	if got := answeredTo(sightOutsider); got != held {
+		t.Errorf("while HIDDEN is private, %s is answered %+v of %s, want %+v: nothing of the priority it inherits through HIDDEN's issue",
+			sightOutsider, got, under, held)
 	}
 	if got := answeredTo(sightControl); got != every {
 		t.Errorf("%s, who sees HIDDEN, is answered %+v of %s, want %+v", sightControl, got, under, every)
