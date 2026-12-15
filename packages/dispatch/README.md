@@ -427,7 +427,7 @@ cd ../envoy/deploy/compose
 docker rmi "ghcr.io/cybermonklabs/legion/envoy:${acceptance_image_tag}"
 ```
 
-`e2e/seed.ts` empties its database before each scenario. Always set
+`e2e/reset.ts` empties its database before each scenario. Always set
 `PLAYWRIGHT_DATABASE_URL` to an isolated test database when using a deployed URL.
 
 ## Accessibility and visual review

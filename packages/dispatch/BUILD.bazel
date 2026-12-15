@@ -52,7 +52,6 @@ _WEB_DATA = _LANE_DATA + glob([
 ]) + [
     "//.github/scripts:edited-migrations-base.sh",
     "//.github/scripts:fetch-depth-if-shallow.sh",
-    "//.github/scripts:reads_dispatch_harness",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
@@ -366,9 +365,7 @@ _RUN_IDENTITY_DATA = "//.github/scripts:dispatch-browser-run-identity.sh"
 # The shard job's legs: six a lane (its matrix, `shard: [1, 2, 3, 4, 5, 6]`), each running
 # .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <legs> with four
 # Playwright workers, whose own --shard=<shard>/<legs> splits the lane's rows, so a spec added
-# later lands in some leg with no edit here. The references lane's legs run in the pull-request
-# lane's shard job, after that lane's rows on the same machine
-# (.github/ci-notes/dispatch-browser.md#the-third-lane-references).
+# later lands in some leg with no edit here.
 _SHARDS = 6
 
 sh_binary(
@@ -426,7 +423,6 @@ sh_binary(
     for lane in [
         "full",
         "pull-request",
-        "references",
     ]
     for shard in range(
         1,
@@ -530,6 +526,35 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# The multiprocess-witness job (the full lane), against the harness's Postgres in Docker: the
+# two-process witness file's rows outside witness mode (e2e/concurrent-witness.multiprocess.e2e.ts),
+# with both processes serving this tree's web app (:web_dist, which _BUILT exports).
+# e2e/playwright.config.ts runs that file only in a run that names it
+# (DISPATCH_E2E_TWO_PROCESS_WITNESS=1) or in witness mode, so :e2e_multiprocess leaves it out.
+# "eternal", not "long": the rows take about 48 s each, so their run can pass Bazel's 900 s, and
+# the job's browser step bounds it by its own timeout-minutes
+# (.github/ci-notes/dispatch-browser.md#two-process-witness-job).
+step_test(
+    name = "e2e_multiprocess_witness",
+    timeout = "eternal",
+    command = [_RUN_IDENTITY] + _BUILT + [
+        "bash",
+        "-c",
+        "DISPATCH_E2E_TWO_PROCESS_WITNESS=1 " +
+        "bun run e2e:multiprocess:run -- concurrent-witness.multiprocess",
+    ],
+    data = _BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        ":e2e_data",
+    ],
+    directory = "packages/dispatch",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
     ],
 )
 

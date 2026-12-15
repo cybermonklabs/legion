@@ -370,6 +370,7 @@ outer_page() {
     "32|approval / dispatch-browser / shard-share (2)|failure" \
     "33|approval / dispatch-browser / alone-share (webkit-alone)|success" \
     "34|approval / dispatch-browser / multiprocess|success" \
+    "48|approval / dispatch-browser / multiprocess-witness|failure" \
     "35|approval / dispatch-browser / embedder|success" \
     "36|approval / dispatch-browser / visual|failure" \
     "47|approval / dispatch-browser / verified-github|failure" \
@@ -546,7 +547,7 @@ fixture 0
 outer_page
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "writes every job of this workflow under the outer name and no other" "$(is "$(entries)" 8)"
+check "writes every job of this workflow under the outer name and no other" "$(is "$(entries)" 9)"
 check "a shard job's id, name and conclusion travel unchanged" \
   "$(is "$(field 32 '"\(.id) \(.name) \(.conclusion)"')" \
     '32 approval / dispatch-browser / shard-share (2) failure')"
@@ -554,6 +555,8 @@ check "the first shard leg reads shard-1" "$(is "$(field 31 .leg)" shard-1)"
 check "the second reads shard-2" "$(is "$(field 32 .leg)" shard-2)"
 check "the alone leg reads alone-webkit-alone" "$(is "$(field 33 .leg)" alone-webkit-alone)"
 check "the multiprocess job is kept, with a null leg" "$(is "$(field 34 .leg)" null)"
+check "the two-process witness job is kept, with a null leg and its conclusion" \
+  "$(is "$(field 48 '"\(.leg) \(.conclusion)"')" 'null failure')"
 check "the embedder job is kept, with a null leg" "$(is "$(field 35 .leg)" null)"
 check "the visual job is kept, with a null leg and its conclusion" \
   "$(is "$(field 36 '"\(.leg) \(.conclusion)"')" 'null failure')"
@@ -609,7 +612,7 @@ page "1|dispatch-browser / shard (1)|failure" \
   "3|dispatch-browser / shard-share (1) extra|failure" \
   "4|dispatch-browser / alone-share (webkit-alone) extra|failure" \
   "5|dispatch-browser / shard-share (one)|failure" \
-  "6|dispatch-browser / merge-references|failure" \
+  "6|dispatch-browser / unrecognized-job|failure" \
   "7|dispatch-browser / visual (1)|failure" \
   "8|dispatch-browser-sibling / shard-share (1)|failure" \
   "9|approval / dispatch-browser-pr / alone-share (webkit-alone)|failure" \

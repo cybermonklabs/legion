@@ -1548,7 +1548,7 @@ test.describe(() => {
     }
     const pair = retention;
     try {
-      // The row's own reset put back the build the run gave each process (e2e/seed.ts), so R is
+      // The row's own reset put back the build the run gave each process (e2e/reset.ts), so R is
       // started here, in the row.
       await startProcess("b", { webDist: join(pair.dir, "web") });
       expect(await pageFrom("b"), "Dispatch B serves R's page").toContain(
