@@ -102,6 +102,9 @@ import { expect, test } from "./test";
 import { signIn } from "./users";
 
 const BASE = FROZEN_THREAD_BASE;
+const SEATS = (process.env.DISPATCH_E2E_THREAD_SEATS ?? "ab") as "ab" | "bb" | "ba";
+if (!["ab", "bb", "ba"].includes(SEATS)) throw new Error(`bad DISPATCH_E2E_THREAD_SEATS ${SEATS}`);
+const seatCheck = SEATS === "ab" ? expect : expect.soft;
 
 test.setTimeout(180_000);
 test.use({ trace: "off" });
@@ -664,8 +667,8 @@ async function withSelectedFixture(
   try {
     if (withControl && nativeStages !== null)
       paintBrowsers = await launchPaintBrowsers(nativeStages);
-    const makeContext = async (pageBuild: "a" | "b", apiBuild: "a" | "b") => {
-      const owner = paintBrowsers === null ? browser : paintBrowsers[pageBuild === "b" ? 1 : 0];
+    const makeContext = async (seat: 0 | 1, pageBuild: "a" | "b", apiBuild: "a" | "b") => {
+      const owner = paintBrowsers === null ? browser : paintBrowsers[seat];
       const context = await step(`fixture/context-${pageBuild}-${apiBuild}`, () =>
         owner.newContext({ baseURL: baseUrl })
       );
@@ -686,12 +689,12 @@ async function withSelectedFixture(
       );
       return context;
     };
-    const context = await makeContext("a", "a");
-    const writer = await makeContext("a", "a");
-    const seed = await step("fixture/seed", () => seedThreadParity(context, baseUrl), 30_000);
+    const context = await makeContext(0, SEATS[0], SEATS[0]);
+    const writer = await makeContext(0, "a", "a");
+    const seed = await step("fixture/seed", () => seedThreadParity(writer, baseUrl), 30_000);
     const thread = seed.threads.agent;
     const newer = await step("fixture/evict-root", () => evictAgentRoot(), 30_000);
-    const controlContext = withControl ? await makeContext("b", "b") : null;
+    const controlContext = withControl ? await makeContext(1, SEATS[1], SEATS[1]) : null;
     const controlThread = withControl
       ? await step(
           "fixture/control-thread",
@@ -773,7 +776,7 @@ async function currentStage(key: string, fixture: SelectedFixture): Promise<Conv
     fixture.seed.aliases,
     BASE
   );
-  expect(agreed, `${key}: selected content must match the frozen same-reader oracle`).toBe(true);
+  seatCheck(agreed, `${key}: selected content must match the frozen same-reader oracle`).toBe(true);
   return stage;
 }
 
@@ -996,7 +999,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     const controlPayload = (await paint.stages.run("retention/control-read-mark-arrival", () =>
       paint.whilePumping(() => controlMark.arrived)
     )) as { read_replies: string[] };
-    expect(selectedPayload.read_replies.map((id) => seed.aliases[id] ?? id).sort()).toEqual(
+    seatCheck(selectedPayload.read_replies.map((id) => seed.aliases[id] ?? id).sort()).toEqual(
       stages[0].authoritative.turns
         .filter((turn) => turn.unread)
         .map((turn) => turn.id)
@@ -1009,7 +1012,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       seed.aliases,
       BASE
     );
-    expect(controlPayload.read_replies.map((id) => seed.aliases[id] ?? id).sort()).toEqual(
+    seatCheck(controlPayload.read_replies.map((id) => seed.aliases[id] ?? id).sort()).toEqual(
       oldControl.turns
         .filter((turn) => turn.unread)
         .map((turn) => turn.id)
@@ -1020,7 +1023,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       Promise.all([selectedMark.stop(), controlMark.stop()])
     );
     stages.push(await currentStage("read", fixture));
-    expect((await agentRootWindow(thread.id, "b")).position).toBe(-1);
+    seatCheck((await agentRootWindow(thread.id, "b")).position).toBe(-1);
     windows.push(await frozenConversationWindow(context, seed.aliases));
     const refused = await context.request.patch(`/api/v1/messages/${thread.id}`, {
       headers: {
