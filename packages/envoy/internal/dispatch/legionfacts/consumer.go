@@ -412,7 +412,7 @@ func pass(ctx context.Context, deps Deps, sched schedule) (changed []string, hel
 // safeHorizon is the event log's safe horizon as a pass reads it (events.Horizon.SafeOrAwait),
 // read again after a Reset where it stands above the log's newest event, as the keyword fill reads
 // it (textversions' batch and its oldHorizon). Such a horizon is one an event log since reset
-// proved: e2e/seed.ts deletes the log's rows between browser scenarios and starts its ids again at
+// proved: e2e/reset.ts deletes the log's rows between browser scenarios and starts its ids again at
 // 1, and the shared horizon holds the old log's H until a reader forgets it. That H names no
 // position in the log as it stands: it caps nothing until the new log's ids climb back past it,
 // while a new id below it may still be committing, and a pass on a database that holds no cursor
@@ -854,7 +854,7 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 // The transaction first locks issue_facts_cursor in share row exclusive mode (lockCursors), then
 // asks whether the logs were reset since the page read them (resetSinceRead), and writes nothing
 // where they were: it answers reset true with no key. A page reads its cursors and its feeds and
-// computes its rows before this transaction opens, and a reset (e2e/seed.ts deletes the rows of
+// computes its rows before this transaction opens, and a reset (e2e/reset.ts deletes the rows of
 // the event log, the observations and every table of the facts, the cursors among them, in one
 // transaction, and starts the logs' ids again at 1) that commits between the two makes what the
 // page holds the old logs': its positions stand above every id the new logs hand out, and the rows

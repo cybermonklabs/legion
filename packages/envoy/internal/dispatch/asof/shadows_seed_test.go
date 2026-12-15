@@ -78,10 +78,13 @@ func projectOwned(key string) owner { return owner{project: &key} }
 
 // event appends an event as events.Broker.QueueAppend does, in one statement: the owner's next
 // seq, read from its row, and that row's last_seq (and an issue's updated_at, by greatest())
-// moved to it. The event's created_at is at, the start of the transaction that wrote it.
+// moved to it. A payload that carries its owner's delivery-rank revision (one with
+// WithRankRevision, model.IssueEventPayload) holds the issue's revision as the statement reads it,
+// as the broker stores it. The event's created_at is at, the start of the transaction that wrote it.
 func (w world) event(o owner, kind string, actor model.Actor, payload any, at time.Time) int64 {
 	w.t.Helper()
-	args := []any{o.issue, nil, o.project, kind, w.encode(actor), w.encode(payload), at}
+	_, carriesRankRevision := payload.(interface{ WithRankRevision(*int64) any })
+	args := []any{o.issue, nil, o.project, kind, w.encode(actor), w.encode(payload), at, carriesRankRevision && o.issue != nil}
 	var id int64
 	if err := w.database.Pool.QueryRow(context.Background(), `
 		with appended as (
@@ -90,7 +93,8 @@ func (w world) event(o owner, kind string, actor model.Actor, payload any, at ti
 				(select last_seq from issues where key = $1) + 1,
 				(select last_seq from artifacts where id = $2::uuid) + 1,
 				(select last_seq from projects where key = $3) + 1,
-				0), $4, $5, $6, false, $7)
+				0), $4, $5, case when $8::boolean then jsonb_set($6::jsonb, '{rank_revision}', to_jsonb(`+store.IssueRankRevisionOf("$1")+`))
+				else $6::jsonb end, false, $7)
 			returning id, seq, created_at
 		), issue as (
 			update issues set last_seq = appended.seq, updated_at = greatest(issues.updated_at, appended.created_at)

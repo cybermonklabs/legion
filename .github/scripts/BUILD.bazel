@@ -749,11 +749,12 @@ harness_test(
     ],
 )
 
-# Job test: the main bypass check's decision. A case reads the workflow that runs the check.
+# Job test: the main bypass check's decision. A case reads the workflow that runs the check, and
+# the merge-train cases read a real landing's histories under testdata/main-bypass-check.
 harness_test(
     name = "main_bypass_check_test",
     src = "main-bypass-check.test.sh",
-    data = [
+    data = glob(["testdata/main-bypass-check/**"]) + [
         "main-bypass-check.sh",
         "test-lib.sh",
         "//:.github/workflows/main-bypass-check.yaml",
@@ -1246,8 +1247,7 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's e2e/reference-lane.ts reads each lane's arm: e2e/__tests__/shard-split.test.ts
-    # holds it, and the web lane's surface-lists.test.ts reads the references lane's files with it.
+    # dispatch's pull-request-lane test reads each shard lane's project selection.
     srcs = ["dispatch-browser-shard-suite.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -1322,7 +1322,6 @@ exports_files(
         "gh-read.sh",
         # The test job's step runs its real Runner.Worker case on the step's shell.
         "gh-read.test.sh",
-        "go-cpu-exec.py",
         "go-cpu-runner.py",
         "go-release-notices.sh",
         "go-vet-tool.sh",
@@ -1364,6 +1363,13 @@ exports_files(
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
     ],
+)
+
+# The CPU record's wrapper, which a job's steps run (--run_under) and which the `<name>_run` target
+# of each go_test with services runs the Go test binary through (bazel/go/defs.bzl), in any package.
+exports_files(
+    ["go-cpu-exec.py"],
+    visibility = ["//visibility:public"],
 )
 
 # The library each harness sources, for the harnesses of other directories.

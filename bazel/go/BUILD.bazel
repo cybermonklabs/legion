@@ -22,3 +22,10 @@ exports_files(
     ["defs.bzl"],
     visibility = ["//.github/scripts:__pkg__"],
 )
+
+# The test each go_test with services runs inside its service_test (defs.bzl): a src of the
+# `<name>_run` target of every package that has one.
+exports_files(
+    ["service-test-run.sh"],
+    visibility = ["//visibility:public"],
+)
