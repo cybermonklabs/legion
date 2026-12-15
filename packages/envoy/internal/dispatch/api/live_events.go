@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -433,32 +432,39 @@ func (s *server) seenRelayedEvents(ctx context.Context, viewer model.Viewer, run
 
 // holdRelayed holds the encoding of each of events to what viewer sees, as the answer hold holds
 // the same events in GET /api/v1/events/log's answer (holdAnswer, reading logins as holdAnswers
-// does), in one hold of them all: the hold also reads names leftOutHiddenNames does not, a session's
-// id under a field no rule names among them. Each encoding the hold changed is replaced by a new
-// one, so events must be the caller's own slice; the bytes it held are not written.
+// does): in one hold of them all, as that answer's one array, since the hold reads one JSON value.
+// The hold also reads names leftOutHiddenNames does not, a session's id under a field no rule
+// names among them. Each encoding of a hold that changed the array is replaced by its item, so
+// events must be the caller's own slice; the bytes it held are not written.
 func (s *server) holdRelayed(ctx context.Context, viewer model.Viewer, events []relayedEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
-	size := 0
+	size := len(events) + 1
 	for _, event := range events {
-		size += len(event.Encoded) + 1
+		size += len(event.Encoded)
 	}
-	body := make([]byte, 0, size)
-	for _, event := range events {
-		body = append(append(body, event.Encoded...), '\n')
+	body := append(make([]byte, 0, size), '[')
+	for i, event := range events {
+		if i > 0 {
+			body = append(body, ',')
+		}
+		body = append(body, event.Encoded...)
 	}
+	body = append(body, ']')
 	held, changed, err := s.holdAnswer(ctx, viewer, !viewer.Open && !viewer.All, "", body)
 	if err != nil || !changed {
 		return err
 	}
-	// holdAnswer closes each value it encodes with a newline and writes none inside one.
+	var items []json.RawMessage
+	if err := json.Unmarshal(held, &items); err != nil {
+		return fmt.Errorf("read the events the answer hold held: %w", err)
+	}
+	if len(items) != len(events) {
+		return fmt.Errorf("the answer hold answered %d of %d events", len(items), len(events))
+	}
 	for i := range events {
-		end := bytes.IndexByte(held, '\n')
-		if end < 0 {
-			return fmt.Errorf("the answer hold answered %d of %d events", i, len(events))
-		}
-		events[i].Encoded, held = held[:end], held[end+1:]
+		events[i].Encoded = items[i]
 	}
 	return nil
 }
