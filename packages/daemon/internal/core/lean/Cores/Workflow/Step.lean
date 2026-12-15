@@ -517,7 +517,7 @@ def headFailed (s : State) («at» : Core.Time) (hf : HeadFailed) : State × Lis
   if !found || s.lingers || hf.head == "" || hf.head != t.pullHead ||
       !(t.state == TaskRunning || t.state == TaskPassed) || !(stepAt t t.«at»).2 then
     return (s, [])
-  let why := headFailedWords s.issue t.id hf.head hf.kind
+  let why := headFailedWords s.issue t.id hf
   let mut st : Stepping := { s, effects := [], «at» }
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
   st := forgetRunningAgent st t.id
@@ -543,7 +543,7 @@ def headFailed (s : State) («at» : Core.Time) (hf : HeadFailed) : State × Lis
     return (st.s, st.effects)
   let inputs := implementationInputs s.tasks t
   if inputs.all (fun id => onMain (taskOf s.tasks id).1) then
-    let defectWhy := headFailedDefectWords s.issue t.id hf.head hf.kind
+    let defectWhy := headFailedDefectWords s.issue t.id hf
     st := recordDefect st { task := t.id, place := t.«at», why := defectWhy }
     let cancelled := { t with state := TaskCancelled, wait := "", passedHead := "", joinedHead := "", joinedInputs := [] }
     st := { st with s.tasks := putTask st.s.tasks ti cancelled }

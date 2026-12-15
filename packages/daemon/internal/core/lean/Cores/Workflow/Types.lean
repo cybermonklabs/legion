@@ -506,11 +506,15 @@ structure PullRequestEvent where
   tells : Bool
   deriving DecidableEq, Repr, Inhabited
 /-- `workflow.HeadFailed` (design row 1 of INFRA-3570): a check of CI (`kind` "ci") or the merge
-(`kind` "merge") failed at `head`, the head of `task`'s own pull request. -/
+(`kind` "merge") failed at `head`, the head of `task`'s own pull request. `failing` and `cancelled` are
+the check names the record reads once the settlement applies (LEGION, 22:53Z; the lists `wake.go` takes
+from `settled.Failing` and `settled.Cancelled`), so the one start the core owes carries them (R7a). -/
 structure HeadFailed where
   task : String
   head : String
   kind : String
+  failing : List String := []
+  cancelled : List String := []
   deriving DecidableEq, Repr, Inhabited
 
 structure Event where

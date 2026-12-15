@@ -428,12 +428,15 @@ instance : Wire StartPlace where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire HeadFailed where
-  put x rest := Wire.put x.task <| Wire.put x.head <| Wire.put x.kind rest
+  put x rest := Wire.put x.task <| Wire.put x.head <| Wire.put x.kind <| Wire.put x.failing <|
+    Wire.put x.cancelled rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (head, bs) ← Wire.get (α := String) bs
     let (kind, bs) ← Wire.get (α := String) bs
-    pure (⟨task, head, kind⟩, bs)
+    let (failing, bs) ← Wire.get (α := List String) bs
+    let (cancelled, bs) ← Wire.get (α := List String) bs
+    pure (⟨task, head, kind, failing, cancelled⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire OpenRun where
@@ -992,7 +995,8 @@ instance : Mark StartPlace where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place⟩
 
 instance : Mark HeadFailed where
-  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.kind⟩
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.kind,
+    Mark.mark (p + 4) x.failing, Mark.mark (p + 5) x.cancelled⟩
 
 instance : Mark AgentWaiter where
   mark p x := ⟨Mark.mark (p + 1) x.generation, Mark.mark (p + 2) x.task, Mark.mark (p + 3) x.place,
