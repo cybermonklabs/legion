@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -103,10 +102,7 @@ const (
 // across public and private projects.
 //
 // Project access is set directly because no route writes a project's owner or visibility.
-// Alice owns the private project; Bob is neither its owner nor a member. While the Inbox and the
-// replies read are held until a project is private (sightUntilPrivate), each answers both 403
-// RESTRICTED_MEMBER while the project is private, and the counts below are read with it public
-// again.
+// Alice owns the private project; Bob is neither its owner nor a member.
 //
 // For alice and for bob: the waiting count answers {count} alone, asksWaitingOn over their Inbox's
 // rows; each project's count answers the status their read of that project's issues (GET
@@ -196,25 +192,6 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the access writes: %v", err)
-	}
-	// The Inbox and the replies read are held until a project is private (sightUntilPrivate):
-	// nothing holds their rows to the projects their caller sees yet, so with countsPrivateProject
-	// private they answer every person 403 RESTRICTED_MEMBER, its owner among them. The count reads
-	// are compared with the Inbox once the project is public again.
-	for _, login := range []string{"alice", "bob"} {
-		for _, target := range []string{"/api/v1/inbox", "/api/v1/me/replies?kind=reply,agent"} {
-			held := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
-			if held.Code != http.StatusForbidden || responseCode(t, held) != apicode.RestrictedMember.Name() {
-				t.Fatalf("GET %s as %s while %s is private: status=%d body=%s, want 403 RESTRICTED_MEMBER",
-					target, login, countsPrivateProject, held.Code, held.Body.String())
-			}
-		}
-	}
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, deps.Events, countsPrivateProject, model.ProjectPublic, by)
-		return err
-	}); err != nil {
-		t.Fatalf("make %s public again: %v", countsPrivateProject, err)
 	}
 
 	// The rules' counts over each person's Inbox the seed gives, where it pins one: alice's three
