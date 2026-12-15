@@ -69,17 +69,18 @@ function useKeptDocuments(): { documents: readonly KeptDocument[]; loaded: boole
       const { listKeptDocuments } = await loadKeptStore();
       const held = await listKeptDocuments(login);
       const documents = await Promise.all(
-        held.map(async ({ artifactId, rows }) => {
+        held.map(async ({ artifactId, rows }): Promise<KeptDocument | undefined> => {
           const answer = await readDocumentAnswer(artifactId);
+          if (keptGroups(rows, answer, false).length === 0) {
+            return undefined;
+          }
           const name =
             recordedName(rows) ??
             (answer.kind === "live" ? await nameFromDispatch(artifactId) : undefined);
           return { answer, artifactId, name, rows };
         })
       );
-      return documents.filter(
-        (document) => keptGroups(document.rows, document.answer, false).length > 0
-      );
+      return documents.filter((document) => document !== undefined);
     },
     queryKey: ["kept-edits", "documents", login],
     staleTime: 0,
