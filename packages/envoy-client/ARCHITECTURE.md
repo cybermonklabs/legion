@@ -15,7 +15,7 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
 
 - Credentials: a machine trades the identities it holds through `@legion/cipher-client`'s token exchange; this package does not speak the exchange itself.
 
-- The Envoy tools' descriptions, one wording for every host; the Envoy skill (`skills/envoy/`) supplies the working guidance they leave out.
+- The Envoy tools' descriptions, one wording for every host; the Envoy skill (`skills/envoy/` at the repository root) supplies the working guidance they leave out.
 
 It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host package.
 
@@ -26,8 +26,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A host answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
   The consumer redelivers what is not acknowledged, so the delivery ledger records what the host wrote and keeps a frame from showing twice.
 
-- `roleHeldBy` and `mayActOnRoleRecord` are the one role rule of every client: a role is held only by the process whose claim stands.
-  So a second client on a live session's id cannot renew or release the first one's claim.
+- `roleHeldBy` and `mayActOnRoleRecord` are the one role rule of every client: a lookup confirms a hold only for this session and for this process, or for a claim that names no process, and a record another process wrote is acted on only while this process holds no role.
+  The listener frees on a release only the claims of the process that sent it, so a second client on a live session's id can neither renew nor release the first one's claim.
 
 ## Decisions
 

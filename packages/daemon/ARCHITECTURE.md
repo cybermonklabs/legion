@@ -43,7 +43,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - `internal/stateevent` holds the state event shape, since `record`'s tests import `store`, so `store` cannot import `record`.
 
-- Under `runtime.tmux.pane_user`, the daemon acts as the pane user only by running its own binary as `sudo -n -E -H -u <pane user> -- legion worker-shim host <op>` (`paneuser.Switch`), the one command the operator's sudo rule admits, through one bounded protocol: each op and each answer line has a bound.
+- Under `runtime.tmux.pane_user`, each pane's own command starts its shim as the pane user, and every act the daemon may no longer make in its own process crosses to the pane user through one bounded protocol: `paneuser.Switch` runs `sudo -n -E -H -u <pane user> -- <legion> worker-shim host <op>`, and each op and each answer line has a bound.
+  Both run under the one sudo rule the operator writes, which admits `<legion> worker-shim` and nothing else; the daemon never installs it.
   Without a pane user, a pane reads every key the daemon reads.
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
@@ -54,15 +55,16 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 ### The workflow
 
-- The daemon alone starts phase workers, and phase state lives in its record, not in GitHub or Dispatch labels.
+- The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
-- A role moves its phase only through `handoff_complete`, `request_backward_move` or its architect's `sign_off`; the workflow also acts on GitHub's review and merge events.
+- A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
+  An architect moves phases too, through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
 - A Dispatch status write by a tree session, or by any other session on a running root, is set back, apart from an owning architect's narrow exceptions on its own children (`sessionStatusWrite`, `internal/workflow/engine.go`); a person's write and the daemon's own take effect.
 
 - Only an architect grant may `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.
 
-- Legion takes only `legion`-labelled issues, so it can share a Dispatch project with people and other agents.
+- Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   `admission_cap` caps the counted slot holders, roots and children alike; under the main admission rule, P0 issues hold slots outside it, under a bound of their own.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
@@ -76,7 +78,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A reviewer's review decides its round only when its Legion footer names the current head, since GitHub rewrites a review's `commit_id`.
 
 - A CI settlement relays conclusions to the workers and moves no issue.
-  Settlements are ordered by each check name's greatest accepted check-run id, never by timestamps.
+  A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
 - The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
 
@@ -105,7 +107,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 ### Credentials, the controller and prompts
 
 - The daemon serves a repository only where both role Apps are installed.
-  Legion's roles that write an issue branch act as the implement App and its other roles as the review App, so the App that reviews a change never wrote it; a plan's role acts by its type, and a deployment's role as the App the deployment names.
+  Legion's roles that write an issue branch act as the implement App and its other roles as the review App, so no role holds the other App's token; the split is a defence, not a boundary against code one role of the issue plants for another to run.
+  A plan's role acts by its type, and a deployment's role as the App the deployment names.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
@@ -115,7 +118,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 
-- A deployment replaces only a step role's job text (`role_prompt_files`); a repository's `.legion/roles/<role>.md` overlays or replaces the role prompt but keeps its `Working with Legion` section.
+- A deployment may replace the job text of the planner, implementer, tester and reviewer alone (`role_prompt_files`); a repository's `.legion/roles/<role>.md` overlays or replaces the role prompt but keeps its `Working with Legion` section.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
   The boot gate checks that Oh My Pi resolves every task agent and skill a prompt names (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 

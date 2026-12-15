@@ -17,8 +17,8 @@ claude-envoy is the same design for Claude Code.
 
 ## Invariants
 
-- Registration and role state change only through the two serial queues of `src/registration-state.ts`, reconcile passes and role moves.
-  Each step goes through a handle that refuses it past the deadline or once its session is no longer open, so a pass the host left writes nothing.
+- Registration and role state change only inside `src/registration-state.ts`: through its two serial queues, reconcile passes and role moves, or through a named operation it makes on purpose outside any queue, such as `refreshRegistration`.
+  Each queued step goes through a handle that refuses it past the deadline or once its session is no longer open, so a pass the host left writes nothing.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
@@ -27,7 +27,7 @@ claude-envoy is the same design for Claude Code.
 
 - A card reaches the session as an aside that triggers a turn, never as a steer:
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
-  The exceptions, a startup-phase card and an inert card, are in `src/card-wake.ts`.
+  The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
 
 - A `task` subagent registers no session, since it would heartbeat a row for the life of its parent's process.
   Its reply address is its parent's, found among the sessions each top-level instance publishes (`src/envoy-session.ts`), and never an unrelated session's.

@@ -1,13 +1,13 @@
 # Contracts architecture
 
-`@legion/contracts` holds the shapes Legion's TypeScript and Go code share, so neither language writes one twice.
+`@legion/contracts` holds the shapes Legion's TypeScript and Go code share, each with one source; the other language's copy is generated from it, apart from the copies written by hand that this file names.
 The web app, the proof editor, `@legion/envoy-client` and the agent plugins import it; the Envoy listener, the Dispatch server and the daemon read Go generated from it.
 It has no release of its own and depends at run time on `zod` and `uuid` alone.
 `AGENTS.md` says how to work in it; `README.md` has the commands and the generated files.
 
 ## Where each contract's source is
 
-The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture.
+The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
 
 - Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
   `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`.
@@ -24,7 +24,8 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - A limit that both the server and a client enforce is one exported constant here, emitted into Go as `contracts.<Name>`; never write the number twice.
 
-- A delivery mode goes into `DELIVERY_CAPABILITIES` before any server, adapter or UI accepts it, since every other spelling of the set derives from it.
+- A delivery mode goes into `DELIVERY_CAPABILITIES` before any server, adapter or UI accepts it.
+  The shared schemas derive from it; the `dispatch_send_to_agent` spec, the listener's `isDeliveryMode`, the Dispatch server's `validDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.
 
 - Dispatch, its clients and the plugins ship separately, so extend the envelope with backward-compatible additions.
 

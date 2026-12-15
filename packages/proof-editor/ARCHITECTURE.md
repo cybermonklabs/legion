@@ -2,7 +2,7 @@
 
 `@legion/proof-editor` is Dispatch's document editor, on Milkdown, ProseMirror and Yjs.
 The Dispatch web app draws and edits documents with it, and the server's Go document parser is tested against how it reads them.
-Most of `src/` is copied from the `sjawhar/proof-sdk` fork; the rest is legion's own.
+Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (`docs/copied-files.md`); the rest is legion's own.
 `AGENTS.md` says how to work in it.
 
 ## Entries
@@ -32,7 +32,7 @@ Most of `src/` is copied from the `sjawhar/proof-sdk` fork; the rest is legion's
 
 - A module that acts when it loads joins `sideEffects` in `package.json`: a bundler drops every other module a page does not reach.
 
-- The web app reaches the editor stack only through these entries, writes no class into the editor's DOM, and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).
+- The web app reaches the editor stack only through this package's `exports`, writes no class into the editor's DOM, and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).
 
 ## Decisions
 
@@ -54,8 +54,9 @@ The package is private; `docs/upstream.md` says how to move the fork pin.
 
 ## Component notes
 
-No note in `.dispatch/architecture/` at the repository root names this package among its `paths`.
-Two notes describe what it serves:
+The notes in `.dispatch/architecture/` at the repository root that describe this package and what it serves:
+
+- `.dispatch/architecture/proof-editor.md`: the document editor.
 
 - `.dispatch/architecture/dispatch-web.md`: the web app.
 

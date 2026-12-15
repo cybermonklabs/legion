@@ -283,8 +283,8 @@ entry.
 A package's own commands are in its `README.md` where it has one, and the `AGENTS.md` at the root
 and beside most packages holds the rules for working in that part; `skills/AGENTS.md` covers the
 skills, and `CONTRIBUTING.md` the pull request process.
-The `ARCHITECTURE.md` at the root holds the design principles and the layout of the components,
-and the one beside each package holds that package's architecture.
+The `ARCHITECTURE.md` at the root holds the design principles, the parts and how they connect,
+and how they are built and run; the one beside each package holds that package's architecture.
 The documentation site's
 [contributing page](https://cybermonklabs.github.io/legion/contributing/) covers writing its pages.
 

@@ -12,7 +12,7 @@ Read it, and the `ARCHITECTURE.md` of each package a change touches, before you 
 
 An `ARCHITECTURE.md` records what the code cannot show: what a part is for, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
 It lists no files and restates no code: it names a path only where a reader starts or where an invariant lives.
-Change it in the same pull request when a decision, a boundary or an invariant changes, never for a new file or function.
+Change it in the same pull request when one of those changes, never for a new file or function.
 
 ## Layout
 

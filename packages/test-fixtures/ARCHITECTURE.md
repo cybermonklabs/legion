@@ -22,7 +22,7 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
 - Apart from the preloads, no module here registers a test hook in its module body; a helper that needs hooks registers them where the test calls it.
   Bun evaluates an imported module once per process, so a hook in a module body would take the scope of whichever file imported it first.
 
-- This package imports only its own modules, `node:` and `bun:`, and depends on no workspace package.
+- This package imports only its own modules, `node:`, `bun:` and `bun`, and depends on no workspace package.
   Each other TypeScript package directly under `packages/` depends on it as a devDependency, so an import of one of them here would make a dependency cycle.
 
 - No shipped code imports it: it is private, and no package lists it among its runtime dependencies.

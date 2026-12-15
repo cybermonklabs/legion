@@ -9,7 +9,7 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 - Each page or surface is a feature of its own, and every record it shows is the server's; a page may show a pending change before the server answers, and takes it back on a refusal.
   What every page shares, the requests, the query cache, the live socket that says what changed and the controls, sits outside the features, so a page adds no transport or control of its own (Modules).
 
-- `e2e/` is the Playwright suite, over a real Dispatch server with fake Envoy, GitHub and secrets broker.
+- `e2e/` is the Playwright suite, over a real Dispatch server and the fakes `e2e/README.md` lists, apart from the stubbed layer (`e2e/stub/`), which runs in a browser against recorded answers with no server.
 
 - API types come from `@legion/contracts`, generated from the server's Go route table (`web/src/api/hand-written-shapes.md` lists the rest).
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
@@ -22,7 +22,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
 
-- Refreshes: only `eventRefreshTargets` (`api/event-refresh.ts`) maps an event to the reads it can change; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
+- Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
 
 - The address, in the features that `components/one-definition.test.ts` names in `ADDRESS_FEATURES`: `lib/page-address.ts`, so every parameter follows one rule.
 

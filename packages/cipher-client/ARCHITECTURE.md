@@ -15,7 +15,7 @@ This package has no `AGENTS.md` or `README.md`.
 
 - Proof: the one RFC 9449 signer.
 
-- Wire names and environment: the names the exchange is spoken in, and the variables a deployment sets, which the Go client reads too, so a deployment writes one set of values.
+- Wire names and environment: the names the exchange is spoken in, and the variables a deployment sets, which the Go client reads too, apart from the device login's file and `PERSON_SIGNIN_TRADE`, so a deployment writes one set of values.
 
 It depends on `@legion/contracts`, `jose` and `openid-client`.
 
@@ -30,6 +30,8 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 - Only the public half of a DPoP key leaves the signer, except in a device login, which writes its key into the login's own file.
 
 - This package reads a person's sign-in records and never writes one; the Go client is their only writer.
+
+- Every request this package sends to the broker goes through one module (`src/broker-request.ts`), which attaches the DPoP proof a request needs and words a failed request one way.
 
 ## Decisions
 
