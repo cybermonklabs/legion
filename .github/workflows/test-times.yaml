@@ -29,9 +29,10 @@ permissions: {}
 jobs:
   write:
     runs-on: ubuntu-24.04-arm
-    # A build of the writer, then about 30 leg artifacts of each run read: the limit is short so
-    # that a wedged download cannot hold a runner.
-    timeout-minutes: 15
+    # A build of the writer, then the leg artifacts of up to 5 runs: about 30 each, 86 for a run from
+    # before #9174. The first write read 272 of them in 13 minutes on a dev box, so the limit leaves
+    # room for that and still cuts a wedged download well before it holds a runner for long.
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
