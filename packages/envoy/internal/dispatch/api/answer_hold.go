@@ -221,6 +221,10 @@ func (w *answerHoldWriter) heldBody(encoding string) ([]byte, bool, error) {
 // (writeListAnswerBytes), and is read uncoded; any other coding, and a body that is no JSON, is an
 // error.
 //
+// A body of no bytes, or of white space alone, holds no value and so names nothing: a route that
+// answers its status with an empty body under this content type (the snooze write) is written as
+// it stands. Only bytes that are meant to be a JSON value and are not are an error.
+//
 // It reads nothing and decodes nothing for an answer that names no candidate (scanAnswerCandidates),
 // and nothing for one whose every candidate this process has decided already (AnswerNames).
 func (s *server) holdAnswer(ctx context.Context, viewer model.Viewer, persons bool, encoding string, body []byte) ([]byte, bool, error) {
@@ -237,6 +241,9 @@ func (s *server) holdAnswer(ctx context.Context, viewer model.Viewer, persons bo
 		}
 	default:
 		return nil, false, fmt.Errorf("hold a JSON answer under the content coding %q, which the answer hold does not read", encoding)
+	}
+	if len(bytes.TrimSpace(plain)) == 0 {
+		return body, false, nil
 	}
 	ctx = asof.WithoutCut(ctx)
 	known, _, err := s.deps.AnswerNames.knownSessions(ctx, s.deps.Store.Pool)

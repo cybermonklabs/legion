@@ -40,7 +40,8 @@ func heldAnswerTo(t *testing.T, tour *routeTour, login string, ctx context.Conte
 // "", the element and the member left out, and what names no session it knows - a session no
 // record holds, a uuid of another row - as it was. A body that is no JSON, and one whose read of
 // what sightOutsider sees fails, are answered the server's error, never the body unheld; an answer
-// that is no JSON passes as it was written.
+// that is no JSON passes as it was written, and so does one of no bytes under this content type,
+// which a write that answers its status alone sends (the snooze write).
 //
 // Control: make holdAnswers hand next the writer unwrapped for every caller: the answer to
 // sightOutsider names HIDDEN's session, and the malformed and the failed reads answer 200.
@@ -112,6 +113,13 @@ func TestTheAnswerHoldAnswersNoNameItCouldNotHold(t *testing.T) {
 	})
 	if plain.Code != http.StatusOK || plain.Body.String() != f.hiddenSession {
 		t.Errorf("an answer that is no JSON, to %s: %d %s, want it as it was written", sightOutsider, plain.Code, plain.Body.String())
+	}
+	empty := heldAnswerTo(t, tour, sightOutsider, context.Background(), func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+	})
+	if empty.Code != http.StatusOK || empty.Body.Len() != 0 {
+		t.Errorf("a body of no bytes, to %s: %d %q, want 200 and no body", sightOutsider, empty.Code, empty.Body.String())
 	}
 }
 
