@@ -99,7 +99,7 @@ type DecisionStep struct {
 	// documents is the document service phase 3 writes the documents through (UseDocuments); nil
 	// until a caller gives it one, and phase 3 does not run while it is.
 	documents *Service
-	// interval is the wait between two ticks of Run: BlockIndexReconcileInterval.
+	// interval is the wait between ticks of Run: BlockIndexReconcileInterval unless a test overrides it.
 	interval time.Duration
 	// catchUpOwed is whether phase 2 owes a pass on a tick that finds the fleet one build: true
 	// until the first such tick runs it, and again after any tick that finds another build live or
@@ -453,7 +453,7 @@ func (s *DecisionStep) UseDocuments(documents *Service) {
 	s.documents = documents
 }
 
-// Run ticks at once and then every interval (BlockIndexReconcileInterval) until ctx ends. It never
+// Run ticks at once and then waits its interval (BlockIndexReconcileInterval by default) until ctx ends. It never
 // stops for want of work: a process of another build can go live after a tick found none, and the
 // next tick catches up what it writes. A tick that fails is logged and tried again at the next one.
 // kept for one release: decisions-step
