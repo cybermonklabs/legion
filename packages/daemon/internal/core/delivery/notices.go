@@ -43,6 +43,8 @@ func (st *stepping) noticeWithdrawn(ev Withdrawn) {
 	st.s.Notices = without(st.s.Notices, ni)
 }
 
+// published applies a publish's result. An attempt a turn showed reached its recipient, whatever the
+// executor says, so any result leaves it accepted: only the end of its launch clears the show.
 func (st *stepping) published(ev Published) {
 	if !st.takePending(ev.Effect) {
 		return
@@ -53,7 +55,7 @@ func (st *stepping) published(ev Published) {
 			continue
 		}
 		n.Attempt.Effect = 0
-		if ev.Outcome == PublishAccepted {
+		if ev.Outcome == PublishAccepted || n.Attempt.Shown {
 			n.Phase, n.Attempt.AcceptedAt = NoticeAccepted, st.s.Now
 			return
 		}

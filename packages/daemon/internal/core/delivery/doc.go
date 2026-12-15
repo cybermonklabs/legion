@@ -131,7 +131,8 @@
 //     nothing: its records pass to the task that supersedes it.
 //   - A show report records a notice whose exact attempt (N, recipient, launch) is publishing or
 //     accepted, and may come before the publish's result. Only the turn_ended of that launch's turn
-//     carries the notice.
+//     carries the notice. A publish result after the show leaves the attempt accepted whatever its
+//     outcome: only the end of that launch clears the show.
 //   - A refused start at the branch tells the owner once per invocation (Inv.RefusalTold), under the
 //     notice id refused:<agent>/<task>:<invocation>, so two agents' tasks of one id each tell their
 //     own owner.
