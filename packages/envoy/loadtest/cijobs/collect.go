@@ -413,6 +413,7 @@ func (e *Engine) Collect(ctx context.Context, o Options) (batch Batch, err error
 		if a.At.IsZero() {
 			a.At = e.clock()
 		}
+		s.charges.Seq = a.Seq
 		d = Decision{Action: Continue, Commit: true}
 		if stored {
 			batch.ActionsStateAnswers++
@@ -422,9 +423,6 @@ func (e *Engine) Collect(ctx context.Context, o Options) (batch Batch, err error
 				a.RequestFailures = req.TransientFailures + 1
 			}
 			batch.Calls++
-		}
-		s.charges.Seq = a.Seq
-		if !stored {
 			if err = e.accounted(o.Dir, o.Installation, s.charges, p); err != nil {
 				return finish(1, e.clock(), err)
 			}
