@@ -297,6 +297,10 @@ type ownerEventsRead struct {
 	ids  []int64
 	sort querySort
 	page pageQuery
+	// heldTo is the visibility argument of a caller that does not see every row (heldViewer),
+	// whose page and total leave out each event of a child it does not see (hiddenChildEvent); nil
+	// for a caller that sees every row.
+	heldTo []byte
 }
 
 // ownerEventsReadOf reads an owner's log's query: its positions against last, the log's last seq,
@@ -328,7 +332,8 @@ func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (o
 }
 
 // readOwnerEventsV2 reads one page of owner's event log, an issue's or a document's, as read names
-// it and who may see it, and the count of every event its filters keep, the page's total.
+// it and who may see it, and the count of every event its filters keep, the page's total. For a
+// held caller (read.heldTo) neither holds an event of a child it does not see.
 func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (page[model.Event], error) {
 	var arguments []any
 	argument := func(value any) string {
@@ -352,6 +357,9 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	}
 	if len(read.ids) > 0 {
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
+	}
+	if read.heldTo != nil {
+		conditions = append(conditions, "not "+hiddenChildEvent("e", argument(read.heldTo)))
 	}
 	where := strings.Join(conditions, " and ")
 	var total int
@@ -397,7 +405,8 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 // listIssueEventsV2 answers GET /api/v2/issues/{key}/events: one page of an issue's event log by
 // seq, under the ETag and the kept answers GET /api/v1/issues/{key}/events answers under
 // (listIssueEvents), keyed apart from that feed's, each payload with the names of the rows its
-// caller does not see left out as there, on each request (writeHeldFeedAnswer).
+// caller does not see left out as there, on each request (writeHeldFeedAnswer), and, as there, no
+// event of a child that caller does not see in the page or its total (ownerEventsRead.heldTo).
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -425,6 +434,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	trees := wantsDisplayTrees(r)
 	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees, eventFeedSight(r, holds))
 	if holds {
+		read.heldTo = access.VisibilityArgument(viewer)
 		s.writeHeldFeedAnswer(w, r, viewer, listAnswerKeyFor(r, eventFeedV2Route, key, etag), trees, true,
 			func() (any, []model.Event, error) {
 				events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
