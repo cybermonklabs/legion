@@ -4913,19 +4913,26 @@ interface ExpectedAnswer {
  * SiteContention is the second drive of a site whose drive with a holder past 5 s ends in its own
  * refusal or give-up: the holder lets go release_after_ms after the waiting request is seen,
  * which stands before deadline_ms, the site's own bound on its wait, so the waiting call goes on
- * and its protected writes commit (driveSite "contention").
+ * and its protected writes commit (driveSite "contention"). Where from is "held", deadline_ms
+ * counts from the holder's take of its lock instead: a hold that stalls other work from its take,
+ * as the publisher hold's row stalls duty's renewals, whose whole span must stay inside the bound.
+ * The drive then lets go by that bound however late the request came, and an attempt that held
+ * past it is unusable (stallProblems).
  */
 interface SiteContention {
   release_after_ms: number;
   deadline_ms: number;
+  from?: "held";
   reason: string;
 }
 
 /**
- * BaseBound is a wait the pull request's lock audit adds that the base bounds itself, so no
- * baseline drive can hold one of its transactions past 5 s: its bound and what sets it. Its
- * baseline control is the contention drive's same virtualtransaction on the waiting request and
- * on the same call's protected writes, in place of a transaction over 5 s.
+ * BaseBound is a wait the pull request's lock audit adds that the base bounds itself: its bound
+ * and what sets it. Where the base drive, its holder past 5 s, shows no waiting transaction of it
+ * past 5 s, its baseline control is the contention drive's same virtualtransaction on the waiting
+ * request and on the same call's protected writes, in place of a transaction over 5 s. A bound on
+ * the client (a context's deadline) does not end the server's statement, its rollback or the
+ * connection with it, so a base drive that shows such a transaction takes the ordinary control.
  */
 interface BaseBound {
   bound_ms: number;
@@ -5074,13 +5081,16 @@ const EXPIRY_ROLE = "short-transactions-expiry";
 const EXPIRY_GONE_SEQUENCE = 999991;
 
 /**
- * The bound of the expiry pass's record of a copy that cannot be kept again: the pass runs each
- * such record under its own context of recordTimeout, at the base and the head.
+ * The bound of the expiry pass's record of a copy that cannot be kept again: one client context of
+ * recordTimeout, which the pass's deferred records share, the record of its other copies first and
+ * then each copy that cannot be kept, at the base and the head. It ends the client's wait, not the
+ * server's statement, its rollback or the connection, so it holds the base's transaction to 5 s
+ * only as observed (BaseBound).
  */
 const EXPIRY_RECORD_BOUND: BaseBound = {
   bound_ms: 5000,
   bound:
-    "recordTimeout: the expiry pass records each copy that cannot be kept again under a 5 s context, at the base and at the head (outbox/publisher.go, keepExpiredCopiesAgain)",
+    "recordTimeout: one 5 s client context the expiry pass's deferred records share, recordExpiredCopies and then each recordCannotKeep of the batch, at the base (outbox/role_expiry.go:313-323) and the head (:464-475)",
 };
 
 /**
@@ -8786,10 +8796,11 @@ export const SITES: Site[] = [
   // recordCannotKeep), on the publisher hold's holder: an owed expiry of the first event of the
   // site's issue, whose copy the stream holds nothing of (owed-expiry), so one holder transaction
   // settles the expiry undelivered, appends the event's role.undelivered on its owner, and takes the
-  // publisher hold's row for share as its last statement. It runs under the record's own 5 s, at
-  // the base and the head (EXPIRY_RECORD_BOUND): a hold past 5 s ends that pass's record, and the
-  // next pass records it once the claim has lapsed (a minute, fallbackClaim), so the proof covers
-  // the next pass; each contention drive lets go inside the bound, so the waiting record commits.
+  // publisher hold's row for share as its last statement. The pass's deferred records share one
+  // client context of 5 s, at the base and the head (EXPIRY_RECORD_BOUND): a hold past 5 s ends
+  // that pass's record on the client, and the next pass records it once the claim has lapsed (a
+  // minute, fallbackClaim), so the long hold's proof covers the next pass; each contention drive
+  // lets go inside the bound, so the waiting record itself commits.
   {
     id: "expiry-event-owner",
     site: "outbox.recordCannotKeep, the expiry pass's record of a role's copy that cannot be kept again, holding the event's owner from before its transaction (eventOwnerHold; at the base its append takes the owner inside), on the auxiliary server with NATS",
@@ -8833,8 +8844,9 @@ export const SITES: Site[] = [
     contention: {
       release_after_ms: 2000,
       deadline_ms: 2750,
+      from: "held",
       reason:
-        "The holder lets go 2 s after the record is seen waiting on the row. The row also stalls duty's renewals of the hold, which survives a stall of 2.75 s from any offset to its last renewal (outbox.publisherHoldOptions, measured in INFRA-1568), so the record still holds the hold when its take succeeds.",
+        "The row stalls duty's renewals of the hold from the holder's take of it, and the hold survives a stall of 2.75 s from any offset to its last renewal (outbox.publisherHoldOptions, measured in INFRA-1568). So the drive counts its 2.75 s from that take and lets go 2 s after the record is seen waiting or before that bound, whichever comes first, and the record still holds the hold when its take succeeds.",
     },
     // Duty's renewals and a standby's take wait on the row too; only the record's read is its
     // reach and its pairing.
@@ -10751,6 +10763,16 @@ interface CapturedRow {
 }
 
 /**
+ * ExpiryRow is a captured write of an outbox_role_copy_expiries row with the claim it left the row
+ * under, its next_attempt_at in µs since the epoch (null for none): a pass's claim sets it, and the
+ * record of that pass settles the row under it without moving it (expiryClaimQuery,
+ * recordCannotKeep's `next_attempt_at = $4`), so a settle names the claim of the pass that wrote it.
+ */
+interface ExpiryRow extends CapturedRow {
+  claim_us: number | null;
+}
+
+/**
  * CaptureOverhead is the capture's cost, measured on a probe table at its install: the mean time
  * of one single-row insert statement with no trigger, with the trigger on a backend no sampler
  * watches (every write of the server but the waiting calls'), and with it on a watched backend.
@@ -10857,7 +10879,14 @@ export interface WaitRecord {
    * The base's settle precedes its wait, in the same transaction, so the rows are not cut at the
    * hold; the expiry is the drive's own (owed-expiry, on the drive's own issue's event).
    */
-  expiry_rows?: { event_id: string; role: string; rows: CapturedRow[] } | null;
+  expiry_rows?: { event_id: string; role: string; rows: ExpiryRow[] } | null;
+  /**
+   * The claim the waiting record held, read from the expiry's row as the reach was seen: its
+   * next_attempt_at in µs since the epoch, which the pass's claim committed before the record ran.
+   * A contention drive's settle must be under it, so a later pass's cannot stand in for the
+   * waiting record's (publisherHoldVerdict).
+   */
+  expiry_claim?: { claim_us: number; read_us: number } | null;
   /**
    * A competitor site's (Site.competitor) earliest attempt of its delivery, read from the
    * database once the drive ended: its created_at on the database's clock, and the claim lapse
@@ -12058,9 +12087,11 @@ export function waitProblems(record: WaitRecord, plan: LockPlan, readOnly = fals
     if (deadline === undefined) {
       problems.push("the plan gives this site no contention drive");
     } else if (
-      reached === undefined ||
-      released === undefined ||
-      released.mono_ms - reached.mono_ms >= deadline
+      // A deadline counted from the take is the contention verdict's (stallProblems).
+      planned?.contention?.from !== "held" &&
+      (reached === undefined ||
+        released === undefined ||
+        released.mono_ms - reached.mono_ms >= deadline)
     ) {
       problems.push(
         `the holder did not let go within ${deadline} ms of the waiting request, the site's own deadline (${reached === undefined || released === undefined ? "no reach or release" : `${Math.round(released.mono_ms - reached.mono_ms)} ms`})`
@@ -12143,6 +12174,32 @@ function allWaitDrives(record: WaitRecord): WaitRecord[] {
     ...(attempt.contention_drive === null ? [] : [attempt.contention_drive]),
   ]);
 }
+
+/**
+ * stallProblems is why a contention drive whose deadline counts from the holder's take
+ * (SiteContention.from) is unusable: from just before its take ("taking the held row") to its
+ * release the hold stalled others for the deadline or longer, or the drive marked no take or no
+ * release. Such an attempt has no verdict, however its waits paired.
+ */
+export function stallProblems(
+  record: Pick<WaitRecord, "marks">,
+  contention: SiteContention | undefined
+): string[] {
+  if (contention?.from !== "held") return [];
+  const taking = record.marks.find((mark) => mark.what === "taking the held row");
+  const released = record.marks.find((mark) => mark.what === "released");
+  if (taking === undefined || released === undefined)
+    return [
+      `its drive marked no ${taking === undefined ? "take" : "release"} of the held row, so how long the hold stalled others from its take is unknown`,
+    ];
+  const stalled = released.mono_ms - taking.mono_ms;
+  return stalled >= contention.deadline_ms
+    ? [
+        `the holder held the row ${Math.round(stalled)} ms from just before its take, not within ${contention.deadline_ms} ms, the site's deadline counted from the take, so the attempt's timing is unusable`,
+      ]
+    : [];
+}
+
 /**
  * contentionVerdict pairs each lock request the contention sampler saw the holder block, from the
  * hold on, with the same call's protected writes: the first captured write of the request's
@@ -12160,7 +12217,8 @@ function allWaitDrives(record: WaitRecord): WaitRecord[] {
  * (watermarkVerdict), and the publisher hold row's by the record's own read and its expiry's
  * settle (publisherHoldVerdict). The evidence counts only where the sampler read pg_locks before the
  * holder took the lock and on until the proof found the writes committed, with no two reads more
- * than MAX_GAP_US apart, and at least one request found its write.
+ * than MAX_GAP_US apart, and at least one request found its write. A contention drive whose deadline
+ * counts from the holder's take has none where its hold stalled others past it (stallProblems).
  */
 
 export function contentionVerdict(
@@ -12179,6 +12237,10 @@ export function contentionVerdict(
     };
   }
   const problems = evidence.problems.map((problem) => `its contention sampler: ${problem}`);
+  if (record.mode === "contention")
+    problems.push(
+      ...stallProblems(record, SITES.find((site) => site.id === record.id)?.contention)
+    );
   const held = record.marks.find((mark) => mark.what === "held");
   if (held === undefined || evidence.first_us === null || evidence.first_us >= held.t_us) {
     problems.push("its contention sampler did not read pg_locks before the holder took the lock");
@@ -12575,10 +12637,15 @@ function watermarkVerdict(
  * WaitRecord.expiry_rows), the record's protected write. The base's settle stands in the
  * transaction that waited, before its wait, since the row is that transaction's last statement:
  * it pairs by that backend and virtualtransaction. The head's record rolled its first try back and
- * waited outside, so its settle is the one at or after its request, in the transaction it began
- * again; no other writer settles the expiry while the pass's claim holds it. No intended request,
- * a request with no settle, a settle in more than one transaction, or an intended writer that
- * reached the site (WaitRecord.reached.by) with no pair leaves the drive without a verdict.
+ * waited outside, so its settle is one at or after its request, in the transaction it began again.
+ * In a contention drive that settle must be under the claim the waiting record held when it was
+ * seen (WaitRecord.expiry_claim, ExpiryRow.claim_us): a record that timed out or lost the hold
+ * commits nothing, and a later pass, once that claim lapsed, claims the row again and settles it
+ * under its own claim, which is not the waiting record's. Only the long hold's drive, whose
+ * record gives up at its bound by design, may complete through such a later pass. No intended
+ * request, a request with no settle, a contention drive with no claim recorded, a settle in more
+ * than one transaction, or an intended writer that reached the site (WaitRecord.reached.by) with
+ * no pair leaves the drive without a verdict.
  */
 function publisherHoldVerdict(
   record: WaitRecord,
@@ -12606,6 +12673,12 @@ function publisherHoldVerdict(
   );
   if (transactions.size > 1)
     problems.push(`its expiry was settled in ${transactions.size} transactions, not once`);
+  const contention = record.mode === "contention";
+  const claim = record.expiry_claim?.claim_us ?? null;
+  if (contention && claim === null)
+    problems.push(
+      "its drive recorded no claim of the waiting record, so no settle is known to be that record's"
+    );
   const pairs: ContentionPair[] = [];
   for (const request of intended) {
     const write =
@@ -12614,10 +12687,15 @@ function publisherHoldVerdict(
           row.pid === request.pid &&
           row.backend_start_us === request.backend_start_us &&
           row.vxid === request.vxid
-      ) ?? settles.find((row) => row.at_us >= request.first_us);
+      ) ??
+      settles.find(
+        (row) =>
+          row.at_us >= request.first_us &&
+          (!contention || (claim !== null && Math.round(row.claim_us ?? 0) === claim))
+      );
     if (write === undefined) {
       problems.push(
-        `the ${request.locktype} request of pid ${request.pid} (${request.vxid || "no virtualtransaction"}) has no settle of its expiry`
+        `the ${request.locktype} request of pid ${request.pid} (${request.vxid || "no virtualtransaction"}) has no settle of its expiry${contention ? " under the claim the waiting record held" : ""}`
       );
       continue;
     }
@@ -18721,6 +18799,23 @@ export async function ownerAwaited(watch: SQL, holderPid: number, key: string): 
 }
 
 /**
+ * expiryClaim is the claim an expiry's row stands under now, as committed: its next_attempt_at in
+ * µs since the epoch, which the pass that claimed it set and its record settles it under
+ * (WaitRecord.expiry_claim), or null where the row stands unclaimed or is gone.
+ */
+export async function expiryClaim(
+  watch: SQL,
+  expiry: { event_id: string; role: string }
+): Promise<{ claim_us: number; read_us: number } | null> {
+  const rows: { claim_us: number | null }[] = await watch`
+    select (extract(epoch from next_attempt_at) * 1000000)::float8 as claim_us
+    from outbox_role_copy_expiries
+    where event_id = ${expiry.event_id}::bigint and role = ${expiry.role} and keep_attempt = 1`;
+  const claim = rows[0]?.claim_us ?? null;
+  return claim === null ? null : { claim_us: Math.round(claim), read_us: nowMicros() };
+}
+
+/**
  * dropCommentWatermark removes the watermark row of issue's comment list, as a list a release
  * before watermarks wrote has none (Site.rowMade), and answers how many rows it removed. The row's
  * guard refuses a delete (migration 20261213074229), so it is turned off and back on in its own
@@ -19154,6 +19249,10 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       }
       await watermark();
     }
+    // The moment just before the holder's take, for a hold whose contention deadline counts from
+    // its take (SiteContention.from): the span measured from it is the most the hold can have
+    // stalled others, its take's own round trip included.
+    let taking: Mark | null = null;
     if (site.lock === "cursor") {
       record.holder.statement = "begin; select event_id from suggestion_outcome_cursor for update";
       await holder.unsafe("begin");
@@ -19234,6 +19333,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         return disarm === null || (await disarm());
       };
       let rows: unknown[] = [];
+      if (site.contention?.from === "held") taking = mark("taking the held row");
       for (const statement of statements) rows = await holder.unsafe(statement.sql, statement.args);
       if (rows.length !== 1)
         throw new Error(`${table} holds ${rows.length} rows of ${values.join(", ")}`);
@@ -19364,7 +19464,13 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     }
     // The cursor's request writes the event the suggestion is judged by; it waits on nothing.
     if (site.lock === "cursor") await answered();
-    const reachBy = held.mono_ms + reachLimitS(plan, site.id, site.lock) * 1000;
+    // A contention drive whose deadline counts from the take lets go by it, two polls short, however
+    // late its request came, or with no request seen.
+    const stallBy =
+      mode === "contention" && site.contention?.from === "held" && taking !== null
+        ? taking.mono_ms + site.contention.deadline_ms - 2 * plan.poll_ms
+        : Number.POSITIVE_INFINITY;
+    const reachBy = Math.min(held.mono_ms + reachLimitS(plan, site.id, site.lock) * 1000, stallBy);
     while (record.reached === null && performance.now() < reachBy) {
       const by = await poll();
       if (by !== null) {
@@ -19374,6 +19480,8 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
           ...mark("reached"),
           ...(site.writer === undefined ? {} : { by }),
         };
+        if (site.expiry !== undefined)
+          record.expiry_claim = await expiryClaim(watch, site.expiry(c));
       } else if (callsAtHold !== null && (await cursorCalls()) > callsAtHold) {
         record.reached = { how: "skipped attempt", ...mark("reached") };
       } else {
@@ -19381,11 +19489,13 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       }
     }
     if (record.reached !== null) {
-      const holdUntil =
+      const holdUntil = Math.min(
         record.reached.mono_ms +
-        (mode === "contention" && site.contention !== undefined
-          ? site.contention.release_after_ms
-          : plan.hold_after_reached_s * 1000);
+          (mode === "contention" && site.contention !== undefined
+            ? site.contention.release_after_ms
+            : plan.hold_after_reached_s * 1000),
+        stallBy
+      );
       while (performance.now() < holdUntil) {
         await poll();
         await Bun.sleep(plan.poll_ms);
@@ -19603,7 +19713,8 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         rows: await phase.stage`
           select (extract(epoch from r.at) * 1000000)::float8 as at_us, r.pid,
                  (extract(epoch from r.backend_start) * 1000000)::float8 as backend_start_us,
-                 r.vxid, r.relation, r.operation, r.row
+                 r.vxid, r.relation, r.operation, r.row,
+                 (extract(epoch from (r.row->>'next_attempt_at')::timestamptz) * 1000000)::float8 as claim_us
           from public.short_transactions_rows r
           where r.relation = 'outbox_role_copy_expiries'
             and r.row->>'event_id' = ${expiry.event_id} and r.row->>'role' = ${expiry.role}
@@ -20581,6 +20692,8 @@ interface WaitReport {
   waiting_transactions: Record<string, unknown>[];
   sampled_over_5s: number;
   r3_confirmed: number;
+  /** The waiting transactions R3 recorded open past 5 s, by its age or its length's lower bound. */
+  r3_over_5s: number;
   /** The waiting transactions both seen past 5 s in the samples and confirmed long by R3. */
   confirmed_long: number;
   longest: Record<string, unknown> | null;
@@ -28181,6 +28294,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
         })),
         sampled_over_5s: over.length,
         r3_confirmed: waiting.filter(({ r3 }) => r3 !== undefined).length,
+        r3_over_5s: waiting.filter(
+          ({ r3 }) => r3 !== undefined && Math.max(r3.AgeMs, r3.LengthMinMs) > LONG_US / 1000
+        ).length,
         confirmed_long: over.filter(({ r3 }) => r3 !== undefined).length,
         longest: longest === undefined ? null : describe(longest),
         contention:
@@ -29256,9 +29372,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
     for (const wait of waits) {
       if (!wait.driven) {
         failures.push(`moved wait ${wait.id} was not driven: ${wait.problems.join("; ")}`);
-      } else if (wait.base_bound !== null) {
-        // A wait the base bounds itself (Site.baseBound) cannot hold a transaction past 5 s at the
-        // base; its control is that the waiting request stood in the protected transaction.
+      } else if (wait.base_bound !== null && wait.sampled_over_5s === 0 && wait.r3_over_5s === 0) {
+        // A wait the base bounds itself (Site.baseBound) whose drive, its holder past 5 s, shows no
+        // waiting transaction past 5 s, in the samples or in R3: its control is that the waiting
+        // request stood in the protected transaction. A bound on the client does not end the
+        // server's transaction, so a drive that shows one past 5 s takes the ordinary control below.
         if (wait.contention?.verdict !== "shared") {
           failures.push(
             `moved wait ${wait.id}, which the base bounds at ${wait.base_bound.bound_ms} ms (${wait.base_bound.bound}): its contention drive shows no waiting request in the same virtualtransaction as the same call's protected writes (${describePairs(wait.contention)})`

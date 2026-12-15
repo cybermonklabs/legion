@@ -119,6 +119,7 @@ import {
   siteBounds,
   siteCaller,
   siteEndpoint,
+  stallProblems,
   startListenerGate,
   statementExecutions,
   statementLogWitness,
@@ -156,7 +157,7 @@ interface PlannedSite {
   id: string;
   lock: string;
   expected_answer?: { status: number; wait_ms: number; reason: string };
-  contention?: { release_after_ms: number; deadline_ms: number; reason: string };
+  contention?: { release_after_ms: number; deadline_ms: number; from?: "held"; reason: string };
   base_bound?: { bound_ms: number; bound: string };
   read_witness?: string;
 }
@@ -911,9 +912,16 @@ function deliveryOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "sha
 const COMMENT_LIST_LOCKS = ["watermark-row", "comment-attempt-row", "comment-watermark-unowned"];
 
 /**
- * A publisher hold row site's captured writes of its expiry: each waiter's settle of it, before
- * its wait in the transaction that waited ("shared", the base's, whose read of the row is its last
- * statement) or after it in the one begun again ("separate", the head's).
+ * The claim the fixture's expiry record holds, its row's next_attempt_at in µs: the pass claims it
+ * a minute ahead (fallbackClaim), and its record settles the row under it.
+ */
+const EXPIRY_CLAIM_US = LOAD_END + 60 * S;
+
+/**
+ * A publisher hold row site's captured writes of its expiry: each waiter's settle of it under the
+ * claim the waiting record held, before its wait in the transaction that waited ("shared", the
+ * base's, whose read of the row is its last statement) or after it in the one begun again
+ * ("separate", the head's).
  */
 function expiryOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shared") {
   if (site.lock !== "publisher-hold-row") return null;
@@ -928,6 +936,7 @@ function expiryOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "share
       relation: "outbox_role_copy_expiries",
       operation: "UPDATE",
       row: { event_id: 41, role: "short-transactions-expiry", settled_at: "2026-12-15T00:00:00Z" },
+      claim_us: EXPIRY_CLAIM_US,
     })),
   };
 }
@@ -1023,9 +1032,16 @@ function wait(
     holder: { lock: site.lock, statement: "select pg_advisory_lock($1)", args: ["1"], vxid: "" },
     setup: [],
     request: { method: "POST", path: "/api/v1/artifacts/a/edits", as: "agent" },
+    // A hold whose contention deadline counts from its take is taken just before its reach, as
+    // the armed publisher hold's row is, so its whole stall stays inside that deadline.
     marks: [
       { what: "set up", t_us: LOAD_END + 0.4 * S, mono_ms: 400 },
-      { what: "held", t_us: LOAD_END + 0.9 * S, mono_ms: 900 },
+      ...(site.contention?.from === "held"
+        ? [
+            { what: "taking the held row", t_us: LOAD_END + 1.7 * S, mono_ms: 1700 },
+            { what: "held", t_us: LOAD_END + 1.71 * S, mono_ms: 1710 },
+          ]
+        : [{ what: "held", t_us: LOAD_END + 0.9 * S, mono_ms: 900 }]),
       { what: "reached", t_us: LOAD_END + 2 * S, mono_ms: 2000 },
       {
         what: "released",
@@ -1086,6 +1102,9 @@ function wait(
     row_lock: rowLockOf(site, waiters, pairing),
     delivery_rows: deliveryOf(site, waiters, pairing),
     expiry_rows: expiryOf(site, waiters, pairing),
+    ...(site.lock === "publisher-hold-row"
+      ? { expiry_claim: { claim_us: EXPIRY_CLAIM_US, read_us: LOAD_END + 2 * S } }
+      : {}),
     ...(competitor === undefined
       ? {}
       : { owed_attempt: { created_us: LOAD_END, lapse_s: 60, lapse_from: "default" } }),
@@ -4943,7 +4962,12 @@ test("the head's cursor passes the no-wait drive only with its three invocations
   expect(waited.failures.join("\n")).toContain("a pass asked for the held cursor row and waited");
 });
 
-test("a wait the base bounds needs the same virtualtransaction at the base in place of a transaction past 5 s", () => {
+/**
+ * boundedBaseline is a base run in which edit-owner carries a base bound of 1 s, its waiter's
+ * transaction open for waiterS seconds, R3 recording it at r3AgeMs where given and not at all where
+ * null, and its contention drive in pairing; every other site as the default base run has it.
+ */
+function boundedBaseline(waiterS: number, r3AgeMs: number | null, pairing: "separate" | "shared") {
   const bounded = {
     ...inputs,
     lock_waits: {
@@ -4955,35 +4979,57 @@ test("a wait the base bounds needs the same virtualtransaction at the base in pl
       ),
     },
   };
-  const line = "moved wait edit-owner, which the base bounds at 1000 ms (a lock_timeout of 1 s)";
-  const run = (pairing: "separate" | "shared") => {
-    const transactions = baselineTransactions();
-    const waiters = transactions.slice(R1_STATEMENTS.length);
-    return analyze(
-      writeRun({
-        inputs: bounded,
-        transactions,
-        r3: { Transactions: transactions.map((tx) => r3Of(tx, 7000)) },
-        waits: bounded.lock_waits.sites.map((planned, index) =>
-          wait(
-            planned,
-            waiters.slice(index, index + 1),
-            "blocked waiter",
-            planned.id === "edit-owner" ? pairing : "shared"
-          )
+  const n =
+    R1_STATEMENTS.length +
+    bounded.lock_waits.sites.findIndex((planned) => planned.id === "edit-owner");
+  const transactions = baselineTransactions().map((tx, index) =>
+    index === n ? { ...tx, to: tx.from + waiterS * S } : tx
+  );
+  const waiters = transactions.slice(R1_STATEMENTS.length);
+  return analyze(
+    writeRun({
+      inputs: bounded,
+      transactions,
+      r3: {
+        Transactions: transactions.flatMap((tx, index) =>
+          index !== n ? [r3Of(tx, 7000)] : r3AgeMs === null ? [] : [r3Of(tx, r3AgeMs)]
         ),
-      }),
-      "baseline"
-    );
-  };
-  expect(run("shared").failures.join("\n")).not.toContain(line);
-  const separate = run("separate");
+      },
+      waits: bounded.lock_waits.sites.map((planned, index) =>
+        wait(
+          planned,
+          waiters.slice(index, index + 1),
+          "blocked waiter",
+          planned.id === "edit-owner" ? pairing : "shared"
+        )
+      ),
+    }),
+    "baseline"
+  );
+}
+
+test("a wait the base bounds needs the same virtualtransaction at the base in place of a transaction past 5 s", () => {
+  // The base drive, its holder past 5 s, shows the bounded wait's transaction under 5 s.
+  const line = "moved wait edit-owner, which the base bounds at 1000 ms (a lock_timeout of 1 s)";
+  expect(boundedBaseline(2, null, "shared").failures.join("\n")).not.toContain("edit-owner");
+  const separate = boundedBaseline(2, null, "separate");
   expect(separate.exit).toBe(1);
   expect(separate.failures).toContainEqual(
     expect.stringContaining(
       `${line}: its contention drive shows no waiting request in the same virtualtransaction as the same call's protected writes`
     )
   );
+});
+
+test("R11g-1: a bounded wait whose base drive shows its transaction past 5 s, in the samples or in R3, takes the ordinary control, a transaction seen past 5 s and confirmed long by R3", () => {
+  const ordinary = (sampled: number, confirmed: number) =>
+    `moved wait edit-owner: no transaction that waited on the holder was both seen open past 5 s in the samples and confirmed long by R3 (${sampled} seen past 5 s, ${confirmed} confirmed by R3)`;
+  // Seen past 5 s and confirmed: the ordinary control holds, whatever the contention drive shows.
+  expect(boundedBaseline(6.5, 7000, "separate").failures.join("\n")).not.toContain("edit-owner");
+  // Seen past 5 s, R3 recording nothing: a shared contention drive does not stand in.
+  expect(boundedBaseline(6.5, null, "shared").failures).toContainEqual(ordinary(1, 0));
+  // Under 5 s in the samples, R3 recording it past 5 s: no exception either.
+  expect(boundedBaseline(2, 6000, "shared").failures).toContainEqual(ordinary(0, 1));
 });
 
 test.each([
@@ -16732,4 +16778,136 @@ test("R11f-4: no two drives that need the publisher hold's row share a wave, an 
   }
   // The hold survives a stall of 2.75 s from any offset to its last renewal (INFRA-1568).
   expect(site("expiry-publisher-hold-row").contention?.deadline_ms).toBe(2750);
+});
+
+/** publisherWaiter is the head's record waiting on the publisher hold's row, outside its transaction. */
+const PUBLISHER_WAITER: Tx = {
+  pid: 901,
+  vxid: "9/1",
+  from: LOAD_END + 1.8 * S,
+  to: LOAD_END + 3.5 * S,
+  query: "select 1 from duty_holds where name = $1 for share",
+};
+
+/** judgedPairs is contentionVerdict of one record, its pairs as `pid request write`. */
+function judgedPairs(one: WaitRecord) {
+  const verdict = contentionVerdict(one);
+  return {
+    verdict: verdict.verdict,
+    pairs: verdict.pairs.map((pair) => `${pair.pid} ${pair.request_vxid} ${pair.write_vxid}`),
+    problems: verdict.problems,
+  };
+}
+
+/**
+ * laterPass is one with its expiry's only settle a later pass's: the first record committed
+ * nothing, and once its claim lapsed another pass claimed the row again and settled it once, under
+ * a claim of its own.
+ */
+function laterPass(one: WaitRecord): WaitRecord {
+  const settle = one.expiry_rows?.rows[0];
+  if (one.expiry_rows === undefined || one.expiry_rows === null || settle === undefined)
+    throw new Error("the drive records its expiry's settle");
+  const claim = EXPIRY_CLAIM_US + 61 * S;
+  one.expiry_rows.rows = [
+    {
+      ...settle,
+      at_us: LOAD_END + 62 * S,
+      pid: 950,
+      vxid: "11/1",
+      row: { ...settle.row, settled_at: null },
+      claim_us: claim,
+    },
+    { ...settle, at_us: LOAD_END + 62.1 * S, pid: 950, vxid: "12/1", claim_us: claim },
+  ];
+  return one;
+}
+
+test("R11g-2: the publisher hold row's contention drive pairs only a settle under the claim the waiting record held, and only the long hold may complete through a later pass", () => {
+  const planned = site("expiry-publisher-hold-row");
+  const drive = (mode: "hold" | "contention") =>
+    structuredClone(
+      wait(planned, [PUBLISHER_WAITER], "blocked waiter", "separate", mode)
+    ) as unknown as WaitRecord;
+  expect(judgedPairs(drive("contention"))).toEqual({
+    verdict: "separate",
+    pairs: ["901 9/1 9/11"],
+    problems: [],
+  });
+  // The first record aborts and a later pass settles once: no verdict for the contention drive.
+  expect(judgedPairs(laterPass(drive("contention")))).toEqual({
+    verdict: null,
+    pairs: [],
+    problems: [
+      "the transactionid request of pid 901 (9/1) has no settle of its expiry under the claim the waiting record held",
+    ],
+  });
+  const unclaimed = drive("contention");
+  unclaimed.expiry_claim = null;
+  expect(judgedPairs(unclaimed)).toEqual({
+    verdict: null,
+    pairs: [],
+    problems: [
+      "its drive recorded no claim of the waiting record, so no settle is known to be that record's",
+      "the transactionid request of pid 901 (9/1) has no settle of its expiry under the claim the waiting record held",
+    ],
+  });
+  // The long hold's record gives up at its bound by design; the next pass completes it.
+  expect(judgedPairs(laterPass(drive("hold")))).toEqual({
+    verdict: "separate",
+    pairs: ["901 9/1 12/1"],
+    problems: [],
+  });
+});
+
+test("R11g-3: the publisher hold row's contention drive counts the hold's whole stall from just before its take, and an attempt past 2.75 s from it has no verdict", () => {
+  const planned = site("expiry-publisher-hold-row");
+  expect(planned.contention).toMatchObject({
+    release_after_ms: 2000,
+    deadline_ms: 2750,
+    from: "held",
+  });
+  const drive = () =>
+    structuredClone(
+      wait(planned, [PUBLISHER_WAITER], "blocked waiter", "separate", "contention")
+    ) as unknown as WaitRecord;
+  const marked = (one: WaitRecord, what: string) => {
+    const found = one.marks.find((mark) => mark.what === what);
+    if (found === undefined) throw new Error(`no ${what} mark`);
+    return found;
+  };
+  // Taken 300 ms before the reach and let go 2 s after it: 2,300 ms of stall.
+  expect(judgedPairs(drive()).verdict).toBe("separate");
+  // Taken 1.3 s before the reach: its release 2 s after the reach stands 3,300 ms after the take,
+  // which a deadline counted from the reach would have passed.
+  const early = drive();
+  marked(early, "taking the held row").mono_ms = 700;
+  const stalled =
+    "the holder held the row 3300 ms from just before its take, not within 2750 ms, the site's deadline counted from the take, so the attempt's timing is unusable";
+  expect(judgedPairs(early)).toEqual({
+    verdict: null,
+    pairs: ["901 9/1 9/11"],
+    problems: [stalled],
+  });
+  const plan = inputs.lock_waits as unknown as Parameters<typeof waitProblems>[1];
+  expect(waitProblems(early, plan)).toContain(stalled);
+  // Let go 3 s after the reach: charged once, from the take, not again from the reach.
+  const late = drive();
+  marked(late, "released").mono_ms = 5000;
+  const lateProblems = waitProblems(late, plan);
+  expect(lateProblems).toContain(stalled);
+  expect(lateProblems.join("\n")).not.toContain("of the waiting request");
+  const unmarked = drive();
+  unmarked.marks = unmarked.marks.filter((mark) => mark.what !== "taking the held row");
+  expect(judgedPairs(unmarked).problems).toEqual([
+    "its drive marked no take of the held row, so how long the hold stalled others from its take is unknown",
+  ]);
+  // Only a deadline counted from the take is charged so; the long hold is not.
+  const contention = planned.contention;
+  if (contention === undefined) throw new Error("the site has a contention drive");
+  expect(stallProblems({ marks: early.marks }, { ...contention, from: undefined })).toEqual([]);
+  const hold = structuredClone(
+    wait(planned, [PUBLISHER_WAITER], "blocked waiter", "separate")
+  ) as unknown as WaitRecord;
+  expect(judgedPairs(hold).verdict).toBe("separate");
 });
