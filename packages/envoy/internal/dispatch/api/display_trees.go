@@ -530,7 +530,8 @@ type graphNodeRead struct {
 // that document (readGraphFootnotes). The footnotes are read from the texts as stored, which call
 // the same labels. Every other node's prefixes are empty (readGraphPrefixes), and withoutPrefix
 // answers a text with no prefix as it stands, so its texts are registered as they stand, in the
-// input grammar, or, for a part of a block ask, in the flat-text grammar (graphTextSource). Both
+// input grammar, or, for a part of a block ask, in the flat-text grammar (graphTextSource), but
+// for the text of its question part, which draws as its ask's question draws (shapeTexts). Both
 // texts are read in the node's mode (graphTextMode), as the piece a block's text is or as the
 // whole text any other text is (graphTextPiece). Whether the node is a document's block is read
 // off its parent (graphDocumentBlock), and its texts are drawn by shapeTexts.

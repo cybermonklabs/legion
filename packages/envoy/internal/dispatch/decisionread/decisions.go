@@ -104,7 +104,7 @@ const mathTextSumDomain = "math\x00"
 //     holds, so the same bytes kept as text do not stay kept as a formula. A person's words are
 //     the ask's question, from its row, with no TextMath, summed in the base grammar: the text a
 //     request wrote, or a block ask's flat text (its block's question paragraphs with their
-//     escapes gone), which a reader draws in the flat-text grammar (pmdoc.DisplayFlatTextGrammar).
+//     escapes gone), which a reader draws as the ask's question draws (api's askQuestion).
 //     The answer is the ask node's, and no other field restates it.
 //   - Kind, `person` for an ask and `agent` for a `decision` block, the node's shape whoever
 //     decided it; Heading, the ask's question or the decision's first paragraph; Ref, the node's

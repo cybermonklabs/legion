@@ -71,7 +71,7 @@ type decisionEntry struct {
 	Text string `json:"text"`
 	// TextTree is Text read as the tree a reader is shown, present only for a caller that sent
 	// `Dispatch-Trees: 1`: a decision's in the grammar the render of its own words wrote, an ask's
-	// question in the input grammar and a block ask's in the flat-text grammar (graphTextSource).
+	// question in the input grammar and a block ask's as its question draws (askQuestion).
 	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
 	TextSHA256 string                   `json:"text_sha256"`
 
@@ -306,9 +306,9 @@ func decisionEntriesRead() string {
 // selection or a resolution that is no JSON of its shape, a time that is none, or a value
 // decisionread refuses - is left out and logged, and the read goes on. reader is the answer's
 // own, and each entry registers its text with it once the slice has stopped growing, in the
-// grammar its origin gives (graphTextSource). Each entry's links are copied into the dashboard's
-// shape (decisionLinkReads), and GET /api/v1/issues/{key}/decisions alone registers their excerpt
-// trees (shapeDecisionLinks).
+// grammar its origin gives, a block ask's as its question draws (askQuestion). Each entry's links
+// are copied into the dashboard's shape (decisionLinkReads), and GET
+// /api/v1/issues/{key}/decisions alone registers their excerpt trees (shapeDecisionLinks).
 //
 // It answers too the Decisions read's old `decisions` member: decisionread's displaymodel.Decision of
 // each entry that is a decision node or an answered ask, in the order of the entries, a `decision`
@@ -462,8 +462,10 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 			reader.askQuestion(pmdoc.DisplayLatest, entry.Node.ID, true, text, fieldText(field, text).assign)
 			return
 		}
-		registerBlockTree(reader, pmdoc.DisplayLatest, field, text,
-			graphTextSource(called[entry.Node], entry.Node.Kind == refs.BlockNodeKind, false, math))
+		// A decision's words are its render's (TextMath); any other ask's question is request input.
+		source := called[entry.Node]
+		source.read = pmdoc.RenderingRead{Rendered: entry.Node.Kind == refs.BlockNodeKind, Math: math}
+		registerBlockTree(reader, pmdoc.DisplayLatest, field, text, source)
 	}
 	for index := range entries {
 		entry := &entries[index]
@@ -479,14 +481,14 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 
 // entryFootnotes is, by each entry's node, the footnotes its text calls that its document defines
 // outside its block (blockTreeSource's labels), read from the parse of the document as it stands,
-// as the batched reference read reads a block's (calledFootnotes); graphTextSource gives each
-// entry's text the read its origin gives. An entry's text is its block's content, cut out of its
-// document, so it holds no definition the document writes outside the block, and read alone it
-// reads a call of such a label as text, where the document reads, and the browser editor holds, a
-// reference. Only an entry whose text holds a call at all (`[^`) and that its document still holds
-// is read, and nothing is read for a caller that asked for no trees (reader nil). A document that
-// cannot be read or parsed leaves its entries the trees of their texts alone, and the failure is
-// logged.
+// as the batched reference read reads a block's (calledFootnotes). A block ask's entry is drawn as
+// its question draws (askQuestion), which reads no labels, so it is read for none. Any other
+// entry's text is its block's content, cut out of its document, so it holds no definition the
+// document writes outside the block, and read alone it reads a call of such a label as text, where
+// the document reads, and the browser editor holds, a reference. Only an entry whose text holds a
+// call at all (`[^`) and that its document still holds is read, and nothing is read for a caller
+// that asked for no trees (reader nil). A document that cannot be read or parsed leaves its
+// entries the trees of their texts alone, and the failure is logged.
 func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *displayTreeReader) map[decisionEntryNode]blockTreeSource {
 	if reader == nil {
 		return nil
@@ -494,7 +496,7 @@ func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, re
 	var keys []decisionEntryNode
 	var texts map[decisionEntryNode]drawnText
 	for _, entry := range entries {
-		if entry.Document == nil || !strings.Contains(entry.Text, "[^") {
+		if entry.Document == nil || entry.flatText || !strings.Contains(entry.Text, "[^") {
 			continue
 		}
 		if texts == nil {

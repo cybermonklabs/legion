@@ -54,13 +54,14 @@ type renderingText struct {
 // read's checks, the batched reference read's blocks, the decisions read's decisions, the
 // reference graph read's texts and the proposed-node read's excerpts (graphTextPiece), so one
 // block answers one tree in each read that draws it whole, and each of them reads a call as the
-// document does. The markdown is cut out of the document, so it holds no definition the document
-// writes outside the block, and read alone it reads a call of such a label as text, where the
-// document reads, and the browser editor holds, a reference. So the markdown of a block with
-// labels is registered with a stand-in definition of each label after it
-// (pmdoc.WithStandInDefinitions), and the stand-ins, those the markdown refers to and those it
-// does not, are taken out of the tree before it is set (withoutStandInDefinitions); a block with
-// none registers its markdown as it stands.
+// document does. A block ask's question part and a person decision of a block ask are the
+// exception: each draws as its ask's question draws (displayTreeReader.askQuestion). The markdown
+// is cut out of the document, so it holds no definition the document writes outside the block,
+// and read alone it reads a call of such a label as text, where the document reads, and the
+// browser editor holds, a reference. So the markdown of a block with labels is registered with a
+// stand-in definition of each label after it (pmdoc.WithStandInDefinitions), and the stand-ins,
+// those the markdown refers to and those it does not, are taken out of the tree before it is set
+// (withoutStandInDefinitions); a block with none registers its markdown as it stands.
 //
 // A U+FEFF that starts a piece (blockTreeSource.piece) is read as the piece's first character,
 // where the display read drops a U+FEFF its text starts with as a byte order mark: it is content

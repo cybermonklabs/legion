@@ -96,6 +96,9 @@ var coldReadTimeout = 60 * time.Second
 // the document holds an ask block so askedText reads the tree under live.View). It is shared too:
 // the attributes are taken off a copy of the path to each block that holds one
 // (withoutAskServerAttributes).
+//
+// unloadable is why the stored state stamp names does not decode (ErrDocumentUnloadable). An entry
+// that holds it holds nothing else: a cold read at that stamp answers it with no fold.
 type documentRead struct {
 	artifactID string
 	stamp      DocumentStamp
@@ -106,6 +109,7 @@ type documentRead struct {
 	paths      map[string]pmdoc.BlockPath
 	tree       *pmdoc.Node
 	holdsAsk   bool
+	unloadable error
 	weight     int64
 }
 
@@ -357,6 +361,9 @@ type coldFold struct {
 // the fold to the others. Only the read's own context decides that it ended. A fold that fails
 // fails the room, as a failed room load does, and reaches each read as ErrServiceUnavailable,
 // unless the history does not decode, which is ErrDocumentUnloadable, the state a rebuild repairs.
+// That answer is kept for the stamp, so the reads of the same state, which an ask's readers make on
+// every Inbox, event page and live frame (AskRenderings), fail with no fold and no second room
+// failure until a write, the rebuild, moves the stamp.
 func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
 	stamp, err := s.persistence.DocumentStamp(ctx, artifactID)
 	if err != nil {
@@ -370,6 +377,9 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 		return nil, nil, nil
 	}
 	if read := s.reads.get(artifactID, stamp); read != nil {
+		if read.unloadable != nil {
+			return nil, nil, read.unloadable
+		}
 		return read, nil, nil
 	}
 	key := artifactID + "@" + strconv.FormatInt(stamp.Version, 10) + "/" + stamp.Row
@@ -377,6 +387,9 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 		fold, err := s.foldDocument(ctx, artifactID)
 		if err != nil {
 			s.failRoom(artifactID, err)
+		}
+		if errors.Is(err, ErrDocumentUnloadable) {
+			s.reads.put(&documentRead{artifactID: artifactID, stamp: stamp, unloadable: err, weight: readEntryOverhead})
 		}
 		return fold, err
 	})

@@ -8,8 +8,9 @@ body: |-
     while the document's question is the ask's, on the ask, its events, a reply's event, My
     answers, the Decisions read and the question part in the reference graph and its targets;
     an edit of a block ask keeps the formulas of the question and options it replaced for the
-    ask's edit history. A document whose stored history does not load gives its asks' reads and
-    events the rows' texts instead of failing them.
+    ask's edit history. A document whose stored history does not load, or that holds an element
+    only a newer build knows, gives its asks' reads and events the rows' texts instead of failing
+    them, and a cold read of a history that does not load folds it once for its stored state.
 time: 2026-12-15T05:30:00Z
 custom:
     Issue: LINUX-2768

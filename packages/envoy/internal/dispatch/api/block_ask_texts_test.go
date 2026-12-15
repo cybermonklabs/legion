@@ -239,6 +239,45 @@ func TestABlockQuestionsFormulaDrawsFromItsDocument(t *testing.T) {
 	})
 }
 
+// A block ask whose document holds an element only a newer build knows, which a release with two
+// builds writes, reads its row's texts: the ask, the issue's ask list, a reply's event, live or
+// from the log, and the Decisions read answer with its question drawn as its row holds it,
+// whether the document's room is resident or evicted, rather than failing on the document.
+func TestABlockAskBesideNewerContentReadsItsRowsTexts(t *testing.T) {
+	t.Parallel()
+	const question = "Pay $n$ now?"
+	for _, resident := range []bool{true, false} {
+		t.Run(fmt.Sprint("resident=", resident), func(t *testing.T) {
+			t.Parallel()
+			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+			issue, askID := seedBlockAsk(t, handler, "Beside newer content", "cost",
+				":::ask{#cost urgency=\"med\"}\nPay \\$n\\$ now?\n\n- Yes\n- No\n:::\n", question)
+			if replied := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+				map[string]any{"body": "Which n?", "ask_id": askID}, "alice"); replied.Code != http.StatusCreated {
+				t.Fatalf("reply to the ask: status=%d body=%s", replied.Code, replied.Body)
+			}
+			answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Yes"}})
+			service := served.deps.Docs.(*docs.Service)
+			if err := service.InjectUnknownElementForTest(t.Context(), issue.PrimaryArtifactID); err != nil {
+				t.Fatalf("write an element this build does not know: %v", err)
+			}
+			if !resident {
+				if err := service.Evict(t.Context(), issue.PrimaryArtifactID); err != nil {
+					t.Fatalf("evict the document: %v", err)
+				}
+			}
+			requireRowTree(t, treesRequest(t, handler, "/api/v1/asks/"+askID, true), "ask.question_tree", question)
+			list := treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/asks?state=all", true)
+			requireRowTree(t, list, listedAt(t, list, askID)+".question_tree", question)
+			for what, trees := range askEventTrees(t, handler, served, issue.Key, "comment.created", askID) {
+				requireFlatTree(t, what+" payload.ask_question", trees["payload.ask_question"], question)
+			}
+			entry, _ := decisionTextTrees(t, handler, issue.Key, askID)
+			requireFlatTree(t, "the Decisions entry's text_tree", entry, question)
+		})
+	}
+}
+
 // previousDrawing is what the tree of a text an edit replaced must draw: the formula whose source
 // is formula, or else text as the characters it holds.
 type previousDrawing struct {

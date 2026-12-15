@@ -84,6 +84,11 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 //     which is this issue only when the ask names a document of its own. An ask that anchors a
 //     document on another issue can be stale.
 //   - opened_event_id is the id of the ask.opened event itself, written once and never moved.
+//   - The trees of a block ask's question and options in its events, and of the question a
+//     reply's event carries, under `Dispatch-Trees: 1`, which draw a formula from the ask's
+//     document (displayTreeReader.blockAsk, askQuestion). A person's edit of the document in its
+//     room moves no sequence of this issue until settlement writes the ask's row and appends its
+//     event, so until then a kept page can draw the question the document held before.
 //
 // Each of those lasts exactly as long as the validator does, for the 304 and the kept bytes
 // alike: the next event of this issue moves last_seq, which is a new ETag and so a new kept

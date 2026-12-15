@@ -885,3 +885,34 @@ func TestAnAgentsTextReadOfAColdDocumentReadsItsAsksOnTheCachedRead(t *testing.T
 		t.Fatalf("the reads over the history that no longer decodes folded it %d times and loaded it %d times, want none beyond the first read's fold", folds, loads)
 	}
 }
+
+// A stored state whose history does not decode answers each cold read ErrDocumentUnloadable, and
+// the read cache keeps that answer for the state's stamp: the first read folds the history, and
+// each later read of the same state answers with no fold, so with no second room failure either.
+// An ask's readers read its document on every Inbox, event page and live frame (AskRenderings),
+// which would otherwise fold and fail the room each time until a person rebuilds the document.
+func TestRepeatedColdReadsOfAnUndecodableStateFoldItOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	persistence := &historyDecodeCountingStore{VersionedStore: NewPgVersioned(database)}
+	artifactID := createDocument(t, database, "before")
+	service := newReadCacheService(t, database, persistence)
+	seedServiceText(t, service, artifactID, "# Heading\n\nafter\n")
+	if err := service.Evict(ctx, artifactID); err != nil {
+		t.Fatalf("evict the room: %v", err)
+	}
+	waitForNoLiveDocument(t, service, artifactID)
+	corrupted, err := database.Pool.Exec(ctx, `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, artifactID)
+	if err != nil || corrupted.RowsAffected() == 0 {
+		t.Fatalf("corrupt the stored history: %v (%d rows)", err, corrupted.RowsAffected())
+	}
+	for read := range 3 {
+		if _, _, err := service.Text(ctx, artifactID); !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
+			t.Fatalf("read %d of the history that does not decode: %v, want ErrDocumentUnloadable and not ErrServiceUnavailable", read, err)
+		}
+	}
+	if folds := persistence.folds.Load(); folds != 1 {
+		t.Fatalf("three reads of the state folded its history %d times, want the first read's one fold", folds)
+	}
+}

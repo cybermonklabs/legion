@@ -319,7 +319,8 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // part of an ask and a finding are whole texts (blockTextIsAPiece, blockTreeSource.piece). A
 // document's block is read in the grammar of its version's stamp, a part of a block ask, whose
 // text is its block's flat text, in the flat-text grammar (refs.TargetName.FlatText, which names
-// carries for each member), and every other block in the input grammar.
+// carries for each member) but for its question part, which draws as its ask's question draws
+// (refs.TargetName.QuestionOf, askQuestion), and every other block in the input grammar.
 //
 // A document's block that stands in a list item, a quote or a footnote definition, a list or a
 // quote among them, has the prefix its containers write before each of its lines after the

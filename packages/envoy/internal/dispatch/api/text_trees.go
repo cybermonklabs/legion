@@ -138,8 +138,9 @@ type displayTreeReader struct {
 	// text whose tree the write stores, a live frame, which has no request behind it, and the
 	// cuts and pieces of a stored text a read answers (builtDisplayTrees).
 	server *server
-	// sources reads immutable answer labels and native document options independently of cache-table
-	// access: a live frame needs those sources, but no derivable cache rows.
+	// sources reads, independently of cache-table access, immutable answer labels, which asks are
+	// block asks, and those asks' blocks in their documents: a live frame needs those sources, but
+	// no derivable cache rows.
 	sources *server
 	ctx     context.Context
 	// mode is the reading a text registered with text, textOf, textExact or textInto is read in:

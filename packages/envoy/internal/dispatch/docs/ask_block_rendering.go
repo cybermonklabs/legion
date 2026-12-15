@@ -48,12 +48,13 @@ func AskBlockRenderings(markdown string, blockIDs []string, stamp *int) map[stri
 
 // AskRenderings is AskBlockRenderings over the document's current reading, read once for every
 // block. A reading keeps its tree only where the document holds an ask. A document whose stored
-// history does not load, or that holds what this build's schema refuses, is a state of the
-// document like a block settlement cannot read: it gives no block, and its asks' readers keep the
-// rows' texts. Any other failure to read the document is an error.
+// history does not load, that holds what this build's schema refuses, or that holds an element
+// only a newer build knows is a state of the document like a block settlement cannot read: it
+// gives no block, and its asks' readers keep the rows' texts. Any other failure to read the
+// document is an error.
 func (s *Service) AskRenderings(ctx context.Context, artifactID string, blockIDs []string) (map[string]AskBlockRendering, error) {
 	read, tree, err := s.readDocumentForAsks(ctx, artifactID)
-	if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrDocOutsideSchema) {
+	if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrDocOutsideSchema) || errors.Is(err, ErrDocNewerContent) {
 		return map[string]AskBlockRendering{}, nil
 	}
 	if err != nil {
