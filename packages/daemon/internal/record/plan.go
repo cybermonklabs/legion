@@ -335,7 +335,10 @@ type PlanTask struct {
 // first start of a task a person's todo on its held root left waiting at no act names, which the
 // task's row keeps until that start (SetStartReadmission, workflow's waitAtNoAct and startReady).
 // Each is empty, or false, or nil, where the start held none of it, and the zero WaitedStart is the
-// row of every task whose step waited for nothing since its last move.
+// row of every task whose step waited for nothing since its last move. AgentWaitEffect is positive
+// where the workflow core owns this wait for an agent (the id of its await_agent effect): the start
+// writes it to plan_tasks.agent_wait_effect so the legacy hand-on fences a core-owned wait
+// (pods.RunningRow.AgentWaitEffect), and the start after the wait (SetStepWait to none) clears it.
 type WaitedStart struct {
 	StepWaitFrom   phase.Phase
 	StartReport    string
@@ -345,6 +348,8 @@ type WaitedStart struct {
 	StartFirst     bool                `json:"-"`
 	StartMovedBack bool
 	Readmission    *Readmission
+	// AgentWaitEffect is not read back with the kept start; it writes the marker column alone.
+	AgentWaitEffect int64 `json:"-"`
 }
 
 // BranchOf is the GitHub branch task works on, for the task of the issue keyed issueKey: the branch

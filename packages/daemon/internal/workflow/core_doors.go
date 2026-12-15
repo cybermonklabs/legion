@@ -33,7 +33,7 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	return e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from,
-		StartMovedBack: movedBack}, marks, taskPull{})
+		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed)}, marks, taskPull{})
 }
 
 // obligationStepKind is the obligation kind of an owed task or entry (workflow.ObligationStep,
@@ -52,6 +52,20 @@ func owedStartMarks(owed record.ObligationRef, obligationGeneration uint64) star
 		return startMarks{}
 	}
 	return startMarks{owedEffect: owed.Episode, obligation: &owed, obligationGeneration: obligationGeneration}
+}
+
+// obligationStartKind is the obligation kind of an await for an agent (agent_wait.go opens it): its
+// start keeps the effect's id on the task's row so the legacy hand-on fences a core-owned wait.
+const obligationStartKind = "start"
+
+// agentWaitEffectOf is the id a start writes to plan_tasks.agent_wait_effect: the episode of a start
+// obligation (an await for an agent), 0 for a step obligation or none. KeepWaitedStart writes it
+// when the step keeps its wait, and SetStepWait clears it when the wait ends.
+func agentWaitEffectOf(owed record.ObligationRef) int64 {
+	if owed.Kind == obligationStartKind {
+		return owed.Episode
+	}
+	return 0
 }
 
 // CloseHeld says whether a merge of issue GitHub already made waits in merging rather than closing
@@ -148,7 +162,8 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	m := owedStartMarks(owed, obligationGeneration)
 	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
 		obligationGeneration: m.obligationGeneration,
-		start: record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack}}
+		start: record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack,
+			AgentWaitEffect: agentWaitEffectOf(owed)}}
 	return e.startMove(ctx, tx, s, pr, move)
 }
 
