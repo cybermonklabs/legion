@@ -129,6 +129,20 @@ bun_test(
     script = None,
 )
 
+# Job test (unit test/test). The check's Go helper runs with the host go.
+bun_test(
+    name = "bun_test_check_comment_citations",
+    srcs = ["check-comment-citations.test.ts"],
+    bun_args = ["scripts/check-comment-citations.test.ts"],
+    data = [
+        "check-comment-citations.go",
+        "check-comment-citations.ts",
+        "//:.gitattributes",
+    ],
+    directory = "",
+    script = None,
+)
+
 # Job tooling-checks (unit tooling-checks/tooling-checks): the guides' semantic line breaks (`bun
 # test scripts/semantic-line-breaks.guides.test.ts` from the root), over the guides it enumerates.
 bun_test(

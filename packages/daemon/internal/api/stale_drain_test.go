@@ -361,10 +361,12 @@ type staleCredentialRow struct {
 // the routes skipped by name here: the drain (claims/register, claims/ready and claims/activity),
 // claims/ready-for-update, which no stale refusal guards by design (api/update.go: the update
 // round serves a stale claim), children/park, which answers 410 to every caller
-// (removedChildRoute), and the routes no claim credential authenticates. A route that is neither
-// skipped nor refusing fails by name, and so does a route added to the table later that has no
-// row here. The secret form of claims/turn-outcome is the one walked; its boot-token form names a
-// launch's boot token, which no stale claim's secret is.
+// (removedChildRoute), and the routes no claim credential authenticates: those that take no
+// credential, the operator's bearer, the controller's capability or a launch's boot token
+// (repositories/visibility). A route that is neither skipped nor refusing fails by name, and so
+// does a route added to the table later that has no row here. The secret form of
+// claims/turn-outcome is the one walked; its boot-token form names a launch's boot token, which no
+// stale claim's secret is.
 func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 	h := newHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -384,6 +386,7 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 		drain          = "the drain: served to a stale claim while its refresh is held (TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHeld)"
 		noCredential   = "no credential authenticates this route, so no claim's is refused"
 		operatorBearer = "the operator's bearer authenticates this route, and no claim credential does"
+		bootToken      = "a launch's boot token authenticates this route, and no claim credential does (repositoryVisibility)"
 	)
 	refusedClaimRoute := func(body any) staleCredentialRow { return staleCredentialRow{body: body} }
 	refusedCoded := func(body any) staleCredentialRow { return staleCredentialRow{body: body, coded: true} }
@@ -411,6 +414,7 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 			SessionID: worker.session, Secret: worker.secret, Tree: worker.tree, Issue: issue}),
 		"POST /legion/v1/controller/secret":            {skip: operatorBearer},
 		"POST /legion/v1/controller/github-credential": {skip: "the controller capability `legion controller start` fetched authenticates this route, and no claim credential does"},
+		"POST /legion/v1/repositories/visibility":      {skip: bootToken},
 		"POST /legion/v1/controller/notice":            refusedCoded(ControllerNoticeRequest{GrantID: grantID, Key: record.OutboxKey(1)}),
 		"POST /legion/v1/handoff/complete":             refusedCoded(HandoffCompleteRequest{GrantID: grantID, Summary: "implemented"}),
 		"POST /legion/v1/issues/status": refusedCoded(IssueStatusRequest{

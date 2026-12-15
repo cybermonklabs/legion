@@ -3907,11 +3907,13 @@ func TestRegisterV1Routes_UnknownRouteReturnsJSONError(t *testing.T) {
 // cannot tell whether the message landed. Its retry under the same idempotency key is a
 // JetStream duplicate, which the stream stores no second time; the answer has to say so, or
 // Dispatch records the retry as an ordinary send and the attempt history claims a delivery that
-// never happened. A send under a key its caller chose carries no MsgId, so it can never be one;
-// a key minted once for its message can. Each send names the key-taken answer as one it reads,
-// as Dispatch's client does: a Dispatch copy names no session, so its repeat is answered with the
-// copy's ids alone (requestSender.answer), whose event_id is the first send's. Dispatch's sends
-// are made from its own verified principal, the one caller whose send may carry source dispatch.
+// never happened. A send under a key its caller chose is stored under its own event_id and topic
+// (bus.envelopeMsgID), and each send gets a new event_id, so its repeat is a new copy and never a
+// duplicate; a key minted once for its message names the MsgId itself, so its repeat can be one.
+// Each send names the key-taken answer as one it reads, as Dispatch's client does: a Dispatch copy
+// names no session, so its repeat is answered with the copy's ids alone (requestSender.answer),
+// whose event_id is the first send's. Dispatch's sends are made from its own verified principal,
+// the one caller whose send may carry source dispatch.
 func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -3967,8 +3969,8 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 		t.Fatalf("a different idempotency key must not answer duplicate: %+v", fresh)
 	}
 
-	// An agent-sourced send under a key its caller chose carries no MsgId, so the stream cannot
-	// recognise a repeat.
+	// An agent-sourced send under a key its caller chose is stored under its own event_id and
+	// topic, and each send gets a new event_id, so the stream cannot recognise a repeat.
 	const agentSend = `{"target_session":"ses_target","source":"agent","message":"ship it","idempotency_key":"agent-dup:steer"}`
 	send(t, agentSend)
 	if repeated := send(t, agentSend); repeated.Duplicate {
