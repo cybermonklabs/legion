@@ -2822,8 +2822,9 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 			t.Fatal(err)
 		}
 		// preD carries nil once the pre-D reading's query has started and stalled, or the error of
-		// the dial through the forwarder, which keeps that reading from sending its query. That
-		// reading's deadline timer is armed before its dial, so no armed timer shows a failed dial.
+		// the dial through the forwarder. The stall arms no timer on the fake, so the test waits for
+		// it here before it reads any timer; a failed dial must be reported here too, or this wait
+		// would last until testwait gives up.
 		preD := make(chan error, 1)
 		reportPreD := func(err error) {
 			select {
