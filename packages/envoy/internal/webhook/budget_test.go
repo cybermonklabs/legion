@@ -307,8 +307,13 @@ func TestGitHubHandlerServesDeliveriesInProgressBehindASenderThatTookTheRightAnd
 		push := largePushPayload(t, 1000)
 		resume := make(chan struct{})
 		resumePushes := sync.OnceFunc(func() { close(resume) })
-		defer resumePushes()
 		var answered sync.WaitGroup
+		// A check that fails below still lets the pushes end, and waits for them: a goroutine left
+		// blocked when the bubble's root ends panics the whole test binary.
+		defer func() {
+			resumePushes()
+			answered.Wait()
+		}()
 		recorders := make([]*httptest.ResponseRecorder, 3)
 		for i := range recorders {
 			recorders[i] = startPush(handler, secret, push, &pausedBody{data: push, pauseAt: paused, resume: resume}, i, &answered)
@@ -409,6 +414,12 @@ func TestAGitHubDeliveryWaitingForRoomEndsAtItsOwnDeadline(t *testing.T) {
 		go func() {
 			handler.ServeHTTP(rr, req)
 			close(answered)
+		}()
+		// A check that fails below still lets the delivery end, and waits for it: a goroutine left
+		// blocked when the bubble's root ends panics the whole test binary.
+		defer func() {
+			holder.release()
+			<-answered
 		}()
 		select {
 		case <-answered:
@@ -527,7 +538,9 @@ func startPush(handler http.Handler, secret string, push []byte, body io.Reader,
 // requireServed fails the test unless every delivery in answered has been answered 200 within 5 s
 // of began, well inside the 10 s GitHub gives a delivery. In a testing/synctest bubble the 5 s are
 // the bubble's, which pass only while every goroutine in it is blocked: there a delivery fails only
-// when it waited out a room wait or a deadline, never because the machine was slow to read it.
+// when it waited out a room wait or a deadline, never because the machine was slow to read it. On
+// that failure it still waits for every delivery to end, at its room wait or deadline: a goroutine
+// left blocked when the bubble's root ends panics the whole test binary.
 func requireServed(t *testing.T, recorders []*httptest.ResponseRecorder, answered *sync.WaitGroup, began time.Time, what string) {
 	t.Helper()
 	served := make(chan struct{})
@@ -538,7 +551,9 @@ func requireServed(t *testing.T, recorders []*httptest.ResponseRecorder, answere
 	select {
 	case <-served:
 	case <-time.After(5*time.Second - time.Since(began)):
-		t.Fatalf("%s were not all served within 5 s; GitHub gives up at 10 s", what)
+		t.Errorf("%s were not all served within 5 s; GitHub gives up at 10 s", what)
+		<-served
+		t.FailNow()
 	}
 	for i, rr := range recorders {
 		if rr.Code != http.StatusOK {

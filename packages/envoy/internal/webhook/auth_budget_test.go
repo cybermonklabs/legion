@@ -239,9 +239,14 @@ func TestADeliveryThatFindsNoRoomIsAnswered503AfterItsRoomWait(t *testing.T) {
 		pub := &mockPublisher{}
 		stall := make(chan struct{})
 		stallOnce := sync.OnceFunc(func() { close(stall) })
-		defer stallOnce()
 		holder := GitHubHandler(secret, "@legion", "", pub, &mockRecorder{}, bodies)
 		codes, done := serveUnsigned(holder, []*testBody{{remaining: githubMaxBody, stallAfter: 2 * budget, stall: stall}})
+		// A check that fails below still lets the holder end, and waits for it: a goroutine left
+		// blocked when the bubble's root ends panics the whole test binary.
+		defer func() {
+			stallOnce()
+			<-done
+		}()
 		requireBudget(t, bodies, 4*budget, true)
 
 		for _, r := range routes {
@@ -278,6 +283,10 @@ func TestADeliveryThatFindsNoRoomIsAnswered503AfterItsRoomWait(t *testing.T) {
 		go func() {
 			github.handler(secret, pub, bodies).ServeHTTP(rr, req)
 			close(answered)
+		}()
+		defer func() {
+			stallOnce()
+			<-answered
 		}()
 		// The delivery has read its body and waits for room: it is unanswered, and the holder still
 		// holds the budget and the right.
