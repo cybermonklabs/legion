@@ -26,10 +26,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The runtime-level runs of c-unrecorded-replay's R6 behaviours that no startDaemon test covers yet
-// (both audits at 1c66a50f: https://github.com/cybermonklabs/legion/pull/9402#issuecomment-7725122404
-// and #issuecomment-7725125650). Each fails when its behaviour breaks while every remaining test
-// passes, so dispatch://INFRA-8636 R2 keeps it until it is ported to the startDaemon rig.
+// The runtime-level runs of c-unrecorded-replay's R6 behaviours that no startDaemon test covers yet.
+// Each fails when its behaviour breaks while every remaining test passes, so it stays until it is
+// ported to the startDaemon rig.
 
 // linkRead applies the read of #86 linked from CAPTURE-1 at point, under event id read, as the
 // outbox's link read applies it, #86 open at head on branch.
@@ -95,9 +94,7 @@ func queuedLinkReads(t *testing.T, pool *store.Pool) []int {
 	return numbers
 }
 
-// A review kept for one of the pull requests the boot reads must not hold the boot back (the
-// architect's reviews of plan v5, dispatch://INFRA-9065/comment/08fa6f6d-512e-43a5-9a25-aabb4d4af84f,
-// and of plan v6, dispatch://INFRA-9065/comment/9f24028f-8374-4738-8a2c-c3e4f31a2e44). CAPTURE-1
+// A review kept for one of the pull requests the boot reads must not hold the boot back. CAPTURE-1
 // links #86, its own pull request, with a person's review kept for it, and #87, on a branch of no
 // task. The boot reads both. In the run kept-every-attempt a new review of #86 is kept after each
 // of the boot's reads of its kept reviews (a hold with no read error); in the run every-read-held
@@ -349,10 +346,8 @@ func TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted(t *tes
 // #86's identity key; the daemon's own read then follows a newer head (followHead) and applies its
 // synchronize, which has no stream position and so is neither kept nor judged older. It still
 // waits on #86's identity behind the recorder, which applies the kept review first, so the review
-// is not overtaken (the architect's review of spec v18,
-// dispatch://INFRA-9065/comment/f1c9c3b7-b65f-4bc2-84be-054a8d1b163c). The fact lock and the pool's
-// turn are taken away (intake.TestHooks.Unserialized), so only the identity key can put the two in
-// series.
+// is not overtaken. The fact lock and the pool's turn are taken away (intake.TestHooks.Unserialized),
+// so only the identity key can put the two in series.
 //
 // Control: let a fact with no stream position take no pull-request key (applyFactAttempt), and the
 // synchronize applies before the recording: ["synchronize to 3a7c1e5" "link read" "review"].

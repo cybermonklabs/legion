@@ -335,8 +335,8 @@ func TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) 
 	}
 }
 
-// A recording reads only the kept reviews its own project kept (the final review of #9402, finding
-// 4): the reviews another project's daemon kept for the same pull request in the shared database
+// A recording reads only the kept reviews its own project kept: the reviews another project's
+// daemon kept for the same pull request in the shared database
 // are the ones the recording never takes (record.TakeKeptPullRequestFacts takes the recording
 // issue's project's), so their reads are not made, and one whose read fails holds nothing back.
 // Another project's kept review of the row's pull request, the review App's with its body

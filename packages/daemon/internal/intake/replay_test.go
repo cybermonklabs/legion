@@ -392,8 +392,8 @@ func TestAReplayOfAReviewOfAnUnrecordedPullRequestKeepsIt(t *testing.T) {
 	}
 }
 
-// A replay of a give-up whose message an earlier stream stored keeps that stream's creation time
-// (the final review of #9402, finding 3): the record holds the creation time of the stream its
+// A replay of a give-up whose message an earlier stream stored keeps that stream's creation time:
+// the record holds the creation time of the stream its
 // message was stored on, and the review the replay keeps is kept at that time and the message's
 // sequence, so it orders against that stream's own kept facts as their stream order says, and
 // before every message of the stream the consumers opened. A record that holds no such time, as

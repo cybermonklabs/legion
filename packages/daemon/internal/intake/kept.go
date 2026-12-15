@@ -1,6 +1,6 @@
 package intake
 
-// The facts of a pull request the daemon does not record yet (dispatch://INFRA-9065, task U1). A
+// The facts of a pull request the daemon does not record yet. A
 // synchronize, a close, a merge, a dequeue, a review or a checks settlement of such a pull request,
 // delivered by a durable consumer, is kept in kept_pull_request_facts in place of being dropped,
 // with its message's stream position (StreamPoint), and with no read of GitHub. The path that

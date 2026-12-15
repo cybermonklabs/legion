@@ -36,8 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The booted-daemon rig of c-unrecorded-replay (Verification v41, and the architect's decision
-// dispatch://INFRA-9065/comment/053813f2-7b5e-4ef3-b1d0-a3e63ebb6ca8): every test of the check
+// The booted-daemon rig of c-unrecorded-replay: every test of the check
 // drives a whole daemon booted by startDaemon on a database, a NATS server and a Dispatch board of
 // its own. One daemon is booted for each path that records a pull request, and its rows run in it
 // one after another. Each row has a pull request, an issue and a repository of its own, and the

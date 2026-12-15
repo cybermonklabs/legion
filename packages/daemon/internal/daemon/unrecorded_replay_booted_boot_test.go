@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The architect's boot rule (dispatch://INFRA-9065/comment/08fa6f6d-512e-43a5-9a25-aabb4d4af84f),
-// through startDaemon: a kept review whose read fails never holds back the boot. Two issues each
+// The boot rule, through startDaemon: a kept review whose read fails never holds back the boot. Two
+// issues each
 // link a pull request the daemon does not record; one of them, on a branch of no task, has the
 // review App's review kept, whose body the listener truncated, kept by a first boot. The daemon
 // stops, a claim the daemon suspended is recorded for the other issue's phase, and GitHub fails

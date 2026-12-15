@@ -3359,9 +3359,9 @@ func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 
 // applyBoot applies fact, the boot's, under the boot's event id (bootFact). A pull request a
 // review kept for it holds back (intake.KeptReviewHold: the review's read failed, or a review was
-// still kept after the last of the recorder's attempts) does not hold back the boot
-// (dispatch://INFRA-9065/comment/08fa6f6d-512e-43a5-9a25-aabb4d4af84f): the fact is applied again
-// at once without that pull request's read (intake.BootWithout), which leaves it unrecorded with
+// still kept after the last of the recorder's attempts) does not hold back the boot: the fact is
+// applied again at once without that pull request's read (intake.BootWithout), which leaves it
+// unrecorded with
 // its facts kept, its link read queued by the boot. Each run leaves out one more read, so the boot
 // applies at most once more than it has reads.
 func (w *workflowRuntime) applyBoot(ctx context.Context, fact intake.DaemonBooted) error {

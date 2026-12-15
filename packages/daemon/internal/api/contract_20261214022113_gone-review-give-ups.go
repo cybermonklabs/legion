@@ -8,7 +8,7 @@ import (
 
 // 20261214022113 gone-review-give-ups: the intake gives up a review it kept for a pull request the
 // daemon did not record yet when GitHub answers the read of its body or of its author's permission
-// 404 or 410 at the pull request's recording (dispatch://INFRA-9065, task U1): the review is gone,
+// 404 or 410 at the pull request's recording: the review is gone,
 // the recording records the pull request, and the review goes into the intake's give-up records
 // whole and replayable under the reason `gone` (record.GiveUpGone). One surface moves: `reason` of
 // an open give-up of `GET /legion/v1/state` (`intakeGiveUps.newest.*.reason`) gains `gone`, which
