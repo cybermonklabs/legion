@@ -13,7 +13,8 @@ _SAME_TEST_SCRIPT = same_test_script(
 # that read the daemon's answers) and what skills-partition.test.ts reads (it stages the skills
 # with scripts/pi-plugin-prepack.sh and reads the daemon's prompts and release.yaml's skill lists).
 _LANE_DATA = glob(["**"]) + [
-    "//:reads_pi_shared",
+    # test/skills-partition.test.ts parses it for the rows that hold its skill lists.
+    "//:.github/workflows/release.yaml",
     "//packages/claude-envoy:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared_community",
     "//packages/contracts:daemon_api_fixtures",

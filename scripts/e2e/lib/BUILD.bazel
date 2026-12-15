@@ -27,7 +27,8 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
-        "//:reads_scripts_e2e_lib",
+        # install-plugin-profile.sh runs the Oh My Pi build the pin names when no --omp is given.
+        "//:.omp-pin",
         # daemon-go-job.test.ts reads the Postgres service's max_connections from its command.
         "//.github/scripts:postgres-service-settings.sh",
         "//docs/site:reads_scripts_e2e_lib",
