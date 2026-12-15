@@ -1,7 +1,6 @@
 import Cores.Daemon.Faults.WorkflowStart
 import Cores.Daemon.WorkflowRun
 import Cores.Workflow.PullRequestMergeWitness
-import Cores.Workflow.SettlePasses
 
 /-!
 # R9's witnesses through the routed step
@@ -26,7 +25,8 @@ no core of this slice holds: it is a gap of this entry.
 and `settle_routed` start from the empty table; `settle_run_end_routed`, `settle_start_routed` and
 `merge_routed` from a table the table's own step made (`WorkflowWitness.owedTable`, `mergeTable`).
 Each issue state is built for its event, as the workflow core's own witnesses are (`C5.lean`
-`C5Witness`, `SettlePasses.lean`, `PullRequestMergeWitness.lean`).
+`C5Witness`, `PullRequestMergeWitness.lean`); the settle's is `SettlePasses.settleState`'s, written
+here so this module does not build the settle proofs.
 -/
 
 namespace Daemon.WorkflowWitness
@@ -130,7 +130,24 @@ theorem agent_waits_withdrawn_routed :
     held withdrawnRun 2 = [] := by
   decide +kernel
 
-def settling : WorkflowState := ⟨Table.empty, [SettlePasses.settleState]⟩
+/-- `SettlePasses.settleState`: task `a` is held for its children at its retro, place 2, with no
+hold left on the acceptance, and an open run of its own retro's place that is not the retro of no
+phase; task `c` runs at its testing place waiting for a join a re-admission carried. -/
+def settleState : State := { (default : State) with
+  issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", lastEffect := 4,
+  tasks := [
+    { (default : Task) with
+      id := "a", «at» := 2, state := TaskHeldForChildren,
+      line := [
+        { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true },
+        { (default : LineStep) with phase := Retro, role := Implementer, claim := "i" }] },
+    { (default : Task) with
+      id := "c", «at» := 1, state := TaskRunning, wait := WaitJoin, joinUnqueued := true, joinAttempt := 2,
+      line := [{ (default : LineStep) with phase := Testing, role := Tester, claim := "t" }] }],
+  openRuns := [
+    { generation := 3, task := "a", place := 2, role := Implementer, claim := "i", entry := 1, retroOpen := false }] }
+
+def settling : WorkflowState := ⟨Table.empty, [settleState]⟩
 def settle : WorkflowEvent := workflowCoreEvent "L-7" (NewSettle 300)
 
 /-- A settle that passes a step on: the core ends the step, owes the next one, opens it and joins;

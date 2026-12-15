@@ -182,7 +182,7 @@ func plantedFaults() []plantedFault {
 		}},
 		{"an open of no work limit makes an entry", func(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) (daemon.Table, []daemon.TableEffect) {
 			if _, named := l.Work(e.Open.WorkLimit); e.Kind == daemon.TableOpen && e.Open.Until == 0 && !named {
-				e.Open.WorkLimit = core.NoticeBound
+				e.Open.WorkLimit = core.DeliverBound
 			}
 			return daemon.StepTable(l, tab, e)
 		}},

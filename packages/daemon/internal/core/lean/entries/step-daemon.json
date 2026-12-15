@@ -234,6 +234,11 @@
       "test": "TestLean_workflow_opens_no_notice"
     },
     {
+      "name": "Daemon.workflow_no_notice_end",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_no_notice_end"
+    },
+    {
       "name": "Daemon.workflow_opens_no_notice_coverage",
       "module": "Cores.Daemon.WorkflowProofs",
       "test": "TestLean_workflow_opens_no_notice_coverage"

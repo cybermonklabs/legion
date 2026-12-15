@@ -190,9 +190,7 @@ theorem coreEffect_chain (l : Limits) (L : EffectID) (issue : String) (at_ : Tim
     (f : Workflow.Effect) (h : RChain L st) : RChain L (coreEffect l issue at_ st f) := by
   unfold coreEffect
   split
-  · split
-    · exact h
-    · exact give_chain l L st _ h
+  · exact give_chain l L st _ h
   · split
     · exact give_chain l L st _ h
     · split
@@ -611,5 +609,7 @@ info: 'Daemon.WorkflowWitness.workflow_effect_ids_coverage' depends on axioms: [
 info: 'Daemon.WorkflowWitness.workflow_acts_once_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms WorkflowWitness.workflow_acts_once_coverage
+/-- info: 'Daemon.coreEffect_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms coreEffect_chain
 
 end Daemon

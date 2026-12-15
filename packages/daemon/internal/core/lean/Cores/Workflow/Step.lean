@@ -314,14 +314,20 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) (round : Bool)
       st := (emit st e).2
   return (true, st)
 
-/-- Go's `returnPlace`: the place a fail of `t`'s step returns the work to, and whether the step runs
-again itself: `returnTo` where the report names a step; else the first step before it of the type
-implementation (`returnTarget`); else the step itself, a return that counts a round. -/
+/-- Go's `failedFix`: the step `t` stands at is of the type implementation, so a failure there is a
+failed fix. -/
+def failedFix (t : Task) : Bool :=
+  (stepAt t t.«at»).1.implements
+
+/-- Go's `returnPlace`: the place a fail of `t`'s step returns the work to, and whether that return
+counts a round: `returnTo` where the report names a step, not counted; else the first step before it
+of the type implementation (`returnTarget`), counted where `t`'s own step is of that type (a failed
+fix, design row 5 of INFRA-3570); else the step itself, which runs again, counted. -/
 def returnPlace (t : Task) (returnTo : Int64) : Int64 × Bool :=
   if returnTo > 0 then (returnTo, false)
   else
     let target := returnTarget t
-    if target != 0 then (target, false) else (t.«at», true)
+    if target != 0 then (target, failedFix t) else (t.«at», true)
 
 /-- Go's `defectOf`: the defect a failure of `t`'s step records where no return can take its work
 back, and whether it is one: `t` implements nothing, its step attests, and either its run attests no
@@ -357,7 +363,7 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  let (target, again) := returnPlace t returnTo
+  let (target, counts) := returnPlace t returnTo
   if target == 0 then
     return st
   t := { t with wait := "" }
@@ -365,7 +371,7 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   let «from» := t.«at»
   t := { t with «at» := target, pass := t.pass + 1 }
   let mut tells : List Effect := []
-  if round || again then
+  if round || counts then
     let (counted, told) := countRound st.s t st.s.pullRequest «from»
     t := counted
     tells := told

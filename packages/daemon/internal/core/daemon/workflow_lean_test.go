@@ -160,9 +160,9 @@ var (
 )
 
 // wfLineOf is one of the lines a task runs, its claims the issue's: the default steps; a first step
-// that implements nothing, so its fail stops the task; one ending in the owner's acceptance; and two
+// that implements nothing, so its fail runs it again; one ending in the owner's acceptance; and two
 // steps of the type step, the first implementing half the time, so that the second's fail either
-// returns the work or stops the task and withdraws the first's task still owed.
+// returns the work to the first or runs the second again, the first's task still owed.
 func wfLineOf(r *rand.Rand, issue string) []workflow.LineStep {
 	claim := func(role string) string { return issue + "/" + role }
 	step := func(p workflow.Phase, role string, implements bool) workflow.LineStep {
@@ -478,8 +478,9 @@ func (g *wfGen) issue(key string) workflow.State {
 		}
 		s.Runs = append(s.Runs, runs...)
 		cur := runs[len(runs)-1]
-		// A first step that implements nothing gives a later fail no step to return to: the stop then
-		// withdraws this task, so it is kept owed there every time.
+		// A first step that implements nothing gives a later fail no step before it to return to: the
+		// fail then runs its own step again, which keeps the first place's task owed, so it is owed there
+		// every time.
 		if t.At > 1 && runs[0].Given && (!line[0].Implements || r.IntN(2) == 0) {
 			owe(runs[0])
 		}
@@ -488,7 +489,7 @@ func (g *wfGen) issue(key string) workflow.State {
 		}
 		switch r.IntN(10) {
 		case 0:
-			t.State, t.StoppedReason = workflow.TaskStopped, "the plan changed"
+			t.State = workflow.TaskHeld
 		case 1:
 			t.State = workflow.TaskPassed
 		}
@@ -695,9 +696,9 @@ func (g *wfGen) report(is workflow.State) workflow.Report {
 // reaches the table, each way a point event goes, and each event the route refuses or holds no part
 // for. A rule no seed reaches is a route the copy is not compared on.
 var wfRules = []string{
-	"open step makes its entry", "open notice makes no entry",
+	"open step makes its entry",
 	"close delivered ends its entry", "close advanced ends its entry", "close of no entry",
-	"moot entry_superseded ends its entry", "moot task_stopped ends its entry",
+	"moot entry_superseded ends its entry",
 	"table refuse_end", "table ask_point", "table owner_notice", "table controller_notice", "table outage_join",
 	"table outage_end",
 	"work point of a step obligation",
@@ -747,15 +748,11 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 				switch f.Kind {
 				case workflow.EffectOpen:
 					id, name = daemon.ID{Kind: f.Open.Kind, Subject: f.Open.Subject, Episode: f.Open.Episode}, "open "+f.Open.Kind
-					_, made := wfFind(after.Table, id)
-					switch {
-					case made:
+					if _, made := wfFind(after.Table, id); made {
 						seen[name+" makes its entry"] = true
 						if e.Workflow.Kind == workflow.EventPullRequest {
 							seen["pull request event whose open makes its entry"] = true
 						}
-					case f.Open.Kind == workflow.ObligationNotice:
-						seen["open notice makes no entry"] = true
 					}
 					continue
 				case workflow.EffectClose:
@@ -866,7 +863,7 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 		witness(before, e, after, effects)
 	}
 	for name, run := range map[string]func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent){
-		"the planted faults' run": wfFaultRun, "a fail that stops its task": wfStopRun,
+		"the planted faults' run": wfFaultRun, "a fail with no step before it runs again": wfRunAgainRun,
 		"busy start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(false) },
 		"free start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(true) },
 	} {
@@ -956,10 +953,11 @@ func wfFaultRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) 
 	}
 }
 
-// wfStopRun is an auditor's fail at the second of two steps neither of which implements, with the
-// first step's task still owed and its obligation in the table: the fail stops the task, and the
-// stop withdraws that task, whose obligation then leaves the table.
-func wfStopRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
+// wfRunAgainRun is an auditor's fail at the second of two steps neither of which implements, with
+// the first step's task still owed and its obligation in the table: the fail has no step of the type
+// implementation before it, so the auditor's step runs again, which supersedes only its own place's
+// task, and the first step's obligation stays in the table.
+func wfRunAgainRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
 	l := daemon.DefaultLimits()
 	issue := wfAt(2, []workflow.LineStep{{Phase: workflow.StepPhase, Role: "builder", Claim: wfClaim("builder")},
 		{Phase: workflow.StepPhase, Role: "auditor", Claim: wfClaim("auditor")}})

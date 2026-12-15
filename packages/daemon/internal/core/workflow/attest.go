@@ -557,10 +557,11 @@ func attestationReport(task string, inputs, failed []string, fails bool) ([]stri
 
 // lateReviewReport says whether r is the first report of the reviewer's run of t whose request for
 // changes already returned t's inputs (intake.LateAttestationReport): t waits for attestation at
-// that step, its row is not completed, and r is at the head the request was made at.
+// that step, the run and the row are t's own (another task's never make a report on t late), its
+// row is not completed, and r is at the head the request was made at.
 func lateReviewReport(s State, t Task, row Row, entry Run, r Report) bool {
-	return s.Attests && !implements(t) && entry.Role == Reviewer && entry.Place == t.At && entry.Given && isStepPlace(t, t.At) &&
-		t.Wait == WaitAttestation && row.Place == t.At && row.Completed == 0 &&
+	return s.Attests && !implements(t) && entry.Role == Reviewer && entry.Task == t.ID && entry.Place == t.At && entry.Given &&
+		isStepPlace(t, t.At) && t.Wait == WaitAttestation && row.Task == t.ID && row.Place == t.At && row.Completed == 0 &&
 		row.Decision.State == DecisionChangesRequested && row.Decision.Head == r.Commit && r.Commit != ""
 }
 

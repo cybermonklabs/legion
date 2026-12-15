@@ -26,9 +26,9 @@ theorem drop_fst (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
 
 theorem drop_created : WorkflowCreated dropController := by
   intro l s e
-  obtain ⟨c1, c2, c3, c4, c5, c6⟩ := workflow_obligation_created l s e
+  obtain ⟨c1, c2, c3, c4, c5⟩ := workflow_obligation_created l s e
   rw [drop_fst]
-  refine ⟨fun f hf => c1 f (mem_drop hf), c2, ?_, c4, fun f hf => c5 f (mem_drop hf), c6⟩
+  refine ⟨fun f hf => c1 f (mem_drop hf), c2, ?_, c4, fun f hf => c5 f (mem_drop hf)⟩
   intro hinv id x hx hn
   obtain ⟨hm, ha⟩ := c3 hinv id x hx hn
   refine ⟨hm, fun p hp => ?_⟩
@@ -132,6 +132,8 @@ theorem drop_rejected_ids : ¬ WorkflowEffectIds dropController := by
   revert this
   decide
 
+/-- info: 'AcceptDaemon.ControllerUnfaulted.drop_created' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms drop_created
 /-- info: 'AcceptDaemon.ControllerUnfaulted.drop_satisfies_others' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms drop_satisfies_others
 /-- info: 'AcceptDaemon.ControllerUnfaulted.drop_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/

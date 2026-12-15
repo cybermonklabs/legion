@@ -12,9 +12,9 @@ own, the input's less that task's.
 `busyReview2`), and `b`'s reviewer's row approves the pull request's head. `broken` is `Workflow.step` except on one
 input: `b`'s reviewer's valid passing report, which moves `b` on and enters its testing step as the copy does, and then
 empties `agentWaiters`, emitting no `moot`. `refutes` shows `ValidReportAdvances` rejects it from `EntryOutput`'s waits
-conjunct alone; it still satisfies every C5 statement of the entry (`satisfies_c5`). After the copy's step `a`'s held
-start starts at its work point (`close`, then `owe_task`); after `broken` the same work point does nothing
-(`held_start_lost`).
+conjunct alone; `rejected_c5` shows C5 rejects it too, by `HeldStartsKept` (`C5Starts.lean`), one of the statements of
+`Transport.AllC5`. After the copy's step `a`'s held start starts at its work point (`close`, then `owe_task`); after
+`broken` the same work point does nothing (`held_start_lost`).
 -/
 
 namespace AccWf.EntryForgetsHeldStart
@@ -65,17 +65,11 @@ theorem refutes : ¬ ValidReportAdvances broken := by
     (by decide +kernel)
   exact absurd hE.2.2 (by decide +kernel)
 
-theorem satisfies_c5 : Transport.AllC5 broken := by
-  refine Transport.c5_of_report_state broken (fun s e hk => broken_other fun h => hk (by rw [h.2]; rfl))
-    (fun s e => ?_) (fun s e => ?_) (fun s e ha => broken_other fun h => ?_)
-  · by_cases h : s = s0 ∧ e = e0
-    · simp only [broken, h, and_self, ↓reduceIte]
-    · rw [broken_other h]
-  · by_cases h : s = s0 ∧ e = e0
-    · simp only [broken, h, and_self, ↓reduceIte]
-    · rw [broken_other h]
-  · obtain ⟨rfl, rfl⟩ := h
-    exact case_facts.2.2.2.1 ha
+theorem rejected_c5 : ¬ Transport.AllC5 broken := by
+  intro h
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hkept, -, -⟩ := h
+  exact not_heldStartsKept_of_empties (s := s0) (e := e0) (by simp only [broken, and_self, ↓reduceIte])
+    (by unfold EndsStart; decide +kernel) hkept
 
 /-- The work point of `a`'s held start, after `b`'s report. -/
 def startPointA : Event := NewWorkPoint 400 "start" "L-7/a/4/reviewer/agent-wait" 1
@@ -91,7 +85,7 @@ theorem held_start_lost :
 
 #print axioms case_facts
 #print axioms refutes
-#print axioms satisfies_c5
+#print axioms rejected_c5
 #print axioms held_start_lost
 
 end AccWf.EntryForgetsHeldStart
