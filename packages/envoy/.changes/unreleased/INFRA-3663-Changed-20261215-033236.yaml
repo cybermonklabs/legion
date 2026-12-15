@@ -6,7 +6,9 @@ body: |-
   After a push imports an architecture source at the commit it named, the periodic pass
   skips that source for up to an hour. A later push ends the skip as soon as Dispatch
   receives it, even if its import never runs, and a push Dispatch could not record is
-  delivered again. Manual refresh still runs immediately.
+  delivered again. Manual refresh still runs immediately. The Architecture page keeps such
+  a source trusted while the periodic pass runs, and marks it stale ten minutes after the
+  last pass once the pass stops.
 time: 2026-12-15T03:32:36Z
 custom:
   Issue: INFRA-3663

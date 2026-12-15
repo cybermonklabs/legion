@@ -46,16 +46,18 @@ type pushedSource struct {
 // disabled source is not imported, as the five-minute import does not import it.
 //
 // Before it starts anything, Pushed records the push on each such source's row, in one
-// transaction that takes their row locks in project and id order: it clears the push's cover
-// (push_synced_at, ListEnabled), so the import pass of any process imports the source again until
-// an import of it covers this push, and it records after as pushed_commit when it is a full commit
-// SHA, and none otherwise, so only an import that reads that head may cover the source again (touch,
-// project). The write moves the row's version, so an import that loaded the row before the push
-// records nothing and starts again from its load (errSuperseded): an import that read the branch
-// before the push cannot cover it. A push this process then drops, at Close or when Close stops
-// its worker, so leaves the source to the next pass. A failure of that write is the error, and no
-// push is recorded or started then: the caller, the delivery intake, hands the push back to be
-// delivered again rather than acknowledge a push no row records.
+// transaction that takes their row locks in project and id order. It clears the push's cover
+// (push_synced_at, ListEnabled) and the import pass's stamp of it (cover_checked_at), so the import
+// pass of any process imports the source again until an import of it covers this push, and the
+// architecture tree trusts the source as of its last read until then (TreeSourceColumns). It
+// records after as pushed_commit when it is a full commit SHA, and none otherwise, so only an
+// import that reads that head may cover the source again (touch, project). The write moves the
+// row's version, so an import that loaded the row before the push records nothing and starts again
+// from its load (errSuperseded): an import that read the branch before the push cannot cover it. A
+// push this process then drops, at Close or when Close stops its worker, so leaves the source to
+// the next pass. A failure of that write is the error, and no push is recorded or started then:
+// the caller, the delivery intake, hands the push back to be delivered again rather than
+// acknowledge a push no row records.
 //
 // Pushed then records the push against each such source and returns without waiting for an
 // import. The source's push worker, started when none runs, joins or starts an import whose head
@@ -87,7 +89,8 @@ func (i *Importer) Pushed(ctx context.Context, repo, branch, after string) error
 				for update
 			)
 			update architecture_sources s
-			set push_synced_at = null, pushed_commit = case when $3::text ~ '^[0-9a-f]{40}$' then $3::text end
+			set push_synced_at = null, cover_checked_at = null,
+			    pushed_commit = case when $3::text ~ '^[0-9a-f]{40}$' then $3::text end
 			from pushed
 			where s.project_key = pushed.project_key and s.id = pushed.id
 			returning s.project_key, s.repo
