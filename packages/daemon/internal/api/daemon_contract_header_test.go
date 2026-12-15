@@ -69,8 +69,8 @@ type routeAnswer struct {
 	id      AnswerID
 }
 
-// answersWritten is every such pair the tests of this package have made. Every write goes
-// through writeAnswerFrom, which tells answerWritten (shaping.go), and the hook is set here for
+// answersWritten is every such pair the tests of this package have made. Every write tells
+// answerWritten through noteWritten (shaping.go), and the hook is set here for
 // the whole run: a route's own tests drive it to its success body, which no case of this file
 // could reach on its own, and the pairs they make are read once the run ends
 // (routeAnswerProblems, called by TestMain).

@@ -307,11 +307,9 @@ type outbox struct {
 	// (endUndelivered), so the test can make something come in between. nil runs nothing, and no
 	// production path sets it.
 	beforeUndeliveredEnd func(record.OutboxRow)
-	// stateRan is closed, and a new one made, each time a run of a state row has settled
-	// (settle, stateLaneRan), which an answer to a snapshot request waits on while its body's
-	// state rows are unpublished (awaitStateLane); stateMu guards it. nil until a waiter asks.
-	stateMu  sync.Mutex
-	stateRan chan struct{}
+	// stateWake wakes the waits for the project's state lane each time a run of a state row has
+	// settled (outbox_state_lane.go).
+	stateWake stateLaneWake
 	// The lane registry (outbox_lanes.go). mu guards running, laneCtx and lanes; running is true
 	// between Run's start and its stop, laneCtx is Run's context, which every lane runs under, and
 	// lanes is each live lane by its key. wg counts the lane goroutines, so Run returns only once
@@ -541,8 +539,8 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // follow-up but a notice of a pod no path can read's end on the record of that read
 // (messageRefused, refusedNoReaderEnd), and anything else is finished. A row whose finish or retry
 // fails is logged and left leased: its lease expires and the row is due again, so one row's failed
-// transaction never stops the rows after it. Once a state row's settle has run, an answer that
-// waits for the state lane reads it again (stateLaneRan).
+// transaction never stops the rows after it. Once a state row's settle has run, each wait for the
+// state lane reads it again (stateLaneRan).
 //
 // A run's error is a far side's text, which can carry a relayed command's whole stderr. Every
 // line about it carries it as the row keeps it (storetext.FarSideError, record.Store.RetryOutbox),
@@ -3901,60 +3899,6 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 		return fmt.Errorf("finish the state events %d-%d of %s once published: %w", message.FirstSeq, message.Seq, project, err)
 	}
 	return nil
-}
-
-// awaitStateLane returns once the project's state lane has published, or dropped as refused, every
-// state row at or below seq (record.Store.StateUnpublished), telling waits the lowest row still
-// unpublished once, where it has to wait at all. It reads the outbox again each time a state row's
-// run settles (stateLaneRan), not on a timer: only a settle moves the lane, and it takes the
-// channel before each read, so a settle that commits after the read still wakes it. A ctx that
-// ends first is an error naming the lowest row still unpublished.
-func (r *outbox) awaitStateLane(ctx context.Context, seq int64, waits func(unpublished int64)) error {
-	for first := true; ; first = false {
-		ran := r.stateLaneRuns()
-		var lowest int64
-		var unpublished bool
-		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			lowest, unpublished, err = r.records.StateUnpublished(ctx, tx, r.dispatchProject)
-			return err
-		}); err != nil {
-			return fmt.Errorf("read the state lane of %s: %w", r.dispatchProject, err)
-		}
-		if !unpublished || lowest > seq {
-			return nil
-		}
-		if first {
-			waits(lowest)
-		}
-		select {
-		case <-ran:
-		case <-ctx.Done():
-			return fmt.Errorf("the state lane has not published state row %d, at or below sequence %d: %w", lowest, seq, ctx.Err())
-		}
-	}
-}
-
-// stateLaneRuns is a channel closed at the first settle of a state row after this call
-// (stateLaneRan).
-func (r *outbox) stateLaneRuns() <-chan struct{} {
-	r.stateMu.Lock()
-	defer r.stateMu.Unlock()
-	if r.stateRan == nil {
-		r.stateRan = make(chan struct{})
-	}
-	return r.stateRan
-}
-
-// stateLaneRan wakes every answer waiting for the state lane (awaitStateLane): a state row's run
-// has settled, published, dropped or put back on its backoff.
-func (r *outbox) stateLaneRan() {
-	r.stateMu.Lock()
-	defer r.stateMu.Unlock()
-	if r.stateRan != nil {
-		close(r.stateRan)
-		r.stateRan = nil
-	}
 }
 
 // startRetry is the retry a start row asks of a failed or retired claim (supervise.RequestRetry):

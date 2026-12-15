@@ -222,19 +222,23 @@ const listedAuthReads: readonly string[] = shotList.auth;
  *  `/auth/logout`), and the OpenAPI document names none of them. */
 const AUTH_PREFIX = "/auth/";
 
-/** The route table's GET routes, as the committed OpenAPI document names them. Two Go tests hold
- *  that document to the table: TestOpenAPIDocumentHasOneOperationPerMountedRoute and
+/** The route table's GET routes, as the committed OpenAPI documents name them: the `/api/v1`
+ *  document and the `/api/v2` one, since a page reads routes of both. Two Go tests hold each
+ *  document to the table: TestOpenAPIDocumentHasOneOperationPerMountedRoute and
  *  TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites (packages/envoy/internal/dispatch/api/
  *  openapi_test.go), so a route the server mounts is a route here. */
-const OPENAPI_FILE = new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url);
-const getRoutes: readonly (readonly string[])[] = Object.entries(
-  plainObject(plainObject(JSON.parse(readFileSync(OPENAPI_FILE, "utf8")))?.paths) ?? {}
-)
-  .filter(([, item]) => plainObject(item)?.get !== undefined)
-  .map(([route]) => route.split("/"));
+const OPENAPI_FILES = [
+  new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url),
+  new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
+];
+const getRoutes: readonly (readonly string[])[] = OPENAPI_FILES.flatMap((file) =>
+  Object.entries(plainObject(plainObject(JSON.parse(readFileSync(file, "utf8")))?.paths) ?? {})
+    .filter(([, item]) => plainObject(item)?.get !== undefined)
+    .map(([route]) => route.split("/"))
+);
 if (getRoutes.length === 0) {
   throw new Error(
-    `${OPENAPI_FILE.pathname} names no GET route: every read would be one of no route`
+    `${OPENAPI_FILES.map((file) => file.pathname).join(" and ")} name no GET route: every read would be one of no route`
   );
 }
 

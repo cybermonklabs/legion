@@ -1,8 +1,10 @@
 // settings_legion.go serves a project's typed Legion daemon address, a named sub-resource of the
 // project it serves: GET, PUT and DELETE /api/v1/projects/{key}/legion/daemon, served at the same
 // path under /api/v2 too, as every row marked OfINFRA979 is.
-// No route lists every project's daemon: the Legion routes permit one cross-project read, and
-// this is not it, so a page that shows every daemon reads each project's.
+// No route lists every project's daemon: the Legion routes permit one cross-project read, GET
+// /api/v2/legion/admission-blocks, and this is not it, so a page that shows every daemon reads
+// each project's, and learns from that one of each project whose daemon Dispatch reads with no
+// typed address, which GET answers null for.
 //
 // Dispatch records a project from its daemon's first good answer to a snapshot request over the
 // bus, with no address (internal/dispatch/legion, ReadSourceOf), so the routes are an override:

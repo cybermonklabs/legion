@@ -7,13 +7,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/subjectforms"
 )
 
 // PublishedControllerNoticeRetention is how long the daemon keeps a controller notice it
-// published (published_controller_notices): Envoy's stream keeps a
-// message 72 hours (contracts.DeliveryDuplicateWindow, the stream's max age), so no delivery that
-// names a notice's key reaches the controller after its row is gone.
-const PublishedControllerNoticeRetention = 72 * time.Hour
+// published (published_controller_notices): the age of a message on Envoy's stream, so no delivery
+// that names a notice's key reaches the controller after its row is gone.
+const PublishedControllerNoticeRetention = subjectforms.DeliveryDuplicateWindow
 
 // PublishedNotice is one controller notice as the daemon published it: the issue its outbox row
 // was of, the project key for a notice of no one issue, and the payload the publish carried.

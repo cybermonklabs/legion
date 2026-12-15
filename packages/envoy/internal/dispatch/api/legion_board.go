@@ -579,9 +579,10 @@ type legionBoardIssue struct {
 	priorityFrom     *string
 }
 
-// readLegionBoard reads one project's board as of now. A project Dispatch reads no daemon of, one
-// with no address that no good snapshot read recorded (legion.ReadSourceOf), is legion's
-// ErrNoSettings, which the route answers 404 and the live hub refuses the subscription with.
+// readLegionBoard reads one project's board as of now. A project Dispatch reads no daemon of
+// (legion.ReadsDaemonOf), one with no address of whose daemon no good snapshot read has been
+// recorded since it was created or since a delete forgot its daemon, is legion's ErrNoSettings,
+// which the route answers 404 and the live hub refuses the subscription with.
 //
 // The stored facts are those of every open issue and of every issue the board shows, and of no
 // other (R22): the issue of each card and every issue of a tree a card stands in. They are two

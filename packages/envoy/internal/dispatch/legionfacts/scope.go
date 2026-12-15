@@ -42,7 +42,7 @@ type projectStanding struct {
 // legionProjects is every project this loop computes, by key, each with its standing on this
 // pass, and the moment the roll row holds after this page: now where the page finds a roll, and
 // rollAt, the moment the page read from it, otherwise. A project is one of them once Dispatch reads
-// a Legion daemon of it (legion.ReadSourceOf: its row of legion_settings, typed or retired, or a
+// a Legion daemon of it (legion.ReadsDaemonOf: its row of legion_settings, typed or retired, or a
 // cursor a good snapshot read of its daemon recorded), once Dispatch has recorded that daemon's
 // state (its observations) or once it holds a stored row. The read source is enough on its own: a
 // daemon whose state Dispatch has never recorded is still a daemon working the project, whose
@@ -250,10 +250,11 @@ func legionProjects(ctx context.Context, q store.Queryer, self process, now, rol
 // index range as the only cheap plan. The `order by` column is there solely for that plan choice
 // and never affects the boolean answer. Each probe is a scalar subquery rather than `exists`
 // because Postgres's simplify_EXISTS_query strips `order by` and `limit` inside `exists`.
-// Only the `legion_observations` and `issue_facts` probes are ordered: the daemon probe reads
-// `legion_settings` and `legion_event_cursors`, each keyed by `project` alone, so each answers at
-// most one row through its primary key. It reads the cursor only for a project with no setting
-// (coalesce stops at its first answer), by the rule legion.SnapshotRecordedCursor writes once.
+// Only the `legion_observations` and `issue_facts` probes are ordered: the daemon probe is
+// legion.ReadsDaemonOf, the one condition every reader of what the intake records decides
+// membership by, whose two scalar subqueries read `legion_settings` and `legion_event_cursors`,
+// each keyed by `project` alone, so each answers at most one row through its primary key, and
+// read the cursor only for a project with no setting.
 //
 // `offset 0` keeps the planner from pulling the lateral subquery up into the outer query, which
 // would copy `held.stored` into both the select list (`held.stored is null`) and the `where`
@@ -265,7 +266,7 @@ func legionProjects(ctx context.Context, q store.Queryer, self process, now, rol
 // An unordered `lateral (... limit 1)` probe gets the same sequential scan, for the same
 // fast-start costing reason. TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex holds the
 // plan.
-const legionProjectsQuery = `
+var legionProjectsQuery = `
 select project.key,
        mark.project_key is null,
        mark.computed_build is not distinct from $1,
@@ -277,8 +278,7 @@ select project.key,
 from projects project
 left join issue_facts_computed mark on mark.project_key = project.key
 cross join lateral (
-  select coalesce((select true from legion_settings s where s.project = project.key),
-                  (select true from legion_event_cursors c where c.project = project.key and ` + legion.SnapshotRecordedCursor + `)) as daemon,
+  select ` + legion.ReadsDaemonOf("project.key") + ` as daemon,
          (select true from legion_observations o where o.project = project.key order by o.observed_at limit 1) as observed,
          (select true from issue_facts f where f.project_key = project.key order by f.issue_key limit 1) as stored
   offset 0) held

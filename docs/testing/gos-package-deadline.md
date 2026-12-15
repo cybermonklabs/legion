@@ -22,7 +22,7 @@ while its tests waited on the real clock, the whole package used 2 % of one core
 So a test here waits on an event or on a fake clock, but for the few waits through a span of real time named below, and the tests run beside each other, `storetest.DefaultParallel` of them at once (the package's `TestMain` calls `storetest.SetDefaultParallel`).
 
 The intake reads `internal/clock`'s clock (`Intake.clock`, `clock.Real()` in production), and the rig (`intakeRig`) hands each intake it starts a `clocktest.Held()` fake (`intakeClock`), whose timers fire only when the test moves it.
-A hand-back the intake makes is armed on that fake (`Intake.handBackAfter`, the rig's `park`), and so is a deferred starting point (`startLater`) and each bound of the wait for a cut read's late answer (`Intake.awaitLate`), so each ends at a move of the clock, never by itself.
+A hand-back the intake makes is armed on that fake (`Intake.handBackAfter`, the rig's `park`), and so is a deferred starting point (`startLater`) and each bound of a whole read's snapshot wait, the accept bound and the transfer bound, in a fetch (`fetchSnapshot`) and in the wait for a cut read's late answer (`Intake.awaitLate`) alike (`Intake.awaitAnswer`), so each ends at a move of the clock, never by itself.
 The fake's moment is the wall clock plus the moves made on it, so a due time is a lower bound:
 wall time brings each deadline nearer while the test runs, and once wall time has made a deadline due, the next move of any size fires it, a `rig.runUntil` move of 0 included.
 A stalled read moves the intake's clock on by `RequestTimeout` and then ends at once with no answer (`fakeDaemon.stalls`), so it fails at its stall.
@@ -60,14 +60,10 @@ These waits pass a span of real time, and stay:
 
 - `TestABurstOfMessagesThatCallForReadsMakesOneReadAMinute`'s daemon answers each read 200 ms late in real time (`fakeDaemon.slows`).
 
-- A whole read's snapshot bounds are timers on the wall clock, not on the intake's clock (`fetchSnapshot`: `context.WithTimeout` for the accept bound, `time.NewTimer` for the transfer bound), so a read of a daemon that answers no snapshot request waits its accept bound out in real time before it reads the address, and a read whose answer begins and never ends waits its transfer bound out.
-  The rig's intakes take `rigAcceptBound`, 20 ms, and production's transfer bound, unless the test sets its own (`intakeRig.acceptBound`, `intakeRig.transferBound`).
-  A test whose daemon answers some requests and not others sets a longer accept bound, so an answer that comes begins within it on a loaded machine, and each read in it of a daemon that answers none waits that bound in real time:
-  3 s at the reads of a daemon that answers no request in `TestAMessageWhoseSnapshotNoDaemonAcceptsIsLoggedWithItsProjectAndReason`, `TestABootOfAProjectWithATypedAddressReadsItOnce`, `TestATakeOverReadsEachProjectWithATypedAddressOnce`, `TestABusAnswerRetiresTheAddressAndKeepsTheCursor` and `TestAnAddressReadThatStartsBehindAFullRunnerIsCutAsItRegisters` (`read_source_test.go`), and in `TestADeferredCrossBaselineSnapshotRetriesInOrderAndRetiresTheAddress` (`fill_test.go`);
-  3 s for each bound in `TestTheReadSourceStateTable`, whose rows S2, S5 and S9 wait the accept bound out and S6 the transfer bound;
-  300 ms (`short`) in `TestTheSnapshotWireTable`, whose rows of no part 0 and of a late part wait the accept bound out and whose row of no last part waits the transfer bound;
-  and `readRuleAcceptBound`, 1 s, at each read of a daemon that answers no request in a read rule seed that turns sources on.
-  A test that sets 20 s waits it out only where an answer it expects does not come, which fails the test.
+A whole read's snapshot bounds are deadlines on the intake's clock, so no test waits one out in real time.
+The rig's intakes take `rigAcceptBound`, 1 ms, and production's transfer bound, unless the test sets its own (`intakeRig.acceptBound`, `intakeRig.transferBound`).
+The rig passes the accept bound of a request no daemon answers at a move of its clock (`passDeclined`), once every other request's answer has begun, so no answer on its way loses its read; a test passes a transfer bound it means to pass with `passSpan`.
+While a declined request waits for another request's answer to begin, `passDeclined` polls every 5 ms, since the intake signals nothing as an answer begins.
 
 Every other bounded wait here whose end fails the test (`rig.waitFor`, the deadline of a `rig.runUntil` whose false the test fails on, a `testwait.Holds` before a check) ends at its condition, and its bound is the moment the test fails.
 

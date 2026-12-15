@@ -95,7 +95,7 @@ const server = Bun.serve({
     if (recordedRoutes.test(path)) {
       return new Response(
         `${path} is the server's to answer and this one answers no API route. A row's own ` +
-          "recording answers `/api/v1/**`, `/api/github/**` and `/auth/whoami` through " +
+          "recording answers `/api/v1/**`, `/api/v2/**`, `/api/github/**` and `/auth/whoami` through " +
           "`routeFromHAR`, so a request for one of those that reaches here is one no fixture " +
           "caught: the row's fixture was not installed, or it was installed after the request " +
           "was made. Every other path under `/api` or `/auth` no recording answers at all, and " +

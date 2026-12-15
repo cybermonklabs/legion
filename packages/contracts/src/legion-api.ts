@@ -2148,7 +2148,13 @@ const legionObservedIssue = z.object({
  * A request that names no `view` gets the full state, and so does one whose `view` is anything but
  * one `observed` value, `observed` twice included; the daemon logs a warning for the latter at most
  * once a minute, whoever asks, because a later version may refuse such a request (`stateViewOf`
- * and `otherViewWarnings`, `packages/daemon/internal/api/state_route.go`). */
+ * and `otherViewWarnings`, `packages/daemon/internal/api/state_route.go`).
+ * A daemon of the state-snapshot entry (20261211230120) answers the view only once its state lane
+ * has published, or dropped as refused, every state event at or below the body's
+ * `daemon.stateSeq`, so a reader that records the body at that sequence meets no later message of
+ * a move the body covers. Where the lane has not done so within 30 s of the request, it answers
+ * 503 with a `Retry-After` of 30 and a refusal `{error}` naming the event the lane holds
+ * (`observedLaneSettled`); Dispatch fails that read and owes it again. */
 export const LegionObservedStateResponse = z.object({
   daemon: daemonInfo,
   settings: legionSettings,
@@ -2347,8 +2353,9 @@ const legionStateSnapshotAccept = z.strictObject({
  * compression, which a reader can refuse before it collects a part, and `seq` the body's
  * `daemon.stateSeq`: every state event at or below it is in the body, and every event above it
  * follows on the state lane. The daemon publishes the body parts only once its state lane has
- * published every state event at or below `seq`. Every body part carries the same `parts`, `bytes`
- * and `seq`. */
+ * published, or dropped as refused, every state event at or below `seq`: an event the listener
+ * refused for good never reaches the stream, and the reader's next whole read covers the gap it
+ * leaves. Every body part carries the same `parts`, `bytes` and `seq`. */
 const legionStateSnapshotBody = z
   .strictObject({
     requestId: legionStateRequestId,

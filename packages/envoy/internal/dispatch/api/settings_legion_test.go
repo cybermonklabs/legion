@@ -213,18 +213,19 @@ func seedFollowedAddress(t *testing.T, database *store.Store, project, stateURL 
 }
 
 // retireLegionAddress retires project's typed address as its daemon's first good snapshot answer
-// does (legion's recordWhole): the row stays, with retired_at set.
+// does (legion's retireAddress): the row stays, with retired_at and retired_updated_at set, the
+// latter to the updated_at of the row it retired.
 func retireLegionAddress(t *testing.T, database *store.Store, project string) {
 	t.Helper()
-	legionExec(t, database, `update legion_settings set retired_at = now() where project = $1 and retired_at is null`, project)
+	legionExec(t, database, `update legion_settings set retired_at = now(), retired_updated_at = updated_at where project = $1 and retired_at is null`, project)
 }
 
 // TestAGetOfARetiredAddressAnswersNull: once its daemon's first good snapshot answer retired a
 // project's typed address, the setting's GET answers null in both versions, as it answers a
 // project that names none, while a project whose address is still typed answers it. Two builds
 // serve one database while a release rolls, and the release before this one writes a setting by
-// moving its URL and updated_at alone, naming no retired_at: its write onto a retired address
-// types the address again, so the GET answers it.
+// moving its URL and updated_at alone, naming no retirement column: its write onto a retired
+// address types the address again, so the GET answers it.
 func TestAGetOfARetiredAddressAnswersNull(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -252,7 +253,7 @@ func TestAGetOfARetiredAddressAnswersNull(t *testing.T) {
 
 // TestAPutOnARetiredAddressWritesItAgain: a PUT names an address for a daemon whose release does
 // not answer the snapshot request. Onto a retired address it writes that address again, typed:
-// retired_at is cleared and the GET answers it. A PUT of the retired address itself keeps the
+// the retirement is cleared and the GET answers it. A PUT of the retired address itself keeps the
 // cursor where it stands, its sequence and store, and owes the read of the address. A PUT of
 // another URL onto a retired address, and a PUT of an address onto a project recorded from a
 // snapshot, write another URL than the cursor follows, and reset the cursor as such a write does:
@@ -285,7 +286,7 @@ func TestAPutOnARetiredAddressWritesItAgain(t *testing.T) {
 		}
 		setting, err := legion.GetSettings(t.Context(), database.Pool, project)
 		if err != nil || setting.RetiredAt != nil {
-			t.Errorf("%s's setting after the PUT is %+v (%v), want it typed, with no retired_at", project, setting, err)
+			t.Errorf("%s's setting after the PUT is %+v (%v), want it typed, with no retirement", project, setting, err)
 		}
 	}
 

@@ -998,7 +998,7 @@ func TestACallTheStopDroppedIsCalledAgainOnceTheSameIntakeTakesTheDurableOverAga
 	// read as a typed one is: a typed address would have the take-over below call for an address
 	// read too (ReadReasonAddress), whose call, deferred to the minute's end where 12's call made the
 	// read first, could make the read after the minute in 13's place.
-	if _, err := rig.database.Pool.Exec(context.Background(), `update legion_settings set retired_at = now() where project = 'INFRA'`); err != nil {
+	if _, err := rig.database.Pool.Exec(context.Background(), `update legion_settings set retired_at = now(), retired_updated_at = updated_at where project = 'INFRA'`); err != nil {
 		t.Fatalf("retire INFRA's address: %v", err)
 	}
 	letFirst, _ := holdTwoMessages(t, rig)

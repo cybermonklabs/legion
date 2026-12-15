@@ -9,22 +9,25 @@
   and it keeps every move of a project more than 16 of whose messages passed the most it keeps waiting on the project's runner, both for a project whose typed address a held snapshot read retires and for one it records over the bus (k6).
   Two more stages are the implementer's evidence: a Dispatch of the base commit takes a snapshot part without losing a move, and reads an address this release retired after a rollback.
   `--negative-controls` runs each check's negative control in place of the checks.
-  No GitHub, no cluster, no Docker
+  `--address-fallback` runs, in place of the checks, the two tests of the address read Dispatch makes where no daemon accepts its snapshot request: the listener of TESTR's daemon cut while its state lane holds three moves, and its control with the listener reachable.
+  No cluster and no Docker; GitHub only for the merge base, where `--base-commit` names none
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/legion-state-snapshot.sh [--base-commit <rev>]     # → "legion state snapshot e2e: PASS in <n>s", exit 0
 LEGION_TEST_PG_DSN=… \
   bash scripts/e2e/legion-state-snapshot.sh [--base-commit <rev>] --negative-controls     # → "legion state snapshot negative controls e2e: PASS in <n>s", exit 0
+LEGION_TEST_PG_DSN=… \
+  bash scripts/e2e/legion-state-snapshot.sh [--base-commit <rev>] --address-fallback     # → "legion state snapshot address fallback e2e: PASS in <n>s", exit 0
 ```
 
-It runs on any Linux host with `go`, `git`, `tar`, `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)).
+It runs on any Linux host with `go`, `git`, `tar`, `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)), and `curl` and `jq` where `--base-commit` names no commit.
 `LEGION_TEST_PG_DSN` is required, and its host must be loopback: every Dispatch and every daemon of the run gets a database of its own on that server, dropped on exit, so the DSN's role must be allowed to create and drop databases and the server must offer `pgvector`.
 The script starts no database, and the broker is the run's own, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
 It is a live proof that no CI job runs: run it alone, with nothing else compiling, since it builds the six programs below and the fixture-bucket helper, then runs three Dispatch processes in turn, two listeners and up to three daemons.
 
-`--base-commit <rev>` names the commit the base programs are built from.
-Without it the script fetches `main` by name (`jj git fetch --branch main` in a jj checkout with `jj` on PATH, `git fetch origin main` otherwise) and takes `git merge-base HEAD origin/main`; either way its `base-commit` check prints the commit it used.
+`--base-commit <rev>` names the commit the base programs are built from: a commit of this checkout, or a full SHA the script fetches from origin where the checkout lacks it; any other `<rev>`, and an empty one, is refused with exit 2.
+Without it the script reads the merge base of `HEAD` with `main` from GitHub's anonymous compare through [`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh), and fetches that commit where the checkout lacks it, as [`broker-boot-recovery.sh`](./broker-boot-recovery.md#broker-boot-recoverysh) does, so a `HEAD` GitHub does not hold needs `--base-commit`; either way its `base-commit` check prints the commit it used.
 Its `builds` check takes that commit's tree with `git archive` into a directory of the run's own under `TMPDIR`, removed on any exit, lays this checkout's driver file over it, as [`hook-prompt-two-builds.sh`](./hook-prompt-two-builds.md#hook-prompt-two-buildssh)'s `--legacy-case` lays its tests, and builds, one at a time: `envoy-dispatch` and the listener of this checkout, the driver of this checkout ([`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s `build_daemon_driver`), and `envoy-dispatch`, the listener and the driver of the base tree.
 Before either listener starts, the driver builds and runs `fixturebuckets` from this checkout through `testbuild.ProvisionFixtureBuckets`: no listener creates the buckets it copies, so the run provisions its own NATS server first.
 Every build runs with `GOFLAGS='-p=2 -trimpath'`, so the base tree's packages this checkout did not change come from the build cache.
@@ -34,15 +37,16 @@ The script requires a unique exact match for that branch and its preceding ackno
 The binary is **base commit plus a log-only probe**: no acknowledgement, read, threshold, retry or state-update logic changes, and the existing rate-limited log stays unchanged.
 The working checkout's product source is never patched.
 The evidence directory retains the base SHA (`base-sha.txt`), exact applied diagnostic diff (`base-log-only-probe.patch`) and actual Dispatch build command, including `GOFLAGS` (`base-build-command.txt`), after the archived tree is deleted.
-The run around the driver is [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s, made in a subshell and handed the driver the `builds` check built; the script then reads the driver's `proof.log` for each subtest's own result in its `results` check.
+The run around the driver is [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s, made in a subshell and handed the driver the `builds` check built, once for each test the mode runs; the script then reads each driver's `proof.log` for each subtest's own result in its `results` check.
+The script's own exit goes through that file's `cleanup` too, which removes the builds and prints the script's last line.
 
 | check | what it holds |
 | :--- | :--- |
 | `prerequisites` | the tools above on PATH, a missing one failing with exit 1, and `LEGION_TEST_PG_DSN` set and loopback, an unset or non-loopback DSN refused with exit 2 |
 | `base-commit` | the base commit, given or computed, names a commit of this repository |
 | `builds` | the base tree and the six programs |
-| `prerequisites`, `broker`, `driver`, `proof` | the run of [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh), its driver `TestLegionStateSnapshotLive` (`internal/daemon/legion_state_snapshot_live_test.go`, `-tags e2e`) |
-| `results` | each subtest of the mode passed, each printed with its `--- PASS` or `--- FAIL` line, and with `--negative-controls` each control's `CONTROL <check>` line |
+| `prerequisites`, `broker`, `driver`, `proof` | the run of [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh), its driver `TestLegionStateSnapshotLive` (`internal/daemon/legion_state_snapshot_live_test.go`, `-tags e2e`), or with `--address-fallback` one run for each of its two tests (`internal/daemon/legion_state_snapshot_fallback_live_test.go`) |
+| `results` | each subtest of each run passed, each printed with its `--- PASS` or `--- FAIL` line, every run passed, and with `--negative-controls` each control's `CONTROL <check>` line |
 
 The driver starts a listener of each build on the run's broker, and a Dispatch of the build a stage names over a database of its own, with its events on that broker and its output kept for the reads a check makes of its log.
 k1 and k2 share one Dispatch database, k5 and the two stages after it another, and k6 a third; each Dispatch stops, with the daemons of its stages, before the next starts, since two Dispatch processes on one bus would share its Legion durable.

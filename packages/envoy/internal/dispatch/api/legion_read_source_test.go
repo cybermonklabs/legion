@@ -16,8 +16,9 @@ import (
 // Dispatch recorded it from that answer, and its cursor follows legion.BusIdentity in the store the
 // read gave it. Every reader of what the Legion intake records takes the project's state from the
 // one read source (legion.ReadSourceOf), so each takes such a project as configured, as it takes a
-// project whose address is typed or retired. A project that names no address and of whose daemon
-// no good snapshot read has been recorded stays not configured.
+// project whose address is typed or retired. A project that names no address, and of whose daemon
+// no good snapshot read has been recorded since it was created or since a delete forgot its daemon,
+// stays not configured.
 
 // snapshotStateID is the store a seeded snapshot read gave a project's cursor.
 const snapshotStateID = "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47"

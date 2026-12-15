@@ -121,9 +121,13 @@ func (m publishedSnapshot) final() bool {
 	return m.Snapshot.Error != "" || (m.Snapshot.Part != nil && *m.Snapshot.Part >= 1 && *m.Snapshot.Part == m.Snapshot.Parts)
 }
 
+// observedRead is a read of the observed body as the answer takes it (stateSnapshots.observed):
+// api.ObservedReader's, or a stand-in's.
+type observedRead func(context.Context) (api.ObservedBody, error)
+
 // snapshotRig is an answer to snapshot requests over a store of the test's own database
 // (testDSN), whose stream budget's count it keeps there, publishing to a snapshotPublisher, reading
-// its body from api, on a clock the test sets.
+// its body through observed, on a clock the test sets.
 type snapshotRig struct {
 	t         *testing.T
 	dsn       string
@@ -133,12 +137,12 @@ type snapshotRig struct {
 	snapshots *stateSnapshots
 }
 
-func newSnapshotRig(t *testing.T, api http.Handler) *snapshotRig {
+func newSnapshotRig(t *testing.T, observed observedRead) *snapshotRig {
 	t.Helper()
 	r := &snapshotRig{t: t, dsn: testDSN(t), publisher: &snapshotPublisher{},
 		clock: &rateClock{at: time.Date(2026, 12, 11, 21, 4, 12, 0, time.UTC)}}
 	r.st = r.openStore()
-	r.snapshots = r.answer(r.st, api)
+	r.snapshots = r.answer(r.st, observed)
 	return r
 }
 
@@ -155,12 +159,12 @@ func (r *snapshotRig) openStore() *store.Store {
 }
 
 // answer is a daemon's answer to snapshot requests that counts its stream budget in st and reads
-// its body from api, as answerStateRequests makes it, whose transfers end before st closes. Its
-// state lane is an outbox over st that holds no state row, so no body waits for it.
-func (r *snapshotRig) answer(st *store.Store, api http.Handler) *stateSnapshots {
+// its body through observed, as answerStateRequests makes it, whose transfers end before st
+// closes. Its state lane is an outbox over st that holds no state row, so no body waits for it.
+func (r *snapshotRig) answer(st *store.Store, observed observedRead) *stateSnapshots {
 	lane := &outbox{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION"}
 	s := &stateSnapshots{
-		project: "LEGION", topic: notify.StateTopic("legion"), run: snapshotTestRun, publisher: r.publisher, lane: lane.awaitStateLane, api: api,
+		project: "LEGION", topic: notify.StateTopic("legion"), run: snapshotTestRun, publisher: r.publisher, lane: lane.awaitStateLane, observed: observed,
 		stateID: func(context.Context) (string, error) { return snapshotTestStore, nil },
 		ledger:  st, now: r.clock.now, log: quietLogger(), bound: stateMessageBound, budget: stateSnapshotBudget,
 	}
@@ -263,23 +267,20 @@ func bodyOf(t *testing.T, messages []publishedSnapshot) (body []byte, size int, 
 	return body, parts[0].Snapshot.Bytes, parts[0].Snapshot.Seq
 }
 
-// servingBody is a stand-in for the daemon's API that serves body to every request, as the state
-// route serves its observed view.
-func servingBody(body []byte) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(body)
-	})
+// servingBody is a stand-in for the state route's read that answers read every time.
+func servingBody(read api.ObservedBody) observedRead {
+	return func(context.Context) (api.ObservedBody, error) { return read, nil }
 }
 
-// observedBody is an observed state of the rig's store at seq, carrying pad beside its daemon block.
-func observedBody(t *testing.T, seq int64, pad string) []byte {
+// observedBody is an observed state of the rig's store at seq, carrying pad beside its daemon
+// block, as the state route's read answers it.
+func observedBody(t *testing.T, seq int64, pad string) api.ObservedBody {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"daemon": map[string]any{"project": "LEGION", "stateSeq": seq, "stateId": snapshotTestStore}, "pad": pad})
 	if err != nil {
 		t.Fatalf("encode an observed body: %v", err)
 	}
-	return append(body, '\n')
+	return api.ObservedBody{Body: append(body, '\n'), StateSeq: seq, StateID: snapshotTestStore}
 }
 
 // randomText is size bytes of random hex, which gzip shortens by about half.
@@ -293,9 +294,11 @@ func randomText(t *testing.T, size int) string {
 }
 
 // fixedObservedState is a state projection that answers state every time, for the state route's
-// observed view and its whole state alike (api.StateSource).
+// observed view and its whole state alike, and err for the observed view where it is set
+// (api.StateSource).
 type fixedObservedState struct {
 	state api.State
+	err   error
 }
 
 func (s fixedObservedState) State(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
@@ -303,6 +306,9 @@ func (s fixedObservedState) State(context.Context, pgx.Tx) (api.State, []supervi
 }
 
 func (s fixedObservedState) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
+	if s.err != nil {
+		return api.State{}, nil, s.err
+	}
 	return s.state, nil, nil
 }
 
@@ -316,8 +322,9 @@ func (fixedObservedState) Claim(context.Context, pgx.Tx, claim.Token) (supervise
 
 // The parts of an answer, each piece decoded on its own, joined in part order and decompressed,
 // are byte for byte what the state route serves an HTTP read of the observed view at the same
-// state: the answer reads the body through the daemon's own API handler, whose one writer writes
-// both. Every body part names the body's length and its daemon.stateSeq.
+// state: the answer reads the body through the route's own typed read over the same options
+// (api.ObservedReader), whose encoding the route writes. Every body part names the body's length
+// and its daemon.stateSeq.
 func TestTheSnapshotAnswersTheRoutesObservedBody(t *testing.T) {
 	t.Parallel()
 	written, err := os.ReadFile(apifixture.Path("state.json"))
@@ -332,8 +339,9 @@ func TestTheSnapshotAnswersTheRoutesObservedBody(t *testing.T) {
 		t.Fatalf("the state fixture's daemon block names sequence %v in store %q, want a sequence in %s: the test's premise", state.Daemon.StateSeq, state.Daemon.StateID, snapshotTestStore)
 	}
 	r := newSnapshotRig(t, nil)
-	handler := api.NewServer("127.0.0.1", 0, api.Options{State: fixedObservedState{state: state}, StateTransactions: r.st.Pool(), Log: quietLogger()}).Handler
-	s := r.answer(r.st, handler)
+	opts := api.Options{State: fixedObservedState{state: state}, StateTransactions: r.st.Pool(), Log: quietLogger()}
+	handler := api.NewServer("127.0.0.1", 0, opts).Handler
+	s := r.answer(r.st, api.ObservedReader(opts))
 
 	request := r.request()
 	s.Answer(t.Context(), request)
@@ -370,12 +378,12 @@ func TestTheSnapshotSplitsAtThePartBound(t *testing.T) {
 	// The one part the medium body takes under a bound past any part: the bound of the rows that
 	// fall exactly at it and one byte past it.
 	at := r.clock.now()
-	compressed, err := gzipped(medium)
+	compressed, err := gzipped(medium.Body)
 	if err != nil {
 		t.Fatalf("gzip the medium body: %v", err)
 	}
 	probe := &stateSnapshots{project: "LEGION", run: snapshotTestRun, bound: 1 << 30}
-	whole, err := probe.bodyParts(snapshotAnswer{request: intake.StateRequest{ID: "00000000-0000-4000-8000-000000000000"}, stateID: snapshotTestStore}, at, len(medium), 7, compressed)
+	whole, err := probe.bodyParts(snapshotAnswer{request: intake.StateRequest{ID: "00000000-0000-4000-8000-000000000000"}, stateID: snapshotTestStore}, at, len(medium.Body), 7, compressed)
 	if err != nil || len(whole) != 1 {
 		t.Fatalf("the medium body under an unbounded part = %d parts, %v; want one", len(whole), err)
 	}
@@ -383,7 +391,7 @@ func TestTheSnapshotSplitsAtThePartBound(t *testing.T) {
 
 	for _, row := range []struct {
 		name  string
-		body  []byte
+		read  api.ObservedBody
 		bound int
 		parts func(int) bool
 	}{
@@ -393,7 +401,7 @@ func TestTheSnapshotSplitsAtThePartBound(t *testing.T) {
 		{"a body many times the bound", observedBody(t, 7, randomText(t, 4*stateMessageBound)), stateMessageBound, func(n int) bool { return n >= 3 }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			s := r.answer(r.st, servingBody(row.body))
+			s := r.answer(r.st, servingBody(row.read))
 			s.bound = row.bound
 			// Every row's request carries the probe's id, so its parts' own fields take what the
 			// probe's took.
@@ -405,7 +413,7 @@ func TestTheSnapshotSplitsAtThePartBound(t *testing.T) {
 			messages := r.answered(s, request.ID)
 			requireAccepted(t, messages, request.ID)
 			if !row.parts(len(messages) - 1) {
-				t.Fatalf("the body of %d bytes under a bound of %d was cut into %d parts", len(row.body), row.bound, len(messages)-1)
+				t.Fatalf("the body of %d bytes under a bound of %d was cut into %d parts", len(row.read.Body), row.bound, len(messages)-1)
 			}
 			largest := 0
 			for _, message := range messages[1:] {
@@ -417,40 +425,40 @@ func TestTheSnapshotSplitsAtThePartBound(t *testing.T) {
 			if row.bound == exactly && len(messages) == 2 && largest != exactly {
 				t.Fatalf("the one part takes %d bytes, want exactly the bound of %d: the row's premise", largest, exactly)
 			}
-			if body, size, seq := bodyOf(t, messages); !bytes.Equal(body, row.body) || size != len(row.body) || seq != 7 {
-				t.Fatalf("the parts carry %d bytes (named %d) at sequence %d, want the body's %d at 7", len(body), size, seq, len(row.body))
+			if body, size, seq := bodyOf(t, messages); !bytes.Equal(body, row.read.Body) || size != len(row.read.Body) || seq != 7 {
+				t.Fatalf("the parts carry %d bytes (named %d) at sequence %d, want the body's %d at 7", len(body), size, seq, len(row.read.Body))
 			}
 		})
 	}
 }
 
-// heldBody is a stand-in for the daemon's API that holds each read until release is closed: it
-// sends on asked, as it is entered, how many messages the publisher had taken, then serves body.
+// heldBody is a stand-in for the state route's read that holds each read until release is closed:
+// it sends on asked, as it is entered, how many messages the publisher had taken, then answers read.
 type heldBody struct {
-	body      []byte
+	read      api.ObservedBody
 	publisher *snapshotPublisher
 	asked     chan int
 	release   chan struct{}
 }
 
-func (h *heldBody) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (h *heldBody) observed(ctx context.Context) (api.ObservedBody, error) {
 	h.asked <- len(h.publisher.all())
 	select {
 	case <-h.release:
-	case <-r.Context().Done():
-		http.Error(w, r.Context().Err().Error(), http.StatusServiceUnavailable)
-		return
+	case <-ctx.Done():
+		return api.ObservedBody{}, ctx.Err()
 	}
-	_, _ = w.Write(h.body)
+	return h.read, nil
 }
 
-// Part 0 is published before the daemon reads its state: when the read reaches the daemon's API,
-// part 0 of the request is already published, and the body's parts follow once the read answers.
+// Part 0 is published before the daemon reads its state: when the read of the observed state
+// begins, part 0 of the request is already published, and the body's parts follow once the read
+// answers.
 func TestTheSnapshotAcceptsBeforeItReads(t *testing.T) {
 	t.Parallel()
 	r := newSnapshotRig(t, nil)
-	held := &heldBody{body: observedBody(t, 9, "accepted"), publisher: r.publisher, asked: make(chan int, 1), release: make(chan struct{})}
-	s := r.answer(r.st, held)
+	held := &heldBody{read: observedBody(t, 9, "accepted"), publisher: r.publisher, asked: make(chan int, 1), release: make(chan struct{})}
+	s := r.answer(r.st, held.observed)
 	request := r.request()
 	s.Answer(t.Context(), request)
 	published := testwait.Receive(t, "the read of the observed state", held.asked)
@@ -470,8 +478,8 @@ func TestTheSnapshotAcceptsBeforeItReads(t *testing.T) {
 func TestASecondRequestWhileOneRunsIsAnsweredBusy(t *testing.T) {
 	t.Parallel()
 	r := newSnapshotRig(t, nil)
-	held := &heldBody{body: observedBody(t, 11, "first"), publisher: r.publisher, asked: make(chan int, 2), release: make(chan struct{})}
-	s := r.answer(r.st, held)
+	held := &heldBody{read: observedBody(t, 11, "first"), publisher: r.publisher, asked: make(chan int, 2), release: make(chan struct{})}
+	s := r.answer(r.st, held.observed)
 	first, second := r.request(), r.request()
 	s.Answer(t.Context(), first)
 	testwait.Receive(t, "the first answer's read", held.asked)
@@ -509,8 +517,10 @@ func (p *laneHeldPublisher) Publish(ctx context.Context, topic, message string, 
 
 // laneRig is the daemon's answer to snapshot requests built as serve builds it
 // (answerStateRequests) over a stateRig's outbox, whose lane runs on clock: the outbox and the
-// answer publish through listener, the answer reads its body from the state route over the rig's
-// database, counts its stream budget there, and logs as JSON into answerLog. Its project's state
+// answer publish through listener, the answer reads its body through the state route's typed read
+// over the rig's database (api.ObservedReader over opts), counts its stream budget there, and logs
+// as JSON into answerLog. opts is what the daemon's API serves its state from, its observed view
+// waiting for the rig's state lane (api.Options.StateLane), as serve builds it. Its project's state
 // lane has published sequence 1, and holds sequences 2 and 3, the rows held, committed in two
 // transactions, sequence 2 refused once while listener is held.
 type laneRig struct {
@@ -519,6 +529,7 @@ type laneRig struct {
 	clock     *heldClock
 	answer    *stateSnapshots
 	answerLog *syncBuffer
+	opts      api.Options
 	held      []int64
 }
 
@@ -544,10 +555,12 @@ func newLaneRig(t *testing.T) *laneRig {
 	if rows := r.stateRows(t); len(rows) != 2 || rows[0].seq != 2 || rows[0].attempts != 1 || rows[1].seq != 3 {
 		t.Fatalf("the state rows after the held drain = %+v, want sequence 2 refused once and sequence 3 behind it", rows)
 	}
-	st, handler := r.stateHandler(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})
+	st, opts := r.stateOptions(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})
+	opts.StateLane = r.runner.awaitStateLane
+	r.opts = opts
 	w := &workflowRuntime{pool: r.pool, records: r.records, outbox: r.runner, consumers: &intake.Consumers{}, projectID: "legion",
 		dispatchProject: "LEGION", stateRun: stateTestRun, log: slog.New(slog.NewJSONHandler(r.answerLog, nil))}
-	w.answerStateRequests(handler, st)
+	w.answerStateRequests(api.ObservedReader(opts), st)
 	r.answer = w.snapshots
 	t.Cleanup(r.answer.wait)
 	return r
@@ -574,6 +587,60 @@ func (r *laneRig) messagesOf(t *testing.T, request string) (messages []published
 // under key, -1 where it published none.
 func (r *laneRig) publishedAt(key string) int {
 	return slices.IndexFunc(r.listener.publishes(), func(published outboxPublish) bool { return published.key == key })
+}
+
+// observedAnswer is one answer of the state route's observed view: its status, its Retry-After
+// header and its body.
+type observedAnswer struct {
+	status     int
+	retryAfter string
+	body       []byte
+}
+
+// observedRoute serves the daemon's API over the rig's options (opts), its observed view waiting
+// up to bound for the rig's state lane (api.Options.ObservedLaneBound) and logging as JSON into
+// log, and answers a GET of that view, which Dispatch's address read makes, as a function that may
+// run on any goroutine. Each GET goes through the server's own client and gives up with the test.
+func (r *laneRig) observedRoute(t *testing.T, bound time.Duration, log *syncBuffer) func() (observedAnswer, error) {
+	t.Helper()
+	opts := r.opts
+	opts.ObservedLaneBound, opts.Log = bound, slog.New(slog.NewJSONHandler(log, nil))
+	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, opts).Handler)
+	t.Cleanup(server.Close)
+	client := server.Client()
+	return func() (observedAnswer, error) {
+		ctx, cancel := replyContext(t)
+		defer cancel()
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/legion/v1/state?view=observed", nil)
+		if err != nil {
+			return observedAnswer{}, err
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			return observedAnswer{}, err
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		return observedAnswer{status: response.StatusCode, retryAfter: response.Header.Get("Retry-After"), body: body}, err
+	}
+}
+
+// observedSeqOf is the `daemon.stateSeq` an observed body names, and false for a body that names
+// none, a refusal's among them.
+func observedSeqOf(t *testing.T, body []byte) (int64, bool) {
+	t.Helper()
+	var observed struct {
+		Daemon *struct {
+			StateSeq *int64 `json:"stateSeq"`
+		} `json:"daemon"`
+	}
+	if err := json.Unmarshal(body, &observed); err != nil {
+		t.Fatalf("decode the observed view's answer %s: %v", body, err)
+	}
+	if observed.Daemon == nil || observed.Daemon.StateSeq == nil {
+		return 0, false
+	}
+	return *observed.Daemon.StateSeq, true
 }
 
 // The answer publishes its body parts only once the state lane has published every state row at
@@ -650,49 +717,156 @@ func TestTheSnapshotsBodyWaitsForTheStateLane(t *testing.T) {
 	})
 }
 
-// switchingBody is a stand-in for the daemon's API whose answer a test changes between requests.
-type switchingBody struct {
-	mu      sync.Mutex
-	handler http.Handler
+// Dispatch reads the project's address in place of a snapshot no daemon accepted, and that read
+// records no body ahead of the daemon's state lane: the observed view waits for the lane to
+// publish, or drop as refused, every state row at or below the body's `daemon.stateSeq` before it
+// answers the body, as the snapshot answer's body waits. The daemon's outbox and its answer publish
+// through one listener client, so a listener that refuses the state rows refuses part 0 too: the
+// request is answered with nothing more, and Dispatch reads the address while the lane holds the
+// rows the body covers.
+//
+// With the lane holding sequences 2 and 3 and the listener refusing every message, a request gets
+// no part 0, and a GET of the observed view is no body at sequence 3: it is refused 503, with a
+// Retry-After of the bound and a sentence naming row 2, once the bound has passed. Once the
+// listener takes messages again and the lane publishes both rows, the same GET answers the body at
+// sequence 3. A GET made while the lane still holds the rows, under a bound longer than the test,
+// waits, logs that it waits, and answers the body once the lane publishes them.
+func TestTheObservedViewWaitsForTheStateLane(t *testing.T) {
+	t.Parallel()
+	const waits = "api: the observed view waits for the state lane to publish its rows through the body's sequence"
+	t.Run("the lane does not catch up within the bound", func(t *testing.T) {
+		t.Parallel()
+		r := newLaneRig(t)
+		down := errors.New(`publish notice to notifications.legion.legion.state: listener returned 503 Service Unavailable: {"error":"envoy: the message bus did not answer: nats: timeout"}`)
+		r.publisher.refuseWith(down)
+		request := intake.StateRequest{Project: "LEGION", ID: uuid.NewString(), RequestedAt: time.Now(), Left: subjectforms.LegionStateRequestMaxAge}
+		r.answer.Answer(t.Context(), request)
+		r.answer.wait()
+		const unanswered = "legion state snapshot: part 0 could not be published, so the request is answered with nothing more"
+		if lines := loggedLines(t, r.answerLog.String(), unanswered); len(lines) != 1 {
+			t.Fatalf("the answer logged %v, want the one line %q: the premise, a request Dispatch then reads the address for", lines, unanswered)
+		}
+
+		const bound = 2 * time.Second
+		routeLog := &syncBuffer{}
+		get := r.observedRoute(t, bound, routeLog)
+		began := time.Now()
+		refused, err := get()
+		took := time.Since(began)
+		if err != nil {
+			t.Fatalf("GET the observed view: %v", err)
+		}
+		if seq, carried := observedSeqOf(t, refused.body); carried {
+			t.Fatalf("while the state lane held sequences 2 and 3 unpublished, the observed view answered %d with a body at sequence %d: a body ahead of the moves it covers", refused.status, seq)
+		}
+		if refused.status != http.StatusServiceUnavailable || refused.retryAfter != "2" || !strings.Contains(string(refused.body), "state row 2") || took < bound {
+			t.Fatalf("the observed view answered %d, Retry-After %q, %s, after %s; want 503, Retry-After 2 and a sentence naming state row 2, once the bound of %s passed",
+				refused.status, refused.retryAfter, refused.body, took, bound)
+		}
+		if lines := loggedLines(t, routeLog.String(), waits); len(lines) != 1 || lines[0]["seq"] != float64(3) || lines[0]["unpublished"] != float64(2) {
+			t.Fatalf("the route logged %v as it waited, want one line naming sequence 3 and the unpublished row 2", lines)
+		}
+		if rows := r.stateRows(t); len(rows) != 2 {
+			t.Fatalf("the state rows after the refusal = %+v, want sequences 2 and 3 still held", rows)
+		}
+
+		r.publisher.refuseWith(nil)
+		r.listener.held.Store(false)
+		r.clock.advance(time.Minute)
+		r.drain(t)
+		answered, err := get()
+		if err != nil {
+			t.Fatalf("GET the observed view: %v", err)
+		}
+		if seq, carried := observedSeqOf(t, answered.body); answered.status != http.StatusOK || !carried || seq != 3 {
+			t.Fatalf("once the lane published sequences 2 and 3 the observed view answered %d: %s; want the body at sequence 3", answered.status, answered.body)
+		}
+	})
+
+	t.Run("the lane catches up within the bound", func(t *testing.T) {
+		t.Parallel()
+		r := newLaneRig(t)
+		routeLog := &syncBuffer{}
+		get := r.observedRoute(t, time.Hour, routeLog)
+		type result struct {
+			answer observedAnswer
+			err    error
+		}
+		results := make(chan result, 1)
+		go func() {
+			answer, err := get()
+			results <- result{answer, err}
+		}()
+		testwait.Until(t, "the observed view to wait for the state lane", func() (struct{}, bool) {
+			return struct{}{}, len(loggedLines(t, routeLog.String(), waits)) > 0
+		})
+		select {
+		case early := <-results:
+			t.Fatalf("the observed view answered %d: %s while the state lane held sequences 2 and 3, want it to wait", early.answer.status, early.answer.body)
+		default:
+		}
+		r.listener.held.Store(false)
+		r.clock.advance(time.Minute)
+		r.drain(t)
+		answered := testwait.Receive(t, "the observed view's answer once the lane published", results)
+		if answered.err != nil {
+			t.Fatalf("GET the observed view: %v", answered.err)
+		}
+		if seq, carried := observedSeqOf(t, answered.answer.body); answered.answer.status != http.StatusOK || !carried || seq != 3 {
+			t.Fatalf("the observed view answered %d: %s once the lane published, want the body at sequence 3", answered.answer.status, answered.answer.body)
+		}
+		for i, id := range r.held {
+			if r.publishedAt(record.OutboxKey(id)) < 0 {
+				t.Fatalf("the observed view answered before the state message of sequence %d went out", i+2)
+			}
+		}
+	})
 }
 
-func (s *switchingBody) set(handler http.Handler) {
+// switchingBody is a stand-in for the state route's read whose answer a test changes between
+// requests.
+type switchingBody struct {
+	mu   sync.Mutex
+	read observedRead
+}
+
+func (s *switchingBody) set(read observedRead) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.handler = handler
+	s.read = read
 }
 
-func (s *switchingBody) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (s *switchingBody) observed(ctx context.Context) (api.ObservedBody, error) {
 	s.mu.Lock()
-	handler := s.handler
+	read := s.read
 	s.mu.Unlock()
-	handler.ServeHTTP(w, r)
+	return read(ctx)
 }
 
 // A snapshot that fails after part 0 is answered with one error that names its reason, and with no
-// body part after the failure: a read of the state route that answers other than 200, a body that
-// names no state sequence, a body counted in another store than part 0 named, and a publish that
-// fails mid-way, after which the parts that never went out are taken off the stream budget's count
-// and the one whose publish failed stays on it. (The gzip is written to memory, where it cannot
-// fail.)
+// body part after the failure: a read of the observed state that fails, through the state route's
+// own read (api.ObservedReader), a body that names no state sequence, a body counted in another
+// store than part 0 named, and a publish that fails mid-way, after which the parts that never went
+// out are taken off the stream budget's count and the one whose publish failed stays on it. (The
+// gzip is written to memory, where it cannot fail.)
 func TestAFailedSnapshotIsAnsweredWithItsReason(t *testing.T) {
 	t.Parallel()
 	r := newSnapshotRig(t, nil)
 	routed := &switchingBody{}
-	s := r.answer(r.st, routed)
+	s := r.answer(r.st, routed.observed)
+	unreachable := api.ObservedReader(api.Options{State: fixedObservedState{err: errors.New("the store is unreachable")}, StateTransactions: r.st.Pool()})
 	for _, row := range []struct {
 		name   string
-		serve  http.Handler
+		read   observedRead
 		reason string
 	}{
-		{"the state route answers 500", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, `{"error":"the store is unreachable"}`, http.StatusInternalServerError)
-		}), "500"},
-		{"the body names no state sequence", servingBody([]byte(`{"daemon":{"stateId":"` + snapshotTestStore + `"}}` + "\n")), "stateSeq"},
-		{"the body is counted in another store", servingBody([]byte(`{"daemon":{"stateSeq":5,"stateId":"0b7d4f3e-9c1a-4e2b-8f6d-5a4c3b2a1908"}}` + "\n")), "0b7d4f3e-9c1a-4e2b-8f6d-5a4c3b2a1908"},
+		{"the read of the observed state fails", unreachable, "read the observed state: observed state source failed: the store is unreachable"},
+		{"the body names no state sequence", servingBody(api.ObservedBody{Body: []byte(`{"daemon":{"stateId":"` + snapshotTestStore + `"}}` + "\n"), StateID: snapshotTestStore}), "stateSeq"},
+		{"the body is counted in another store", servingBody(api.ObservedBody{Body: []byte(`{"daemon":{"stateSeq":5,"stateId":"0b7d4f3e-9c1a-4e2b-8f6d-5a4c3b2a1908"}}` + "\n"),
+			StateSeq: 5, StateID: "0b7d4f3e-9c1a-4e2b-8f6d-5a4c3b2a1908"}), "0b7d4f3e-9c1a-4e2b-8f6d-5a4c3b2a1908"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			routed.set(row.serve)
+			routed.set(row.read)
 			request := r.request()
 			s.Answer(t.Context(), request)
 			messages := r.answered(s, request.ID)
@@ -705,8 +879,9 @@ func TestAFailedSnapshotIsAnsweredWithItsReason(t *testing.T) {
 	}
 
 	t.Run("a publish fails mid-way", func(t *testing.T) {
-		body := observedBody(t, 13, randomText(t, 6000))
-		routed.set(servingBody(body))
+		read := observedBody(t, 13, randomText(t, 6000))
+		body := read.Body
+		routed.set(servingBody(read))
 		compressed, err := gzipped(body)
 		if err != nil {
 			t.Fatalf("gzip the body: %v", err)
@@ -747,8 +922,9 @@ func TestAFailedSnapshotIsAnsweredWithItsReason(t *testing.T) {
 // and not two: the answer's parts take stored on the stream (snapshotPartStored).
 func budgetRig(t *testing.T) (r *snapshotRig, body []byte, stored int64) {
 	t.Helper()
-	body = observedBody(t, 17, randomText(t, 3000))
-	r = newSnapshotRig(t, servingBody(body))
+	read := observedBody(t, 17, randomText(t, 3000))
+	body = read.Body
+	r = newSnapshotRig(t, servingBody(read))
 	compressed, err := gzipped(body)
 	if err != nil {
 		t.Fatalf("gzip the body: %v", err)
@@ -821,7 +997,7 @@ func TestTheBudgetCountSurvivesARestartOfTheDaemon(t *testing.T) {
 	r.st.Close()
 
 	restarted := r.openStore()
-	s := r.answer(restarted, servingBody(body))
+	s := r.answer(restarted, r.snapshots.observed)
 	s.budget = r.snapshots.budget
 	second := r.request()
 	s.Answer(t.Context(), second)
@@ -901,7 +1077,7 @@ func TestTheStateSnapshotIsTheContracts(t *testing.T) {
 	for _, part := range parts {
 		golden.Messages = append(golden.Messages, part)
 	}
-	for _, word := range []string{subjectforms.LegionStateSnapshotBusy, subjectforms.LegionStateSnapshotBudget, "the state route answered 500 Internal Server Error: the store is unreachable"} {
+	for _, word := range []string{subjectforms.LegionStateSnapshotBusy, subjectforms.LegionStateSnapshotBudget, "read the observed state: observed state source failed: the store is unreachable"} {
 		refused, err := s.encode(answer, snapshotRefusal{RequestID: answer.request.ID, Error: word})
 		if err != nil {
 			t.Fatalf("encode the error %q: %v", word, err)

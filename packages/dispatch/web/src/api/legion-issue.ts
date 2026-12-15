@@ -7,8 +7,8 @@ import { LIVE, subscribeLive } from "./queries";
  *  writes into the cache, so it never reads that route itself. Its key stands apart from
  *  `["issue", key]`, so a refresh of the issue's reads never subscribes it again, and every part
  *  that draws the state reads this one query and holds one subscription. A project Dispatch reads
- *  no daemon of (no address, and no good snapshot read of its daemon recorded) answers
- *  `configured` false, never a refusal. */
+ *  no daemon of (no address, and no good snapshot read of its daemon recorded since the project was
+ *  created or since a delete forgot its daemon) answers `configured` false, never a refusal. */
 export const legionIssueQuery = (key: string) =>
   queryOptions({
     ...LIVE,

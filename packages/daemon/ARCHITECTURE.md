@@ -224,13 +224,18 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - `internal/intake/state_requests.go` reads Dispatch's snapshot requests from a durable of their own, `legion-go-<project>-state-requests`, beside the fact durables, and hands each to the daemon's answer: a request is no fact and moves no event position.
   The server deletes that durable after an hour in which no daemon pulled from it, and a daemon that finds it gone while it runs makes it again and logs it.
 
-- `internal/daemon/state_snapshot.go` answers a request with part 0 at once, and then with the body of `GET /legion/v1/state?view=observed`, read through the daemon's own API handler, gzipped and cut into parts under the state lane's message bound.
-  It publishes the body parts only once the state lane has published every state row at or below the body's `daemon.stateSeq` (`awaitStateLane` in `internal/daemon/outbox.go`), so no snapshot reaches the stream ahead of a move it covers, and it publishes none after Dispatch's transfer bound.
+- `internal/daemon/state_snapshot.go` answers a request with part 0 at once, and then with the body of `GET /legion/v1/state?view=observed`, read through the state route's own typed read (`api.ObservedReader`), gzipped and cut into parts under the state lane's message bound.
+  It publishes the body parts only once the state lane has published, or dropped as refused, every state row at or below the body's `daemon.stateSeq` (`awaitStateLane` in `internal/daemon/outbox_state_lane.go`), so no snapshot reaches the stream ahead of a move the stream will hold.
+  It starts no body part's publish past Dispatch's transfer bound as the daemon counts it, from the listener's answer to part 0; Dispatch counts that bound from part 0's delivery and holds no time for the last part's way to it, so a last part can still reach Dispatch after Dispatch gave the answer up, and Dispatch owes that read again.
   An error ends an answer the daemon does not serve or that fails.
+
+- The state route's observed view waits for the same lane before it answers a body, up to 30 s from the request, and past that refuses the request with 503 and `Retry-After` (`observedLaneSettled` in `internal/api/state_route.go`).
+  Dispatch reads that view at the project's address where no daemon accepted its snapshot request, as where the listener that would carry part 0 is down, and the same listener holds the state rows back.
+  The whole state does not wait: the operator's `legion state` and the plugins read it, and none of them records a body at its sequence.
 
 - The stream budget's ledger is the store's `state_snapshot_parts` table (`internal/store/state_snapshot_parts.go`): it counts the bytes of the body parts the daemon published for its project in the last 72 hours, across restarts, and an answer whose parts would take the count past 128 MiB is the error `budget`, with no body part.
 
-- The request's subject, the request age, Dispatch's accept bound and the two error words are written once in `packages/contracts`, and the daemon reads them through the Envoy module's public `subjectforms` package, which re-exports the generated contracts.
+- The request's subject, the request age, Dispatch's accept bound, the two error words and the notification stream's message age, the stream budget's window, are written once in `packages/contracts`, and the daemon reads them through the Envoy module's public `subjectforms` package, which re-exports the generated contracts.
 
 ## Component notes
 

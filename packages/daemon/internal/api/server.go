@@ -63,6 +63,16 @@ type Options struct {
 	// gives its connection back; zero is stateReadBound, which is the value the daemon runs. A
 	// test sets a smaller one so it need not wait out a minute.
 	StateReadBound time.Duration
+	// StateLane waits until the daemon's state lane has published, or dropped as refused, every
+	// state row at or below seq, tells waits the lowest row it still holds where it has to wait at
+	// all, and answers ctx's end as an error (the daemon's outbox.awaitStateLane). The observed view
+	// waits on it before it answers a body (observedLaneSettled). Nil, a daemon with no workflow and
+	// so no state events, waits for nothing.
+	StateLane func(ctx context.Context, seq int64, waits func(unpublished int64)) error
+	// ObservedLaneBound is how long the observed view waits on StateLane, from the request's
+	// arrival; zero is observedLaneBound, which is the value the daemon runs. A test sets a smaller
+	// one so it need not wait out half a minute.
+	ObservedLaneBound time.Duration
 	// ConsumerLag reads the lag of the daemon's durable consumers from NATS (the daemon's
 	// intake.Consumers.Lag), which the state route reads after its transaction commits and serves as
 	// `consumers`. Nil, a daemon with no workflow and so no consumers, serves none.
@@ -411,10 +421,13 @@ type AcceptanceJudge interface {
 }
 
 type server struct {
-	state             StateSource
-	stateTransactions store.TxPool
-	// stateBound is Options.StateReadBound, resolved: stateReadBound where the caller set none.
-	stateBound  time.Duration
+	// reads is how the state, the observed view and an issue's record are read: Options.State
+	// through Options.StateTransactions under Options.StateReadBound (stateReadsOf).
+	reads stateReads
+	// stateLane is Options.StateLane, and laneBound Options.ObservedLaneBound, resolved:
+	// observedLaneBound where the caller set none.
+	stateLane   func(ctx context.Context, seq int64, waits func(unpublished int64)) error
+	laneBound   time.Duration
 	consumerLag func(ctx context.Context) []intake.ConsumerLag
 	giveUps     GiveUps
 	callerPod   func(addr netip.Addr) (runtime.CallerPod, bool)
@@ -551,9 +564,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		served = func(ghrepo.Repository) bool { return false }
 	}
 	s := &server{
-		state:                opts.State,
-		stateTransactions:    opts.StateTransactions,
-		stateBound:           opts.StateReadBound,
+		reads:                stateReadsOf(opts),
+		stateLane:            opts.StateLane,
+		laneBound:            cmp.Or(opts.ObservedLaneBound, observedLaneBound),
 		consumerLag:          opts.ConsumerLag,
 		giveUps:              opts.Intake,
 		callerPod:            opts.CallerPod,
@@ -616,9 +629,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	}
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))
-	}
-	if s.stateBound == 0 {
-		s.stateBound = stateReadBound
 	}
 	if s.source == nil {
 		s.source = experiment.CryptoSource
@@ -1051,7 +1061,7 @@ func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
 // no claim for, a claim of another issue or project, and a claim on no issue's role set nothing
 // and are no failure. issue is the route's own copy of key's record, never the source's state.
 func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue, key string, named claim.Token) error {
-	c, found, err := s.state.Claim(ctx, tx, named)
+	c, found, err := s.reads.source.Claim(ctx, tx, named)
 	if err != nil || !found || c.Project != s.project || c.Issue != key || !claim.IsRole(c.Role) {
 		return err
 	}

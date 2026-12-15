@@ -24,24 +24,34 @@ package api
 // the pieces decoded and joined in part order are that gzip; `bytes` is the length of the body
 // before compression, and `seq` the body's `daemon.stateSeq`, so every state event at or below it
 // is in the body and every event above it follows on the lane. The daemon publishes the body parts
-// only once its state lane has published every state event at or below `seq`. An error,
-// `{requestId, error}`, ends the answer: alone where the daemon answers `busy` while another
-// snapshot of the daemon is in flight; after part 0 where the body parts would pass the stream
-// budget below (`budget`) or the snapshot failed before its first body part; and after the body
-// parts already published where a publish fails part-way. Every error but `busy` and `budget` is
-// the reason the snapshot failed, in words. No message of the answer carries the state message's
-// `firstSeq`, `seq` or `events` at its top.
+// only once its state lane has published, or dropped as refused, every state event at or below
+// `seq`: an event the listener refused for good never reaches the stream, and Dispatch's next whole
+// read covers the gap it leaves. An error, `{requestId, error}`, ends the answer: alone where the
+// daemon answers `busy` while another snapshot of the daemon is in flight; after part 0 where the
+// body parts would pass the stream budget below (`budget`) or the snapshot failed before its first
+// body part; and after the body parts already published where a publish fails part-way. Every
+// error but `busy` and `budget` is the reason the snapshot failed, in words. No message of the
+// answer carries the state message's `firstSeq`, `seq` or `events` at its top.
+//
+// The observed view, `GET /legion/v1/state?view=observed`, which Dispatch reads at the project's
+// address where no daemon accepted its request, waits for the state lane the same way: it answers
+// its body only once the lane has published, or dropped as refused, every state event at or below
+// the body's `daemon.stateSeq`. Where the lane has not done so within 30 s of the request, half
+// of Dispatch's 60 s window for that read, it answers 503 with a `Retry-After` of 30 and the
+// sentence-only refusal `{error}` the route's 500 already takes, which names the event the lane
+// holds; Dispatch fails the read and owes it again.
 //
 // The bounds: Dispatch waits 10 s from the request's publish for part 0, the accept bound
 // (LEGION_STATE_SNAPSHOT_ACCEPT_MS), and then takes the daemon for one that does not answer
-// requests; it waits 60 s from part 0 for the last part, its transfer bound, and the daemon
-// publishes no body part later than 60 s after part 0 nor after the request is 70 s old; the
-// daemon ignores a request older than 70 s when it reads it (LEGION_STATE_REQUEST_MAX_AGE_MS),
-// since no Dispatch read waits longer for its answer; a daemon serves one snapshot at a time; each
-// part is one message under the daemon's message bound (stateMessageBound, below the hub's 1 MiB);
-// the daemon publishes no more than 128 MiB of body parts for its project in any 72 hours, the
-// notification stream's message age, counted in its own store across its restarts; and Dispatch
-// refuses an answer whose `bytes` passes its response limit (64 MiB) before it collects a part.
+// requests; it waits 60 s from part 0 for the last part, its transfer bound, and the daemon starts
+// no body part's publish later than 60 s after the listener answered its publish of part 0, nor
+// after the request is 70 s old; the daemon ignores a request older than 70 s when it reads it
+// (LEGION_STATE_REQUEST_MAX_AGE_MS), since no Dispatch read waits longer for its answer; a daemon
+// serves one snapshot at a time; each part is one message under the daemon's message bound
+// (stateMessageBound, below the hub's 1 MiB); the daemon publishes no more than 128 MiB of body
+// parts for its project in any 72 hours, the notification stream's message age, counted in its own
+// store across its restarts; and Dispatch refuses an answer whose `bytes` passes its response limit
+// (64 MiB) before it collects a part.
 //
 // Why: Dispatch records a project's state from its daemon's first message without a daemon address
 // a person typed. It reads the whole state from the daemon over the bus it already shares with it,
@@ -49,14 +59,15 @@ package api
 // publishes Dispatch's lane, the daemon's user already creates and reads durables of the
 // notification stream, and the daemon already publishes its state lane through the Envoy listener.
 //
-// No HTTP route, request, answer, key path or enumerated value moves, so the entry adds no row to
-// any table, its fixture holds no change, and nothing is served down. A daemon below this entry
-// opens no request durable and its Dispatch durable's filters do not cover the request subject, so
-// it is handed no request; Dispatch gets no part 0 within the accept bound and reads the project's
-// address over HTTP, as before. A Dispatch below this entry publishes no request, so a daemon of
-// this entry publishes no snapshot for it; a snapshot part that such a Dispatch reads anyway, in a
-// rolling release or after a rollback, is refused by its state message decode, which finds no
-// sequences, logged and acknowledged, and the state events after it follow its cursor as before.
+// No HTTP route, request, key path or enumerated value moves, and the observed view's 503 is a
+// refusal of the route's own shape, so the entry adds no row to any table, its fixture holds no
+// change, and nothing is served down. A daemon below this entry opens no request durable and its
+// Dispatch durable's filters do not cover the request subject, so it is handed no request;
+// Dispatch gets no part 0 within the accept bound and reads the project's address over HTTP, as
+// before. A Dispatch below this entry publishes no request, so a daemon of this entry publishes no
+// snapshot for it; a snapshot part that such a Dispatch reads anyway, in a rolling release or after
+// a rollback, is refused by its state message decode, which finds no sequences, logged and
+// acknowledged, and the state events after it follow its cursor as before.
 // Both bounds and the two error words are written once in packages/contracts, which generates
 // them into Dispatch's Go, and the daemon reads them there through the Envoy module's public
 // `subjectforms` package. The floor does not move: DaemonAPIFloor stays the reviewer-own-clone

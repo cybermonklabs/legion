@@ -94,11 +94,11 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
  * failed, with no error text. It holds no list of runs or handoffs and has no fold control.
  *
  * It draws nothing while its first answer is out, and nothing for a project Dispatch reads no
- * daemon of (`configured` false: no address, and no good snapshot read of its daemon recorded), an
- * issue the daemon does not record, and a `done` issue. A read of its own that failed draws its
- * heading, the panel's error line and Retry, and the block it held, if any, stays above them.
- * Retry subscribes the view again, and once that read lands with the line, hands the focus it held
- * to the heading.
+ * daemon of (`configured` false: no address, and no good snapshot read of its daemon recorded since
+ * the project was created or since a delete forgot its daemon), an issue the daemon does not
+ * record, and a `done` issue. A read of its own that failed draws its heading, the panel's error
+ * line and Retry, and the block it held, if any, stays above them. Retry subscribes the view
+ * again, and once that read lands with the line, hands the focus it held to the heading.
  *
  * The link of a gate's wait needs the document's slug, which the issue's list of documents holds
  * by id: it reads that list under the key the Documents tab reads it under (`["artifacts", key]`),

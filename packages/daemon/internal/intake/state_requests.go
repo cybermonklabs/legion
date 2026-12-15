@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/subjectforms"
@@ -183,105 +182,40 @@ func (r *stateRequestReader) read(message jetstream.Msg) (StateRequest, bool) {
 }
 
 // consumeStateRequests works through the request durable's deliveries one at a time, as
-// consumeConsumer works through a fact durable's, until ctx ends: each request read hands on
-// (stateRequestReader.read) goes to answer, under a hold mark of its own, since the loop runs
-// beside the fact consumers (store.ForConcurrentWorker), and every delivery is acknowledged once it
-// is handled, whatever became of it. No delivery is naked or given up: a request that could not be
-// answered is one Dispatch reads again at its next request.
+// consumeConsumer works through a fact durable's, through the one loop of every durable
+// (consumeUntilDone), until ctx ends: each request read hands on (stateRequestReader.read) goes
+// to answer, under a hold mark of its own, since the loop runs beside the fact consumers
+// (store.ForConcurrentWorker), and every delivery is acknowledged once it is handled, whatever
+// became of it. The loop's own reads of the durable run under a mark of their own too, since they
+// run beside the deliveries' handling. No delivery is naked or given up: a request that could not
+// be answered is one Dispatch reads again at its next request.
 //
 // The server can lose the durable while the loop runs. Its inactive threshold deletes it once the
 // daemon has been cut off for stateRequestInactive, and a pull then meets no responder or misses
 // its heartbeats, neither of which ends nats.go's consumption; a delete while a pull waits answers
-// that pull "consumer deleted", which ends it. So the loop hears those errors (stateRequestsMissed)
-// and makes the durable again where it is gone (keepStateRequests), and pulls from it anew, rather
-// than answer no request until the daemon restarts. A consumption that ends for any other reason
-// while ctx runs is an error naming the durable, as consumeUntilDone's is.
+// that pull "consumer deleted", which ends it. So the loop hears those errors (consumerMissed) and
+// makes the durable again where it is gone (keepStateRequests), and pulls from it anew, rather than
+// answer no request until the daemon restarts. A consumption that ends for any other reason while
+// ctx runs is an error naming the durable, as a fact durable's is.
 func (c *Consumers) consumeStateRequests(ctx context.Context, answer StateRequests) error {
 	reader := &stateRequestReader{spec: c.spec, answered: NewRecentKeys[string](stateRequestsKept)}
-	handle := func(message jetstream.Msg) {
+	return consumeUntilDone(store.ForConcurrentWorker(ctx), c.requests, c.keepStateRequests, func(message jetstream.Msg) {
 		if request, ok := reader.read(message); ok {
 			answer.Answer(store.ForConcurrentWorker(ctx), request)
 		}
 		ackMessage(c.spec.Logger, message)
-	}
-	missed := make(chan error, 1)
-	heard := jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
-		if stateRequestsMissed(err) {
-			select {
-			case missed <- err:
-			default:
-			}
-		}
 	})
-	consumer := c.requests
-	for {
-		consuming, err := consumer.Consume(handle, jetstream.PullMaxMessages(consumerFetchBatch), heard)
-		if err != nil {
-			return err
-		}
-		next, err := c.watchStateRequests(store.ForConcurrentWorker(ctx), consuming, missed)
-		consuming.Stop()
-		<-consuming.Closed()
-		if next == nil {
-			return err
-		}
-		consumer = next
-	}
 }
 
-// stateRequestsMissed is whether err, which nats.go reports of a pull of the request durable, can
-// mean the server no longer has the durable: a delete answered to a waiting pull, a pull no
-// responder took, or heartbeats that stopped coming.
-func stateRequestsMissed(err error) bool {
-	return errors.Is(err, jetstream.ErrConsumerDeleted) || errors.Is(err, nats.ErrNoResponders) || errors.Is(err, jetstream.ErrNoHeartbeat)
-}
-
-// watchStateRequests waits on consuming, a consumption of the request durable, for missed to hear
-// an error of its pulls (stateRequestsMissed), and then has the durable read or made again
-// (keepStateRequests). It answers the durable to pull from anew once the durable was made again or
-// consuming has ended, and goes on waiting where the durable is still there and consuming runs.
-// It answers nil and nil once ctx ends, and nil and an error naming the durable where consuming
-// ends with no such error heard.
-func (c *Consumers) watchStateRequests(ctx context.Context, consuming jetstream.ConsumeContext, missed <-chan error) (jetstream.Consumer, error) {
-	for {
-		var cause error
-		select {
-		case <-ctx.Done():
-			return nil, nil
-		case cause = <-missed:
-		case <-consuming.Closed():
-			select {
-			case cause = <-missed:
-			default:
-				if ctx.Err() != nil {
-					return nil, nil
-				}
-				return nil, fmt.Errorf("durable consumer %s stopped unexpectedly", stateRequestConsumerName(c.spec.Project))
-			}
-		}
-		consumer, remade, err := c.keepStateRequests(ctx, cause)
-		if err != nil {
-			return nil, nil
-		}
-		select {
-		case <-consuming.Closed():
-			return consumer, nil
-		default:
-			if remade {
-				return consumer, nil
-			}
-		}
-	}
-}
-
-// keepStateRequests is the request durable after its pulls met cause (stateRequestsMissed): the
-// one the server has, or, where the server has none, the durable made again as the boot makes it
+// keepStateRequests is the request durable after its pulls met cause (consumerMissed): the one the
+// server has, or, where the server has none, the durable made again as the boot makes it
 // (openConsumer, stateRequestConsumerConfig), logged at warn with the project, the durable and
-// cause, and remade true. A read or a make that fails is logged and tried again on the backoff
-// until ctx ends, which answers ctx's error.
+// cause, and remade true. A read or a make that fails is logged with its attempt's number and
+// tried again on the backoff, from its first step after the first failure, until ctx ends, which
+// answers ctx's error.
 func (c *Consumers) keepStateRequests(ctx context.Context, cause error) (consumer jetstream.Consumer, remade bool, err error) {
 	name := stateRequestConsumerName(c.spec.Project)
-	for failures := 0; ; failures++ {
+	for failures := 1; ; failures++ {
 		consumer, err = c.stream.Consumer(ctx, name)
 		if err == nil {
 			return consumer, false, nil
@@ -297,7 +231,7 @@ func (c *Consumers) keepStateRequests(ctx context.Context, cause error) (consume
 			return nil, false, ctx.Err()
 		}
 		c.spec.Logger.Warn("intake: the snapshot request durable could not be read or made again; trying again",
-			"project", c.spec.Project, "consumer", name, "attempt", failures+1, "error", err)
+			"project", c.spec.Project, "consumer", name, "attempt", failures, "error", err)
 		if err := backoff.Sleep(ctx, backoff.Wait(time.Second, failures)); err != nil {
 			return nil, false, err
 		}

@@ -1,28 +1,35 @@
-// The Settings page's Legion section: the daemon addresses a person typed.
-// Dispatch records each state change a project's daemon publishes without one: it asks the daemon
-// for its whole state over the bus, only where the changes cannot carry the state. An address here
-// is an override for a daemon whose release does not answer that request, which Dispatch then
-// reads at `GET /legion/v1/state` under it; the daemon's first good snapshot answer retires the
-// address, and the route answers a retired address `null`, as it answers none, so the section lists
-// it no more. Removing a project's daemon forgets it: everything already recorded stays, its next
-// state change makes a read over the bus, and its daemon's first good snapshot answer starts the
-// record again; a daemon whose release does not answer that request is read no more until an
-// address is named again. No page draws what Dispatch records: nothing in the dashboard reads the
-// board it feeds (`GET /api/v1/projects/{key}/legion/board`).
+// The Settings page's Legion section: the daemon addresses a person typed, and the projects whose
+// daemon Dispatch reads with none.
+// Dispatch records each state change a project's daemon publishes without an address: it asks the
+// daemon for its whole state over the bus, only where the changes cannot carry the state. An
+// address here is an override for a daemon whose release does not answer that request, which
+// Dispatch then reads at `GET /legion/v1/state` under it; the daemon's first good snapshot answer
+// retires the address, and the route answers a retired address `null`, as it answers none. The
+// section lists such a project all the same, as every project Dispatch records with no address:
+// its row says Dispatch reads the daemon over the bus, and offers the Remove that forgets it.
+// Removing a project's daemon forgets it: everything already recorded stays, its next state
+// change makes a read over the bus, its daemon's first good snapshot answer starts the record
+// again, and its board answers `404 LEGION_NOT_CONFIGURED` until then; a daemon whose release does
+// not answer that request is read no more until an address is named again. No page draws what
+// Dispatch records: nothing in the dashboard reads the board it feeds
+// (`GET /api/v1/projects/{key}/legion/board`).
 //
 // No route lists every project's daemon, so the section reads each project's
-// `GET /api/v1/projects/{key}/legion/daemon` (`useLegionDaemons`), and a write changes the one
-// entry of the project it names. The two writes are `PUT` and
+// `GET /api/v1/projects/{key}/legion/daemon`, and the one cross-project read,
+// `GET /api/v2/legion/admission-blocks`, for the projects Dispatch reads a daemon of with no typed
+// address (`useLegionDaemons`); a write changes the one entry of the project it names, and a
+// Remove takes its project off the cross-project read's list too. The two writes are `PUT` and
 // `DELETE /api/v1/projects/{key}/legion/daemon`, classed `scopeDeployment` beside a project's
 // default repository and the Delivery settings: pointing Dispatch at a host is the deployment's
 // business, not one project's. A credential naming one project is refused by the server, which is
 // the only role Dispatch has, so the controls are offered to any signed-in person (`useIsHuman`)
 // and the server refuses the rest; its refusal is shown under the form as it wrote it.
+import type { LegionAdmissionBlocksResponse } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
-import { legionDaemonQuery } from "../../api/queries";
+import { legionAdmissionBlocksQuery, legionDaemonQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { LegionSetting } from "../../api/types";
 import { heldField, heldPress } from "../../components/held-press";
@@ -68,6 +75,12 @@ type FailedAction = { readonly kind: "save" | "remove" | "input"; readonly messa
  *  `undefined` where the entry was never read. */
 type PreviousDaemon = { previous: LegionSetting | null | undefined };
 
+/** What a removal changed before Dispatch answered it: the project's entry (`PreviousDaemon`) and
+ *  the cross-project read's list, `undefined` where it was never read. */
+type PreviousRemoval = PreviousDaemon & {
+  readonly previousRead: LegionAdmissionBlocksResponse | undefined;
+};
+
 /** The daemon base URL a setting may hold, trimmed, or the refusal that names what is wrong with
  *  it - the server's rule and the server's own words, so the field refuses what it would refuse
  *  and says the same thing (`legionStateURL`,
@@ -109,9 +122,10 @@ export function legionStateUrl(raw: string): { readonly url: string; readonly re
   return { refusal: "", url: trimmed };
 }
 
-/** Each project's Legion daemon, one row per project that names one, and - for a signed-in
- *  person - the field that names one and the Remove that forgets it, after which the project's
- *  next state change reads its daemon again over the bus.
+/** Each project's Legion daemon, one row per project that names one and one per project whose
+ *  daemon Dispatch reads with no typed address, and - for a signed-in person - the field that
+ *  names one and the Remove that forgets it, after which the project's next state change reads
+ *  its daemon again over the bus.
  *
  *  Its form's groups, in this order: Project, Legion daemon state URL and Save Legion daemon,
  *  three columns from `sm` and one below it; each field shrinks with its column, and a URL longer
@@ -126,6 +140,7 @@ export function LegionDaemonsSection(): ReactNode {
   const [failedAction, setFailedAction] = useState<FailedAction>();
   const legion = useLegionDaemons();
   const daemonKey = (named: string) => legionDaemonQuery(named).queryKey;
+  const readKey = legionAdmissionBlocksQuery().queryKey;
   // Both writes show their refusal under the form, with the row they changed put back. Neither
   // holds back the project's reads while it is out (`holds`): another browser names a project's
   // daemon as this one does, and no live event names it, so a hold would keep that change back
@@ -182,13 +197,17 @@ export function LegionDaemonsSection(): ReactNode {
     onSettled: (_setting, _error, variables) =>
       queryClient.invalidateQueries({ queryKey: daemonKey(variables.project) }),
   });
-  const removeDaemon = useKeyedWrite<void, string, PreviousDaemon>({
+  // A removal takes its project off the cross-project read's list in the step of the press too,
+  // with its entry, so neither a row with an address nor one read over the bus is left standing,
+  // and puts both back where Dispatch refused it.
+  const removeDaemon = useKeyedWrite<void, string, PreviousRemoval>({
     method: "DELETE",
     write: (named: string, bounds) => api.deleteLegionDaemon(named, bounds),
     inline: true,
     label: (named) => `${named}'s Legion daemon removed`,
     onError: (error, named, context) => {
       queryClient.setQueryData(daemonKey(named), context?.previous);
+      queryClient.setQueryData(readKey, context?.previousRead);
       setFailedAction({
         kind: "remove",
         message:
@@ -205,13 +224,24 @@ export function LegionDaemonsSection(): ReactNode {
     onMutate: (named) => {
       const key = daemonKey(named);
       void queryClient.cancelQueries({ exact: true, queryKey: key });
+      void queryClient.cancelQueries({ exact: true, queryKey: readKey });
       const previous = queryClient.getQueryData(key);
+      const previousRead = queryClient.getQueryData(readKey);
       queryClient.setQueryData(key, null);
-      return { previous };
+      if (previousRead !== undefined) {
+        queryClient.setQueryData(readKey, {
+          ...previousRead,
+          projects: previousRead.projects.filter((block) => block.project !== named),
+        });
+      }
+      return { previous, previousRead };
     },
     onSuccess: () => setFailedAction(undefined),
     onSettled: (_answer, _error, named) =>
-      queryClient.invalidateQueries({ queryKey: daemonKey(named) }),
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: daemonKey(named) }),
+        queryClient.invalidateQueries({ queryKey: readKey }),
+      ]),
   });
 
   // The refusal on screen is the newest press of its write: a later press of either write that
@@ -260,11 +290,13 @@ export function LegionDaemonsSection(): ReactNode {
         whole state only to start that record or to check what it recorded; it does not poll the
         daemon on a timer. No page shows that record yet. Name an address here only for a daemon
         whose release does not answer that request: Dispatch then reads{" "}
-        <code>/legion/v1/state</code> under it, the daemon&apos;s base URL with no path. The address
-        leaves this list at the daemon&apos;s first good answer. Removing a project&apos;s daemon
-        forgets it, and what was recorded stays: its next state change asks the daemon for its whole
-        state again, and the record starts again at the daemon&apos;s first good answer. A daemon
-        whose release does not answer is read again only once an address is named here.
+        <code>/legion/v1/state</code> under it, the daemon&apos;s base URL with no path. At the
+        daemon&apos;s first good answer the address retires, and its project is listed as read over
+        the bus, as is every project Dispatch records with no address. Removing a project&apos;s
+        daemon forgets it, and what was recorded stays: its next state change asks the daemon for
+        its whole state again, and the record starts again at the daemon&apos;s first good answer;
+        until then the project&apos;s Legion board answers 404. A daemon whose release does not
+        answer is read again only once an address is named here.
         {human ? "" : " Sign in to name one."}
       </p>
 
@@ -280,12 +312,12 @@ export function LegionDaemonsSection(): ReactNode {
           />
         </div>
       ) : null}
-      {legion.daemons !== undefined && legion.projects !== undefined ? (
+      {legion.rows !== undefined && legion.projects !== undefined ? (
         <>
           <TableShell
             className="mt-6"
             // Each row draws its Remove, for a person alone.
-            holdsControls={human && legion.daemons.length > 0}
+            holdsControls={human && legion.rows.length > 0}
             label="Legion daemons"
           >
             <TableHead>
@@ -299,28 +331,39 @@ export function LegionDaemonsSection(): ReactNode {
               ) : null}
             </TableHead>
             <TableBody>
-              {legion.daemons.length === 0 ? (
+              {legion.rows.length === 0 ? (
                 <TableEmpty colSpan={human ? 4 : 3}>
                   <span data-legion-daemons-empty>No project names a Legion daemon yet.</span>
                 </TableEmpty>
               ) : (
-                legion.daemons.map((setting) => (
-                  <TableRow data-legion-daemon={setting.project} key={setting.project}>
+                legion.rows.map(({ project: named, setting }) => (
+                  <TableRow data-legion-daemon={named} key={named}>
                     <TableCell mono tone="primary">
-                      {setting.project}
+                      {named}
                     </TableCell>
-                    <TableCell data-legion-daemon-url mono tone="secondary">
-                      {setting.state_url}
-                    </TableCell>
+                    {setting === null ? (
+                      // A daemon Dispatch reads over the bus, with no typed address. What its
+                      // Remove does is the section's paragraph's to say: a control carries no help
+                      // text (packages/dispatch/AGENTS.md).
+                      <TableCell data-legion-daemon-bus tone="secondary">
+                        Read over the bus
+                      </TableCell>
+                    ) : (
+                      <TableCell data-legion-daemon-url mono tone="secondary">
+                        {setting.state_url}
+                      </TableCell>
+                    )}
                     <TableCell tone="secondary">
-                      <Timestamp at={setting.updated_at} className={textMutedOnSurface} />
+                      {setting === null ? null : (
+                        <Timestamp at={setting.updated_at} className={textMutedOnSurface} />
+                      )}
                     </TableCell>
                     {human ? (
                       <TableCell align="right">
                         <button
-                          aria-label={`Remove the Legion daemon of ${setting.project}`}
+                          aria-label={`Remove the Legion daemon of ${named}`}
                           className={`font-medium refused:cursor-not-allowed refused:opacity-50 ${dangerText} ${dangerHoverText}`}
-                          {...heldPress(writing, () => removeDaemon.mutate(setting.project))}
+                          {...heldPress(writing, () => removeDaemon.mutate(named))}
                           type="button"
                         >
                           Remove

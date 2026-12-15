@@ -1,16 +1,24 @@
 package api
 
-// This file holds the handler of `GET /legion/v1/state` (stateRoute) and the snapshot both of its
-// views read, the whole state and the observed view (readSnapshot).
+// This file holds the handler of `GET /legion/v1/state` (stateRoute), the reads of the state that
+// it and the record route make (stateReads), and the one read and encoding of the observed view,
+// which the route writes and the daemon's snapshot answer publishes (ObservedReader).
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -18,24 +26,65 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// stateReads is how the routes that answer from the project's state read it: source is the state
+// source (Options.State), transactions opens its snapshots (Options.StateTransactions), and bound
+// is the read's bound (Options.StateReadBound, stateReadBound where it names none). NewServer and
+// ObservedReader both build it with stateReadsOf, so the state route and the daemon's snapshot
+// answer read the observed view one way.
+type stateReads struct {
+	source       StateSource
+	transactions store.TxPool
+	bound        time.Duration
+}
+
+func stateReadsOf(opts Options) stateReads {
+	return stateReads{source: opts.State, transactions: opts.StateTransactions, bound: cmp.Or(opts.StateReadBound, stateReadBound)}
+}
+
+// stateReadFailure is a read of the state that failed (stateReads): step is the line a route logs
+// it under, which names the step that failed, and err is why.
+type stateReadFailure struct {
+	step string
+	err  error
+}
+
+func (f *stateReadFailure) Error() string {
+	return strings.TrimPrefix(f.step, "api: ") + ": " + f.err.Error()
+}
+
+func (f *stateReadFailure) Unwrap() error { return f.err }
+
+// refuseStateRead logs err, a read of the state that failed, under the line of the step that
+// failed (stateReadFailure), and answers the route's refusal of it, 500 `state unavailable`.
+func (s *server) refuseStateRead(w http.ResponseWriter, r *http.Request, err error) {
+	step := "api: state read failed"
+	var failure *stateReadFailure
+	if errors.As(err, &failure) {
+		step, err = failure.step, failure.err
+	}
+	s.logRequestFailure(r, err, step)
+	s.refuse(w, r, http.StatusInternalServerError, "state unavailable")
+}
+
 // projectState is the project's own value, as every route that reads it reads it: one
-// repeatable-read read-only snapshot (readSnapshot), one read of the source, and the consumers'
-// lag read after that snapshot commits. It writes its own refusal and answers false where it wrote
-// one, so the two reading routes share the transaction, the read and the refusals and differ only
-// in what each answers from the value.
+// repeatable-read read-only snapshot (stateReads.snapshot), one read of the source, and the
+// consumers' lag read after that snapshot commits. It writes its own refusal and answers false
+// where it wrote one, so the two reading routes share the transaction, the read and the refusals
+// and differ only in what each answers from the value.
 //
 // The claims are the snapshot's own, which is what a caller's contract is read from
 // (writeAnswerFrom): a claim and the state it was projected into cannot come from two moments.
 func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
-	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
+	reading, cancel := context.WithTimeout(r.Context(), s.reads.bound)
 	defer cancel()
 	var state State
 	var claims []supervise.Claim
 	read := func(ctx context.Context, tx pgx.Tx) (err error) {
-		state, claims, err = s.state.State(ctx, tx)
+		state, claims, err = s.reads.source.State(ctx, tx)
 		return err
 	}
-	if !s.readSnapshot(w, r, reading, "api: state source failed", read) {
+	if err := s.reads.snapshot(reading, "api: state source failed", read); err != nil {
+		s.refuseStateRead(w, r, err)
 		return State{}, nil, false
 	}
 	// The consumers' lag is read from NATS after the commit, so a slow or silent NATS server holds
@@ -50,28 +99,68 @@ func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []
 	return state, claims, true
 }
 
-// observedState is the part of the project's state that the observed view reads
-// (StateSource.ObservedState), read as projectState reads the whole state: in one snapshot of its
-// own (readSnapshot), under the same bound, statement timeout and rollback. The claims are the
-// snapshot's own, which the caller's contract is read from, as they are for the whole state. It
-// reads no consumers' lag, which is no part of what Dispatch observes.
-func (s *server) observedState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
-	return s.boundedSnapshot(w, r, "api: observed state source failed", func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-		return s.state.ObservedState(ctx, tx)
+// ObservedBody is the observed view as the state route writes it (stateRoute): Body is the bytes
+// of the answer, and StateSeq and StateID are the state sequence and the store id the read took
+// (DaemonInfo.StateSeq, 0 where the source set none, and DaemonInfo.StateID), which the body
+// carries as `daemon.stateSeq` and `daemon.stateId` at this daemon's own contract.
+type ObservedBody struct {
+	Body     []byte
+	StateSeq int64
+	StateID  string
+}
+
+// observed is the observed view (StateSource.ObservedState), read as projectState reads the whole
+// state: in one snapshot of its own (bounded), under the same bound, statement timeout and
+// rollback, with no consumers' lag, which is no part of what Dispatch observes. It is shaped for
+// the placement place answers for the snapshot's own claims, which a caller's contract is read
+// from, as for the whole state, and encoded as every body is (encodeAnswer): the one read and
+// encoding of the observed body, which the state route writes and the daemon's snapshot answer
+// publishes (ObservedReader). A read or an encoding that fails is a *stateReadFailure.
+func (rs stateReads) observed(ctx context.Context, place func(claims []supervise.Claim) placement) (ObservedBody, error) {
+	state, claims, err := rs.bounded(ctx, "api: observed state source failed", func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+		return rs.source.ObservedState(ctx, tx)
 	})
+	if err != nil {
+		return ObservedBody{}, err
+	}
+	encoded, _, err := encodeAnswer(AnswerObservedState, state, place(claims))
+	if err != nil {
+		return ObservedBody{}, &stateReadFailure{step: "api: encode response", err: err}
+	}
+	observed := ObservedBody{Body: encoded, StateID: state.Daemon.StateID}
+	if state.Daemon.StateSeq != nil {
+		observed.StateSeq = *state.Daemon.StateSeq
+	}
+	return observed, nil
+}
+
+// ObservedReader is the read of the observed view by a caller this daemon serves its own body
+// (ownBody): one that states no contract and is in no pod of the project, as Dispatch's address
+// read is. It reads opts' State through opts' StateTransactions under opts' StateReadBound, as the
+// state route of NewServer(opts) reads them (stateReadsOf), and encodes the body as the route does
+// (stateReads.observed), so the daemon's snapshot answer publishes the bytes an HTTP read of the
+// same state reads, with no request, route or middleware between. It waits for no state lane: its
+// caller waits for the lane on the sequence the read answers. A read that fails is an error that
+// names the step that failed.
+func ObservedReader(opts Options) func(ctx context.Context) (ObservedBody, error) {
+	reads := stateReadsOf(opts)
+	return func(ctx context.Context) (ObservedBody, error) {
+		return reads.observed(ctx, func([]supervise.Claim) placement { return ownBody() })
+	}
 }
 
 // recordState is key's record, and whether the state records key, out of the state one issue's
 // record is read from (StateSource.Record), read as projectState reads the whole state: in one
-// snapshot of its own (readSnapshot), under the same bound, statement timeout and rollback. The
-// claims are the ones that place caller, read in that snapshot. Where named is not empty and key
-// is recorded, that snapshot also reads the completion metadata of the claim named
-// (describeCompletion) into the record answered, a copy, so the source's state carries none.
+// snapshot of its own (stateReads.bounded), under the same bound, statement timeout and rollback.
+// The claims are the ones that place caller, read in that snapshot. Where named is not empty and
+// key is recorded, that snapshot also reads the completion metadata of the claim named
+// (describeCompletion) into the record answered, a copy, so the source's state carries none. It
+// writes its own refusal and answers false where it wrote one.
 func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string, caller *runtime.CallerPod, named claim.Token) (Issue, bool, []supervise.Claim, bool) {
 	var issue Issue
 	var recorded bool
-	_, claims, ok := s.boundedSnapshot(w, r, "api: record source failed", func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-		state, claims, err := s.state.Record(ctx, tx, key, caller)
+	_, claims, err := s.reads.bounded(r.Context(), "api: record source failed", func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+		state, claims, err := s.reads.source.Record(ctx, tx, key, caller)
 		if err != nil {
 			return State{}, nil, err
 		}
@@ -80,38 +169,42 @@ func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string,
 		}
 		return state, claims, err
 	})
-	return issue, recorded, claims, ok
+	if err != nil {
+		s.refuseStateRead(w, r, err)
+		return Issue{}, false, nil, false
+	}
+	return issue, recorded, claims, true
 }
 
-// boundedSnapshot is what read answers in one snapshot of its own (readSnapshot), under the
-// daemon's state bound (stateBound), and the zero value and false where readSnapshot wrote its
-// refusal; failed is the line it logs when read fails. The observed view and the record read
-// through it; projectState reads the consumers' lag after its snapshot, under the same bound, so it
-// holds the bound itself.
-func (s *server) boundedSnapshot(w http.ResponseWriter, r *http.Request, failed string, read func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)) (State, []supervise.Claim, bool) {
-	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
+// bounded is what read answers in one snapshot of its own (snapshot), under the state bound, or
+// the snapshot's failure; failed is the line a route logs when read fails. The observed view and
+// the record read through it; projectState reads the consumers' lag after its snapshot, under the
+// same bound, so it holds the bound itself.
+func (rs stateReads) bounded(ctx context.Context, failed string, read func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)) (State, []supervise.Claim, error) {
+	reading, cancel := context.WithTimeout(ctx, rs.bound)
 	defer cancel()
 	var state State
 	var claims []supervise.Claim
-	if !s.readSnapshot(w, r, reading, failed, func(ctx context.Context, tx pgx.Tx) (err error) {
+	if err := rs.snapshot(reading, failed, func(ctx context.Context, tx pgx.Tx) (err error) {
 		state, claims, err = read(ctx, tx)
 		return err
-	}) {
-		return State{}, nil, false
+	}); err != nil {
+		return State{}, nil, err
 	}
-	return state, claims, true
+	return state, claims, nil
 }
 
-// readSnapshot runs read in one repeatable-read read-only transaction (store.TransactWith) and
-// commits it, which is how both views of the state and one issue's record read the source
-// (projectState, observedState, recordState). It writes its own refusal and answers false where
-// it wrote one; failed is the line it logs when read fails. reading is the caller's context, under
-// the read's bound; read runs on the transaction's own context.
+// snapshot runs read in one repeatable-read read-only transaction (store.TransactWith) and commits
+// it, which is how both views of the state and one issue's record read the source (projectState,
+// observed, recordState). It answers a *stateReadFailure where the read failed, which names the
+// step that failed, and writes nothing: a route refuses it (refuseStateRead), and the daemon's
+// snapshot answer names it in its error. failed is the step's line when read fails. reading is the
+// caller's context, under the read's bound; read runs on the transaction's own context.
 //
 // The read runs under a bound of the daemon's own (stateReadBound, Options.StateReadBound).
-// Before INFRA-3169 the only thing that ended this read was the client giving up, so a read that
-// never finished held its connection as long as the client held its socket, and 32 of those are
-// the whole pool.
+// Without it the only thing that ended this read was the client giving up, so a read that never
+// finished held its connection as long as the client held its socket, and 32 of those are the
+// whole pool.
 //
 // The bound is laid twice over the same work, because the two ends it has to catch are different
 // ones. The context deadline ends the handler's own waiting — on the Go work between statements
@@ -124,25 +217,23 @@ func (s *server) boundedSnapshot(w http.ResponseWriter, r *http.Request, failed 
 //
 // http.TimeoutHandler is not the way to do this and must not be added: it buffers the whole
 // response into a buffer of its own before writing it, and the state's body is buffered once
-// already — writeAnswerFrom hands the body to json.Marshal, which materialises all of it before
-// a byte is written — so the handler would hold a second full copy of a body that measured
+// already — encodeAnswer hands the body to json.Marshal, which materialises all of it before a
+// byte is written — so the handler would hold a second full copy of a body that measured
 // 4,055,424 bytes on the production deployment on 2026-11-12. One such copy per concurrent read
 // is a second resource failure inside the first one this bounds.
-func (s *server) readSnapshot(w http.ResponseWriter, r *http.Request, reading context.Context, failed string, read func(ctx context.Context, tx pgx.Tx) error) bool {
-	if s.stateTransactions == nil {
-		s.log.Error("api: state transaction source is unset")
-		s.refuse(w, r, http.StatusInternalServerError, "state unavailable")
-		return false
+func (rs stateReads) snapshot(reading context.Context, failed string, read func(ctx context.Context, tx pgx.Tx) error) error {
+	if rs.transactions == nil {
+		return &stateReadFailure{step: "api: state transaction source is unset", err: errors.New("the daemon gave the API no state transactions")}
 	}
-	// The step that failed names the log line, as each did before the read ran through
+	// The step that failed names the line, as each did before the read ran through
 	// store.TransactWith: the begin, until the body runs; the statement bound; the read, which
 	// failed names; and the commit, for a failure after a body that succeeded.
 	failure := "api: begin state transaction failed"
-	err := store.TransactWith(reading, s.stateTransactions, pgx.TxOptions{
+	err := store.TransactWith(reading, rs.transactions, pgx.TxOptions{
 		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
 	}, func(ctx context.Context, tx pgx.Tx) error {
 		failure = "api: commit state transaction failed"
-		if _, err := tx.Exec(ctx, "set local statement_timeout = "+strconv.FormatInt(statementBound(s.stateBound), 10)); err != nil {
+		if _, err := tx.Exec(ctx, "set local statement_timeout = "+strconv.FormatInt(statementBound(rs.bound), 10)); err != nil {
 			failure = "api: bound the state transaction's statements failed"
 			return err
 		}
@@ -153,17 +244,77 @@ func (s *server) readSnapshot(w http.ResponseWriter, r *http.Request, reading co
 		return err
 	})
 	if err != nil {
-		s.logRequestFailure(r, err, failure)
-		s.refuse(w, r, http.StatusInternalServerError, "state unavailable")
+		return &stateReadFailure{step: failure, err: err}
+	}
+	return nil
+}
+
+// observedLaneBound is how long the observed view waits for the daemon's state lane, from the
+// request's arrival (observedLaneSettled): half the window in which Dispatch's address read waits
+// for its answer, its RequestTimeout of 60 s (packages/envoy/internal/dispatch/legion/client.go),
+// which Dispatch holds equal to the snapshot request's age less its accept bound, the two bounds
+// subjectforms re-exports. So the refusal reaches Dispatch while its read still waits, wherever
+// the body's own read took less than the other half.
+const observedLaneBound = (subjectforms.LegionStateRequestMaxAge - subjectforms.LegionStateSnapshotAccept) / 2
+
+// laneReadFloor is the least time the observed view gives its wait for the state lane, so a body
+// whose own read outlasted observedLaneBound is still served where the lane has settled, after one
+// read of the lane, and refused at once where it has not.
+const laneReadFloor = time.Second
+
+// observedLaneSettled waits, where the daemon has a state lane (Options.StateLane), until the lane
+// has published, or dropped as refused, every state row at or below seq, the observed body's
+// `daemon.stateSeq`, and answers true once it has. Dispatch records a body at its sequence, and a
+// move the lane published after the body would come at or below that sequence and carry no
+// change, so no body goes out ahead of a move it covers, as the snapshot answer's body waits
+// (packages/daemon/internal/daemon/state_snapshot.go). It waits until observedLaneBound
+// (Options.ObservedLaneBound) after arrived, the request's arrival, or for laneReadFloor where the
+// body's read left less: past that it refuses the request with 503, a Retry-After of the bound in
+// whole seconds and a sentence naming the row the lane still holds, so Dispatch fails the read and
+// owes it again. A read of the lane that fails is the route's 500. It logs at info where it has to
+// wait at all, and at warn where it refuses.
+func (s *server) observedLaneSettled(w http.ResponseWriter, r *http.Request, arrived time.Time, seq int64) bool {
+	if s.stateLane == nil || seq <= 0 {
+		return true
+	}
+	until := arrived.Add(s.laneBound)
+	if floor := time.Now().Add(laneReadFloor); until.Before(floor) {
+		until = floor
+	}
+	settling, cancel := context.WithDeadline(r.Context(), until)
+	defer cancel()
+	var lowest int64
+	err := s.stateLane(settling, seq, func(unpublished int64) {
+		lowest = unpublished
+		s.log.Info("api: the observed view waits for the state lane to publish its rows through the body's sequence",
+			"seq", seq, "unpublished", unpublished, "bound", s.laneBound.String(), "caller", r.RemoteAddr)
+	})
+	if err == nil {
+		return true
+	}
+	if r.Context().Err() != nil || !errors.Is(settling.Err(), context.DeadlineExceeded) {
+		s.refuseStateRead(w, r, &stateReadFailure{step: "api: read the state lane failed", err: err})
 		return false
 	}
-	return true
+	s.log.Warn("api: the observed view is refused: the state lane has not settled the rows at or below the body's sequence within the bound",
+		"seq", seq, "unpublished", lowest, "bound", s.laneBound.String(), "caller", r.RemoteAddr, "error", err)
+	held := "the rows at or below it"
+	if lowest > 0 {
+		held = "state row " + strconv.FormatInt(lowest, 10)
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(s.laneBound.Seconds()))))
+	s.refuse(w, r, http.StatusServiceUnavailable, fmt.Sprintf(
+		"the observed state is at sequence %d, and within %s the daemon's state lane has not published, or dropped as refused, %s; ask again later",
+		seq, s.laneBound, held))
+	return false
 }
 
 // stateRoute answers the whole state, or with `?view=observed` the observed view, which is what
-// Dispatch reads (ObservedState). Each is read in its own snapshot (projectState, observedState)
-// and served through the one writer at the caller's contract (shaping.go's observedFor shapes the
-// observed view to it).
+// Dispatch reads (ObservedState). Each is read in its own snapshot (projectState,
+// stateReads.observed) and served at the caller's contract (shaping.go's observedFor shapes the
+// observed view to it): the whole state through the one writer, and the observed view as the bytes
+// its read encoded, once the state lane has settled every row the body covers
+// (observedLaneSettled).
 //
 // A request whose `view` is other than exactly one observedView (stateViewOf says which) gets the
 // whole state, as a daemon without the view serves it. The route warns of such requests, because a
@@ -180,11 +331,17 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if observed {
-		view, claims, ok := s.observedState(w, r)
-		if !ok {
+		arrived := time.Now()
+		view, err := s.reads.observed(r.Context(), func(claims []supervise.Claim) placement { return s.contractsFor(r, claims) })
+		if err != nil {
+			s.refuseStateRead(w, r, err)
 			return
 		}
-		s.writeAnswerFrom(w, r, AnswerObservedState, http.StatusOK, view, claims)
+		if !s.observedLaneSettled(w, r, arrived, view.StateSeq) {
+			return
+		}
+		noteWritten(r, AnswerObservedState)
+		writeEncoded(w, http.StatusOK, view.Body)
 		return
 	}
 	state, claims, ok := s.projectState(w, r)

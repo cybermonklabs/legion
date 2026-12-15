@@ -65,7 +65,7 @@
       "at": "2026-12-11T21:04:12.345678Z",
       "snapshot": {
         "requestId": "5b0e8c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f",
-        "error": "the state route answered 500 Internal Server Error: the store is unreachable"
+        "error": "read the observed state: observed state source failed: the store is unreachable"
       }
     }
   ]

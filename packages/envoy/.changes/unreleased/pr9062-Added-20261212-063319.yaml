@@ -13,9 +13,13 @@ body: |-
   daemon is recorded.
 
   A project whose address is typed is read at its daemon's boot and at each take-over (reason
-  `address`), and the daemon's first good snapshot retires the address (the new column
-  `legion_settings.retired_at`): `GET /api/v1/projects/{key}/legion/daemon` then answers `null`,
-  and the address stays the read's fallback where the daemon is rolled back. The address routes
+  `address`), and the daemon's first good snapshot retires the address (the new columns
+  `legion_settings.retired_at` and `retired_updated_at`; a row counts as retired only while its
+  `updated_at` still equals the one its retirement kept, so a write of the setting by either release
+  types it again): `GET /api/v1/projects/{key}/legion/daemon` then answers `null`,
+  and the address stays the read's fallback where the daemon is rolled back. The Settings page lists
+  the projects recorded over the bus and those with a retired address, each with Remove, from
+  `GET /api/v2/legion/admission-blocks`. The address routes
   are an override for a daemon whose release answers no request: `PUT` names an address, typed
   again, and `DELETE` forgets the project's daemon, an address, typed or retired, or a cursor that
   follows the bus (recorded from a snapshot, or still owing its starting read); what was read
@@ -58,12 +62,17 @@ body: |-
   restore of the store left in the stream is not recorded as new moves. A message of its store at
   or below its sequence, of another run, is a late publish the baseline holds: it is recorded where a
   message of the store before it, at or above its sequence, shows the store's sequence went back
-  after the baseline; it is unplaced and named on a WARN line where Dispatch sees a restore it
-  cannot place (a step down of the store's sequence in the stream, or a snapshot of the store below
-  the cursor's sequence) and the cursor's own message at its sequence does not follow it; and it
-  otherwise passes with no WARN. Messages nothing places are logged with the project, a reason and
-  each stream range of them, one line per range, and the snapshot covers them; a late row after a
-  restore is logged right after the first take or commit after it, as well as at the scan's end.
+  after the baseline, or where the cursor's own message at its sequence is retained before it; it is
+  unplaced and named on a WARN line where Dispatch sees a restore it cannot place (a step down of
+  the store's sequence in the stream, or a snapshot of the store below the cursor's sequence) and the
+  cursor's own message at its sequence is not retained; and it otherwise passes with no WARN.
+  Messages nothing places are logged with the project, a reason and each stream range of them, one
+  line per range, and the snapshot covers them; a late row after a restore is logged right after the
+  first commit after it that moves the cursor's stream position, as well as at the scan's end, and
+  a scan made again logs each line once. Where the read's stream end could not be read and the
+  snapshot's store shows a restore with nothing of the snapshot's run retained, the read records
+  nothing and is owed again for retry, so the next read orders another run's messages above the
+  snapshot's sequence.
   Stream failures retry without treating retained messages as absent. A good snapshot
   authorizes replay across missing intervals, including a restored run's lower counter or a
   replaced store: the old cursor's retained suffix and the snapshot's verified prefix, including
@@ -124,6 +133,11 @@ body: |-
   past its project's waiting cap is acknowledged beside the runner, and the fill takes it from the
   stream` in place of `legion intake: a state message is dropped while its project's runner has the
   most messages waiting and a whole read is owed`, which named a loss the fill ends.
+
+  `subjectforms` exports what the daemon reads of the snapshot request from the contracts:
+  `LegionStateRequestedSubject`, `LegionStateSnapshotAccept`, `LegionStateRequestMaxAge`,
+  `LegionStateSnapshotBusy`, `LegionStateSnapshotBudget` and `DeliveryDuplicateWindow`, the
+  stream's message age.
 time: 2026-12-12T06:33:19Z
 custom:
   Issue: pr9062

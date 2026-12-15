@@ -322,6 +322,9 @@ test("a read's route is the table's most specific, a literal segment over a wild
   expect(routeOf("/api/v1/issues/resolve")).toBe("/api/v1/issues/resolve");
   expect(routeOf("/api/v1/issues/CORE-1")).toBe("/api/v1/issues/{key}");
   expect(routeOf("/api/v1/issuesX")).toBeUndefined();
+  // A route of the `/api/v2` document, which a page reads beside the `/api/v1` ones.
+  expect(routeOf("/api/v2/legion/admission-blocks")).toBe("/api/v2/legion/admission-blocks");
+  expect(routeOf("/api/v2/comments/c-1/body")).toBe("/api/v2/comments/{id}/body");
 });
 
 test("a read is listed only where the list names the route the table serves it by", () => {
@@ -337,6 +340,8 @@ test("a read is listed only where the list names the route the table serves it b
   ).toEqual([]);
   // A sign-in read the list names.
   expect(unlistedShotReads(new Set(["/auth/whoami"]))).toEqual([]);
+  // A read of a route of the `/api/v2` document the list names.
+  expect(unlistedShotReads(new Set(["/api/v2/legion/admission-blocks"]))).toEqual([]);
   // A route the list does not name, though a listed wildcard would match its path, a path no
   // route of the table serves, and a sign-in read the list does not name.
   expect(
@@ -347,6 +352,7 @@ test("a read is listed only where the list names the route the table serves it b
         "/api/v1/search",
         "/api/v1/issues/CORE-1/asks/extra",
         "/api/v1/issuesX",
+        "/api/v2/comments/c-1/body",
         "/auth/start",
       ])
     )
@@ -356,6 +362,7 @@ test("a read is listed only where the list names the route the table serves it b
     "/api/v1/issues/resolve (/api/v1/issues/resolve)",
     "/api/v1/issuesX (no route)",
     "/api/v1/search (/api/v1/search)",
+    "/api/v2/comments/c-1/body (/api/v2/comments/{id}/body)",
     "/auth/start (sign-in read)",
   ]);
 });

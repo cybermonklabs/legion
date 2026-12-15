@@ -20,19 +20,19 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The read of one issue's Legion state, GET /api/v1/issues/{key}/legion (dispatch://INFRA-4869):
-// whether Dispatch reads a daemon of the issue's project, the issue's phase, when Dispatch stored
-// it and whether Dispatch saw it start, each role with a claim and its state, its slot, its place
-// in the daemon's waiting line, what admission.blocked names for it, what it waits on from a
-// person (the daemon's waitingOn under the API's names, dispatch://INFRA-4870's D3), the newest
-// read of the project's daemon, and the runs' revision the live view moves on. The rows read the
-// route over the wire, through dispatchRequest, and decode its body into the structs below rather
-// than the route's own type, so a row holds what a page reads. Each row states its answer as
-// literal values of its own seed, never as the shared per-issue function computes them, so
-// removing the place, the blockers, a role or a member of waiting_on from that function fails the
-// rows that seed them (a-c-read-route's negative control). Each case that is a state of a whole
-// project (no admission row, no read answered, no daemon named, a failed newest read, the full
-// state) has a project of its own, since no two of those hold of one project at one moment.
+// The read of one issue's Legion state, GET /api/v1/issues/{key}/legion: whether Dispatch reads a
+// daemon of the issue's project, the issue's phase, when Dispatch stored it and whether Dispatch
+// saw it start, each role with a claim and its state, its slot, its place in the daemon's waiting
+// line, what admission.blocked names for it, what it waits on from a person (the daemon's
+// waitingOn under the API's names), the newest read of the project's daemon, and the runs'
+// revision the live view moves on. The rows read the route over the wire, through
+// dispatchRequest, and decode its body into the structs below rather than the route's own type, so
+// a row holds what a page reads. Each row states its answer as literal values of its own seed,
+// never as the shared per-issue function computes them, so removing the place, the blockers, a
+// role or a member of waiting_on from that function fails the rows that seed them. Each case that
+// is a state of a whole project (no admission row, no read answered, no daemon named, a failed
+// newest read, the full state) has a project of its own, since no two of those hold of one project
+// at one moment.
 
 // issueLegionKind is the live view kind of one issue's Legion state by the name a page sends it
 // under (the plan's decision 7). The tests write the wire's word, so they hold the name a page

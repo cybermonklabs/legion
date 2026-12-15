@@ -4523,6 +4523,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// of an issue's status to coordinate with, and the server takes a set of its own.
 	var acceptance api.AcceptanceJudge
 	var issueLocks *issuelock.Locks
+	// The outbox's wait for its state lane, which the observed view waits on before it answers a
+	// body (api.Options.StateLane); a daemon with no workflow publishes no state events, and leaves
+	// it nil, which waits for nothing.
+	var stateLane func(ctx context.Context, seq int64, waits func(unpublished int64)) error
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -4542,6 +4546,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		giveUps = replays
 		stateRun = workflow.stateRun
 		acceptance, issueLocks = workflow.engine, workflow.issueLocks
+		if workflow.outbox != nil {
+			stateLane = workflow.outbox.awaitStateLane
+		}
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
 	// its ready. The liveness sweep runs beside it under either mode, never behind it.
@@ -4561,8 +4568,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// this runs the runtime is built and the launcher acceptor installed, and what is left of the
 	// boot is the server goroutine below.
 	ready := &servingLatch{}
-	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
+	opts := api.Options{
 		State:                stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
+		StateLane:            stateLane,
 		ConsumerLag:          consumerLag,
 		Intake:               giveUps,
 		CallerPod:            callerPodOf(s.runtime),
@@ -4625,13 +4633,15 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		P0BoundConfigured:       cfg.AdmissionP0Bound,
 		PodReleases:             st,
 		IssuePods:               issuePods,
-	})
-	// The answer to Dispatch's snapshot requests reads the observed state through this server's own
-	// handler, so a snapshot carries what the state route's one writer writes, and keeps its stream
-	// budget's count in the daemon's store (answerStateRequests). It is named to the consumers here,
-	// before the workflow's run starts them.
+	}
+	server := api.NewServer(cfg.Bind, cfg.Port, opts)
+	// The answer to Dispatch's snapshot requests reads the observed state through the state route's
+	// own typed read over the same options (api.ObservedReader), so a snapshot carries the bytes the
+	// route writes, and keeps its stream budget's count in the daemon's store
+	// (answerStateRequests). It is named to the consumers here, before the workflow's run starts
+	// them.
 	if workflow != nil {
-		workflow.answerStateRequests(server.Handler, st)
+		workflow.answerStateRequests(api.ObservedReader(opts), st)
 	}
 
 	group, serving := errgroup.WithContext(ctx)

@@ -346,10 +346,11 @@ func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 // the route's own readLegionIssue, so the view and the route answer one body. A key Dispatch holds
 // no issue of is that function's *apiError, NOT_FOUND in the route's words, which the hub refuses
 // the view's subscribers with once (viewReads.refusal). A project Dispatch reads no daemon of
-// (legion.ReadSourceOf: no address, and no good snapshot read of its daemon recorded) is the body
-// whose configured is false and never an error, so this view, unlike the board, is never refused
-// LEGION_NOT_CONFIGURED. It names no issue in read.issues: no Dispatch event moves the body, which
-// only its project's notifications and its issue's runs move (dirtyLegionProject, dirtyLegionIssue).
+// (legion.ReadsDaemonOf: no address, and no good snapshot read of its daemon recorded since the
+// project was created or since a delete forgot its daemon) is the body whose configured is false
+// and never an error, so this view, unlike the board, is never refused LEGION_NOT_CONFIGURED. It
+// names no issue in read.issues: no Dispatch event moves the body, which only its project's
+// notifications and its issue's runs move (dirtyLegionProject, dirtyLegionIssue).
 // It times no compute: the route's read builds the body inside its one transaction, so the whole
 // of it is the recompute's read stage.
 func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {

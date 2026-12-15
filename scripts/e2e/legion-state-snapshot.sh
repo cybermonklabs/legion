@@ -23,7 +23,7 @@
 #
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     [LEGION_E2E_NATS_BIN=<nats-server>] \
-#     bash scripts/e2e/legion-state-snapshot.sh [--base-commit <rev>] [--negative-controls]
+#     bash scripts/e2e/legion-state-snapshot.sh [--base-commit <rev>] [--negative-controls | --address-fallback]
 #
 # LEGION_TEST_PG_DSN is required and names a loopback PostgreSQL whose role may create and drop
 # databases and which offers pgvector: every daemon and every Dispatch of the run gets a database
@@ -31,10 +31,12 @@
 # before anything is built. The nats-server is the run's own: LEGION_E2E_NATS_BIN's, or the pinned
 # one installed with `go install`.
 #
-# --base-commit <rev> names the commit the base programs are built from. Without it the script
-# fetches main by name (`jj git fetch --branch main` where the checkout is a jj repository, `git
-# fetch origin main` otherwise) and takes `git merge-base HEAD origin/main`. It prints the commit it
-# used. An empty <rev> is refused with exit 2.
+# --base-commit <rev> names the commit the base programs are built from: a commit of this checkout,
+# or a full SHA the script fetches from origin where the checkout lacks it. Without it the script
+# reads the merge base of HEAD with main from GitHub's anonymous compare, and fetches that commit
+# where the checkout lacks it (lib/merge-base.sh), as the other two-build scripts do; a HEAD GitHub
+# does not hold needs --base-commit. It prints the commit it used. An empty <rev> is refused with
+# exit 2, and so is a <rev> that names no local commit and is no full SHA.
 #
 # --negative-controls runs each check's negative control in place of the checks: k1 with Dispatch
 # of the base commit (TESTP's board answers 404 LEGION_NOT_CONFIGURED and its log holds the drop of
@@ -48,6 +50,14 @@
 # input, with no extra or repeated moves. Each control passes only where its assertion fails as
 # predicted, and the script prints the `CONTROL <check>` line naming the failure the driver saw.
 #
+# --address-fallback runs, in place of the checks, the two tests of the address read Dispatch makes
+# where no daemon accepts its snapshot request, each in a run of its own:
+# TestLegionStateSnapshotAddressFallbackListenerCutLive, in which the listener of TESTR's daemon of
+# this checkout is cut while its state lane holds three moves, so the daemon's observed view must
+# refuse that read with 503 rather than answer a body ahead of the lane, and every move must be
+# recorded once the listener is back; and TestLegionStateSnapshotAddressFallbackListenerUpLive, its
+# control, the same steps with the listener reachable.
+#
 # LEGION_STATE_SNAPSHOT_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed)
 # keeps this script's transcript (run.log) and the builds' output (builds.log), the run's
 # (transcript.log), the driver's output (proof.log), one transcript of each stage (<check>-<name>.txt:
@@ -56,14 +66,16 @@
 # (listener-<build>.log), each daemon's (daemon-<project>[-<build>].log), each base driver's
 # process (host-<project>-base.log) and the nats-server's. Negative controls also keep base-sha.txt,
 # base-log-only-probe.patch and base-build-command.txt: the base SHA, exact diagnostic diff and
-# actual command that built the probed Dispatch. The run's last line is `legion state
-# snapshot[ negative controls] e2e: PASS|FAIL …`.
+# actual command that built the probed Dispatch. --address-fallback keeps each test's run, from its
+# transcript.log on, in a directory of the test's name. The run's last line is `legion state
+# snapshot[ negative controls| address fallback] e2e: PASS|FAIL …`.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 base_commit=''
 base_given=false
 controls=false
+fallback=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --base-commit)
@@ -84,8 +96,12 @@ while [ $# -gt 0 ]; do
       controls=true
       shift
       ;;
+    --address-fallback)
+      fallback=true
+      shift
+      ;;
     *)
-      echo "FAIL setup: unknown argument '$1': this script takes --base-commit <rev> and --negative-controls" >&2
+      echo "FAIL setup: unknown argument '$1': this script takes --base-commit <rev>, and --negative-controls or --address-fallback" >&2
       exit 2
       ;;
   esac
@@ -94,15 +110,22 @@ if [ "$base_given" = true ] && [ -z "$base_commit" ]; then
   echo "FAIL setup: --base-commit was given an empty commit; it takes the commit the base programs are built from" >&2
   exit 2
 fi
+if [ "$controls" = true ] && [ "$fallback" = true ]; then
+  echo "FAIL setup: --negative-controls and --address-fallback each run in place of the checks; give one of them" >&2
+  exit 2
+fi
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 
-test_name=TestLegionStateSnapshotLive
 driver_file=packages/daemon/internal/daemon/legion_state_snapshot_live_test.go
 label='legion state snapshot'
 slug=legion-state-snapshot
 mode=checks
-# The subtests the mode's run must pass, each `<check>/<name>`.
+# The tests the mode runs, each in a run of its own, and the subtests each must pass, each
+# `<check>/<name>`.
+tests=(TestLegionStateSnapshotLive)
 subtests=(
   k1/RecordsAProjectWithNoSetting
   k1/LogsAndCatchesUpAfterAnUnreachableSnapshot
@@ -126,55 +149,60 @@ if [ "$controls" = true ]; then
     k6/BaseBuildLosesMovesPastTheCap
   )
 fi
+if [ "$fallback" = true ]; then
+  label='legion state snapshot address fallback'
+  # A short slug, for the reason above.
+  slug=legion-state-snapshot-af
+  tests=(TestLegionStateSnapshotAddressFallbackListenerCutLive TestLegionStateSnapshotAddressFallbackListenerUpLive)
+  subtests=(
+    fallback/BaseSetup
+    fallback/TakeOverWithTheListener
+  )
+fi
 
-# The script's own state, global because its EXIT trap reads it. builds holds the base tree and
-# every program, and is removed on any exit.
-builds=''
-run_started=$SECONDS
+# The script's own state, in lib/live-daemon-proof.sh's globals, since that file's cleanup is this
+# script's EXIT trap as it is a run's: it removes work, here the directory that holds the base tree
+# and every program, and prints the script's last line through lib/run-verdict.sh from
+# proof_label, started, check and evidence, PASS only for a script that reached run_end, its last
+# statement, once every subtest passed. Each run of a test is a subshell of its own, whose state
+# and trap are that subshell's.
+proof_label=$label
+started=$SECONDS
 evidence=${LEGION_STATE_SNAPSHOT_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
 mkdir -p "$evidence"
-
-# snapshot_cleanup removes the builds and prints the script's last line through lib/run-verdict.sh:
-# PASS only for a script that reached run_end, its last statement, once every subtest passed. Its
-# shape is lib/live-daemon-proof.sh's cleanup, which says why the verdict goes through fd 3.
-snapshot_cleanup() {
-  local status=$? verdict_status=0
-  [ -z "$builds" ] || rm -rf "$builds"
-  { (run_verdict "$status" \
-    "$label e2e: PASS in $((SECONDS - run_started))s (evidence: $evidence)" \
-    "$label e2e: FAIL at $check after $((SECONDS - run_started))s (evidence: $evidence)") 2>&3 ||
-    verdict_status=$?; } 3>&2 2>/dev/null
-  transcript_close
-  exit "$verdict_status"
-}
 transcript_to "$evidence/run.log"
-trap snapshot_cleanup EXIT
+trap cleanup EXIT
 echo "evidence: $evidence"
 
 begin prerequisites
-require_test_pg_dsn go git tar awk python3
-note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed), mode $mode"
+tools=(go git tar awk python3)
+[ "$base_given" = true ] || tools+=(curl jq)
+require_test_pg_dsn "${tools[@]}"
+note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed), mode $mode, tests ${tests[*]}"
 pass
 
 begin base-commit
 if [ -z "$base_commit" ]; then
-  if command -v jj >/dev/null && [ -d "$root/.jj" ]; then
-    (cd "$root" && jj git fetch --branch main) >"$evidence/fetch.log" 2>&1 ||
-      fail "jj git fetch --branch main failed; see $evidence/fetch.log"
-  else
-    git -C "$root" fetch --quiet --no-tags origin main:refs/remotes/origin/main >"$evidence/fetch.log" 2>&1 ||
-      fail "git fetch origin main failed; see $evidence/fetch.log"
-  fi
-  base_commit=$(git -C "$root" merge-base HEAD origin/main) || fail "git merge-base HEAD origin/main named no commit"
-  note "fetched main by name; the merge base of HEAD and origin/main is the base commit"
+  head=$(git -C "$root" rev-parse HEAD) || fail "could not read HEAD"
+  compared=$(curl -sS --max-time 60 -o "$evidence/compare.json" -w '%{http_code}' \
+    -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/cybermonklabs/legion/compare/main...$head") ||
+    fail "could not read GitHub's compare of main...$head"
+  base_commit=$(merge_base_sha "$compared" "$evidence/compare.json") ||
+    fail "GitHub's compare of main...$head gave no usable merge base; a HEAD GitHub does not hold needs --base-commit"
+  [ "$base_commit" != "$head" ] || refuse "$head is its own merge base with main; name the base commit with --base-commit"
+  note "GitHub's compare of main...$head names the merge base"
 fi
-base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
-  refuse "--base-commit '$base_commit' names no commit of this repository"
+if ! base_sha=$(git -C "$root" rev-parse --verify --end-of-options "$base_commit^{commit}" 2>/dev/null); then
+  [[ $base_commit =~ ^[0-9a-f]{40}$ ]] || refuse "--base-commit '$base_commit' names no commit of this repository and is no full SHA to fetch"
+  fetch_base_commit "$root" "$base_commit" >"$evidence/fetch.log" 2>&1 || fail "could not fetch $base_commit from origin; see $evidence/fetch.log"
+  base_sha=$base_commit
+fi
 note "base commit $base_sha; this checkout $(git -C "$root" rev-parse HEAD)"
 pass
 
 begin builds
 builds=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-builds.XXXXXXXX")
+work=$builds
 mkdir "$builds/base"
 git -C "$root" archive "$base_sha" | tar -x -C "$builds/base" || fail "could not take the tree of $base_sha"
 cp "$root/$driver_file" "$builds/base/$driver_file" || fail "could not lay $driver_file over the tree of $base_sha"
@@ -241,40 +269,61 @@ build_driver "$builds/base" "$builds/base.test"
 unset GOFLAGS
 pass
 
-# The run is lib/live-daemon-proof.sh's, in a subshell of its own: live_daemon_proof ends the shell
+# Each run is lib/live-daemon-proof.sh's, in a subshell of its own: live_daemon_proof ends the shell
 # it runs in, and its EXIT trap and its end mark are that subshell's, so this script reads its
-# proof.log afterwards for each subtest's own result. A proof.log an earlier run left in the
-# evidence directory is removed first, so only this run's subtests are read.
-rm -f "$evidence/proof.log"
+# proof.log afterwards for each subtest's own result. A mode of one test keeps its run in the
+# evidence directory itself, and a mode of several keeps each in a directory of the test's name. A
+# proof.log an earlier run left there is removed first, so only this run's subtests are read.
 export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_SNAPSHOT_MODE="$mode" \
   LEGION_E2E_SNAPSHOT_DISPATCH_HEAD="$builds/dispatch-head" LEGION_E2E_SNAPSHOT_DISPATCH_BASE="$builds/dispatch-base" \
   LEGION_E2E_SNAPSHOT_LISTENER_HEAD="$builds/listener-head" LEGION_E2E_SNAPSHOT_LISTENER_BASE="$builds/listener-base" \
   LEGION_E2E_SNAPSHOT_BASE_DRIVER="$builds/base.test" LEGION_E2E_SNAPSHOT_BASE_ROOT="$builds/base"
-set +e
-(
+# proof_dir TEST prints the directory TEST's run keeps its evidence in.
+proof_dir() {
+  if [ "${#tests[@]}" -eq 1 ]; then
+    printf '%s\n' "$evidence"
+  else
+    printf '%s\n' "$evidence/$1"
+  fi
+}
+declare -A run_status
+for test_name in "${tests[@]}"; do
+  dir=$(proof_dir "$test_name")
+  mkdir -p "$dir"
+  rm -f "$dir/proof.log"
+  set +e
+  (
+    set -e
+    live_daemon_proof "$label driver" "$slug" "$test_name" "$dir" 60m "$builds/head.test"
+  )
+  run_status[$test_name]=$?
   set -e
-  live_daemon_proof "$label driver" "$slug" "$test_name" "$evidence" 60m "$builds/head.test"
-)
-status=$?
-set -e
-# A refusal of the caller's input inside the run is this script's refusal too; its own line is in
-# the run's transcript.
-if [ "$status" -eq 2 ]; then
-  check=run
-  exit 2
-fi
+  # A refusal of the caller's input inside a run is this script's refusal too; its own line is in
+  # the run's transcript.
+  if [ "${run_status[$test_name]}" -eq 2 ]; then
+    check=run
+    exit 2
+  fi
+done
 
 begin results
-[ -f "$evidence/proof.log" ] || fail "the run wrote no proof.log; see $evidence/transcript.log"
 missed=0
-for subtest in "${subtests[@]}"; do
-  line=$(grep -m1 -E "^[[:space:]]*--- (PASS|FAIL|SKIP): $test_name/$subtest \(" "$evidence/proof.log") ||
-    line="no result: the run ended before it"
-  note "$subtest: ${line#"${line%%[![:space:]]*}"}"
-  case "$line" in
-    *"--- PASS: "*) ;;
-    *) missed=$((missed + 1)) ;;
-  esac
+for test_name in "${tests[@]}"; do
+  dir=$(proof_dir "$test_name")
+  [ -f "$dir/proof.log" ] || fail "the run of $test_name wrote no proof.log; see $dir/transcript.log"
+  for subtest in "${subtests[@]}"; do
+    line=$(grep -m1 -E "^[[:space:]]*--- (PASS|FAIL|SKIP): $test_name/$subtest \(" "$dir/proof.log") ||
+      line="no result: the run ended before it"
+    note "$test_name/$subtest: ${line#"${line%%[![:space:]]*}"}"
+    case "$line" in
+      *"--- PASS: "*) ;;
+      *) missed=$((missed + 1)) ;;
+    esac
+  done
+  if [ "${run_status[$test_name]}" -ne 0 ]; then
+    note "$test_name: the driver's run failed; see $dir/proof.log"
+    missed=$((missed + 1))
+  fi
 done
 if [ "$controls" = true ]; then
   for check_id in k1 k2 k5 k6; do
@@ -286,8 +335,7 @@ if [ "$controls" = true ]; then
     fi
   done
 fi
-note "each stage's transcript: $evidence/<check>-<name>.txt"
-[ "$status" -eq 0 ] || fail "the driver's run failed; see $evidence/proof.log"
-[ "$missed" -eq 0 ] || fail "$missed of the subtests or controls above did not pass"
+note "each stage's transcript: <check>-<name>.txt in each run's evidence directory"
+[ "$missed" -eq 0 ] || fail "$missed of the subtests, runs or controls above did not pass"
 pass
 run_end

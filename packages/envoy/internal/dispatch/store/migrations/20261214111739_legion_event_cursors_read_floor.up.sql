@@ -6,7 +6,7 @@
 -- the cursor's baseline last moved; null for none. Every such read began after that baseline was
 -- set, so a state message of the project stored above read_floor reached the stream after the
 -- baseline, and a read that a cut or a restart ended before it recorded anything leaves the next
--- read that ordering (legion's replayPass, wholeRead.floor). A read whose stream end could not be
+-- read that ordering (legion's placement step, wholeRead.floor). A read whose stream end could not be
 -- read leaves it as it is.
 --
 -- legion_event_cursors_read_floor_stale, a trigger before updates naming last_seq, run, state_id

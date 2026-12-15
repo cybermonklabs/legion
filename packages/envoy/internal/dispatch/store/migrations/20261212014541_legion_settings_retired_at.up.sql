@@ -4,20 +4,24 @@
 -- and reads the project's address (legion_settings.state_url) over HTTP only where no daemon
 -- accepts that request (internal/dispatch/legion, fetchSnapshot). The first good snapshot read of a
 -- project whose address a person or an agent typed retires that address in the read's own
--- transaction (legion's recordWhole): retired_at is when. A retired address keeps its row: it is
--- still the daemon the project's cursor follows (legion_event_cursors.state_url), so retiring it
--- moves no cursor and resets nothing, and still the address a read falls back to where the daemon
--- was rolled back to a release that answers no snapshot request. An address is retired only where
--- retired_at is at or after updated_at (legion's retiredAtColumn), since a write of the setting
--- names an address again: this release's write (legion.PutSettings) clears the column, and the
--- release before it, which never names the column, moves updated_at past it. A delete
--- (legion.DeleteSettings) deletes the row. retired_at is null for an address still typed, which is
--- every row stored before this migration.
+-- transaction (legion's recordWhole): retired_at is when, and retired_updated_at is the updated_at
+-- of the row it retired, both written in one statement (legion's retireAddress). A retired address
+-- keeps its row: it is still the daemon the project's cursor follows
+-- (legion_event_cursors.state_url), so retiring it moves no cursor and resets nothing, and still
+-- the address a read falls back to where the daemon was rolled back to a release that answers no
+-- snapshot request. An address is retired only while updated_at equals retired_updated_at
+-- (legion's retiredAtColumn), since a write of the setting names an address again: this release's
+-- write (legion.PutSettings) clears both columns, and the release before it, which never names
+-- them, moves updated_at off the one the retirement kept. That write dates updated_at at its
+-- transaction's start, which can be before a retirement that committed while it waited for the
+-- row, so no comparison of the two times orders them. A delete (legion.DeleteSettings) deletes
+-- the row. Both columns are null for an address still typed, which is every row stored before this
+-- migration.
 --
--- Expand only (cmd/dispatch/README.md, "Database migrations"): a nullable column with no default
--- is a catalog change that rewrites no row, under the ACCESS EXCLUSIVE the ALTER takes on
+-- Expand only (cmd/dispatch/README.md, "Database migrations"): two nullable columns with no
+-- default are a catalog change that rewrites no row, under the ACCESS EXCLUSIVE the ALTER takes on
 -- legion_settings for the catalog write alone, its wait bounded by the runner's lock_timeout
--- (pgmigrate.LockTimeout, 5 s). The release before this one never names the column: it inserts and
--- updates rows without it and reads a retired address as a typed one, which it reads over HTTP as
--- it always has, so it rolls beside this release and reads every project after a rollback.
-alter table legion_settings add column retired_at timestamptz;
+-- (pgmigrate.LockTimeout, 5 s). The release before this one never names the columns: it inserts
+-- and updates rows without them and reads a retired address as a typed one, which it reads over
+-- HTTP as it always has, so it rolls beside this release and reads every project after a rollback.
+alter table legion_settings add column retired_at timestamptz, add column retired_updated_at timestamptz;

@@ -91,11 +91,19 @@ func (r *stateRig) serveState(t *testing.T, view source) *store.Store {
 }
 
 // stateHandler is the daemon's API handler over the rig's database, serving GET /legion/v1/state
-// through the daemon's own state source (source): view, with the claim store it opens here, the
-// rig's records, project LEGION and its token legion, and the deployment and reports of a daemon
-// that runs nothing filled in. It answers the claim store, which the route reads the claims
-// through.
+// through the daemon's own state source (stateOptions). It answers the claim store, which the route
+// reads the claims through.
 func (r *stateRig) stateHandler(t *testing.T, view source) (*store.Store, http.Handler) {
+	t.Helper()
+	st, opts := r.stateOptions(t, view)
+	return st, api.NewServer("127.0.0.1", 0, opts).Handler
+}
+
+// stateOptions is what the daemon's API serves its state from over the rig's database: the
+// daemon's own state source (source), view, with the claim store it opens here, the rig's records,
+// project LEGION and its token legion, and the deployment and reports of a daemon that runs nothing
+// filled in. It answers the claim store, which the route reads the claims through.
+func (r *stateRig) stateOptions(t *testing.T, view source) (*store.Store, api.Options) {
 	t.Helper()
 	st, err := store.Open(context.Background(), r.pool.Config().ConnString())
 	if err != nil {
@@ -105,7 +113,7 @@ func (r *stateRig) stateHandler(t *testing.T, view source) (*store.Store, http.H
 	view.store, view.records, view.project, view.projectToken = st, r.records, "LEGION", "legion"
 	view.deployment = func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} }
 	view.reports = func() map[claim.Token]capabilities.Report { return nil }
-	return st, api.NewServer("127.0.0.1", 0, api.Options{State: &view, StateTransactions: st.Pool(), Log: quietLogger()}).Handler
+	return st, api.Options{State: &view, StateTransactions: st.Pool(), Log: quietLogger()}
 }
 
 // getState is the body GET /legion/v1/state serves now (serveState), which a case expects served.

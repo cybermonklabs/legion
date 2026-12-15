@@ -234,7 +234,7 @@ func seedLegionProject(t *testing.T, database *store.Store, project, daemonURL s
 	t.Helper()
 	seedTypedProject(t, database, project, daemonURL)
 	if _, err := database.Pool.Exec(context.Background(),
-		`update legion_settings set retired_at = now() where project = $1`, project); err != nil {
+		`update legion_settings set retired_at = now(), retired_updated_at = updated_at where project = $1`, project); err != nil {
 		t.Fatalf("retire the Legion address of %s: %v", project, err)
 	}
 }

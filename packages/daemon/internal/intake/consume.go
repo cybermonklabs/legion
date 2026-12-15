@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
@@ -950,7 +951,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 	names := &issueNames{}
 	dropped := newDroppedSettlements()
 	applied := newAppliedEvents()
-	return consumeUntilDone(ctx, consumer, func(message jetstream.Msg) {
+	return consumeUntilDone(ctx, consumer, nil, func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
 		if err != nil {
 			metadata = nil
@@ -968,24 +969,93 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 // consumerFetchBatch of them at a time (jetstream.PullMaxMessages), which is what leaves each
 // message's acknowledgement window to that message's own work; the constant says why. Once ctx
 // ends it stops the consumption, waits for it to close and answers nil; a consumption that closes
-// while ctx runs is an error naming the durable. Each fact durable's loop runs through it
-// (consumeConsumer); the request durable's loop pulls the same way and also makes its durable again
-// (consumeStateRequests).
-func consumeUntilDone(ctx context.Context, consumer jetstream.Consumer, handle jetstream.MessageHandler) error {
-	consuming, err := consumer.Consume(handle, jetstream.PullMaxMessages(consumerFetchBatch))
-	if err != nil {
-		return err
+// while ctx runs is an error naming the durable. It is the one loop of every durable: each fact
+// durable's (consumeConsumer), with keep nil, and the request durable's (consumeStateRequests),
+// which hands it keep. Where keep is set, an error of a pull that can mean the server no longer
+// has the durable (consumerMissed) asks keep for the durable as the server has it now, or made
+// again (awaitConsumption), and the loop pulls anew from what keep answers once that durable was
+// made again or the consumption has ended.
+func consumeUntilDone(ctx context.Context, consumer jetstream.Consumer, keep keepConsumer, handle jetstream.MessageHandler) error {
+	options := []jetstream.PullConsumeOpt{jetstream.PullMaxMessages(consumerFetchBatch)}
+	missed := make(chan error, 1)
+	if keep != nil {
+		options = append(options, jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
+			if consumerMissed(err) {
+				select {
+				case missed <- err:
+				default:
+				}
+			}
+		}))
 	}
-	select {
-	case <-ctx.Done():
+	for {
+		consuming, err := consumer.Consume(handle, options...)
+		if err != nil {
+			return err
+		}
+		next, err := awaitConsumption(ctx, consumer, consuming, missed, keep)
 		consuming.Stop()
 		<-consuming.Closed()
-		return nil
-	case <-consuming.Closed():
-		if ctx.Err() != nil {
-			return nil
+		if next == nil {
+			return err
 		}
-		return fmt.Errorf("durable consumer %s stopped unexpectedly", consumer.CachedInfo().Name)
+		consumer = next
+	}
+}
+
+// keepConsumer answers the durable to pull from once a pull of it met cause, an error that can mean
+// the server no longer has it (consumerMissed): the durable the server has, or the durable made
+// again where the server has none, remade true. It answers an error only where it gave up: the
+// request durable's (Consumers.keepStateRequests) gives up only once ctx has ended.
+type keepConsumer func(ctx context.Context, cause error) (consumer jetstream.Consumer, remade bool, err error)
+
+// consumerMissed is whether err, which nats.go reports of a pull of a durable, can mean the server
+// no longer has the durable: a delete answered to a waiting pull, which ends nats.go's consumption,
+// or a pull no responder took, or heartbeats that stopped coming, neither of which ends it.
+func consumerMissed(err error) bool {
+	return errors.Is(err, jetstream.ErrConsumerDeleted) || errors.Is(err, nats.ErrNoResponders) || errors.Is(err, jetstream.ErrNoHeartbeat)
+}
+
+// awaitConsumption waits on consuming, a consumption of consumer, and answers the durable to pull
+// from anew, or nil and why the loop ends. It answers nil and nil once ctx ends, and nil and an
+// error naming the durable where consuming ends while ctx runs and missed heard no error of its
+// pulls. Where missed hears one (consumerMissed), it asks keep for the durable: it answers that
+// durable once it was made again or once consuming has ended, and goes on waiting where the server
+// still has it and consuming runs. A keep that gives up while ctx runs is an error naming the
+// durable and its cause.
+func awaitConsumption(ctx context.Context, consumer jetstream.Consumer, consuming jetstream.ConsumeContext, missed <-chan error, keep keepConsumer) (jetstream.Consumer, error) {
+	name := consumer.CachedInfo().Name
+	for {
+		var cause error
+		select {
+		case <-ctx.Done():
+			return nil, nil
+		case cause = <-missed:
+		case <-consuming.Closed():
+			select {
+			case cause = <-missed:
+			default:
+				if ctx.Err() != nil {
+					return nil, nil
+				}
+				return nil, fmt.Errorf("durable consumer %s stopped unexpectedly", name)
+			}
+		}
+		kept, remade, err := keep(ctx, cause)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("durable consumer %s could not be read or made again after %v: %w", name, cause, err)
+		}
+		select {
+		case <-consuming.Closed():
+			return kept, nil
+		default:
+			if remade {
+				return kept, nil
+			}
+		}
 	}
 }
 

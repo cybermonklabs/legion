@@ -31,12 +31,15 @@ type Settings struct {
 
 // retiredAtColumn is legion_settings.retired_at as every reader of the retirement reads it, its
 // columns unqualified: when a good snapshot read retired the address, and null for an address
-// still typed. A write of this release clears the column, but a write of the release before it,
-// which serves the same database while a release rolls and after a rollback, moves state_url and
-// updated_at alone, so a retirement counts only where no write of the setting came after it. Each
-// select of a setting or a read source reads the column through it, and retireAddress retires
-// where it is null.
-const retiredAtColumn = `case when retired_at >= updated_at then retired_at end`
+// still typed. A retirement keeps the updated_at of the row it retired (retired_updated_at,
+// retireAddress), and the row counts as retired only while updated_at still equals it. A write of
+// this release clears both columns, but a write of the release before it, which serves the same
+// database while a release rolls and after a rollback, moves state_url and updated_at alone, and
+// dates updated_at at its transaction's start, which can be before a retirement that committed
+// while it waited for the row: any write moves updated_at off the one the retirement kept, so the
+// address it wrote is typed whatever time it is dated. Each select of a setting or a read source
+// reads the column through it, and retireAddress retires where it is null.
+const retiredAtColumn = `case when updated_at = retired_updated_at then retired_at end`
 
 // settingsColumns is the legion_settings select list scanSettings reads, in scan order; every
 // query that returns a setting selects exactly this.
@@ -55,12 +58,20 @@ var ErrNoSettings = errors.New("this project has no Legion daemon configured")
 // (api/settings_legion.go, legionStateURL), so no write of the setting names it.
 const BusIdentity = "bus"
 
-// SnapshotRecordedCursor is the condition on a project's legion_event_cursors row, its columns
-// unqualified, that makes a project with no address one Dispatch reads a daemon of (ReadSourceOf):
-// the cursor follows BusIdentity and holds the store a good read gave it. ReadSourceOf asks it of
-// one project, and a reader that lists every such project in one statement writes it into its
-// statement (ListAdmissionBlocks, legionfacts' legionProjectsQuery), so the rule is written once.
-const SnapshotRecordedCursor = `state_url = '` + BusIdentity + `' and state_id is not null`
+// ReadsDaemonOf is the SQL condition that Dispatch reads a Legion daemon of the project whose key
+// key evaluates to: the project has an address, typed or retired (its legion_settings row), or its
+// cursor follows BusIdentity with the store a good read gave it. Every reader of what the intake
+// records decides a project's membership by it, written into its own statement: ReadSourceOf for
+// one project, ListAdmissionBlocks for every project, and legionfacts' legionProjectsQuery for
+// the projects it computes. key is a parameter or a column qualified by the caller's own alias,
+// never by one of the condition's own (daemon_setting, daemon_cursor). Each table is keyed by
+// project alone, so each probe reads at most one row through its primary key, and the cursor is
+// read only for a project with no setting, since coalesce stops at its first answer.
+func ReadsDaemonOf(key string) string {
+	return `coalesce((select true from legion_settings daemon_setting where daemon_setting.project = ` + key + `),` +
+		` (select true from legion_event_cursors daemon_cursor where daemon_cursor.project = ` + key +
+		` and daemon_cursor.state_url = '` + BusIdentity + `' and daemon_cursor.state_id is not null), false)`
+}
 
 // ReadSource is where Dispatch reads one project's daemon from (readSource, ReadSourceOf): the
 // project's address, the URL of its legion_settings row, typed or retired, or none. A whole read
@@ -123,27 +134,45 @@ func takeReadSourceLock(ctx context.Context, db store.Queryer, lock, project str
 	return nil
 }
 
+// readSourceStatement is the one statement that reads the read source of project $1 (readSource,
+// ReadSourceOf): the URL of its address and when the address retired (retiredAtColumn), both null
+// for a project with no address, then each of columns, and no row for a key that is no Dispatch
+// project. lock is the row lock the address's row is read under, or "" for none.
+func readSourceStatement(lock string, columns ...string) string {
+	selected := `select s.state_url, s.retired_at`
+	for _, column := range columns {
+		selected += `, ` + column
+	}
+	return selected + `
+		from projects p
+		left join lateral (select state_url, ` + retiredAtColumn + ` as retired_at from legion_settings where project = p.key` + lock + `) s on true
+		where p.key = $1`
+}
+
+// The three statements of readSourceStatement, each built once: readSource's, with the address's
+// row read under no lock and `for share`, and ReadSourceOf's, which selects ReadsDaemonOf too.
+var (
+	readSourceQuery       = readSourceStatement("")
+	readSourceLockedQuery = readSourceStatement(" for share")
+	readSourceOfQuery     = readSourceStatement("", ReadsDaemonOf("p.key"))
+)
+
 // readSource reads project's read source through db, the pool or a transaction, and reports
 // whether project is a Dispatch project at all (found): every legion table references
 // projects(key), so a key that is none is given no row. Inside a transaction, where locked is set,
 // it takes the project's read-source lock shared first (lockReadSourceShared), and the address's
 // row `for share`. readPosition reads the cursor beside it; a reader of what the intake records
-// reads the source through ReadSourceOf, by the same join.
+// reads the source through ReadSourceOf, by the same statement (readSourceStatement).
 func readSource(ctx context.Context, db store.Queryer, project string, locked bool) (source ReadSource, found bool, err error) {
-	settingLock := ""
+	query := readSourceQuery
 	if locked {
 		if err := takeReadSourceLock(ctx, db, lockReadSourceShared, project); err != nil {
 			return ReadSource{}, false, err
 		}
-		settingLock = " for share"
+		query = readSourceLockedQuery
 	}
 	var stateURL *string
-	err = db.QueryRow(ctx, `
-		select s.state_url, s.retired_at
-		from projects p
-		left join lateral (select state_url, `+retiredAtColumn+` as retired_at from legion_settings where project = p.key`+settingLock+`) s on true
-		where p.key = $1
-	`, project).Scan(&stateURL, &source.RetiredAt)
+	err = db.QueryRow(ctx, query, project).Scan(&stateURL, &source.RetiredAt)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return ReadSource{}, false, nil
@@ -159,34 +188,26 @@ func readSource(ctx context.Context, db store.Queryer, project string, locked bo
 
 // ReadSourceOf is project's read source for a reader of what the intake records: the board and its
 // live view, an issue's Legion read, the pull-request closer and the rest. A project is configured
-// where it has an address, typed or retired, or where its cursor follows BusIdentity with the store
-// a good read gave it (SnapshotRecordedCursor). A project with neither, of whose daemon no good
-// snapshot read has been recorded since it was created or since a delete forgot its daemon,
-// answers ErrNoSettings, and so does a key that is no Dispatch project. It reads the address and
-// the cursor in one statement, so the two answer the same moment. db is the pool, or a transaction
-// a reader holds open so its other reads answer the same moment.
+// where Dispatch reads a daemon of it (ReadsDaemonOf): it has an address, typed or retired, or its
+// cursor follows BusIdentity with the store a good read gave it. A project with neither, of whose
+// daemon no good snapshot read has been recorded since it was created or since a delete forgot its
+// daemon, answers ErrNoSettings, and so does a key that is no Dispatch project. It reads the
+// address and the condition in one statement (readSourceStatement), so the two answer the same
+// moment. db is the pool, or a transaction a reader holds open so its other reads answer the same
+// moment.
 func ReadSourceOf(ctx context.Context, db store.Queryer, project string) (ReadSource, error) {
 	source := ReadSource{Project: project}
 	var stateURL *string
-	var recorded bool
-	err := db.QueryRow(ctx, `
-		select s.state_url, s.retired_at,
-			coalesce(s.state_url, '') = '' and exists (select from legion_event_cursors where project = p.key and `+SnapshotRecordedCursor+`)
-		from projects p
-		left join lateral (select state_url, `+retiredAtColumn+` as retired_at from legion_settings where project = p.key) s on true
-		where p.key = $1
-	`, project).Scan(&stateURL, &source.RetiredAt, &recorded)
+	var reads bool
+	err := db.QueryRow(ctx, readSourceOfQuery, project).Scan(&stateURL, &source.RetiredAt, &reads)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, pgx.ErrNoRows), err == nil && !reads:
 		return ReadSource{}, ErrNoSettings
 	case err != nil:
 		return ReadSource{}, fmt.Errorf("read the Legion read source of %s: %w", project, err)
 	}
 	if stateURL != nil {
 		source.StateURL = *stateURL
-	}
-	if source.StateURL == "" && !recorded {
-		return ReadSource{}, ErrNoSettings
 	}
 	return source, nil
 }
@@ -363,21 +384,22 @@ func PutSettings(ctx context.Context, pool *store.Pool, project, stateURL string
 	return settings, nil
 }
 
-// writeSetting writes project's setting naming stateURL inside tx, typed (retired_at null), and
-// answers the row as it stands and before, the URL the setting named before the write, "" for a new
-// setting. It reads before under the lock of the setting's row (`for update`), and writes the row
-// while it holds that lock. A project with no setting has no row to lock, so the write inserts one
-// and holds the lock of the row it inserted. Where another transaction inserted the row meanwhile,
-// the insert waits for it and does nothing, and writeSetting reads that row again under its lock.
-// So no write takes a setting another write left as new: two first writes of one URL take turns,
-// and the second finds the URL the first wrote.
+// writeSetting writes project's setting naming stateURL inside tx, typed (retired_at and
+// retired_updated_at null: retiredAtColumn), and answers the row as it stands and before, the URL
+// the setting named before the write, "" for a new setting. It reads before under the lock of the
+// setting's row (`for update`), and writes the row while it holds that lock. A project with no
+// setting has no row to lock, so the write inserts one and holds the lock of the row it inserted.
+// Where another transaction inserted the row meanwhile, the insert waits for it and does nothing,
+// and writeSetting reads that row again under its lock. So no write takes a setting another write
+// left as new: two first writes of one URL take turns, and the second finds the URL the first
+// wrote.
 func writeSetting(ctx context.Context, tx pgx.Tx, project, stateURL string, createdBy []byte) (Settings, string, error) {
 	for {
 		var before string
 		err := tx.QueryRow(ctx, `select state_url from legion_settings where project = $1 for update`, project).Scan(&before)
 		if err == nil {
 			settings, err := scanSettings(tx.QueryRow(ctx, `
-				update legion_settings set state_url = $2, updated_at = now(), retired_at = null where project = $1
+				update legion_settings set state_url = $2, updated_at = now(), retired_at = null, retired_updated_at = null where project = $1
 				returning `+settingsColumns, project, stateURL))
 			if err != nil {
 				return Settings{}, "", fmt.Errorf("write the Legion setting of %s: %w", project, err)
@@ -464,16 +486,17 @@ func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL st
 	return nil
 }
 
-// retireAddress retires project's typed address inside tx (retired_at), the transaction of the good
-// snapshot read that retires it (recordWhole), which holds the project's read-source lock alone
+// retireAddress retires project's typed address inside tx, the transaction of the good snapshot
+// read that retires it (recordWhole), which holds the project's read-source lock alone
 // (lockRecord), and reports whether it retired one: an address a read retired since the setting's
-// last write is left as it is (retiredAtColumn). The row stays, so the address is still the
-// project's identity and its read's fallback (ReadSource). The retirement is dated no earlier than
-// that write, so the address reads retired once it reports so: a write of this release that
-// committed while tx waited for the lock dated updated_at after tx's own now().
+// last write is left as it is (retiredAtColumn). One statement writes retired_at, the time of the
+// retirement, and retired_updated_at, the updated_at of the row it retires, so the address reads
+// retired from its commit on, until a write of either release moves updated_at, whatever time
+// that write is dated (retiredAtColumn). The row stays, so the address is still the project's
+// identity and its read's fallback (ReadSource).
 func retireAddress(ctx context.Context, tx pgx.Tx, project string) (bool, error) {
 	tag, err := tx.Exec(ctx, `
-		update legion_settings set retired_at = greatest(now(), updated_at) where project = $1 and `+retiredAtColumn+` is null
+		update legion_settings set retired_at = now(), retired_updated_at = updated_at where project = $1 and `+retiredAtColumn+` is null
 	`, project)
 	if err != nil {
 		return false, fmt.Errorf("retire the typed Legion address of %s: %w", project, err)
@@ -770,21 +793,11 @@ type AdmissionBlock struct {
 	ObservedAt *time.Time `json:"observed_at"`
 }
 
-// ListAdmissionBlocks reads every project Dispatch reads a daemon of (ReadSourceOf), by key, and
-// only their admission rows: each project with an address, typed or retired, and each recorded
-// from a snapshot (SnapshotRecordedCursor).
+// ListAdmissionBlocks reads every project Dispatch reads a daemon of (ReadsDaemonOf), by key, and
+// only their admission rows: each project with an address, typed or retired, and each whose cursor
+// a good snapshot read recorded.
 func ListAdmissionBlocks(ctx context.Context, db Queryer) ([]AdmissionBlock, error) {
-	rows, err := db.Query(ctx, `
-		select s.project, c.value, c.observed_at
-		from (
-			select project from legion_settings
-			union
-			select project from legion_event_cursors where `+SnapshotRecordedCursor+`
-		) s
-		left join legion_current c on c.project = s.project
-			and c.issue_key = $1 and c.field = $2 and c.value <> 'null'::jsonb
-		order by s.project
-	`, AdmissionKey, FieldAdmission)
+	rows, err := db.Query(ctx, listAdmissionBlocksQuery, AdmissionKey, FieldAdmission)
 	if err != nil {
 		return nil, fmt.Errorf("read Legion admission blocks: %w", err)
 	}
@@ -807,6 +820,15 @@ func ListAdmissionBlocks(ctx context.Context, db Queryer) ([]AdmissionBlock, err
 	}
 	return projects, nil
 }
+
+// listAdmissionBlocksQuery is ListAdmissionBlocks' read ($1: AdmissionKey; $2: FieldAdmission).
+var listAdmissionBlocksQuery = `
+	select p.key, c.value, c.observed_at
+	from projects p
+	left join legion_current c on c.project = p.key
+		and c.issue_key = $1 and c.field = $2 and c.value <> 'null'::jsonb
+	where ` + ReadsDaemonOf("p.key") + `
+	order by p.key`
 
 // Current is what project's legion_current holds as of the newest good read and every batch of
 // state events applied after it. A caller that reads it beside another of the intake's tables

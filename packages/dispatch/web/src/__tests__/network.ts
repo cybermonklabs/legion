@@ -94,6 +94,11 @@ const shellHandlers: RequestHandler[] = [
   // doc), and that is what the page drew before MSW: an empty daemon list. Every row that asserts
   // on a daemon spies `api.getLegionDaemon` above MSW and never reaches this.
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
+  // The same section reads the one cross-project Legion read, for the projects whose daemon
+  // Dispatch reads with no typed address (`useLegionDaemons`). The answer is the server's own for
+  // a deployment that reads no daemon of any project: an empty list, which draws no row. A row
+  // that asserts on such a project spies `api.getLegionAdmissionBlocks` above MSW.
+  http.get("/api/v2/legion/admission-blocks", () => Response.json({ projects: [] })),
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
   // The shell's Inbox number reads the count of the asks waiting on the reader wherever a person is

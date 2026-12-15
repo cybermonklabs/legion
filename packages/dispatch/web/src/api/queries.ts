@@ -729,3 +729,13 @@ export const legionDaemonQuery = (project: string) =>
     queryKey: ["legion-daemon", project],
     queryFn: () => api.getLegionDaemon(project),
   });
+
+/** Every project Dispatch reads a Legion daemon of, by key, with its newest admission block
+ *  (`getLegionAdmissionBlocks`). The Settings page's Legion section lists from it each such
+ *  project that `legionDaemonQuery` answers `null` for - one recorded from its daemon's snapshot
+ *  with no address, or one whose address retired - so a person can forget that daemon too. */
+export const legionAdmissionBlocksQuery = () =>
+  queryOptions({
+    queryKey: ["legion-admission-blocks"],
+    queryFn: () => api.getLegionAdmissionBlocks(),
+  });
