@@ -1,7 +1,10 @@
 package supervise
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"testing"
@@ -134,6 +137,32 @@ func TestAReadThatFindsTheProcessRunningWritesTheClearSoTheNextDeathAfterARestar
 
 	if got := h.claim().Budgets.Deaths; got != deaths+1 {
 		t.Errorf("the claim counts %d deaths after the process died again, want %d: the death after the restart goes uncounted", got, deaths+1)
+	}
+}
+
+// A read that finds the process running whose write of what it cleared the daemon's own stop cut
+// short (cutByStop) leaves that write owed, as any write the stop cuts short. Its line says the
+// stop cut the write short, at Info, and names no store: the store refused nothing.
+func TestAReadsClearTheStopCutShortBlamesNoStore(t *testing.T) {
+	const (
+		cut   = "supervise: the read of the claim's process found it running, and the daemon's stop cut short the write of what the read cleared; the write is owed, as every write the stop cuts short is"
+		store = "supervise: the read of the claim's process found it running and what the read cleared was not written; a write the rule owes is made at the claim's next decision, and one the store refused leaves the claim as the store holds it"
+	)
+	h, _ := workingOverTheProcessItsRefusedRelaunchKept(t)
+	h.store.fail("PutClaim", fmt.Errorf("put claim %s: %w", testToken, context.Canceled))
+	h.shutdown()
+	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
+	if got := h.m.ReadProcess(h.ctx); got != ProcessRuns {
+		t.Fatalf("the read answered %q, want %q", got, ProcessRuns)
+	}
+	if h.m.owedWrite == nil {
+		t.Fatal("the cut write left no mark")
+	}
+	if lines := h.records.of(store); len(lines) != 0 {
+		t.Fatalf("the stop's cut of the cleared write was logged as the store's: %+v", lines)
+	}
+	if lines := h.records.of(cut); len(lines) != 1 || lines[0].level != slog.LevelInfo {
+		t.Fatalf("lines of the stop's cut of the cleared write = %+v, want one at Info; log:\n%s", lines, h.logs.String())
 	}
 }
 

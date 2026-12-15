@@ -7631,6 +7631,17 @@ func (m *Machine) cutByStop(err error) bool {
 	return errors.Is(err, context.Canceled) && m.ctx.Err() != nil
 }
 
+// logStoreFailure logs err, the failure of a store call, under msg at level, with args and the
+// error, but where the daemon's own stop cut the call short (cutByStop): then under stopped at
+// Info, since the store refused nothing and answered all it was asked. msg names the store's
+// failure and what the machine does next; stopped names the stop's cut and the same next step.
+func (m *Machine) logStoreFailure(ctx context.Context, err error, level slog.Level, msg, stopped string, args ...any) {
+	if m.cutByStop(err) {
+		level, msg = slog.LevelInfo, stopped
+	}
+	m.log.Log(ctx, level, msg, append(slices.Clip(args), "error", err)...)
+}
+
 // putClaim writes the claim alone, under the claim-write deadline, and marks nothing owed and
 // puts nothing to the rule: its caller does, since what an owed failure leaves is the caller's
 // own — persist owes the write, and the repair keeps the mark it makes the write for (repairWrite).

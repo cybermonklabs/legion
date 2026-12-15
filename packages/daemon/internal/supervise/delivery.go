@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -1371,7 +1372,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		var refusal claim.Refusal
 		switch {
 		case !errors.As(err, &refusal):
-			m.log.Warn("supervise: the store did not answer whether this claim holds its session; the task waits", "delivery", p.ID, "error", err)
+			m.logStoreFailure(ctx, err, slog.LevelWarn, "supervise: the store did not answer whether this claim holds its session; the task waits",
+				"supervise: the daemon's stop cut short the hold of this claim's session; the task waits, and the claim's next decision asks again",
+				"delivery", p.ID)
 		case m.unheldDelivery != p.ID:
 			m.unheldDelivery = p.ID
 			m.log.Error("supervise: this claim records a session it does not hold, so no task is sent to its process; the task waits until the claim holds it: an operator gives the claim a new session, or records it as the rightful holder of a name held for none",

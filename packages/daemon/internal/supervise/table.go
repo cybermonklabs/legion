@@ -2289,9 +2289,11 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // protocol negotiation (startSend) — since no prompt went out: the task is not sent, waits for the
 // next send, and no turn is taken for its own on the strength of a prompt that does not exist.
 //
-// A prompt the worker lane could not record (runtime.OutcomeWorkerEventUnavailable) is logged as
-// the store's failure at Warn, but where the daemon's own stop cut the record short (cutByStop):
-// then its line says so, at Info, since the store refused nothing.
+// A send failed by the daemon's store — the issue's mark of its start at the branch not read or
+// written (runtime.OutcomeBranchStartMarkUnavailable), or the prompt not recorded on the worker lane
+// (runtime.OutcomeWorkerEventUnavailable) — is logged as the store's failure at Warn, but where the
+// daemon's own stop cut the store's call short (cutByStop): then its line says so, at Info, since
+// the store refused nothing.
 func refused(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(PromptRefused)
 	held := m.heldSend == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
@@ -2330,6 +2332,9 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		msg = "supervise: the role's GitHub App identity could not be minted; the prompt was never sent and the delivery waits"
 	case runtime.OutcomeBranchStartMarkUnavailable:
 		msg = "supervise: the daemon's store could not read or write the issue's mark of its start at the branch; the prompt was never sent and the delivery waits"
+		if m.cutByStop(r.Err) {
+			level, msg = slog.LevelInfo, "supervise: the daemon's stop cut short the read or write of the issue's mark of its start at the branch; the prompt was never sent, and the task's next send reads or writes the mark again"
+		}
 	case runtime.OutcomeWorkerEventUnavailable:
 		msg = "supervise: the daemon's store could not record the prompt on the worker lane; the prompt was never sent and the delivery waits"
 		if m.cutByStop(r.Err) {

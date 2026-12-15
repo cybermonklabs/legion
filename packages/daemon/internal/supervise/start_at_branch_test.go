@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -489,3 +490,38 @@ func TestAStartTheIssuesMarkHoldsIsNotMadeAgain(t *testing.T) {
 		}
 	})
 }
+
+// A read of the issue's mark of its start at the branch that the daemon's own stop cut short
+// (cutByStop) fails the send as any failed read of the mark does: nothing is started, adopted or
+// sent, and nothing is charged. Its line says the stop cut the read short, at Info, and names no
+// store: the store refused nothing.
+func TestAMarkReadTheStopCutShortBlamesNoStore(t *testing.T) {
+	var h *harness
+	h = identityHarness(t, func(deps *Deps) {
+		deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) {
+			h.shutdown()
+			return false, fmt.Errorf("read the mark: %w", context.Canceled)
+		}
+	})
+	h.rt.ScriptStartAtBranch(movedTo)
+
+	h.must(nextChangeTask())
+	h.m.Wait()
+
+	h.wantCalls("StartAtBranch", 0)
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
+	h.wantBudgets(Budgets{})
+	if lines := h.records.of(markUnavailableLine); len(lines) != 0 {
+		t.Fatalf("the stop's cut of the mark's read was logged as the store's: %+v", lines)
+	}
+	cut := h.records.of(markCutByStopLine)
+	if len(cut) != 1 || cut[0].level != slog.LevelInfo {
+		t.Fatalf("lines of the stop's cut of the mark = %+v, want one at Info; log:\n%s", cut, h.logs.String())
+	}
+}
+
+// markCutByStopLine is the line of a send whose read or write of the issue's mark of its start at
+// the branch the daemon's own stop cut short (refused, cutByStop).
+const markCutByStopLine = "supervise: the daemon's stop cut short the read or write of the issue's mark of its start at the branch; " +
+	"the prompt was never sent, and the task's next send reads or writes the mark again"

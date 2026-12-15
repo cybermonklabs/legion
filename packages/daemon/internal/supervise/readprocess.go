@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -163,8 +164,9 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 		// charge and the end stand in memory as in the store, for the next read or report that
 		// finds the process running to clear, as this one did.
 		if clearErr = m.writeCleared(ctx, delivery); clearErr != nil {
-			m.log.Error("supervise: the read of the claim's process found it running and what the read cleared was not written; a write the rule owes is made at the claim's next decision, and one the store refused leaves the claim as the store holds it",
-				"incarnation", m.claim.Locator.Incarnation, "error", clearErr)
+			m.logStoreFailure(ctx, clearErr, slog.LevelError, "supervise: the read of the claim's process found it running and what the read cleared was not written; a write the rule owes is made at the claim's next decision, and one the store refused leaves the claim as the store holds it",
+				"supervise: the read of the claim's process found it running, and the daemon's stop cut short the write of what the read cleared; the write is owed, as every write the stop cuts short is",
+				"incarnation", m.claim.Locator.Incarnation)
 		}
 	}
 	// The give-back can let the process go, as a held suspension it runs does, so the log names

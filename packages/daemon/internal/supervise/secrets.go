@@ -224,7 +224,9 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 				m.log.Error("supervise: agent-secrets: not enrolling a session this claim may not take; waiting for the shim's next hello", "incarnation", incarnation, "error", err)
 				m.identity = nil
 			} else {
-				m.log.Warn("supervise: agent-secrets: the store did not hold the session; retrying on the next observation", "incarnation", incarnation, "error", err)
+				m.logStoreFailure(ctx, err, slog.LevelWarn, "supervise: agent-secrets: the store did not hold the session; retrying on the next observation",
+					"supervise: agent-secrets: the daemon's stop cut short the hold of the session; retrying on the next observation",
+					"incarnation", incarnation)
 			}
 			return nil
 		}
@@ -270,8 +272,9 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
 		var refusal claim.Refusal
 		if !errors.As(err, &refusal) {
-			m.log.Warn("supervise: agent-secrets: the store did not hold the session; handing the enrollment over at the next observation",
-				"enrollment", m.claim.Enrollment.ID, "error", err)
+			m.logStoreFailure(ctx, err, slog.LevelWarn, "supervise: agent-secrets: the store did not hold the session; handing the enrollment over at the next observation",
+				"supervise: agent-secrets: the daemon's stop cut short the hold of the session; handing the enrollment over at the next observation",
+				"enrollment", m.claim.Enrollment.ID)
 			return nil
 		}
 		return m.revokeUnheld(ctx, err)
@@ -357,9 +360,10 @@ func (m *Machine) revokeUnheld(ctx context.Context, refused error) error {
 // the session with the role's own token, so a registration of another claim's session is that
 // session's trade. A hold refused — another claim holds a name, no claim does, or the claim is at
 // MaxHeldNamesPerClaim — registers nothing and is logged at Error; a store that does not answer
-// registers nothing and is logged at Warn, and the next decision that reaches here asks again. Any
-// registration the machine kept for another session is stopped first either way, since the claim
-// has moved off that session. A name of the claim's own session it holds already asks nothing
+// registers nothing and is logged at Warn (at Info where the daemon's own stop cut the hold short,
+// cutByStop), and the next decision that reaches here asks again. Any registration the machine
+// kept for another session is stopped first either way, since the claim has moved off that
+// session. A name of the claim's own session it holds already asks nothing
 // (Machine.heldNames), so a registration after the agent's own registration costs no store call.
 func (m *Machine) ensureRegistered(ctx context.Context) error {
 	loc := m.claim.Locator
@@ -394,8 +398,9 @@ func (m *Machine) ensureRegistered(ctx context.Context) error {
 		var refusal claim.Refusal
 		switch {
 		case !errors.As(err, &refusal):
-			m.log.Warn("supervise: agent-secrets: the store did not hold the session; registering it at the next decision",
-				"incarnation", loc.Incarnation, "session", session, "error", err)
+			m.logStoreFailure(ctx, err, slog.LevelWarn, "supervise: agent-secrets: the store did not hold the session; registering it at the next decision",
+				"supervise: agent-secrets: the daemon's stop cut short the hold of the session; registering it at the next decision",
+				"incarnation", loc.Incarnation, "session", session)
 		case m.registrationRefused != registrationKey{loc.Incarnation, session}:
 			// Keep the identity for the next observation, but log the same refusal only once.
 			m.registrationRefused = registrationKey{loc.Incarnation, session}
