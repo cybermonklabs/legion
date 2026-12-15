@@ -177,12 +177,14 @@ func TestListenerHostPermissions(t *testing.T) {
 	}, core.ListenerHostPermissions("example-host-a"))
 }
 
-// The webhook listener's set is the listener-host set with GitHub's lane taken off its deny: the
-// listener that receives GitHub's webhook publishes every GitHub event, and still no Dispatch event.
+// The webhook listener's set is the listener-host set with GitHub's lane and the CI lane taken off
+// its deny, and the CI events stream's info last in its publish: the listener that receives
+// GitHub's webhook publishes every GitHub event and each workflow_job, reads that stream's info
+// after a CI publish no stream answered, and still publishes no Dispatch event.
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish:   core.Rules{Allow: listenerPublish, Deny: []string{"notifications.dispatch.>"}},
+		Publish:   core.Rules{Allow: append(slices.Clone(listenerPublish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"), Deny: []string{"notifications.dispatch.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }
@@ -341,16 +343,18 @@ func admitsInbox(entry string) bool {
 // call: a listener connecting as it keeps its own durable alone. Its notifications.> subscribe is
 // the set's own, and it admits the session's relay subject, which is why the union adds no entry
 // for it. It keeps the base grant's publish deny, so no session on the host publishes directly on
-// Dispatch's lane or GitHub's. A session on the host can still have a message stored under either
-// lane, by a stream update that adds a subject transform, until the host's sessions connect
-// through the auth service (dispatch://INFRA-840); this test checks the deny alone.
+// Dispatch's lane, GitHub's or the CI lane, and its subscribe denies the CI lane, so no session on
+// the host reads a workflow_job or answers a CI publish. A session on the host can still have a
+// message stored under any of the three lanes, by a stream update that adds a subject transform or
+// a republish, until the host's sessions connect through the auth service; this test checks the
+// denies alone.
 func TestHostPermissionsAreTheListenersThenTheSessions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
 		Publish: core.Rules{Allow: append(append([]string{}, listenerBasePublish...), "_INBOX.>", "agentstream.*.frames"), Deny: listenerDeny},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"notifications.>", "agentstream.*.control",
-		)},
+		), Deny: []string{"notifications.ci.>"}},
 	}, core.HostPermissions("example-host-a"))
 }
 
