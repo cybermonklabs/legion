@@ -1,0 +1,197 @@
+// How a confirmed request whose caller holds a lock across it waits for its send.
+
+package bus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"time"
+
+	"github.com/nats-io/nats.go"
+)
+
+// The states of a held send's gate (heldSend.gate): open until the publish passes it or the caller
+// shuts it, whichever comes first.
+const (
+	gateOpen int32 = iota
+	gatePublishing
+	gateShut
+)
+
+// The owners of a held send's reply inbox (heldSend.owner): none while the caller waits, then the
+// caller once the sender has handed it its answer, or the sender once the caller stopped waiting.
+const (
+	inboxUnclaimed int32 = iota
+	inboxCaller
+	inboxSender
+)
+
+// errSendShut is the answer of a held send's publish whose caller had shut the gate first: nothing
+// was published, and the caller answers the request itself (heldSend.leave).
+var errSendShut = errors.New("bus: the request's caller stopped waiting before its publish")
+
+// heldSend is the send of a confirmed request whose caller holds a lock across it (Client.lockHeld):
+// the subscribe of its reply inbox, the reads of the connection's state before its publish, the
+// publish and its flush (publishConfirmedOn), made on a goroutine of their own. Each takes nats.go's
+// connection lock, which a reconnect's dial and handshake hold up to the attempt's connect timeout,
+// and which a write to a socket that does not drain holds with no report of a loss to end it. The
+// caller waits for them (wait):
+//   - before the publish, within ConnLockWait from the send's start. A wait that ends there shuts
+//     the gate the publish passes, so nothing is or will be published, and the request answers the
+//     loss, unsent;
+//   - once the publish has passed the gate, with no bound of its own: the connection's loss and ctx
+//     end the wait for the publish, its flush and the server's answer to the flush, as they end the
+//     request's wait for its reply. nats.go takes the publish right after a read found the
+//     connection connected, so a reconnect's handshake can hold it only after a drop, which the
+//     watch reads. A bound that runs out as the publish passes the gate ends nothing: the publish
+//     may have gone out, so nothing answers it unsent.
+//
+// The connection's loss (watched) and ctx end the wait before the publish too. ctx's end answers as
+// ctx's end answers a request (heldSendEnded). A send that answered before the caller stopped
+// waiting keeps its answer.
+//
+// The reply inbox has one owner, who ends it once: the caller from the moment the sender hands it
+// the send's answer, and otherwise the sender, off any caller, once it is done.
+type heldSend struct {
+	gate  atomic.Int32
+	owner atomic.Int32
+	// inbox is the reply inbox once subscribed: a caller that stopped waiting after the publish began
+	// reads a reply already queued there (readyReply) without owning it.
+	inbox atomic.Pointer[nats.Subscription]
+	// publishing is closed as the publish passes the gate.
+	publishing chan struct{}
+	result     chan heldResult
+}
+
+// heldResult is a held send's answer: the inbox it subscribed, nil when the subscribe failed, and the
+// send's error.
+type heldResult struct {
+	inbox *nats.Subscription
+	err   error
+}
+
+// startHeldSend starts the held send of a request on conn: subscribe subscribes its reply inbox, and
+// send makes the rest of the send, publishing with the func it is handed, which passes the gate
+// before it calls conn.PublishMsg and publishes nothing once the caller has shut the gate.
+func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscription, error), send func(publish func(*nats.Msg) error) error) *heldSend {
+	s := &heldSend{publishing: make(chan struct{}), result: make(chan heldResult, 1)}
+	publish := func(msg *nats.Msg) error {
+		if !s.gate.CompareAndSwap(gateOpen, gatePublishing) {
+			return errSendShut
+		}
+		close(s.publishing)
+		if c != nil {
+			if opens := c.publishGateOpens.Load(); opens != nil {
+				(*opens)()
+			}
+		}
+		return conn.PublishMsg(msg)
+	}
+	go func() {
+		inbox, err := subscribe()
+		if err == nil {
+			s.inbox.Store(inbox)
+			err = send(publish)
+		}
+		if s.owner.CompareAndSwap(inboxUnclaimed, inboxCaller) {
+			s.result <- heldResult{inbox: inbox, err: err}
+			return
+		}
+		if inbox != nil {
+			_ = inbox.Unsubscribe()
+		}
+	}()
+	return s
+}
+
+// wait waits for s's answer within watched, the context the request's watch ends at its
+// connection's loss (connWatch.bound), which ctx's end ends too, and within ConnLockWait while the
+// gate is open (heldSend). answered is false when the caller stopped waiting first: unsent then says
+// nothing was or will be published, and result.inbox is the reply inbox when it was subscribed,
+// which the sender ends.
+func (s *heldSend) wait(watched context.Context) (result heldResult, answered, unsent bool) {
+	budget := time.NewTimer(ConnLockWait)
+	defer budget.Stop()
+	spent, publishing := budget.C, s.publishing
+	for {
+		select {
+		case result = <-s.result:
+			return result, true, false
+		case <-publishing:
+			publishing, spent = nil, nil
+		case <-spent:
+			if s.gate.CompareAndSwap(gateOpen, gateShut) {
+				return s.leave(true)
+			}
+			// The publish passed the gate as the bound ran out, and may have gone out.
+			publishing, spent = nil, nil
+		case <-watched.Done():
+			return s.leave(s.gate.CompareAndSwap(gateOpen, gateShut))
+		}
+	}
+}
+
+// leave ends the caller's wait for s. A sender that has already answered keeps its answer, which
+// the caller then owns (answered). Otherwise the sender owns the inbox from now on and ends it once
+// it is done, and unsent says the caller shut the gate before the publish passed it. A sender that
+// met the gate shut answered nothing of its own: the caller owns its inbox, and ends it.
+func (s *heldSend) leave(unsent bool) (heldResult, bool, bool) {
+	if s.owner.CompareAndSwap(inboxUnclaimed, inboxSender) {
+		return heldResult{inbox: s.inbox.Load()}, false, unsent
+	}
+	// The sender claimed the inbox for the caller, and its answer follows at once.
+	result := <-s.result
+	if errors.Is(result.err, errSendShut) {
+		endReplies(result.inbox, false)
+		return heldResult{}, false, true
+	}
+	return result, true, false
+}
+
+// heldSendEnded is the answer of a request to subject whose caller stopped waiting for its held send
+// (heldSend.wait) under ctx: once ctx has ended, ctx's end, as a request answers it: while nothing
+// was published, a wait for a reconnecting connection that ctx ended, before the publish
+// (windowEndedBeforePublish, reconnectWaitEnded); once the publish had begun, ctx's own error.
+// While ctx runs, the loss of the connection, unsent when nothing was published and with its send
+// not known once the publish had begun (lostOrClosed).
+func (c *Client) heldSendEnded(ctx context.Context, subject string, unsent bool) error {
+	if err := ctx.Err(); err != nil {
+		if unsent {
+			return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
+		}
+		return err
+	}
+	return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, unsent))
+}
+
+// sendConfirmedOn is the send of a confirmed request of msg on the connection watch follows: the
+// subscribe of its reply inbox (subscribe), beforePublish when it is not nil, and its publish and
+// flush under watched, the context the watch ends at the connection's loss (publishConfirmedOn). It
+// returns the inbox, nil when the subscribe failed or had not answered, whether the caller owns
+// ending it, and the send's error. A request whose caller holds a lock across it (lockHeld) makes
+// the send on a goroutine of its own and waits for it as heldSend describes; any other makes it on
+// the caller's goroutine.
+func (c *Client) sendConfirmedOn(ctx, watched context.Context, watch connWatch, msg *nats.Msg, subscribe func() (*nats.Subscription, error), beforePublish func() error) (*nats.Subscription, bool, error) {
+	send := func(publish func(*nats.Msg) error) error {
+		if beforePublish != nil {
+			if err := beforePublish(); err != nil {
+				return err
+			}
+		}
+		return c.publishConfirmedOn(ctx, watched, watch, msg, publish)
+	}
+	if !c.lockHeld(ctx) {
+		inbox, err := subscribe()
+		if err != nil {
+			return nil, false, err
+		}
+		return inbox, true, send(watch.conn.PublishMsg)
+	}
+	result, answered, unsent := c.startHeldSend(watch.conn, subscribe, send).wait(watched)
+	if answered {
+		return result.inbox, result.inbox != nil, result.err
+	}
+	return result.inbox, false, c.heldSendEnded(ctx, msg.Subject, unsent)
+}

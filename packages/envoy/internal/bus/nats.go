@@ -741,6 +741,11 @@ type Client struct {
 	// outside tests: a row sets it to lose the connection, and let it come back, between the
 	// request's watch and its publish.
 	beforeConfirmedPublish atomic.Pointer[func(watched context.Context)]
+	// publishGateOpens, when set, runs on a held send's goroutine as its publish passes the gate,
+	// before nats.go's publish (heldSend). It is nil outside tests: a row sets it to hold nats.go's
+	// connection lock once the publish may go out, where the caller's bound before the publish no
+	// longer applies.
+	publishGateOpens atomic.Pointer[func()]
 	// beforeCoreSendFlush and afterCoreSendFlush, when not nil, run on the goroutine of a send of the
 	// core subscription (sendCore), right before the flush that waits for the server's answer and
 	// right after it returns. They are nil outside tests: a test sets them
@@ -4515,7 +4520,11 @@ func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, i
 }
 
 // startStoredForward is the publish both forms make, within ctx: the forward to subject under
-// msgID, with its reply inbox subscribed first.
+// msgID, with its reply inbox subscribed first. It waits for its connection as a request does
+// (connForRequest), so under a context its caller marks as made under a lock (WithLockHeld) a
+// connection that is down answers the loss at once, unsent; and its send is a request's
+// (sendConfirmedOn), which such a caller waits for within ConnLockWait until the publish begins
+// (heldSend).
 func (c *Client) startStoredForward(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
@@ -4527,18 +4536,21 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	if err != nil {
 		return nil, err
 	}
-	if err := c.ensureConnWithContext(ctx); err != nil {
+	if err := c.connForRequest(ctx); err != nil {
 		return nil, err
 	}
 	watch, read := c.watchConnectionWithin(ctx)
 	if !read {
-		return nil, reconnectWaitEnded(ctx)
+		return nil, c.unreadBeforeSend(ctx)
 	}
 	conn := watch.conn
 	inbox := conn.NewInbox()
-	replies, err := conn.SubscribeSync(inbox)
-	if err != nil {
-		return nil, c.refusedAtSend(subject, err)
+	subscribe := func() (*nats.Subscription, error) {
+		replies, err := conn.SubscribeSync(inbox)
+		if err != nil {
+			return nil, c.refusedAtSend(subject, err)
+		}
+		return replies, nil
 	}
 	headers := keep.header()
 	if headers == nil {
@@ -4552,13 +4564,18 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		Header:  headers,
 	}
 	watched, stopWatching := watch.bound(ctx)
-	err = c.publishConfirmedOn(ctx, watched, watch, forward)
+	replies, owned, err := c.sendConfirmedOn(ctx, watched, watch, forward, subscribe, nil)
 	stopWatching()
-	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		endReplies(replies, false)
+	if replies == nil {
 		return nil, err
 	}
-	return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
+	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
+		if owned {
+			endReplies(replies, false)
+		}
+		return nil, err
+	}
+	return &PendingForward{replies: replies, watch: watch, unconfirmed: err, held: c.lockHeld(ctx)}, nil
 }
 
 // PendingForward is a forward StartRequestStoredTo or StartRequestStoredWithin published, whose
@@ -4575,6 +4592,9 @@ type PendingForward struct {
 	// unconfirmed is publishConfirmed's error for a publish it could not confirm, which the
 	// stream's acknowledgement may still overrule; nil when it confirmed the publish.
 	unconfirmed error
+	// held says the forward's caller holds a lock across it (Client.lockHeld), so its inbox ends off
+	// the caller's goroutine whatever answered it (Wait).
+	held bool
 }
 
 // Wait reads the forward's replies until the stream has acknowledged storing it or its window
@@ -4597,12 +4617,14 @@ type PendingForward struct {
 // that loss. The deadline still answers ErrForwardNotStored.
 //
 // Wait unsubscribes on its caller's goroutine only for a reply it took while the connection was
-// still in the life replies was subscribed in. Once nats.go reports the connection lost, a
-// reconnect's handshake can hold nats.go's connection lock, which the unsubscribe waits for. So a
-// reply taken then, also one that was waiting in the inbox, ends the inbox off that goroutine.
+// still in the life replies was subscribed in, and only when the forward's caller holds no lock
+// across it (held). Once nats.go reports the connection lost, a reconnect's handshake can hold
+// nats.go's connection lock, which the unsubscribe waits for, and a write to a socket that does not
+// drain can hold it with no report. So a reply taken then, also one that was waiting in the inbox,
+// ends the inbox off that goroutine, and so does every reply of a forward whose caller holds a lock.
 func (f *PendingForward) Wait() (StoredAck, error) {
 	replied := false
-	defer func() { endReplies(f.replies, replied && lifeCurrent(f.watch.life)) }()
+	defer func() { endReplies(f.replies, replied && !f.held && lifeCurrent(f.watch.life)) }()
 	deadlineCtx := f.ctx
 	if deadlineCtx == nil {
 		var cancel context.CancelFunc

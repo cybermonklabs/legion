@@ -296,6 +296,19 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 	return reconnectingSend{refusal: err}
 }
 
+// namedHeldOn is namedOn for a request whose caller holds a lock across it when held is set
+// (Client.lockHeld): its read of conn's state is given ConnLockWait at most, as each read on such a
+// request's way to its send is (readHeldWithin), and a read that has not answered by then names err
+// as one made while nats.go reconnects conn, as namedOn names a read ctx ended.
+func namedHeldOn(ctx context.Context, held bool, conn *nats.Conn, err error) error {
+	if !held {
+		return namedOn(ctx, conn, err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, ConnLockWait)
+	defer cancel()
+	return namedOn(bounded, conn, err)
+}
+
 func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	return namedCall(j, requestContext(opts), func() (*nats.StreamInfo, error) {
 		return j.JetStreamContext.AddStream(cfg, opts...)

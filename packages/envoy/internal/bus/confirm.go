@@ -150,14 +150,16 @@ func (c *Client) publishBeforeFlush(ctx context.Context, conn *nats.Conn, msg *n
 // ended, a flush that failed with nats.ErrConnectionClosed, and a publish the loss kept from being
 // sent, answer ctx's error, with publishConfirmed's error kept in the chain: a request answers
 // ctx's error when ctx ends first, and a flush on nats.go's own FlushTimeout takes no ctx, so
-// nothing else carries that end. Every other answer is publishConfirmed's.
-func (c *Client) publishConfirmedOn(ctx, watched context.Context, watch connWatch, msg *nats.Msg) error {
+// nothing else carries that end. Every other answer is publishConfirmed's. publish is
+// watch.conn.PublishMsg, or, for a request whose caller holds a lock across it, the held send's
+// publish, which passes the send's gate first (heldSend).
+func (c *Client) publishConfirmedOn(ctx, watched context.Context, watch connWatch, msg *nats.Msg, publish func(*nats.Msg) error) error {
 	if c != nil {
 		if begins := c.beforeConfirmedPublish.Load(); begins != nil {
 			(*begins)(watched)
 		}
 	}
-	before, deadline, err := c.publishBeforeFlush(watched, watch.conn, msg, watch.conn.PublishMsg)
+	before, deadline, err := c.publishBeforeFlush(watched, watch.conn, msg, publish)
 	sent, lost := err == nil, false
 	unsent := !sent && errors.Is(err, ErrWindowEndedBeforePublish) && lostWithConnection(watched)
 	if sent {

@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  A bus call made under a caller's own lock (`WithLockHeld`, and every call of the session
+  consumers' client) no longer waits on nats.go's connection lock before its publish. Before, a
+  reconnect attempt or a stalled write that held that lock between the call's admission and its
+  send held the caller's lock too: up to a reconnect attempt (5 s) for a kept lane's head read
+  under a role's keep guard, and up to the call's window for the taken-role handover. Each read of
+  the connection's state on the way to the send now waits `ConnLockWait` (100 ms) at most. A
+  confirmed request's subscribe, its state reads and its publish run on a goroutine of their own.
+  The caller waits for them within `ConnLockWait` until the publish begins, and a wait that ends
+  there answers `ErrRequestLostWithConnection` with nothing sent. Its reply inbox always ends off
+  the caller's goroutine. A stored forward (`StartRequestStoredWithin`), `HandoverSuccessors`,
+  `UpdateExistingConsumer`, `Bounded` and a request on a connection no client owns
+  (`RequestConfirmedOnConn`) no longer wait for a connection that is down under the mark: each
+  answers the loss at once, unsent, as a request already did.
+time: 2026-12-15T17:24:20Z
+custom:
+    Issue: marked-request-lock-bounds
