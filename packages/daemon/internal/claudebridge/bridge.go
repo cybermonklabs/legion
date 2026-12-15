@@ -471,7 +471,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	b := &bridge{cfg: cfg, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0),
 		offered: make(map[string]struct{}), claimed: make(map[string]struct{})}
 	b.frames = shimwire.NewWriter(&b.encoded)
-	b.rows.syncs.log = b.log
+	b.rows.log, b.rows.fsync, b.rows.recording = b.log, cfg.syncTranscript, cfg.recordingSyncFailure
 	b.reports = startTurnReports(cfg, b.log)
 	defer b.endHeld()
 	// stop ends the outputs' writers and every reader's send, once Run returns. It does not

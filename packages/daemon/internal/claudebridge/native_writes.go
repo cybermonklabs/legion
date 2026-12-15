@@ -7,13 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"syscall"
 	"time"
 
@@ -39,14 +37,14 @@ const rereadDelay = time.Second
 const unreadBound = 30 * time.Second
 
 // nativeSnapshot is what one read of the native transcript found (nativeWrites): which read it
-// was, counted from 1 (bridge.reads), the user UUIDs of the rows it read, those of them a sync
-// made durable, and those a hook dropped, where it ended in each transcript file, how many bytes
-// it read, each span it skipped as no transcript row, and how long it took, or why it could not
-// be read.
+// was, counted from 1 (bridge.reads), the user UUIDs of the rows it read, where those rows lie in
+// each file, and those a hook dropped, where it ended in each transcript file, how many bytes it
+// read, each span it skipped as no transcript row, and how long it took, or why it could not be
+// read.
 type nativeSnapshot struct {
 	read    uint64
 	written map[string]struct{}
-	durable map[string]struct{}
+	found   []transcriptFile
 	dropped map[string]struct{}
 	files   map[string]nativeFile
 	bytes   int64
@@ -77,11 +75,11 @@ func (b *bridge) readNative() {
 	b.reads++
 	b.covered = len(b.unechoed)
 	b.readWanted = false
-	cfg, files, number, syncs := b.cfg, b.nativeFiles, b.reads, &b.rows.syncs
+	cfg, files, number := b.cfg, b.nativeFiles, b.reads
 	go func() {
 		start := time.Now()
-		rows, ended, total, skipped, err := cfg.nativeWrites(files, syncs)
-		read <- nativeSnapshot{read: number, written: rows.written, durable: rows.durable, dropped: rows.dropped, files: ended, bytes: total, skipped: skipped, took: time.Since(start), err: err}
+		rows, ended, total, skipped, err := cfg.nativeWrites(files)
+		read <- nativeSnapshot{read: number, written: rows.written, found: rows.found, dropped: rows.dropped, files: ended, bytes: total, skipped: skipped, took: time.Since(start), err: err}
 	}()
 }
 
@@ -141,7 +139,7 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 			b.indexFamily(uuid)
 		}
 		b.nativeFiles = snapshot.files
-		b.rows.add(snapshot.durable)
+		b.rows.found(snapshot.found)
 		b.readFailure = nil
 		b.decideLate()
 		maps.DeleteFunc(b.unread, func(_ string, from uint64) bool { return from <= snapshot.read })
@@ -851,13 +849,12 @@ func (b *bridge) indexFamily(uuid string) {
 //
 // from is where the last read that succeeded ended in each transcript file, nil before the first
 // one. Each file is read on from there (readNativeFile), so rows holds what the rows written since
-// say, all of the file for one read from its start, and ended is where this read ended in each
-// file it found; total is how many bytes it read, and skipped each span it passed over as not a
-// transcript row. Each file it found new rows in is synced through syncs, where given, and the
-// rows of a file that sync made durable are rows.durable too; a file whose sync is to be tried
-// again ends where its last read ended, so the next read finds its rows again.
-func (cfg Config) nativeWrites(from map[string]nativeFile, syncs *transcriptSyncs) (rows nativeRows, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
-	rows = nativeRows{written: make(map[string]struct{}), durable: make(map[string]struct{}), dropped: make(map[string]struct{})}
+// say, all of the file for one read from its start, and where in each file those rows lie
+// (rows.found), and ended is where this read ended in each file it found; total is how many bytes
+// it read, and skipped each span it passed over as not a transcript row. The read syncs nothing:
+// the rows it found settle a take only once a sync covers them (transcriptRows).
+func (cfg Config) nativeWrites(from map[string]nativeFile) (rows nativeRows, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
+	rows = nativeRows{written: make(map[string]struct{}), dropped: make(map[string]struct{})}
 	ended = make(map[string]nativeFile)
 	if cfg.SessionID == "" || filepath.Base(cfg.SessionID) != cfg.SessionID {
 		return nativeRows{}, nil, 0, nil, errors.New("the native transcript needs this session's id")
@@ -900,17 +897,13 @@ func (cfg Config) nativeWrites(from map[string]nativeFile, syncs *transcriptSync
 		if err != nil {
 			return nativeRows{}, nil, 0, nil, err
 		}
-		fileRows := nativeRows{written: make(map[string]struct{}), dropped: rows.dropped}
+		fileRows := nativeRows{written: rows.written, spans: make(map[string]rowSpan), dropped: rows.dropped}
 		end, read, spans, err := readNativeFile(file, from[path], fileRows)
-		if syncs != nil && err == nil && read > 0 {
-			switch syncs.sync(file, end.info, project, cfg.syncTranscript) {
-			case transcriptSynced:
-				maps.Copy(rows.durable, fileRows.written)
-			case transcriptUnsynced:
-				end = from[path]
+		if err == nil && len(fileRows.spans) > 0 {
+			if f, ok := foundIn(path, project, end.info, end.end-read, fileRows.spans); ok {
+				rows.found = append(rows.found, f)
 			}
 		}
-		maps.Copy(rows.written, fileRows.written)
 		closeErr := file.Close()
 		if err != nil {
 			return nativeRows{}, nil, 0, nil, fmt.Errorf("read native user UUIDs: %w", err)
@@ -952,89 +945,28 @@ func readNativeFile(file *os.File, last nativeFile, rows nativeRows) (nativeFile
 }
 
 // nativeRows is what reads of the native transcript found: the user UUIDs Claude Code wrote a row
-// or a fold of (written), those of them in a file a sync made durable (durable), and those a
-// UserPromptSubmit hook dropped from its queue (dropped).
+// or a fold of (written), and those a UserPromptSubmit hook dropped from its queue (dropped). A
+// read that keeps spans keeps where in its source each written UUID's row first lies, and found
+// is those rows by file.
 type nativeRows struct {
 	written map[string]struct{}
-	durable map[string]struct{}
+	spans   map[string]rowSpan
 	dropped map[string]struct{}
+	found   []transcriptFile
 }
 
-// transcriptSyncs makes the rows reads of the native transcript find durable before a rewrite of
-// the journal counts a take settled for good by them (transcriptRows): Claude Code, which writes
-// the transcript, never syncs it, so a machine crash on a disk that survives could drop a row a
-// read found after the rewrite had dropped the take. It fsyncs each file a read found new rows in,
-// through the descriptor that read them, and the file's directory the first time it sees the
-// file's inode, since a new file's entry is not durable with its data. A failed fsync, of the file
-// or of its directory, leaves the rows of that inode settling nothing for good, and the inode is
-// never synced again: a retried fsync can succeed though the pages it should have written were
-// dropped. A step before any fsync that fails, opening the directory, is tried again on the next
-// read. log, where set, takes each failed fsync.
-type transcriptSyncs struct {
-	mu        sync.Mutex
-	log       *log.Logger
-	directory map[transcriptInode]bool
-	failed    map[transcriptInode]bool
-}
-
-type transcriptInode struct{ dev, ino uint64 }
-
-type transcriptSync int
-
-const (
-	transcriptSynced transcriptSync = iota
-	transcriptUnsynced
-	transcriptSyncFailed
-)
-
-// sync fsyncs file, of info, whose new rows a read has just found, through fsync where set and
-// File.Sync otherwise, and dir, its directory, the first time it sees file's inode.
-func (s *transcriptSyncs) sync(file *os.File, info os.FileInfo, dir string, fsync func(*os.File) error) transcriptSync {
-	if fsync == nil {
-		fsync = (*os.File).Sync
-	}
+// foundIn is the rows of spans, found in the transcript file path of info in directory dir, each
+// span counted from base, by the file's inode, and false where info names no inode.
+func foundIn(path, dir string, info os.FileInfo, base int64, spans map[string]rowSpan) (transcriptFile, bool) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return transcriptSyncFailed
+		return transcriptFile{}, false
 	}
-	inode := transcriptInode{dev: uint64(stat.Dev), ino: stat.Ino}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.failed[inode] {
-		return transcriptSyncFailed
+	f := transcriptFile{path: path, dir: dir, inode: transcriptInode{dev: uint64(stat.Dev), ino: stat.Ino}, rows: make(map[string]rowSpan, len(spans))}
+	for uuid, span := range spans {
+		f.rows[uuid] = rowSpan{start: base + span.start, end: base + span.end}
 	}
-	if err := fsync(file); err != nil {
-		s.fail(inode, file.Name(), err)
-		return transcriptSyncFailed
-	}
-	if s.directory[inode] {
-		return transcriptSynced
-	}
-	directory, err := os.Open(dir)
-	if err != nil {
-		return transcriptUnsynced
-	}
-	err = fsync(directory)
-	_ = directory.Close()
-	if err != nil {
-		s.fail(inode, dir, err)
-		return transcriptSyncFailed
-	}
-	if s.directory == nil {
-		s.directory = make(map[transcriptInode]bool)
-	}
-	s.directory[inode] = true
-	return transcriptSynced
-}
-
-func (s *transcriptSyncs) fail(inode transcriptInode, path string, err error) {
-	if s.failed == nil {
-		s.failed = make(map[transcriptInode]bool)
-	}
-	s.failed[inode] = true
-	if s.log != nil {
-		s.log.Printf("the native transcript could not be synced at %s: %v; no rewrite of the journal settles a take by a row of that file, which is never synced again", path, err)
-	}
+	return f, true
 }
 
 // readNativeWrites reads what source's complete rows say into rows, and answers how many bytes
@@ -1046,6 +978,7 @@ func readNativeWrites(source io.Reader, rows nativeRows) (int64, []skippedText, 
 	reader := bufio.NewReader(source)
 	var read int64
 	var skipped []skippedText
+	inputs := make(map[string]struct{})
 	for {
 		line, err := reader.ReadBytes('\n')
 		// Claude may still be appending the last row. Only newline-terminated rows are evidence.
@@ -1059,11 +992,18 @@ func readNativeWrites(source io.Reader, rows nativeRows) (int64, []skippedText, 
 		if start > 0 {
 			skipped = append(skipped, skippedText{offset: read, bytes: start, rowAfter: start < len(line)})
 		}
-		row.addUserInputs(rows.written)
+		clear(inputs)
+		row.addUserInputs(inputs)
 		// A fold attachment names the input it folded by source_uuid; its delivery_id is an id of
 		// Claude Code's own that no input carries.
 		if row.Type == "attachment" && row.Attachment.Type == "queued_command" && row.Attachment.SourceUUID != "" {
-			rows.written[row.Attachment.SourceUUID] = struct{}{}
+			inputs[row.Attachment.SourceUUID] = struct{}{}
+		}
+		for uuid := range inputs {
+			rows.written[uuid] = struct{}{}
+			if _, seen := rows.spans[uuid]; rows.spans != nil && !seen {
+				rows.spans[uuid] = rowSpan{start: read, end: read + int64(len(line))}
+			}
 		}
 		// A hook's drop names the input by commandUuid (cg/fold-withheld-310, transcript line
 		// 46). Every other removal's reason, absorbed_mid_turn among them, says nothing of a
