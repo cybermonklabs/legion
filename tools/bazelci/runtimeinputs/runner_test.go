@@ -2,6 +2,8 @@ package runtimeinputs
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -152,6 +154,228 @@ func TestRunnerIncludesFormatterBytes(t *testing.T) {
 	}
 }
 
+// censusPrograms are host programs that cached tests run and no declared tool supplies, each
+// beside a test that runs it: wrapper.sh's tee, database-skips.sh's awk, comm, wc and paste,
+// repocache_test's stat, red_at_base_test's ls, wc, cat, env and sleep, harness_pool_test's stat,
+// main_bypass_check_test's yq, go_cache_working_set_test's go.
+var censusPrograms = []string{
+	"awk", "base64", "basename", "blkid", "bun", "busybox", "bwrap", "cat", "cksum", "cmp", "comm",
+	"cut", "dash", "date", "dd", "diff", "du", "env", "false", "getconf", "getent", "gh", "go", "gzip",
+	"head", "iconv", "id", "install", "jj", "kill", "ls", "lscpu", "mkfifo", "mkfs.ext4", "nice", "nm",
+	"node", "nohup", "npm", "nproc", "od", "openssl", "paste", "patch", "perl", "pkill", "printenv",
+	"ps", "readelf", "realpath", "rmdir", "setpriv", "setsid", "shasum", "sleep", "split",
+	"ssh-keygen", "stat", "tac", "tail", "taskset", "tee", "timeout", "tmux", "touch", "tr", "true",
+	"uniq", "unshare", "wc", "yq", "zsh",
+}
+
+func sha256Hex(contents string) string {
+	sum := sha256.Sum256([]byte(contents))
+	return hex.EncodeToString(sum[:])
+}
+
+func runnerIdentity(t *testing.T, host Host) string {
+	t.Helper()
+	value, err := Runner(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := inputidentity.Identity(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identity
+}
+
+func TestRunnerKeysEachHostProgramTheTestsRun(t *testing.T) {
+	root, host := fixtureRunner(t)
+	for _, name := range censusPrograms {
+		writeFixture(t, root+"/bin2/"+name, name+" bytes\n", 0o755)
+	}
+	value, err := Runner(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := value["tools"].(map[string]any)
+	for _, name := range censusPrograms {
+		inputs, ok := tools[name].(map[string]any)
+		if !ok {
+			t.Errorf("%s: %#v, want its bytes", name, tools[name])
+			continue
+		}
+		if got, want := inputs["bytes"], sha256Hex(name+" bytes\n"); got != want {
+			t.Errorf("%s: bytes %v, want %s", name, got, want)
+		}
+	}
+}
+
+// A copy of a program first on PATH, as the cache control plants one: its unchanged bytes give the
+// runner the same identity, so a rerun reuses its results; one changed byte at the same path gives
+// another.
+func TestRunnerIdentityFollowsAProgramsBytesAtOnePath(t *testing.T) {
+	root, host := fixtureRunner(t)
+	host.Path = root + "/bin0:" + host.Path
+	t.Setenv("PATH", host.Path)
+	writeFixture(t, root+"/bin0/stat", "stat bytes\n", 0o755)
+	before := runnerIdentity(t, host)
+	writeFixture(t, root+"/bin0/stat", "stat bytes\n", 0o755)
+	if again := runnerIdentity(t, host); again != before {
+		t.Fatalf("the same bytes at the same path gave %s, then %s", before, again)
+	}
+	writeFixture(t, root+"/bin0/stat", "stat bytes\x00\n", 0o755)
+	if changed := runnerIdentity(t, host); changed == before {
+		t.Fatal("a changed stat at the same path did not change the runner identity")
+	}
+}
+
+func TestASecondJJFirstOnPathChangesTheRunnerIdentity(t *testing.T) {
+	root, host := fixtureRunner(t)
+	writeFixture(t, root+"/bin2/jj", "jj one\n", 0o755)
+	before := runnerIdentity(t, host)
+	writeFixture(t, root+"/bin0/jj", "jj two\n", 0o755)
+	host.Path = root + "/bin0:" + host.Path
+	t.Setenv("PATH", host.Path)
+	if after := runnerIdentity(t, host); after == before {
+		t.Fatal("a second jj first on PATH did not change the runner identity")
+	}
+}
+
+// fixturePython stands in for python3: it refuses any arguments but the runner's isolated script
+// run and prints FAKE_PYTHON_OUTPUT, or exits with FAKE_PYTHON_EXIT.
+const fixturePython = `#!/bin/sh
+[ "$1 $2 $3" = "-I -B -c" ] || { echo "python3 stand-in: arguments $*" >&2; exit 3; }
+[ -z "$FAKE_PYTHON_EXIT" ] || exit "$FAKE_PYTHON_EXIT"
+printf '%s' "$FAKE_PYTHON_OUTPUT"
+`
+
+func TestRunnerKeysWhatPython3LoadsForPyYAMLAndLibpq(t *testing.T) {
+	root, host := fixtureRunner(t)
+	writeFixture(t, root+"/bin1/python3", fixturePython, 0o755)
+	files := map[string]string{
+		"site/yaml/__init__.py": "yaml init\n",
+		"site/yaml/loader.py":   "yaml loader\n",
+		"site/yaml/_yaml.so":    "\x7fELF fake yaml extension\n",
+		"lib/libpq.so.5.16":     "\x7fELF fake libpq\n",
+	}
+	for name, contents := range files {
+		writeFixture(t, root+"/"+name, contents, 0o644)
+	}
+	if err := os.Symlink("libpq.so.5.16", root+"/lib/libpq.so.5"); err != nil {
+		t.Fatal(err)
+	}
+	output, err := json.Marshal(map[string]any{
+		"yaml": map[string]string{
+			"yaml":        root + "/site/yaml/__init__.py",
+			"yaml.loader": root + "/site/yaml/loader.py",
+			"yaml._yaml":  root + "/site/yaml/_yaml.so",
+		},
+		"libpq": root + "/lib/libpq.so.5",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_PYTHON_OUTPUT", string(output))
+	value, err := Runner(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := inputidentity.Canonical(value["python3_imports"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	libraries := `{"` + root + `/lib/ld-fake.so":"` + sha256Hex("fake loader\n") + `","` + root + `/lib/libfake.so.1.2":"` + sha256Hex("fake library\n") + `"}`
+	want := `{"libpq":{"bytes":"` + sha256Hex(files["lib/libpq.so.5.16"]) + `","libraries":` + libraries + `},` +
+		`"yaml":{"yaml":{"bytes":"` + sha256Hex(files["site/yaml/__init__.py"]) + `","libraries":{}},` +
+		`"yaml._yaml":{"bytes":"` + sha256Hex(files["site/yaml/_yaml.so"]) + `","libraries":` + libraries + `},` +
+		`"yaml.loader":{"bytes":"` + sha256Hex(files["site/yaml/loader.py"]) + `","libraries":{}}}}`
+	if string(got) != want {
+		t.Fatalf("python3_imports:\n got %s\nwant %s", got, want)
+	}
+	before := runnerIdentity(t, host)
+	for _, name := range []string{"site/yaml/loader.py", "lib/libpq.so.5.16"} {
+		writeFixture(t, root+"/"+name, files[name]+"changed\n", 0o644)
+		if changed := runnerIdentity(t, host); changed == before {
+			t.Errorf("changed bytes of %s did not change the runner identity", name)
+		}
+		writeFixture(t, root+"/"+name, files[name], 0o644)
+	}
+}
+
+func TestPython3ImportsThatAreNotThereAndPython3sThatFail(t *testing.T) {
+	root, host := fixtureRunner(t)
+	imports := func() (string, error) {
+		value, err := Runner(host)
+		if err != nil {
+			return "", err
+		}
+		got, err := inputidentity.Canonical(value["python3_imports"])
+		return string(got), err
+	}
+	if got, err := imports(); err != nil || got != "null" {
+		t.Errorf("no python3: %s, %v; want null", got, err)
+	}
+	writeFixture(t, root+"/bin1/python3", fixturePython, 0o755)
+	t.Setenv("FAKE_PYTHON_OUTPUT", `{"yaml": null, "libpq": null}`)
+	if got, err := imports(); err != nil || got != `{"libpq":null,"yaml":null}` {
+		t.Errorf("a python3 with neither: %s, %v", got, err)
+	}
+	t.Setenv("FAKE_PYTHON_OUTPUT", "not json")
+	if _, err := imports(); err == nil {
+		t.Error("a python3 that printed no JSON gave no error")
+	}
+	t.Setenv("FAKE_PYTHON_EXIT", "1")
+	if _, err := imports(); err == nil {
+		t.Error("a python3 that failed gave no error")
+	}
+}
+
+// The runner's script on this machine's own python3, checked against what that python3 says when
+// asked each question alone.
+func TestPython3ImportsOnThisHost(t *testing.T) {
+	path := os.Getenv("PATH")
+	python := lookPath("python3", path)
+	if python == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("no python3 on PATH, which every CI runner has")
+		}
+		t.Skip("no python3 on PATH")
+	}
+	ask := func(script string) (string, bool) {
+		out, err := exec.Command(python, "-I", "-c", script).Output()
+		return strings.TrimSpace(string(out)), err == nil
+	}
+	value, err := Runner(Host{Path: path, GitTemplateDir: t.TempDir() + "/none", Machine: "x86_64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	imports, ok := value["python3_imports"].(map[string]any)
+	if !ok {
+		t.Fatalf("python3_imports: %#v, want what %s loads", value["python3_imports"], python)
+	}
+	yamlFile, hasYAML := ask("import yaml; print(yaml.__file__)")
+	yaml, _ := imports["yaml"].(map[string]any)
+	switch {
+	case hasYAML != (yaml != nil):
+		t.Errorf("PyYAML imports: %v; python3_imports.yaml: %#v", hasYAML, imports["yaml"])
+	case hasYAML:
+		contents, err := os.ReadFile(yamlFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := yaml["yaml"].(map[string]any)["bytes"]; got != sha256Hex(string(contents)) {
+			t.Errorf("yaml's bytes %v, want those of %s", got, yamlFile)
+		}
+		if _, ok := yaml["yaml.loader"]; !ok {
+			t.Errorf("import yaml loaded no yaml.loader: %v", yaml)
+		}
+	}
+	soname, hasPQ := ask("import ctypes.util, sys; name = ctypes.util.find_library('pq'); print(name or ''); sys.exit(0 if name else 1)")
+	libpq, _ := imports["libpq"].(map[string]any)
+	if hasPQ != (libpq != nil) {
+		t.Errorf("find_library('pq'): %q, %v; python3_imports.libpq: %#v", soname, hasPQ, imports["libpq"])
+	}
+	t.Logf("python3 %s: PyYAML %v (%s), libpq %v (%s)", python, hasYAML, yamlFile, hasPQ, soname)
+}
+
 func TestRunnerWithNoToolsMatchesPython(t *testing.T) {
 	root, host := fixtureRunner(t)
 	host.Path = root + "/empty-path"
@@ -163,7 +387,7 @@ func TestRunnerWithNoToolsMatchesPython(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "v1:sha256:4d22c16e2e69df2fafd6324eda721723c6890a01533f3270ef564d0b85b7e257"
+	const want = "v1:sha256:5aad2d4bf2608db1431d331feea5edc3ae1b244b95945df88e9e4a3e8ad8702c"
 	if got != want {
 		t.Errorf("runner identity %s, want Python's %s", got, want)
 	}
@@ -282,6 +506,7 @@ func TestLookupAndKernelMachine(t *testing.T) {
 	}
 }
 
-// Python's canonical value after reading fixtureRunner's layout; only its temporary absolute
-// root has been replaced. No digest or projection is computed by the code under test here.
-const pythonRunner = `{"compiler":{"cc1":{"bytes":"6a9b62ed34f291a4eac3b0a5ae4e8c2329334ce6c94a74714d045b829809a34b","libraries":{}},"collect2":{"bytes":"b6783e8117ca9089c1c3c87ab1f295d4a76c2205f2bc26556a30569e036e0e04","libraries":{}},"crtbegin.o":{"bytes":"8b3fd87f69cc56b3db11ca3a08264b03acd56617ea28c7909d4ac51efda2ea31","libraries":{}},"crtbeginS.o":null,"crtend.o":null,"crtendS.o":{"bytes":"a686a2bb9313f0564abcb9cdeb359bc3c3e33e0ab43e235007790e1ad7b5ae02","libraries":{}},"libgcc.a":{"bytes":"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5","libraries":{}},"libgcc_s.so.1":null,"liblto_plugin.so":{"bytes":"a2760b3ad107a56d74b3a4429f4b432db50c18427a0064357b5c1b17093bba0c","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"lto-wrapper":null,"lto1":null,"specs":null},"git_helpers":{".hidden":"e084a3683ef795d1cdbf5e9b253f2ca1f783ae0d0d6e47e419acbbc4fc80bbfa","a/b/c/deep":"64896f89fd11190013b70103e603a1c5826e56b7fb7d2197ab279b0690043599","bad\udcff":"1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a","caf\u00e9":"f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6","git-add":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","git-commit":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","mergetools/link":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5","mergetools/meld":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5"},"git_templates":{"description":"699aea17cac71d0302d7979d92197faa9981524f6d2f10d6b7aedd6f55a18cce","hooks/pre-commit.sample":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","info/exclude":"7fe9659aaee5f225c10e7b1625369bfd2d59c82b4d446fb47b5505b8c6b40057"},"machine":"x86_64","schema":1,"tools":{"ar":null,"as":null,"bash":null,"cc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"chmod":null,"cp":null,"curl":{"bytes":"07912551645109ad90e181a16be432ba940e6aab1e839850748d04f620a9430d","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"dirname":null,"docker":null,"find":null,"flock":null,"gcc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"git":{"bytes":"6ae551e9f95d99cf7c23e51ebd919305b807d2ac6624a1f24e62fe7f1fbe5368","libraries":{}},"gofmt":{"bytes":"3dcc864f7bcd960a1e1c9cf3cf46235d1f683e895e9740db28ccd644ff357bf1","libraries":{}},"grep":null,"jq":{"bytes":"8196d23ac8c03c26070c76c0f35d4a0f0b79d0b6aaca2a3a91ab317524645c24","libraries":{}},"ld":null,"ln":null,"mkdir":null,"mktemp":null,"mv":null,"pgrep":null,"pkg-config":null,"python3":null,"readlink":null,"rm":null,"sed":null,"seq":null,"sh":null,"sha256sum":null,"sort":null,"strace":null,"tar":null,"uname":null,"unzip":null,"xargs":null}}`
+// Python's json.dumps (sort_keys, compact separators, ASCII escapes) of the value fixtureRunner's
+// layout gives; only its temporary absolute root has been replaced. No digest or projection is
+// computed by the code under test here.
+const pythonRunner = `{"compiler":{"cc1":{"bytes":"6a9b62ed34f291a4eac3b0a5ae4e8c2329334ce6c94a74714d045b829809a34b","libraries":{}},"collect2":{"bytes":"b6783e8117ca9089c1c3c87ab1f295d4a76c2205f2bc26556a30569e036e0e04","libraries":{}},"crtbegin.o":{"bytes":"8b3fd87f69cc56b3db11ca3a08264b03acd56617ea28c7909d4ac51efda2ea31","libraries":{}},"crtbeginS.o":null,"crtend.o":null,"crtendS.o":{"bytes":"a686a2bb9313f0564abcb9cdeb359bc3c3e33e0ab43e235007790e1ad7b5ae02","libraries":{}},"libgcc.a":{"bytes":"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5","libraries":{}},"libgcc_s.so.1":null,"liblto_plugin.so":{"bytes":"a2760b3ad107a56d74b3a4429f4b432db50c18427a0064357b5c1b17093bba0c","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"lto-wrapper":null,"lto1":null,"specs":null},"git_helpers":{".hidden":"e084a3683ef795d1cdbf5e9b253f2ca1f783ae0d0d6e47e419acbbc4fc80bbfa","a/b/c/deep":"64896f89fd11190013b70103e603a1c5826e56b7fb7d2197ab279b0690043599","bad\udcff":"1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a","caf\u00e9":"f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6","git-add":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","git-commit":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","mergetools/link":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5","mergetools/meld":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5"},"git_templates":{"description":"699aea17cac71d0302d7979d92197faa9981524f6d2f10d6b7aedd6f55a18cce","hooks/pre-commit.sample":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","info/exclude":"7fe9659aaee5f225c10e7b1625369bfd2d59c82b4d446fb47b5505b8c6b40057"},"machine":"x86_64","python3_imports":null,"schema":1,"tools":{"ar":null,"as":null,"awk":null,"base64":null,"basename":null,"bash":null,"blkid":null,"bun":null,"busybox":null,"bwrap":null,"cat":null,"cc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"chmod":null,"cksum":null,"cmp":null,"comm":null,"cp":null,"curl":{"bytes":"07912551645109ad90e181a16be432ba940e6aab1e839850748d04f620a9430d","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"cut":null,"dash":null,"date":null,"dd":null,"diff":null,"dirname":null,"docker":null,"du":null,"env":null,"false":null,"find":null,"flock":null,"gcc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"getconf":null,"getent":null,"gh":null,"git":{"bytes":"6ae551e9f95d99cf7c23e51ebd919305b807d2ac6624a1f24e62fe7f1fbe5368","libraries":{}},"go":null,"gofmt":{"bytes":"3dcc864f7bcd960a1e1c9cf3cf46235d1f683e895e9740db28ccd644ff357bf1","libraries":{}},"grep":null,"gzip":null,"head":null,"iconv":null,"id":null,"install":null,"jj":null,"jq":{"bytes":"8196d23ac8c03c26070c76c0f35d4a0f0b79d0b6aaca2a3a91ab317524645c24","libraries":{}},"kill":null,"ld":null,"ln":null,"ls":null,"lscpu":null,"mkdir":null,"mkfifo":null,"mkfs.ext4":null,"mktemp":null,"mv":null,"nice":null,"nm":null,"node":null,"nohup":null,"npm":null,"nproc":null,"od":null,"openssl":null,"paste":null,"patch":null,"perl":null,"pgrep":null,"pkg-config":null,"pkill":null,"printenv":null,"ps":null,"python3":null,"readelf":null,"readlink":null,"realpath":null,"rm":null,"rmdir":null,"sed":null,"seq":null,"setpriv":null,"setsid":null,"sh":null,"sha256sum":null,"shasum":null,"sleep":null,"sort":null,"split":null,"ssh-keygen":null,"stat":null,"strace":null,"tac":null,"tail":null,"tar":null,"taskset":null,"tee":null,"timeout":null,"tmux":null,"touch":null,"tr":null,"true":null,"uname":null,"uniq":null,"unshare":null,"unzip":null,"wc":null,"xargs":null,"yq":null,"zsh":null}}`

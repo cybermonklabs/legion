@@ -772,7 +772,8 @@ The Go and shell macros and `with_tools_test` can opt out for `no-sandbox` or `l
 This also covers the network-only image-package check, both moves-tool suites, the sessions Bun suite and envoy-client's long suite, whose remote dependencies are not represented by the sandbox.
 Runtime inputs come from the declared producers, not a hash of the caller workflow.
 `runtime-inputs runner` records actual host executable and resolved-library bytes, including the
-host formatter, Git helpers/templates, GCC support files and architecture, as `LEGION_RUNNER_TOOLS`.
+host formatter, Git helpers/templates, GCC support files, the files python3 loads for PyYAML and
+libpq, and architecture, as `LEGION_RUNNER_TOOLS`.
 The service step of `.github/scripts/ci-leg.sh` calls the same Go writer's `services` mode over the
 running job services and the `pg-stat-statements` container on every nonempty arm64 leg, so a test
 moving between those legs keeps the same service set.
@@ -814,8 +815,12 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   It calls `runner` once and writes `LEGION_RUNNER_TOOLS` plus the identities of no services to `GITHUB_ENV`.
   A job that uses no remote cache skips this build: it reuses no test result from another run, so its tests need no identity.
   Query-only and installation-check jobs use none, and neither does a run from a fork or Dependabot, which gets no cache secret.
-  The runner key holds executable bytes, their loader-resolved library bytes, Git's exec-path helpers and init templates, and GCC's explicitly resolved helper programs and support objects.
-  It does not scan every system library or walk GCC's entire directory; Git's hard-linked helper aliases share one content read.
+  The runner key holds executable bytes, their loader-resolved library bytes, Git's exec-path helpers and init templates, GCC's explicitly resolved helper programs and support objects, and the files the runner's python3 loads for `import yaml` (each PyYAML module, by name) and for the libpq that `ctypes.util.find_library("pq")` names (as `scripts/e2e/lib/loopback-dsn.py` loads it), with their libraries.
+  The programs are `runnerTools` in `tools/bazelci/runtimeinputs/runner.go`: every host program that a test whose result may be reused runs and that no declared tool supplies, from those of the shared wrappers (`bazel/go/wrapper.sh` runs `tee`, `bazel/sh/harness.sh` runs `cp` and `date`) to those of one check (`database-skips.sh` runs `comm` and `paste`).
+  A program that is not on the runner is null.
+  A copy first on `PATH` with the same bytes gives the same key, so a rerun reuses its results; one changed byte gives another key.
+  A test that starts to run another host program adds it to that list or declares it as a tool (`bazel/tools/defs.bzl`): the key holds no program the list does not name.
+  It does not scan every system library, walk GCC's entire directory or read python3's standard library, which ships in one package version with the python3 binary whose bytes it holds; Git's hard-linked helper aliases share one content read.
   The PostgreSQL repository separately resolves the declared clients with their bundled libpq, watches the exact host libraries and loader mapping, and declares `host-runtime.json` with their byte digests as a test input.
   This covers client 18 even when a different client is on the host PATH, without hashing unrelated host libraries in every setup job.
   These identities record actual content, not version banners or a weekly runner image name.
