@@ -649,10 +649,11 @@ func DispatchDurables() []string {
 }
 
 // DispatchCIInbox is the inbox prefix (nats.CustomInboxPrefix) of the connection Dispatch's CI
-// intake pulls from its CI durable on (topology.DispatchCIDeliveryDurable), under ReplyRoot. Each
-// pulled message is a raw GitHub delivery published on that connection's inbox, and every listener,
-// host and daemon user subscribes nats.go's _INBOX.>, the host user that a host's sessions share
-// among them, so a pull answered under _INBOX would hand every such user the delivery.
+// intake pulls from its CI durable on (dispatch-ci-delivery of ENVOY_CI_EVENTS), under ReplyRoot.
+// Each pulled message is a raw GitHub delivery published on that connection's inbox, and every
+// listener, host and daemon user subscribes nats.go's _INBOX.>, the host user that a host's
+// sessions share among them, so a pull answered under _INBOX would hand every such user the
+// delivery.
 const DispatchCIInbox = ReplyRoot + "._dispatch_ci"
 
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
