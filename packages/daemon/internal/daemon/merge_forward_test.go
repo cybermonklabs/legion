@@ -353,6 +353,26 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 		}
 	})
 
+	// The hold tells the merger not to merge or enqueue while another role's merge forward runs, so
+	// it is published as the message composes it, with no rules before a merge after it.
+	t.Run("the merger's hold is told to the merger with no rules before a merge", func(t *testing.T) {
+		heldBy := &record.MergeForward{Head: "sha-1", Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing,
+			Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
+		hold := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardHold, Head: "sha-1", Base: "main",
+			Phase: phase.Merging, PullRequest: 86, Why: record.ConflictCheckNotGreen}
+		publisher := &holderPublisher{}
+		runner, sup, pool, logs := mergeForwardRunnerAt(t, publisher, phase.Merging, "retro", record.PullRequestOpen, heldBy)
+		launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
+		merger := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleMerger))
+		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", hold, time.Now().Add(-time.Minute)))
+
+		drainAt(t, runner, 0, "the row's attempt")
+		_, delivered := publisher.snapshot()
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != hold.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) {
+			t.Fatalf("delivered %+v, want the hold once to %s as it composes, with nothing after it (log: %s)", delivered, merger, logs.String())
+		}
+	})
+
 	t.Run("the merger's ask once the issue moved back to retro ends undelivered", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, _, pool, logs := mergeForwardRunnerAt(t, publisher, phase.Retro, "retro", record.PullRequestOpen, asked)

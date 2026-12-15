@@ -710,8 +710,9 @@ func (c Claim) ReviewContract(linked []reviewround.Linked) string {
 // MergingTask is task as a merger is sent it while it merges (message): followed by its completion
 // before each merge or enqueue, whose receipt the daemon keeps (record.MarkMergerCompletion), and
 // a merge bound to the head it read. issue is the key the `Dispatch:` line of a squash names. The
-// daemon's deliverHeld appends it to each message it holds for the merger in merging, and the
-// tests of other packages hold what a merger is sent to it.
+// daemon's deliverHeld appends it to each message it holds for the merger that leads it to merge or
+// enqueue (internal/daemon's heldMessage.mergeRules), and the tests of other packages hold what a
+// merger is sent to it.
 func MergingTask(task, issue string) string {
 	return task + "\n\nBefore each merge or enqueue, call `handoff_complete` with a summary that names the pull request, the head and any review that a base merge of yours asked for: the call moves nothing. " +
 		"`HANDOFF_ALREADY_RECORDED` means Legion already answered your call at that head: where the phase reminder still comes, that answer was a refusal, so tell your architect. " +

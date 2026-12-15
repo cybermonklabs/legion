@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -104,7 +105,9 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
 		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
 		creditUnnamedHolder: ask,
-		toldAlready:         "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
+		toldAlready:         "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already",
+		mergeRules: payload.Role == claim.RoleMerger && payload.Phase == phase.Merging &&
+			(payload.Step == record.MergeForwardAsk || payload.Step == record.MergeForwardLanded)})
 }
 
 // endMergeForwardAsk ends row, a row of payload's ask, in one transaction that holds the fact lock
