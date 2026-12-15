@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -14,8 +17,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -24,9 +30,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	workershim "github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -120,6 +129,147 @@ func (r *podEndingRuntime) IssueKeepsVolume(string, time.Time) bool {
 	return r.kept
 }
 
+type backlogShimSaver struct {
+	*podEndingRuntime
+	conn   net.Conn
+	reader *shimwire.Reader
+	writer *shimwire.Writer
+}
+
+func (r *backlogShimSaver) SaveWorkspaceWork(ctx context.Context, issue string, token claim.Token, heads []string) (runtime.SavedWork, error) {
+	// Keep the runtime's call record without using its scripted answer.
+	if _, err := r.Runtime.SaveWorkspaceWork(ctx, issue, token, heads); err != nil {
+		return runtime.SavedWork{}, err
+	}
+	answer, err := r.workspaceWork(issue, heads, true)
+	if err != nil {
+		return runtime.SavedWork{}, err
+	}
+	saved, refusal, err := runtime.SavedWorkOf(answer)
+	if err != nil {
+		return runtime.SavedWork{}, err
+	}
+	if refusal != "" {
+		return runtime.SavedWork{}, errors.New(refusal)
+	}
+	return saved, nil
+}
+
+func (r *backlogShimSaver) PodWorkspaceWork(_ context.Context, issue string, heads []string) (runtime.WorkspaceWork, error) {
+	answer, err := r.workspaceWork(issue, heads, false)
+	if err != nil {
+		return runtime.WorkspaceWork{}, err
+	}
+	work, refusal, err := runtime.WorkspaceWorkOf(answer)
+	if err != nil {
+		return runtime.WorkspaceWork{}, err
+	}
+	if refusal != "" {
+		return runtime.WorkspaceWork{}, errors.New(refusal)
+	}
+	return work, nil
+}
+
+func (r *backlogShimSaver) workspaceWork(issue string, heads []string, save bool) (shimwire.WorkspaceWorkResult, error) {
+	if err := r.conn.SetDeadline(time.Now().Add(3 * time.Minute)); err != nil {
+		return shimwire.WorkspaceWorkResult{}, err
+	}
+	if err := r.writer.WriteFrame(shimwire.WorkspaceWork{ID: "backlog-work", Issue: issue, TimeoutMs: 120000, MergedHeads: heads, Save: save}); err != nil {
+		return shimwire.WorkspaceWorkResult{}, err
+	}
+	for {
+		line, err := r.reader.ReadLine()
+		if err != nil {
+			return shimwire.WorkspaceWorkResult{}, err
+		}
+		frame, err := shimwire.Decode(line)
+		if err != nil {
+			return shimwire.WorkspaceWorkResult{}, err
+		}
+		if answer, ok := frame.(shimwire.WorkspaceWorkResult); ok && answer.ID == "backlog-work" {
+			return answer, nil
+		}
+	}
+}
+
+func backlogWorkOnRealShim(t *testing.T, pods *podEndingRuntime) (*backlogShimSaver, fixturegit.Runner, string, string) {
+	t.Helper()
+	testbin.RequireJJFilters(t)
+	root := t.TempDir()
+	home, remote, seed := filepath.Join(root, "home"), filepath.Join(root, "origin.git"), filepath.Join(root, "seed")
+	clone, work := filepath.Join(root, "clone"), filepath.Join(root, "legion-2")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := fixturegit.Isolated(t, home)
+	jj := fixturegit.CompiledJJ(t)
+	run.Run(root, fixturegit.InitBare(remote, "main")...)
+	run.Run(root, fixturegit.InitWorkTree(seed, "main")...)
+	if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run.Run(seed, "git", "add", "-A")
+	run.Run(seed, "git", "commit", "--quiet", "-m", "base")
+	run.Run(seed, "git", "remote", "add", "origin", remote)
+	run.Run(seed, "git", "push", "--quiet", "origin", "main", "main:refs/heads/legion/"+doorChild)
+	run.Run(root, "git", "clone", "--quiet", "--no-local", remote, clone)
+	run.Run(clone, append([]string{jj}, fixturegit.JJInit(clone, true)[1:]...)...)
+	run.Run(clone, jj, "config", "set", "-R", clone, "--repo", "git.abandon-unreachable-commits", "false")
+	run.Run(clone, jj, "bookmark", "track", "-R", clone, "main@origin", "legion/"+doorChild+"@origin")
+	run.Run(clone, jj, "workspace", "add", "-R", clone, "--name", filepath.Base(work), "-r", "legion/"+doorChild, work)
+	if err := os.WriteFile(filepath.Join(work, "committed.txt"), []byte("committed work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run.Run(work, jj, "commit", "-R", work, "-m", "unpushed work")
+	unpushed := run.Run(work, jj, "log", "-R", work, "--ignore-working-copy", "-r", "@-", "--no-graph", "-T", "commit_id")
+	if err := os.WriteFile(filepath.Join(work, "edit.txt"), []byte("uncommitted edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.Try(root, "git", "--git-dir="+remote, "cat-file", "-e", unpushed); err == nil {
+		t.Fatal("origin already holds the unpushed commit")
+	}
+
+	path := testtmp.Socket(t, "backlog")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = workershim.Run(ctx, workershim.Config{Network: "unix", Address: path, BootToken: "backlog-test",
+			Argv: []string{"/bin/sh", "-c", "exec sleep 600"},
+			Env:  append(fixtureenv.Isolated(home), "LEGION_WORKSPACE="+work, "LEGION_ISSUE="+doorChild), Log: io.Discard})
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	if err := listener.(*net.UnixListener).SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("accept the role's shim: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reader, writer := shimwire.NewReader(conn), shimwire.NewWriter(conn)
+	line, err := reader.ReadLine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := shimwire.Decode(line)
+	if hello, ok := frame.(shimwire.Hello2); err != nil || !ok || hello.BootToken != "backlog-test" {
+		t.Fatalf("the shim's hello = %#v, %v", frame, err)
+	}
+	if err := writer.WriteFrame(shimwire.HelloAck{}); err != nil {
+		t.Fatal(err)
+	}
+	return &backlogShimSaver{podEndingRuntime: pods, conn: conn, reader: reader, writer: writer}, run, remote, unpushed
+}
+
 // (a) A child in its run moved to backlog by a person is paused, not taken out: its generation,
 // phase and claims stay, its work is saved through a live role's shim, its agents stop with their
 // sessions kept, its pod goes and its slot is given back.
@@ -127,14 +277,74 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	pods := &podEndingRuntime{Runtime: rig.rt}
-	rig.sup.deps.Runtime = pods
-	rig.rt.ScriptSavedWork(doorChild, []shimwire.SavedRef{{Ref: "refs/heads/legion-saved/LEGION-2/legion-2", Commit: strings.Repeat("a", 40)}})
+	saver, run, remote, unpushed := backlogWorkOnRealShim(t, pods)
+	rig.sup.deps.Runtime = saver
 	before, architect := startedChild(t, rig)
 	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
 	working := planner.Claim()
 	handleAll(t, planner, supervise.StreamTurnStart{Claim: working.Token})
+	const waiting = "LEGION-8"
+	for _, key := range []string{"LEGION-5", "LEGION-6"} {
+		rig.put(rig.member(key, doorRoot, phase.Implementing, "in_progress", "T"))
+		if _, err := rig.pool.Exec(rig.ctx, `insert into slots (issue, index, admitted_at) select $1, coalesce(max(index), -1) + 1, now() from slots`, key); err != nil {
+			t.Fatalf("give %s its working slot: %v", key, err)
+		}
+		rig.apply("busy-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+			Status: "in_progress", Title: key, Parent: doorRoot, Rank: "T"})
+	}
+	rig.apply("waiting-child", intake.DispatchIssue{Key: waiting, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated",
+		Status: "todo", Title: waiting, Parent: doorRoot, Rank: "W"})
+	rig.drain()
 	childToBacklog(rig)
+	var line []record.LineEntry
+	var slots []record.Slot
+	var rankCurrent bool
+	var mirrored bool
+	var waitingOn []string
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issues, err := rig.records.Issues(ctx, tx)
+		if err != nil {
+			return err
+		}
+		slots, err = rig.records.Slots(ctx, tx)
+		if err != nil {
+			return err
+		}
+		facts, err := record.ReadLineFacts(ctx, tx, rig.records, "LEGION", issues, nil)
+		if err != nil {
+			return err
+		}
+		rows, judged, ordered, _, err := blockers.JudgeLine(ctx, tx, rig.records, "LEGION", issues, slots, facts, nil, time.Now())
+		if err != nil {
+			return err
+		}
+		line, rankCurrent = ordered, judged.RankCurrent
+		row, found := rows[waiting]
+		mirrored = found && row.Status == "todo"
+		for _, entry := range line {
+			if entry.Issue.Key == waiting {
+				waitingOn = blockers.LineWaitsOn(rows, entry)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the admission line: %v", err)
+	}
+	if len(slots) != 3 || !slotHeld(t, rig.pool, doorChild) || slotHeld(t, rig.pool, waiting) || !rankCurrent || !mirrored ||
+		len(waitingOn) != 0 || !slices.ContainsFunc(line, func(entry record.LineEntry) bool {
+		return entry.Issue.Key == waiting && entry.Kind == record.LineFirstPhase
+	}) {
+		t.Fatalf("before the close, slots = %+v, line = %+v, rank current = %t, mirrored todo = %t, blockers = %v; want the child holding one of three slots and %s waiting without one", slots, line, rankCurrent, mirrored, waitingOn, waiting)
+	}
+	const savedRef = "refs/heads/legion-saved/LEGION-2/legion-2"
+	savedHead := run.Run(filepath.Dir(remote), "git", "--git-dir="+remote, "rev-parse", savedRef)
+	run.Run(filepath.Dir(remote), "git", "--git-dir="+remote, "merge-base", "--is-ancestor", unpushed, savedRef)
+	for file, want := range map[string]string{"committed.txt": "committed work\n", "edit.txt": "uncommitted edit\n"} {
+		if got := run.Out(filepath.Dir(remote), "git", "--git-dir="+remote, "show", savedRef+":"+file); got != want {
+			t.Fatalf("%s on the saved ref = %q, want %q", file, got, want)
+		}
+	}
 	if ended := pods.endedPods(); len(ended) != 0 {
 		t.Fatalf("the pods %v ended while the planner was in its turn, want the pod kept until its stop", ended)
 	}
@@ -153,6 +363,9 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 	if got.Backlog == nil || got.Backlog.SavedAt == nil || got.SavedWorkGeneration != before.Generation {
 		t.Fatalf("the child's pause = %+v, saved work of generation %d; want a saved pause of generation %d", got.Backlog, got.SavedWorkGeneration, before.Generation)
 	}
+	if !slices.Equal(got.Backlog.SavedHeads, []string{savedHead}) {
+		t.Fatalf("the pause saved heads %v, want the origin ref's head %s", got.Backlog.SavedHeads, savedHead)
+	}
 	if calls(rig, "SaveWorkspaceWork") == 0 {
 		t.Fatal("the backlog saved nothing through a role's shim")
 	}
@@ -165,8 +378,16 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 	if ended := pods.endedPods(); !slices.Equal(ended, []string{doorChild}) {
 		t.Fatalf("the pods ended = %v, want the paused child's alone", ended)
 	}
+	if !slotHeld(t, rig.pool, waiting) {
+		t.Fatalf("%s did not receive the slot returned by the paused child's close", waiting)
+	}
 	if slotHeld(t, rig.pool, doorChild) {
 		t.Fatal("the paused child still holds its admission slot after its save")
+	}
+	for _, key := range []string{"LEGION-5", "LEGION-6"} {
+		if !slotHeld(t, rig.pool, key) {
+			t.Fatalf("the working issue %s lost its slot before %s was promoted", key, waiting)
+		}
 	}
 }
 

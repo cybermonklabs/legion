@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +161,48 @@ func TestSaveWorkPushesEachWorkingCopysUnsavedWorkUnderTheIssuesSavedRefs(t *tes
 	}
 	for _, file := range []string{own + ":committed.txt", own + ":edit.txt", task + ":task.txt"} {
 		f.run.Run(f.root, "git", "--git-dir="+f.remote, "cat-file", "-e", file)
+	}
+}
+
+// The last read leaves out the saved heads but must still see an edit made after the save.
+func TestReadWorkAfterSaveDetectsLaterEdits(t *testing.T) {
+	t.Parallel()
+	f := newSavedFixture(t)
+	p := f.pod("pod-a")
+	p.unsavedWork()
+	saved, err := p.save()
+	if err != nil || len(saved) != 2 {
+		t.Fatalf("save = %+v, %v; want both copies saved", saved, err)
+	}
+	if saved[0].Ref != "refs/heads/legion-saved/WIDGETS-42/widgets-42" || saved[1].Ref != "refs/heads/legion-saved/WIDGETS-42/widgets-42.b" {
+		t.Fatalf("save = %+v; want the issue and task copies", saved)
+	}
+	heads := []string{saved[0].Commit, saved[1].Commit}
+	read := func(excluded []string) (bool, []string) {
+		t.Helper()
+		run := f.runner()
+		if err := SnapshotTaskWorkingCopies(run, f.jj, p.ws, savedIssue, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, changed, work, err := ReadWork(func(args ...string) (string, error) {
+			return run(p.ws, args...)
+		}, f.jj, p.ws, excluded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return changed, work
+	}
+	if changed, work := read(heads); changed || len(work) != 0 {
+		t.Fatalf("after save: changed %t, work %v; want the saved work excluded", changed, work)
+	}
+	writeFileIn(t, p.task, "after-save.txt")
+	changed, work := read(heads)
+	if changed || len(work) == 0 {
+		t.Fatalf("after the task edit: changed %t, work %v; want task work only", changed, work)
+	}
+	taskHead := strings.TrimSpace(p.read(p.task, "@"))
+	if taskHead == heads[1] || !slices.Contains(work, taskHead) {
+		t.Fatalf("after the task edit: task head %s, saved head %s, work %v; want the new task head counted", taskHead, heads[1], work)
 	}
 }
 
