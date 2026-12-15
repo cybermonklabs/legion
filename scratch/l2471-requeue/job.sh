@@ -22,7 +22,8 @@ if [[ $parts == *bridge* ]]; then
   GOFLAGS=-p=2 GOMEMLIMIT=900MiB go -C "$RT_SECOND_ROOT/packages/daemon" build -buildvcs=false -o "$T/legion" ./cmd/legion || { echo "requeue build failed"; exit 3; }
 fi
 python3 "$H/fetch-claude.py" "$T" || { echo "requeue Claude Code fetch failed"; exit 3; }
-cp "$H/tap.py" "$S/requeue_hook.py" "$T/" && chmod 755 "$T/tap.py" "$T/requeue_hook.py"
+# experiments.Case hashes hook.py into launch.json; the rows' plugin runs requeue_hook.py instead.
+cp "$H/tap.py" "$H/hook.py" "$S/requeue_hook.py" "$T/" && chmod 755 "$T/tap.py" "$T/hook.py" "$T/requeue_hook.py"
 sha256sum "$T"/* "$S"/* "$H"/experiments.py "$H"/fetch-claude.py 2>/dev/null | tee "$R/tools.sha256"
 for version in ${versions//,/ }; do "$T/claude-$version" --version; done
 python3 --version
@@ -43,5 +44,4 @@ for version in ${versions//,/ }; do
     done
   fi
 done
-mkdir -p "$R/inputs" && cp "$S"/* "$R/inputs/"
-exit "$status"
+mkdir -p "$R/inputs" && cp "$S"/*.py "$S"/*.sh "$R/inputs/"

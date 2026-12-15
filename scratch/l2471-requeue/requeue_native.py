@@ -14,6 +14,9 @@
 #   a-sendnow   control: F (slow hook), then S queued, then an interrupt with send_now for S, the
 #               path whose cut puts F back on the queue (fR, "a prompt check cut for a message to
 #               run"); the bridge never writes send_now.
+#   a-optin     control: a-idle with F carrying requeue_if_interrupted_within_ms, the SDK field that
+#               asks Claude Code to put a prompt back when an interrupt crosses its turn's take
+#               (requeueTaken); the bridge never writes it.
 #   b-fold      F (blocking hook) written while A's foreground Bash tool runs, so Claude Code folds
 #               it into A's turn at the next model request (as cg/fold-withheld-310 did).
 #   b-queued    F (blocking hook) queued behind A, whose model call the stand-in holds.
@@ -74,6 +77,7 @@ class Native:
         self.d.mkdir(parents=True)
         for sub in ['config', 'home', 'cwd']:
             (self.d / sub).mkdir()
+        self.markers = rq.marks()
         self.rows, self.requests, self.stdin, self.events, self.lock = [], [], [], [], threading.Lock()
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Stand)
         self.server.daemon_threads, self.server.case = True, self
@@ -100,7 +104,8 @@ class Native:
     def request(self, row):
         with self.lock:
             self.requests.append(row)
-        e6.append(self.d / 'model-requests.jsonl', row)
+            with (self.d / 'model-requests.jsonl').open('a') as f:
+                f.write(json.dumps(row) + '\n')
 
     def event(self, what):
         with self.lock:
@@ -134,9 +139,9 @@ class Native:
         self.p.stdin.flush()
         return mono
 
-    def user(self, text, uuid_=None):
+    def user(self, text, uuid_=None, **fields):
         uuid_ = uuid_ or str(uuid.uuid4())
-        return uuid_, self.write({'type': 'user', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': text}]}, 'uuid': uuid_})
+        return uuid_, self.write(dict({'type': 'user', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': text}]}, 'uuid': uuid_}, **fields))
 
     def control(self, subtype, **fields):
         rid = 'rq-%s-%s' % (subtype, uuid.uuid4().hex[:8])
@@ -212,6 +217,7 @@ class Native:
 def warm(row):
     w, _ = row.user(row.markers['W'] + ' warm-up')
     row.until(lambda: row.result_of(w), 'warm-up result', 90)
+    return w
 
 
 def f_line(row, token):
@@ -232,8 +238,8 @@ def interrupt(row, report, **fields):
     return sent
 
 
-def case_a_idle(row, report):
-    f, _ = row.user(f_line(row, 'RH_SLOWHOOK'))
+def case_a_idle(row, report, **fields):
+    f, _ = row.user(f_line(row, 'RH_SLOWHOOK'), **fields)
     report['F'] = f
     row.until(lambda: row.hook_running('F'), "F's hook running", 20)
     sent = interrupt(row, report)
@@ -292,6 +298,7 @@ def case_b_idle(row, report):
 
 
 CASES = {'a-idle': case_a_idle, 'a-queued': case_a_queued, 'a-sendnow': case_a_sendnow,
+         'a-optin': lambda row, report: case_a_idle(row, report, requeue_if_interrupted_within_ms=10000),
          'b-fold': case_b_fold, 'b-queued': case_b_queued, 'b-idle': case_b_idle}
 
 
@@ -316,13 +323,34 @@ def watch_on(row, report):
     time.sleep(2)
 
 
+def summarize(row, case, report):
+    stdout, transcript, hooks = row.snapshot(), row.transcript.rows(), row.hooks()
+    f = report['F']
+    if report.get('sign') is None:
+        report['sign'] = rq.sign_a(stdout, f) if case.startswith('a') else rq.sign_b(transcript, f)
+    zero = report['zero'] = next(mono for mono, frame in row.stdin if frame.get('uuid') == f)
+    others = {name: (report.get(name), row.markers[name]) for name in ('W', 'A', 'S', 'N1', 'N2')}
+    report['sign_t'] = None if report['sign'] is None else round(report['sign']['mono'] - zero, 3)
+    report['timeline'] = rq.timeline(zero, (f, row.markers['F']), stdout, row.stdin, row.requests, transcript, hooks, others, row.events)
+    report['verdict'] = rq.verdict(report['sign'], f, row.markers['F'], stdout, row.requests, transcript, hooks, row.stdin)
+    report['transcript_rows_naming_F'] = [{'t': round(r['mono'] - zero, 3), 'n': r['n'], 'line': rq.describe(r['line'])} for r in transcript if rq.mentions(r['line'], f, row.markers['F'])]
+    report['model_requests'] = [{'t': round(r['mono'] - zero, 3), 'path': r['path'], 'messages': r['messages'], 'markers_any': r['markers_any'], 'markers_last': r['markers_last'],
+                                 'holds_F': 'F' in r['markers_any']} for r in row.requests]
+    try:
+        debug = (row.d / 'claude.debug.log').read_text(errors='replace').splitlines()
+    except FileNotFoundError:
+        debug = []
+    report['debug_lines'] = [line[:400] for line in debug if f in line or 'prompt check cut' in line or 'requeue' in line.lower() or 'resurrect' in line.lower()
+                             or 'Skipping duplicate' in line or 'dropped_by_hook' in line]
+
+
 def run(case, version, repeat):
     report = {'case': case, 'version': version, 'repeat': repeat}
     row = None
     try:
         row = Native('%s-%s-r%d' % (case, version, repeat), version)
         report['pid'], report['markers'] = row.pid, row.markers
-        warm(row)
+        report['W'] = warm(row)
         row.event('case starts')
         CASES[case](row, report)
         report['sign'] = sign_of(row, case, report['F'])
@@ -338,29 +366,14 @@ def run(case, version, repeat):
             report['alive_at_end'] = row.p.poll() is None
             row.finish()
             report['exit'] = row.p.returncode
-            stdout, transcript, hooks = row.snapshot(), row.transcript.rows(), row.hooks()
-            f = report.get('F')
-            if f:
-                if report.get('sign') is None:
-                    report['sign'] = rq.sign_a(stdout, f) if case.startswith('a') else rq.sign_b(transcript, f)
-                zero = next(mono for mono, frame in row.stdin if frame.get('uuid') == f)
-                others = {name: (report.get(name), row.markers[name]) for name in ('W', 'A', 'S', 'N1', 'N2')}
-                report['zero'] = zero
-                report['sign_t'] = None if report['sign'] is None else round(report['sign']['mono'] - zero, 3)
-                report['timeline'] = rq.timeline(zero, (f, row.markers['F']), stdout, row.stdin, row.requests, transcript, hooks, others, row.events)
-                report['verdict'] = rq.verdict(report['sign'], f, row.markers['F'], stdout, row.requests, transcript, hooks, row.stdin)
-                report['transcript_rows_naming_F'] = [{'t': round(r['mono'] - zero, 3), 'n': r['n'], 'line': rq.describe(r['line'])} for r in transcript if rq.mentions(r['line'], f, row.markers['F'])]
-                report['model_requests'] = [{'t': round(r['mono'] - zero, 3), 'path': r['path'], 'messages': r['messages'], 'markers_any': r['markers_any'], 'markers_last': r['markers_last'],
-                                             'holds_F': 'F' in r['markers_any']} for r in row.requests]
+            if report.get('F'):
                 try:
-                    debug = (row.d / 'claude.debug.log').read_text(errors='replace').splitlines()
-                except FileNotFoundError:
-                    debug = []
-                report['debug_lines'] = [line[:400] for line in debug if f in line or 'prompt check cut' in line or 'requeue' in line.lower() or 'resurrect' in line.lower()
-                                         or 'Skipping duplicate' in line or 'dropped_by_hook' in line]
+                    summarize(row, case, report)
+                except Exception:
+                    report['summary_error'] = traceback.format_exc()
             e6.dump(row.d / 'report.json', report)
-    print(json.dumps({k: report.get(k) for k in ('case', 'version', 'repeat', 'outcome', 'error', 'waits_not_met', 'sign_t')} | {'verdict': report.get('verdict')}), flush=True)
-    return report['outcome'] == 'observed'
+    print(json.dumps({k: report.get(k) for k in ('case', 'version', 'repeat', 'outcome', 'error', 'waits_not_met', 'sign_t', 'summary_error')} | {'verdict': report.get('verdict')}), flush=True)
+    return report['outcome'] == 'observed' and 'summary_error' not in report
 
 
 def main():
