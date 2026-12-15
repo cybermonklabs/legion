@@ -154,7 +154,7 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
 - `r02-delete-patch`: the entries `r02-delete-` and `r02-patch-`.
 
 - `r03-on`: the entries `r03-` to `r99-`, and the families `mixed-build`, `keyed`, `keyed/legacy-refusal-replay`, `legacy`, `whole-set`, `structured-member`, `stored-identifier`, `free-text` and `logs`.
-  `logs` scans the stderr of `keyed`, `structured-member` and `stored-identifier` for their protected values, so the four share a shard.
+  `logs` protects the values `keyed`, `structured-member` and `stored-identifier` seed, which each enforcement build's stop scans its stderr for ([Synthetic evidence output format](#synthetic-evidence-output-format)), so the four share a shard.
 
 - `r4-native`: the R4 groups `native`, `target-read`, `scalars`, `listener-reason`, `refusal` and `claim-title`.
 
@@ -227,7 +227,9 @@ The union check fails unless:
 
 - every record passed, with `test_passed` and `wrapper_verdict=pass`, and no record holds a static finding of `inventory/every-entry-ran`;
 
-- each required unit ran in exactly one shard, and no shard ran a unit no record requires.
+- each required unit ran in exactly one shard, and no shard ran a unit no record requires;
+
+- every record's directory keeps its `private-protected-tokens.json`, and no file of any shard's evidence directory but its `private-` files holds a token pair any shard protected ([Synthetic evidence output format](#synthetic-evidence-output-format)).
 
 The union prints every compared field with its one value (`same in every shard: <field> = <value>`), and every stamped field with each shard's value (`stamped by each Job (<why>): <field>: <shard>=<value> ...`).
 
@@ -272,7 +274,7 @@ For the removed-builder control, run every shard and the union: each record hold
 - `EXPECTED_TESTED_MAIN` — complete mode only: the 40-hex tested main the proof chose before its first shard.
   The wrapper fails before any build unless the tested main (`BASE_COMMIT`, or the first parent of a `--pr-base` merge) is that commit, and records it in `manifest.json` as `expected_tested_main`.
 
-- `IDENTIFIER_REFUSALS_EVIDENCE_DIR` — the directory that keeps the run's record: `manifest.json`, `go-test.log`, the shard record, the copied difference inventory and the private answers ([Private answers](#private-answers)).
+- `IDENTIFIER_REFUSALS_EVIDENCE_DIR` — the directory that keeps the run's record: `manifest.json`, `go-test.log`, the shard record, the copied difference inventory, the private answers ([Private answers](#private-answers)) and the private `private-protected-tokens.json` the union's evidence scan reads ([Synthetic evidence output format](#synthetic-evidence-output-format)).
   Complete mode and a shard require it; the wrapper sets `IDENTIFIER_REFUSALS_PRIVATE_ANSWERS` to `<evidence>/private-answers` whenever it is set, and refuses that directory where it already holds files.
 
 - `IDENTIFIER_REFUSALS_PRIVATE_ANSWERS` — the private answer store's directory, which only the wrapper sets; it refuses a value its caller sets.
@@ -320,6 +322,12 @@ A request's window opens once the keyword fill and the Legion facts loop have pa
 
 Public logs and manifests print only synthetic case/field identifiers, statuses, counts, timings, approved compatibility-list version (`w-to-b-compatibility-list-md@v1`), and SHA-256 digests.
 Protected lone-CR identifier side tokens never appear in public output or leak summaries.
+
+Every Dispatch process and API-host harness of an enforcement build (`H`, or `P` in production mode) has its whole stderr scanned once it has exited at its stack's stop, a process a relaunch replaced included, for the side tokens of every lone-CR identifier the run sent or seeded; `W` and `B` are unprotected baselines and are not scanned.
+Each request `sendBuiltWitnessed` sends with a lone CR in its percent-decoded target, raw in its body or as a `\r` escape in a JSON body records its `SideTokens`, and a case records what it seeds another way, a stored row, listener state or a request it sends itself (`identifierSharedRig.protectTokens`).
+An ordinary, LF or CRLF request records none: its tokens are its own, and `H` logs that accepted value as it logs any other.
+So the scan also reads every line logged after a request's own log slice ends, such as outbox, delivery and settlement work.
+Each run keeps every pair it recorded in `private-protected-tokens.json` beside its record, mode `0600`, and the union scans every file of every shard's evidence directory but the `private-` ones for the pairs of every shard, since a shard's `go-test.log` and record are whole only after its run.
 
 Each run writes `manifest.json` holding:
 

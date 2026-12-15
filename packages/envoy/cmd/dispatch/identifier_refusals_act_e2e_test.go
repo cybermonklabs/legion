@@ -48,6 +48,12 @@ func init() {
 const (
 	actRowSideLeft  = "ACTCRLEFTA"
 	actRowSideRight = "ACTCRRIGHTB"
+	// actRowControlLeft and actRowControlRight are the side tokens of the ordinary, LF and CRLF
+	// values, which no lone-CR value shares: H logs an accepted value (the access log's caller, an
+	// interrupt's acting_session), and each enforcement build's stop scans its stderr for
+	// actRowSideLeft and actRowSideRight.
+	actRowControlLeft  = "ACTOKLEFTA"
+	actRowControlRight = "ACTOKRIGHTB"
 
 	actRowOtherSession         = "0195d1a0-3242-7000-8000-00000000a2e9"
 	actRowFollowerTarget       = "0195d1a0-3242-7000-8000-00000000a2f1"
@@ -267,11 +273,11 @@ func actRowSessionValue(form string, kind actRowCredKind, ownSession string) (st
 		case "only":
 			return "\r", nil
 		case "ordinary":
-			return actRowSideLeft + "-clean-" + actRowSideRight, nil
+			return actRowControlLeft + "-clean-" + actRowControlRight, nil
 		case "lf":
-			return actRowSideLeft + "\n" + actRowSideRight, nil
+			return actRowControlLeft + "\n" + actRowControlRight, nil
 		case "crlf":
-			return actRowSideLeft + "\r\n" + actRowSideRight, nil
+			return actRowControlLeft + "\r\n" + actRowControlRight, nil
 		}
 	case actRowCredBrokerOwn:
 		switch form {
@@ -303,9 +309,9 @@ func actRowSessionValue(form string, kind actRowCredKind, ownSession string) (st
 		case "ordinary":
 			return actRowOtherSession, nil
 		case "lf":
-			return actRowSideLeft + "\n" + actRowSideRight, nil
+			return actRowControlLeft + "\n" + actRowControlRight, nil
 		case "crlf":
-			return actRowSideLeft + "\r\n" + actRowSideRight, nil
+			return actRowControlLeft + "\r\n" + actRowControlRight, nil
 		}
 	}
 	panic("actRowSessionValue: unsupported form " + form)

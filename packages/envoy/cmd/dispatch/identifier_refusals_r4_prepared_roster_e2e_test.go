@@ -85,7 +85,8 @@ func r4PreparedRosterSessions(name string) []r4PreparedRosterSession {
 		place("r4p-roster-literal", "r4-host", `R4LITA\rR4LITB`, `/work/R4LIT\rdir`, `R4LITWIN\rX`, `bb62,80x24,0,0\r,6`, 6),
 	}
 	// Each exact member holds a lone CR in a session of its own, so the listener's admission or
-	// refusal of one member leaves the others exercised.
+	// refusal of one member leaves the others exercised. Each holds a distinctive token on each
+	// side of its lone CR, which the stop scan matches (r4PreparedRosterProtected).
 	exact := func(id string, pane int, set func(*r4PreparedRosterSession)) r4PreparedRosterSession {
 		session := place(id, "r4-host", "R4 "+id, "/work/"+id, id, fmt.Sprintf("bb62,80x24,0,0,%d", pane), pane)
 		set(&session)
@@ -94,10 +95,10 @@ func r4PreparedRosterSessions(name string) []r4PreparedRosterSession {
 	sessions = append(sessions,
 		exact("r4p-roster-exact-host", 7, func(s *r4PreparedRosterSession) { s.host = "R4HOSTA\rR4HOSTB" }),
 		exact("r4p-roster-exact-socket", 8, func(s *r4PreparedRosterSession) { s.socket = "/tmp/R4SOCKA\rR4SOCKB" }),
-		exact("r4p-roster-exact-server-pid", 9, func(s *r4PreparedRosterSession) { s.serverPID = "42\r42" }),
+		exact("r4p-roster-exact-server-pid", 9, func(s *r4PreparedRosterSession) { s.serverPID = "R4PIDA\rR4PIDB" }),
 		exact("r4p-roster-exact-session-name", 10, func(s *r4PreparedRosterSession) { s.tmuxName = "R4TSESSA\rR4TSESSB" }),
-		exact("r4p-roster-exact-window-id", 11, func(s *r4PreparedRosterSession) { s.windowID = "@R4\r11" }),
-		exact("r4p-roster-exact-pane-id", 12, func(s *r4PreparedRosterSession) { s.paneID = "%R4\r12" }),
+		exact("r4p-roster-exact-window-id", 11, func(s *r4PreparedRosterSession) { s.windowID = "@R4WIDA\rR4WIDB" }),
+		exact("r4p-roster-exact-pane-id", 12, func(s *r4PreparedRosterSession) { s.paneID = "%R4PANEA\rR4PANEB" }),
 		exact("r4p-roster-exact-capability", 13, func(s *r4PreparedRosterSession) { s.capabilities = []string{"aside", "R4CAPA\rR4CAPB"} }),
 	)
 	switch name {
@@ -126,7 +127,7 @@ func r4PreparedRosterSessions(name string) []r4PreparedRosterSession {
 // r4PreparedRosterIDForms are session ids the native listener is asked to register: a lone CR
 // and its controls. Each admission or refusal is compared; an admitted id is an exact member.
 var r4PreparedRosterIDForms = []struct{ label, id string }{
-	{"id-lone", "r4p-roster-id\rlone"},
+	{"id-lone", "R4RIDA\rR4RIDB"},
 	{"id-crlf", "r4p-roster-id\r\ncrlf"},
 	{"id-lf", "r4p-roster-id\nlf"},
 	{"id-literal", `r4p-roster-id\rliteral`},
@@ -283,7 +284,57 @@ func (r *r4PreparedRosterRun) claim(s *r4PreparedStack, label, sessionID, role s
 // r4PreparedRosterMachineID is the machine id of a second native listener a roster case starts on
 // the stack's NATS: the listener names every row it registers with its own machine id, so only a
 // listener configured with such an id can put a lone CR in a roster row's machine_id.
-const r4PreparedRosterMachineID = "idref-r4\rmachine"
+const r4PreparedRosterMachineID = "R4MACHA\rR4MACHB"
+
+// r4PreparedRosterLoneRole is the role a roster case asks the native listener to set with a lone CR.
+const r4PreparedRosterLoneRole = "R4ROLEA\rR4ROLEB"
+
+// r4PreparedRosterProtected is the side tokens of every exact member a roster case seeds with a
+// lone CR: the identifiers the listener and Dispatch keep byte for byte, which each enforcement
+// build's stop scans its stderr for. The prepared members (title, dir, window name, layout) are
+// display text H gives its lone CR as LF, so their tokens are no leak.
+func r4PreparedRosterProtected(sessions []r4PreparedRosterSession) []identifierSideTokenPair {
+	var tokens []identifierSideTokenPair
+	add := func(field, value string) {
+		tokens = append(tokens, r4NativeLoneCRTokens(field, value)...)
+	}
+	for _, s := range sessions {
+		add("session_id", s.id)
+		add("host", s.host)
+		add("tmux_place.socket", s.socket)
+		add("tmux_place.server_pid", s.serverPID)
+		add("tmux_place.session_name", s.tmuxName)
+		add("tmux_place.window_id", s.windowID)
+		add("tmux_place.pane_id", s.paneID)
+		for _, capability := range s.capabilities {
+			add("capabilities[]", capability)
+		}
+	}
+	for _, form := range r4PreparedRosterIDForms {
+		add("session_id", form.id)
+	}
+	add("role", r4PreparedRosterLoneRole)
+	add("machine_id", r4PreparedRosterMachineID)
+	return tokens
+}
+
+// TestIdentifierRosterExactMembersReachTheStopScan holds the tokens a roster case protects to the
+// stop scan with no stack: H's stop fails on a late line holding any exact member's token and
+// passes a prepared member's title with its lone CR given as LF.
+func TestIdentifierRosterExactMembersReachTheStopScan(t *testing.T) {
+	rig := &identifierSharedRig{}
+	rig.protectTokens(r4PreparedRosterProtected(r4PreparedRosterSessions("exact-members"))...)
+	for _, token := range []string{"R4HOSTA", "R4SOCKB", "R4PIDA", "R4TSESSB", "R4WIDA", "R4PANEB", "R4CAPA", "R4RIDB", "R4ROLEA", "R4MACHB"} {
+		late := `time=2026-12-15T10:00:01.000Z level=WARN msg="dispatch: roster read" member="` + token + `"`
+		if identifierStopFailures(t, "H", rig, identifierExitedProcess(late)) == 0 {
+			t.Errorf("H's stop passed a late line holding the exact member token %s", token)
+		}
+	}
+	prepared := `time=2026-12-15T10:00:01.000Z level=INFO msg="dispatch: roster read" title="R4ROSTERA\nR4ROSTERB"`
+	if failures := identifierStopFailures(t, "H", rig, identifierExitedProcess(prepared)); failures != 0 {
+		t.Errorf("H's stop failed %d check(s) on a prepared member's title, which H gives as LF", failures)
+	}
+}
 
 // machineListener starts the role's native listener with r4PreparedRosterMachineID on the stack's
 // NATS, records whether it comes up or exits, and when it comes up registers a session through it,
@@ -409,6 +460,7 @@ func (r *r4PreparedRosterRun) reads(step string, s *r4PreparedStack) {
 func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 	roles := r4PreparedRolesOf(h)
 	sessions := r4PreparedRosterSessions(name)
+	h.Rig.protectTokens(r4PreparedRosterProtected(sessions)...)
 
 	var wObs, bObs *r4Observation
 	if roles.Warning != nil {
@@ -729,7 +781,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		run.register(a, form.label, form.id, map[string]any{"title": "R4 id form " + form.label})
 	}
 	run.claim(a, "clean", "r4p-roster-plain", "r4-roster-role")
-	run.claim(a, "lone-cr", "r4p-roster-plain", "r4-roster\rrole")
+	run.claim(a, "lone-cr", "r4p-roster-plain", r4PreparedRosterLoneRole)
 	if name == "exact-members" {
 		run.machineListener(a, writer.Input.ListenerBin)
 	}

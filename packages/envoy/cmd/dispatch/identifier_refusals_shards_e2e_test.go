@@ -30,6 +30,10 @@ const (
 	identifierShardRecordName   = "identifier-refusals-shard-record.json"
 	identifierShardRecordSchema = "identifier-refusals-shard-record@v1"
 	identifierShardCatchAll     = "main-control"
+	// identifierProtectedTokensName is the private file beside a run's record that holds every
+	// token pair the run protected (identifierSharedRig.protectTokens); its "private-" prefix keeps
+	// it out of every scan of public evidence.
+	identifierProtectedTokensName = "private-protected-tokens.json"
 
 	identifierUnitEntry  = "entry"
 	identifierUnitFamily = "family"
@@ -88,9 +92,10 @@ type identifierShardRoute struct {
 }
 
 // identifierShardRule gives a shard every entry whose ID entries matches, every family it names
-// and every R4 case whose group (the first segment of its name) it names. The logs family scans
-// the stderr of the keyed, structured-member and stored-identifier families for their protected
-// values, so those four share a shard (TestIdentifierRefusalsShardAssignment holds it).
+// and every R4 case whose group (the first segment of its name) it names. The logs family protects
+// the values the keyed, structured-member and stored-identifier families seed, which each
+// enforcement build's stop scans its stderr for, so those four share a shard
+// (TestIdentifierRefusalsShardAssignment holds it).
 type identifierShardRule struct {
 	shard    string
 	entries  *regexp.Regexp
@@ -354,6 +359,98 @@ func loadIdentifierShardRecords(dirs []string) ([]identifierShardRecordFile, []s
 	return records, problems
 }
 
+// writeIdentifierProtectedTokens writes tokens, every token pair the run protected, to its private
+// file in dir, beside the run's record, for the union's scan of every shard's evidence
+// (identifierShardEvidenceLeaks).
+func writeIdentifierProtectedTokens(t testing.TB, dir string, tokens []identifierSideTokenPair) {
+	data, err := json.Marshal(tokens)
+	if err != nil {
+		t.Errorf("protected tokens: encode: %v", err)
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Errorf("protected tokens: %v", err)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(dir, identifierProtectedTokensName), append(data, '\n'), 0o600); err != nil {
+		t.Errorf("protected tokens: %v", err)
+		return
+	}
+	t.Logf("kept %d protected token pair(s) in %s", len(tokens), identifierProtectedTokensName)
+}
+
+// scanIdentifierEvidence scans every file under dir for tokens, but the private ones, whose
+// "private-" names mark the fixture values they hold by design, and answers how many files it read.
+func scanIdentifierEvidence(dir string, tokens []identifierSideTokenPair) (int, []identifierLeakFinding, error) {
+	files := 0
+	var findings []identifierLeakFinding
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.HasPrefix(d.Name(), "private-") {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files++
+		if len(tokens) == 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		findings = append(findings, scanDispatchLogLines(strings.Split(string(raw), "\n"), identifierLeakScanConfig{
+			CaseID: "evidence/" + filepath.ToSlash(rel),
+			Tokens: tokens,
+		})...)
+		return nil
+	})
+	return files, findings, err
+}
+
+// identifierShardEvidenceLeaks scans every file each record's evidence directory keeps (the
+// directory holding the record), but the private ones, for every token pair any shard protected,
+// read from each run's private file: a token one shard seeded must reach no shard's public output.
+// A record whose directory holds no readable token file is a problem, since its tokens would go
+// unscanned.
+func identifierShardEvidenceLeaks(records []identifierShardRecordFile) (report, problems []string) {
+	var tokens []identifierSideTokenPair
+	seen := map[[2]string]bool{}
+	for _, f := range records {
+		path := filepath.Join(filepath.Dir(f.path), identifierProtectedTokensName)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("shard %s (%s) keeps no readable %s, so its protected tokens go unscanned: %v", f.record.Shard, f.path, identifierProtectedTokensName, err))
+			continue
+		}
+		var own []identifierSideTokenPair
+		if err := json.Unmarshal(raw, &own); err != nil {
+			problems = append(problems, fmt.Sprintf("shard %s (%s): decode %s: %v", f.record.Shard, f.path, identifierProtectedTokensName, err))
+			continue
+		}
+		for _, tok := range own {
+			if key := [2]string{tok.Left, tok.Right}; !seen[key] {
+				seen[key] = true
+				tokens = append(tokens, tok)
+			}
+		}
+	}
+	for _, f := range records {
+		dir := filepath.Dir(f.path)
+		files, findings, err := scanIdentifierEvidence(dir, tokens)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("shard %s: scan the evidence under %s: %v", f.record.Shard, dir, err))
+			continue
+		}
+		report = append(report, fmt.Sprintf("shard %s: scanned %d public evidence file(s) under %s for the %d protected token pair(s) of every shard; findings=%d", f.record.Shard, files, dir, len(tokens), len(findings)))
+		if len(findings) != 0 {
+			problems = append(problems, fmt.Sprintf("shard %s's public evidence leaked a protected identifier: %s", f.record.Shard, formatLeakFindingsSummary(findings)))
+		}
+	}
+	return report, problems
+}
+
 // identifierShardUnion is the union check: exactly one passed record per shard and no other; one
 // head, tested main (the one the proof pinned), warning commit, inventory, required-unit list,
 // recovery image R and value of every manifest field but each Job's own stamps; no static finding
@@ -543,7 +640,9 @@ func identifierShardUnitKeys(units []identifierShardUnit) []string {
 }
 
 // TestIdentifierRefusalsShardUnion runs no stack: the wrapper's IDENTIFIER_REFUSALS_UNION mode
-// gives it the directories that hold every shard's record and the commit it runs at.
+// gives it the directories that hold every shard's record and the commit it runs at. It also scans
+// every shard's public evidence for every shard's protected tokens (identifierShardEvidenceLeaks),
+// which only the union can do: a shard's go-test.log and record are whole only after its run.
 func TestIdentifierRefusalsShardUnion(t *testing.T) {
 	dirs := filepath.SplitList(os.Getenv(idRefUnionDirsEnv))
 	head := strings.TrimSpace(os.Getenv(idRefUnionHeadEnv))
@@ -555,15 +654,16 @@ func TestIdentifierRefusalsShardUnion(t *testing.T) {
 	}
 	records, problems := loadIdentifierShardRecords(dirs)
 	report, unionProblems := identifierShardUnion(records, head)
-	for _, line := range report {
+	evidenceReport, evidenceProblems := identifierShardEvidenceLeaks(records)
+	for _, line := range append(report, evidenceReport...) {
 		t.Log(line)
 	}
-	problems = append(problems, unionProblems...)
+	problems = append(append(problems, unionProblems...), evidenceProblems...)
 	for _, p := range problems {
 		t.Error(p)
 	}
 	if len(problems) == 0 {
-		t.Logf("every one of %d shards passed at head %s, and each unit inventory/every-entry-ran requires ran in exactly one of them", len(records), head)
+		t.Logf("every one of %d shards passed at head %s, each unit inventory/every-entry-ran requires ran in exactly one of them, and no shard's public evidence holds a protected token", len(records), head)
 	}
 }
 
@@ -684,7 +784,9 @@ func TestIdentifierRefusalsShardAssignment(t *testing.T) {
 
 // TestIdentifierRefusalsShardUnionNamesEachFault drives identifierShardUnion over records it
 // writes itself: a whole passing set, whose shards differ in what each Job stamps, then the set
-// with one fault each. It runs no stack.
+// with one fault each. It drives the union's evidence scan over shard directories it writes: one
+// shard's public log holding a token only another shard protected, and a shard that keeps no
+// token file. It runs no stack.
 func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 	const (
 		head       = "1111111111111111111111111111111111111111"
@@ -855,4 +957,47 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("evidence scan", func(t *testing.T) {
+		root := t.TempDir()
+		write := func(rel, content string) {
+			path := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		shard := func(name string, token identifierSideTokenPair) identifierShardRecordFile {
+			write(filepath.Join(name, identifierShardRecordName), "{}\n")
+			write(filepath.Join(name, "go-test.log"), "--- PASS: TestIdentifierRefusalsLive (1.00s)\n")
+			write(filepath.Join(name, "private-answers", "private-answers-0000000000000000-b-to-h-1.json"), `{"body":"`+token.Left+`\r`+token.Right+`"}`)
+			writeIdentifierProtectedTokens(t, filepath.Join(root, name), []identifierSideTokenPair{token})
+			return identifierShardRecordFile{path: filepath.Join(root, name, identifierShardRecordName), record: identifierShardRecord{Shard: name}}
+		}
+		shards := []identifierShardRecordFile{
+			shard("r01-post", identifierSideTokenPair{FieldID: "labels[]", Left: "UNIONEVIDA", Right: "UNIONEVIDB"}),
+			shard("r02-get", identifierSideTokenPair{FieldID: "session", Left: "UNIONOTHERA", Right: "UNIONOTHERB"}),
+		}
+		if _, problems := identifierShardEvidenceLeaks(shards); len(problems) != 0 {
+			t.Fatalf("shards whose protected tokens sit in private files alone fail the evidence scan: %v", problems)
+		}
+		write(filepath.Join("r02-get", "go-test.log"), "    case.go:1: POST /api/v1/issues/UNIONEVIDA%0DUNIONEVIDB\n")
+		_, problems := identifierShardEvidenceLeaks(shards)
+		if !slices.ContainsFunc(problems, func(p string) bool {
+			return strings.Contains(p, "shard r02-get's public evidence leaked a protected identifier") && strings.Contains(p, "field=labels[]")
+		}) {
+			t.Errorf("r02-get's public log holding r01-post's protected token passed the evidence scan; problems: %v", problems)
+		}
+		if err := os.Remove(filepath.Join(root, "r01-post", identifierProtectedTokensName)); err != nil {
+			t.Fatal(err)
+		}
+		_, problems = identifierShardEvidenceLeaks(shards)
+		if !slices.ContainsFunc(problems, func(p string) bool {
+			return strings.Contains(p, "shard r01-post") && strings.Contains(p, "keeps no readable "+identifierProtectedTokensName)
+		}) {
+			t.Errorf("a shard keeping no token file passed the evidence scan; problems: %v", problems)
+		}
+	})
 }

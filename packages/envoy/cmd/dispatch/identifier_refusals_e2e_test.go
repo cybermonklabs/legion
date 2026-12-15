@@ -1352,6 +1352,11 @@ type identifierSharedRig struct {
 	githubKey         *rsa.PrivateKey
 	dutyMu            sync.Mutex
 	dutyHolders       map[string]*identifierDutyHolder
+	// protected is the side tokens of every lone-CR identifier the run sent or seeded
+	// (protectTokens), which each enforcement build's stop scans its whole stderr for.
+	protectedMu   sync.Mutex
+	protected     []identifierSideTokenPair
+	protectedSeen map[[2]string]bool
 }
 
 type identifierDutyHolder struct {
@@ -1493,6 +1498,9 @@ type identifierRoleStack struct {
 	// (exchangeReads).
 	exchangeMu sync.Mutex
 	exchanges  map[string]identifierExchangeReads
+	// relaunched are the stack's earlier Dispatch processes that a relaunch replaced (an R4 stack's
+	// restart), whose stderr its stop scans beside the current process's.
+	relaunched []*dispatchProcess
 }
 
 func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
@@ -1691,7 +1699,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	return stack
 }
 
-func (s *identifierRoleStack) stop(t *testing.T) {
+func (s *identifierRoleStack) stop(t testing.TB) {
 	t.Helper()
 	if s == nil || s.stopped {
 		return
@@ -1703,6 +1711,14 @@ func (s *identifierRoleStack) stop(t *testing.T) {
 		default:
 			s.Process.Terminate(t)
 			s.Process.WaitExit(t, "stop role "+s.Role)
+		}
+	}
+	if identifierEnforcingRole(s.Input.Role) {
+		tokens := s.Rig.protectedTokens()
+		for _, process := range append(slices.Clone(s.relaunched), s.Process) {
+			if process != nil {
+				identifierScanStoppedStderr(t, s.Role, process.Output.String(), tokens)
+			}
 		}
 	}
 	for _, record := range s.passes {
@@ -1721,6 +1737,171 @@ func (s *identifierRoleStack) stop(t *testing.T) {
 		s.Pool.Close()
 		s.Pool = nil
 	}
+}
+
+// identifierEnforcingRole reports whether role, a role input's (identifierRoleInput.Role), is the
+// enforcement build: H, or P in production mode. W and B are unprotected baselines, so no scan
+// holds their output to the protected identifiers.
+func identifierEnforcingRole(role string) bool {
+	return role == "H" || role == "P"
+}
+
+// identifierScanStoppedStderr scans raw, the whole stderr of an enforcement build's process that
+// has exited, for every protected token, so a line logged after a request's own log slice was read
+// is scanned too. label names the process in the findings.
+func identifierScanStoppedStderr(t testing.TB, label, raw string, tokens []identifierSideTokenPair) {
+	t.Helper()
+	lines := strings.Split(raw, "\n")
+	var findings []identifierLeakFinding
+	if len(tokens) > 0 {
+		findings = scanDispatchLogLines(lines, identifierLeakScanConfig{CaseID: "stop/" + label, Tokens: tokens})
+	}
+	t.Logf("scanned %s stderr at its stop: %d lines sha256=%s protected_token_pairs=%d findings=%d", label, len(lines), sha256HexString(raw), len(tokens), len(findings))
+	if len(findings) != 0 {
+		t.Errorf("%s stderr leaked a protected identifier: %s", label, formatLeakFindingsSummary(findings))
+	}
+}
+
+// protectTokens records tokens as the side tokens of a lone-CR identifier the run sent or seeded,
+// so each enforcement build's stop scans its whole stderr for them. sendBuiltWitnessed records a
+// request's own (protectSent); a case records what it seeds another way: a stored row, listener
+// state, a request it sends itself.
+func (r *identifierSharedRig) protectTokens(tokens ...identifierSideTokenPair) {
+	r.protectedMu.Lock()
+	defer r.protectedMu.Unlock()
+	if r.protectedSeen == nil {
+		r.protectedSeen = map[[2]string]bool{}
+	}
+	for _, tok := range tokens {
+		key := [2]string{tok.Left, tok.Right}
+		if (tok.Left == "" && tok.Right == "") || r.protectedSeen[key] {
+			continue
+		}
+		r.protectedSeen[key] = true
+		r.protected = append(r.protected, tok)
+	}
+}
+
+// protectSent records req's side tokens where req sends a lone CR (identifierRequestHoldsLoneCR).
+func (r *identifierSharedRig) protectSent(req identifierBuiltRequest) {
+	if identifierRequestHoldsLoneCR(req) {
+		r.protectTokens(req.SideTokens...)
+	}
+}
+
+func (r *identifierSharedRig) protectedTokens() []identifierSideTokenPair {
+	r.protectedMu.Lock()
+	defer r.protectedMu.Unlock()
+	return slices.Clone(r.protected)
+}
+
+// identifierRequestHoldsLoneCR reports whether req sends a lone CR where Dispatch reads one: in its
+// target once percent-decoded, raw in its body (a multipart part), or as a \r escape in a JSON
+// body. Only such a request's side tokens are a protected identifier's: an ordinary, LF or CRLF
+// form carries side tokens of its own, and an enforcement build logs that accepted value as it
+// logs any other (the access log's caller, an interrupt's turn_id).
+func identifierRequestHoldsLoneCR(req identifierBuiltRequest) bool {
+	target := req.Path
+	if decoded, ok := percentDecodeAll(target); ok {
+		target = decoded
+	}
+	if r4StringHoldsLoneCR(target) || r4StringHoldsLoneCR(req.Body) {
+		return true
+	}
+	contentType := req.Headers.Get("Content-Type")
+	return (contentType == "" || strings.Contains(contentType, "json")) && famReplayHoldsEscapedLoneCR(req.Body)
+}
+
+// TestIdentifierEnforcementStopScansWholeStderr holds the stop scan to stacks it builds without a
+// process: an enforcement build's stop fails on a line logged after every request that holds a
+// token a lone-CR request recorded, in its current process or one a relaunch replaced; W's and
+// B's stops pass that line; and an ordinary, LF, CRLF or literal-backslash request records nothing.
+func TestIdentifierEnforcementStopScansWholeStderr(t *testing.T) {
+	jsonBody := func(label string) string {
+		raw, err := json.Marshal(map[string]any{"labels": []string{label}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	const multipart = "multipart/form-data; boundary=B"
+	formBody := func(name string) string {
+		return "--B\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n" + name + "\r\n--B--\r\n"
+	}
+	for _, c := range []struct {
+		name string
+		req  identifierBuiltRequest
+		want bool
+	}{
+		{"json lone CR", identifierBuiltRequest{Body: jsonBody("STOPA\rSTOPB")}, true},
+		{"json lone CR before a stray bracket", identifierBuiltRequest{Body: jsonBody("STOPA\rSTOPB") + "]"}, true},
+		{"path lone CR", identifierBuiltRequest{Path: "/api/v1/agents/STOPA%0DSTOPB/interrupts"}, true},
+		{"query lone CR", identifierBuiltRequest{Path: "/api/v1/agent-tokens?session=STOPA%0DSTOPB"}, true},
+		{"multipart lone CR", identifierBuiltRequest{Headers: http.Header{"Content-Type": {multipart}}, Body: formBody("STOPA\rSTOPB")}, true},
+		{"json ordinary", identifierBuiltRequest{Body: jsonBody("STOPA-clean-STOPB")}, false},
+		{"json LF", identifierBuiltRequest{Body: jsonBody("STOPA\nSTOPB")}, false},
+		{"json CRLF", identifierBuiltRequest{Body: jsonBody("STOPA\r\nSTOPB")}, false},
+		{"json literal backslash r", identifierBuiltRequest{Body: jsonBody(`STOPA\rSTOPB`)}, false},
+		{"query CRLF", identifierBuiltRequest{Path: "/api/v1/agent-tokens?session=STOPA%0D%0ASTOPB"}, false},
+		{"multipart literal backslash r", identifierBuiltRequest{Headers: http.Header{"Content-Type": {multipart}}, Body: formBody(`STOPA\rSTOPB`)}, false},
+	} {
+		if got := identifierRequestHoldsLoneCR(c.req); got != c.want {
+			t.Errorf("%s: identifierRequestHoldsLoneCR=%t, want %t", c.name, got, c.want)
+		}
+	}
+
+	rig := &identifierSharedRig{}
+	rig.protectSent(identifierBuiltRequest{Body: jsonBody("STOPSEEDA\rSTOPSEEDB"),
+		SideTokens: []identifierSideTokenPair{{FieldID: "labels[]", Left: "STOPSEEDA", Right: "STOPSEEDB"}}})
+	rig.protectSent(identifierBuiltRequest{Body: jsonBody("STOPOKA-clean-STOPOKB"),
+		SideTokens: []identifierSideTokenPair{{FieldID: "labels[]", Left: "STOPOKA", Right: "STOPOKB"}}})
+	if got := rig.protectedTokens(); len(got) != 1 || got[0].Left != "STOPSEEDA" || got[0].Right != "STOPSEEDB" {
+		t.Fatalf("protected tokens %+v, want the lone-CR request's pair alone", got)
+	}
+
+	const (
+		access   = `time=2026-12-15T10:00:00.000Z level=INFO msg="dispatch: request" method=POST route="POST /api/v1/issues" status=400`
+		late     = `time=2026-12-15T10:00:01.000Z level=WARN msg="dispatch outbox: sent batch" label="STOPSEEDA\rSTOPSEEDB"`
+		accepted = `time=2026-12-15T10:00:01.000Z level=INFO msg="dispatch: request" caller=STOPOKA-clean-STOPOKB status=201`
+	)
+	for _, c := range []struct {
+		name       string
+		role       string
+		current    *dispatchProcess
+		relaunched []*dispatchProcess
+		fails      bool
+	}{
+		{"H fails on a late line holding a seeded token", "H", identifierExitedProcess(access, late), nil, true},
+		{"P fails on a late line holding a seeded token", "P", identifierExitedProcess(access, late), nil, true},
+		{"H fails on a relaunched process's line", "H", identifierExitedProcess(access), []*dispatchProcess{identifierExitedProcess(late)}, true},
+		{"W passes a late line holding a seeded token", "W", identifierExitedProcess(access, late), nil, false},
+		{"B passes a late line holding a seeded token", "B", identifierExitedProcess(access, late), nil, false},
+		{"H passes an ordinary form's tokens", "H", identifierExitedProcess(access, accepted), nil, false},
+	} {
+		if failures := identifierStopFailures(t, c.role, rig, c.current, c.relaunched...); (failures > 0) != c.fails {
+			t.Errorf("%s: stop failed %d check(s), want failure=%t", c.name, failures, c.fails)
+		}
+	}
+}
+
+// identifierExitedProcess is a Dispatch process that has exited after writing lines, for a stop
+// control that runs no binary.
+func identifierExitedProcess(lines ...string) *dispatchProcess {
+	done := make(chan struct{})
+	close(done)
+	output := &cmdtest.LockedBuffer{}
+	for _, line := range lines {
+		fmt.Fprintln(output, line)
+	}
+	return &dispatchProcess{Process: &cmdtest.Process{Output: output, Exited: done}}
+}
+
+// identifierStopFailures stops a stack of role whose current process is current and whose
+// relaunches replaced relaunched, under rig's protected tokens, and answers how many checks its
+// stop failed.
+func identifierStopFailures(t testing.TB, role string, rig *identifierSharedRig, current *dispatchProcess, relaunched ...*dispatchProcess) int {
+	stack := &identifierRoleStack{Role: role, Input: identifierRoleInput{Role: role}, Rig: rig, Process: current, relaunched: relaunched}
+	return identifierRunSoftly(t, func(tb testing.TB) { stack.stop(tb) })
 }
 
 func (s *identifierRoleStack) holdIdleDuties(t *testing.T) {
@@ -3087,6 +3268,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	for _, tok := range req.SideTokens {
 		identifierInventoryProtect(tok.Left, tok.Right)
 	}
+	s.Rig.protectSent(req)
 	if !s.githubWindowStart.IsZero() && time.Since(s.githubWindowStart) >= 10*time.Minute {
 		t.Fatalf("%s App entry group exceeded its 10m rate-reading window", s.Role)
 	}
@@ -4021,6 +4203,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	dispatchSlots.reserve(t, slotsNeeded)
 
 	rig := newIdentifierSharedRig(t, inputs.IssuerBin)
+	// The union scans every shard's public evidence for each token any shard protected
+	// (identifierShardEvidenceLeaks), so the run keeps its own in a private file.
+	t.Cleanup(func() { writeIdentifierProtectedTokens(t, inputs.EvidenceDir, rig.protectedTokens()) })
 	h := &identifierRefusalsHarness{
 		topT:       t,
 		Inputs:     inputs,

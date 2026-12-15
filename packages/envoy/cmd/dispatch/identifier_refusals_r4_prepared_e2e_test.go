@@ -691,6 +691,8 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 			t.Logf("[%s] dispatch log tail:\n%s", label, tailLines(stack.Process.Output.String(), 30))
 		}
 	})
+	// A stack the case leaves running still has its whole stderr scanned (identifierRoleStack.stop).
+	t.Cleanup(func() { stack.stop(t) })
 	return stack
 }
 
@@ -716,6 +718,9 @@ func (s *r4PreparedStack) launch(t *testing.T) {
 	backendURL, err := url.Parse(proc.url(""))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if s.Process != nil {
+		s.relaunched = append(s.relaunched, s.Process)
 	}
 	s.Process = proc
 	s.FrontDoor = startTLSFrontDoor(t, s.Rig.serving, backendURL)
