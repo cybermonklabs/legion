@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -44,7 +45,10 @@ type ghWorkflowRead struct {
 // repository, the workflow, the ref and the inputs, where the workflow declares the input
 // request_id at the ref (declares) and the inputs name none themselves. It answers what makes the
 // body to send, with request_id the attempt's id, or nil: a dispatch it does not key is sent as it
-// is, since GitHub refuses one that carries an input its workflow does not declare.
+// is, since GitHub refuses one that carries an input its workflow does not declare. A dispatch
+// whose workflow takes no key, but that has an earlier attempt sent as written whose answer was
+// lost (lostResend), keeps its key with its body as written, so its run finds that attempt
+// (begin) and is told where to look (recover) rather than start a second run.
 func (k *ghKeyedWrite) readDispatch(r *ghRelay, request *http.Request, body []byte) func() []byte {
 	var document map[string]json.RawMessage
 	var ref string
@@ -61,20 +65,23 @@ func (k *ghKeyedWrite) readDispatch(r *ghRelay, request *http.Request, body []by
 	dispatch := k.dispatch
 	dispatch.ref = ref
 	_ = json.Unmarshal(document["return_run_details"], &dispatch.details)
-	declared, err := k.writes.declares(r, request, dispatch)
-	if err != nil {
-		fmt.Fprintf(r.owner.stderr, "legion gh: could not read whether the workflow takes a request_id, so the dispatch is sent with no key: %v\n", err)
-		return nil
-	}
-	if !declared {
-		return nil
-	}
 	canonical, err := json.Marshal(inputs)
 	if err != nil {
 		return nil
 	}
 	sum := sha256.Sum256([]byte(k.writes.session + "\x00" + strings.ToLower(dispatch.repo) + "\x00" + dispatch.workflow + "\x00" + ref + "\x00" + string(canonical)))
 	k.key, k.original = hex.EncodeToString(sum[:]), body
+	declared, err := k.writes.declares(r, request, dispatch)
+	if err != nil {
+		fmt.Fprintf(r.owner.stderr, "legion gh: could not read whether the workflow takes a request_id, so the dispatch is sent with no key: %v\n", err)
+		return nil
+	}
+	if !declared {
+		if !k.writes.lostResend(request.Context(), k.key) {
+			return nil
+		}
+		return func() []byte { return body }
+	}
 	return func() []byte {
 		var err error
 		if inputs["request_id"], err = json.Marshal(k.attempt.ID); err != nil {
@@ -166,19 +173,27 @@ func (k *ghKeyedWrite) refusedForKey(status int) bool {
 }
 
 // refused answers a 422 to a keyed dispatch (refusedForKey), whose send started no run. It drops
-// the kept read of the workflow, marks the attempt answered, and sends the agent's own body once,
-// unkeyed, answering with GitHub's answer to it, which the relay gives gh in place of the 422:
-// where the key caused the 422 the dispatch goes through, and where the agent's own dispatch did,
-// GitHub answers it again. A send of its own that fails before GitHub answers ends the handler,
-// as the relay ends it for a transport failure of its own: that send may have reached GitHub, and
-// gh must see the call fail rather than a 422 that may name an input the agent never wrote.
+// the kept read of the workflow and sends the agent's own body once, unkeyed, answering with
+// GitHub's answer to it, which the relay gives gh in place of the 422: where the key caused the
+// 422 the dispatch goes through, and where the agent's own dispatch did, GitHub answers it again.
+// The attempt stays open until that send's own answer (answered), marked Unkeyed and stamped as
+// sent now: a run of the dispatch again after a lost answer is told that a run may have started
+// that no look can find (recover), and starts no second one. A send of its own that fails before
+// GitHub answers ends the handler, as the relay ends it for a transport failure of its own: that
+// send may have reached GitHub, and gh must see the call fail rather than a 422 that may name an
+// input the agent never wrote.
 func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request) *http.Response {
-	if err := k.writes.update(upstream.Context(), false, func(journal *ghKeyedJournal, _ time.Time) {
+	if err := k.writes.update(upstream.Context(), false, func(journal *ghKeyedJournal, now time.Time) {
 		delete(journal.Workflows, ghWorkflowKey(k.dispatch))
+		attempts := journal.Writes[k.key]
+		for i := range attempts {
+			if attempts[i].ID == k.attempt.ID {
+				attempts[i].Unkeyed, attempts[i].Sent = true, now
+			}
+		}
 	}); err != nil {
-		fmt.Fprintf(r.owner.stderr, "legion gh: the workflow's read could not be dropped from the journal: %v\n", err)
+		fmt.Fprintf(r.owner.stderr, "legion gh: the refused dispatch could not be journaled, so a run of it again after a lost answer may start a second run: %v\n", err)
 	}
-	k.answered(upstream.Context(), http.StatusUnprocessableEntity)
 	request, err := http.NewRequestWithContext(upstream.Context(), http.MethodPost, upstream.URL.String(), bytes.NewReader(k.original))
 	if err != nil {
 		r.failed(upstream, err)
@@ -194,6 +209,23 @@ func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request) *http.Respons
 		panic(http.ErrAbortHandler)
 	}
 	return response
+}
+
+// ghLostUnkeyedAnswer is the answer a run of a dispatch again gets where an earlier send of it went
+// out with no key and its answer was lost (recover): GitHub's answers name no such case, so the
+// relay says it, with a 409, and names no value of the agent's.
+var ghLostUnkeyedAnswer = []byte(`{"message":"legion gh: GitHub refused the relay's key on an earlier send of this dispatch, which then went out as written, and that send's answer was lost, so a run of it may have started that the relay cannot find. Look for it with gh run list --event workflow_dispatch on this workflow and ref; run this command again to dispatch anyway."}`)
+
+// lostResend says whether the journal holds an attempt of key that went out with no key after
+// GitHub refused it (refused), has no answer, and was sent within ghKeyedWindow.
+func (w *ghKeyedWrites) lostResend(ctx context.Context, key string) bool {
+	lost := false
+	_ = w.update(ctx, false, func(journal *ghKeyedJournal, now time.Time) {
+		for _, attempt := range journal.Writes[key] {
+			lost = lost || attempt.Unkeyed && !attempt.Answered && now.Sub(attempt.Sent) < ghKeyedWindow
+		}
+	})
+	return lost
 }
 
 // ghDeclaresRequestID says whether workflow, a workflow file, takes a keyed dispatch: it declares

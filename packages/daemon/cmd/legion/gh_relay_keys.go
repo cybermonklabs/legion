@@ -225,6 +225,9 @@ type ghKeyedAttempt struct {
 	First    time.Time `json:"first,omitempty"`
 	Sent     time.Time `json:"sent"`
 	Answered bool      `json:"answered"`
+	// Unkeyed says the attempt's last send went out as the agent wrote it, with no key, after
+	// GitHub refused the key (refused): no look can find what it made.
+	Unkeyed bool `json:"unkeyed,omitempty"`
 }
 
 // floor is where every look of the attempt starts: its first send, less the margin for GitHub's
@@ -701,6 +704,11 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http.Request) bool {
 	if k == nil || !k.earlier {
 		return false
+	}
+	if k.attempt.Unkeyed {
+		ghKeyedAnswer(w, http.StatusConflict, ghLostUnkeyedAnswer)
+		k.answered(upstream.Context(), http.StatusConflict)
+		return true
 	}
 	status, answer, err := k.look(r, upstream)
 	if upstream.Context().Err() != nil {

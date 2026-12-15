@@ -255,11 +255,11 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		panic(http.ErrAbortHandler)
 	}
 	// A 422 to a keyed dispatch may be the key's fault: that send started no run, so the agent's
-	// own body goes once more, unkeyed, and gh reads GitHub's answer to it. The 422's body is
-	// closed before that send, whose failure ends the handler.
+	// own body goes once more, unkeyed, and gh reads GitHub's answer to it, which also settles the
+	// attempt below. The 422's body is closed before that send, whose failure ends the handler.
 	if write.refusedForKey(response.StatusCode) {
 		response.Body.Close()
-		response, write = write.refused(r, upstream), nil
+		response = write.refused(r, upstream)
 	}
 	defer response.Body.Close()
 	ghRelayStripHopHeaders(response.Header)

@@ -1311,3 +1311,40 @@ func TestADispatchResendThatFailsEndsTheCall(t *testing.T) {
 		t.Fatalf("the dispatch was sent %d times, want twice: the keyed one and the agent's own", len(posts))
 	}
 }
+
+// A dispatch refused for its key goes out again as the agent wrote it, with no request_id, so its
+// run's title carries no id and no look can find it. Where that resend's answer is lost, a run of
+// the dispatch again cannot tell whether a run started: it starts none, and tells the agent where
+// to look, and the agent's run of it after that dispatches. A relay that took the refused attempt
+// for settled would give the run again a new id and start a second run.
+func TestARunAgainAfterALostUnkeyedResendStartsNoSecondRun(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	ghRelayWorkflowAt(proxy, true)
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"},"return_run_details":true}`})
+	proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath,
+		ghRelayReply{Status: 422, Body: `{"message":"Unexpected inputs provided: [\"request_id\"]"}`},
+		ghRelayReply{Close: true},
+		ghRelayReply{Status: 200, Body: `{"workflow_run_id":905}`})
+	args := []string{"api", "--method", "POST", ghRelayDispatchPath[1:]}
+
+	if run := ghRelayRun(t, env, args...); run.code == 0 {
+		t.Fatalf("the dispatch whose resend's answer was lost exited 0: stdout %q", run.stdout)
+	}
+	if posts := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath); len(posts) != 2 {
+		t.Fatalf("the first run sent %d dispatches, want two: the keyed one and the agent's own", len(posts))
+	}
+
+	again := ghRelayRun(t, env, args...)
+
+	if posts := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath); len(posts) != 0 {
+		t.Fatalf("the run again sent %d dispatches, want none: the lost resend may have started a run", len(posts))
+	}
+	if again.code == 0 || !strings.Contains(again.stdout+again.stderr, "gh run list") {
+		t.Fatalf("the run again = exit %d, stdout %q, stderr %q; want a failure that says where to look", again.code, again.stdout, again.stderr)
+	}
+
+	if run := ghRelayRun(t, env, args...); run.code != 0 || !strings.Contains(run.stdout, `"workflow_run_id":905`) {
+		t.Fatalf("the agent's next run = exit %d, stdout %q, stderr %q; want it dispatched, run 905", run.code, run.stdout, run.stderr)
+	}
+}
