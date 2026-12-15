@@ -639,6 +639,69 @@ test("a restore the server already holds fires no update and drops its rows", as
   expect(await rowsOf(artifact)).toEqual([]);
 });
 
+// A writable restore records each row it applies under this tab's client, and drops the old row
+// once the new copy is stored. Where the store refuses the new copy - the browser's quota, say -
+// the old row is the edit's only copy outside this page, so it stays.
+test("a restore whose new copy the store refuses keeps the old row", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const [saved] = await savedChanges(artifact, server, (browser) => typeInto(browser, " saved"));
+  const logged = quietConsoleError();
+  try {
+    const { doc, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server), (store) => ({
+      ...store,
+      record(update) {
+        const row = store.record(update);
+        // The write the store was asked for is refused, and nothing is stored under the row.
+        void row.written.then(() => store.clear(row.seq));
+        return {
+          seq: row.seq,
+          written: row.written.then(() => {
+            throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+          }),
+        };
+      },
+    }));
+
+    await admit(sync, false);
+
+    expect(paragraphText(doc).toString()).toBe("shared saved");
+    expect(await rowsOf(artifact)).toEqual([saved?.key]);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+// The admission is read when its socket syncs, and the rows are read from the store after it. A
+// socket admitted read-only while that read is in flight takes no row: the page restores none and
+// drops none, since this listener records nothing while the admission is read-only.
+test("an admission that turns read-only while the rows are read restores and drops none", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const [saved] = await savedChanges(artifact, server, (browser) => typeInto(browser, " saved"));
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const { doc, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server), (store) => ({
+    ...store,
+    async restoreRows() {
+      const rows = await store.restoreRows();
+      reading.resolve();
+      await release.promise;
+      return rows;
+    },
+  }));
+
+  sync.authenticated(false);
+  const synced = sync.synced();
+  await reading.promise;
+  sync.authenticated(true);
+  release.resolve();
+  await synced;
+
+  expect(paragraphText(doc).toString()).toBe("shared");
+  expect(await rowsOf(artifact)).toEqual([saved?.key]);
+});
+
 test("a restore that merges is recorded under the new client and the old rows are dropped", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);

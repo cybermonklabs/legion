@@ -51,7 +51,9 @@ interface RecordedUpdate {
   ordinal: number;
   seq: number | undefined;
   update: Uint8Array;
-  written: Promise<void>;
+  /** Settles once the store has answered this row's write: true where it holds the row, false
+   *  where it refused it or this browser keeps no store. It never rejects. */
+  written: Promise<boolean>;
 }
 
 type SentFrame = { kind: "update"; update: Uint8Array } | { kind: "step2"; through: number };
@@ -256,29 +258,33 @@ export function startPendingSync({
       ordinal,
       seq: undefined,
       update,
-      written: Promise.resolve(),
+      written: Promise.resolve(false),
     };
     recorded.push(entry);
     entry.written = ready
       .then((edits) => {
         if (edits === undefined) {
-          return;
+          return false;
         }
         const row = edits.record(update);
         entry.seq = row.seq;
         recordedThrough = row.seq;
         persistedSeqByOrdinal.set(entry.ordinal, row.seq);
-        return row.written;
+        return row.written.then(() => true);
       })
       .then(
-        () => report(),
-        (error: unknown) => {
+        async (stored) => {
+          await report();
+          return stored;
+        },
+        async (error: unknown) => {
           console.error("Could not store a pending document edit", error);
           // The report this row's write was left to give (`report`, above) is owed whether the
           // store took the row or refused it - the browser's quota, say: the count a report in
           // flight dropped for this row is nowhere else, so without this the toolbar keeps the
           // count it was showing, and a `whenSent` waiting on that report runs to its bound.
-          return report();
+          await report();
+          return false;
         }
       );
     return entry;
@@ -407,7 +413,15 @@ export function startPendingSync({
       return;
     }
     try {
-      const restored = otherClientsRows(await edits.restoreRows());
+      const rows = await edits.restoreRows();
+      // The admission was read before the rows were: a socket admitted read-only meanwhile takes
+      // none of them, since this listener records nothing then, and a dropped row would be gone.
+      if (readOnly) {
+        syncedReadOnly = undefined;
+        await report();
+        return;
+      }
+      const restored = otherClientsRows(rows);
       if (destroyed || restored.length === 0) {
         await report();
         return;
@@ -417,35 +431,54 @@ export function startPendingSync({
       // only after a row it refused, whose parked structs would otherwise hide the next stale
       // row from the same lost history. One document encode, plus one per refused row.
       let scratch = scratchOf(doc);
-      const applied: PendingKey[] = [];
+      const applied: { key: PendingKey; copies: Promise<boolean>[]; kept: boolean }[] = [];
       const parked: PendingKey[] = [];
-      const rerecorded: Promise<void>[] = [];
-      for (const row of restored) {
-        if (addsParking(scratch, row.update)) {
-          // Typed against a history the document no longer holds: kept and marked, never sent.
-          parked.push(row.key);
-          scratch = scratchOf(doc);
-          continue;
+      let emitted = 0;
+      const count = () => {
+        emitted += 1;
+      };
+      doc.on("update", count);
+      try {
+        for (const row of restored) {
+          if (addsParking(scratch, row.update)) {
+            // Typed against a history the document no longer holds: kept and marked, never sent.
+            parked.push(row.key);
+            scratch = scratchOf(doc);
+            continue;
+          }
+          const before = recorded.length;
+          const ordinal = nextOrdinal;
+          emitted = 0;
+          // Applying through the live document deliberately reuses the normal local-update path:
+          // the provider sends this restored diff and this listener records its new client row,
+          // after any held updates it continues; a diff that changes only what the editor derives
+          // is held as this tab's own is.
+          Y.applyUpdate(doc, row.update, { restored: true });
+          applied.push({
+            copies: recorded.slice(before).map((entry) => entry.written),
+            key: row.key,
+            // The row changed the document, and this listener kept nothing of the change: the
+            // row is its only copy.
+            kept: emitted > 0 && nextOrdinal === ordinal,
+          });
         }
-        applied.push(row.key);
-        const before = recorded.length;
-        // Applying through the live document deliberately reuses the normal local-update path:
-        // the provider sends this restored diff and this listener records its new client row,
-        // after any held updates it continues; a diff that changes only what the editor derives
-        // is held as this tab's own is.
-        Y.applyUpdate(doc, row.update, { restored: true });
-        for (const entry of recorded.slice(before)) {
-          rerecorded.push(entry.written);
-        }
+      } finally {
+        doc.off("update", count);
       }
       if (parked.length > 0) {
         await edits.park(parked);
       }
-      // The applied rows go only once every re-recorded row is stored, in one IndexedDB write.
-      await Promise.all(rerecorded);
+      // An applied row goes only once every row it was recorded again as is stored, in one
+      // IndexedDB write; a row whose new copy the store refused stays (`record`).
+      const droppable: PendingKey[] = [];
+      for (const row of applied) {
+        if (!row.kept && (await Promise.all(row.copies)).every(Boolean)) {
+          droppable.push(row.key);
+        }
+      }
       // A destroy here leaves the rows; the next first sync re-applies them, which changes nothing.
-      if (!destroyed && applied.length > 0) {
-        await edits.drop(applied);
+      if (!destroyed && droppable.length > 0) {
+        await edits.drop(droppable);
       }
       await report();
     } catch (error) {
