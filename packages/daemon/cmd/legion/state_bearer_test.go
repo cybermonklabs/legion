@@ -39,12 +39,17 @@ func bearerCheckingDaemon(t *testing.T, project, bearer string) *httptest.Server
 	return server
 }
 
-// stateLegionYAML writes dir/legion.yaml, naming the port server answers on and the
-// operator_token_file dir/operator-token, which holds bearer, and returns the legion.yaml's path.
-func stateLegionYAML(t *testing.T, dir string, server *httptest.Server, bearer string) string {
+// serverPort is the port server answers on.
+func serverPort(server *httptest.Server) string {
+	return strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port)
+}
+
+// stateLegionYAML writes dir/legion.yaml, the one operator legion.yaml these tests read, naming port
+// on 127.0.0.1 and the operator_token_file dir/operator-token, which holds bearer, and returns the
+// legion.yaml's path.
+func stateLegionYAML(t *testing.T, dir, port, bearer string) string {
 	t.Helper()
 	writePrivate(t, dir, "operator-token", bearer+"\n")
-	port := strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port)
 	return writePrivate(t, dir, "legion.yaml", "project: LEGION\nbind: 127.0.0.1\nport: "+port+
 		"\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: "+dir+"\noperator_token_file: ./operator-token\n")
 }
@@ -66,9 +71,9 @@ func writePrivate(t *testing.T, dir, name, contents string) string {
 func TestStatePresentsTheOperatorBearer(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	server := bearerCheckingDaemon(t, "LEGION", stateReaderBearer)
-	port := strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port)
+	port := serverPort(server)
 	dir := t.TempDir()
-	config := stateLegionYAML(t, dir, server, stateReaderBearer)
+	config := stateLegionYAML(t, dir, port, stateReaderBearer)
 	tokenFile := filepath.Join(dir, "operator-token")
 
 	for _, tc := range []struct {
@@ -116,8 +121,8 @@ func TestStateReadsItsBearerFromTheLegionYAMLItReadsTheAddressFrom(t *testing.T)
 	os.Unsetenv("LEGION_DAEMON_URL")
 	const givenBearer, defaultBearer = "bearer-of-the-given-legion-yaml", "bearer-of-the-default-legion-yaml"
 	givenDir, defaultDir := t.TempDir(), t.TempDir()
-	given := stateLegionYAML(t, givenDir, bearerCheckingDaemon(t, "GIVEN", givenBearer), givenBearer)
-	stateLegionYAML(t, defaultDir, bearerCheckingDaemon(t, "DEFAULT", defaultBearer), defaultBearer)
+	given := stateLegionYAML(t, givenDir, serverPort(bearerCheckingDaemon(t, "GIVEN", givenBearer)), givenBearer)
+	stateLegionYAML(t, defaultDir, serverPort(bearerCheckingDaemon(t, "DEFAULT", defaultBearer)), defaultBearer)
 	t.Chdir(defaultDir)
 
 	for _, tc := range []struct {
@@ -153,9 +158,8 @@ func TestProjectSaveWorkspacesReadsTheStateWithTheOperatorBearer(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	tokenFile := writePrivate(t, dir, "operator-token", saveBearer+"\n")
-	config := writePrivate(t, dir, "legion.yaml", "project: LEGION\nbind: 127.0.0.1\nport: "+daemon.Port()+
-		"\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: "+dir+"\noperator_token_file: ./operator-token\n")
+	config := stateLegionYAML(t, dir, daemon.Port(), saveBearer)
+	tokenFile := filepath.Join(dir, "operator-token")
 	t.Chdir(t.TempDir())
 
 	const notPaused, refused = "project WIDGETS is not paused", "/legion/v1/state answered 403: "
@@ -191,16 +195,13 @@ func TestTheOperatorTokenFileFlagWinsOverTheLegionYAMLs(t *testing.T) {
 	os.Unsetenv("LEGION_DAEMON_URL")
 	const flagBearer, configBearer = "bearer-of-the-flag", "bearer-of-the-legion-yaml"
 	flagFile := writePrivate(t, t.TempDir(), "flag-token", flagBearer+"\n")
-	stateConfig := stateLegionYAML(t, t.TempDir(), bearerCheckingDaemon(t, "FLAG", flagBearer), configBearer)
+	stateConfig := stateLegionYAML(t, t.TempDir(), serverPort(bearerCheckingDaemon(t, "FLAG", flagBearer)), configBearer)
 
 	saveDaemon, err := url.Parse(newSaveFixture(t).daemon(false))
 	if err != nil {
 		t.Fatal(err)
 	}
-	saveDir := t.TempDir()
-	writePrivate(t, saveDir, "operator-token", configBearer+"\n")
-	saveConfig := writePrivate(t, saveDir, "legion.yaml", "project: LEGION\nbind: 127.0.0.1\nport: "+saveDaemon.Port()+
-		"\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: "+saveDir+"\noperator_token_file: ./operator-token\n")
+	saveConfig := stateLegionYAML(t, t.TempDir(), saveDaemon.Port(), configBearer)
 	saveFlagFile := writePrivate(t, t.TempDir(), "flag-token", saveBearer+"\n")
 	t.Chdir(t.TempDir())
 
@@ -219,4 +220,107 @@ func TestTheOperatorTokenFileFlagWinsOverTheLegionYAMLs(t *testing.T) {
 			t.Fatalf("legion project save-workspaces = %d, stderr %q; want 1 and the not-paused refusal of a state read with the flag's bearer", code, errb.String())
 		}
 	})
+}
+
+// refusingDaemon is a daemon that answers every request with the state read's 403, each request
+// recorded (serveRecorded), so a test can tell no request from a request that presented no bearer.
+func refusingDaemon(t *testing.T) *recordingDaemon {
+	t.Helper()
+	return serveRecorded(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"Invalid state read credential"}`))
+	}))
+}
+
+// A state read fails closed, for `legion state` and `legion project save-workspaces` alike
+// (connectStateReader). A legion.yaml whose operator_token_file cannot be read stops the command
+// before any request, rather than reading with no bearer. A daemon found through LEGION_DAEMON_URL
+// or --port is read with no bearer, though ./legion.yaml names one: that file did not name the
+// daemon. A refused --operator-token-file (one its group can read) stops the command before any
+// request, rather than falling back to the legion.yaml's bearer. No row prints a bearer.
+func TestAStateReadFailsClosed(t *testing.T) {
+	// Not parallel: it sets and unsets an environment variable of the whole process; it changes the whole process's working directory.
+	const configBearer, flagBearer = "bearer-of-the-legion-yaml-1c9e", "bearer-of-the-refused-flag-file-7d2a"
+	for _, command := range []struct {
+		name string
+		args func(t *testing.T) []string
+	}{
+		{name: "legion state", args: func(*testing.T) []string { return []string{"legion", "state"} }},
+		{name: "legion project save-workspaces", args: func(t *testing.T) []string {
+			return []string{"legion", "project", "save-workspaces", "--work-dir", t.TempDir()}
+		}},
+	} {
+		t.Run(command.name, func(t *testing.T) {
+			t.Run("the legion.yaml's operator_token_file cannot be read", func(t *testing.T) {
+				t.Setenv("LEGION_DAEMON_URL", "")
+				os.Unsetenv("LEGION_DAEMON_URL")
+				t.Chdir(t.TempDir())
+				daemon := refusingDaemon(t)
+				dir := t.TempDir()
+				config := stateLegionYAML(t, dir, strconv.Itoa(daemon.port), configBearer)
+				if err := os.Remove(filepath.Join(dir, "operator-token")); err != nil {
+					t.Fatal(err)
+				}
+				var out, errb bytes.Buffer
+				code := run(context.Background(), append(command.args(t), "--config", config), &out, &errb)
+				if got := daemon.requests(); code != 1 || len(got) != 0 || !strings.Contains(errb.String(), "operator_token_file") {
+					t.Fatalf("%s = %d, stderr %q, %d requests reached the daemon; want 1, a refusal naming operator_token_file, and no request", command.name, code, errb.String(), len(got))
+				}
+			})
+
+			for _, found := range []struct {
+				name string
+				pane bool
+			}{{name: "a daemon LEGION_DAEMON_URL names", pane: true}, {name: "a daemon --port names"}} {
+				t.Run(found.name+" is read with no bearer, though ./legion.yaml names one", func(t *testing.T) {
+					daemon, decoy := refusingDaemon(t), refusingDaemon(t)
+					cwd := t.TempDir()
+					stateLegionYAML(t, cwd, strconv.Itoa(decoy.port), configBearer)
+					t.Chdir(cwd)
+					args := command.args(t)
+					if found.pane {
+						t.Setenv("LEGION_DAEMON_URL", daemon.url)
+					} else {
+						t.Setenv("LEGION_DAEMON_URL", "")
+						os.Unsetenv("LEGION_DAEMON_URL")
+						args = append(args, "--port", strconv.Itoa(daemon.port))
+					}
+					var out, errb bytes.Buffer
+					code := run(context.Background(), args, &out, &errb)
+					got := daemon.requests()
+					if code != 1 || len(got) == 0 || len(decoy.requests()) != 0 {
+						t.Fatalf("%s = %d, stderr %q, %d requests reached the daemon and %d ./legion.yaml's; want 1, and a read of the named daemon alone", command.name, code, errb.String(), len(got), len(decoy.requests()))
+					}
+					for _, request := range got {
+						if request.authorization != "" {
+							t.Fatalf("%s presented Authorization %q to a daemon ./legion.yaml did not name; want none", command.name, request.authorization)
+						}
+					}
+					if strings.Contains(errb.String(), configBearer) {
+						t.Fatalf("%s printed the bearer: %q", command.name, errb.String())
+					}
+				})
+			}
+
+			t.Run("a refused --operator-token-file does not fall back to the legion.yaml's bearer", func(t *testing.T) {
+				t.Setenv("LEGION_DAEMON_URL", "")
+				os.Unsetenv("LEGION_DAEMON_URL")
+				t.Chdir(t.TempDir())
+				daemon := refusingDaemon(t)
+				config := stateLegionYAML(t, t.TempDir(), strconv.Itoa(daemon.port), configBearer)
+				flagFile := filepath.Join(t.TempDir(), "flag-token")
+				if err := os.WriteFile(flagFile, []byte(flagBearer+"\n"), 0o640); err != nil {
+					t.Fatal(err)
+				}
+				var out, errb bytes.Buffer
+				code := run(context.Background(), append(command.args(t), "--config", config, "--operator-token-file", flagFile), &out, &errb)
+				if got := daemon.requests(); code != 1 || len(got) != 0 || !strings.Contains(errb.String(), "--operator-token-file") {
+					t.Fatalf("%s = %d, stderr %q, %d requests reached the daemon; want 1, a refusal naming --operator-token-file, and no request", command.name, code, errb.String(), len(got))
+				}
+				if strings.Contains(errb.String(), flagBearer) || strings.Contains(errb.String(), configBearer) {
+					t.Fatalf("%s printed a bearer: %q", command.name, errb.String())
+				}
+			})
+		})
+	}
 }

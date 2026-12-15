@@ -7304,7 +7304,7 @@ It lists each pod's disk again once it has read the pod, and reports a pod whose
 Once every pod is read it reads the pause again, and its last line says whether the same pause still stands and waits on no claim.
 Those checks show that git's records on each disk did not change while the run read them, and that the daemon started no role meanwhile;
 they cannot show that a process nobody stopped left those records alone and edited a working file, or that nothing wrote after the run's last read.
-It finds the daemon as `legion state` does, through `--port`, `--config` or `LEGION_DAEMON_URL`, and reads the pause from the state route, which takes no bearer; it writes nothing to the daemon and so takes no `--operator-token-file`.
+It finds the daemon as `legion state` does, through `--port`, `--config` or `LEGION_DAEMON_URL`, and reads the pause from the state route with the operator's bearer, as every state read needs: `--operator-token-file`, or else the `operator_token_file` of the `legion.yaml` it reads.
 `--kube-context` names the cluster's kubectl context, and kubectl's current context is the default.
 `--date` names the date the branches carry, today's in UTC by default.
 
