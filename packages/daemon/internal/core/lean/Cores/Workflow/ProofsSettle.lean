@@ -1045,9 +1045,12 @@ def dupStep : LineStep := { (default : LineStep) with phase := Implementing, rol
 
 def dupTask : Task := { (default : Task) with id := "x", line := [dupStep], «at» := 1, state := TaskRunning }
 
-/-- Two running tasks of id `x` on an attesting plan: the first waits for nothing, the second for its attestation. -/
+/-- Two running tasks of id `x` on an attesting plan: the first waits for nothing, the second for its attestation,
+its implementer row at place 1 completed, so its work stands (doc.go:653). -/
 def dupCase : Stepping :=
-  { s := { (default : State) with attests := true, tasks := [dupTask, { dupTask with wait := WaitAttestation }] },
+  { s := { (default : State) with
+      attests := true, tasks := [dupTask, { dupTask with wait := WaitAttestation }],
+      rows := [{ (default : Row) with task := "x", place := 1, role := Implementer, completed := 1 }] },
     effects := [], «at» := 0 }
 
 /-- `dupCase`'s second task alone. -/

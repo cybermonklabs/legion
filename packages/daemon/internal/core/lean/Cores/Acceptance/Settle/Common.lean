@@ -30,7 +30,7 @@ def MovesBody (st out : Stepping) : Prop :=
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
       (st.s.attests = true → st.s.lingers = false → ∀ j, j < st.s.tasks.length →
-        AttestRule st.s (st.s.tasks.getD j default) (out.s.tasks.getD j default) m)
+        AttestRule st j (out.s.tasks.getD j default) m)
 
 /-- `Workflow.settle_moves`' statement for a settle of the attestations `p`. -/
 def SettleMovesFor (p : Stepping → Stepping) : Prop :=
@@ -121,9 +121,7 @@ instance (s : State) (T : Task) (m : List Effect) : Decidable (EndsStep s T m) :
   unfold EndsStep
   infer_instance
 
-instance (s : State) (T o : Task) (m : List Effect) : Decidable (AttestRule s T o m) := by
-  unfold AttestRule
-  infer_instance
+instance (s : State) (t : Task) : Decidable (WorkRejected s t) := by unfold WorkRejected; infer_instance
 
 /-- `AttestationsSettled st A` on an attesting plan whose tree does not linger, from its parts, the frame and the
 rule checked for each task of `st`. -/
@@ -138,7 +136,7 @@ theorem settled_of (st A : Stepping) (m : List Effect) (hK : SettleKeeps.Kept st
          ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                   (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))))
     (hR : ∀ j, j < st.s.tasks.length →
-      AttestRule st.s (st.s.tasks.getD j default) (A.s.tasks.getD j default) m) :
+      AttestRule st j (A.s.tasks.getD j default) m) :
     AttestationsSettled st A := by
   have hlen : A.s.tasks.length = st.s.tasks.length := by
     simpa using congrArg List.length hid
