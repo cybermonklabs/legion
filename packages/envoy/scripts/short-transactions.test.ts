@@ -30,6 +30,7 @@ import productionPathTable from "../internal/dispatch/causepaths/paths.json";
 import {
   admitMeasuredServer,
   admitsLaterPass,
+  awaitQuietComments,
   beginAttempt,
   blockIndexPasses,
   bootServer,
@@ -1112,7 +1113,8 @@ function wait(
       ? {}
       : { owed_attempt: { created_us: LOAD_END, lapse_s: 60, lapse_from: "default" } }),
     // A parked lane's probe was seen parked before the drive was set up, with no other attempt,
-    // once every copy-rule boot's stopped backends had ended.
+    // once every copy-rule boot's stopped backends had ended and the issue's documents and
+    // comments had finished their background work.
     ...(parked
       ? {
           retired: COPY_RULE_APPLICATIONS.map((application, index) => ({
@@ -1128,6 +1130,7 @@ function wait(
             calls_before: 10,
             calls_at_witness: 13,
             witness_us: LOAD_END + 0.3 * S,
+            windowed_us: LOAD_END + 0.2 * S,
             others_at_hold: 0,
           },
         }
@@ -15792,9 +15795,10 @@ test("R9-3: a watermark row wait pairs only with its own backend's write of the 
     pairs: ["901 9/1 9/11"],
     problems: [],
   });
-  // Where the waiting backend wrote none, one other backend's write of the delivery is its
-  // call's, begun again on another connection; two make it ambiguous; a write under the owner's
-  // key that is not of the delivery is no call's.
+  // Where the waiting backend of a site that parks no lane wrote none, one other backend's write
+  // of the delivery is its call's, begun again on another connection; two make it ambiguous; a
+  // write under the owner's key that is not of the delivery is no call's. A parked lane's writer
+  // waits and writes on one session, so there that one other write pairs with nothing (R11i-1).
   const other = (pid: number, at: number) => ({
     at_us: at,
     pid,
@@ -15804,7 +15808,9 @@ test("R9-3: a watermark row wait pairs only with its own backend's write of the 
     operation: "UPDATE",
     row: { comment_id: "c-1", target: "session:s" },
   });
-  const moved = record([w1], "separate");
+  const moved = structuredClone(
+    wait(site("delivery-resolution"), [w1], "blocked waiter", "separate")
+  ) as unknown as WaitRecord;
   if (moved.delivery_rows) moved.delivery_rows.rows = [other(903, w1.to + 0.1 * S)];
   expect(verdict(moved)).toEqual({ verdict: "separate", pairs: ["901 9/1 903/1"], problems: [] });
   const ambiguous = record([w1], "separate");
@@ -17104,4 +17110,163 @@ test("R11h-2: expiry-event-owner's contention drive pairs only a write of the tr
     pairs: ["901 9/1 12/1"],
     problems: [],
   });
+});
+
+/** The owner's hold before the transaction, as a head writer and a comment's window arm run it. */
+const OWNER_HOLD = "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold";
+
+test("R11i-1: a parked lane pairs only its writer's own session: another caller's wait in the owner's hold for the same issue's key, beside the real writer or in its place, leaves the drive without a verdict", () => {
+  const writer: Tx = {
+    pid: 901,
+    vxid: "9/1",
+    from: LOAD_END + 1.5 * S,
+    to: LOAD_END + 3.5 * S,
+    query: OWNER_HOLD,
+  };
+  // A comment's window arm (docs.windowItem), which waits in the same hold for the issue's key
+  // and writes no delivery.
+  const windowing: Tx = {
+    pid: 960,
+    vxid: "96/1",
+    from: LOAD_END + 1.2 * S,
+    to: LOAD_END + 3.5 * S,
+    query: OWNER_HOLD,
+  };
+  const drive = (id: string, waiters: Tx[], mode: "hold" | "contention") => {
+    const one = structuredClone(
+      wait(site(id), waiters, "blocked waiter", "separate", mode)
+    ) as unknown as WaitRecord;
+    if (one.delivery_rows)
+      one.delivery_rows.rows = one.delivery_rows.rows.filter((row) => row.pid !== windowing.pid);
+    return one;
+  };
+  const unpaired =
+    "the advisory request of pid 960 (96/1) wrote none of its delivery, and a parked lane's writer writes it on the session that waited, so another backend's write is not its call's";
+  for (const [id, mode] of [
+    ["mention-claim-refresh", "hold"],
+    ["mention-claim-release", "contention"],
+  ] as const) {
+    expect(judgedPairs(drive(id, [writer], mode))).toEqual({
+      verdict: "separate",
+      pairs: ["901 9/1 9/11"],
+      problems: [],
+    });
+    // Beside the real writer, which waits and writes on its own session.
+    expect(judgedPairs(drive(id, [writer, windowing], mode))).toEqual({
+      verdict: null,
+      pairs: ["901 9/1 9/11"],
+      problems: [unpaired],
+    });
+    // In its place: the other caller reached the site, and the writer, which never waited, wrote
+    // the delivery after the release.
+    const alone = drive(id, [windowing], mode);
+    const write = drive(id, [writer], mode).delivery_rows?.rows[0];
+    if (
+      alone.delivery_rows === undefined ||
+      alone.delivery_rows === null ||
+      alone.reached === null ||
+      write === undefined
+    )
+      throw new Error("the drive records its reach and its delivery");
+    alone.delivery_rows.rows = [{ ...write, at_us: LOAD_END + 9 * S }];
+    alone.reached.by = {
+      pid: windowing.pid,
+      backend_start_us: BACKEND_START,
+      vxid: windowing.vxid,
+      query: OWNER_HOLD,
+    };
+    expect(judgedPairs(alone)).toEqual({
+      verdict: null,
+      pairs: [],
+      problems: [
+        unpaired,
+        "the intended writer that reached the site, pid 960, has no protected write paired",
+      ],
+    });
+  }
+});
+
+test("R11i-2: a parked lane's witness comes once the issue's documents and the setup's comments have finished their background work in the owner's hold; a drive that recorded no such wait, or saw it done after the witness, has no verdict", async () => {
+  const writer: Tx = {
+    pid: 901,
+    vxid: "9/1",
+    from: LOAD_END + 1.5 * S,
+    to: LOAD_END + 3.5 * S,
+    query: OWNER_HOLD,
+  };
+  const drive = () =>
+    structuredClone(
+      wait(site("mention-claim-refresh"), [writer], "blocked waiter", "separate")
+    ) as unknown as WaitRecord;
+  const parked = (one: WaitRecord) => {
+    if (one.parked === undefined || one.parked === null) throw new Error("a parked witness");
+    return one.parked;
+  };
+  expect(judgedPairs(drive()).verdict).toBe("separate");
+  const unwaited =
+    "its drive recorded no wait for the issue's documents and comments to finish their background work, so a call of that work may wait in the owner's hold in its writer's place";
+  const none = drive();
+  parked(none).windowed_us = null;
+  expect(judgedPairs(none)).toMatchObject({ verdict: null, problems: [unwaited] });
+  // A record written before the wait has no windowed_us at all.
+  const older = drive();
+  delete (parked(older) as { windowed_us?: number | null }).windowed_us;
+  expect(judgedPairs(older)).toMatchObject({ verdict: null, problems: [unwaited] });
+  const late = drive();
+  const witness = parked(late).witness_us;
+  parked(late).windowed_us = witness + 1000;
+  expect(judgedPairs(late)).toMatchObject({
+    verdict: null,
+    problems: [
+      `the issue's documents and comments were seen with their background work done at ${isoOf(witness + 1000)}, after its probe's send was seen parked at ${isoOf(witness)}, so a call of that work may wait in the owner's hold in its writer's place`,
+    ],
+  });
+  // The wait reads on until both comments are indexed and windowed and neither owes forms, and
+  // answers that read's time.
+  const phaseOf = (reads: { windowed: number; forms: boolean; t_us: number }[], limitS: number) => {
+    const asked: unknown[][] = [];
+    const watch = async (_strings: TemplateStringsArray, ...values: unknown[]) => {
+      asked.push(values);
+      return [reads[Math.min(asked.length - 1, reads.length - 1)]];
+    };
+    return {
+      asked,
+      phase: {
+        watch,
+        plan: { census_reach_limit_s: limitS, poll_ms: 1 },
+      } as unknown as Parameters<typeof awaitQuietComments>[0],
+    };
+  };
+  const quiet = phaseOf(
+    [
+      { windowed: 1, forms: false, t_us: 10 },
+      { windowed: 2, forms: true, t_us: 20 },
+      { windowed: 2, forms: false, t_us: 30 },
+    ],
+    5
+  );
+  const setup: WaitRecord["setup"] = [];
+  expect(await awaitQuietComments(quiet.phase, "parked-mention", ["c-1", "c-2"], { setup })).toBe(
+    30
+  );
+  expect(quiet.asked).toEqual([
+    ["{c-1,c-2}", "{c-1,c-2}"],
+    ["{c-1,c-2}", "{c-1,c-2}"],
+    ["{c-1,c-2}", "{c-1,c-2}"],
+  ]);
+  expect(setup).toEqual([
+    {
+      name: "parked-mention",
+      status: 200,
+      detail: expect.stringMatching(
+        /^comments c-1, c-2 indexed and windowed with no forms owed, \d+ ms after the wait began$/
+      ),
+    },
+  ]);
+  const owed = phaseOf([{ windowed: 1, forms: true, t_us: 10 }], 0.05);
+  await expect(
+    awaitQuietComments(owed.phase, "parked-mention", ["c-1", "c-2"], { setup: [] })
+  ).rejects.toThrow(
+    "1 of comments c-1, c-2 were indexed and windowed, and forms were still owed, after 0.05 s"
+  );
 });

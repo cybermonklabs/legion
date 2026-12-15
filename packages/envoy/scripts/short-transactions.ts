@@ -10951,7 +10951,10 @@ export interface WaitRecord {
    * statement took settle_ms and failed the pending attempts listed; then the copy rule's calls
    * before the probe's comment and when they had risen by three with no other pending attempt,
    * on the database's clock, and the other pending attempts at the hold. A reach before
-   * witness_us may be the probe's first send.
+   * witness_us may be the probe's first send. windowed_us is when the issue's documents and the
+   * setup's two comments were seen with their background work done (awaitQuietComments), whose
+   * calls wait in the owner's hold for the same key as the head writer: seen before witness_us,
+   * none of it is left to wait there once the reach is read.
    */
   parked?: {
     settled: { comment_id: string; target: string; attempt: number }[];
@@ -10959,6 +10962,7 @@ export interface WaitRecord {
     calls_before: number;
     calls_at_witness: number;
     witness_us: number;
+    windowed_us: number | null;
     others_at_hold: number | null;
   } | null;
   owner_row?: { key: string; advisory: [number, number, number] } | null;
@@ -12600,7 +12604,11 @@ export function contentionVerdict(
  * request was in flight and that reach and every write of the delivery came before the sweep
  * could take the attempt (competitorProblems), and one other backend's write pairs with nothing.
  * A parked-lane site has a verdict only where its intended writer came after its probe's send was
- * seen parked, with no other pending attempt at the hold (parkedProblems).
+ * seen parked, with no other pending attempt at the hold (parkedProblems), and there too another
+ * backend's write pairs with nothing: each of its writers waits and writes on one session, at the
+ * base in its one statement and at the head in store.Pool.RunHolding, whose owner wait and
+ * transaction run on the connection it acquired, so a wait by another caller of the owner's hold,
+ * which writes no delivery, leaves the drive without a verdict.
  */
 function watermarkVerdict(
   record: WaitRecord,
@@ -12616,7 +12624,8 @@ function watermarkVerdict(
     );
   const competitor = SITES.find((site) => site.id === record.id)?.competitor;
   if (competitor !== undefined) problems.push(...competitorProblems(record, competitor));
-  if (isParkedSite(record.id)) problems.push(...parkedProblems(record));
+  const parked = isParkedSite(record.id);
+  if (parked) problems.push(...parkedProblems(record));
   const sameBackend = (
     one: { pid: number; backend_start_us: number | null },
     other: { pid: number; backend_start_us: number | null }
@@ -12652,13 +12661,15 @@ function watermarkVerdict(
         const backends = new Set(
           others.map((delivery) => `${delivery.pid}:${delivery.backend_start_us}`)
         );
-        if (backends.size !== 1 || competitor !== undefined) {
+        if (backends.size !== 1 || competitor !== undefined || parked) {
           problems.push(
             backends.size === 0
               ? `${named(request)} has no write of its delivery`
               : backends.size > 1
                 ? `${named(request)} wrote none of its delivery and ${backends.size} other backends did, so its call's write is ambiguous`
-                : `${named(request)} wrote none of its delivery, and ${competitor?.caller} can write it too, so another backend's write is not known to be its call's`
+                : competitor !== undefined
+                  ? `${named(request)} wrote none of its delivery, and ${competitor.caller} can write it too, so another backend's write is not known to be its call's`
+                  : `${named(request)} wrote none of its delivery, and a parked lane's writer writes it on the session that waited, so another backend's write is not its call's`
           );
           continue;
         }
@@ -12868,12 +12879,13 @@ function reachSighting(record: WaitRecord): Waiter | undefined {
 
 /**
  * parkedProblems is why a parked-lane site's drive (setup parked-mention or owed-keyed-mention)
- * cannot tell its writer from its probe's own first send: a copy-rule boot's backends were not
- * all drained before the witness's baseline (WaitRecord.retired, COPY_RULE_APPLICATIONS), it
- * recorded no witness that the probe's send parked (WaitRecord.parked), another pending attempt
- * stood at the hold, or its intended writer was first seen before that witness, on the
- * database's clock. waitProblems asks it of every attempt, a hold whose contention drive passed
- * among them.
+ * cannot tell its writer from its probe's own first send, or from another caller of the owner's
+ * hold: a copy-rule boot's backends were not all drained before the witness's baseline
+ * (WaitRecord.retired, COPY_RULE_APPLICATIONS), it recorded no witness that the probe's send
+ * parked (WaitRecord.parked), the issue's documents and the setup's comments were not seen with
+ * their background work done before that witness (windowed_us), another pending attempt stood at
+ * the hold, or its intended writer was first seen before that witness, on the database's clock.
+ * waitProblems asks it of every attempt, a hold whose contention drive passed among them.
  */
 function parkedProblems(record: WaitRecord): string[] {
   const problems: string[] = [];
@@ -12899,6 +12911,13 @@ function parkedProblems(record: WaitRecord): string[] {
       parked.others_at_hold === null
         ? "its drive read no other pending attempts at the hold"
         : `${parked.others_at_hold} other pending mention attempts stood at the hold, so another lane could reach the site in the probe's place`
+    );
+  const windowed = parked.windowed_us ?? null;
+  if (windowed === null || windowed > parked.witness_us)
+    problems.push(
+      windowed === null
+        ? "its drive recorded no wait for the issue's documents and comments to finish their background work, so a call of that work may wait in the owner's hold in its writer's place"
+        : `the issue's documents and comments were seen with their background work done at ${isoOf(windowed)}, after its probe's send was seen parked at ${isoOf(parked.witness_us)}, so a call of that work may wait in the owner's hold in its writer's place`
     );
   const by = record.reached?.by;
   const seen = reachSighting(record);
@@ -13943,6 +13962,50 @@ async function awaitQuietOwner(
 }
 
 /**
+ * awaitQuietComments waits until each of comments has its block index and windows written and no
+ * forms owed, records it under name, and answers when it saw that, on the database's clock. A
+ * comment's write writes its block index in its own transaction (api.planItemWrite) but leaves
+ * its windows to the block-index tick's window arm (refs.ItemIndexing.queueRecordIndexed), which,
+ * as the forms drain does, waits in the owner's hold for its issue's key before its transaction
+ * (docs.windowItem, refs.ItemOwnerHold): the statement a head writer of the comment's list waits
+ * in. A tick that carries the 10-minute object pass ran 434 s in xbkbt, so the wait is a census
+ * reach's.
+ */
+export async function awaitQuietComments(
+  phase: Pick<Phase, "watch" | "plan">,
+  name: SetupName,
+  comments: string[],
+  record: Pick<WaitRecord, "setup">
+): Promise<number> {
+  const started = performance.now();
+  const by = started + phase.plan.census_reach_limit_s * 1000;
+  const ids = `{${comments.join(",")}}`;
+  while (true) {
+    const rows: { windowed: number; forms: boolean; t_us: number }[] = await phase.watch`
+      select (select count(*)::int from comment_block_state
+              where comment_id = any(${ids}::uuid[]) and revision > 0 and owed_at is null
+                and windows_owed_at is null) as windowed,
+             exists(select 1 from refs_forms_owed
+                    where kind = 'comment' and id = any(${ids}::uuid[])) as forms,
+             (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us`;
+    const seen = rows[0];
+    if (seen !== undefined && seen.windowed === comments.length && !seen.forms) {
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `comments ${comments.join(", ")} indexed and windowed with no forms owed, ${Math.round(performance.now() - started)} ms after the wait began`,
+      });
+      return Math.round(seen.t_us);
+    }
+    if (performance.now() >= by)
+      throw new Error(
+        `${seen?.windowed ?? 0} of comments ${comments.join(", ")} were indexed and windowed${seen?.forms === true ? ", and forms were still owed," : ""} after ${phase.plan.census_reach_limit_s} s`
+      );
+    await Bun.sleep(phase.plan.poll_ms);
+  }
+}
+
+/**
  * prepareQuietOwners makes, before the phase loop, the issue of each planned site that waits for
  * its owner to go quiet before its hold (an afterHold stage, or a quiet-owner step): the "issue"
  * step's own request, one after another, then waits for all of their settlement, indexing and
@@ -14237,6 +14300,16 @@ export async function setupSite(
           await Bun.sleep(phase.plan.poll_ms);
         }
       };
+      // The issue's documents and both comments owe background work that waits in the owner's
+      // hold for the issue's key, the head writer's own statement (awaitQuietOwner,
+      // awaitQuietComments): it is all done before the witness, after which the reach is read.
+      await awaitQuietOwner(phase, c.o.key ?? "", record);
+      const windowedUs = await awaitQuietComments(
+        phase,
+        name,
+        [earlierComment, c.o.queuedComment],
+        record
+      );
       // Its first try and two parked retries read the copy rule, with no other lane to read it,
       // and no try sent it.
       const parkedBy = performance.now() + phase.plan.reach_limit_s * 1000;
@@ -14266,6 +14339,7 @@ export async function setupSite(
         calls_before: before.calls,
         calls_at_witness: witness.calls,
         witness_us: witness.t_us,
+        windowed_us: windowedUs,
         others_at_hold: null,
       };
       c.o.reachNotBeforeUs = String(witness.t_us);
