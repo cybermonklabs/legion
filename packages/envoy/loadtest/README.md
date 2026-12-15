@@ -6385,15 +6385,22 @@ server runs with NATS; the recipe holds the outbox's publisher hold (`dispatch-o
 `duty_holds` row, taken while that server is stopped and renewed every second for 6 s, each one
 statement with no transaction open), so the server's outbox stands by, and the intake server is
 stopped and kept out of the site's wave. A renewal or the release that finds the row gone,
-another's or lapsed fails the site, and the record keeps the hold's span and renewals. While the
-server is stopped, setup waits up to 10 s for its backends (`application_name`
-`short-transactions-aux`, which the auxiliary server's pool takes from `PGAPPNAME`) to end, since a
-backend outlives its client until its statement ends and `pg_stat_statements` counts a copy-rule
-read only then; it terminates those left, waits 5 s more, and a drive whose backends still stand
-has no verdict. It then settles every pending mention attempt earlier sites left (failed, as a
-failed send settles one, in one statement whose time and attempts the record keeps), so the
-server boots with no lane to read the copy rule but the probe's. The send makes no try and writes
-nothing, so the attempt's only writers are the sender's
+another's or lapsed fails the site, and the record keeps the hold's span and renewals. Every boot
+the recipe makes with NATS can read the copy rule (the mention sender where its outbox publishes,
+and the outbox's fallback copies): the auxiliary server, the intake server, outbox-settle-abandoned's
+boot and the merge window's boots. Each one's pool takes an `application_name` of its own from
+`PGAPPNAME` (`short-transactions-aux`, `-intake`, `-abandoned`, `-window`); the phase refuses a boot
+database URL that sets `application_name`, which would win over it, and each such boot fails
+unless a backend of its own carries its name once it listens. Before the probe, setup stops the
+intake and the auxiliary server and waits up to 10 s for every one of those names' stopped
+backends to end, since a backend outlives its client until its statement ends and
+`pg_stat_statements` counts a copy-rule read only then; it terminates those left and waits 5 s
+more, and one still standing ends the setup at once, the record keeping each drain. A hold whose
+contention drive passed still answers for its drains and its witness. It then settles every
+pending mention attempt earlier sites left (failed, as a failed send settles one, in one statement
+whose time and attempts the record keeps), so the server boots with no lane to read the copy rule
+but the probe's. The send makes no try and writes nothing, so the attempt's only writers are the
+sender's
 refresh, its drain's release, a keyed repeat's claim and, once the attempt is owed, the delivery
 sweep's. The copy rule is the first thing each try of a send reads, at the base and the head, so
 setup takes the probe's send as parked once its attempt is pending and claimed and the copy rule

@@ -5046,6 +5046,9 @@ const WINDOW_APPLICATION = "short-transactions-window";
 const INTAKE_BASE_SHA = "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e";
 const WINDOW_WORKER_URL = "http://127.0.0.1:9";
 
+/** The application name of outbox-settle-abandoned's boot, the outbox it starts with NATS. */
+const ABANDONED_APPLICATION = "short-transactions-abandoned";
+
 /** delivery.WindowReconcileInterval: the period of the merge window's complete passes. */
 const WINDOW_RECONCILE_PERIOD_MS = 5 * 60 * 1000;
 
@@ -7333,7 +7336,7 @@ export const SITES: Site[] = [
     reach: "boot",
     nats: true,
     eventual: true,
-    waitingApplication: "short-transactions-abandoned",
+    waitingApplication: ABANDONED_APPLICATION,
     request: (c) => ({
       method: "BOOT",
       path: "boot abandoned-mention outbox",
@@ -7342,7 +7345,7 @@ export const SITES: Site[] = [
         BASELINE_NATS_URL: c.o.natsURL ?? "",
         BASELINE_ENVOY_URL: c.o.listenerURL ?? "",
         ENVOY_ACCOUNT_TOKEN_FILE: c.o.listenerIdentity ?? "",
-        PGAPPNAME: "short-transactions-abandoned",
+        PGAPPNAME: ABANDONED_APPLICATION,
       },
     }),
     proof: (c) =>
@@ -9091,6 +9094,8 @@ async function intakeServer(phase: Phase, window = false): Promise<IntakeServer>
       pr_checks_workflow_path = excluded.pr_checks_workflow_path,
       population_authors = excluded.population_authors, excluded_repos = excluded.excluded_repos`;
   const logName = `boot-intake-${phase.intakeStarts++}`;
+  // A stopped intake's backends can stand a while, so the boot's own are those it adds.
+  const earlier = await namedBackends(phase.watch, INTAKE_APPLICATION);
   const githubEnv = {
     DISPATCH_APP_CLIENT_ID: "short-transactions",
     DISPATCH_APP_PEM_B64: Buffer.from(key.privateKey).toString("base64"),
@@ -9121,6 +9126,12 @@ async function intakeServer(phase: Phase, window = false): Promise<IntakeServer>
   if (answer.status !== 200) {
     await stopAll();
     throw new Error(`the intake server did not boot: ${answer.error ?? answer.status}`);
+  }
+  try {
+    await confirmCohort(phase.watch, INTAKE_APPLICATION, phase.plan.poll_ms, earlier);
+  } catch (error) {
+    await stopAll();
+    throw error;
   }
   // Each intake handles nothing until it holds its durable (delivery.heldDurable.take): the
   // delivery intake's, which the claim sites' deliveries reach, and the Legion state intake's,
@@ -9172,7 +9183,7 @@ export async function restoreDeliverySettings(sql: SQL, saved: unknown): Promise
 }
 
 /** stopIntake stops the phase's intake server and its loopback, and puts the settings back. */
-async function stopIntake(phase: Phase): Promise<void> {
+async function stopIntake(phase: Pick<Phase, "intake">): Promise<void> {
   const intake = phase.intake;
   phase.intake = null;
   if (intake === null) return;
@@ -10627,20 +10638,26 @@ export interface WaitRecord {
     kept: boolean;
   } | null;
   /**
-   * A parked mention's witness that its probe's own send parked (parkedState). The stopped
-   * auxiliary server's backends (cohort, AUX_APPLICATION) were waited for until none remained,
-   * those past the drain's bound terminated (terminated), so none could finish a copy-rule read
-   * after the baseline; drained is false where some still stood at the end, and drain_ms is how
-   * long the drain took. The settle's one statement took settle_ms and failed the pending
-   * attempts listed. Then the copy rule's calls before the probe's comment and when they had risen
-   * by three with no other pending attempt, on the database's clock, and the other pending
-   * attempts at the hold. A reach before witness_us may be the probe's first send.
+   * Each copy-rule boot a parked mention's setup retired before its baseline (retireCohort,
+   * COPY_RULE_APPLICATIONS), recorded as its drain ends: the backends named application before
+   * the stop (cohort), those it terminated past the drain's bound, whether none still stood, and
+   * how long the drain took. A drain that did not finish ends the setup there.
    */
-  parked?: {
+  retired?: {
+    application: string;
     cohort: number[];
     terminated: number[];
     drained: boolean;
     drain_ms: number;
+  }[];
+  /**
+   * A parked mention's witness that its probe's own send parked (parkedState): the settle's one
+   * statement took settle_ms and failed the pending attempts listed; then the copy rule's calls
+   * before the probe's comment and when they had risen by three with no other pending attempt,
+   * on the database's clock, and the other pending attempts at the hold. A reach before
+   * witness_us may be the probe's first send.
+   */
+  parked?: {
     settled: { comment_id: string; target: string; attempt: number }[];
     settle_ms: number;
     calls_before: number;
@@ -11771,7 +11788,7 @@ function answerProblems(record: WaitRecord, expected?: ExpectedAnswer): string[]
  * drive's contention evidence is incomplete (contentionVerdict). It is empty for a wait that was
  * driven whole. The phase's status and the analysis both read it.
  */
-function waitProblems(record: WaitRecord, plan: LockPlan, readOnly = false): string[] {
+export function waitProblems(record: WaitRecord, plan: LockPlan, readOnly = false): string[] {
   const problems = [...record.failures];
   if (record.id === "counts-reconcile")
     problems.push(...reconcileProblems(record.reconcile ?? null, record.mode));
@@ -11822,6 +11839,9 @@ function waitProblems(record: WaitRecord, plan: LockPlan, readOnly = false): str
           (problem) => `its contention drive: ${problem}`
         )
       );
+      // The hold's own verdict gives way to its contention drive's, but a parked lane's hold
+      // still answers for its retirements and its witness (contentionVerdict asks the rest).
+      if (isParkedSite(record.id)) problems.push(...parkedProblems(record));
     } else {
       problems.push(...contentionVerdict(record, planned?.read_witness, readOnly).problems);
     }
@@ -12192,11 +12212,9 @@ function watermarkVerdict(
     problems.push(
       "its drive recorded no writes of its own delivery, so no waiting call's protected write is known"
     );
-  const declared = SITES.find((site) => site.id === record.id);
-  const competitor = declared?.competitor;
+  const competitor = SITES.find((site) => site.id === record.id)?.competitor;
   if (competitor !== undefined) problems.push(...competitorProblems(record, competitor));
-  if (declared?.setup.some((step) => step === "parked-mention" || step === "owed-keyed-mention"))
-    problems.push(...parkedProblems(record));
+  if (isParkedSite(record.id)) problems.push(...parkedProblems(record));
   const sameBackend = (
     one: { pid: number; backend_start_us: number | null },
     other: { pid: number; backend_start_us: number | null }
@@ -12343,6 +12361,15 @@ function competitorProblems(
   return problems;
 }
 
+/** isParkedSite is whether site id parks a mention for its drive (parked-mention, owed-keyed-mention). */
+function isParkedSite(id: string): boolean {
+  return (
+    SITES.find((site) => site.id === id)?.setup.some(
+      (step) => step === "parked-mention" || step === "owed-keyed-mention"
+    ) === true
+  );
+}
+
 /** reachSighting is the waiter the poll saw as the intended writer (WaitRecord.reached.by). */
 function reachSighting(record: WaitRecord): Waiter | undefined {
   const by = record.reached?.by;
@@ -12358,22 +12385,32 @@ function reachSighting(record: WaitRecord): Waiter | undefined {
 
 /**
  * parkedProblems is why a parked-lane site's drive (setup parked-mention or owed-keyed-mention)
- * cannot tell its writer from its probe's own first send: it recorded no witness that the probe's
- * send parked (WaitRecord.parked), the stopped auxiliary server's backends did not all end before
- * the witness's baseline, another pending attempt stood at the hold, or its intended writer was
- * first seen before that witness, on the database's clock.
+ * cannot tell its writer from its probe's own first send: a copy-rule boot's backends were not
+ * all drained before the witness's baseline (WaitRecord.retired, COPY_RULE_APPLICATIONS), it
+ * recorded no witness that the probe's send parked (WaitRecord.parked), another pending attempt
+ * stood at the hold, or its intended writer was first seen before that witness, on the
+ * database's clock. waitProblems asks it of every attempt, a hold whose contention drive passed
+ * among them.
  */
 function parkedProblems(record: WaitRecord): string[] {
+  const problems: string[] = [];
+  for (const application of COPY_RULE_APPLICATIONS) {
+    const retired = record.retired?.find((one) => one.application === application);
+    if (retired === undefined)
+      problems.push(
+        `its drive recorded no drain of the stopped ${application} backends, so a copy-rule read of theirs may count among the probe's`
+      );
+    else if (!retired.drained)
+      problems.push(
+        `the stopped ${application} backends did not all end within ${retired.drain_ms} ms, though ${retired.terminated.length} were terminated, so a copy-rule read of theirs may count among the probe's`
+      );
+  }
   const parked = record.parked;
   if (parked === undefined || parked === null)
     return [
+      ...problems,
       "its drive recorded no witness that its probe's send parked, so its reach may be that send's first try",
     ];
-  const problems: string[] = [];
-  if (!parked.drained)
-    problems.push(
-      `the stopped auxiliary server's backends did not all end within ${parked.drain_ms} ms, though ${parked.terminated.length} were terminated, so a copy-rule read of theirs may count among the probe's`
-    );
   if (parked.others_at_hold !== 0)
     problems.push(
       parked.others_at_hold === null
@@ -12693,6 +12730,21 @@ export function siteBounds(plan: LockPlan): Record<string, number> {
 }
 
 /**
+ * bootDatabaseNamesApplication is whether a boot's database URL or conninfo sets application_name,
+ * as a URL parameter, a keyword or an options -c: pgx takes the DSN's over PGAPPNAME, so a boot
+ * on it would hide its backends from the name a parked lane drains them by.
+ */
+export function bootDatabaseNamesApplication(dsn: string): boolean {
+  let text = dsn;
+  try {
+    text = decodeURIComponent(dsn);
+  } catch {
+    // A DSN that is no URL encoding is read as written.
+  }
+  return /application_name/i.test(text);
+}
+
+/**
  * runLockWaits drives each site of the inputs' plan in turn (driveSite), from two sessions of its
  * own on the run's database: the holder, which takes each lock, and the watch, which reads what
  * waits on the holder. The agent's writes name LOCK_WAIT_SESSION as their actor; the person's are
@@ -12736,6 +12788,13 @@ async function runLockWaits(flags: Flags): Promise<number> {
   const fixture = readJSON<Fixture>(required(flags, "--fixture"));
   const out = required(flags, "--out");
   const bootScript = optional(flags, "--boot-script");
+  if (
+    bootScript !== undefined &&
+    bootDatabaseNamesApplication(process.env.ST_BOOT_DATABASE_URL ?? "")
+  )
+    throw new InputError(
+      "the boot database URL (ST_BOOT_DATABASE_URL) sets application_name, which wins over each boot's PGAPPNAME, so a parked lane could not see a copy-rule boot's backends to drain them"
+    );
   const listenerUrl = optional(flags, "--listener-url")?.replace(/\/+$/, "");
   const natsUrl = optional(flags, "--nats-url");
   const listenerIdentity = optional(flags, "--listener-token-file");
@@ -13508,7 +13567,10 @@ export async function setupSite(
       // is written under an Idempotency-Key, and the auxiliary server is then stopped: its drain
       // gives the claim back, so the attempt is owed, and a keyed repeat claims it again
       // (replayComment, claimQueuedMention) on the server booted after it (restartAuxServer).
-      await stopIntake(phase);
+      // Every copy-rule boot but the auxiliary server is stopped and its backends drained
+      // (retireIntake), so none ends a copy-rule read after the baseline; a drain that does not
+      // finish ends the setup here.
+      await retireIntake(phase, record);
       if (phase.gate === null) throw new Error("the parked mention needs the listener gate");
       // A send of the probe's mention that reaches the listener is a lane that did not park; the
       // gate forwards every other send, such as a delivery sweep's of an earlier site's attempt.
@@ -13534,41 +13596,36 @@ export async function setupSite(
           );
       });
       // The auxiliary server the drive booted holds the publisher hold; it stops, giving the
-      // hold back, and boots again standing by behind the recipe's. While it is down, its
-      // backends are waited for until none remains (drainRetired), so none ends a copy-rule read
-      // after the baseline, and every pending mention attempt left by an earlier site is settled
-      // as a failed send settles it, so the server boots with no lane but the probe's to read
-      // the copy rule for (parkedState).
-      const cohort = await auxBackends(phase.watch);
-      let drain: Awaited<ReturnType<typeof drainRetired>> = {
-        drained: false,
-        terminated: [],
-        drain_ms: 0,
-      };
+      // hold back, its backends are drained (restartAuxServer, retireCohort), and it boots again
+      // standing by behind the recipe's. While it is down, every pending mention attempt left by
+      // an earlier site is settled as a failed send settles it, so the server boots with no lane
+      // but the probe's to read the copy rule for (parkedState).
       let publisher = "";
       let settled: { comment_id: string; target: string; attempt: number }[] = [];
       let settleMs = 0;
-      const aux = await restartAuxServer(phase, async () => {
-        drain = await drainRetired(
-          () => auxBackends(phase.watch),
-          async (pids) => {
-            for (const pid of pids) await phase.stage`select pg_terminate_backend(${pid}::int)`;
-          },
-          { drain_ms: AUX_DRAIN_MS, terminate_ms: AUX_TERMINATE_MS, poll_ms: phase.plan.poll_ms }
-        );
-        publisher = await holdOutboxPublisher(phase.stage, phase.plan, record, resources.cleanups);
-        const settleStarted = performance.now();
-        settled = await phase.stage`
-          update comment_deliveries set state = 'failed', claimed_at = null,
-            error = 'short-transactions: settled before a parked mention probe'
-          where state = 'pending'
-          returning comment_id::text, target, attempt`;
-        settleMs = Math.round(performance.now() - settleStarted);
-      });
+      const aux = await restartAuxServer(
+        phase,
+        async () => {
+          publisher = await holdOutboxPublisher(
+            phase.stage,
+            phase.plan,
+            record,
+            resources.cleanups
+          );
+          const settleStarted = performance.now();
+          settled = await phase.stage`
+            update comment_deliveries set state = 'failed', claimed_at = null,
+              error = 'short-transactions: settled before a parked mention probe'
+            where state = 'pending'
+            returning comment_id::text, target, attempt`;
+          settleMs = Math.round(performance.now() - settleStarted);
+        },
+        record
+      );
       record.setup.push({
         name,
         status: 200,
-        detail: `the stopped auxiliary server's ${cohort.length} backends ${drain.drained ? "ended" : "did not all end"} in ${drain.drain_ms} ms (${drain.terminated.length} terminated); the recipe holds the outbox's publisher hold as ${publisher}, settled ${settled.length} pending mention attempts left by earlier sites in ${settleMs} ms, and the auxiliary server booted with NATS behind it`,
+        detail: `the copy-rule boots' backends ended (${(record.retired ?? []).map((one) => `${one.application}: ${one.cohort.length} before the stop, ${one.terminated.length} terminated, ${one.drain_ms} ms`).join("; ")}); the recipe holds the outbox's publisher hold as ${publisher}, settled ${settled.length} pending mention attempts left by earlier sites in ${settleMs} ms, and the auxiliary server booted with NATS behind it`,
       });
       const earlier = await send(
         name,
@@ -13662,10 +13719,6 @@ export async function setupSite(
       if (tripped) throw new Error("the mention's send reached the listener, so it did not park");
       // A writer of the probe's attempt seen before its send parked may be that send itself.
       record.parked = {
-        cohort,
-        terminated: drain.terminated,
-        drained: drain.drained,
-        drain_ms: drain.drain_ms,
         settled,
         settle_ms: settleMs,
         calls_before: before.calls,
@@ -16985,12 +17038,29 @@ const STAND_IN_DEPLOYMENT = "short-transactions-stand-in";
 export const AUX_APPLICATION = "short-transactions-aux";
 
 /**
- * How long a parked lane waits for a stopped auxiliary server's backends to end before it
- * terminates those left, and then for those to go (drainRetired). An idle backend ends as soon as
- * its client's socket closes; one in a statement ends once that statement does.
+ * Each boot the recipe makes with NATS, whose processes can read the copy rule (the mention
+ * sender's, where its outbox publishes, and the outbox's fallback copies, copyrule.Holder at the
+ * base and the head), by the application_name its pool takes from PGAPPNAME: the auxiliary
+ * server, the intake server, outbox-settle-abandoned's boot and the merge window's boots. No
+ * other boot runs NATS, so no other reads the rule. A parked lane drains every one's retiring
+ * backends before its copy-rule baseline (retireCohort).
  */
-const AUX_DRAIN_MS = 10_000;
-const AUX_TERMINATE_MS = 5_000;
+export const COPY_RULE_APPLICATIONS = [
+  AUX_APPLICATION,
+  INTAKE_APPLICATION,
+  ABANDONED_APPLICATION,
+  WINDOW_APPLICATION,
+] as const;
+
+/**
+ * How long a parked lane waits for a stopped boot's backends to end before it terminates those
+ * left, and then for those to go (drainRetired). An idle backend ends as soon as its client's
+ * socket closes; one in a statement ends once that statement does. And how long a boot that
+ * listens has for one backend of its pool to carry its name (confirmCohort).
+ */
+const COHORT_DRAIN_MS = 10_000;
+const COHORT_TERMINATE_MS = 5_000;
+const COHORT_CONFIRM_MS = 10_000;
 
 /**
  * auxServer is the phase's auxiliary server, booted the first time a site asks for it, and again
@@ -17013,6 +17083,8 @@ async function auxServer(phase: Phase, nats?: boolean, specRoots?: string): Prom
     throw new Error("the auxiliary server needs --boot-script and --listener-url");
   }
   const logName = `boot-aux-${nats === true ? "nats" : "plain"}-${phase.auxStarts++}`;
+  // A stopped server's backends can stand a while, so the boot's own are those it adds.
+  const earlier = await namedBackends(phase.watch, AUX_APPLICATION);
   const booted = bootServer(
     phase.bootScript,
     logName,
@@ -17036,6 +17108,12 @@ async function auxServer(phase: Phase, nats?: boolean, specRoots?: string): Prom
   if (answer.status !== 200) {
     await booted.stop();
     throw new Error(`the auxiliary server did not boot: ${answer.error ?? answer.status}`);
+  }
+  try {
+    await confirmCohort(phase.watch, AUX_APPLICATION, phase.plan.poll_ms, earlier);
+  } catch (error) {
+    await booted.stop();
+    throw error;
   }
   const server = parseJSON(answer.text);
   phase.aux = {
@@ -17090,15 +17168,20 @@ export function siteCaller(
 /**
  * restartAuxServer stops the auxiliary server as a deploy stops it (SIGTERM), runs whileStopped
  * once it has stopped, and boots it again with the same NATS and roots, answering the new one.
+ * Given a record, it first drains the stopped server's backends (retireCohort), throwing before
+ * whileStopped where one still stood.
  */
 export async function restartAuxServer(
   phase: Phase,
-  whileStopped: () => Promise<void>
+  whileStopped: () => Promise<void>,
+  retire?: Pick<WaitRecord, "retired">
 ): Promise<AuxServer> {
   const aux = phase.aux;
   if (aux === null) throw new Error("no auxiliary server runs to restart");
+  const cohort = retire === undefined ? [] : await namedBackends(phase.watch, AUX_APPLICATION);
   phase.aux = null;
   await aux.booted.stop();
+  if (retire !== undefined) await retireCohort(phase, retire, AUX_APPLICATION, cohort);
   await whileStopped();
   return auxServer(phase, aux.nats, aux.specRoots);
 }
@@ -17264,13 +17347,85 @@ export async function drainRetired(
   };
 }
 
-/** auxBackends is the run's database's backends of the auxiliary server's pool (AUX_APPLICATION). */
-async function auxBackends(watch: SQL): Promise<number[]> {
+/** namedBackends is the run's database's backends whose application_name is application. */
+async function namedBackends(watch: SQL, application: string): Promise<number[]> {
   const rows: { pid: number }[] = await watch`
     select pid from pg_stat_activity
-    where datname = current_database() and application_name = ${AUX_APPLICATION}
+    where datname = current_database() and application_name = ${application}
     order by pid`;
   return rows.map((row) => row.pid);
+}
+
+/**
+ * confirmCohort waits, up to COHORT_CONFIRM_MS, for a boot that listens to show one backend named
+ * application that was not there before it (earlier), and throws where none does: its pool did
+ * not take the name (a DSN's application_name wins over PGAPPNAME), so a drain by that name would
+ * find nothing of it to wait for.
+ */
+export async function confirmCohort(
+  watch: SQL,
+  application: string,
+  pollMs: number,
+  earlier: number[] = [],
+  limitMs = COHORT_CONFIRM_MS
+): Promise<number[]> {
+  const by = performance.now() + limitMs;
+  for (;;) {
+    const own = (await namedBackends(watch, application)).filter((pid) => !earlier.includes(pid));
+    if (own.length > 0) return own;
+    if (performance.now() >= by)
+      throw new Error(
+        `the boot listened with no backend of its own named ${application} within ${limitMs} ms, so its pool did not take that name and a drain could not see it`
+      );
+    await Bun.sleep(pollMs);
+  }
+}
+
+/**
+ * retireCohort drains a stopped boot's backends, the cohort read before its stop and every backend
+ * still named application, which no running process of that boot owns (drainRetired), records the
+ * drain in record.retired, and throws at once where one still stood, so no later setup step runs.
+ */
+export async function retireCohort(
+  phase: Pick<Phase, "watch" | "stage" | "plan">,
+  record: Pick<WaitRecord, "retired">,
+  application: string,
+  cohort: number[]
+): Promise<void> {
+  const drain = await drainRetired(
+    () => namedBackends(phase.watch, application),
+    async (pids) => {
+      for (const pid of pids) await phase.stage`select pg_terminate_backend(${pid}::int)`;
+    },
+    { drain_ms: COHORT_DRAIN_MS, terminate_ms: COHORT_TERMINATE_MS, poll_ms: phase.plan.poll_ms }
+  );
+  record.retired = [...(record.retired ?? []), { application, cohort, ...drain }];
+  if (!drain.drained)
+    throw new Error(
+      `the stopped ${application} backends did not all end within ${drain.drain_ms} ms, though ${drain.terminated.length} were terminated, so a copy-rule read of theirs could count after the baseline`
+    );
+}
+
+/**
+ * retireIntake stops the phase's intake server (stopIntake) and drains the retiring backends of
+ * every copy-rule boot that is not the auxiliary server's (COPY_RULE_APPLICATIONS): the intake's,
+ * and the abandoned-mention and merge window boots' that earlier sites stopped, none of which runs
+ * beside a parked lane (siteResources).
+ */
+export async function retireIntake(
+  phase: Pick<Phase, "watch" | "stage" | "plan" | "intake">,
+  record: Pick<WaitRecord, "retired">
+): Promise<void> {
+  const cohort = await namedBackends(phase.watch, INTAKE_APPLICATION);
+  await stopIntake(phase as Phase);
+  for (const application of COPY_RULE_APPLICATIONS)
+    if (application !== AUX_APPLICATION)
+      await retireCohort(
+        phase,
+        record,
+        application,
+        application === INTAKE_APPLICATION ? cohort : await namedBackends(phase.watch, application)
+      );
 }
 
 /** Cleanup errors fail this site without discarding its record or skipping later sites. */
@@ -18338,6 +18493,15 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     // The contention sampler reads pg_locks from here, before the holder takes the lock, until
     // the proof has found the call's writes committed.
     sampler = await phase.contention.start(holderPid);
+    // A boot with NATS can read the copy rule, so its pool must carry the name a parked lane
+    // drains it by (COPY_RULE_APPLICATIONS, confirmCohort): its own backends are those not named
+    // so before it.
+    const planned = site.request(c);
+    const bootNamed =
+      planned.method === "BOOT" && planned.env?.BASELINE_NATS_URL !== undefined
+        ? planned.env.PGAPPNAME
+        : undefined;
+    const bootEarlier = bootNamed === undefined ? [] : await namedBackends(watch, bootNamed);
     // The real request, or the second boot (bootServer), sent once: after the hold, or before it
     // for a site whose work is a pass the request arms (Site.send "first") or a site whose gate
     // holds a call of that request (Site.gate).
@@ -18361,13 +18525,21 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
           throw new Error("no --boot-script boots a second server");
         // Each drive's boot logs under its own name, so a contention drive's boot leaves the
         // hold drive's log, which its proof and R3's reading of the run read, whole.
-        booted = bootServer(
+        const boot = bootServer(
           phase.bootScript,
           `boot-${site.id}${mode === "contention" ? "-contention" : ""}`,
           request.env ?? {},
           plan.boot_reach_limit_s + plan.complete_limit_s
         );
-        pending = booted.answer;
+        booted = boot;
+        pending =
+          bootNamed === undefined
+            ? boot.answer
+            : boot.answer.then(async (answer) => {
+                if (answer.status === 200)
+                  await confirmCohort(watch, bootNamed, plan.poll_ms, bootEarlier);
+                return answer;
+              });
       } else if (request.method === "BROWSER") {
         const socket = resources.sockets[0];
         if (socket === undefined) throw new Error("the browser write has no document socket");
