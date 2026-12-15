@@ -87,7 +87,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.createIssueFrom(w, r, input)
+	s.createIssueFrom(w, r, input, nil)
 }
 
 // outageCreate is supplied only by the authenticated server-internal outage route.
@@ -100,13 +100,9 @@ type outageCreate struct {
 	After   func(b *store.WriteBatch, key, assignee string) error
 }
 
-// createIssueFrom is the create both versions of POST issues make of the body each has read.
-func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput) {
-	s.createIssueWith(w, r, input, nil)
-}
-
-// createIssueWith is createIssueFrom with the server's own outage hook (nil for every real request).
-func (s *server) createIssueWith(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
+// createIssueFrom is the create both versions of POST issues make of the body each has read, with
+// outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
+func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
