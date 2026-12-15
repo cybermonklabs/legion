@@ -25,12 +25,12 @@
 // A missing measurement leaves the corresponding limit pending.
 //
 // --out is rewritten in place. A test the runs executed adds their samples to its earlier row's
-// most recent ones, 5 in all unless the runs gave more, and its row is their median by the rule
-// above; an earlier row the runs did not execute is kept with its own runs and samples, since the
-// cache answered it in every run and it has not changed, and with --population an earlier row whose
-// test the population does not hold is dropped. A family's limits the runs do not bound keep their
-// earlier value and runs the same way. A field the writer does not write refuses the rewrite
-// rather than being dropped.
+// and keeps its 5 newest by run, whatever order the runs were read in, and its row is their median
+// by the rule above; an earlier row the runs did not execute is kept with its own runs and samples,
+// since the cache answered it in every run and it has not changed, and with --population an earlier
+// row whose test the population does not hold is dropped. A family's limits the runs do not bound
+// keep their earlier value and runs the same way. A field the writer does not write refuses the
+// rewrite rather than being dropped.
 package main
 
 import (
