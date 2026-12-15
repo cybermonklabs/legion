@@ -1317,7 +1317,7 @@ func TestVisibilityUsesProjectDaemonAndFallsBack(t *testing.T) {
 		var requests atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests.Add(1)
-			_, _ = w.Write([]byte(`{"visibility":"unknown"}`))
+			_ = json.NewEncoder(w).Encode(map[string]string{"visibility": "unknown", "readAt": time.Now().UTC().Format(time.RFC3339Nano)})
 		}))
 		defer server.Close()
 		guard := New(Options{
