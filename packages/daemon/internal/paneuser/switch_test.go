@@ -41,15 +41,19 @@ func hosted(t *testing.T, ctx context.Context, host paneuser.Switch, answer func
 // output is are all the pane user's to choose, and none of them may hold the daemon or grow its
 // memory.
 func TestHostStopsAtItsContext(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it gives the self-test op a bound that ends after the test binary's deadline
+	// (paneusertest.Bound), so a Host that holds its caller until that bound fails a row when
+	// testwait gives up, rather than answering at the bound as a Host that let go would.
+	span := 24 * time.Hour
+	if deadline, ok := t.Deadline(); ok {
+		span = time.Until(deadline) + time.Hour
+	}
+	paneusertest.Bound(t, paneuser.OpSelfTest, span)
 
 	t.Run("a helper that runs on past the context's end", func(t *testing.T) {
 		t.Parallel()
-		// The helper runs on past the op's own bound (paneuser.Bounds), so an op that the end of
-		// the caller's context did not stop answers that bound's cause, or nothing until the wait
-		// gives up, and never this row's own cause.
 		callerEnded := errors.New("the caller's context ended")
-		host := switchTo(t, "exec sleep 600\n")
+		host := switchTo(t, "exec sleep 86400\n")
 		ctx, stop := context.WithTimeoutCause(context.Background(), 200*time.Millisecond, callerEnded)
 		defer stop()
 		if err := hosted(t, ctx, host, func([]byte) error { return nil }); !errors.Is(err, callerEnded) {
@@ -60,30 +64,40 @@ func TestHostStopsAtItsContext(t *testing.T) {
 	t.Run("a helper whose output something it started holds open", func(t *testing.T) {
 		t.Parallel()
 		// The helper reads its request, as the real one always does first, answers and exits at
-		// once, and leaves a process of the pane user's holding its output past the op's own
-		// bound: the daemon may signal none of them. A helper that exited before it read its
-		// request would fail the daemon's write of it, which is no case this row reads.
+		// once, and leaves a process of the pane user's holding its output: the daemon may signal
+		// none of them. A helper that exited before it read its request would fail the daemon's
+		// write of it, which is no case this row reads.
 		holderFile := filepath.Join(t.TempDir(), "holder")
-		host := switchTo(t, "read -r _\necho '{\"kind\":\"done\"}'\nsleep 600 &\necho $! >"+shellprefix.Literal(holderFile)+"\n")
+		holder := func() (int, error) {
+			written, err := os.ReadFile(holderFile)
+			if err != nil {
+				return 0, err
+			}
+			return strconv.Atoi(strings.TrimSpace(string(written)))
+		}
+		t.Cleanup(func() {
+			if pid, err := holder(); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
+		host := switchTo(t, "read -r _\necho '{\"kind\":\"done\"}'\nsleep 86400 &\necho $! >"+shellprefix.Literal(holderFile)+"\n")
 		var lines []string
 		err := hosted(t, context.Background(), host, func(line []byte) error {
 			lines = append(lines, string(line))
 			return nil
 		})
-		holder, readErr := os.ReadFile(holderFile)
-		pid, pidErr := strconv.Atoi(strings.TrimSpace(string(holder)))
-		if readErr != nil || pidErr != nil {
-			t.Fatalf("the holder's pid: %v, %v", readErr, pidErr)
+		pid, pidErr := holder()
+		if pidErr != nil {
+			t.Fatalf("the holder's pid: %v; the op answered %v", pidErr, err)
 		}
-		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 		if err != nil {
 			t.Errorf("the op answered %v, want the helper's own answer and no error", err)
 		}
 		if len(lines) != 1 {
 			t.Errorf("the op read the lines %q, want the one the helper wrote", lines)
 		}
-		if err := syscall.Kill(pid, 0); err != nil {
-			t.Errorf("the process holding the helper's output was gone when the op answered (%v): the op waited for it", err)
+		if state, running := paneusertest.Running(pid); !running {
+			t.Errorf("the process holding the helper's output was gone (state %q) when the op answered: the op waited for it", state)
 		}
 	})
 
