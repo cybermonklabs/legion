@@ -16,3 +16,10 @@ var (
 	FingerprintOf = fingerprintOf
 	AdmissionLog  = admissionLog
 )
+
+// PostSendBy is postSendBy, CreateLands createLands and CreateHeld createHeld, for those tests.
+const (
+	PostSendBy  = postSendBy
+	CreateLands = createLands
+	CreateHeld  = createHeld
+)
