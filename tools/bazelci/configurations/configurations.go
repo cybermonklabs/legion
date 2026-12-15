@@ -46,14 +46,16 @@ func (e EvidenceAttempt) validate(configurations []Configuration) error {
 	if len(e.Flags) == 0 || len(e.Branches) == 0 {
 		return fmt.Errorf("evidence_attempt needs flags and branches")
 	}
+	// The two flags keep every result of the second invocation out of every cache, so no later run
+	// is served a pass of a test that failed at its key; they change no spawn's input, so the second
+	// invocation's keys are the first's. Any other flag could change a key, and is refused.
+	evidenceFlags := []string{"--nocache_test_results", "--noremote_upload_local_results"}
 	for _, flag := range e.Flags {
-		if !strings.HasPrefix(flag, "--") || strings.Contains(flag, "${{") || strings.ContainsAny(flag, " \t\r\n") {
-			return fmt.Errorf("evidence_attempt: nonliteral flag %q", flag)
+		if !slices.Contains(evidenceFlags, flag) {
+			return fmt.Errorf("evidence_attempt: flag %q is none of %v, which alone keep the results out of a cache and every key the first invocation's", flag, evidenceFlags)
 		}
 	}
-	// A pass of the second invocation reaching a cache would serve a later run a pass of a test
-	// that failed at its key.
-	for _, required := range []string{"--nocache_test_results", "--noremote_upload_local_results"} {
+	for _, required := range evidenceFlags {
 		if !slices.Contains(e.Flags, required) {
 			return fmt.Errorf("evidence_attempt: flags must hold %s, so no result of the second invocation reaches a cache", required)
 		}

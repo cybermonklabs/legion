@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -137,5 +138,23 @@ func TestARateLimitAnswerIsTheBudgetsRefusalAndAStalledReadIsTransient(t *testin
 	stalled.http.Timeout = 50 * time.Millisecond
 	if _, err := stalled.Run(ctx, 1); !errors.Is(err, ErrTransient) || calls.Load() != 3 {
 		t.Errorf("a stalled read: %v after %d requests, want ErrTransient after three", err, calls.Load())
+	}
+}
+
+func TestCheckedOutIsTheOneCommitEveryReusableWorkflowWasCalledAt(t *testing.T) {
+	t.Parallel()
+	var r Run
+	if err := json.Unmarshal([]byte(`{"referenced_workflows":[{"path":"a","sha":"x"},{"path":"b","sha":"x"}]}`), &r); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.CheckedOut(); got != "x" {
+		t.Errorf("two workflows at x: %q, want x", got)
+	}
+	r.ReferencedWorkflows[1].SHA = "y"
+	if got := r.CheckedOut(); got != "" {
+		t.Errorf("workflows at x and y: %q, want none", got)
+	}
+	if got := (&Run{}).CheckedOut(); got != "" {
+		t.Errorf("no workflow: %q, want none", got)
 	}
 }

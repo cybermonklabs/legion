@@ -506,6 +506,15 @@ func TestEachInvocationOfAnArtifactIsReadSkippedUnreadOrForeign(t *testing.T) {
 		"uncached-old/bep.json":            native("cold", "bep.json"),
 		"uncached-old/targets.txt":         []byte("//:pass_test\n"),
 	})
+	// A compact log cut short, as a killed Bazel leaves it, beside whole build events.
+	cutPair := func(run int64) map[string][]byte {
+		return map[string][]byte{
+			"invocation.json":         fmt.Appendf(nil, `{"head":%q,"run_id":"%d","run_attempt":"1"}`, main1, run),
+			"bep.json":                native("cold", "bep.json"),
+			"execution-log.binpb.zst": native("cut", "execution-log.binpb.zst"),
+		}
+	}
+	f.store(t, 1017, 101, "bazel-bep-envoy-go-race-store-3", cutPair(101))
 	// A cancelled run's invocation that Bazel did not finish is skipped, not unread; one whose
 	// build events and log are of two invocations is no unfinished file, and stays unread.
 	f.run(102, "schedule", "main", main1, tree1, "completed", "cancelled", at, false)
@@ -515,6 +524,7 @@ func TestEachInvocationOfAnArtifactIsReadSkippedUnreadOrForeign(t *testing.T) {
 		"bep.json":                native("flaky", "bep.json"),
 		"execution-log.binpb.zst": native("cold", "execution-log.binpb.zst"),
 	})
+	f.store(t, 1023, 102, "bazel-bep-envoy-go-alone-3", cutPair(102))
 	client := f.serve(t)
 	file := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2})
 
@@ -536,8 +546,8 @@ func TestEachInvocationOfAnArtifactIsReadSkippedUnreadOrForeign(t *testing.T) {
 	if !slices.Equal(unreadArtifacts, []int64{1022}) || file.Complete {
 		t.Errorf("unread artifacts %v, complete %v; want 1022 unread and the reading incomplete", unreadArtifacts, file.Complete)
 	}
-	// Run 101 concluded: its leg with no build events and its leg that failed before Bazel started
-	// can never be read.
+	// Run 101 concluded: its leg with no build events, its leg that failed before Bazel started and
+	// its cut compact log can never be read.
 	var unreadable []int64
 	for _, u := range file.Unreadable {
 		if u.Run != 101 || !strings.Contains(u.Reason, "no later read can finish it") {
@@ -545,8 +555,8 @@ func TestEachInvocationOfAnArtifactIsReadSkippedUnreadOrForeign(t *testing.T) {
 		}
 		unreadable = append(unreadable, u.Artifact)
 	}
-	if !slices.Equal(unreadable, []int64{1012, 1013}) {
-		t.Errorf("unreadable artifacts %v, want 1012 and 1013", unreadable)
+	if !slices.Equal(unreadable, []int64{1012, 1013, 1017}) {
+		t.Errorf("unreadable artifacts %v, want 1012, 1013 and 1017", unreadable)
 	}
 	var foreign []string
 	for _, u := range file.Foreign {
@@ -555,7 +565,70 @@ func TestEachInvocationOfAnArtifactIsReadSkippedUnreadOrForeign(t *testing.T) {
 	if len(foreign) != 2 || !strings.HasPrefix(foreign[0], `1015 its directory "uncached"`) || !strings.HasPrefix(foreign[1], `1016 its directory "uncached-old"`) {
 		t.Errorf("foreign %q, want 1015's uncached and 1016's uncached-old", foreign)
 	}
-	if len(file.Skipped) != 1 || file.Skipped[0].Run != 102 || !strings.Contains(file.Skipped[0].Reason, "run 102 was cancelled") {
-		t.Errorf("skipped %+v, want run 102's unfinished invocation", file.Skipped)
+	var skipped []int64
+	for _, u := range file.Skipped {
+		if u.Run != 102 || !strings.Contains(u.Reason, "run 102 was cancelled") {
+			t.Errorf("skipped %+v, want run 102's unfinished invocations", u)
+		}
+		skipped = append(skipped, u.Artifact)
+	}
+	if !slices.Equal(skipped, []int64{1021, 1023}) {
+		t.Errorf("skipped artifacts %v, want 1021 and 1023", skipped)
+	}
+}
+
+func TestALeftOverAnswerIsNotKeptAndACarriedRunGitHubDoesNotAnswerStaysPending(t *testing.T) {
+	t.Parallel()
+	f := newFakeGitHub()
+	head, merge, tree := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	main1 := strings.Repeat("a", 40)
+	f.gitCommit(merge, tree, main1, head)
+	f.commits = []map[string]any{}
+	at := windowEnd.Add(-5 * time.Hour)
+	f.run(77, "pull_request", "feature", head, "", "completed", "failure", at, false)
+	client := f.serve(t)
+	// The commit read answers 502 on every try of the first check, and then answers.
+	f.bad["/git/commits/"+merge] = 3
+	tested := &testedCommits{client: client, done: map[string]testedAnswer{}}
+	run := runFacts{ID: 77, Event: "pull_request", HeadSHA: head}
+	if _, err := tested.check(context.Background(), run, merge); !leftOver(err) {
+		t.Fatalf("the first check: %v, want an answer left to the next read", err)
+	}
+	if got, err := tested.check(context.Background(), run, merge); err != nil || got != tree {
+		t.Errorf("the second check: %q, %v; want %s, read again rather than the kept refusal", got, err, tree)
+	}
+	// A carried run whose read GitHub does not answer stays pending, and named unread.
+	f.bad["/actions/runs/88"] = 3
+	file := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 1, carried: []pendingRun{{ID: 88, CreatedAt: at}}})
+	if len(file.Pending) != 1 || file.Pending[0].ID != 88 || len(file.Unread) != 1 || file.Unread[0].Run != 88 {
+		t.Errorf("pending %+v, unread %+v; want carried run 88 pending again", file.Pending, file.Unread)
+	}
+	// The control: once GitHub answers it, the carried run is read.
+	f.run(88, "pull_request", "feature", head, "", "completed", "success", at, false)
+	again := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 1, carried: []pendingRun{{ID: 88, CreatedAt: at}}})
+	if len(again.Pending) != 0 || !slices.ContainsFunc(again.Runs, func(r runFacts) bool { return r.ID == 88 }) {
+		t.Errorf("pending %+v, runs %+v; want carried run 88 read", again.Pending, again.Runs)
+	}
+}
+
+func TestAReadingContinuesTheNewestReadingOnMainAndReadsNoOther(t *testing.T) {
+	t.Parallel()
+	f := newFakeGitHub()
+	at := func(hours int) time.Time { return windowEnd.Add(time.Duration(hours) * time.Hour) }
+	rows := func(from, through int) rowsFile {
+		return rowsFile{Version: rowsVersion, Repository: "o/r", From: at(from), Through: at(through), Complete: true}
+	}
+	f.publish(t, 1, 11, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-23), rows(-48, -24))
+	f.publish(t, 2, 12, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(1), rows(-24, 0))
+	// A branch's reading, uploaded later, is no link of the chain.
+	f.publish(t, 3, 13, dailyWorkflow, "scratch", "success", rowsArtifact, rowsMember, at(2), rows(-24, 1))
+	client := f.serve(t)
+	got, artifact, err := previousReading(context.Background(), client, t.TempDir())
+	if err != nil || artifact != 12 || !got.Through.Equal(windowEnd) {
+		t.Fatalf("artifact %d, %v; want artifact 12, the newest reading on main", artifact, err)
+	}
+	// It read the newest reading alone: no download of artifact 11.
+	if slices.Contains(f.requests, "/repos/o/r/actions/artifacts/11/zip") {
+		t.Errorf("requests %v: want no read of the older reading", f.requests)
 	}
 }

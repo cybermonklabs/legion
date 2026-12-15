@@ -23,6 +23,7 @@ func TestTheEvidenceAttemptKeepsItsResultsUncachedAndExceptsOnlyConfigurationsOf
 		{"its results uploaded", func(e *EvidenceAttempt) { e.Flags = []string{"--nocache_test_results"} }, "--noremote_upload_local_results"},
 		{"an exception the catalog does not hold", func(e *EvidenceAttempt) { e.Except = []string{"browser", "dispatch-browser-gone"} }, `"dispatch-browser-gone"`},
 		{"a branch pattern", func(e *EvidenceAttempt) { e.Branches = []string{"force-march/*"} }, "hold no pattern"},
+		{"a flag that changes a key", func(e *EvidenceAttempt) { e.Flags = append(e.Flags, "--test_env=X=1") }, `"--test_env=X=1"`},
 	} {
 		e := valid()
 		c.change(&e)

@@ -18,7 +18,8 @@ The native verdict (`tools/bazelci/cmd/bazel-cache`) reads test results its own 
 
 ## The evidence attempt
 
-`.github/ci/configurations.json` names, in `evidence_attempt`, the flags `--nocache_test_results` and `--noremote_upload_local_results`, and in `except` the Playwright suites, which take no attempt: a whole-target confirmation confirms no browser case, and their step limits leave no time for a second run.
+`.github/ci/configurations.json` names, in `evidence_attempt`, the flags `--nocache_test_results` and `--noremote_upload_local_results`, and no other: any other flag could change a key, and the catalog's check refuses it.
+It names, in `except`, the Playwright suites, which take no attempt: a whole-target confirmation confirms no browser case, and their step limits leave no time for a second run.
 The planner (`tools/bazelci/cmd/bazel-shards`) gives them to each other Bazel test group of these runs alone:
 
 - a merge-group run;
@@ -36,7 +37,7 @@ The first invocation's results are cached as in any other run; Bazel uploads no 
 The native verdict is the first invocation's: a failed test fails the group and the run, whatever the second invocation does.
 The second invocation writes into the leg's `evidence/` directory, which the leg's `bazel-bep-*` artifact holds; before it starts, the first invocation's test logs of each test it runs again are kept in the leg's `testlogs/`, and after it ends, its own in `evidence/testlogs/`.
 A pull request's run and the daily run take no evidence attempt.
-The attempt lengthens a failing group by the time its failed tests take once more.
+The attempt lengthens a failing group by the time its failed tests take once more, and starts only where that time, as the first invocation measured it, fits before the end of the `bazel-test` step's own limit less two minutes; otherwise the leg's log says why it did not start.
 
 ## The daily reading
 
@@ -52,11 +53,13 @@ A run of a pull request tests the merge of its head into its base, which GitHub 
 A pull-request run whose jobs all passed is read not at all, which spares one call for each, and contributes no witness either way.
 It reads no run of a fork.
 An artifact's invocation is the leg's, at the archive's root, or a directory with an `invocation.json` of its own, such as `evidence/`, which `bazel-shards run` writes before Bazel starts; each needs `bep.json` and the compact log.
-One Bazel did not finish is unread, unless its run was cancelled, which stopped it: then it is no evidence, and is named in the rows' `skipped` list.
+One Bazel did not finish (no build events, no compact log, a log cut short or one that names no invocation) can never be read, since the run it belongs to has concluded and its artifact is final: it is named in the rows' `skipped` list where its run was cancelled, which stopped it, and in the `unreadable` list otherwise, as after a lost runner, a step limit, a leg that failed before Bazel started, or an evidence attempt that died.
+Build events whose identity or pair does not match their run are unread.
 Build events in a subdirectory with no `invocation.json` of its own were written by another tool in the same job, such as the uncached pass's `uncached/`: they are read under the leg's `invocation.json` where the compact log is beside them, and are named in the rows' `foreign` list otherwise.
 It never waits.
-A read that GitHub answers with a 5xx or a network error is tried three times; when the last try fails, the run is left to the next reading.
-When the hourly API budget, which every run of the repository shares, is under the smaller of 5,000 calls and half its limit, it makes no more calls; after 50 minutes it starts no more runs.
+A read that GitHub answers with a 5xx, a network error, a body cut short or no answer within 10 minutes is tried three times, the body read whole each time; when the last try fails, the run is left to the next reading.
+A job list is read in pages of 100, and in pages of 30 where GitHub answers a page of 100 with a 5xx on every try, as it does for a run of about 130 jobs.
+When the hourly API budget, which every run of the repository shares, is under the smaller of 5,000 calls and half its limit, or GitHub answers a 429 or a secondary-limit 403, it makes no more calls; after 50 minutes it starts no more runs.
 Each run it leaves so is pending and unread, and it prints why, how many runs it read of how many, and that the rest is the next reading's.
 A run that had not completed by the cutoff is pending, but not unread: it is the next reading's.
 It names each other source it could not read, and the reading's rows are then incomplete; a run a later reading reads is no longer unread.
@@ -64,6 +67,7 @@ The rows say what the reading spent (`cost`): its API calls, and the bytes and t
 The artifact `ci-test-rows` keeps the reading's rows for 30 days.
 
 `ci-test-results analyze` joins that reading's rows with the readings before it over a week, following the reading each one continued (`continues_from`) back from the earlier runs' `ci-test-rows` artifacts, and writes the artifact `main-confirmed` (`main-confirmed.json`).
+A reading continues the newest reading on `main`, since every reading there continues the one before it.
 It observes only attempts that started in the week; the earliest reading can start before it, and counts only for coverage.
 A key is `main`'s key where a row of the target, executed or served by a remote or disk cache, holds it in a run on `main`.
 A failure is a `FAILED` or `TIMEOUT` of a whole test action that its invocation executed.
@@ -72,13 +76,13 @@ An entry is a target and a key where:
 
 - the key is `main`'s key;
 
-- a failed attempt at the key started in the last 24 hours, whenever its run was created;
+- a failed attempt at the key started in the last 24 hours, or belongs to a run the newest reading read, so a run the reading before left pending has each of its failures judged;
 
 - an executed pass at the key is in the week.
 
 `failing_on_main` lists each target and key with a failure at `main`'s key in the week, with the earliest run that shows it.
-The diagnosis lists each failure of the last 24 hours, with whether it is confirmed and the rule that kept it from a confirmation.
-A week with a gap between readings or a source unread is incomplete; the `skipped` and `foreign` lists, which hold no test result to read, are named in the evidence and leave it complete.
+The diagnosis lists each such failure, with whether it is confirmed and the rule that kept it from a confirmation.
+A week with a gap between readings or a source unread is incomplete; the `skipped`, `unreadable` and `foreign` lists, which hold no test result to read, are named in the evidence and leave it complete, and collect's and analyze's log lines count them.
 
 Every reading on `main` continues the last one, a dispatch as the schedule does; `days` sets only the length of the first, which no reading came before.
 A dispatch of another branch with `days` and `failure-hours` is a reading to diagnose with, which continues no reading: `days` up to 7 reads that many days before `through` at once, and `failure-hours` widens the window in which a failure can confirm a test.
@@ -101,7 +105,7 @@ It passes over evidence a record cannot be made from: a rehearsal's or a control
 
 - `failing_on_main` holds the evidence's failures at `main`'s key.
 
-- `complete` is the evidence's, and `invocations`, `skipped` and `foreign` count what its readings read and the sources complete did not wait for.
+- `complete` is the evidence's, and `invocations`, `skipped`, `unreadable` and `foreign` count what its readings read and the sources complete did not wait for.
 
 ## The drill
 

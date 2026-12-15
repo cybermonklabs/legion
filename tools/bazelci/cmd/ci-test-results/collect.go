@@ -514,31 +514,25 @@ func leftOver(err error) bool {
 	return errors.Is(err, gh.ErrBudget) || errors.Is(err, gh.ErrTransient)
 }
 
-// previousReading is the newest rows file a daily reading on main of this repository wrote, the
-// one with the latest end, an equal end going to the higher artifact id, with its artifact; nil
-// where none is published.
+// previousReading is the newest rows file a daily reading on main of this repository wrote, with
+// its artifact; nil where none is published. Every reading on main continues the one before it,
+// so the newest uploaded is the chain's end: it reads the uploads newest first and stops at the
+// first that is a reading of the daily workflow on main.
 func previousReading(ctx context.Context, client *gh.Client, scratch string) (*rowsFile, int64, error) {
 	artifacts, err := client.NamedArtifacts(ctx, rowsArtifact)
 	if err != nil {
 		return nil, 0, fmt.Errorf("the earlier %s artifacts: %w", rowsArtifact, err)
 	}
-	var best *rowsFile
-	var bestID int64
-	ours := map[int64]bool{}
+	slices.SortFunc(artifacts, func(a, b gh.Artifact) int { return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID)) })
 	for _, a := range artifacts {
 		if a.Expired || a.WorkflowRun.HeadBranch != "main" || a.WorkflowRun.RepositoryID != a.WorkflowRun.HeadRepositoryID {
 			continue
 		}
-		daily, held := ours[a.WorkflowRun.ID]
-		if !held {
-			run, err := client.Run(ctx, a.WorkflowRun.ID)
-			if err != nil {
-				return nil, 0, fmt.Errorf("the producer of %s artifact %d: %w", rowsArtifact, a.ID, err)
-			}
-			daily = run.Path == dailyWorkflow && run.HeadBranch == "main" && !run.Fork()
-			ours[a.WorkflowRun.ID] = daily
+		run, err := client.Run(ctx, a.WorkflowRun.ID)
+		if err != nil {
+			return nil, 0, fmt.Errorf("the producer of %s artifact %d: %w", rowsArtifact, a.ID, err)
 		}
-		if !daily {
+		if run.Path != dailyWorkflow || run.HeadBranch != "main" || run.Fork() {
 			continue
 		}
 		f := &rowsFile{}
@@ -548,11 +542,9 @@ func previousReading(ctx context.Context, client *gh.Client, scratch string) (*r
 		if len(f.Explicit) > 0 {
 			continue
 		}
-		if best == nil || f.Through.After(best.Through) || f.Through.Equal(best.Through) && a.ID > bestID {
-			best, bestID = f, a.ID
-		}
+		return f, a.ID, nil
 	}
-	return best, bestID, nil
+	return nil, 0, nil
 }
 
 // bindTested sets, for each pull-request run, the commit its invocations tested and that commit's
