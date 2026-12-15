@@ -156,6 +156,7 @@ const (
 	// handover of its attempt and no withdrawn record of its message follows. A rewrite drops it
 	// with its settled attempt, and once a withdrawn record names its message.
 	JournalHeld JournalKind = "held"
+	JournalSyncFailed JournalKind = "sync_failed"
 )
 
 const (

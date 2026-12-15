@@ -214,6 +214,7 @@ type Config struct {
 	// of File.Sync, so a test can keep what a power loss would keep, or fail the sync
 	// (transcriptSyncs).
 	syncTranscript func(*os.File) error
+	recordingSyncFailure func()
 }
 
 // Clock hands out the bridge's stop timers: After answers a channel that receives once d has
