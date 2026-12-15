@@ -31,9 +31,10 @@ var _ = declareRoute(routeDecl{
 		"conversation artifacts have no document comments, asks, events or subscribers. Their document item " +
 		"routes under /api/v1/artifacts/{id}/ return 400 ARTIFACT_AGENT_OWNED. A session_id that is empty or " +
 		"holds /, ?, #, whitespace, a control character or a character that ends a reference in text " +
-		"(<>\"'`[]|) is 400 INVALID_SESSION_ID on every agent artifact route, for a caller that sees every " +
-		"row; a caller that does not gets the 404 of a conversation it may not read first, whatever the " +
-		"session_id's shape.",
+		"(<>\"'`[]|) is 400 INVALID_SESSION_ID on every agent artifact route. On this one, a caller that " +
+		"does not see every row gets the 404 of a conversation it may not read first, whatever the " +
+		"session_id's shape; every read of a conversation's files answers such a caller 403 " +
+		"RESTRICTED_MEMBER until a later slice holds its rows to that caller.",
 	Handler:    (*server).uploadAgentArtifact,
 	Successor:  successorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
 	WriteClass: scopeSession,
