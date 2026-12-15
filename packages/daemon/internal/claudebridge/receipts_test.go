@@ -652,3 +652,23 @@ func TestALineWhoseClientSawItsRowIsAnsweredAsTheRestartsReplay(t *testing.T) {
 		t.Fatalf("the restart did not replay the frame; the bridge logged:\n%s", r.log)
 	}
 }
+
+// A take's settled line goes out only once a sync of the transcript covers the take's row: where
+// the fsync of that row fails, the journal holds the take but no settled line reaches the client,
+// which holds the Send.
+func TestNoSettledLineReportsATakeWhoseRowsSyncFailed(t *testing.T) {
+	files, loss := &journalFiles{}, &powerLoss{failFirst: 1}
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile, cfg.syncTranscript = files.open, loss.sync
+	}, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,completed,result:other:1,gate:late,row,echo"))
+	r.stepEnds()
+	inbox.undecidedAnswer("send")
+	receipts := r.receiptClient("receipts")
+	receipts.noAnswer()
+	r.release("late")
+	r.waitFor("the late take", func() bool { return r.journalHolds(JournalTake, dispatchUUID) != nil })
+	r.logged("the native transcript could not be synced at")
+	receipts.noAnswer()
+}
