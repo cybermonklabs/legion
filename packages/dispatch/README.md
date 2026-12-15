@@ -758,9 +758,11 @@ The mark's request fields depend on how the run ends:
    can be pending: a refetch made after the result had its data is not that read, even while it is
    still out at the bound. A document read the result also waits on is never named.
 4. A measured Inbox open served by the cache or an untimed read names no request field. Untimed
-   reads include one already out before the press and a refetch of a cached list. A measured open
-   whose own read's first attempt answered with no timing ID also names no request field. It
-   never names another read's timing ID.
+   reads include one already out before the press and a refetch of a cached list. A read of the
+   thread that a document's view sent in the page's read of several records
+   (`GET /api/v1/reference-reads`), with no answer yet, never serves the open: the press takes it
+   back and sends the open's own read, timed. A measured open whose own read's first attempt
+   answered with no timing ID also names no request field. It never names another read's timing ID.
 5. An open that has not sent its mark stops without one when its query finally fails. This
    applies to a cached-list refetch, whether the thread's root is missing or the result already
    has its data. An open whose page is hidden or left before its result draws and before its

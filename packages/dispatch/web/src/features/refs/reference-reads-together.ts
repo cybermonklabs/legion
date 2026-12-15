@@ -197,8 +197,11 @@ export class ReadsTogether {
     this.#readSeveral = readSeveral;
   }
 
-  read(path: string, enables = false, refresh = false): Promise<unknown> {
+  /** Waits on `path`'s read, sent with the page's others. `signal` ends the wait: the promise
+   *  rejects with its reason, and a read that nothing waits on any more is not sent. */
+  read(path: string, enables = false, refresh = false, signal?: AbortSignal): Promise<unknown> {
     const { promise, reject, resolve } = Promise.withResolvers<unknown>();
+    const waiting: Waiting = { reject, resolve };
     const pending = this.#pending.get(path);
     if (pending === undefined) {
       this.#pending.set(path, {
@@ -206,18 +209,36 @@ export class ReadsTogether {
         length: readLength(path),
         path,
         refresh,
-        waiting: [{ reject, resolve }],
+        waiting: [waiting],
       });
     } else {
       pending.refresh ||= refresh;
-      pending.waiting.push({ reject, resolve });
+      pending.waiting.push(waiting);
     }
+    signal?.addEventListener(
+      "abort",
+      () => {
+        this.#withdraw(path, waiting);
+        reject(signal.reason);
+      },
+      { once: true }
+    );
     if (refresh) {
       this.#scheduleRefresh();
     } else {
       this.#schedule();
     }
     return promise;
+  }
+
+  /** Takes `waiting` off `path`'s read while that read waits to be sent, and the read itself once
+   *  nothing waits on it; a read already sent goes on as it went. */
+  #withdraw(path: string, waiting: Waiting): void {
+    const pending = this.#pending.get(path);
+    const index = pending?.waiting.indexOf(waiting) ?? -1;
+    if (pending === undefined || index === -1) return;
+    pending.waiting.splice(index, 1);
+    if (pending.waiting.length === 0) this.#pending.delete(path);
   }
 
   /** Lets the reads go: the page's provider has mounted (`PageReadTogether`, or `ReadTogether`'s

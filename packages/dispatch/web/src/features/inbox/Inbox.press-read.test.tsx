@@ -1,11 +1,13 @@
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import {
+  DISPATCH_TIMING_GET_ROUTES,
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, type QueryObserverOptions } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type ReactNode, useEffect } from "react";
 
 import { inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -22,7 +24,10 @@ import type { ElementPaint } from "../../lib/browser-timing-draws";
 import * as timings from "../../lib/browser-timings";
 import * as paint from "../../lib/inbox-open-paint";
 import { PRESS_LIMIT_MS } from "../../lib/timing-contract";
+import { getAskThread } from "../ask-body/ask-writes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { ReadTogether, useFirstWaveMounted } from "../refs/reference-reads-together";
+import { commentQuery, messageQuery, useReferenceQuery } from "../refs/reference-target";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
@@ -36,6 +41,7 @@ import {
   shortRow,
 } from "./inbox-page-fixture";
 import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
+import { useAskThreadRead } from "./useAskThreadRead";
 
 beforeAll(warmMarkdownRenderer);
 installInboxApiMocks();
@@ -224,7 +230,7 @@ function threadRead(row: ReadCase, refusals = 0) {
   return {
     reads,
     sent,
-    answer: async () => {
+    answer: async (drawn = () => screen.findByText(row.words)) => {
       await act(async () =>
         response.resolve(
           Response.json(row.answer, {
@@ -232,7 +238,7 @@ function threadRead(row: ReadCase, refusals = 0) {
           })
         )
       );
-      await screen.findByText(row.words);
+      await drawn();
     },
     refuse: async () => {
       await act(async () =>
@@ -676,6 +682,160 @@ test("a reader who leaves a pressed decision block's Reply row before its ask an
     client.clear();
   }
 });
+
+/** A decision block's footer in a document: it reads its ask's thread (`useAskThreadRead`). */
+function DecisionFooter({ id }: { id: string }): ReactNode {
+  useAskThreadRead({ ask: { id, issue_key: "CORE-7" }, getAskThread });
+  return null;
+}
+
+/** A document's link to a comment: it reads the comment (`useReferenceQuery`). */
+function CommentLink({ id }: { id: string }): ReactNode {
+  useReferenceQuery(commentQuery(id));
+  return null;
+}
+
+/** A document's link to an issue message: it reads the message (`useReferenceQuery`). */
+function MessageLink({ id }: { id: string }): ReactNode {
+  useReferenceQuery(messageQuery("CORE-1", id));
+  return null;
+}
+
+/** Hands the row what lets the document's first wave go (`useFirstWaveMounted`). */
+function FirstWave({ wave }: { wave: { letGo?: () => void } }): ReactNode {
+  const letGo = useFirstWaveMounted();
+  useEffect(() => {
+    wave.letGo = letGo;
+  }, [letGo, wave]);
+  return null;
+}
+
+/** The reads of a document drawn beside the list, gathered and held while its first wave mounts
+ *  (`ReadTogether`): `reader` reads there, beside a link to a comment no row opens. `letGo` lets
+ *  the first wave go, as the document does once those reads have mounted; each read of several
+ *  records the page then sends is recorded (`sent`), and none answers. `gone` waits, once the
+ *  page has unmounted, for the turn its reads send what they still hold (`ReadsTogether.close`),
+ *  so that request reaches this row's stub rather than the next row's or the network. */
+function documentReads(reader: ReactNode) {
+  const batched = spyOn(api, "getReferenceReads").mockImplementation(() => new Promise(() => {}));
+  restores.push(() => batched.mockRestore());
+  const wave: { letGo?: () => void } = {};
+  return {
+    beside: (
+      <ReadTogether>
+        {reader}
+        <CommentLink id="linked-comment" />
+        <FirstWave wave={wave} />
+      </ReadTogether>
+    ),
+    gone: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 0);
+      return promise;
+    },
+    letGo: () => act(() => wave.letGo?.()),
+    sent: () => batched.mock.calls.map(([reads]) => reads),
+  };
+}
+
+const gatheredCases = [
+  {
+    kind: "decision",
+    row: replyRow(root, {
+      ask_type: "decision",
+      issue: { key: "CORE-7", title: "Ship it" },
+      kind: "ask",
+      ref: `/issues/CORE-7/asks/${root}`,
+    }),
+    key: ["ask-thread", root],
+    path: `/asks/${root}`,
+    method: "getAsk" as const,
+    args: [root],
+    answer: askRead(
+      answeredAsk({
+        block_artifact: { id: "artifact-7", primary: true, slug: "spec" },
+        block_id: "ship_it",
+        id: root,
+        issue_key: "CORE-7",
+        options: [],
+      })
+    ),
+    words: "Which release path?",
+    // The column opens a decision in its document, not as an ask's card.
+    drawn: () => screen.findByRole("status", { name: "Opening the document" }),
+    reader: <DecisionFooter id={root} />,
+    route: DISPATCH_TIMING_GET_ROUTES.ask,
+  },
+  {
+    ...cases[0],
+    drawn: undefined,
+    reader: <CommentLink id={root} />,
+    route: DISPATCH_TIMING_GET_ROUTES.comment,
+  },
+  {
+    ...cases[2],
+    drawn: undefined,
+    reader: <MessageLink id={root} />,
+    route: DISPATCH_TIMING_GET_ROUTES.issueMessage,
+  },
+];
+
+// A document in the reading column reads its records through the page's reads, which hold them
+// while its first wave mounts: a decision block's footer reads its ask's thread there, and a link
+// reads the comment or the message it names. A press on that record's row sends the row's own read
+// at the press, timed for the open, rather than wait on the page's reads, which then go without it.
+for (const gathered of gatheredCases) {
+  test(`a pressed ${gathered.kind} whose own read waits in a document's held reads sends that read itself, timed, and the document's reads go without it`, async () => {
+    restores.push(movableReadingPaneWidth(1440).restore);
+    serve(gathered.row);
+    const visit = timedVisit();
+    const read = threadRead(gathered);
+    // A decision's column reads its block's readiness and, past the settle, its document: held.
+    const held = [
+      spyOn(api, "blockReadiness").mockImplementation(() => new Promise(() => {})),
+      spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {})),
+      spyOn(api, "getArtifactText").mockImplementation(() => new Promise(() => {})),
+    ];
+    restores.push(...held.map((mock) => () => mock.mockRestore()));
+    const page = documentReads(gathered.reader);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    const { unmount } = renderInbox("/?item=reply:not-opened", {
+      beside: page.beside,
+      client,
+      main: true,
+    });
+    try {
+      const id = `reply:${root}`;
+      await waitFor(() => expect(rowIds()).toContain(id));
+      expect(client.getQueryState(gathered.key)?.fetchStatus).toBe("fetching");
+      expect(page.sent()).toEqual([]);
+      expect(read.sent).toEqual([]);
+      press(shortRow(id));
+      const timing = visit.lastPress();
+      expect(read.sent.map((request) => request.beforeCommit)).toEqual([true]);
+      expect(read.reads[gathered.method]).toHaveBeenCalledWith(...gathered.args, timing);
+      expect(read.sent[0]?.headers.get(DISPATCH_TIMING_HEADER)).toBe("1");
+      expect(timing?.requestOut).toBe(gathered.route);
+      await read.answer(gathered.drawn);
+      expect(page.sent()).toEqual([]);
+      expect(timing?.answeredRequestStart).toBe(timing?.requestStartedAt);
+      expect(timing?.request?.fields).toMatchObject({
+        request_id: "9d33c3e5-8b1e-470f-8043-1fa5f1babc57",
+        request_route: gathered.route,
+      });
+      expect(client.getQueryData<object>(gathered.key)).toEqual(gathered.answer);
+      page.letGo();
+      await waitFor(() => expect(page.sent()).toEqual([["/api/v1/comments/linked-comment"]]));
+      expect(read.sent).toHaveLength(1);
+    } finally {
+      unmount();
+      client.clear();
+      await page.gone();
+    }
+  });
+}
 
 const approvalId = "pressed-approval";
 

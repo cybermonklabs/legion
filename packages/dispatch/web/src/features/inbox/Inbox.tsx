@@ -160,7 +160,12 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
-import { dropStaleRowRead, startInboxRowRead, useInboxOpenTiming } from "./inbox-open-timing";
+import {
+  cancelGatheredRowRead,
+  dropStaleRowRead,
+  startInboxRowRead,
+  useInboxOpenTiming,
+} from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
@@ -1967,7 +1972,10 @@ function InboxBody({
     paneRef
   );
   const startOpen = (id: string, event: Event | undefined) => {
-    if (id !== paneSelection.id) dropStaleRowRead(queryClient, byId.get(id));
+    if (id !== paneSelection.id) {
+      dropStaleRowRead(queryClient, byId.get(id));
+      cancelGatheredRowRead(queryClient, byId.get(id));
+    }
     const timing = startOpenTiming(id, event);
     if (id === paneSelection.id) return;
     const row = byId.get(id);

@@ -1,5 +1,6 @@
 import {
   type FetchStatus,
+  type Query,
   type QueryClient,
   type QueryFunctionContext,
   type QueryKey,
@@ -344,6 +345,10 @@ function singleRead(
   };
 }
 
+/** Each fetch whose read went to the page's reads (`readTogetherOptions`), by the fetch
+ *  (`Query.promise`, which all its attempts share), with what ends its latest attempt's wait. */
+const gatheredFetches = new WeakMap<Promise<unknown>, AbortController>();
+
 /**
  * `options` with its read sent through `together`, the reads of the page the query is drawn on,
  * where that page gathers them and the query names its single read (`singleRead`): the query keeps
@@ -386,7 +391,10 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
     ...options,
     ...freshness,
     queryFn: (context: QueryFunctionContext) => {
-      const own = context.client.getQueryState(context.queryKey);
+      const ownQuery = context.client
+        .getQueryCache()
+        .get(context.client.defaultQueryOptions({ queryKey: context.queryKey }).queryHash);
+      const own = ownQuery?.state;
       const refresh = own?.data !== undefined;
       const firstFetch =
         own !== undefined &&
@@ -412,10 +420,27 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
         if (sibling !== undefined) return sibling.state.data;
       }
       // The member is the single read's own body, the data the query's own function answers: the
-      // route answers it by that read's handler (`GET /api/v1/reference-reads`).
-      return together.read(read, enables, refresh);
+      // route answers it by that read's handler (`GET /api/v1/reference-reads`). The wait ends by
+      // a signal of its own (`cancelGatheredFetch`): reading TanStack's would have it cancel the
+      // fetch once the query's last view unmounts.
+      const ended = new AbortController();
+      if (ownQuery?.promise !== undefined) gatheredFetches.set(ownQuery.promise, ended);
+      return together.read(read, enables, refresh, ended.signal);
     },
   } as TOptions;
+}
+
+/** Cancels the fetch `query` waits on for its first data where that fetch's read went to the
+ *  page's reads (`readTogetherOptions`) and has not answered, and puts the query back as it stood
+ *  before it; the read is then not sent where nothing else waits on it there. A reader whose read
+ *  of the record must not wait on the page's - an Inbox open's (`cancelGatheredRowRead`) - then
+ *  sends its own. A fetch of a query that holds data, or one sent alone, is left as it is. */
+export function cancelGatheredFetch(query: Query | undefined): void {
+  const fetch = query?.promise;
+  const gathered = fetch === undefined ? undefined : gatheredFetches.get(fetch);
+  if (query === undefined || gathered === undefined || query.state.data !== undefined) return;
+  gathered.abort();
+  void query.cancel({ revert: true });
 }
 
 /**
