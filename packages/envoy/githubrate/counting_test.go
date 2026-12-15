@@ -271,7 +271,7 @@ func TestAnAnswerNamingAnotherResourceIsCountedUnderIt(t *testing.T) {
 		request.Header.Set("Authorization", "Bearer ghs_first")
 		if response, err := broken.Do(request); !errors.Is(err, refused) {
 			if response != nil {
-				response.Body.Close()
+				_ = response.Body.Close()
 			}
 			t.Fatalf("a call the transport refused answered %v, want its error", err)
 		}
