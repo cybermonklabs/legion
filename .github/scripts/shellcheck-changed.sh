@@ -43,7 +43,9 @@ fi
 image=$(sed -n 's/^const ShellCheckImage = "\([^"]*\)"$/\1/p' "$pin")
 [[ $image =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] || { echo "::error file=$pin::this check reads the ShellCheck image from the line const ShellCheckImage = \"ghcr.io/cybermonklabs/legion/ci@sha256:<digest>\" of this file, and found '$image'" >&2; exit 2; }
 
-# The ::error line escapes the file property's %, : and , as GitHub reads them.
+# The ::error line escapes the file property's %, : and , as GitHub reads them. Extended analysis
+# stays on although it is most of ShellCheck's time and memory: SC2218, an error, needs its control
+# flow (checkUseBeforeDefinition in ShellCheck 0.11.0's src/ShellCheck/Analytics.hs).
 # shellcheck disable=SC2016 # the container's sh expands these
 check='shellcheck --norc --severity=error --format=gcc -- "$1" || {
   s=$?
