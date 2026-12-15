@@ -82,7 +82,7 @@ test("Details still opens when its click returns @pr", async ({ page }) => {
   await expect(await openIssueDetails(page, fast)).toBeVisible();
 });
 
-// SLOW(>=2s): Its click holds the renderer past one 1 s probe window and `fast`'s 3 s probe, about 4 s.
+// SLOW(>=2s): Its click holds the renderer for 6 s, past one 1 s probe window and `fast`'s 3 s probe.
 test("Details reports the renderer stopped answering when its click wedges the page @pr", async ({
   page,
 }) => {
