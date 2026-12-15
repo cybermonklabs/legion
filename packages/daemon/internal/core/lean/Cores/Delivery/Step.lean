@@ -213,10 +213,12 @@ def St.launchOf (st : St) (agent : String) : Int64 :=
   | some f => f.launch
   | none => 0
 
-/-- `reachable`: a publish to the agent reaches a session that takes notices now. -/
+/-- `reachable`: a publish to the agent reaches a session that takes notices now: one the core saw
+come up, on the launch its facts name, ready, and not blocked. -/
 def St.reachable (st : St) (agent : String) : Bool :=
   match st.session agent with
-  | some x => x.known && x.up && x.launch == x.facts.launch && x.facts.ready && x.facts.recipient
+  | some x => x.known && x.up && x.launch == x.facts.launch && x.facts.ready && x.facts.recipient &&
+      x.facts.blocked == ""
   | none => false
 
 def St.needs (st : St) (agent id : String) : Bool := (st.sess agent).needs.contains id
@@ -231,9 +233,13 @@ def St.unneed (st : St) (n : Notice) : St :=
 what no agent owns. A notice routed there is never published or needed. -/
 def operator : String := "operator"
 
-/-- `controllerKey`: the project's controller, `operator` where no known session says Controller. -/
+/-- `controllerKey`: the project's controller; `operator` where no known session says Controller, or
+where the controller itself is blocked: a blocked controller takes no notice, so a notice routed to
+it would be published and cancelled again in every dispatch round. -/
 def St.controllerKey (st : St) : String :=
-  ((st.s.sessions.find? fun x => x.known && x.facts.controller).map (·.agent)).getD operator
+  match st.s.sessions.find? fun x => x.known && x.facts.controller with
+  | some x => if x.facts.blocked != "" then operator else x.agent
+  | none => operator
 
 /-- `route`: where a notice to `to` goes: operator for a notice to operator; the controller where
 `to` is blocked or unknown; else the first of `to` and its owners that takes notices, else the

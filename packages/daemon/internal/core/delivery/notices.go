@@ -192,10 +192,15 @@ func (st *stepping) route(to string) string {
 	return st.controllerKey()
 }
 
-// controllerKey is the project's controller agent, operator where no known session says Controller.
+// controllerKey is the project's controller agent; operator where no known session says
+// Controller, or where the controller itself is blocked: a blocked controller takes no notice, so
+// a notice routed to it would be published and cancelled again in every dispatch round.
 func (st *stepping) controllerKey() string {
 	for _, sess := range st.s.Sessions {
 		if sess.Known && sess.Facts.Controller {
+			if sess.Facts.Blocked != "" {
+				return operator
+			}
 			return sess.Agent
 		}
 	}
@@ -226,14 +231,15 @@ func (st *stepping) launchOf(agent string) int64 {
 }
 
 // reachable says whether a publish to agent reaches a session that takes notices now: one the core
-// saw come up, on the launch its facts name, ready.
+// saw come up, on the launch its facts name, ready, and not blocked.
 func (st *stepping) reachable(agent string) bool {
 	si, ok := st.session(agent)
 	if !ok {
 		return false
 	}
 	sess := st.s.Sessions[si]
-	return sess.Known && sess.Up && sess.Launch == sess.Facts.Launch && sess.Facts.Ready && sess.Facts.Recipient
+	return sess.Known && sess.Up && sess.Launch == sess.Facts.Launch && sess.Facts.Ready && sess.Facts.Recipient &&
+		sess.Facts.Blocked == ""
 }
 
 // needs says whether the sessions core was told that agent's session is needed for the notice id.
