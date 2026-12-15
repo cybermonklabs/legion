@@ -193,9 +193,10 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 // file, also where GIT_CONFIG names a file without it, which git's push does not read, or in the
 // command line's scope, from `git -c` (GIT_CONFIG_PARAMETERS) or a GIT_CONFIG_COUNT block, a remote
 // a/b whose name holds '/' after its first character included, the remote .vcs, whose helper git
-// also reads from remote..vcs, and an empty value, in the file or from `git -c`, which runs the
-// helper git-remote-. A read of the push's configuration that fails refuses the push as a setup
-// failure.
+// also reads from remote..vcs, with hg read last after ext in either order of its two keys, an
+// empty value, in the file or from `git -c`, which runs the helper git-remote-, and the empty name
+// over HTTP, which takes no helper from remote..vcs, the .vcs remote's key. A read of the push's
+// configuration that fails refuses the push as a setup failure.
 func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 	repo := t.TempDir()
 	git := fixturegit.Isolated(t, t.TempDir())
@@ -250,7 +251,10 @@ func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 		{remote: "a/b", url: local},
 		{remote: ".vcs", url: local},
 		{remote: ".vcs", url: local, env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_PARAMETERS='remote..vcs.vcs'='ext'"}, sends: true},
+		{remote: ".vcs", url: local, env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=remote..vcs.vcs", "GIT_CONFIG_VALUE_0=ext", "GIT_CONFIG_KEY_1=remote..vcs", "GIT_CONFIG_VALUE_1=hg"}},
+		{remote: ".vcs", url: local, env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=remote..vcs", "GIT_CONFIG_VALUE_0=ext", "GIT_CONFIG_KEY_1=remote..vcs.vcs", "GIT_CONFIG_VALUE_1=hg"}},
 		{remote: "empty", url: local},
+		{remote: "", url: "https://host.example.invalid/o/r.git", env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_PARAMETERS='remote..vcs'='ext'"}},
 		{remote: "origin", url: local, env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_PARAMETERS='remote.origin.vcs'=''"}},
 		{remote: "hg", url: "/srv/r", env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG=" + os.DevNull}},
 		{remote: "origin", url: local, env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_PARAMETERS='remote.origin.vcs'='hg'"}},
@@ -288,7 +292,7 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 	req := push
 	req.Remote, req.URL = "origin", local
 	if failed := setupFailure(t, guard.RecheckPushRefs(bound(t), req)); failed.Why != "the remote's helper could not be read" || failed.Err == nil {
-		t.Errorf("a reread whose read of remote.origin.vcs fails: got %v, want the setup failure that says so, with git's error", failed)
+		t.Errorf("a reread whose read of the push's configuration fails: got %v, want the setup failure that says so, with git's error", failed)
 	}
 }
 

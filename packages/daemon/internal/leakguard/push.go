@@ -286,12 +286,13 @@ func (g *Guard) pushSourcePrefix(ctx context.Context, req PushRequest) (string, 
 // --list` listing (Guard.pushConfiguration), and whether it names one: the value of the last of
 // its keys, as git's last value wins, an empty value included, which runs the helper git-remote-.
 // Its key is remote.<name>.vcs, and the name .vcs also takes remote..vcs, since remote.c's
-// make_remote reads that key's empty name as the rest of the key. A name with a newline matches
-// no key, as no key can hold one.
+// make_remote reads that key's empty name as the rest of the key; so the empty name, which
+// `git push ""` gives the hook where an insteadOf "" lends it a URL, takes none. A name with a
+// newline matches no key, as no key can hold one.
 func remoteHelper(config, name string) (helper string, named bool) {
 	for entry := range strings.SplitSeq(config, "\x00") {
 		key, value, _ := strings.Cut(entry, "\n")
-		if key == "remote."+name+".vcs" || name == ".vcs" && key == "remote..vcs" {
+		if name != "" && key == "remote."+name+".vcs" || name == ".vcs" && key == "remote..vcs" {
 			helper, named = value, true
 		}
 	}
