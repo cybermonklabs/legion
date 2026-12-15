@@ -1053,6 +1053,8 @@ writer_call="--bazelrc=\$temp/runtime.bazelrc run --config=ci //tools/bazelci/cm
 # whose BEP is the captured <shape> and whose exit status is <exit>, then its attribute step, with
 # its GITHUB_OUTPUT in $temp/output.
 attributed() {
+  # A shape the harness's data does not hold would read as a run that left no BEP.
+  [ -f "$shapes/$2/bep.json" ] || { echo "ci-leg.test.sh: no captured shape $shapes/$2/bep.json" >&2; exit 1; }
   select_leg test-arm64 1 '["//:fail_test"]' '[]' ".route = \"$1\""
   leg validate test-arm64 1
   leg service test-arm64 1

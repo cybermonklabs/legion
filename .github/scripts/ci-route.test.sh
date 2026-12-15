@@ -993,8 +993,14 @@ class EmptyLegs(unittest.TestCase):
                     graph = job == "test-arm64" and leg == 1
                     self.assertEqual([step.get("name") or step.get("uses") for step in ran
                                       if not leg_own(step) and not (graph and graph_step(step))], [])
+                    # The failed-target upload runs only when the leg's writer wrote a file, which it
+                    # never does for an empty part; every other step of the leg's own runs.
+                    kept = [step for step in steps if "steps.attribute.outputs.written" in str(step.get("if", ""))]
+                    self.assertEqual([step.get("name") for step in kept], ["Keep this leg's failed targets for the merge bot"])
+                    self.assertEqual([step.get("name") for step in kept if step in ran], [])
                     owed = [step for step in steps
-                            if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))]
+                            if leg_own(step) and step not in kept
+                            and "github.event_name == 'schedule'" not in str(step.get("if", ""))]
                     self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
                     self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
 

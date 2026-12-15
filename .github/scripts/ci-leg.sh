@@ -176,7 +176,7 @@
 #             --artifacts leg/daily, its status in leg/daily/status and its output in
 #             leg/daily/comparison.txt. It runs after a failed ordinary run too, so the pair is kept.
 #   attribute The merge bot's evidence of the leg's failure, after the ordinary run's evidence. On
-#             the group route (a merge group, the train and the merge bot's dispatch), where the
+#             the group route (a merge group, the train and the merge bot's runs), where the
 #             ordinary run exited other than 0 or a test summary of its BEP is not PASSED (FLAKY
 #             among them, as the verdict fails it), it runs `bazel run
 #             //tools/bazelci/cmd/failed-targets` over leg/ordinary, which writes
