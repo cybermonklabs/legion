@@ -38,6 +38,7 @@ go_library(
         "observed.go",
         "outbox.go",
         "outbox_cap_prompt.go",
+        "outbox_core_outage.go",
         "outbox_task_copy_remove.go",
         "outbox_task_pull_requests_close.go",
         "outbox_wait_due.go",
