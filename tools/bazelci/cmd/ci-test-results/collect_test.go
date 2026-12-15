@@ -687,3 +687,34 @@ func TestAFailedJobReadsOnlyTheArtifactsItCanHaveUploaded(t *testing.T) {
 		t.Errorf("requests %v: want no download of an artifact created outside the failed job", f.requests)
 	}
 }
+
+func TestAFailedLegJobReadsOnlyItsLegsArtifacts(t *testing.T) {
+	t.Parallel()
+	f := newFakeGitHub()
+	at := windowEnd.Add(-5 * time.Hour)
+	f.commits = []map[string]any{}
+	stamp := func(minutes int) string {
+		return at.Add(time.Duration(minutes) * time.Minute).UTC().Format(time.RFC3339)
+	}
+	// envoy-go's legs 2 and 4 ran at the same time; leg 4 failed.
+	f.run(130, "workflow_dispatch", "scratch", strings.Repeat("d", 40), "", "completed", "failure", at, false)
+	f.jobs[130] = []map[string]any{
+		{"id": 1, "name": "envoy-go / envoy-go (leg 4)", "conclusion": "failure", "started_at": stamp(0), "completed_at": stamp(10)},
+		{"id": 2, "name": "envoy-go / envoy-go (leg 2)", "conclusion": "success", "started_at": stamp(0), "completed_at": stamp(10)},
+	}
+	for id, name := range map[int64]string{1301: "bazel-bep-envoy-go-alone-4", 1302: "bazel-bep-envoy-go-alone-2", 1303: "bazel-bep-envoy-go-race-store-4"} {
+		f.artifact(t, id, 130, name, "", "failure")
+		f.artifacts[130][len(f.artifacts[130])-1]["created_at"] = stamp(5)
+	}
+	client := f.serve(t)
+	file := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 1})
+	var read []int64
+	for _, inv := range file.Invocations {
+		read = append(read, inv.Artifact)
+	}
+	slices.Sort(read)
+	// 1303 is leg 4 of a longer caller's name: read, since the name cannot say whose it is.
+	if want := []int64{1301, 1303}; !slices.Equal(slices.Compact(read), want) {
+		t.Errorf("artifacts read %v, want %v: leg 4's, not leg 2's", read, want)
+	}
+}

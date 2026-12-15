@@ -121,28 +121,40 @@ func TestReadLiveCatalog(t *testing.T) {
 
 func TestReadRefusesSourcesTheWorkflowsDoNotRun(t *testing.T) {
 	const catalog = ".github/ci/configurations.json"
+	const daemonGo = ".github/workflows/ci-job-daemon-go.yaml"
+	legNamed := [3]string{daemonGo, "name: daemon-go (share ${{ matrix.leg }})", "name: daemon-go (leg ${{ matrix.leg }})"}
 	for _, tc := range []struct {
-		name string
-		edit [3]string
-		want string
+		name  string
+		edits [][3]string
+		want  string
 	}{
-		{"caller does not call the executor workflow", [3]string{catalog, "contracts/contracts", "envoy-client/contracts"},
+		{"caller does not call the executor workflow", [][3]string{{catalog, "contracts/contracts", "envoy-client/contracts"}},
 			`ci.yaml has no job envoy-client that calls .github/workflows/ci-job-contracts.yaml`},
-		{"no executor group names the source", [3]string{catalog, "envoy-smoke/pulumi-host", "envoy-smoke/pulumi-hst"},
+		{"no executor group names the source", [][3]string{{catalog, "envoy-smoke/pulumi-host", "envoy-smoke/pulumi-hst"}},
 			`configuration "envoy-smoke-pulumi-host": pattern source "envoy-smoke/pulumi-hst": executor job envoy-smoke of .github/workflows/ci-job-envoy-smoke.yaml names it in no CONFIGURED_GROUP or BAZEL_UNIT entry`},
-		{"literal test step unit is no source", [3]string{".github/workflows/ci-job-contracts.yaml", "unit: contracts\n", "unit: contract\n"},
+		{"literal test step unit is no source", [][3]string{{".github/workflows/ci-job-contracts.yaml", "unit: contracts\n", "unit: contract\n"}},
 			`.github/workflows/ci-job-contracts.yaml: job contracts: bazel-test source contracts/contract (job "contracts") is no pattern set's from`},
-		{"caller-supplied test step unit is no source", [3]string{".github/workflows/dispatch-browser.yaml", "unit: visual\n", "unit: visuals\n"},
+		{"caller-supplied test step unit is no source", [][3]string{{".github/workflows/dispatch-browser.yaml", "unit: visual\n", "unit: visuals\n"}},
 			`.github/workflows/dispatch-browser.yaml: job visual: bazel-test source dispatch-browser/visuals or dispatch-browser-pr/visuals (job "${{ inputs.job }}") is no pattern set's from`},
+		// The daily reading takes a job named "(leg N)" to upload only leg N's artifacts.
+		{"a job named for its leg uploads under another leg", [][3]string{legNamed, {daemonGo, "unit: legs\n          leg: ${{ matrix.leg }}\n", "unit: legs\n          leg: 1\n"}},
+			`.github/workflows/ci-job-daemon-go.yaml: job daemon-go-legs: named for its leg, but a bazel-test step passes leg "1", not ${{ matrix.leg }}`},
+		{"a job names a leg that is not its matrix leg", [][3]string{{daemonGo, "name: daemon-go (share ${{ matrix.leg }})", "name: daemon-go (leg 3)"}},
+			`.github/workflows/ci-job-daemon-go.yaml: job daemon-go-legs: name "daemon-go (leg 3)" names a leg but does not end "(leg ${{ matrix.leg }})"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path, workflow := liveCopy(t, tc.edit)
+			path, workflow := liveCopy(t, tc.edits...)
 			_, err := Read(path, workflow)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Read error = %v, want one containing %q", err, tc.want)
 			}
 			t.Log(err)
 		})
+	}
+	// The control: the same job named for its leg, passing its matrix leg, is read.
+	path, workflow := liveCopy(t, legNamed)
+	if _, err := Read(path, workflow); err != nil {
+		t.Errorf("a job named for its leg that passes leg ${{ matrix.leg }}: %v", err)
 	}
 }
 

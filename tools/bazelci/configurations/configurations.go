@@ -119,6 +119,13 @@ var groupKey = regexp.MustCompile(`^(CONFIGURED_GROUP|BAZEL_UNIT)(_[1-9][0-9]*)?
 const testAction = "./.github/actions/bazel-test"
 const callerJob = "${{ inputs.job }}"
 
+// legName ends the name of a job each of whose runs is one leg of its matrix, and matrixLeg is
+// that leg (checkTestSteps).
+const (
+	legName   = "(leg ${{ matrix.leg }})"
+	matrixLeg = "${{ matrix.leg }}"
+)
+
 // Read refuses missing, malformed and unexecutable catalogs. workflowPath is the checkout's
 // ci.yaml; every configuration's own executor supplies the job and deadline to resolve.
 // A pattern source the workflows do not run is refused too: the plan would admit a unit no job
@@ -235,22 +242,39 @@ func Read(path, workflowPath string) (*File, error) {
 // admits it, so the step would skip. A reusable workflow's ${{ inputs.job }} stands for the with.job
 // of each ci.yaml job that calls it (callers). The workflow's own conditions choose which caller
 // runs which unit, so one caller's source suffices.
+//
+// It also refuses a job named for a leg whose bazel-test steps upload under another leg: the daily
+// reading of the flaky-test record reads, of a failed job named "... (leg N)", only the bazel-bep
+// artifacts of leg N (ci-test-results collect), so such a job must be named
+// "... (leg ${{ matrix.leg }})" and pass leg: ${{ matrix.leg }} to each bazel-test step.
 func checkTestSteps(workflow string, jobs map[string]yaml.Node, callers []string, sources map[string]bool) error {
 	for _, id := range slices.Sorted(maps.Keys(jobs)) {
 		node := jobs[id]
 		var job struct {
+			Name  string `yaml:"name"`
 			Steps []struct {
 				Uses string `yaml:"uses"`
 				With struct {
 					Job  string `yaml:"job"`
 					Unit string `yaml:"unit"`
+					Leg  string `yaml:"leg"`
 				} `yaml:"with"`
 			} `yaml:"steps"`
 		}
 		if err := node.Decode(&job); err != nil {
 			return fmt.Errorf("%s: job %s: %w", workflow, id, err)
 		}
+		legNamed := strings.HasSuffix(job.Name, legName)
+		if !legNamed && strings.Contains(job.Name, "(leg ") {
+			return fmt.Errorf("%s: job %s: name %q names a leg but does not end %q", workflow, id, job.Name, legName)
+		}
 		for _, step := range job.Steps {
+			if step.Uses != testAction {
+				continue
+			}
+			if legNamed && step.With.Leg != matrixLeg {
+				return fmt.Errorf("%s: job %s: named for its leg, but a bazel-test step passes leg %q, not %s", workflow, id, step.With.Leg, matrixLeg)
+			}
 			if step.Uses != testAction {
 				continue
 			}

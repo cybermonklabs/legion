@@ -35,6 +35,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -223,6 +224,11 @@ func collectCommand(ctx context.Context, args []string) (int, error) {
 	fmt.Printf("collect: %s to %s, %d runs read, %d invocations, %d unread, %d skipped, %d unreadable, %d foreign, %d pending; complete %v. %.0f s: %d API calls, %d artifacts of %.0f MiB downloaded in %.0f s and read in %.0f s (each summed over %d workers)\n",
 		file.From.Format(time.RFC3339), file.Through.Format(time.RFC3339), len(file.Runs), len(file.Invocations), len(file.Unread), len(file.Skipped), len(file.Unreadable), len(file.Foreign), len(file.Pending), file.Complete,
 		c.Seconds, c.APICalls, c.Artifacts, float64(c.DownloadedBytes)/(1<<20), c.DownloadSeconds, c.ReadSeconds, *workers)
+	byEndpoint := make([]string, 0, len(c.CallsByEndpoint))
+	for _, name := range slices.Sorted(maps.Keys(c.CallsByEndpoint)) {
+		byEndpoint = append(byEndpoint, fmt.Sprintf("%s %d", name, c.CallsByEndpoint[name]))
+	}
+	fmt.Printf("collect: API calls by endpoint: %s\n", strings.Join(byEndpoint, ", "))
 	if c.Left != "" {
 		fmt.Printf("collect: %s; read %d of %d runs; the rest at the next run\n", c.Left, len(file.Runs), c.Runs)
 	}
@@ -262,12 +268,14 @@ func intervalEnd(flag string, now time.Time) (time.Time, error) {
 // collectCost is what a reading spent, so that a slow one says where its time went. The download
 // and read times are summed over the workers that ran at once.
 type collectCost struct {
-	Seconds         float64 `json:"seconds"`
-	APICalls        int     `json:"api_calls"`
-	Artifacts       int     `json:"artifacts"`
-	DownloadedBytes int64   `json:"downloaded_bytes"`
-	DownloadSeconds float64 `json:"download_seconds"`
-	ReadSeconds     float64 `json:"read_seconds"`
+	Seconds  float64 `json:"seconds"`
+	APICalls int     `json:"api_calls"`
+	// CallsByEndpoint splits APICalls by the endpoint each call went to (github.endpoints).
+	CallsByEndpoint map[string]int `json:"calls_by_endpoint"`
+	Artifacts       int            `json:"artifacts"`
+	DownloadedBytes int64          `json:"downloaded_bytes"`
+	DownloadSeconds float64        `json:"download_seconds"`
+	ReadSeconds     float64        `json:"read_seconds"`
 	// Runs counts the completed runs the reading had to read; Left is why it left the first of
 	// those it did not read to the next reading, "" where it read them all.
 	Runs int    `json:"runs"`
@@ -414,6 +422,7 @@ func collect(ctx context.Context, client *gh.Client, o collectOptions, now func(
 	file.Cost = spent.cost
 	file.Cost.Seconds = file.CollectedAt.Sub(start).Seconds()
 	file.Cost.APICalls = client.Calls()
+	file.Cost.CallsByEndpoint = client.CallsByEndpoint()
 	return file, nil
 }
 
@@ -454,8 +463,7 @@ func readRun(ctx context.Context, client *gh.Client, tested *testedCommits, spen
 		for _, j := range jobs {
 			if j.Conclusion == "failure" || j.Conclusion == "timed_out" {
 				r.facts.FailedJobs = append(r.facts.FailedJobs, j.Name)
-				caller, _, _ := strings.Cut(j.Name, " / ")
-				failedJobs = append(failedJobs, failedJob{prefix: "bazel-bep-" + caller + "-", started: j.StartedAt, completed: j.CompletedAt})
+				failedJobs = append(failedJobs, newFailedJob(j))
 			}
 		}
 		if len(failedJobs) > 0 {
@@ -513,22 +521,42 @@ func readRun(ctx context.Context, client *gh.Client, tested *testedCommits, spen
 // failedJob is a failed job of a run read for its failed jobs, and what picks its artifacts.
 type failedJob struct {
 	prefix             string
+	leg                string
 	started, completed time.Time
+}
+
+// legJob is a job's name that names its leg, as ".github/ci/configurations.json"'s catalog check
+// holds a job named "(leg ${{ matrix.leg }})" to upload only that leg's artifacts.
+var legJob = regexp.MustCompile(`\(leg ([0-9]+)\)$`)
+
+// newFailedJob is what picks the artifacts of the failed job j.
+func newFailedJob(j gh.Job) failedJob {
+	caller, _, _ := strings.Cut(j.Name, " / ")
+	f := failedJob{prefix: "bazel-bep-" + caller + "-", started: j.StartedAt, completed: j.CompletedAt}
+	if m := legJob.FindStringSubmatch(j.Name); m != nil {
+		f.leg = m[1]
+	}
+	return f
 }
 
 // artifactSlack bounds how far an artifact's creation time can fall outside the job that uploaded
 // it, for the seconds GitHub's timestamps round to.
 const artifactSlack = time.Minute
 
-// uploaded says the job can have uploaded the artifact: a bazel-bep artifact is named for the
-// caller of the job that uploads it (bazel-bep-<caller>-<unit>-<leg>), and is created while that
-// job runs. A job's name gives its caller but not its units, and a caller's prefix can also start
-// another caller's names (dispatch-browser- and dispatch-browser-pr-), so the prefix alone reads
-// every unit and leg of the caller and of each longer caller; the job's own time keeps the
-// artifacts it can have uploaded. Both rules read more, never less: a job with no recorded time
-// keeps every artifact its prefix names.
+// uploaded says the job can have uploaded the artifact. A bazel-bep artifact is named for the
+// caller, unit and leg of the job that uploads it (bazel-bep-<caller>-<unit>-<leg>), and is
+// created while that job runs. A job's name gives its caller but not its units, and a caller's
+// prefix can also start another caller's names (dispatch-browser- and dispatch-browser-pr-), so
+// the prefix alone names every unit and leg of the caller and of each longer caller. The job's own
+// time keeps the artifacts it can have uploaded, and a job named for its leg keeps that leg's:
+// the catalog check (configurations.checkTestSteps) holds each such job's bazel-test steps to its
+// leg. Every rule reads more, never less: a job with no recorded time keeps every artifact its
+// prefix and leg name.
 func (j failedJob) uploaded(a gh.Artifact) bool {
 	if !strings.HasPrefix(a.Name, j.prefix) {
+		return false
+	}
+	if j.leg != "" && !strings.HasSuffix(a.Name, "-"+j.leg) {
 		return false
 	}
 	if j.started.IsZero() || j.completed.IsZero() || a.CreatedAt.IsZero() {

@@ -52,7 +52,8 @@ Each reading continues the last one on `main` (`collect --continue`): it lists t
 
 A `bazel-bep-*` artifact is named for its job's caller, unit and leg, and a job's name gives only its caller, whose prefix can also start another caller's names (`dispatch-browser-` and `dispatch-browser-pr-`).
 So a failed job's artifacts are those its caller's prefix names that were created while the job ran, give or take a minute; a job with no recorded time keeps every artifact its prefix names.
-Both rules read more, never less.
+A job named for its leg, `(leg N)`, keeps only leg N's artifacts: the catalog's check (`tools/bazelci/configurations`) refuses a job named `(leg ${{ matrix.leg }})` whose bazel-test steps pass another leg, and a job named for a leg in any other form.
+Every rule reads more, never less.
 A failed job with no artifact ran no Bazel test invocation, such as `ci-ok` or a lint, and holds no result to read.
 
 A run of a pull request tests the merge of its head into its base, which GitHub checks out, not its head: collect learns that merge commit from the commit the run's reusable workflows were called at, holds the run's invocations to it, and reads its tree alone to say whether the run tested a tree of `main` and so is read whole.
