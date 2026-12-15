@@ -148,7 +148,7 @@ func (b *bridge) publishReceipts() {
 	unread := false
 	var owed []JournalReceipt
 	for _, r := range b.journal.Receipts() {
-		if r.Of == JournalAckSettled {
+		if false {
 			if synced, found, _ := b.rows.rowSync(r.Attempt.UUID); !synced {
 				unread = unread || !found
 				continue
