@@ -220,11 +220,22 @@ machine's CPU count, so the harness that starts it (`packages/pi-shared/test/omp
 `ompEnv`) sets each pool to four, the size CI's runners give it: one such omp held 269 threads
 on a 64-CPU machine and holds 40 with the pools set.
 
-pi-legion's local `test:main` script uses `test-timings.json` to start the slowest files first.
-The pi-legion CI lane runs separate Bazel actions for its test files. Its
-`bazel-bep-pi-legion-pi-legion-1` artifact contains each action's `test.xml` under
-`testlogs/packages/pi-legion/<target>/`. Use those reports to update the timing entries when a
-file's duration changes substantially; add the durations of a file's actions when it is split.
+pi-legion's `test:main` script, the first command of its `test` script, also names
+`--timings=test-timings.json`, each test file's duration on CI's runner, so that its four workers
+start the slowest files first. Without it Bun hands the
+files out in its own order, and the step lasted as long as the worker that drew a long file last:
+in five runs of 2026-11-27 that gave Bun no durations, the 224 s
+`legion-stall-watchdog-omp.test.ts` started 142 s to 298 s into the step and ended it each time
+(probe run 46049571159). A file the timings do not name still
+runs; the order changes how long the step takes, never what runs. Refresh the file when a file's
+duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=<copy> --update-timings`
+writes each file's duration into the copy. The normal pi-legion CI lane's
+`//packages/pi-legion:bun_test` target adds `--update-timings` to its existing `test:main` run;
+it still uses four workers and the committed map as input, with no second suite invocation.
+The lane's `bazel-bep-pi-legion-pi-legion-1` artifact retains the generated map at
+`testlogs/packages/pi-legion/bun_test/test.outputs/test-timings.json`.
+Treat that map as evidence: update only the committed entries that need a refresh, not unrelated
+measurement noise.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
 environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of

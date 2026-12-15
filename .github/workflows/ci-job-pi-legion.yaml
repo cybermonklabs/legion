@@ -13,8 +13,12 @@ name: CI job pi-legion
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
 #
-# pi-legion-build typechecks the plugin and packs it as the release does.
-# pi-legion runs the plugin's test suite in Bazel test actions, one per file.
+# The two are the halves of what was one job, and each runs every one of its steps wherever it
+# runs. pi-legion-build typechecks the plugin and packs it as the release does, which a pull
+# request runs. pi-legion runs the plugin's test suite, a slow suite.
+# .github/ci/pull-request-held-back.json holds that caller on pull requests while its build
+# sibling remains eligible. Merge groups request both eligible populations; no label enables
+# a held pull-request producer.
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -65,14 +69,52 @@ jobs:
     name: pi-legion-share
     if: inputs.job == 'pi-legion'
     runs-on: ubuntu-24.04
-    # The test actions share this job's NATS and Postgres. test:score retains its own guard.
+    # The budget, added up part by part from slow runs of this job rather than copied from another
+    # job, but for the one part that says otherwise, includes the typecheck and pack that
+    # pi-legion-build runs: the job's set-up with the NATS service started and the checkout (15 s),
+    # setup-bun (2), install-jj (3), install-omp (6), setup-go and the go-daemon cache restore (26),
+    # the module cache's chmod and the go-envoy-test cache restore (22, from that family's slowest
+    # restores on this runner in other jobs, until this job's runs time it:
+    # .github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon),
+    # the workspace install and contracts' build (14), the lint and the typecheck (16), an allowance
+    # for the test step (520: its two commands, below), the pack, the upload and the ci-ok report (4), the post
+    # steps with the containers stopped (5), and the seconds the job's own clock holds over the
+    # sum of its steps (5). That is 638 s, 10 m 38 s, with the typecheck and the pack. It is no
+    # ceiling: the longest pi-legion job of the record that package.json's test:score note names
+    # (each job that concluded success and started from 2026-11-27T20:47Z to 2026-12-02T09:03Z)
+    # took 1 085 s (run 46835106710, job 143301957264), its bun install 529 s, and that note
+    # sizes that command's guard inside 40 minutes less that run and the 20 s that command adds.
+    # Not in that sum, and not yet timed in this job: the Postgres service, which the set-up starts
+    # beside the NATS one and waits healthy for, and its read-back and connection check, the two
+    # steps after the cache restore; and the four open-records cases of
+    # extensions/controller-start-omp-records.test.ts and controller-start-omp-handover.test.ts that
+    # the service lets run, each on a real Dispatch server built from this tree
+    # (LEGION_E2E_DISPATCH_STACK on the test step). The four are in two files, so they run in at
+    # most two of the four workers below and lengthen the step only where one becomes the slowest.
+    # The test step's first command, the package's `test:main` script, runs the package's files but
+    # score.test.ts in four workers (`bun test --parallel=4 --timings=test-timings.json`; README.md,
+    # "Development", says why the count is fixed and why the slowest files start first), one per
+    # CPU of this runner, so it lasts as long as its slowest worker. The 500 s allowance is over
+    # the 442 s of the earlier single Test pi-legion command, the step's one `bun test` run before
+    # it split into these two commands (run 46871977679, job 143429515410).
+    # Run one after another, the files took a median 774 s on 2026-11-22. The step's second
+    # command, `test:score`, runs score.test.ts alone, which gives the other 20: in main's
+    # merge-group runs 45723571545, 45721434343 and 45721301880 the file took at most 20 s inside
+    # the single `--parallel` run of main's test step, which had no second command.
+    # A job its own limit cuts off reports `cancelled`, which ci-ok fails, and 10 did that to
+    # the merge groups of 2026-11-08T23:22Z and 2026-11-09T00:53Z with every step of the job
+    # concluded `success`, when the files still ran one after another under a 10-minute limit.
+    # 40 minutes leaves test:score's guard its room (package.json's test:score note).
+    # Every figure here is a cold-Bun one: off main the setup-bun wrapper passes no-cache, so a
+    # pull request's run and a merge group's both download the 34 MB release asset rather than
+    # restore it, and that download is the 2 s above.
     timeout-minutes: 40
     env:
       JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The nats service below; the test macros give it to the job's external tests.
       LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
       CONFIGURED_GROUP: pi-legion/pi-legion
-    # The NATS server the Envoy role claim of extensions/controller-start-omp.test.ts's controller
+    # The NATS server the Envoy role claim of extensions/controller-start-omp*.test.ts's controller
     # needs (LEGION_TEST_NATS_URL above), on the copy of nats:2.15.1 the pi-envoy job's service
     # runs.
     services:
@@ -80,7 +122,9 @@ jobs:
         # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
         image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
         ports: ["4222:4222"]
-      # PostgreSQL for the controller-start open-records cases.
+      # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml): the
+      # PostgreSQL the Dispatch server of the controller-start-omp open-records cases makes its
+      # database on (DISPATCH_TEST_DATABASE_URL on the test step).
       postgres:
         image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         env:
@@ -101,7 +145,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/install-jj
-      # extensions/legion-phase-stall-omp.test.ts and controller-start-omp.test.ts run the pinned
+      # extensions/legion-phase-stall-omp.test.ts and controller-start-omp*.test.ts run the pinned
       # Oh My Pi against stand-ins (packages/pi-shared/test/omp-harness.ts) and refuse on GitHub
       # Actions without one. The pin is read from .omp-pin, the repository's one copy of it
       # (.github/actions/install-omp).
@@ -134,8 +178,9 @@ jobs:
       # why: .github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon
       - name: Make the module cache writable for the go-envoy-test restore
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      # go-envoy-test, second, after go-daemon: tests still build the Envoy module with host Go,
-      # including the Dispatch server of the controller-start open-records cases.
+      # go-envoy-test, second, after go-daemon and the step above, for the suite's builds of the
+      # envoy module: the Dispatch server of the controller-start-omp open-records cases.
+      # controller-p0-run.test.ts's rig batches run programs Bazel builds instead.
       # why: .github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -144,7 +189,8 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # Read back the Postgres service's settings before Bazel runs the suite.
+      # Read back the settings of the Postgres service used by the controller-start-omp
+      # open-records cases' real Dispatch before Bazel runs the suite.
       - name: Read the service's settings back
         timeout-minutes: 2
         env:
@@ -165,8 +211,10 @@ jobs:
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           # The suite's `go run` is the host go outside the sandbox: it reads the caches restored above.
           export-go-env: 'true'
-      # The contracts build and plugin tests use Bazel's Bun and install. The test:main files run
-      # in separate actions; test:score remains a separate action.
+      # The contracts build and the plugin's test suite, on Bazel's own Bun and install: the two
+      # commands of the package's `test` script are a lane each, and each holds the script to the
+      # two first: `test:main` (its four workers, the target's cpu:4) and `test:score`
+      # (score.test.ts alone).
       - name: Run the reached pi-legion targets with Bazel
         env:
           LEGION_E2E_DISPATCH_STACK: "1"

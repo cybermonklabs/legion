@@ -9,13 +9,12 @@ step rests on. A value's own arithmetic stays beside the value.
 pi-legion restores go-envoy-test and saves nothing, as the two-builds jobs and the envoy lanes
 with a database do, for the suite's builds of the envoy module. The suite is a Bazel test that
 runs the host go outside the sandbox (setup-bazel's `export-go-env`), so that go reads the job's
-restored caches. Its envoy builds are:
-
-- the Dispatch server of the controller-start open-records cases
-  (packages/envoy-client/test/dispatch-stack.ts builds it with `go build ./cmd/dispatch`);
-- the skill-scenario rig's host builds, including the loopback host of
-  packages/envoy/scripts/lib/nats-host.sh. The controller-p0 action uses Bazel-built programs for
-  its own checkout; other label checkouts and other test actions still build from their sources.
+restored caches. Its envoy builds are the Dispatch server of each of the four open-records cases
+of controller-start-omp-records.test.ts and controller-start-omp-handover.test.ts
+(packages/envoy-client/test/dispatch-stack.ts builds it with `go build ./cmd/dispatch`).
+controller-p0-run.test.ts's rig batches (rows T36 and T37) build none: they run the listener, the
+connections reader, the Dispatch server and the loopback host that packages/pi-legion/BUILD.bazel
+builds (`_RIG_BINARIES`), and refuse a host build of their own checkout.
 
 The job restored go-daemon alone, whose entry holds the daemon module's build, so each of those
 compiled the envoy module's packages from nothing. In the scheduled run of 2026-12-12 on main
