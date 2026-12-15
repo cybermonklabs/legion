@@ -277,24 +277,24 @@ go_test(
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log",
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log.command.json",
     ],
-    # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since its
+    # Its servers are its own (services): the nats_jetstream_pool service, eight servers, since its
     # tests hold servers at once (-test.parallel=8), not the job's NATS, which is core-only nats
-    # 2.15.1; its Postgres is still the job's (job_services), so it stays external. The groups 1 to
-    # 5 inherit its env and services; daemon_kept_property_test takes the one server.
+    # 2.15.1, and a Postgres server, not the job's. So it runs in the sandbox under block-network,
+    # reaches no server a job runs, and its passes are cached. The groups 1 to 5 inherit its env and
+    # services; daemon_kept_property_test takes the one NATS server and its own Postgres.
     env = _DAEMON_TEST_ENV,  # keep
-    # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes.
-    # daemon_group1_test and daemon_group2_test inherit it.
-    env_inherit = ["LEGION_TEST_OMP"],  # keep
-    job_services = ["postgres"],
     race = "on",  # keep
-    services = ["nats_jetstream_pool"],
+    services = [
+        "nats_jetstream_pool",
+        "postgres",
+    ],
     # Its inner keeps no args, so the groups and the kept-decision property test (go_test_part's
     # shared) run this one race binary with their own args, compiled and linked once.
     shared_inner = True,  # keep
     # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
     # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
     # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
-    # machine and its Postgres. daemon_group1_test inherits the tag; groups 2 to 5 name it.
+    # machine. daemon_group1_test inherits the tag; groups 2 to 5 name it.
     tags = [
         "exclusive",
         "slow",
@@ -566,7 +566,7 @@ go_test_part(
 # LEGION_KEPT_PROPERTY_RUNS (keptPropertyEnv), which a pull-request leg sets to 8 and a merge group
 # leaves empty, so only this target's key differs between the two. It runs daemon_test's race
 # binary (shared) with group 2's tags, as it did inside that group. Its seeds run one after another,
-# so it takes the one-server nats_jetstream service, and daemon_test's job Postgres.
+# so it takes the one-server nats_jetstream service, with a Postgres server of its own.
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
@@ -577,7 +577,10 @@ go_test_part(
     ],
     deadline = 1800,
     env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
-    services = ["nats_jetstream"],
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
     shared = True,
     tags = [
         "exclusive",
