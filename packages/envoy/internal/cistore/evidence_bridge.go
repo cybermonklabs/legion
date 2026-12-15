@@ -175,7 +175,7 @@ func (s *Store) writeAnswer(ctx context.Context, head cievidence.Head, boundary 
 
 // headRecords reads each pull request's record of head the bucket holds, in pull request order: one
 // scan of the bucket's keys of the head (Key's owner, repository and SHA, with any pull request),
-// within ctx, each value decoded as the copy decodes a record (decodeState), so a retired head
+// within ctx, each value decoded as the copy decodes a record (DecodeState), so a retired head
 // record, a value stored under a key its identity does not build and one that does not decode are
 // passed over. No request key (five tokens) and no read request of the contract (cievidence.AskKey,
 // five tokens) matches the four-token pattern.
@@ -183,7 +183,7 @@ func (s *Store) headRecords(ctx context.Context, head cievidence.Head) ([]State,
 	keys := cievidence.Segment(head.Owner) + "." + cievidence.Segment(head.Repo) + ".*." + cievidence.Segment(head.SHA)
 	var records []State
 	_, err := kvwatch.ScanExistingKeys(ctx, s.kv(), keys, "head records", RecordWait, s.logger.Slog(), func(entry kvwatch.Entry) error {
-		st, keep, err := decodeState(entry)
+		st, keep, err := DecodeState(entry)
 		if err == nil && keep && st.Owner == head.Owner && st.Repo == head.Repo && st.SHA == head.SHA {
 			records = append(records, st)
 		}
@@ -317,7 +317,7 @@ func (s *Store) restores(value evidenceValue, st State) bool {
 			return stale
 		}
 	}
-	return settlementReady(st) != settlementReady(derived) || st.Hash() != derived.Hash() ||
+	return SettlementReady(st) != SettlementReady(derived) || st.Hash() != derived.Hash() ||
 		!maps.Equal(groupsOf(st, settledPlacement(st)), groupsOf(derived, settledPlacement(derived))) ||
 		!slices.Equal(st.Ext.UnresolvedRuns, derived.Ext.UnresolvedRuns)
 }

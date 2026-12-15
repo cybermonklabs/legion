@@ -14,6 +14,7 @@ go_library(
 go_test(
     name = "kvask_test",
     srcs = ["kvask_test.go"],
+    tags = ["native-envoy-go"],
     deps = [
         ":kvask",
         "//packages/envoy/cievidence",

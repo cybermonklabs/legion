@@ -15,7 +15,7 @@
  			return stale
  		}
  	}
--	return settlementReady(st) != settlementReady(derived) || st.Hash() != derived.Hash() ||
+-	return SettlementReady(st) != SettlementReady(derived) || st.Hash() != derived.Hash() ||
 -		!maps.Equal(groupsOf(st, settledPlacement(st)), groupsOf(derived, settledPlacement(derived))) ||
 -		!slices.Equal(st.Ext.UnresolvedRuns, derived.Ext.UnresolvedRuns)
 +	return derivedExt(st.Ext) == nil

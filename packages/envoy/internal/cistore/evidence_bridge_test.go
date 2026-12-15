@@ -752,7 +752,7 @@ func TestAPullRequestRecordIsTheBuildBeforesFoldOfTheSameRuns(t *testing.T) {
 
 // The only value this build writes into the CI bucket main reads is the contract's read request,
 // ci.ask.<owner>.<repository>.<sha>, which main's readers pass over with no decode error: its key's
-// tokens fail main's state-key check (decodeState), so the copy keeps no row of it and logs no
+// tokens fail main's state-key check (DecodeState), so the copy keeps no row of it and logs no
 // malformed value, and the marks scan, whose filter takes four tokens, never reads it. Every other
 // value of the bucket is a pull request's record at main's key, which main's State decodes whole,
 // dropping Ext alone. The evidence bucket is another bucket: no key of it reaches the CI bucket,
@@ -773,7 +773,7 @@ func TestEveryValueOnlyThisBuildWritesIsPassedOverByTheBuildBefore(t *testing.T)
 		t.Fatalf("this build asked no read: %v", err)
 	}
 	asked := putEntry(entry.Key(), entry.Value())
-	if _, keep, err := decodeState(asked); keep || err != nil {
+	if _, keep, err := DecodeState(asked); keep || err != nil {
 		t.Fatalf("main's state-key check kept the read request (%v) or failed to decode it: %v", keep, err)
 	}
 	if _, keep, err := decodeRecord(asked); keep || err != nil {
@@ -800,7 +800,7 @@ func TestEveryValueOnlyThisBuildWritesIsPassedOverByTheBuildBefore(t *testing.T)
 			continue
 		}
 		raw, wire, _ := storedRaw(t, r.store, key)
-		st, keep, err := decodeState(putEntry(key, raw))
+		st, keep, err := DecodeState(putEntry(key, raw))
 		if err != nil || !keep || st.Ext == nil {
 			t.Fatalf("the CI bucket holds %s, which is no pull request's record of this build (%v)", key, err)
 		}
@@ -881,7 +881,7 @@ func TestEachPullRequestRecordNamesItsOwnHeadAndASchema(t *testing.T) {
 	for _, number := range []string{"2", "3"} {
 		key := Key(o.Owner, o.Repo, number, o.SHA)
 		raw, _, revision := storedRaw(t, r.store, key)
-		st, keep, err := decodeState(putEntry(key, raw))
+		st, keep, err := DecodeState(putEntry(key, raw))
 		if err != nil || !keep {
 			t.Fatalf("main's state-key check passes over %s (%v)", key, err)
 		}
@@ -1059,7 +1059,7 @@ func TestAnExpiredRecordTakesNoLateOldPass(t *testing.T) {
 	}
 	assertEvidenceAsk(t, r.store, o, true)
 	st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
-	if check := st.Checks[o.CheckName]; check.Status != "in_progress" || settlementReady(st) || st.Generation <= settled.Generation {
+	if check := st.Checks[o.CheckName]; check.Status != "in_progress" || SettlementReady(st) || st.Generation <= settled.Generation {
 		t.Fatalf("the record passes the late success or its generation went back: %+v", st)
 	}
 	_, _, revision = storedRaw(t, r.store, key)

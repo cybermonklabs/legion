@@ -355,7 +355,7 @@ func TestAHiddenLowerRunHoldsASkippedCheck(t *testing.T) {
 			check.Concluded = ConcludedRun{CheckRunID: checkRunID(passed.CheckRunID), Conclusion: passed.Conclusion, URL: passed.URL, ObservedAt: passed.ObservedAt}
 			control.Checks[skipped.CheckName] = check
 			want := []ConcludedRunRef{{Name: skipped.CheckName, ID: 100, Conclusion: "success", Group: "passed"}}
-			if !settlementReady(control) || !slices.Equal(SummaryOf(control).ConcludedRuns, want) {
+			if !SettlementReady(control) || !slices.Equal(SummaryOf(control).ConcludedRuns, want) {
 				t.Fatalf("removing only the hold is not a publishable false pass: %+v", control)
 			}
 			raw, err := json.Marshal(control)

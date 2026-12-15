@@ -35,6 +35,8 @@ go_library(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
 
@@ -73,6 +75,7 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = [
         "external",
+        "native-envoy-go",
         "requires-network",
     ],  # keep
     deps = [
@@ -105,7 +108,10 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
+        "//packages/envoy/lockwaittest",
         "//packages/envoy/testnatsstream",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

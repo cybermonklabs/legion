@@ -128,8 +128,8 @@ func (g *guardRig) unresolvedAfterPublishedFailure(t *testing.T, failed, late co
 func (g *guardRig) assertMasked(t *testing.T, o contracts.CIObservation, name string, ids ...uint64) {
 	t.Helper()
 	st := g.record(t, o)
-	if check := st.Checks[name]; check.Status != "in_progress" || check.Conclusion != "" || settlementReady(st) {
-		t.Fatalf("the record projects %s as %+v, ready %t; want it in progress with no conclusion", name, check, settlementReady(st))
+	if check := st.Checks[name]; check.Status != "in_progress" || check.Conclusion != "" || SettlementReady(st) {
+		t.Fatalf("the record projects %s as %+v, ready %t; want it in progress with no conclusion", name, check, SettlementReady(st))
 	}
 	if got := markerOf(st); !slices.Equal(got, ids) {
 		t.Fatalf("the record's marker is %v, want %v", got, ids)

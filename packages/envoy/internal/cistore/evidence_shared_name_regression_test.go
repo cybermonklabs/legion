@@ -202,7 +202,7 @@ func startSharedNameSchedule(t *testing.T, publish bool) *sharedNameSchedule {
 		t.Fatalf("step 4: the stale success left run %d resolved: %+v", run.ID, run)
 	}
 	st := s.record(t, "step 4 record")
-	t.Logf("step 4 record settlementReady: %t", settlementReady(st))
+	t.Logf("step 4 record SettlementReady: %t", SettlementReady(st))
 	if check := st.Checks[s.name()]; check.Status != "in_progress" || check.Conclusion != "" {
 		t.Fatalf("step 4: the record's entry of %s is %+v, want in_progress with no conclusion while run %d is unresolved", s.name(), check, s.failed.CheckRunID)
 	}

@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 go_test(
     name = "cifold_test",
@@ -15,6 +16,7 @@ go_test(
     data = [
         "//tests/models:ci-fold/ci_fold.qnt",  # keep
     ],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/internal/bus/bustest",
@@ -31,9 +33,52 @@ go_test(
     ],
 )
 
+# Job test-arm64: each leg of the ci-fold model's ci depth as tests/models/matrix-leg.sh runs it:
+# `models run ci-fold --leg <leg> --depth ci --enforce-limit` with the settings `models select`
+# gives, from the root. model runs Quint's tests, simulation and exhaustive check and the replay
+# against cistore; quint-faults searches each Quint planted fault with TLC; go-faults runs each Go
+# planted fault, which must break the replay, in a copy of the tree. The replay's NATS servers are
+# testnats's containers. Its data are cifold_test, the model's code path internal/cistore, which
+# holds the files the Go faults patch, the manifest and models under tests/models and the models
+# command; exclusive, so each leg runs alone, as each ran on a runner of its own, with a 25-minute
+# deadline.
+# keep
+[
+    step_test(
+        name = "formal_model_ci_fold_%s" % leg.replace("-", "_"),
+        command = [
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            "ci-fold/%s" % leg,
+        ],
+        data = [
+            ":cifold_test",
+            "//.github/actions/install-model-tools:all_files",
+            "//:go_work",
+            "//packages/envoy/internal/cistore:all_files",
+            "//tests/models:matrix-leg.sh",
+            "//tests/models:tree",
+            "//tools/models/cmd/models",
+        ],
+        deadline = 1500,
+        tags = [
+            "exclusive",
+            "no-sandbox",
+            "requires-network",
+        ],
+    )
+    for leg in [
+        "go-faults",
+        "model",
+        "quint-faults",
+    ]
+]
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

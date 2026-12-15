@@ -1540,7 +1540,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 		observeEvidence(t, r.store, o)
 		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
 		owed := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
-		if owed.SettledEmitted || owed.Claim != nil || !settlementReady(owed) {
+		if owed.SettledEmitted || owed.Claim != nil || !SettlementReady(owed) {
 			t.Fatalf("the record is not owed: %+v", owed)
 		}
 		_, _, revision := storedRaw(t, r.store, key)

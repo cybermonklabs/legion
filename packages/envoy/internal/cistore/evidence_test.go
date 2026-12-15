@@ -534,7 +534,7 @@ func TestARecordNotCompleteStillSettles(t *testing.T) {
 		t.Fatalf("complete=%v settled=%v", v.Complete, v.settled())
 	}
 	st := getState(t, s, o.Owner, o.Repo, o.Number, o.SHA)
-	if !settlementReady(st) {
+	if !SettlementReady(st) {
 		t.Fatal("incomplete evidence blocked legacy settlement")
 	}
 }

@@ -45,7 +45,7 @@
 # ladder is what runs there.
 #
 # Run from anywhere: .github/scripts/mirror-ci-tools.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as the Bazel test //.github/scripts:mirror_ci_tools_test.
 set -euo pipefail
 # Every fixture and every digest below is read inside a command substitution, and bash does not
 # carry errexit into one on its own: without this, a tree that failed to build is used anyway and
@@ -682,7 +682,7 @@ fixture no-push-credential whole
 run_mirror GITHUB_TOKEN=
 check "fails" "$(is "$status" 1)"
 check "refuses in one sentence" \
-  "$(is "$out" '::error file=.github/ci-tools.yaml::this run has no GITHUB_ACTOR and GITHUB_TOKEN to mint a push token from, and it writes to the package ci.yaml'"'"'s ci-images job logs in to, so it reads nothing and fills nothing.')"
+  "$(is "$out" '::error file=.github/ci-tools.yaml::this run has no GITHUB_ACTOR and GITHUB_TOKEN to mint a push token from, and it writes to the package image-publish.yaml'"'"'s ci-images job logs in to, so it reads nothing and fills nothing.')"
 check "and reads nothing at all" "$(is "$(cat "$log")" "")"
 
 echo "case: a row whose second source this repository reads from no service"
