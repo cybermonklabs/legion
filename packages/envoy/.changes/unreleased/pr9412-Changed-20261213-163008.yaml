@@ -8,4 +8,4 @@ body: |-
   original text. A search record's statement step no longer counts the bm25_read step's time.
 time: 2026-12-13T16:30:08Z
 custom:
-    Issue: INFRA-8556
+  Issue: pr9412
