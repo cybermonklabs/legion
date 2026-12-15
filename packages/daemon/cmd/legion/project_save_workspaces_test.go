@@ -260,10 +260,12 @@ func (p *fakePod) clone() string {
 	return filepath.Join(p.root, "legion", "repos", "github.com", "acme", "widgets")
 }
 
-// asMounted rewrites the two pointers of each of p's working copies, a clone's gitdir record and
-// the copy's own .git, to the paths the pod's processes see under /legion, as an issue pod's disk
-// holds them, for every clone of p's disk. Git in this test's process can no longer use the
-// copies afterwards.
+// asMounted makes the two pointers of each of p's working copies, a clone's gitdir record and the
+// copy's own .git, name what the pod's processes see under /legion, as an issue pod's disk holds
+// them, for every clone of p's disk. A record git wrote relative to the record's directory (the
+// worker image's jj asks git for worktree.useRelativePaths, which git 2.48 and later honour) names
+// the same files under any mount, so it stays as git wrote it. An absolute one is rewritten, and
+// git in this test's process can no longer use that copy afterwards.
 func (p *fakePod) asMounted(t *testing.T) {
 	t.Helper()
 	records, err := filepath.Glob(filepath.Join(p.root, "legion", "repos", "github.com", "*", "*", ".git", "worktrees", "*", "gitdir"))
@@ -275,7 +277,11 @@ func (p *fakePod) asMounted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pointer := filepath.Join(strings.TrimSpace(string(gitdir)))
+		pointer := strings.TrimSpace(string(gitdir))
+		if !filepath.IsAbs(pointer) {
+			continue
+		}
+		pointer = filepath.Clean(pointer)
 		if err := os.WriteFile(record, []byte(strings.TrimPrefix(pointer, p.root)+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
