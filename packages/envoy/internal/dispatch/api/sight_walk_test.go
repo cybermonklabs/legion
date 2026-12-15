@@ -40,12 +40,24 @@ type sightCall struct {
 	file   bool
 }
 
+// valuesAt is the values a seed set for of's fixture: HIDDEN's walkValues, SEEN's seenValues, and
+// none for another project's.
+func (f *sightFixture) valuesAt(of projectFixture) map[string]string {
+	switch of.key {
+	case sightHidden:
+		return f.walkValues
+	case sightSeen:
+		return f.seenValues
+	}
+	return nil
+}
+
 // sightQueryValue is the value of of's fixture that a query key of a row takes, and false for a
-// key that names no project, issue, session or row: at HIDDEN's, the value a seed set for the key
-// (walkValues, keyed "?<key>") first. A session is HIDDEN's own session, and one nobody holds for
+// key that names no project, issue, session or row: the value a seed set for the key at of's values
+// (valuesAt, keyed "?<key>") first. A session is HIDDEN's own session, and one nobody holds for
 // any other project's fixture.
 func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, bool) {
-	if set, held := f.walkValues["?"+key]; held && of.key == sightHidden {
+	if set, held := f.valuesAt(of)["?"+key]; held {
 		return set, true
 	}
 	switch key {
@@ -194,15 +206,15 @@ func sightNormalized(body string, call sightCall) string {
 // sightV1QueryKeys are the query keys a /api/v1 row is sent.
 var sightV1QueryKeys = []string{"q", "project", "issue", "session", "ref"}
 
-// rowQueries are the queries some rows read their rows by, filled from of's fixture: at HIDDEN's,
-// a whole query a seed set for the row (walkValues, keyed "<method> <pattern> ?") first; then the
+// rowQueries are the queries some rows read their rows by, filled from of's fixture: a whole query
+// a seed set for the row at of's values (valuesAt, keyed "<method> <pattern> ?") first; then the
 // two versions a document's changes lie between, in each version's spelling, the handoff whose
 // body is read, the commit a project's results are read at, the title a project's related work is
 // read by, and the window of a daemon's observations and of the search records, the two hours
 // around now (a search records window is at most a day). The read-class drive sends the same
 // (read_class_drive_test.go).
 func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
-	if set, held := f.walkValues[route.Method+" "+route.Pattern+" ?"]; held && of.key == sightHidden {
+	if set, held := f.valuesAt(of)[route.Method+" "+route.Pattern+" ?"]; held {
 		return []string{set}
 	}
 	now := time.Now().UTC().Truncate(time.Second)

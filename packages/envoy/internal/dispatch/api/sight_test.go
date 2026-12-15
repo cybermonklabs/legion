@@ -51,9 +51,10 @@ type sightFixture struct {
 	hiddenChild, seenWaiting  string
 	hiddenSession, hiddenFile string
 	hiddenHandoff             string
-	walkValues                map[string]string
-	walkMarkers               []string
-	hiddenNoLonger            func(t *testing.T)
+	// seenValues are the same values of SEEN's, which a test's own seed sets.
+	walkValues, seenValues map[string]string
+	walkMarkers            []string
+	hiddenNoLonger         func(t *testing.T)
 }
 
 // sightHiddenSession is the session of the fixture that acted in HIDDEN.
@@ -70,7 +71,7 @@ func newSightFixture(t *testing.T) *sightFixture {
 // fixture before HIDDEN turns private, so its writes are made while every agent may make them.
 func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture)) *sightFixture {
 	t.Helper()
-	fixture := &sightFixture{rig: rig, hiddenSession: sightHiddenSession, walkValues: map[string]string{}}
+	fixture := &sightFixture{rig: rig, hiddenSession: sightHiddenSession, walkValues: map[string]string{}, seenValues: map[string]string{}}
 	fixture.seen = seedProject(t, rig, sightSeen, "Seen")
 	fixture.hidden = seedCheckResult(t, rig, seedProject(t, rig, sightHidden, "Hidden"))
 	fixture.hiddenChild = createdIssue(t, "file HIDDEN's child of SEEN's issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues",
@@ -113,12 +114,12 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 }
 
 // value is the value of the fixture that a route's wildcard names, of HIDDEN's or of SEEN's: the
-// value a seed set for that route's wildcard at HIDDEN's (walkValues, keyed "<method> <pattern>
+// value a seed set for that route's wildcard at of's values (valuesAt, keyed "<method> <pattern>
 // {<wildcard>}"), the project's key where the path names a project, the issue's key for every
 // other {key}, for an {id} the row of the kind the path names or the route's ID resolves, and
 // HIDDEN's session for a {session_id} of HIDDEN's.
 func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture) string {
-	if set, held := f.walkValues[route.Method+" "+route.Pattern+" {"+wildcard+"}"]; held && of.key == sightHidden {
+	if set, held := f.valuesAt(of)[route.Method+" "+route.Pattern+" {"+wildcard+"}"]; held {
 		return set
 	}
 	switch wildcard {
