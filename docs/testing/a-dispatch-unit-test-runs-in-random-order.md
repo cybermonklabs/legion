@@ -65,10 +65,10 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
   No workflow runs the lane: it is for a change to a test that reads what a read draws, and for a search of that class.
 
 - On a held clock (`jest.useFakeTimers()`), the work a fake timer's callback starts can run after the clock has moved past the timer's due time.
-  Bun 1.4.4 runs the promise reactions that callback queues inside `jest.advanceTimersByTime`, at the timer's due time, in a row that has awaited no real timer since the test runner started it;
-  in a row that runs on from a real timer, because the row awaited a real `setTimeout` or a hook before it did, they run only after the call returns, when the clock reads the end of the advance.
-  So the row's own awaits, or the row that ran before it, decide which: `refusedReadStarts` in `web/src/api/query-client.test.ts` moved the clock 10 ms at a time, and a retry due at 3,999 ms read 4,000 ms after a row whose last hook waited 300 ms on a real timer, as the lane census's hold after each row does.
-  A row that reads the clock in such work moves it in steps that end on each due time, 1 ms for whole-millisecond timers as `refusedReadStarts` now does, and lets that work reach its read before the next step.
+  Bun 1.4.4 runs the promise reactions that callback queues inside `jest.advanceTimersByTime`, at the timer's due time, until the file's run first resumes after awaiting a real event-loop task: a real `setTimeout`, `setImmediate`, file read or first `import()` of a module, awaited in the row, in a hook, or in any row before it in the file.
+  From then to the end of the file, it runs them only after the call returns, when the clock reads the end of the advance.
+  So the rows that ran before it in its file, as well as its own awaits, decide which.
+  A row that reads the clock in such work moves it in steps that end on each due time, 1 ms for whole-millisecond timers, and lets that work reach its read before the next step.
   To check a row both ways, run it once as it is and once with a preload whose `beforeEach` awaits a real 1 ms `setTimeout`.
 
 - A spy or a stub on a DOM method goes on the prototype that owns it, which `Object.hasOwn` tells:

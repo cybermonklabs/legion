@@ -1264,9 +1264,9 @@ test("a search held after 503 SEARCH_TIMEOUT that a value is put into with no re
  * fake and moves in 1 ms steps until `ms` have passed, so each request reads its retry's due time
  * whether Bun runs the retry inside `jest.advanceTimersByTime` or after it returns, as long as the
  * request goes out within the turns `settle` gives it before the next step. Which of the two Bun
- * does depends on whether the row has run on from a real timer
- * (docs/testing/a-dispatch-unit-test-runs-in-random-order.md): with 10 ms steps a retry due at
- * 3,999 ms read 4,000 ms after a row whose last hook awaited a real timer.
+ * does depends on whether anything earlier in the file's run awaited a real event-loop task, such
+ * as a real timer, `setImmediate` or file read
+ * (docs/testing/a-dispatch-unit-test-runs-in-random-order.md).
  */
 async function refusedReadStarts(
   headers: Record<string, string>,
