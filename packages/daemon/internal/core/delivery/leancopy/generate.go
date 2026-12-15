@@ -347,9 +347,15 @@ func (g *generator) next() {
 	}
 }
 
-// publishStep answers a publish, or reports the turn that carried the notice it was accepted for.
+// publishStep answers a publish, reports the turn that showed the notice it was accepted for, or
+// ends that turn, which carries the notice (notices.go carryShown).
 func (g *generator) publishStep(agent string) {
 	for _, n := range g.s.Notices {
+		if n.Attempt.Shown && !g.chance(4) {
+			g.add(delivery.NewTurnEnded(g.at, delivery.Turn{Agent: n.Attempt.Recipient, Launch: n.Attempt.Launch,
+				Obs: g.obs(n.Attempt.Recipient)}))
+			return
+		}
 		if n.Phase == delivery.NoticeAccepted && !g.chance(4) {
 			g.add(delivery.NewNoticeShown(g.at, delivery.NoticeShown{Agent: n.Attempt.Recipient,
 				Launch: n.Attempt.Launch, Notice: n.ID, Attempt: n.Attempt.N}))
