@@ -37,10 +37,6 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	// drop's lock blocks no walk.
 	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
 		searchWithoutApproximateIndexes, "set local jit = off")
-	// exactPlanSettings turn every index and bitmap scan off instead: "short exact scope reads
-	// distance once" holds the plan of this build's statement read that way, not only its rows.
-	exactPlanSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
-		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
 		t.Helper()
 		var raw []byte
@@ -193,6 +189,10 @@ select count(*) from ` + source
 		}
 	})
 
+	// The statement computes each window's distance in one read whatever scans read the exact
+	// scope, so the drop leaves the count it is held to as it was: with every index scan off it
+	// read embeddings by sequential scans, and with the approximate indexes dropped it reads them
+	// through embeddings_vector_model, one vector-computing read either way.
 	t.Run("short exact scope reads distance once", func(t *testing.T) {
 		parameters := searchParameters{text: "unmatchedlexeme", project: fixture.projects[0], status: "todo",
 			limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << 3), viewer: everyProjectViewer} // Ask windows only.
@@ -200,14 +200,14 @@ select count(*) from ` + source
 			fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
 		statement := parameters.kinds.statements().meaningScoped
 		var raw []byte
-		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, exactPlanSettings,
+		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, exactSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
 		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 		computingReads := countMeaningDistanceReads(t, nodes)
 		if computingReads != 1 {
 			t.Errorf("naturally small exact scope executes %d vector-computing reads, want one", computingReads)
 		}
-		answer := readStatementAnswer(t, ctx, fixture.database, statement, arguments, exactPlanSettings)
+		answer := readStatementAnswer(t, ctx, fixture.database, statement, arguments, exactSettings)
 		if answer.reachable != 100 {
 			t.Errorf("short exact scope reaches %d items, want 100", answer.reachable)
 		}
