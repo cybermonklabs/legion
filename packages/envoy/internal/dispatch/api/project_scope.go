@@ -76,7 +76,8 @@ package api
 // this refusal, and so does an object of a private project that the credential does not name. So
 // a scoped caller can tell an object it may write from an id nobody holds, but not an id nobody
 // holds from an object it cannot see. Nothing is read out that way: no GET route is
-// project-scoped.
+// project-scoped. What every caller sees, a credential that names no project included, is the
+// sight gate's to hold, just inside this check on a write and on every read (sight.go).
 //
 // A third check stands outside both, in front of every mutating row whatever its class
 // (writeNeedsASignedInPerson): a broker credential that names a service and no person writes only
