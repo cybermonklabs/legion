@@ -181,10 +181,9 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 
 // projectPathOf is the object a pattern names, read from its shape: the issue of /issues/{key},
 // the project of /projects/{key}, and the artifact, ask, comment, message or check result of
-// /<kind>/{id}, each with anything under it, and the session of the upload into its conversation,
-// /agents/{session_id}/artifacts, under /api/v1, under /api/v2 or with no version prefix, as a
-// routeRow states its pattern. v1Route copies it onto a /api/v1 route's ProjectOf column, and
-// mountRow onto a row's that names no object of its own.
+// /<kind>/{id}, each with anything under it, under /api/v1, under /api/v2 or with no version
+// prefix, as a routeRow states its pattern. v1Route copies it onto a /api/v1 route's ProjectOf
+// column, and mountRow onto a row's that names no object of its own.
 func projectPathOf(pattern string) projectPath {
 	for _, prefix := range []string{versionPrefix(apiV1), versionPrefix(apiV2)} {
 		if after, versioned := strings.CutPrefix(pattern, prefix); versioned {
@@ -207,10 +206,6 @@ func projectPathOf(pattern string) projectPath {
 		return projectPathMessage
 	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
-	case pattern == "/agents/{session_id}/artifacts":
-		// The upload alone: a session's other routes are held until a project is private
-		// (sightUntilPrivate), and E2b and E4 class them.
-		return projectPathSession
 	}
 	return projectPathNone
 }

@@ -5,7 +5,7 @@ name: scratch INFRA-7414 E1 check
 
 on:
   push:
-    branches: ['scratch/infra-7414-e1-check']
+    branches: ['scratch/infra-7414-e1-check', 'scratch/infra-7414-e1-control-*']
 
 permissions:
   contents: read

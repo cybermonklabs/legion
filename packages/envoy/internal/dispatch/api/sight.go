@@ -21,16 +21,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
-	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -109,92 +104,6 @@ func viewerSeesEveryRow(viewer model.Viewer) bool {
 func viewerHidesRows(ctx context.Context) bool {
 	viewer, held := viewerFrom(ctx)
 	return held && !viewerSeesEveryRow(viewer)
-}
-
-// projectSeen is the test of whether ctx's viewer sees a project: every project for a request
-// that carries no viewer or a viewer that sees every row, and otherwise the projects it sees. A
-// row of no project ("") passes, as its own rule (a conversation's) is not a project's.
-func projectSeen(ctx context.Context) func(project string) bool {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
-		return func(string) bool { return true }
-	}
-	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
-}
-
-// nodeSeenBy reports whether ctx's viewer sees node's project (projectSeen).
-func nodeSeenBy(ctx context.Context, node model.GraphNode) bool {
-	return projectSeen(ctx)(node.Project)
-}
-
-// farEndUnseen reports whether a block a write's body names, of kind at address
-// (`<ref_key>#<block id>`), stands on a document that ctx's viewer does not see or that nobody
-// holds, read by access.DocumentClause before any read that answers for the document itself, as an
-// owed block index does (pointerEnd). Any other kind, and a viewer that sees every row, is false.
-func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (bool, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) || kind != refs.BlockNodeKind {
-		return false, nil
-	}
-	refKey, _, _ := strings.Cut(address, "#")
-	var sees bool
-	err := q.QueryRow(ctx, `select `+access.DocumentClause("a", "$2")+` from artifacts a where a.ref_key = $1`,
-		refKey, access.VisibilityArgument(viewer)).Scan(&sees)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return true, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read whether the caller sees the document of %s: %w", address, err)
-	}
-	return !sees, nil
-}
-
-// seenReferences is a references read without what ctx's viewer does not see: each member whose
-// document it does not see (access.DocumentClause), and each link and backlink whose node is of a
-// project it does not see. A viewer that sees every row keeps every one.
-func seenReferences(ctx context.Context, q store.Queryer, read refs.References) (refs.References, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
-		return read, nil
-	}
-	seen := projectSeen(ctx)
-	link := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) }
-	read.Links = slices.DeleteFunc(slices.Clone(read.Links), link)
-	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), link)
-	if len(read.Members) == 0 {
-		return read, nil
-	}
-	refKeys := make([]string, len(read.Members))
-	for index, member := range read.Members {
-		refKeys[index] = member.RefKey
-	}
-	rows, err := q.Query(ctx, `select a.ref_key from artifacts a where a.ref_key = any($1) and `+access.DocumentClause("a", "$2"),
-		refKeys, access.VisibilityArgument(viewer))
-	if err != nil {
-		return refs.References{}, fmt.Errorf("read which documents of the references the caller sees: %w", err)
-	}
-	visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return refs.References{}, fmt.Errorf("read which documents of the references the caller sees: %w", err)
-	}
-	read.Members = slices.DeleteFunc(slices.Clone(read.Members), func(member refs.Member) bool {
-		return !slices.Contains(visible, member.RefKey)
-	})
-	return read, nil
-}
-
-// seenOutgoing and seenReferencedBy are a document's references without those of a project ctx's
-// viewer does not see: a cited document of such a project, and an item of one.
-func seenOutgoing(ctx context.Context, outgoing []model.OutgoingReference) []model.OutgoingReference {
-	seen := projectSeen(ctx)
-	return slices.DeleteFunc(outgoing, func(edge model.OutgoingReference) bool {
-		return edge.Artifact != nil && !seen(edge.Artifact.Project)
-	})
-}
-
-func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []model.ReferencedBy {
-	seen := projectSeen(ctx)
-	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool { return !seen(edge.Project) })
 }
 
 // RestrictedMember reports whether login is a restricted member, for the router's routes beside
@@ -411,13 +320,6 @@ var sightStatements = map[projectPath]sightRow{
 		value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message",
 		statement: `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`,
 	},
-	projectPathSession: {
-		// The session whose conversation the path writes into, by the rule of who sees a session
-		// (access.SessionClause); no row is read, so the answer is the clause's alone, and a
-		// session id nobody has used passes no viewer but its own session's.
-		value: "session_id", code: apicode.NotFound, noun: "session",
-		statement: `select ` + access.SessionClause("$1::text", "$2"),
-	},
 	projectPathResult: {
 		value: "id", code: apicode.ResultNotFound, noun: "result",
 		statement: `select ` + access.IssueProjectClause("c.issue_key", "$2") +
@@ -497,8 +399,6 @@ func sightClassRefusals(routes []apiRoute) []string {
 				", which does not hold the row its path names to its caller (sightPath)")
 		case addressed && (route.Sight == sightOwn || route.Sight == sightDeployment):
 			refused = append(refused, name+": its path names a project's row, which no "+route.Sight.String()+" route reads")
-		case addressed && route.Sight == sightOpenOnly:
-			refused = append(refused, name+": its path names a row, which sightOpenOnly serves every full member whether it sees that row or not (sightPath)")
 		}
 	}
 	return refused

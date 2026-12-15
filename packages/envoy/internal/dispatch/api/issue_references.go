@@ -128,10 +128,5 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 		return refs.References{}, errorf(apicode.ReferencesTimeout,
 			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", s.referencesClosureAllowance())
 	}
-	if err != nil {
-		return closure, err
-	}
-	// The read binds the author's rule alone; what the caller sees holds its rows too, so no row
-	// of a project the caller does not see is a member, a link or a backlink (seenReferences).
-	return seenReferences(ctx, s.deps.Store.Pool, closure)
+	return closure, err
 }
