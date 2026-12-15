@@ -294,9 +294,10 @@ func ghAddsOneComment(query string) bool {
 }
 
 // readAddComment is readREST for a GraphQL request whose query holds one unaliased addComment of
-// the variable `$input` (ghAddCommentCall), which names the comment's subject and its text: the
-// write is keyed by its subject. A document with another call of addComment, or one under an
-// alias, is left as it is: its answer could not be rebuilt in the shape it asked for.
+// the variable `$input` (ghAddCommentCall), which names the comment's subject and its text, and
+// whose answer selects only fields of the comment the relay can rebuild (ghCommentEdgeNode): the
+// write is keyed by its subject. Any other document is left as it is, since its answer could not
+// be rebuilt in the shape it asked for, and a key would only hold a run of it again for nothing.
 func (k *ghKeyedWrite) readAddComment(body []byte) func() []byte {
 	var document map[string]json.RawMessage
 	var query string
@@ -308,10 +309,6 @@ func (k *ghKeyedWrite) readAddComment(body []byte) func() []byte {
 		json.Unmarshal(input["subjectId"], &k.subject) != nil || k.subject == "" {
 		return nil
 	}
-	text, keyed := k.keyBy(input, k.subject)
-	if !keyed {
-		return nil
-	}
 	if match := ghCommentEdgeNode.FindStringSubmatch(query); match != nil {
 		k.fields = strings.FieldsFunc(match[1], func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r' })
 		for _, field := range k.fields {
@@ -320,6 +317,13 @@ func (k *ghKeyedWrite) readAddComment(body []byte) func() []byte {
 				break
 			}
 		}
+	}
+	if k.fields == nil {
+		return nil
+	}
+	text, keyed := k.keyBy(input, k.subject)
+	if !keyed {
+		return nil
 	}
 	return func() []byte {
 		if !k.end(input, text) {
@@ -659,14 +663,11 @@ func (k *ghKeyedWrite) recoverREST(r *ghRelay, upstream *http.Request) ([]byte, 
 }
 
 // recoverGraphQL reads the subject's comments (ghKeyedComments), a page of ghKeyedCommentsPage at
-// a time and newest first, back to the attempt's send less the clock margin, and answers the
+// a time and newest first, back to the attempt's first send less the clock margin, and answers the
 // addComment answer of the one whose body ends with the attempt's marker, its node holding the
-// fields the mutation selected; or nil, where there is none, or where the mutation selects what
-// ghCommentEdgeNode does not read and no answer can be rebuilt.
+// fields the mutation selected, or nil where there is none. A keyed mutation selects only fields
+// it can rebuild (readAddComment).
 func (k *ghKeyedWrite) recoverGraphQL(r *ghRelay, upstream *http.Request) ([]byte, error) {
-	if k.fields == nil {
-		return nil, nil
-	}
 	oldest := k.floor()
 	marker := k.marker()
 	before := ""

@@ -715,3 +715,51 @@ func TestAnAliasedAddCommentIsPostedAsItIs(t *testing.T) {
 		t.Fatalf("the session's journal = %v, want none: the aliased mutation is keyed by nothing", err)
 	}
 }
+
+// A mutation whose addComment selects what the relay cannot rebuild from a comment (here
+// clientMutationId) cannot be answered from an earlier attempt's comment, so it is sent as it is,
+// with no marker and no journal, and its run again after a lost answer goes out at once. A relay
+// that keyed it would hold that run until the bound of its look, reading nothing, and then post it
+// again anyway.
+func TestAnAddCommentTheRelayCannotRebuildIsPostedUnkeyed(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	const mutation = `mutation CommentCreate($input:AddCommentInput!){addComment(input: $input){clientMutationId commentEdge{node{url}}}}`
+	request, err := json.Marshal(map[string]any{"query": mutation, "variables": map[string]any{"input": map[string]any{"body": "Review done.", "subjectId": "PR_kwDOfixture7"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: "/graphql", Body: string(request)})
+	proxy.relayReplies("api.github.com", "POST", "/graphql#CommentCreate", ghRelayReply{Close: true},
+		ghRelayReply{Body: `{"data":{"addComment":{"clientMutationId":null,"commentEdge":{"node":{"url":"https://github.com/acme/widgets/pull/7#issuecomment-43"}}}}}`})
+	args := []string{"api", "graphql", "-f", "query=" + mutation}
+
+	if run := ghRelayRun(t, env, args...); run.code == 0 {
+		t.Fatalf("the mutation whose answer was lost exited 0: stdout %q", run.stdout)
+	}
+	for _, posted := range ghRelayPosts(proxy.relayTake(), "POST", "/graphql") {
+		if strings.Contains(posted.body, "legion-key") {
+			t.Fatalf("the mutation was marked: %q", posted.body)
+		}
+	}
+	if _, err := os.Stat(ghRelayJournalPath(env)); !os.IsNotExist(err) {
+		t.Fatalf("the session's journal = %v, want none: the mutation is keyed by nothing", err)
+	}
+
+	started := time.Now()
+	rerun := ghRelayRun(t, env, args...)
+	held := time.Since(started)
+
+	var mutations, reads int
+	for _, posted := range ghRelayPosts(proxy.relayTake(), "POST", "/graphql") {
+		if strings.Contains(posted.body, "LegionKeyedComments") {
+			reads++
+		} else if strings.Contains(posted.body, "CommentCreate") {
+			mutations++
+		}
+	}
+	if rerun.code != 0 || mutations != 1 || reads != 0 || held >= ghKeyedSettle {
+		t.Fatalf("the run again = exit %d after %s, %d mutations and %d comment reads; want exit 0 at once, one mutation and no read",
+			rerun.code, held.Round(time.Second), mutations, reads)
+	}
+}

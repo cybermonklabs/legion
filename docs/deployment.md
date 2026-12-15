@@ -432,8 +432,8 @@ Where none does, the relay posts under the same attempt and stamps that send, so
 A run whose gh goes away while the relay looks sends nothing and stamps nothing.
 A comment posted again after an answered one is a deliberate second post: it goes through, with an id of its own, so a run of it again after a lost answer never takes the first post's comment for its own.
 Two posts of the same text, by one session on one issue, that run at the same moment are one attempt, and the second is answered with the first's comment: a session that must post the same text twice at once posts them under texts that differ.
-A GraphQL `addComment` whose answer selects more than `commentEdge { node { … } }` with `id`, `url`, `body`, `createdAt` or `databaseId` is keyed and marked, but its answer cannot be rebuilt, so a run of it again after a lost answer posts it again.
-So does a comment whose journal could not be written, or whose earlier attempt could not be read for, which the relay reports on standard error.
+A GraphQL `addComment` whose answer selects more than `commentEdge { node { … } }` with `id`, `url`, `body`, `createdAt` or `databaseId` is posted unkeyed, as the agent wrote it: its answer cannot be rebuilt, so a key could only hold a run of it again for nothing.
+A comment whose journal could not be written goes out unkeyed too, and one whose earlier attempt could not be read for is posted again; the relay reports each on standard error.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
