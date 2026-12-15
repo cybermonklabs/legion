@@ -4897,8 +4897,9 @@ interface Site {
    */
   competitor?: { caller: string };
   /**
-   * The outbox_role_copy_expiries row the site's writer settles (event and role): a publisher
-   * hold row wait pairs only with a settle of it (publisherHoldVerdict).
+   * The outbox_role_copy_expiries row the site's writer settles (event and role): the drive
+   * records it and the claim its waiting record held, and its contention drive pairs only with the
+   * transaction that settled the row under that claim (expiryFence).
    */
   expiry?: (c: SiteContext) => { event_id: string; role: string };
 }
@@ -8822,6 +8823,10 @@ export const SITES: Site[] = [
       reason:
         "The holder lets go 2 s after the record is seen waiting, inside the record's own 5 s, so that record ends the event's delivery to the role.",
     },
+    // A later pass's write under the same owner is no write of the waiting record's: the
+    // contention drive pairs only with the transaction that settled the expiry under the claim
+    // the waiting record held (expiryFence).
+    expiry: (c) => ({ event_id: c.o.expiryEvent ?? "", role: c.o.expiryRole ?? "" }),
     timedLike: "mention-claim-release",
   },
   {
@@ -10652,6 +10657,24 @@ interface Waiter {
   first_us: number;
   last_us: number;
   sightings: number;
+  /** Whether it waited, when first seen, for the site's issue's owner key (writerReach). */
+  owner_key_wait?: boolean;
+}
+
+/**
+ * intendedWaiters is the waiters of a drive that are its site's intended writer (Site.writer): for
+ * a site that names one, a backend blocked in one of the writer's own statements, or in the
+ * owner's hold on the site's issue's owner key (writerReach), the selection the drive's reach and
+ * its contention verdict make; for any other site every waiter. Only these choose a moved wait's
+ * control and take its path: another writer the holder blocks (duty's renewal, release or take
+ * beside the publisher hold's record) is the census's, however long it stood.
+ */
+export function intendedWaiters(record: Pick<WaitRecord, "id" | "waiters">): Waiter[] {
+  const site = SITES.find((candidate) => candidate.id === record.id);
+  if (site?.writer === undefined) return record.waiters;
+  return record.waiters.filter((waiter) =>
+    writerReach(site, { query: waiter.query, ownerKeyWait: waiter.owner_key_wait === true })
+  );
 }
 
 /**
@@ -10873,9 +10896,9 @@ export interface WaitRecord {
    */
   delivery_rows?: { comment_id: string; target: string; rows: CapturedRow[] } | null;
   /**
-   * A publisher hold row site's expiry (Site.expiry) and every committed write of its
+   * An expiry site's expiry (Site.expiry) and every committed write of its
    * outbox_role_copy_expiries row the row capture recorded, its staging on: the record's settle
-   * among them, its protected write, which publisherHoldVerdict pairs each waiting request with.
+   * among them, its protected write, which the contention verdict fences on (expiryFence).
    * The base's settle precedes its wait, in the same transaction, so the rows are not cut at the
    * hold; the expiry is the drive's own (owed-expiry, on the drive's own issue's event).
    */
@@ -12175,6 +12198,45 @@ function allWaitDrives(record: WaitRecord): WaitRecord[] {
   ]);
 }
 
+/** transactionKey names one transaction of one backend: its pid, its start and its vxid. */
+function transactionKey(row: {
+  pid: number;
+  backend_start_us: number | null;
+  vxid: string;
+}): string {
+  return `${row.pid}:${row.backend_start_us}:${row.vxid}`;
+}
+
+/**
+ * expiryFence is, for the contention drive of a site of an owed expiry (Site.expiry), the
+ * transactions that settled that expiry under the claim the waiting record held
+ * (WaitRecord.expiry_claim, ExpiryRow.claim_us), by transactionKey; and null for any other drive,
+ * which no fence binds. A record that times out or loses the publisher hold commits nothing, and a
+ * later pass, once that claim has lapsed, claims the row again and settles it under its own claim,
+ * so its writes stand outside the fence and cannot stand in for the waiting record's. Only the
+ * long hold's drive, whose record gives up at its bound by design, may complete through it. With
+ * no claim recorded the fence holds no transaction.
+ */
+function expiryFence(record: WaitRecord): Set<string> | null {
+  if (
+    record.mode !== "contention" ||
+    SITES.find((site) => site.id === record.id)?.expiry === undefined
+  )
+    return null;
+  const claim = record.expiry_claim?.claim_us ?? null;
+  return new Set(
+    (record.expiry_rows?.rows ?? [])
+      .filter(
+        (row) =>
+          claim !== null &&
+          row.row.settled_at !== null &&
+          row.row.settled_at !== undefined &&
+          Math.round(row.claim_us ?? 0) === claim
+      )
+      .map(transactionKey)
+  );
+}
+
 /**
  * stallProblems is why a contention drive whose deadline counts from the holder's take
  * (SiteContention.from) is unusable: from just before its take ("taking the held row") to its
@@ -12240,6 +12302,11 @@ export function contentionVerdict(
   if (record.mode === "contention")
     problems.push(
       ...stallProblems(record, SITES.find((site) => site.id === record.id)?.contention)
+    );
+  const fence = expiryFence(record);
+  if (fence !== null && (record.expiry_claim ?? null) === null)
+    problems.push(
+      "its drive recorded no claim of the waiting record, so no settle is known to be that record's"
     );
   const held = record.marks.find((mark) => mark.what === "held");
   if (held === undefined || evidence.first_us === null || evidence.first_us >= held.t_us) {
@@ -12423,7 +12490,7 @@ export function contentionVerdict(
   )
     return watermarkVerdict(record, requests, held, evidence, problems);
   if (record.holder.lock === "publisher-hold-row")
-    return publisherHoldVerdict(record, requests, evidence, problems);
+    return publisherHoldVerdict(record, requests, evidence, problems, fence);
   // A claim's protected write is the server's committed claim of the delivery's effect, whichever
   // connection wrote it: a waiting request is a wait for the holder's transaction (transactionid).
   const claimed =
@@ -12444,16 +12511,22 @@ export function contentionVerdict(
       ([classid, objid, objsubid]) =>
         classid === request.classid && objid === request.objid && objsubid === request.objsubid
     );
-  // The write of the call that asked for an advisory key: its own backend's first, else another's.
+  // The write of the call that asked for an advisory key: its own backend's first, else another's;
+  // for a fenced drive of an owed expiry, only one in the transaction that settled the expiry under
+  // the waiting record's claim (expiryFence).
+  const fenced = (candidate: CapturedWrite): boolean =>
+    fence === null || fence.has(transactionKey(candidate));
   const keyedWrite = (request: ContentionRequest): CapturedWrite | undefined =>
     evidence.writes.find(
       (candidate) =>
         candidate.pid === request.pid &&
         candidate.backend_start_us === request.backend_start_us &&
-        underKey(request, candidate)
+        underKey(request, candidate) &&
+        fenced(candidate)
     ) ??
     evidence.writes.find(
-      (candidate) => candidate.pid !== request.pid && underKey(request, candidate)
+      (candidate) =>
+        candidate.pid !== request.pid && underKey(request, candidate) && fenced(candidate)
     );
   for (const request of requests) {
     const write =
@@ -12484,6 +12557,10 @@ export function contentionVerdict(
         write_at: isoOf(write.at_us),
         relation: write.relation,
       });
+    } else if (fence !== null) {
+      problems.push(
+        `the ${request.locktype} request of pid ${request.pid} (${request.vxid || "no virtualtransaction"}) has no write in the transaction that settled its expiry under the claim the waiting record held`
+      );
     }
   }
   if (requests.length > 0 && pairs.length === 0) {
@@ -12638,20 +12715,17 @@ function watermarkVerdict(
  * transaction that waited, before its wait, since the row is that transaction's last statement:
  * it pairs by that backend and virtualtransaction. The head's record rolled its first try back and
  * waited outside, so its settle is one at or after its request, in the transaction it began again.
- * In a contention drive that settle must be under the claim the waiting record held when it was
- * seen (WaitRecord.expiry_claim, ExpiryRow.claim_us): a record that timed out or lost the hold
- * commits nothing, and a later pass, once that claim lapsed, claims the row again and settles it
- * under its own claim, which is not the waiting record's. Only the long hold's drive, whose
- * record gives up at its bound by design, may complete through such a later pass. No intended
- * request, a request with no settle, a contention drive with no claim recorded, a settle in more
- * than one transaction, or an intended writer that reached the site (WaitRecord.reached.by) with
- * no pair leaves the drive without a verdict.
+ * In a contention drive either must stand inside the expiry's fence (expiryFence): settled under
+ * the claim the waiting record held. No intended request, a request with no settle, a settle in
+ * more than one transaction, or an intended writer that reached the site (WaitRecord.reached.by)
+ * with no pair leaves the drive without a verdict.
  */
 function publisherHoldVerdict(
   record: WaitRecord,
   requests: ContentionRequest[],
   evidence: ContentionRecord,
-  problems: string[]
+  problems: string[],
+  fence: Set<string> | null
 ): ContentionVerdict {
   const writer = SITES.find((site) => site.id === record.id)?.writer ?? [];
   const intended = requests.filter((request) =>
@@ -12668,34 +12742,22 @@ function publisherHoldVerdict(
   const settles = (record.expiry_rows?.rows ?? []).filter(
     (row) => row.row.settled_at !== null && row.row.settled_at !== undefined
   );
-  const transactions = new Set(
-    settles.map((row) => `${row.pid}:${row.backend_start_us}:${row.vxid}`)
-  );
+  const transactions = new Set(settles.map(transactionKey));
   if (transactions.size > 1)
     problems.push(`its expiry was settled in ${transactions.size} transactions, not once`);
-  const contention = record.mode === "contention";
-  const claim = record.expiry_claim?.claim_us ?? null;
-  if (contention && claim === null)
-    problems.push(
-      "its drive recorded no claim of the waiting record, so no settle is known to be that record's"
-    );
+  const candidates = settles.filter((row) => fence === null || fence.has(transactionKey(row)));
   const pairs: ContentionPair[] = [];
   for (const request of intended) {
     const write =
-      settles.find(
+      candidates.find(
         (row) =>
           row.pid === request.pid &&
           row.backend_start_us === request.backend_start_us &&
           row.vxid === request.vxid
-      ) ??
-      settles.find(
-        (row) =>
-          row.at_us >= request.first_us &&
-          (!contention || (claim !== null && Math.round(row.claim_us ?? 0) === claim))
-      );
+      ) ?? candidates.find((row) => row.at_us >= request.first_us);
     if (write === undefined) {
       problems.push(
-        `the ${request.locktype} request of pid ${request.pid} (${request.vxid || "no virtualtransaction"}) has no settle of its expiry${contention ? " under the claim the waiting record held" : ""}`
+        `the ${request.locktype} request of pid ${request.pid} (${request.vxid || "no virtualtransaction"}) has no settle of its expiry${fence === null ? "" : " under the claim the waiting record held"}`
       );
       continue;
     }
@@ -18904,7 +18966,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     Waiter,
     "pid" | "backend_start_us" | "vxid" | "query"
   > | null> => {
-    const rows: (Omit<Waiter, "first_us" | "last_us" | "sightings"> & {
+    const rows: (Omit<Waiter, "first_us" | "last_us" | "sightings" | "owner_key_wait"> & {
       t_us: number;
       owner_key_wait: boolean;
     })[] = await watch`
@@ -18928,7 +18990,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
           and (${site.waitingApplication ?? ""} = '' or a.application_name = ${site.waitingApplication ?? ""})
           and ${holderPid}::int = any(pg_blocking_pids(a.pid))`;
     record.polls++;
-    for (const { t_us, owner_key_wait: _ownerKeyWait, ...row } of rows) {
+    for (const { t_us, ...row } of rows) {
       const atUs = Math.round(t_us);
       const key = `${row.pid}:${row.backend_start_us}:${row.vxid}`;
       const known = waiters.get(key);
@@ -20688,8 +20750,13 @@ interface WaitReport {
   problems: string[];
   /** The phase's whole record: the holder and its statement, the request, every mark, each waiter. */
   phase: WaitRecord | null;
-  /** Each transaction the phase saw wait on the holder, as the samples and R3 saw it. */
+  /**
+   * Each transaction of the site's intended writer the phase saw wait on the holder
+   * (intendedWaiters), as the samples and R3 saw it: the counts below are of these alone.
+   */
   waiting_transactions: Record<string, unknown>[];
+  /** Each other transaction the holder blocked (duty's renewal beside the publisher hold's record). */
+  other_waiting_transactions: Record<string, unknown>[];
   sampled_over_5s: number;
   r3_confirmed: number;
   /** The waiting transactions R3 recorded open past 5 s, by its age or its length's lower bound. */
@@ -27137,10 +27204,12 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // The lock-wait phase's sessions. A diagnostic's small cases run after the window has closed, so
   // none of their sessions is in it.
   const recipeSessions = lockWaits?.sessions ?? [];
+  // Each drive's intended writer's waits take the held lock's path; another backend the holder
+  // blocked keeps the path its own statements give it (intendedWaiters).
   const waiterPaths = new Map<string, number>();
   for (const record of (lockWaits?.waits ?? []).flatMap(allWaitDrives)) {
     const index = PATHS.findIndex((path) => path.wait === record.holder?.lock);
-    for (const waiter of record.waiters) {
+    for (const waiter of intendedWaiters(record)) {
       if (waiter.vxid === "" || index < 0) continue;
       waiterPaths.set(`${waiter.pid}:${waiter.backend_start_us}:${waiter.vxid}`, index);
     }
@@ -28252,9 +28321,29 @@ async function runAnalyze(flags: Flags): Promise<number> {
       if (record !== null && record.holder.lock !== lock) {
         problems.push(`the phase held the ${record.holder.lock} lock, not the plan's ${lock}`);
       }
-      const waiting = (record?.waiters ?? []).map((waiter) => {
+      // Only the site's intended writer's waits choose its control (intendedWaiters); any other
+      // backend the holder blocked is listed apart.
+      const intended = record === null ? [] : intendedWaiters(record);
+      const sighted = (waiter: Waiter) => {
         const key = `${waiter.pid}:${waiter.backend_start_us}:${waiter.vxid}`;
         return { waiter, judgement: judgedByKey.get(key), r3: r3ByKey.get(key) };
+      };
+      const waiting = intended.map(sighted);
+      const others = (record?.waiters ?? [])
+        .filter((waiter) => !intended.includes(waiter))
+        .map(sighted);
+      const described = ({ waiter, judgement, r3 }: ReturnType<typeof sighted>) => ({
+        pid: waiter.pid,
+        backend_start: isoOf(waiter.backend_start_us),
+        vxid: waiter.vxid,
+        application_name: waiter.application_name,
+        first_blocked: isoOf(waiter.first_us),
+        last_blocked: isoOf(waiter.last_us),
+        sampled: judgement?.verdict ?? "no sample saw it",
+        open_at_least_ms: judgement === undefined ? null : judgement.lowerUs / 1000,
+        open_at_most_ms:
+          judgement === undefined || judgement.upperUs === null ? null : judgement.upperUs / 1000,
+        r3: r3 === undefined ? null : { tx: r3.Tx, age_ms: r3.AgeMs, path: r3.Path },
       });
       if (
         record?.reached?.how === "blocked waiter" &&
@@ -28279,19 +28368,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
         driven: problems.length === 0,
         problems,
         phase: record,
-        waiting_transactions: waiting.map(({ waiter, judgement, r3 }) => ({
-          pid: waiter.pid,
-          backend_start: isoOf(waiter.backend_start_us),
-          vxid: waiter.vxid,
-          application_name: waiter.application_name,
-          first_blocked: isoOf(waiter.first_us),
-          last_blocked: isoOf(waiter.last_us),
-          sampled: judgement?.verdict ?? "no sample saw it",
-          open_at_least_ms: judgement === undefined ? null : judgement.lowerUs / 1000,
-          open_at_most_ms:
-            judgement === undefined || judgement.upperUs === null ? null : judgement.upperUs / 1000,
-          r3: r3 === undefined ? null : { tx: r3.Tx, age_ms: r3.AgeMs, path: r3.Path },
-        })),
+        waiting_transactions: waiting.map(described),
+        other_waiting_transactions: others.map(described),
         sampled_over_5s: over.length,
         r3_confirmed: waiting.filter(({ r3 }) => r3 !== undefined).length,
         r3_over_5s: waiting.filter(
