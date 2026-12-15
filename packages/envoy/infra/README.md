@@ -5095,14 +5095,14 @@ consumer-name mode makes it (the fresh mode makes no durable, below):
   a `check_run` copy never reaches it;
 - explicit acknowledgement, a 2-minute ack wait and no redelivery limit;
 - one delivery awaiting acknowledgement at a time (`max_ack_pending` 1);
-- deliver policy `all`, so it starts at the first delivery the stream holds, those an earlier
-  release's stream stored before the apply that makes it included. It holds every `workflow_run`
-  and `workflow_job` delivery the stream keeps, up to the stream's 72-hour age, while no Dispatch
-  reads it, and an intake switched on later reads that backlog first, one delivery at a time,
-  before newer deliveries. A fixed-mode `apply` that makes it again after it is lost hands the
-  intake every delivery the stream still holds, from the first, and skips none: the intake records
-  each run, job and deploy write once for the delivery's key, so a delivery it applied before
-  stores none of them again;
+- deliver policy `all`, so it starts at the earliest delivery the stream retains, not past it:
+  those an earlier release's stream stored before the apply that makes it included. It holds every
+  `workflow_run` and `workflow_job` delivery the stream keeps while no Dispatch reads it, and an
+  intake switched on later reads that backlog first, one delivery at a time, before newer
+  deliveries. A fixed-mode `apply` that makes it again after it is lost starts it at the earliest
+  retained delivery again, so it skips none the stream still holds, and the intake records each
+  run, job and deploy write once for the delivery's key, so a delivery it applied before stores
+  none of them again. The stream's 72-hour age still removes a delivery no intake pulled in time;
 - no inactive threshold, so it waits while no Dispatch reads it. The stream's age removes what it
   holds at limits retention, and an acknowledgement removes nothing.
 

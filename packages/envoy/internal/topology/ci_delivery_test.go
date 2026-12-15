@@ -98,14 +98,14 @@ func pullInOrder(t *testing.T, sub *nats.Subscription, bodies ...string) {
 	}
 }
 
-// Dispatch's CI durable hands the CI intake every delivery the stream holds, from the stream's
-// first, in the stream's order. A hub that holds the CI events stream an earlier release made, with
-// a delivery its writer stored, takes the durable at the next apply, as the one change, and the
-// intake's first pull takes that earlier delivery, then the one stored after the apply. Once the
-// durable is deleted, a delivery stored while none exists is one no intake read; the fixed-mode
-// apply makes the durable again, and it hands the intake every delivery the stream still holds
-// again, the two the deleted durable acknowledged and the unread one, skipping none. The stream
-// keeps all three after the acknowledgements, at limits retention.
+// Dispatch's CI durable starts at the earliest delivery the stream retains, not past it, and hands
+// the CI intake the deliveries in the stream's order. A hub that holds the CI events stream an
+// earlier release made, with a delivery its writer stored, takes the durable at the next apply, as
+// the one change, and the intake's first pull takes that earlier delivery, then the one stored
+// after the apply. Once the durable is deleted, a delivery stored while none exists is one no
+// intake read; the fixed-mode apply makes the durable again, and it hands the intake the three
+// deliveries the stream still holds, the two the deleted durable acknowledged and the unread one,
+// skipping none. The stream keeps all three after the acknowledgements, at limits retention.
 func TestTheCIDurableHandsTheIntakeEveryDeliveryTheStreamHolds(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
