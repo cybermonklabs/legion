@@ -479,6 +479,13 @@ structure PullRequestEvent where
   own : Bool
   tells : Bool
   deriving DecidableEq, Repr, Inhabited
+/-- `workflow.HeadFailed` (design row 1 of INFRA-3570): a check of CI (`kind` "ci") or the merge
+(`kind` "merge") failed at `head`, the head of `task`'s own pull request. -/
+structure HeadFailed where
+  task : String
+  head : String
+  kind : String
+  deriving DecidableEq, Repr, Inhabited
 
 structure Event where
   kind : EventKind
@@ -491,6 +498,7 @@ structure Event where
   agentWithdrawal : Core.Withdrawal := ""
   agentStart : Owe := default
   starting : StartPlace := default
+  headFailed : HeadFailed := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.NewReport`. -/
@@ -542,6 +550,15 @@ def NewAwaitAgent (at_ : Core.Time) (start : Owe) : Event :=
 def NewSettleStart (at_ : Core.Time) (task : String) (place : Int64) : Event :=
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place } }
+
+def EventHeadFailed : EventKind := "head_failed"
+def HeadFailedCI : String := "ci"
+def HeadFailedMerge : String := "merge"
+
+/-- `workflow.NewHeadFailed`. -/
+def NewHeadFailed (at_ : Core.Time) (failed : HeadFailed) : Event :=
+  { kind := EventHeadFailed, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, headFailed := failed }
 
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String

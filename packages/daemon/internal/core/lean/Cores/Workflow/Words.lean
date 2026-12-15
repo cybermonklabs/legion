@@ -101,9 +101,21 @@ step attests no task (`defectOf`); `summary` is the failure's. -/
 def noInputDefectWords (issue task : String) (place : Int64) (role summary : String) : String :=
   s!"step {place} ({role}) of task {task} of {issue} failed: {summary}. The step attests no task, so no return takes its work back."
 
-/-- Go's `doneInputsDefectWords`: the defect where each task the failure failed is done; Go's
+/-- Go's `doneInputsDefectWords`: the defect where each task the failure failed is on main; Go's
 `strings.Join(failed, ", ")` is `String.intercalate ", "`. -/
 def doneInputsDefectWords (issue task : String) (place : Int64) (role summary : String) (failed : List String) : String :=
-  s!"step {place} ({role}) of task {task} of {issue} failed {", ".intercalate failed}: {summary}. Each of them is done, so no return takes its work back."
+  s!"step {place} ({role}) of task {task} of {issue} failed {", ".intercalate failed}: {summary}. Each of them is done and merged on its own, so no return takes its work back."
+
+/-- Go's `headFailedWords`: why a `head_failed` event moves work back, which the returned start
+carries as its reason. -/
+def headFailedWords (issue task head kind : String) : String :=
+  if kind == HeadFailedMerge then s!"the merge of task {task} of {issue} failed at head {head}"
+  else s!"a CI check failed at head {head} of task {task} of {issue}"
+
+/-- Go's `headFailedDefectWords`: the defect a `head_failed` event records where every task the failed
+task reads is on main. -/
+def headFailedDefectWords (issue task head kind : String) : String :=
+  headFailedWords issue task head kind ++
+    ", and the work of each task it reads is on main, so no return takes it back."
 
 end Workflow

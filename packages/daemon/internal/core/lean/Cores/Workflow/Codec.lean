@@ -423,6 +423,15 @@ instance : Wire StartPlace where
     pure (⟨task, place⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire HeadFailed where
+  put x rest := Wire.put x.task <| Wire.put x.head <| Wire.put x.kind rest
+  get bs := do
+    let (task, bs) ← Wire.get (α := String) bs
+    let (head, bs) ← Wire.get (α := String) bs
+    let (kind, bs) ← Wire.get (α := String) bs
+    pure (⟨task, head, kind⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire OpenRun where
   put x rest := Wire.put x.generation <| Wire.put x.task <| Wire.put x.place <| Wire.put x.role <|
     Wire.put x.claim <| Wire.put x.entry <| Wire.put x.retroOpen rest
@@ -565,7 +574,7 @@ instance : Wire PullRequestEvent where
 instance : Wire Event where
   put x rest := Wire.put x.kind <| Wire.put x.at <| Wire.put x.report <| Wire.put x.effect <|
     Wire.put x.point <| Wire.put x.pullRequest <| Wire.put x.agentGeneration <| Wire.put x.agentWithdrawal <|
-    Wire.put x.agentStart <| Wire.put x.starting rest
+    Wire.put x.agentStart <| Wire.put x.starting <| Wire.put x.headFailed rest
   get bs := do
     let (kind, bs) ← Wire.get (α := EventKind) bs
     let (at_, bs) ← Wire.get (α := Core.Time) bs
@@ -577,7 +586,9 @@ instance : Wire Event where
     let (agentWithdrawal, bs) ← Wire.get (α := Core.Withdrawal) bs
     let (agentStart, bs) ← Wire.get (α := Owe) bs
     let (starting, bs) ← Wire.get (α := StartPlace) bs
-    pure (⟨kind, at_, report, effect, point, pullRequest, agentGeneration, agentWithdrawal, agentStart, starting⟩, bs)
+    let (headFailed, bs) ← Wire.get (α := HeadFailed) bs
+    pure (⟨kind, at_, report, effect, point, pullRequest, agentGeneration, agentWithdrawal, agentStart, starting,
+      headFailed⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire StepRecord where
@@ -971,6 +982,9 @@ instance : Mark OpenRun where
 instance : Mark StartPlace where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place⟩
 
+instance : Mark HeadFailed where
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.kind⟩
+
 instance : Mark AgentWaiter where
   mark p x := ⟨Mark.mark (p + 1) x.generation, Mark.mark (p + 2) x.task, Mark.mark (p + 3) x.place,
     Mark.mark (p + 4) x.role, Mark.mark (p + 5) x.claim, Mark.mark (p + 6) x.agent,
@@ -1022,7 +1036,7 @@ instance : Mark Event where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.at, Mark.mark (p + 3) x.report,
     Mark.mark (p + 4) x.effect, Mark.mark (p + 5) x.point, Mark.mark (p + 6) x.pullRequest,
     Mark.mark (p + 7) x.agentGeneration, Mark.mark (p + 8) x.agentWithdrawal, Mark.mark (p + 9) x.agentStart,
-    Mark.mark (p + 10) x.starting⟩
+    Mark.mark (p + 10) x.starting, Mark.mark (p + 11) x.headFailed⟩
 
 instance : Mark StepRecord where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,

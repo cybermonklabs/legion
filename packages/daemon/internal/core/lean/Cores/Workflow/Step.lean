@@ -272,6 +272,58 @@ def oweFailedFrom (effects : List Effect) («from» : Nat) (id : String) (why : 
   | none => return effects
   | some at_ => return effects.set at_ { effects.getD at_ default with owe.failed := why }
 
+/-- Go's `onMain`: `t`'s work is on main: its line holds its own merge, and it is done. -/
+def onMain (t : Task) : Bool :=
+  isDone t && merges t
+
+/-- Go's `returnable`: an input a failure can send back (design row 1 of INFRA-3570): it passed, or it
+is done with no merge of its own, so its work reaches main only through the tasks that read it. -/
+def returnable (t : Task) : Bool :=
+  t.state == TaskPassed || isDone t && !merges t
+
+/-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
+Pass raised, a round counted on it where `counts`, and that place entered moved back with `reason`,
+its owed start carrying `why`. -/
+def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (counts : Bool)
+    (carried : Handoff) (reason : String) : Stepping := Id.run do
+  let mut st := st
+  let (ii, _) := taskIndex st.s.tasks id
+  let mut input := st.s.tasks.getD ii default
+  let «from» := input.«at»
+  input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
+  let mut tells : List Effect := []
+  if counts then
+    let (counted, told) := countRound st.s input (ownPull input) «from»
+    input := counted
+    tells := told
+  st := { st with s.tasks := putTask st.s.tasks ii input }
+  let owed := st.effects.length
+  st := enter st input true carried reason default
+  st := { st with effects := oweFailedFrom st.effects owed id why }
+  for e in (st.effects.drop owed).reverse do
+    if (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id then
+      if e.kind == EffectAwaitAgent then st := setAgentWaitFailure st e.id why
+      break
+  for e in tells do
+    st := (emit st e).2
+  return st
+
+/-- Go's `returnInputs`: each input of `ids` that may go back (`returnable`) and has an implementing
+place returns there (`returnInput`), its owed start carrying `base` with its id and passed head, and a
+round counted on it where `round` or it was done. -/
+def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (round : Bool) (carried : Handoff)
+    (reason : String) : Stepping := Id.run do
+  let mut st := st
+  for id in ids do
+    let (ii, _) := taskIndex st.s.tasks id
+    let input := st.s.tasks.getD ii default
+    let place := lastImplementation input
+    if !returnable input || place == 0 then
+      continue
+    st := returnInput st id place { base with input := id, head := input.passedHead } (round || isDone input) carried
+      reason
+  return st
+
 def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) (round : Bool) : Bool × Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
@@ -287,31 +339,8 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) (round : Bool)
   for id in failed do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
-  for id in failed do
-    let (ii, _) := taskIndex st.s.tasks id
-    let mut input := st.s.tasks.getD ii default
-    let place := lastImplementation input
-    if input.state != TaskPassed || place == 0 then
-      continue
-    let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
-                               reviewHead := row.decision.head, reviewBody := row.decision.body }
-    let «from» := input.«at»
-    input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
-    let mut tells : List Effect := []
-    if round then
-      let (counted, told) := countRound st.s input (ownPull input) «from»
-      input := counted
-      tells := told
-    st := { st with s.tasks := putTask st.s.tasks ii input }
-    let owed := st.effects.length
-    st := enter st input true carried "" default
-    st := { st with effects := oweFailedFrom st.effects owed id why }
-    for e in (st.effects.drop owed).reverse do
-      if (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id then
-        if e.kind == EffectAwaitAgent then st := setAgentWaitFailure st e.id why
-        break
-    for e in tells do
-      st := (emit st e).2
+  st := returnInputs st failed { (default : FailedInput) with
+    task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } round carried ""
   return (true, st)
 
 /-- Go's `failedFix`: the step `t` stands at is of the type implementation, so a failure there is a
@@ -331,7 +360,8 @@ def returnPlace (t : Task) (returnTo : Int64) : Int64 × Bool :=
 
 /-- Go's `defectOf`: the defect a failure of `t`'s step records where no return can take its work
 back, and whether it is one: `t` implements nothing, its step attests, and either its run attests no
-input and the report names no step, or each input the failure failed is done. -/
+input and the report names no step, or each input the failure failed is on main (done, with its own
+merge). -/
 def defectOf (s : State) (t : Task) (returnTo : Int64) : String × Bool := Id.run do
   let (step, ok) := stepAt t t.«at»
   if implements t || !ok || !step.attests then
@@ -343,7 +373,7 @@ def defectOf (s : State) (t : Task) (returnTo : Int64) : String × Bool := Id.ru
   let failed := failedInputs s t t.«at» entry.entry
   for id in failed do
     let (input, found) := taskOf s.tasks id
-    if !found || !isDone input then
+    if !found || !onMain input then
       return ("", false)
   return (doneInputsDefectWords s.issue t.id t.«at» step.role summary failed, failed.length > 0)
 
@@ -381,6 +411,62 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
     st := (emit st e).2
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
+
+/-- Go's `endFailedRun`: the run of the step `t` stands at ends failed, returning to `returnedTo`, where
+`t` runs that step with no wait, so a run of it is open. -/
+def endFailedRun (st : Stepping) (t : Task) (returnedTo : Int64) : Stepping :=
+  if t.state != TaskRunning || t.wait != "" then st
+  else
+    let (step, ok) := stepAt t t.«at»
+    let (run, ran) := entryRun st.s.runs t.id t.«at» step.role
+    if !ok || !ran then st
+    else (emit st { (default : Effect) with
+      kind := EffectEndStep
+      step := { (default : StepRecord) with
+        task := t.id, place := t.«at», role := step.role, claim := run.claim, entry := run.entry,
+        result := ResultFailed, returnedTo } }).2
+
+/-- Go's `headFailed` (design row 1 of INFRA-3570): a check of CI or the merge failed at the head of
+task `hf.task`. It changes nothing where that task is none of the state's, the tree lingers, the head
+is not the task's own pull request's head (stale), or the task does not run or wait for attestation
+at a step of its line. A task that implements goes back as a failed step that names no step does
+(`returnPlace`), counted, its passed head cleared. A task that implements nothing records a defect
+and is done where every task it reads is on main; otherwise it waits, passed, with its join cleared,
+so the settle joins it again once its inputs passed, and each input that may go back returns, counted. -/
+def headFailed (s : State) («at» : Core.Time) (hf : HeadFailed) : State × List Effect := Id.run do
+  let (ti, found) := taskIndex s.tasks hf.task
+  let t := s.tasks.getD ti default
+  if !found || s.lingers || hf.head == "" || hf.head != t.pullHead ||
+      !(t.state == TaskRunning || t.state == TaskPassed) || !(stepAt t t.«at»).2 then
+    return (s, [])
+  let why := headFailedWords s.issue t.id hf.head hf.kind
+  let mut st : Stepping := { s, effects := [], «at» }
+  st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
+  st := forgetRunningAgent st t.id
+  if implements t then
+    let (target, _) := returnPlace t 0
+    let (counted, tells) := countRound st.s
+      { t with «at» := target, state := TaskRunning, wait := "", pass := t.pass + 1, passedHead := "" } (ownPull t)
+      t.«at»
+    st := { st with s.tasks := putTask st.s.tasks ti counted }
+    st := enter st counted true default why default
+    for e in tells do
+      st := (emit st e).2
+    st := endFailedRun st t target
+    return (st.s, st.effects)
+  let inputs := implementationInputs s.tasks t
+  if inputs.all (fun id => onMain (taskOf s.tasks id).1) then
+    st := (emit st { (default : Effect) with
+      kind := EffectRecordDefect,
+      defect := { task := t.id, place := t.«at», why := headFailedDefectWords s.issue t.id hf.head hf.kind } }).2
+    st := { st with s.tasks := putTask st.s.tasks ti { t with state := TaskDone, wait := "" } }
+    st := endFailedRun st t 0
+    return (st.s, st.effects)
+  let waiting := { t with state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [] }
+  st := { st with s.tasks := putTask st.s.tasks ti waiting }
+  st := returnInputs st inputs { (default : FailedInput) with task := t.id, place := t.«at» } true default why
+  st := endFailedRun st t 0
+  return (st.s, st.effects)
 
 def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» : Core.Time) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
@@ -853,6 +939,7 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventHeadFailed then headFailed s e.«at» e.headFailed
   else (s, [])
 
 /-- Go's `Recorded`. -/
