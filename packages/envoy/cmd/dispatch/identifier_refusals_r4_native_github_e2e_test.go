@@ -2499,7 +2499,7 @@ var r4NativePerRunReadFinding = []string{
 	"nil_return.last_error and .cause: reconcileRun returns nil after the mark (delivery/reconcile.go H :984, W and B :994), so the jobs failure reaches neither; " +
 		"H must hold neither, and B and W compare to H exactly",
 	`unlisted_default_renderer.error: the GitHub proxy route's "GitHub installation token: " + err.Error() (githubapi/proxy.go:275 at W, B and H) over the token mint's ` +
-		`"POST %s: %s" (githubapp/client.go:1227 at W, B and H): a URL, a status and GitHub's body, written by a route outside any reconcile pass`,
+		`"POST %s: %s" (githubapp/client.go:1227 at W, :1236 at B and H): a URL, a status and GitHub's body, written by a route outside any reconcile pass`,
 	"jobs_requests: a count of the jobs requests the stand-in received",
 }
 

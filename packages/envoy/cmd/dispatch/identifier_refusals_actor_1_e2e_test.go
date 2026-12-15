@@ -851,8 +851,9 @@ func (c *actorRowCase) buildProjectCreate(path string) identifierBuiltRequest {
 func (c *actorRowCase) buildProjectControllerPut(prefix string, cred identifierCredentialKind) identifierBuiltRequest {
 	proj := c.ensureProject()
 	// An unbound bearer cannot publish a non-null controller (ROLE_HOLDER_FORBIDDEN), and clearing
-	// an already-null controller writes nothing (project_controller.go:170-173). Seed a clean
-	// standing controller so session: null runs the real clear and records the actor.
+	// an already-null controller writes nothing (project_controller.go:170-173 at W, :172-175 at
+	// B, :173-176 at H). Seed a clean standing controller so session: null runs the real clear and
+	// records the actor.
 	c.seedSQL(`
 		INSERT INTO project_controllers (project_key, session, written_at)
 		VALUES ($1, $2, now())
