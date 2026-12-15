@@ -25,6 +25,7 @@ type projectVisibility struct {
 type visibilityRead struct {
 	visibility string
 	readAt     time.Time
+	err        error
 }
 
 func newProjectVisibility(tokens appauth.Tokens, githubAPI string, now func() time.Time) *projectVisibility {
@@ -38,12 +39,14 @@ func (v *projectVisibility) read(ctx context.Context, repo ghrepo.Repository) (s
 		if entry, ok := v.kept[key]; ok {
 			age := v.now().Sub(entry.readAt)
 			ttl := time.Hour
-			if entry.visibility != "public" {
+			if entry.err != nil {
+				ttl = 30 * time.Second
+			} else if entry.visibility != "public" {
 				ttl = leakguard.PrivateVisibilityBound
 			}
 			if age >= 0 && age < ttl {
 				v.mu.Unlock()
-				return entry.visibility, entry.readAt, nil
+				return entry.visibility, entry.readAt, entry.err
 			}
 			delete(v.kept, key)
 		}
@@ -65,6 +68,8 @@ func (v *projectVisibility) read(ctx context.Context, repo ghrepo.Repository) (s
 		v.mu.Lock()
 		if err == nil {
 			v.kept[key] = visibilityRead{visibility: visibility, readAt: at}
+		} else if ctx.Err() == nil {
+			v.kept[key] = visibilityRead{readAt: v.now(), err: err}
 		}
 		delete(v.pending, key)
 		close(pending)

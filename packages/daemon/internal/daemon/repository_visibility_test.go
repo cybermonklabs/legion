@@ -58,7 +58,33 @@ func TestProjectVisibilityExpiresFromTheGitHubRead(t *testing.T) {
 	}
 }
 
-func TestProjectVisibilityDoesNotCacheFailedOrInvalidAnswers(t *testing.T) {
+func TestProjectVisibilityRemembersFailuresBriefly(t *testing.T) {
+	t.Parallel()
+	var reads atomic.Int32
+	url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if reads.Add(1) == 1 {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"visibility":"private"}`)
+	}})
+	now := time.Now()
+	cache := newProjectVisibility(roleTokens{}, url, func() time.Time { return now })
+	repo := ghrepo.MustParse("acme/widgets")
+	if _, _, err := cache.read(context.Background(), repo); err == nil {
+		t.Fatal("failed read was accepted")
+	}
+	now = now.Add(29 * time.Second)
+	if _, _, err := cache.read(context.Background(), repo); err == nil || reads.Load() != 1 {
+		t.Fatalf("repeated read: error %v, GitHub reads %d; want cached failure and one read", err, reads.Load())
+	}
+	now = now.Add(time.Second)
+	if got, _, err := cache.read(context.Background(), repo); err != nil || got != "private" || reads.Load() != 2 {
+		t.Fatalf("expired failure = %q, %v, %d reads; want private from GitHub", got, err, reads.Load())
+	}
+}
+
+func TestProjectVisibilityDoesNotAcceptInvalidAnswers(t *testing.T) {
 	t.Parallel()
 	var reads atomic.Int32
 	url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -68,12 +94,31 @@ func TestProjectVisibilityDoesNotCacheFailedOrInvalidAnswers(t *testing.T) {
 		}
 		_, _ = fmt.Fprint(w, `{"visibility":"private"}`)
 	}})
-	cache := newProjectVisibility(roleTokens{}, url, time.Now)
+	now := time.Now()
+	cache := newProjectVisibility(roleTokens{}, url, func() time.Time { return now })
 	repo := ghrepo.MustParse("acme/widgets")
 	if _, _, err := cache.read(context.Background(), repo); err == nil {
 		t.Fatal("invalid answer was accepted")
 	}
+	now = now.Add(30 * time.Second)
 	if got, _, err := cache.read(context.Background(), repo); err != nil || got != "private" || reads.Load() != 2 {
 		t.Fatalf("second read = %q, %v, %d reads; want private from GitHub", got, err, reads.Load())
+	}
+}
+
+func TestProjectVisibilityDoesNotRememberCallerCancellation(t *testing.T) {
+	t.Parallel()
+	url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"visibility":"private"}`)
+	}})
+	cache := newProjectVisibility(roleTokens{}, url, time.Now)
+	repo := ghrepo.MustParse("acme/widgets")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := cache.read(ctx, repo); err == nil {
+		t.Fatal("canceled read succeeded")
+	}
+	if got, _, err := cache.read(context.Background(), repo); err != nil || got != "private" {
+		t.Fatalf("subsequent read = %q, %v; want private", got, err)
 	}
 }
