@@ -194,9 +194,10 @@
 #   4. No short reference to a tool blob.
 #      A `<the manifest's registry>@sha256:<d>` under .github/ whose <d> is a row's digest is
 #      refused.
-#      Rule 6 of .github/scripts/check-ci-images.sh refuses such a reference whose digest no row
-#      of .github/ci-images.yaml holds, so a tool blob written that way would fail that gate for
-#      the wrong reason, or pass it if that gate ever loosened.
+#      .github/scripts/check-ci-images.sh reads a reference of that shape as an image a CI job
+#      pulls, and a tool blob's digest names no image manifest, so a pull of it fails, and that
+#      gate's package mode refuses it as a digest the package does not hold: a refusal for the
+#      wrong reason.
 #      Every reference this repository writes to a tool blob is the full
 #      https://ghcr.io/v2/…/blobs/sha256:… URL .github/scripts/ci-tools.sh builds, and this rule
 #      keeps it so.
@@ -1162,8 +1163,8 @@ for entry, _ in declines:
 
 # ------------------------------------------------- one pass: rule 3 and rule 4 over .github/
 # Rule 4: a tool blob is read at the full https://<base>/v2/<path>/blobs/sha256:<digest> URL the
-# helper builds. Written as a registry reference instead, its digest would meet rule 6 of
-# check-ci-images.sh, which refuses a digest no row of .github/ci-images.yaml holds.
+# helper builds. Written as a registry reference instead, check-ci-images.sh would read it as an
+# image a job pulls, and a blob's digest names no image manifest.
 short_references = {f"{registry}@sha256:{str(row['digest']).strip()}": str(row["name"]).strip()
                     for row in readable}
 # Rule 4's sweep already reads every file under .github/, so rule 3 rides it rather than opening
@@ -1200,9 +1201,9 @@ for file in sorted(GITHUB.rglob("*")):
                 continue
             problems.append(
                 f"{file}:{line_at(text, offset)}: this file names the {name} row's blob as "
-                f"{reference}, a registry reference. Rule 6 of .github/scripts/check-ci-images.sh "
-                f"refuses a reference of this shape whose digest no row of {CI_IMAGES} holds, so "
-                f"this one fails that gate for the wrong reason. A tool blob is read at the full "
+                f"{reference}, a registry reference. .github/scripts/check-ci-images.sh reads a "
+                f"reference of this shape as an image a CI job pulls, and a tool blob's digest "
+                f"names no image manifest. A tool blob is read at the full "
                 f"blobs/sha256: URL {HELPER} builds from the row."
             )
 

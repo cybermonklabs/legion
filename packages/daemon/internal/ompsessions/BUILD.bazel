@@ -78,3 +78,11 @@ go_test_part(
         "-test.v",
     ],
 )
+
+# A file .github/scripts/check-ci-images.sh reads an image reference out of (its PoolImage
+# constant), for the step targets of //.github/ci/jobs.
+# keep
+exports_files(
+    ["searchpath_test.go"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)

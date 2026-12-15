@@ -289,7 +289,7 @@ install falls back to a source build, and a DejaVu core font added. So this job 
 no browser and installs no browser host package from Ubuntu's mirror pool at run time
 (dispatch://INFRA-1443). The digest is written out as a literal rather than through an
 expression because .github/scripts/check-ci-images.sh reads a `container:` image out of
-the parsed YAML and refuses one holding a `${{ }}`, which it cannot resolve to a row.
+the parsed YAML and refuses one holding a `${{ }}`, which it cannot read as a reference.
 
 --user 1001 is the image's own pwuser, and the uid the runner owns $GITHUB_WORKSPACE and
 every bind mount with: initdb refuses to run as root and refuses a uid with no passwd
