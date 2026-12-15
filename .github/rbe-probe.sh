@@ -8,14 +8,22 @@ echo "rbe-probe: mode $mode at $(git rev-parse HEAD), $(date -u +%FT%TZ), $(npro
 echo "rbe-probe: runner tools: node $(node --version 2>&1), go $(go version 2>&1), jq $(jq --version 2>&1), psql $(psql --version 2>&1 | head -1)"
 grep -v -i -e key ~/.bazelrc | sed 's/^/rbe-probe: ~\/.bazelrc: /'
 
-# BuildBuddy's own usage counts for the organization, read with the job's key from the file the
-# credential helper reads; prints the answer's numbers, never the key.
-usage() { # <label>
-  local key="$RUNNER_TEMP/buildbuddy/key"
+# BuildBuddy's cache statistics of one invocation (the build-event file's started.uuid), read with
+# the job's key from the file the credential helper reads, from both API routes; prints the
+# answers' cache fields, never the key.
+usage() { # <label> <bep>
+  local key="$RUNNER_TEMP/buildbuddy/key" id
   [ -r "$key" ] || { echo "rbe-probe: usage $1: no key file"; return; }
-  curl -sS -o "$out/usage-$1.json" -w '%{http_code}' -H @<(printf 'x-buildbuddy-api-key: %s' "$(cat "$key")") \
-    -H 'Content-Type: application/json' -d '{}' https://app.buildbuddy.io/rpc/BuildBuddyService/GetUsage > "$out/usage-$1.status"
-  echo "rbe-probe: usage $1: HTTP $(cat "$out/usage-$1.status") $(head -c 2000 "$out/usage-$1.json")"
+  id=$(jq -r 'select(.started) | .started.uuid' "$2" | head -n 1)
+  echo "rbe-probe: usage $1: invocation $id"
+  curl -sS -o "$out/invocation-$1-api.json" -w '%{http_code}' -H @<(printf 'x-buildbuddy-api-key: %s' "$(cat "$key")") \
+    -H 'Content-Type: application/json' -d "{\"selector\":{\"invocation_id\":\"$id\"}}" \
+    https://app.buildbuddy.io/api/v1/GetInvocation > "$out/invocation-$1-api.status"
+  echo "rbe-probe: usage $1: api/v1 HTTP $(cat "$out/invocation-$1-api.status") $(jq -c '[.. | objects | select(has("cacheStats") or has("cache_stats")) | (.cacheStats // .cache_stats)] | first' "$out/invocation-$1-api.json" 2>/dev/null || head -c 300 "$out/invocation-$1-api.json")"
+  curl -sS -o "$out/invocation-$1-rpc.json" -w '%{http_code}' -H @<(printf 'x-buildbuddy-api-key: %s' "$(cat "$key")") \
+    -H 'Content-Type: application/json' -d "{\"lookup\":{\"invocationId\":\"$id\"}}" \
+    https://app.buildbuddy.io/rpc/BuildBuddyService/GetInvocation > "$out/invocation-$1-rpc.status"
+  echo "rbe-probe: usage $1: rpc HTTP $(cat "$out/invocation-$1-rpc.status") $(jq -c '[.. | objects | select(has("cacheStats") or has("cache_stats")) | (.cacheStats // .cache_stats)] | first' "$out/invocation-$1-rpc.json" 2>/dev/null || head -c 300 "$out/invocation-$1-rpc.json")"
 }
 
 tags_of_tests() {
@@ -53,29 +61,33 @@ controls() { # <results.jsonl>
 case "$mode" in
   rbe | rbe-warm)
     tags_of_tests
-    usage before
     filter=-no-remote-exec,-local,-exclusive,-no-remote,-manual,-external
+    # An instance name of this run's own: BuildBuddy keys its cache by it, so the first run reads an
+    # empty cache and the second reads what the first wrote.
+    instance="rbe-probe-$GITHUB_RUN_ID-$(uname -m)"
     started=$(date +%s)
     bazel test --config=ci --keep_going --build_tests_only --test_tag_filters="$filter" \
+      --remote_instance_name="$instance" \
       --build_event_json_file="$out/bep.json" //... > "$out/bazel.log" 2>&1
     status=$?
     echo "rbe-probe: bazel test exited $status in $(( $(date +%s) - started )) s"
     tail -40 "$out/bazel.log"
     summarize "$out/bep.json"
     controls "$out/results.jsonl"
-    usage after-cold
+    usage cold "$out/bep.json"
     if [ "$mode" = rbe-warm ]; then
       # The same tree again from an empty output base: every passing result must come from the cache.
       bazel clean
       started=$(date +%s)
       bazel test --config=ci --keep_going --build_tests_only --test_tag_filters="$filter" \
+        --remote_instance_name="$instance" \
         --build_event_json_file="$out/bep-warm.json" //... > "$out/bazel-warm.log" 2>&1
       echo "rbe-probe: warm bazel test exited $? in $(( $(date +%s) - started )) s"
       tail -20 "$out/bazel-warm.log"
       mv "$out/results.jsonl" "$out/results-cold.jsonl"
       summarize "$out/bep-warm.json"
       controls "$out/results.jsonl"
-      usage after-warm
+      usage warm "$out/bep-warm.json"
     fi
     ;;
   *)
