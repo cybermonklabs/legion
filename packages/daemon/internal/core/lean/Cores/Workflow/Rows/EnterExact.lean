@@ -1,0 +1,1796 @@
+import Cores.Workflow.Rows.Inputs
+import Cores.Workflow.Rows.OpenSpec
+
+/-!
+# Entering a task, by its cause, and the return of an input, exactly
+
+`enter_exact`: entering a task written at its index, moved back, at a step place that is neither its acceptance,
+its retro nor its merge, by the cause that answers first: the wait on open children (`ChildrenHold`), the wait for a
+busy agent (`Busy`), or the owed task. In every case the step adds one start of the task and none of another, that
+start carries the spec of the rule, and every other task is unchanged. `ChildrenHold` and `Busy` state doc.go's
+rules; `childrenHold_iff` and `busy_iff` prove them the copy's `childrenHold` and `agentBusy`. `returnInput_exact`
+states one input's return as that entry of the input, its count raised and its round counted, its start marked with
+why it failed; `returnInputs_exact` lifts it over `returnInputs` for distinct ids.
+-/
+
+namespace Workflow.Rows
+
+open Workflow
+
+set_option linter.unusedSimpArgs false
+
+/-! ## The causes, in doc.go's words -/
+
+/-- doc.go 647: one of planning, implementing, testing, reviewing, step and accepting. -/
+def HoldingPhase (p : Phase) : Prop :=
+  p = Planning ∨ p = Implementing ∨ p = Testing ∨ p = Reviewing ∨ p = StepPhase ∨ p = Accepting
+
+/-- doc.go 636-650, the second case of a move that holds the start of its place: `from` and the place's phase are
+each one of planning, implementing, testing, reviewing, step and accepting (647-648); PullRequest has not merged as
+the issue's own, merged and not MergedIntoIssueBase (648-649); ChildrenWait holds no start, its Start "" (649, 163);
+Tasks holds one task (649); OpenChildren is not empty (649-650). `from` is the phase `t` stood at (636-637), the phase
+of the move's phase-finished notice. -/
+def ChildrenHold (s : State) (t : Task) («from» : Phase) : Prop :=
+  HoldingPhase «from» ∧ HoldingPhase (stepAt t t.«at»).1.phase ∧
+    ¬(s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = false) ∧
+    s.childrenWait.start = "" ∧ s.tasks.length = 1 ∧ s.openChildren ≠ []
+
+/-- doc.go 84-85: the agents a step runs under, under `claim`: the plan's logical agent, and the agent of the claim
+that runs it; where the step names no claim agent, the claim itself (no doc.go words; the copy's `agentOfStep`). -/
+def agentOn (step : LineStep) (claim : String) : AgentIdentity :=
+  { planned := step.agent, claim := if step.claimAgent = "" then claim else step.claimAgent }
+
+/-- doc.go 603: `a` and `b` are either the same logical agent or the same claim agent; an empty agent is the same as
+none (no doc.go words; the copy's `agentsMatch`). -/
+def OneAgent (a b : AgentIdentity) : Prop :=
+  a.planned ≠ "" ∧ a.planned = b.planned ∨ a.claim ≠ "" ∧ a.claim = b.claim
+
+/-- The task with id `id`: the first one in `s.tasks`. -/
+def firstWithId (s : State) (id : String) : Option Task := s.tasks.find? (·.id == id)
+
+/-- `t` still waits for an agent at `place`, in a state that keeps a held start. -/
+def WaitKept (t : Task) (place : Int64) : Prop :=
+  t.wait = WaitAgent ∧ t.«at» = place ∧
+    (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨ t.state = TaskHeld)
+
+/-- `t`'s step at `w`'s place still wants `w`: its role and claim, and for a held start the agents and the start
+`w` records. -/
+def WaitWanted (s : State) (t : Task) (w : AgentWaiter) : Prop :=
+  (stepAt t w.place).2 = true ∧ (stepAt t w.place).1.role = w.role ∧ claimOf s t w.place = w.claim ∧
+    (w.episode ≠ 0 → w.agent = (agentOn (stepAt t w.place).1 w.claim).planned ∧
+      w.claimAgent = (agentOn (stepAt t w.place).1 w.claim).claim ∧ w.start.task = w.task ∧
+      w.start.place = w.place ∧ w.start.role = w.role ∧ w.start.claim = w.claim ∧
+      w.start.phase = (stepAt t w.place).1.phase)
+
+/-- doc.go 382-383 and 390-392: the held start `w` is still valid in `s`: of the current generation (a prior one moots
+it by RunEnd), and the task with its id neither removed, nor superseded at its place, nor changed in its claim. The
+exact conditions (`WaitKept`, `WaitWanted`) have no doc.go words; `waitStale_eq` proves them the copy's
+`invalidAgentWait`. -/
+def WaitValid (s : State) (w : AgentWaiter) : Prop :=
+  w.generation = s.generation ∧ ∃ t, firstWithId s w.task = some t ∧ WaitKept t w.place ∧ WaitWanted s t w
+
+/-- The place whose step `u` runs: its own, or, for a task held for its children at the merge outside its owner's
+retro, its last implementing place (no doc.go words; doc.go 115-116 says only that a caller without RunningAgents
+derives the reservations from Tasks). -/
+def runAt (u : Task) : Int64 :=
+  if (stepAt u u.«at»).2 = true ∧ u.state = TaskHeldForChildren ∧ (stepAt u u.«at»).1.phase = Merging ∧
+      u.ownersRetro = false then lastImplementation u
+  else u.«at»
+
+/-- doc.go 602-603 and 112-116: a task other than `except` runs under the agent `a`: one of RunningAgents, where `s`
+knows them, its start not held by children; else, derived from Tasks, a task running, held or held for its
+children, waiting for nothing and not held by its children, at a step that is neither the owner's nor the merge. -/
+def RunsAs (s : State) (except : String) (a : AgentIdentity) : Prop :=
+  if s.runningAgentsKnown = true then
+    ∃ o ∈ s.runningAgents, o.task ≠ except ∧ o.childrenHeld = false ∧ OneAgent a ⟨o.agent, o.claimAgent⟩
+  else
+    ∃ u ∈ s.tasks, (stepAt u (runAt u)).2 = true ∧ u.id ≠ except ∧
+      (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
+      u.agentHeldByChildren = false ∧ (stepAt u (runAt u)).1.owner = false ∧
+      (stepAt u (runAt u)).1.phase ≠ Merging ∧
+      OneAgent a (agentOn (stepAt u (runAt u)).1 (claimOf s u (runAt u)))
+
+/-- doc.go 604 and 106-111, 385-386: a task other than `except` already waits for the agent `a`: where `s` knows
+its running agents, a held start of AgentWaiters of the current generation, not held by children and still valid;
+else, derived from Tasks, a running task whose Wait is "agent", not held by its children. -/
+def WaitsAs (s : State) (except : String) (a : AgentIdentity) : Prop :=
+  if s.runningAgentsKnown = true then
+    ∃ w ∈ s.agentWaiters, w.task ≠ except ∧ w.generation = s.generation ∧ w.childrenHeld = false ∧
+      WaitValid s w ∧ OneAgent a ⟨w.agent, w.claimAgent⟩
+  else
+    ∃ u ∈ s.tasks, u.id ≠ except ∧ (stepAt u u.«at»).2 = true ∧ u.state = TaskRunning ∧ u.wait = WaitAgent ∧
+      u.agentHeldByChildren = false ∧ OneAgent a (agentOn (stepAt u u.«at»).1 (claimOf s u u.«at»))
+
+/-- doc.go 602-604: the agent of the claim of `t`'s step is busy: the step, a step place (602, 90), is not the owner's
+(602) and not the merge (602), of a task of a plan (602; 91: its ID is not ""), and names a claim (no doc.go words);
+and another task runs under either the same logical agent or the same claim agent (602-603, `RunsAs`), or already
+waits for one (604, `WaitsAs`). -/
+def Busy (s : State) (t : Task) : Prop :=
+  t.id ≠ "" ∧ (stepAt t t.«at»).1.claim ≠ "" ∧ (stepAt t t.«at»).1.phase ≠ Merging ∧
+    (stepAt t t.«at»).1.owner = false ∧
+    (RunsAs s t.id (agentOn (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim) ∨
+      WaitsAs s t.id (agentOn (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim))
+
+/-- doc.go 605-606, 619-620: the move's phase-finished notice `ended` follows, where the move has one. -/
+def EndedTail (ended : Notice) (tail : List Effect) : Prop :=
+  ended.kind = "" ∧ tail = [] ∨ ended.kind ≠ "" ∧ ∃ n, tail = [n] ∧ n.kind = EffectNotice ∧ n.notice = ended
+
+/-- doc.go 650-652: the reason of the wait on open children: the review's approval or request for changes where the
+move left reviewing, else the completion of `from` by the role it left, and the open children, each with the Status
+that holds it. -/
+def childrenReason (issue : String) («from» : Phase) (role : String) (movedBack : Bool) («open» : List OpenChild) :
+    String :=
+  (if «from» = Reviewing then (if movedBack then "a review asked for changes" else "a review approved the head")
+    else "the " ++ role ++ " completed " ++ «from») ++
+    ", while these Dispatch children of " ++ issue ++ " were open: " ++
+    ", ".intercalate («open».map fun child => child.key ++ " (" ++ child.status ++ ")")
+
+/-! ## Each cause is the copy's reading -/
+
+namespace EnterExact
+
+instance (a b : AgentIdentity) : Decidable (OneAgent a b) := by unfold OneAgent; infer_instance
+
+theorem agentOn_eq (step : LineStep) (claim : String) : agentOn step claim = agentOfStep step claim := by
+  unfold agentOn agentOfStep
+  by_cases h : step.claimAgent = "" <;> simp [h]
+
+theorem oneAgent_iff (a b : AgentIdentity) : OneAgent a b ↔ agentsMatch a b = true := by
+  unfold OneAgent agentsMatch
+  simp [bne_iff_ne]
+
+theorem holdingPhase_iff (p : Phase) : HoldingPhase p ↔ openChildHolds p = true := by
+  unfold HoldingPhase openChildHolds
+  simp [beq_iff_eq, or_assoc]
+
+theorem childrenHold_iff (st : Stepping) (t : Task) («from» : Phase) (hl : 0 < st.s.tasks.length) :
+    ChildrenHold st.s t «from» ↔ childrenHold st t «from» = true := by
+  unfold ChildrenHold childrenHold
+  simp only [holdingPhase_iff, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', beq_iff_eq,
+    Bool.and_eq_false_imp]
+  constructor
+  · rintro ⟨h1, h2, h3, h4, h5, h6⟩
+    refine ⟨⟨⟨⟨⟨?_, h1⟩, h2⟩, ?_⟩, h4⟩, by omega⟩
+    · cases h : st.s.openChildren with
+      | nil => exact absurd h h6
+      | cons _ _ => simp
+    · intro hm
+      by_cases hb : st.s.pullRequest.mergedIntoIssueBase = false
+      · exact absurd ⟨hm, hb⟩ h3
+      · simpa using hb
+  · rintro ⟨⟨⟨⟨⟨h6, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩
+    refine ⟨h1, h2, fun ⟨hm, hb⟩ => ?_, h4, by omega, fun h => by simp [h] at h6⟩
+    have := h3 hm
+    rw [hb] at this
+    exact absurd this (by decide)
+
+instance (t : Task) (place : Int64) : Decidable (WaitKept t place) := by unfold WaitKept; infer_instance
+
+instance (s : State) (t : Task) (w : AgentWaiter) : Decidable (WaitWanted s t w) := by
+  unfold WaitWanted; infer_instance
+
+/-- The withdrawal a held start that is not valid is stale by, `""` where it is valid. -/
+def waitStale (s : State) (w : AgentWaiter) : Core.Withdrawal :=
+  if w.generation ≠ s.generation then Core.RunEnd
+  else match firstWithId s w.task with
+    | none => Core.TaskWithdrawn
+    | some t =>
+      if ¬ WaitKept t w.place then Core.EntrySuperseded
+      else if ¬ WaitWanted s t w then Core.NoLongerWanted
+      else ""
+
+theorem waitValid_stale (s : State) (w : AgentWaiter) : WaitValid s w ↔ waitStale s w = "" := by
+  unfold WaitValid waitStale
+  by_cases hg : w.generation = s.generation
+  · simp only [hg, ne_eq, not_true_eq_false, ↓reduceIte, true_and]
+    cases firstWithId s w.task with
+    | none => simp [Core.TaskWithdrawn]
+    | some t =>
+      by_cases hk : WaitKept t w.place
+      · by_cases hw : WaitWanted s t w
+        · simp [hk, hw]
+        · simp [hk, hw, Core.NoLongerWanted]
+      · simp [hk, Core.EntrySuperseded]
+  · simp [hg, Core.RunEnd]
+
+theorem findIdx_loop (id : String) : ∀ (l : List Task) (k : Nat),
+    (Id.run (forIn l ((none : Option (Nat × Bool)), k) fun t (p : Option (Nat × Bool) × Nat) =>
+      if (t.id == id) = true then pure (ForInStep.done (some (p.2, true), p.2))
+      else pure (ForInStep.yield (none, p.2 + 1)))).1 =
+      (l.findIdx? (fun t => t.id == id)).map (fun j => (k + j, true))
+  | [], k => rfl
+  | a :: l, k => by
+    rw [List.forIn_cons]
+    by_cases ha : (a.id == id) = true
+    · simp [ha, List.findIdx?_cons]
+    · have := findIdx_loop id l (k + 1)
+      simp only [ha, Bool.false_eq_true, ↓reduceIte] at this ⊢
+      simp only [List.findIdx?_cons, ha, Bool.false_eq_true, ↓reduceIte, Option.map_map]
+      refine this.trans ?_
+      congr 1
+      funext j
+      simp only [Function.comp, Prod.mk.injEq, and_true]
+      omega
+
+theorem find?_findIdx? (id : String) : ∀ l : List Task,
+    l.find? (·.id == id) = (l.findIdx? (fun t => t.id == id)).map (fun j => l.getD j default)
+  | [] => rfl
+  | a :: l => by
+    by_cases ha : (a.id == id) = true
+    · simp [List.findIdx?_cons, ha]
+    · simp only [List.find?_cons, List.findIdx?_cons, ha, Bool.false_eq_true, ↓reduceIte, Option.map_map]
+      rw [find?_findIdx? id l]
+      congr 1
+
+theorem forIn_any {α : Type} (c : α → Bool) (r : Bool) : ∀ l : List α,
+    (forIn (m := Id) l ((none : Option Bool), ()) fun a _ =>
+      if c a = true then pure (ForInStep.done (some r, ())) else pure (ForInStep.yield (none, ()))) =
+      if l.any c = true then (some r, ()) else (none, ())
+  | [] => rfl
+  | a :: l => by
+    rw [List.forIn_cons]
+    by_cases h : c a = true
+    · simp [h]; rfl
+    · simp only [h, Bool.false_eq_true, ↓reduceIte, pure_bind, List.any_cons, Bool.false_or]
+      exact forIn_any c r l
+
+theorem forIn_congr {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
+    (h : ∀ a b, f a b = g a b) : forIn l init f = forIn l init g := by
+  have hfg : f = g := funext fun a => funext fun b => h a b
+  rw [hfg]
+
+theorem firstWithId_eq (s : State) (id : String) :
+    firstWithId s id = if (taskIndex s.tasks id).2 = true then some (s.tasks.getD (taskIndex s.tasks id).1 default)
+      else none := by
+  have h := findIdx_loop id s.tasks 0
+  have hi : taskIndex s.tasks id = match s.tasks.findIdx? (fun t => t.id == id) with
+      | some j => (j, true)
+      | none => (0, false) := by
+    unfold taskIndex
+    simp only [Id.run_bind] at h ⊢
+    rw [h]
+    cases s.tasks.findIdx? (fun t => t.id == id) <;> simp
+  unfold firstWithId
+  rw [find?_findIdx?, hi]
+  cases s.tasks.findIdx? (fun t => t.id == id) <;> simp
+
+/-- The copy's `invalidAgentWait` answers `""` exactly where the held start is valid. -/
+theorem waitStale_eq (s : State) (w : AgentWaiter) : waitStale s w = invalidAgentWait s w := by
+  unfold waitStale invalidAgentWait
+  simp only [Id.run, firstWithId_eq]
+  generalize taskIndex s.tasks w.task = p
+  rcases p with ⟨ti, found⟩
+  generalize s.tasks.getD ti default = t
+  simp only [beq_iff_eq, bne_iff_ne, Bool.or_eq_true, Bool.and_eq_true, ne_eq, pure, Bool.not_eq_eq_eq_not,
+    Bool.not_true, agentOn_eq]
+  by_cases hg : w.generation = s.generation
+  · cases found
+    · simp [hg]
+    · by_cases hk : WaitKept t w.place
+      · obtain ⟨hk1, hk2, hk3⟩ := hk
+        have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
+            ¬t.state = TaskHeld) := by
+          rcases hk3 with h | h | h | h <;> simp [h]
+        by_cases hw : WaitWanted s t w
+        · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
+          simp only [agentOn_eq] at hw4
+          simp only [hg, hk1, hk2, hk3, hs, hw1, hw2, hw3, WaitKept, WaitWanted, ne_eq, not_true_eq_false,
+            ↓reduceIte, not_false_eq_true, true_and, and_self, or_self, Bool.true_eq_false, false_or, or_false,
+            agentOn_eq]
+          by_cases he : w.episode = 0
+          · simp [he]
+          · obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := hw4 he
+            simp [he, a1, a2, a3, a4, a5, a6, a7]
+        · have hkk : WaitKept t w.place := ⟨hk1, hk2, hk3⟩
+          simp only [hg, hkk, hw, hk1, hk2, hs, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true,
+            Bool.true_eq_false, not_true, or_self, false_or]
+          unfold WaitWanted at hw
+          simp only [agentOn_eq] at hw
+          by_cases hA : (stepAt t w.place).snd = true
+          · by_cases hB : (stepAt t w.place).fst.role = w.role
+            · by_cases hC : claimOf s t w.place = w.claim
+              · by_cases he : w.episode = 0
+                · exact absurd ⟨hA, hB, hC, fun h => absurd he h⟩ hw
+                · have hn := fun h => hw ⟨hA, hB, hC, fun _ => h⟩
+                  simp only [hA, hB, hC, he, Bool.true_eq_false, not_true_eq_false, or_self, ↓reduceIte,
+                    not_false_eq_true]
+                  split
+                  · rfl
+                  · rename_i hx
+                    simp only [not_or, Classical.not_not] at hx
+                    exact absurd ⟨hx.1.1.1.1.1.1, hx.1.1.1.1.1.2, hx.1.1.1.1.2, hx.1.1.1.2, hx.1.1.2, hx.1.2,
+                      hx.2⟩ hn
+              · simp [hC]
+            · simp [hB]
+          · simp [hA]
+      · have hkk := hk
+        simp only [hg, hkk, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true]
+        unfold WaitKept at hk
+        by_cases hw1 : t.wait = WaitAgent
+        · by_cases ha : t.«at» = w.place
+          · have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨
+                t.state = TaskHeld) := fun h => hk ⟨hw1, ha, h⟩
+            simp only [not_or] at hs
+            simp [hw1, ha, hs]
+          · simp [ha]
+        · simp [hw1]
+  · simp [hg]
+
+theorem skip_or_done {β : Type} (k m : Bool) (y d : β) :
+    (if k = true then pure (ForInStep.yield y) else if m = true then pure (ForInStep.done d)
+      else pure (ForInStep.yield y) : Id (ForInStep β)) =
+      if (!k && m) = true then pure (ForInStep.done d) else pure (ForInStep.yield y) := by
+  cases k <;> cases m <;> rfl
+
+/-- The running rule is the copy's `agentRunning`. -/
+theorem runsAs_iff (s : State) (except : String) (a : AgentIdentity) :
+    RunsAs s except a ↔ agentRunning s except a = true := by
+  unfold RunsAs agentRunning
+  simp only [agentOn_eq]
+  by_cases hk : s.runningAgentsKnown = true
+  · simp only [hk, ↓reduceIte, Id.run_bind]
+    rw [forIn_any]
+    by_cases hany : (s.runningAgents.any fun o =>
+        o.task != except && !o.childrenHeld && agentsMatch a { planned := o.agent, claim := o.claimAgent }) = true
+    · simp only [hany, ↓reduceIte]
+      simp only [List.any_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true'] at hany
+      obtain ⟨o, ho, ⟨h1, h2⟩, h3⟩ := hany
+      exact iff_of_true ⟨o, ho, h1, h2, (oneAgent_iff _ _).2 h3⟩ rfl
+    · simp only [hany, Bool.false_eq_true, ↓reduceIte]
+      refine iff_of_false ?_ (by intro h; cases h)
+      rintro ⟨o, ho, h1, h2, h3⟩
+      exact hany (List.any_eq_true.2 ⟨o, ho, by simp [h1, h2, (oneAgent_iff _ _).1 h3]⟩)
+  · have hk' : s.runningAgentsKnown = false := by simpa using hk
+    simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
+    let P := fun u : Task => (stepAt u (runAt u)).2 = true ∧ u.id ≠ except ∧
+      (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
+      u.agentHeldByChildren = false ∧ (stepAt u (runAt u)).1.owner = false ∧
+      (stepAt u (runAt u)).1.phase ≠ Merging ∧
+      OneAgent a (agentOfStep (stepAt u (runAt u)).1 (claimOf s u (runAt u)))
+    rw [forIn_congr _ _ (g := fun u _ => if decide (P u) = true then pure (ForInStep.done (some true, ()))
+      else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
+    · by_cases hany : (s.tasks.any fun u => decide (P u)) = true
+      · simp only [hany, ↓reduceIte]
+        obtain ⟨u, hu, hp⟩ := List.any_eq_true.1 hany
+        exact iff_of_true ⟨u, hu, of_decide_eq_true hp⟩ rfl
+      · simp only [hany, Bool.false_eq_true, ↓reduceIte]
+        refine iff_of_false ?_ (by intro h; cases h)
+        rintro ⟨u, hu, hp⟩
+        exact hany (List.any_eq_true.2 ⟨u, hu, decide_eq_true hp⟩)
+    · intro u b
+      by_cases hm : ((stepAt u u.«at»).snd && u.state == TaskHeldForChildren &&
+          (stepAt u u.«at»).fst.phase == Merging && !u.ownersRetro) = true
+      · have hr : runAt u = lastImplementation u := by
+          unfold runAt
+          simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hm
+          simp [hm]
+        simp only [hm, ↓reduceIte, P, hr]
+        rw [skip_or_done]
+        split <;> split <;> first | rfl | (exfalso; simp_all [oneAgent_iff, bne_iff_ne]; done)
+      · have hr : runAt u = u.«at» := by
+          unfold runAt
+          rw [ite_eq_right]
+          rintro ⟨h1, h2, h3, h4⟩
+          exact hm (by simp [h1, h2, h3, h4])
+        simp only [hm, Bool.false_eq_true, ↓reduceIte, P, hr]
+        rw [skip_or_done]
+        split <;> split <;> first | rfl | (exfalso; simp_all [oneAgent_iff, bne_iff_ne]; done)
+
+/-- The busy rule is the copy's `agentBusy`, asked of `t`'s step under its own claim. -/
+theorem busy_iff (s : State) (t : Task) :
+    Busy s t ↔ agentBusy s t (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim = true := by
+  generalize hstep : (stepAt t t.«at»).1 = step
+  unfold Busy agentBusy
+  rw [hstep]
+  simp only [agentOn_eq]
+  generalize step.claim = claim
+  by_cases hg : (t.id == "" || claim == "" || step.phase == Merging || step.owner) = true
+  · simp only [hg, ↓reduceIte]
+    refine iff_of_false ?_ (by intro h; cases h)
+    rintro ⟨h1, h2, h3, h4, -⟩
+    simp [h1, h2, h3, h4] at hg
+  · have hg' := hg
+    simp only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at hg'
+    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hg'
+    simp only [hg, Bool.false_eq_true, ↓reduceIte]
+    by_cases hr : agentRunning s t.id (agentOfStep step claim) = true
+    · simp only [hr, ↓reduceIte]
+      exact iff_of_true ⟨h1, h2, h3, h4, Or.inl ((runsAs_iff _ _ _).2 hr)⟩ rfl
+    · have hnr : ¬ RunsAs s t.id (agentOfStep step claim) := fun h => hr ((runsAs_iff _ _ _).1 h)
+      simp only [hr, Bool.false_eq_true, ↓reduceIte, h1, h2, h3, h4, hnr, false_or, true_and, ne_eq,
+        not_false_eq_true]
+      unfold WaitsAs
+      simp only [agentOn_eq]
+      by_cases hk : s.runningAgentsKnown = true
+      · simp only [hk, ↓reduceIte, Id.run_bind]
+        rw [forIn_any]
+        by_cases hany : (s.agentWaiters.any fun w => w.task != t.id && w.generation == s.generation &&
+            !w.childrenHeld && invalidAgentWait s w == "" &&
+            agentsMatch (agentOfStep step claim) { planned := w.agent, claim := w.claimAgent }) = true
+        · simp only [hany, ↓reduceIte]
+          obtain ⟨w, hw, hc⟩ := List.any_eq_true.1 hany
+          simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, Bool.not_eq_true'] at hc
+          exact iff_of_true ⟨w, hw, hc.1.1.1.1, hc.1.1.1.2, hc.1.1.2,
+            by rw [waitValid_stale, waitStale_eq]; exact hc.1.2, (oneAgent_iff _ _).2 hc.2⟩ rfl
+        · simp only [hany, Bool.false_eq_true, ↓reduceIte]
+          refine iff_of_false ?_ (by intro h; cases h)
+          rintro ⟨w, hw, c1, c2, c3, c4, c5⟩
+          rw [waitValid_stale, waitStale_eq] at c4
+          exact hany (List.any_eq_true.2 ⟨w, hw, by simp [c1, c2, c3, c4, (oneAgent_iff _ _).1 c5]⟩)
+      · have hk' : s.runningAgentsKnown = false := by simpa using hk
+        simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
+        let Q := fun u : Task => u.id ≠ t.id ∧ (stepAt u u.«at»).2 = true ∧ u.state = TaskRunning ∧
+          u.wait = WaitAgent ∧ u.agentHeldByChildren = false ∧
+          OneAgent (agentOfStep step claim) (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
+        rw [forIn_congr _ _ (g := fun u _ => if decide (Q u) = true then pure (ForInStep.done (some true, ()))
+          else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
+        · by_cases hany : (s.tasks.any fun u => decide (Q u)) = true
+          · simp only [hany, ↓reduceIte]
+            obtain ⟨u, hu, hp⟩ := List.any_eq_true.1 hany
+            exact iff_of_true ⟨u, hu, of_decide_eq_true hp⟩ rfl
+          · simp only [hany, Bool.false_eq_true, ↓reduceIte]
+            refine iff_of_false ?_ (by intro h; cases h)
+            rintro ⟨u, hu, hp⟩
+            exact hany (List.any_eq_true.2 ⟨u, hu, decide_eq_true hp⟩)
+        · intro u b
+          simp only [Q]
+          split <;> split <;> first | rfl | (exfalso; simp_all [oneAgent_iff, bne_iff_ne]; done)
+
+/-! ## What each function `enter` calls keeps -/
+
+theorem forget_eq (q : Stepping) (task : String) :
+    ∃ ra, forgetRunningAgent q task = { q with s.runningAgents := ra } ∧ (∀ o ∈ ra, o ∈ q.s.runningAgents) ∧
+      (∀ o ∈ q.s.runningAgents, o.task ≠ task → o ∈ ra) := by
+  unfold forgetRunningAgent
+  split
+  · exact ⟨q.s.runningAgents, rfl, fun o h => h, fun o h _ => h⟩
+  · dsimp only
+    generalize hti : taskIndex (q.s.runningAgents.map fun a => { (default : Task) with id := a.task }) task = p
+    obtain ⟨i, found⟩ := p
+    cases found
+    · exact ⟨q.s.runningAgents, rfl, fun o h => h, fun o h _ => h⟩
+    · refine ⟨_, rfl, fun o ho => ?_, fun o ho hne => ?_⟩
+      · rw [← List.eraseIdx_eq_take_drop_succ] at ho
+        obtain ⟨j, hj, -, rfl⟩ := List.mem_eraseIdx_iff_getElem.1 ho
+        exact List.getElem_mem hj
+      · rw [← List.eraseIdx_eq_take_drop_succ]
+        have hf : firstIndex task ((q.s.runningAgents.map fun a => { (default : Task) with id := a.task }).map
+            (·.id)) = some i := by
+          rw [taskIndex_eq] at hti
+          revert hti
+          cases firstIndex task ((q.s.runningAgents.map fun a => { (default : Task) with id := a.task }).map (·.id))
+          · simp
+          · simp
+        have hg := firstIndex_some_get hf
+        simp only [List.map_map, List.getElem?_map, Option.map_eq_some_iff, Function.comp] at hg
+        obtain ⟨oi, hoi, hti'⟩ := hg
+        obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.1 ho
+        refine List.mem_eraseIdx_iff_getElem.2 ⟨j, hj, fun hji => hne ?_, rfl⟩
+        subst hji
+        rw [List.getElem?_eq_getElem hj, Option.some.injEq] at hoi
+        rw [hoi]
+        exact hti'
+
+theorem remember_eq (q : Stepping) (t : Task) (step : LineStep) (claim : String) :
+    ∃ ra, rememberRunningAgent q t step claim = { q with s.runningAgents := ra } := by
+  unfold rememberRunningAgent
+  split
+  · exact ⟨q.s.runningAgents, rfl⟩
+  · exact ⟨_, rfl⟩
+
+theorem rememberHeld_eq (q : Stepping) (task : String) :
+    ∃ ra, rememberHeldRetroAgent q task = { q with s.runningAgents := ra } := by
+  unfold rememberHeldRetroAgent
+  simp only [Id.run_bind, Id.run_pure]
+  repeat' split
+  all_goals first
+    | exact ⟨q.s.runningAgents, rfl⟩
+    | exact remember_eq _ _ _ _
+
+theorem emit_moot {q X : Stepping} {E : Effect} (hE : E.kind = EffectMoot) {ow : List Owed} {L : Core.EffectID}
+    {ms : List Effect} (hX : X = { q with s.owed := ow, s.lastEffect := L, effects := q.effects ++ ms })
+    (hms : ∀ x ∈ ms, x.kind = EffectMoot) :
+    (emit X E).2 =
+      { q with s.owed := ow, s.lastEffect := L + 1, effects := q.effects ++ (ms ++ [{ E with id := L + 1 }]) } ∧
+    ∀ x ∈ ms ++ [{ E with id := L + 1 }], x.kind = EffectMoot := by
+  subst hX
+  refine ⟨by simp only [emit, List.append_assoc], fun x hx => ?_⟩
+  rcases List.mem_append.1 hx with hx | hx
+  · exact hms x hx
+  · rw [List.mem_singleton.1 hx]
+    exact hE
+
+theorem mootOwed_eq (q : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
+    ∃ ow L ms, mootOwed q m by_ = { q with s.owed := ow, s.lastEffect := L, effects := q.effects ++ ms } ∧
+      ∀ x ∈ ms, x.kind = EffectMoot := by
+  let P : Stepping × List Owed → Prop := fun r =>
+    ∃ ow L ms, r.1 = { q with s.owed := ow, s.lastEffect := L, effects := q.effects ++ ms } ∧
+      ∀ x ∈ ms, x.kind = EffectMoot
+  unfold mootOwed
+  simp only [Id.run_bind]
+  generalize hr : (forIn q.s.owed (q, ([] : List Owed)) _ : Id (Stepping × List Owed)) = r
+  have hP : P r := by
+    rw [← hr]
+    refine forIn_inv _ _ _ P ⟨q.s.owed, q.s.lastEffect, [], by simp, by simp⟩ ?_
+    intro o b hb
+    obtain ⟨ow, L, ms, hb1, hb2⟩ := hb
+    split
+    · exact ⟨ow, L, ms, hb1, hb2⟩
+    · exact ⟨ow, _, _, (emit_moot (by exact rfl) hb1 hb2).1, (emit_moot (by exact rfl) hb1 hb2).2⟩
+  obtain ⟨ow, L, ms, h1, h2⟩ := hP
+  revert h1
+  rcases r with ⟨r1, r2⟩
+  intro h1
+  simp only at h1
+  subst h1
+  split
+  · exact ⟨r2, L, ms, rfl, h2⟩
+  · exact ⟨ow, L, ms, rfl, h2⟩
+
+/-- The withdrawals of `task`'s held starts, numbered after `last`: one for each of its waits with an episode, in
+order, by `by_`, or by `RunEnd` for a wait of another generation. -/
+def startWithdrawals (issue : String) (generation : Int64) (task : String) (by_ : Core.Withdrawal) :
+    Core.EffectID → List AgentWaiter → List Effect
+  | _, [] => []
+  | last, w :: ws =>
+    if (w.task == task && w.episode != 0) = true then
+      { (default : Effect) with
+        id := last + 1, kind := EffectMoot,
+        moot := { kind := "start", subject := agentWaitSubject issue w, episode := w.episode,
+                  by_ := if w.generation != generation then Core.RunEnd else by_ } } ::
+        startWithdrawals issue generation task by_ (last + 1) ws
+    else startWithdrawals issue generation task by_ last ws
+
+theorem startWithdrawals_moots (issue : String) (generation : Int64) (task : String) (by_ : Core.Withdrawal) :
+    ∀ (last : Core.EffectID) (ws : List AgentWaiter), ∀ x ∈ startWithdrawals issue generation task by_ last ws,
+      x.kind = EffectMoot
+  | _, [] => by simp [startWithdrawals]
+  | last, w :: ws => by
+    unfold startWithdrawals
+    split
+    · intro x hx
+      rcases List.mem_cons.1 hx with rfl | hx
+      · rfl
+      · exact startWithdrawals_moots issue generation task by_ _ ws x hx
+    · exact startWithdrawals_moots issue generation task by_ _ ws
+
+abbrev agentTaskStep (task : String) (by_ : Core.Withdrawal) (_ : AgentWaiter) (p : Stepping × Nat) :
+    Id (ForInStep (Stepping × Nat)) :=
+  let w := p.1.s.agentWaiters.getD p.2 default
+  if (w.task != task) = true then pure (ForInStep.yield (p.1, p.2 + 1))
+  else if (w.episode == 0) = true then pure (ForInStep.yield (removeAgentWait p.1 p.2, p.2))
+  else pure (ForInStep.yield
+    (mootAgentWait p.1 p.2 (if (w.generation != p.1.s.generation) = true then Core.RunEnd else by_), p.2))
+
+/-- `mootAgentTask`'s loop runs once per wait of the list it started on, whatever it iterates, and the index it
+carries is the number of waits it kept. -/
+theorem mootAgentTask_loop (task : String) (by_ : Core.Withdrawal) :
+    ∀ (rest xs pre : List AgentWaiter) (q : Stepping), xs.length = rest.length → q.s.agentWaiters = pre ++ rest →
+      let ms := startWithdrawals q.s.issue q.s.generation task by_ q.s.lastEffect rest
+      (forIn (m := Id) xs (q, pre.length) (agentTaskStep task by_)).1 =
+        { q with
+          s.agentWaiters := pre ++ rest.filter (·.task != task),
+          s.lastEffect := q.s.lastEffect + Int64.ofNat ms.length,
+          effects := q.effects ++ ms }
+  | [], xs, pre, q, hl, hq => by
+    obtain rfl : xs = [] := List.length_eq_zero_iff.mp hl
+    rcases q with ⟨qs, qe, qa⟩
+    simp only at hq
+    simp [startWithdrawals, ← hq]
+    rfl
+  | w :: rest, xs, pre, q, hl, hq => by
+    obtain ⟨x, xs, rfl⟩ : ∃ x xs', xs = x :: xs' := List.exists_cons_of_length_eq_add_one hl
+    simp only [List.length_cons, Nat.add_right_cancel_iff] at hl
+    have hw : q.s.agentWaiters.getD pre.length default = w := by simp [hq]
+    have hrm : q.s.agentWaiters.take pre.length ++ q.s.agentWaiters.drop (pre.length + 1) = pre ++ rest := by
+      simp [hq]
+    by_cases ht : (w.task != task) = true
+    · have hs : agentTaskStep task by_ x (q, pre.length) = pure (ForInStep.yield (q, pre.length + 1)) := by
+        simp only [agentTaskStep, hw, ht, ↓reduceIte]
+      rw [List.forIn_cons, hs]
+      simp only [pure_bind]
+      have ih := mootAgentTask_loop task by_ rest xs (pre ++ [w]) q hl (by simp [hq])
+      simp only [List.length_append, List.length_singleton] at ih
+      rw [ih]
+      have hc : (w.task == task && w.episode != 0) = false := by
+        simp only [bne_iff_ne, ne_eq] at ht ⊢
+        simp [ht]
+      simp [startWithdrawals, hc, ht]
+    · have ht' : w.task = task := by simpa using ht
+      by_cases he : (w.episode == 0) = true
+      · have hs : agentTaskStep task by_ x (q, pre.length) =
+            pure (ForInStep.yield (removeAgentWait q pre.length, pre.length)) := by
+          simp only [agentTaskStep, hw, ht, he, Bool.false_eq_true, ↓reduceIte]
+        rw [List.forIn_cons, hs]
+        simp only [pure_bind]
+        have ih := mootAgentTask_loop task by_ rest xs pre (removeAgentWait q pre.length) hl
+          (by simp only [removeAgentWait, hrm])
+        rw [ih]
+        have hc : (w.task == task && w.episode != 0) = false := by
+          simp only [beq_iff_eq] at he
+          simp [he]
+        have hsw : startWithdrawals q.s.issue q.s.generation task by_ q.s.lastEffect (w :: rest) =
+            startWithdrawals q.s.issue q.s.generation task by_ q.s.lastEffect rest := by
+          rw [startWithdrawals, ite_eq_right (by simp [hc])]
+        simp [hsw, ht', removeAgentWait]
+      · have hs : agentTaskStep task by_ x (q, pre.length) =
+            pure (ForInStep.yield (mootAgentWait q pre.length
+              (if (w.generation != q.s.generation) = true then Core.RunEnd else by_), pre.length)) := by
+          simp only [agentTaskStep, hw, ht, he, Bool.false_eq_true, ↓reduceIte]
+        rw [List.forIn_cons, hs]
+        simp only [pure_bind]
+        have ih := mootAgentTask_loop task by_ rest xs pre
+          (mootAgentWait q pre.length (if (w.generation != q.s.generation) = true then Core.RunEnd else by_)) hl
+          (by simp only [mootAgentWait, removeAgentWait, emit, hw]; exact hrm)
+        rw [ih]
+        have hc : (w.task == task && w.episode != 0) = true := by
+          simp only [beq_iff_eq] at he
+          simp [he, ht']
+        rw [startWithdrawals, ite_eq_left hc]
+        simp only [List.length_cons, mootAgentWait, removeAgentWait, emit, hw,
+          List.filter_cons, ht', bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, List.append_assoc,
+          List.cons_append, List.nil_append, Int64.ofNat_add, Int64.add_assoc]
+        rw [Int64.add_comm 1]
+        rfl
+
+/-- `mootAgentTask` drops every wait of `task` and withdraws, in order, the held start of each that has one. -/
+theorem mootAgentTask_spec (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    let ms := startWithdrawals st.s.issue st.s.generation task by_ st.s.lastEffect st.s.agentWaiters
+    mootAgentTask st task by_ = { st with
+      s.agentWaiters := st.s.agentWaiters.filter (·.task != task),
+      s.lastEffect := st.s.lastEffect + Int64.ofNat ms.length,
+      effects := st.effects ++ ms } := by
+  intro ms
+  unfold mootAgentTask
+  exact mootAgentTask_loop task by_ st.s.agentWaiters st.s.agentWaiters [] st rfl rfl
+
+theorem mem_put {α : Type} [Inhabited α] (l : List α) (v : α) (cmp : α → α → Ordering) :
+    v ∈ put l v cmp ∧ ∀ x ∈ put l v cmp, x ∈ l ∨ x = v := by
+  unfold put
+  have hb : (binarySearchFunc l v cmp).2 = true → (binarySearchFunc l v cmp).1 < l.length := by
+    unfold binarySearchFunc
+    dsimp only [Id.run, bind, pure]
+    intro h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    exact h.1
+  generalize binarySearchFunc l v cmp = r at hb
+  obtain ⟨i, found⟩ := r
+  cases found
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    refine ⟨by simp, fun x hx => ?_⟩
+    rcases List.mem_append.mp hx with hx | hx
+    · exact Or.inl (List.mem_of_mem_take hx)
+    · rcases List.mem_cons.mp hx with hx | hx
+      · exact Or.inr hx
+      · exact Or.inl (List.mem_of_mem_drop hx)
+  · simp only [↓reduceIte]
+    have hi := hb rfl
+    refine ⟨List.mem_iff_getElem.mpr ⟨i, by simpa using hi, by simp⟩, fun x hx => ?_⟩
+    rcases List.mem_or_eq_of_mem_set hx with hx | hx
+    · exact Or.inl hx
+    · exact Or.inr hx
+
+theorem mem_put_of_ne [Inhabited α] {l : List α} {v y : α} {cmp : α → α → Ordering} (hy : y ∈ l)
+    (hne : cmp y v ≠ .eq) : y ∈ put l v cmp := by
+  have hf : (binarySearchFunc l v cmp).2 = true →
+      (binarySearchFunc l v cmp).1 < l.length ∧ cmp (l.getD (binarySearchFunc l v cmp).1 default) v = .eq := by
+    unfold binarySearchFunc
+    simp only [Id.run_bind, Id.run_pure, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, imp_self]
+  unfold put
+  rcases hb : binarySearchFunc l v cmp with ⟨i, found⟩
+  rw [hb] at hf
+  cases found
+  · simp only [Bool.false_eq_true, ↓reduceIte, List.mem_append, List.mem_cons]
+    rw [← List.take_append_drop i l, List.mem_append] at hy
+    rcases hy with h | h
+    · exact Or.inl h
+    · exact Or.inr (Or.inr h)
+  · simp only [forall_const] at hf
+    simp only [↓reduceIte]
+    obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp hy
+    have hij : i ≠ j := by
+      rintro rfl
+      apply hne
+      simpa [List.getD_eq_getElem?_getD, hj] using hf.2
+    exact List.mem_iff_getElem.mpr ⟨j, by simpa using hj, by simp [hij]⟩
+
+theorem waitAgent_shape (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
+    let out := waitAgent q t step start since
+    ∃ ms aa op w cmp,
+      out.effects = q.effects ++ ms ++ [aa] ++ [op] ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+      aa.kind = EffectAwaitAgent ∧
+      aa.owe = { (default : Owe) with
+        claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+        movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
+        fresh := start.fresh } ∧
+      OpenRight q.s.issue q.s.owner aa op ∧
+      out.s.agentWaiters = put (q.s.agentWaiters.filter (·.task != t.id)) w cmp ∧
+      (∀ y : AgentWaiter, y.task ≠ t.id → cmp y w ≠ .eq) ∧
+      w.start = aa.owe ∧ w.episode = aa.id ∧ w.task = t.id ∧ w.place = t.«at» ∧ w.role = step.role ∧
+      w.claim = start.claim ∧ w.generation = q.s.generation ∧ w.since = since ∧ w.childrenHeld = false ∧
+      w.agent = (agentOn step start.claim).planned ∧ w.claimAgent = (agentOn step start.claim).claim ∧
+      out.s.tasks = putTask q.s.tasks (taskIndex q.s.tasks t.id).1 { t with wait := WaitAgent } ∧
+      out.s.childrenWait = q.s.childrenWait ∧ out.s.issue = q.s.issue ∧ out.s.owner = q.s.owner ∧
+      out.«at» = q.«at» ∧ out.s.runs = q.s.runs ∧ out.s.entries = q.s.entries := by
+  intro out
+  simp only [out]
+  unfold waitAgent
+  simp only [Id.run_pure]
+  rw [mootAgentTask_spec]
+  dsimp only [emit]
+  refine ⟨_, _, _, _, _, rfl, startWithdrawals_moots _ _ _ _ _ _, rfl, rfl,
+    ⟨rfl, rfl, rfl, rfl, fun hk => absurd hk (show EffectAwaitAgent ≠ EffectOweTask by decide),
+      fun _ => ⟨rfl, rfl, rfl⟩⟩, rfl,
+    fun y hy h => hy (Std.LawfulEqOrd.eq_of_compare (Ordering.then_eq_eq.1 (Ordering.then_eq_eq.1 h).2).1),
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    by rw [agentOn_eq], by rw [agentOn_eq], rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The row an entry writes at its place, as `enter` and `enterReady` write it. -/
+def rowsIf (X : Stepping) (t : Task) (step : LineStep) : Stepping :=
+  if (enteredRow X.s t step).2 = true then { X with s.rows := putRow X.s.rows (enteredRow X.s t step).1 } else X
+
+theorem rowsIf_eq (X : Stepping) (t : Task) (step : LineStep) : ∃ rows, rowsIf X t step = { X with s.rows := rows } := by
+  unfold rowsIf
+  split
+  · exact ⟨_, rfl⟩
+  · exact ⟨X.s.rows, rfl⟩
+
+/-- What `enterReady` does once the waits of the place are withdrawn: it keeps a run of the place, drops the linked
+decisions at a reviewer's start, owes the task with its open, and tells the move's phase-finished notice. -/
+def readyTail (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff) (reason : String)
+    (ended : Notice) : Stepping :=
+  let entry := max (highestEntry X.s.runs step.role) (roleEntry X.s.entries step.role) + 1
+  let X1 := { X with s.runs := putRun X.s.runs { (default : Run) with
+    task := t.id, place := t.«at», role := step.role, claim, entry, movedBack := mb, given := true } }
+  let X2 := if step.role == Reviewer then { X1 with s.linked := withoutLinkedDecisions X1.s.linked } else X1
+  tellEnded (rememberRunningAgent (owe X2 EffectOweTask { (default : Owe) with
+    claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack := mb,
+    report := c, reason, failed := default, fromAgentWait := false }) t step claim) ended
+
+theorem enterReady_eq (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (hm : step.phase ≠ Merging) :
+    enterReady q t step claim mb c reason ended false default =
+      readyTail (mootOwed (rowsIf (mootAgentTask q t.id Core.EntrySuperseded) t step)
+        (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded)
+        t step claim mb c reason ended := by
+  have hm' : (step.phase == Merging) = false := by simpa using hm
+  unfold enterReady readyTail rowsIf
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
+    ↓reduceIte, Bool.not_false]
+  by_cases h : (enteredRow (mootAgentTask q t.id Core.EntrySuperseded).s t step).2 = true
+  · simp only [h, ↓reduceIte]
+    split <;> rfl
+  · simp only [h, Bool.false_eq_true, ↓reduceIte]
+    split <;> rfl
+
+theorem tellEnded_shape (Y : Stepping) (ended : Notice) :
+    ∃ tail, (tellEnded Y ended).effects = Y.effects ++ tail ∧ EndedTail ended tail ∧ (tellEnded Y ended).s.tasks = Y.s.tasks ∧
+      (tellEnded Y ended).s.agentWaiters = Y.s.agentWaiters ∧ (tellEnded Y ended).s.childrenWait = Y.s.childrenWait ∧
+      (tellEnded Y ended).s.owed = Y.s.owed := by
+  unfold tellEnded
+  split
+  · rename_i h
+    exact ⟨_, rfl, Or.inr ⟨by simpa [bne_iff_ne] using h, _, rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl⟩
+  · rename_i h
+    exact ⟨[], by simp, Or.inl ⟨by simpa [bne_iff_ne] using h, rfl⟩, rfl, rfl, rfl, rfl⟩
+
+theorem oweTail_shape (Y : Stepping) (O : Owe) (t : Task) (step : LineStep) (claim : String) (ended : Notice) :
+    let out := tellEnded (rememberRunningAgent (owe Y EffectOweTask O) t step claim) ended
+    ∃ ot op tail, out.effects = Y.effects ++ [ot] ++ [op] ++ tail ∧ ot.kind = EffectOweTask ∧ ot.owe = O ∧
+      OpenRight Y.s.issue Y.s.owner ot op ∧ EndedTail ended tail ∧
+      out.s.agentWaiters = Y.s.agentWaiters ∧ out.s.tasks = Y.s.tasks ∧ out.s.childrenWait = Y.s.childrenWait := by
+  intro out
+  obtain ⟨ra, hra⟩ := remember_eq (owe Y EffectOweTask O) t step claim
+  obtain ⟨tail, h1, h2, h3, h4, h5, -⟩ := tellEnded_shape (rememberRunningAgent (owe Y EffectOweTask O) t step claim) ended
+  simp only [out, h1, h3, h4, h5]
+  rw [hra]
+  exact ⟨_, _, tail, rfl, rfl, rfl,
+    ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩, fun hk => absurd hk (show EffectOweTask ≠ EffectAwaitAgent by decide)⟩,
+    h2, rfl, rfl, rfl⟩
+
+theorem readyTail_shape (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) :
+    let out := readyTail X t step claim mb c reason ended
+    ∃ ot op tail, out.effects = X.effects ++ [ot] ++ [op] ++ tail ∧ ot.kind = EffectOweTask ∧
+      ot.owe = { (default : Owe) with
+        claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+        entry := max (highestEntry X.s.runs step.role) (roleEntry X.s.entries step.role) + 1, movedBack := mb,
+        report := c, reason } ∧
+      OpenRight X.s.issue X.s.owner ot op ∧ EndedTail ended tail ∧
+      out.s.agentWaiters = X.s.agentWaiters ∧ out.s.tasks = X.s.tasks ∧ out.s.childrenWait = X.s.childrenWait := by
+  intro out
+  simp only [out]
+  unfold readyTail
+  dsimp only
+  split
+  · exact oweTail_shape _ _ t step claim ended
+  · exact oweTail_shape _ _ t step claim ended
+
+theorem enterReady_shape (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (hm : step.phase ≠ Merging) :
+    let out := enterReady q t step claim mb c reason ended false default
+    ∃ ms ot op tail, out.effects = q.effects ++ ms ++ [ot] ++ [op] ++ tail ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+      ot.kind = EffectOweTask ∧
+      ot.owe = { (default : Owe) with
+        claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+        entry := nextEntry q.s step.role, movedBack := mb, report := c, reason } ∧
+      OpenRight q.s.issue q.s.owner ot op ∧ EndedTail ended tail ∧
+      out.s.agentWaiters = q.s.agentWaiters.filter (·.task != t.id) ∧ out.s.tasks = q.s.tasks ∧
+      out.s.childrenWait = q.s.childrenWait := by
+  intro out
+  simp only [out]
+  rw [enterReady_eq q t step claim mb c reason ended hm]
+  have hY := mootAgentTask_spec q t.id Core.EntrySuperseded
+  generalize mootAgentTask q t.id Core.EntrySuperseded = Y at hY ⊢
+  obtain ⟨rows, hR⟩ := rowsIf_eq Y t step
+  rw [hR]
+  obtain ⟨ow, L, ms2, hM, hms2⟩ := mootOwed_eq { Y with s.rows := rows }
+    (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
+  rw [hM]
+  subst hY
+  obtain ⟨ot, op, tail, h1, h2, h3, h4, h5, h6, h7, h8⟩ := readyTail_shape
+    { { { q with
+      s.agentWaiters := q.s.agentWaiters.filter (·.task != t.id),
+      s.lastEffect := q.s.lastEffect + Int64.ofNat (startWithdrawals q.s.issue q.s.generation t.id
+        Core.EntrySuperseded q.s.lastEffect q.s.agentWaiters).length,
+      effects := q.effects ++ startWithdrawals q.s.issue q.s.generation t.id Core.EntrySuperseded q.s.lastEffect
+        q.s.agentWaiters } with s.rows := rows } with
+      s.owed := ow, s.lastEffect := L,
+      effects := q.effects ++ startWithdrawals q.s.issue q.s.generation t.id Core.EntrySuperseded q.s.lastEffect
+        q.s.agentWaiters ++ ms2 }
+    t step claim mb c reason ended
+  refine ⟨startWithdrawals q.s.issue q.s.generation t.id Core.EntrySuperseded q.s.lastEffect q.s.agentWaiters ++ ms2,
+    ot, op, tail, h1.trans (by simp only [List.append_assoc]), fun x hx => ?_, h2, h3, h4, h5, h6, h7, h8⟩
+  rcases List.mem_append.1 hx with hx | hx
+  · exact startWithdrawals_moots _ _ _ _ _ _ x hx
+  · exact hms2 x hx
+
+theorem keys_loop : ∀ (l : List OpenChild) (acc : List String),
+    Id.run (forIn (m := Id) l acc fun child (r : List String) =>
+      if (!r.contains child.key) = true then pure (ForInStep.yield (r ++ [child.key])) else pure (ForInStep.yield r)) =
+    acc ++ ((l.map (·.key)).filter (fun k => !acc.contains k)).eraseDups
+  | [], acc => by simp [List.eraseDups_nil]
+  | c :: l, acc => by
+    rw [List.forIn_cons]
+    by_cases h : acc.contains c.key = true
+    · simp only [h, Bool.not_true, Bool.false_eq_true, ↓reduceIte, pure_bind]
+      rw [keys_loop l acc]
+      simp only [List.map_cons, List.filter_cons, h, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    · simp only [h, Bool.not_false, ↓reduceIte, pure_bind]
+      rw [keys_loop l (acc ++ [c.key])]
+      have h' : acc.contains c.key = false := by simpa using h
+      have hp : (fun k => !(acc ++ [c.key]).contains k) = (fun a => !a == c.key && !acc.contains a) := by
+        funext k
+        simp only [List.contains_append, List.contains_cons, List.contains_nil, Bool.or_false, Bool.not_or,
+          Bool.and_comm]
+      simp only [List.map_cons, List.filter_cons, h', Bool.not_false, ↓reduceIte, List.eraseDups_cons,
+        List.filter_filter, List.append_assoc, List.singleton_append, hp]
+
+theorem map_beforeWait (runs : List Run) (h : ¬ (runs.any fun run => !run.beforeWait) = true) :
+    runs = runs.map fun r => { r with beforeWait := true } := by
+  simp only [List.any_eq_true, Bool.not_eq_true', not_exists, not_and, Bool.not_eq_false] at h
+  refine ((List.map_id runs).symm).trans (List.map_congr_left ?_)
+  intro r hr
+  have := h r hr
+  cases r
+  simp_all
+
+theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
+    let out := awaitChildren st ti t mb c ended
+    out.s.tasks = putTask st.s.tasks ti { t with state := TaskAwaitingChildren } ∧
+    out.s.childrenWait = { owner := t.id, start := (stepAt t t.«at»).1.phase,
+                           reason := childrenWaitReason st.s.issue (heldCause ended.phase ended.role mb)
+                             st.s.openChildren,
+                           since := st.«at», children := (st.s.openChildren.map (·.key)).eraseDups, fresh := false } ∧
+    out.s.childrenWaitedAt = st.«at» ∧
+    out.s.runs = st.s.runs.map (fun r => { r with beforeWait := true }) ∧
+    out.s.agentWaiters = st.s.agentWaiters ∧ out.s.owed = st.s.owed ∧
+    ∃ aw n, out.effects = st.effects ++ [aw] ++ [n] ∧ aw.kind = EffectAwaitChildren ∧
+      aw.owe = { (default : Owe) with
+        claim := claimOf st.s t t.«at», role := (stepAt t t.«at»).1.role, task := t.id, place := t.«at»,
+        phase := (stepAt t t.«at»).1.phase, movedBack := mb, report := c } ∧
+      n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner := by
+  intro out
+  have hk := keys_loop st.s.openChildren []
+  simp only [List.nil_append, List.contains_nil, Bool.not_false] at hk
+  rw [List.filter_eq_self.2 (fun _ _ => rfl)] at hk
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind] at hk
+  simp only [out]
+  unfold awaitChildren
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hk]
+  split
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · rename_i h
+    exact ⟨rfl, rfl, rfl, map_beforeWait _ h, rfl, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- What `enter` does where the agent of the step is busy: the row of the place, the withdrawal of the tasks owed
+there, the wait for the agent, and the move's phase-finished notice. -/
+def busyBlock (st : Stepping) (t : Task) (step : LineStep) (c : Handoff) (reason : String) (ended : Notice) :
+    Stepping :=
+  let X := mootOwed (rowsIf st t step) (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role)
+    Core.EntrySuperseded
+  tellEnded (waitAgent X t step { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason }
+    X.«at») ended
+
+theorem busyBlock_shape (st : Stepping) (t : Task) (step : LineStep) (c : Handoff) (reason : String)
+    (ended : Notice) :
+    let out := busyBlock st t step c reason ended
+    ∃ ms aa op tail w cmp,
+      out.effects = st.effects ++ ms ++ [aa] ++ [op] ++ tail ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+      aa.kind = EffectAwaitAgent ∧
+      aa.owe = { (default : Owe) with
+        claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+        movedBack := true, report := c, reason } ∧
+      OpenRight st.s.issue st.s.owner aa op ∧ EndedTail ended tail ∧
+      out.s.agentWaiters = put (st.s.agentWaiters.filter (·.task != t.id)) w cmp ∧
+      (∀ y : AgentWaiter, y.task ≠ t.id → cmp y w ≠ .eq) ∧
+      w.start = aa.owe ∧ w.episode = aa.id ∧ w.task = t.id ∧ w.place = t.«at» ∧ w.role = step.role ∧
+      w.claim = step.claim ∧ w.generation = st.s.generation ∧ w.since = st.«at» ∧ w.childrenHeld = false ∧
+      w.agent = (agentOn step step.claim).planned ∧ w.claimAgent = (agentOn step step.claim).claim ∧
+      out.s.tasks = putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with wait := WaitAgent } ∧
+      out.s.childrenWait = st.s.childrenWait := by
+  intro out
+  simp only [out]
+  unfold busyBlock
+  obtain ⟨rows, hR⟩ := rowsIf_eq st t step
+  rw [hR]
+  obtain ⟨ow, L, ms1, hM, hms1⟩ := mootOwed_eq { st with s.rows := rows }
+    (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
+  rw [hM]
+  obtain ⟨ms2, aa, op, w, cmp, e1, e2, e3, e4, e5, e6, e7, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, f1, f2, -,
+    -, -, -, -⟩ := waitAgent_shape { st with
+      s.rows := rows, s.owed := ow, s.lastEffect := L, effects := st.effects ++ ms1 } t step
+      { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason } st.«at»
+  obtain ⟨tail, t1, t2, t3, t4, t5, -⟩ := tellEnded_shape (waitAgent { st with
+      s.rows := rows, s.owed := ow, s.lastEffect := L, effects := st.effects ++ ms1 } t step
+      { (default : Owe) with claim := step.claim, movedBack := true, report := c, reason } st.«at») ended
+  refine ⟨ms1 ++ ms2, aa, op, tail, w, cmp, ?_, fun x hx => ?_, e3, e4, e5, t2, ?_, e7, w1, w2, w3, w4, w5, w6, w7,
+    w8, w9, w10, w11, ?_, ?_⟩
+  · rw [t1, e1]
+    simp only [List.append_assoc]
+  · rcases List.mem_append.1 hx with hx | hx
+    · exact hms1 x hx
+    · exact e2 x hx
+  · rw [t4, e6]
+  · rw [t3, f1]
+  · rw [t5, f2]
+
+theorem holdsStart_working (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
+    (hr : (stepAt t t.«at»).1.phase ≠ Retro) (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
+    holdsStart st t mb c ended = if childrenHold st t ended.phase = true
+      then (true, awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended) else (false, st) := by
+  have hheld : (heldBefore t).2 = false := by
+    unfold heldBefore
+    have hr' : ((stepAt t t.«at»).1.phase == Retro) = false := by simpa using hr
+    have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hm
+    simp [hr', hm']
+  have hretro : (retroHoldOf st.s t).2 = false := by
+    unfold retroHoldOf
+    simp [hheld]
+  unfold holdsStart
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hretro, Bool.false_eq_true, ↓reduceIte, hheld,
+    Bool.false_and]
+
+theorem enter_cases (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice) (k : Nat)
+    (hkk : (taskIndex st.s.tasks t.id).1 = k) (hget : st.s.tasks.getD k default = t)
+    (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
+    (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
+    enter st t true c reason ended =
+      if childrenHold (forgetRunningAgent st t.id) t ended.phase = true then
+        rememberHeldRetroAgent (awaitChildren (forgetRunningAgent st t.id) k t true c ended) t.id
+      else if agentBusy (forgetRunningAgent st t.id).s t (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim = true then
+        busyBlock (forgetRunningAgent st t.id) t (stepAt t t.«at»).1 c reason ended
+      else enterReady (forgetRunningAgent st t.id) t (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim true c reason
+        ended false default := by
+  have hidx : (taskIndex (forgetRunningAgent st t.id).s.tasks t.id).1 = k := by rw [forgetRunningAgent_tasks, hkk]
+  have hre : (forgetRunningAgent st t.id).s.tasks.getD (taskIndex (forgetRunningAgent st t.id).s.tasks t.id).1
+      default = t := by rw [hidx, forgetRunningAgent_tasks, hget]
+  have ha' : ((stepAt t t.«at»).1.phase == Accepting) = false := by simpa using ha
+  have hcl := fun s => claimOf_working s t t.«at» hr
+  unfold enter
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  rw [holdsStart_working _ t true c ended hr hm, hidx]
+  split
+  · rfl
+  · simp only [Bool.false_eq_true, ↓reduceIte, hre, hcl, ha']
+    split
+    · unfold busyBlock rowsIf
+      by_cases h : (enteredRow (forgetRunningAgent st t.id).s t (stepAt t t.«at»).1).2 = true
+      · simp only [h, ↓reduceIte]
+      · simp only [h, Bool.false_eq_true, ↓reduceIte]
+    · rfl
+
+theorem busy_forget (st : Stepping) (t : Task) : Busy (forgetRunningAgent st t.id).s t ↔ Busy st.s t := by
+  obtain ⟨ra, hra, h1, h2⟩ := forget_eq st t.id
+  rw [hra]
+  show Busy { st.s with runningAgents := ra } t ↔ Busy st.s t
+  have key : ∀ a : AgentIdentity, RunsAs { st.s with runningAgents := ra } t.id a ↔ RunsAs st.s t.id a := by
+    intro a
+    unfold RunsAs
+    by_cases hk : st.s.runningAgentsKnown = true
+    · rw [ite_eq_left hk, ite_eq_left hk]
+      exact ⟨fun ⟨o, ho, hp⟩ => ⟨o, h1 o ho, hp⟩, fun ⟨o, ho, hp⟩ => ⟨o, h2 o ho hp.1, hp⟩⟩
+    · rw [ite_eq_right hk, ite_eq_right hk]
+      exact Iff.rfl
+  have key2 : ∀ a : AgentIdentity, WaitsAs { st.s with runningAgents := ra } t.id a ↔ WaitsAs st.s t.id a :=
+    fun _ => Iff.rfl
+  unfold Busy
+  rw [key, key2]
+
+theorem childrenHold_forget (st : Stepping) (t : Task) («from» : Phase) :
+    childrenHold (forgetRunningAgent st t.id) t «from» = childrenHold st t «from» := by
+  obtain ⟨ra, hra, -, -⟩ := forget_eq st t.id
+  rw [hra]
+  rfl
+
+theorem childrenReason_eq (issue : String) («from» : Phase) (role : String) (mb : Bool) («open» : List OpenChild) :
+    childrenWaitReason issue (heldCause «from» role mb) «open» = childrenReason issue «from» role mb «open» := by
+  unfold childrenWaitReason heldCause childrenReason openChildNames
+  by_cases h : «from» = Reviewing
+  · cases mb <;> simp [h] <;> rfl
+  · have h' : («from» == Reviewing) = false := by simpa using h
+    simp only [h', Bool.false_and, Bool.false_eq_true, ↓reduceIte, h]
+    rfl
+
+end EnterExact
+
+open EnterExact
+
+/-! ## Entering a task, by its cause -/
+
+/-- Entering `t`, written at its index `k`, moved back, at a step place that is neither its acceptance, its retro nor
+its merge (doc.go 602-654), by the cause that answers first:
+
+* the open children hold its start (`ChildrenHold`, doc.go 647-649): `t` is awaiting_children, with every other field
+  of it kept; ChildrenWait is `t`'s, the place's phase, the reason (`childrenReason`, doc.go 650-652), the step's time
+  and the children's keys, each once; ChildrenWaitedAt is that time and every run is BeforeWait (doc.go 652-653); the
+  step emits exactly `await_children`, naming the start without an entry (doc.go 289-290), and the awaiting-children
+  notice to the Owner in place of the move's phase-finished notice (doc.go 653-654); no agent wait and nothing owed;
+* else the agent of its step's claim is busy (`Busy`, doc.go 602-604): `t` keeps its state and every field but its
+  Wait, which is "agent"; the step emits withdrawals, then exactly one `await_agent`, the start without an entry
+  (doc.go 283-284), followed by its open (`OpenRight`, doc.go 302-307), then the move's phase-finished notice
+  (doc.go 605-606); AgentWaiters holds one wait of `t`, whose Start is that start and whose Episode is that effect's
+  id, every other wait it holds was there before and is of another task (doc.go 396, its earlier waits withdrawn),
+  and every wait of another task stays; ChildrenWait is kept;
+* else `t` is unchanged; the step emits withdrawals, then exactly one `owe_task` carrying the role's next entry
+  (doc.go 614-619), followed by its open, then the move's phase-finished notice; AgentWaiters loses `t`'s waits and
+  gains none, and ChildrenWait is kept.
+
+In every case the step adds exactly one start of `t` and none of another task, that start carries the spec of the
+rule (`specOf`), and every other task is unchanged. -/
+theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice) (k : Nat)
+    (hkk : (taskIndex st.s.tasks t.id).1 = k) (hkl : k < st.s.tasks.length) (hget : st.s.tasks.getD k default = t)
+    (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
+    (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
+    let out := enter st t true c reason ended
+    let step := (stepAt t t.«at»).1
+    (∀ i, starts i out = starts i st + one t.id i) ∧
+    count (wrongStart (specOf st.s t c reason)) out = count (wrongStart (specOf st.s t c reason)) st ∧
+    out.s.tasks.length = st.s.tasks.length ∧
+    (∀ j, j ≠ k → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
+    (ChildrenHold st.s t ended.phase →
+      out.s.tasks.getD k default = { t with state := TaskAwaitingChildren } ∧
+      out.s.childrenWait = { owner := t.id, start := step.phase,
+                             reason := childrenReason st.s.issue ended.phase ended.role true st.s.openChildren,
+                             since := st.«at», children := (st.s.openChildren.map (·.key)).eraseDups,
+                             fresh := false } ∧
+      out.s.childrenWaitedAt = st.«at» ∧ out.s.runs = st.s.runs.map (fun r => { r with beforeWait := true }) ∧
+      out.s.agentWaiters = st.s.agentWaiters ∧ out.s.owed = st.s.owed ∧
+      ∃ aw n, out.effects = st.effects ++ [aw, n] ∧ aw.kind = EffectAwaitChildren ∧
+        aw.owe = { (default : Owe) with
+          claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+          movedBack := true, report := c } ∧
+        n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner) ∧
+    (¬ ChildrenHold st.s t ended.phase → Busy st.s t →
+      out.s.tasks.getD k default = { t with wait := WaitAgent } ∧
+      ∃ ms aa op tail w, out.effects = st.effects ++ ms ++ [aa, op] ++ tail ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+        aa.kind = EffectAwaitAgent ∧
+        aa.owe = { (default : Owe) with
+          claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+          movedBack := true, report := c, reason } ∧
+        OpenRight st.s.issue st.s.owner aa op ∧ EndedTail ended tail ∧
+        w ∈ out.s.agentWaiters ∧ w.start = aa.owe ∧ w.episode = aa.id ∧ w.task = t.id ∧ w.place = t.«at» ∧
+        w.role = step.role ∧ w.claim = step.claim ∧ w.generation = st.s.generation ∧ w.since = st.«at» ∧
+        w.childrenHeld = false ∧ w.agent = (agentOn step step.claim).planned ∧
+        w.claimAgent = (agentOn step step.claim).claim ∧
+        (∀ x ∈ out.s.agentWaiters, x = w ∨ x ∈ st.s.agentWaiters ∧ x.task ≠ t.id) ∧
+        (∀ x ∈ st.s.agentWaiters, x.task ≠ t.id → x ∈ out.s.agentWaiters) ∧
+        out.s.childrenWait = st.s.childrenWait) ∧
+    (¬ ChildrenHold st.s t ended.phase → ¬ Busy st.s t →
+      out.s.tasks.getD k default = t ∧
+      ∃ ms ot op tail, out.effects = st.effects ++ ms ++ [ot, op] ++ tail ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+        ot.kind = EffectOweTask ∧
+        ot.owe = { (default : Owe) with
+          claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+          entry := nextEntry st.s step.role, movedBack := true, report := c, reason } ∧
+        OpenRight st.s.issue st.s.owner ot op ∧ EndedTail ended tail ∧
+        out.s.agentWaiters = st.s.agentWaiters.filter (·.task != t.id) ∧
+        out.s.childrenWait = st.s.childrenWait) := by
+  intro out step
+  have hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) := by rw [hkk, hget]
+  have hfr := enter_frame st t true c reason ended hk
+  rw [hkk] at hfr
+  have hch : ChildrenHold st.s t ended.phase ↔ childrenHold (forgetRunningAgent st t.id) t ended.phase = true := by
+    rw [childrenHold_forget]
+    exact childrenHold_iff st t ended.phase (by omega)
+  have hbusy : Busy st.s t ↔ agentBusy (forgetRunningAgent st t.id).s t step step.claim = true :=
+    (busy_forget st t).symm.trans (busy_iff _ t)
+  have hcases := enter_cases st t c reason ended k hkk hget ha hr hm
+  obtain ⟨ra, hra, -, -⟩ := forget_eq st t.id
+  refine ⟨fun i => starts_enter_exact i st t true c reason ended hk ha hr hm,
+    wrong_enter st t c reason ended hk ha hr hm, hfr.1, hfr.2.1, fun hc => ?_, fun hc hb => ?_, fun hc hb => ?_⟩
+  · simp only [out]
+    rw [hcases, ite_eq_left (hch.1 hc), hra]
+    obtain ⟨rh, hrh⟩ := rememberHeld_eq (awaitChildren { st with s.runningAgents := ra } k t true c ended) t.id
+    rw [hrh]
+    obtain ⟨a1, a2, a3, a4, a5, a6, aw, n, a7, a8, a9, a10, a11, a12⟩ :=
+      awaitChildren_shape { st with s.runningAgents := ra } k t true c ended
+    refine ⟨?_, ?_, a3, a4, a5, a6, aw, n, by rw [a7]; simp, a8, ?_, a10, a11, a12⟩
+    · show (awaitChildren _ k t true c ended).s.tasks.getD k default = _
+      rw [a1]
+      exact putTask_getD_same hkl
+    · show (awaitChildren _ k t true c ended).s.childrenWait = _
+      rw [a2, childrenReason_eq]
+    · rw [a9, claimOf_working _ _ _ hr]
+  · simp only [out]
+    rw [hcases, ite_eq_right (fun h => hc (hch.2 h)), ite_eq_left (hbusy.1 hb), hra]
+    obtain ⟨ms, aa, op, tail, w, cmp, e1, e2, e3, e4, e5, e6, e7, e8, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11,
+      f1, f2⟩ := busyBlock_shape { st with s.runningAgents := ra } t step c reason ended
+    have hmem := mem_put (st.s.agentWaiters.filter (·.task != t.id)) w cmp
+    rw [← e7] at hmem
+    refine ⟨?_, ms, aa, op, tail, w, ?_, e2, e3, e4, e5, e6, hmem.1, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11,
+      fun x hx => ?_, fun x hx hxt => ?_, f2⟩
+    · rw [f1]
+      show (putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with wait := WaitAgent }).getD k default = _
+      rw [hkk]
+      exact putTask_getD_same hkl
+    · rw [e1]
+      simp only [List.append_assoc, List.singleton_append]
+    · rcases hmem.2 x hx with hx | hx
+      · exact Or.inr ⟨(List.mem_filter.1 hx).1, by simpa using (List.mem_filter.1 hx).2⟩
+      · exact Or.inl hx
+    · rw [e7]
+      exact mem_put_of_ne (List.mem_filter.2 ⟨hx, by simpa using hxt⟩) (e8 x hxt)
+  · simp only [out]
+    rw [hcases, ite_eq_right (fun h => hc (hch.2 h)), ite_eq_right (fun h => hb (hbusy.2 h)), hra]
+    obtain ⟨ms, ot, op, tail, e1, e2, e3, e4, e5, e6, f1, f2, f3⟩ :=
+      enterReady_shape { st with s.runningAgents := ra } t step step.claim true c reason ended hm
+    refine ⟨?_, ms, ot, op, tail, ?_, e2, e3, e4, e5, e6, f1, f3⟩
+    · rw [f2]
+      exact hget
+    · rw [e1]
+      simp only [List.append_assoc, List.singleton_append]
+
+/-- info: 'Workflow.Rows.enter_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms enter_exact
+
+namespace EnterExact
+
+/-! ## What a return of an input adds to its entry -/
+
+theorem set_exists_iff {l : List Task} {k : Nat} {Y : Task} {id : String} (hX : (l.getD k default).id = id)
+    (hY : Y.id = id) (Q : Task → Prop) (hQ : ∀ u, Q u → u.id ≠ id) :
+    (∃ u ∈ l.set k Y, Q u) ↔ (∃ u ∈ l, Q u) := by
+  constructor
+  · rintro ⟨u, hu, hq⟩
+    rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+    · exact ⟨u, hu, hq⟩
+    · exact absurd hY (hQ _ hq)
+  · rintro ⟨u, hu, hq⟩
+    obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.1 hu
+    refine ⟨l[j], ?_, hq⟩
+    have hjk : k ≠ j := by
+      rintro rfl
+      apply hQ _ hq
+      simpa [List.getD_eq_getElem?_getD, hj] using hX
+    rw [List.mem_iff_getElem]
+    exact ⟨j, by simpa using hj, List.getElem_set_ne hjk _⟩
+
+theorem find?_set_ne (p : Task → Bool) : ∀ (l : List Task) (k : Nat) (Y : Task), p (l.getD k default) = false →
+    p Y = false → (l.set k Y).find? p = l.find? p
+  | [], _, _, _, _ => rfl
+  | a :: l, 0, Y, hX, hY => by
+    simp only [List.getD_cons_zero] at hX
+    simp [List.find?_cons, hX, hY]
+  | a :: l, k + 1, Y, hX, hY => by
+    simp only [List.getD_cons_succ] at hX
+    simp only [List.set_cons_succ, List.find?_cons]
+    rw [find?_set_ne p l k Y hX hY]
+
+/-- Writing a task back at its own index changes no answer of `Busy` about it. -/
+theorem busy_put (s : State) (k : Nat) (Y : Task) (hX : (s.tasks.getD k default).id = Y.id) :
+    Busy { s with tasks := putTask s.tasks k Y } Y ↔ Busy s Y := by
+  have hv : ∀ w : AgentWaiter, w.task ≠ Y.id →
+      (WaitValid { s with tasks := putTask s.tasks k Y } w ↔ WaitValid s w) := by
+    intro w hw
+    have hne : ∀ u : Task, u.id = Y.id → (u.id == w.task) = false := fun u hu => by
+      rw [hu]; simpa using fun h => hw h.symm
+    unfold WaitValid firstWithId
+    show (_ ∧ ∃ t, (s.tasks.set k Y).find? (·.id == w.task) = some t ∧ _) ↔ _
+    rw [find?_set_ne _ s.tasks k Y (hne _ hX) (hne _ rfl)]
+    exact Iff.rfl
+  have hR : ∀ a : AgentIdentity, RunsAs { s with tasks := putTask s.tasks k Y } Y.id a ↔ RunsAs s Y.id a := by
+    intro a
+    unfold RunsAs
+    by_cases hk : s.runningAgentsKnown = true
+    · rw [ite_eq_left hk, ite_eq_left hk]
+    · rw [ite_eq_right hk, ite_eq_right hk]
+      exact set_exists_iff hX rfl _ (fun u hu => hu.2.1)
+  have hW : ∀ a : AgentIdentity, WaitsAs { s with tasks := putTask s.tasks k Y } Y.id a ↔ WaitsAs s Y.id a := by
+    intro a
+    unfold WaitsAs
+    by_cases hk : s.runningAgentsKnown = true
+    · rw [ite_eq_left hk, ite_eq_left hk]
+      exact ⟨fun ⟨w, hw, h1, h2, h3, h4, h5⟩ => ⟨w, hw, h1, h2, h3, (hv w h1).1 h4, h5⟩,
+        fun ⟨w, hw, h1, h2, h3, h4, h5⟩ => ⟨w, hw, h1, h2, h3, (hv w h1).2 h4, h5⟩⟩
+    · rw [ite_eq_right hk, ite_eq_right hk]
+      exact set_exists_iff hX rfl _ (fun u hu => hu.1)
+  unfold Busy
+  rw [hR, hW]
+
+theorem forIn_yield_foldl {α β : Type} (l : List α) (init : β) (g : β → α → β) :
+    (forIn (m := Id) l init fun a b => pure (ForInStep.yield (g b a))) = l.foldl g init := by
+  induction l generalizing init with
+  | nil => rfl
+  | cons a l ih => rw [List.forIn_cons]; exact ih (g init a)
+
+/-- The last start of `id` that `oweFailedFrom` marks, after an entry's withdrawals: its `owe_task` or
+`await_agent`, followed by its open. -/
+theorem oweFailedFrom_last (pre ms : List Effect) (s0 op : Effect) (id : String) (why : FailedInput)
+    (hs0 : (s0.kind == EffectOweTask || s0.kind == EffectAwaitAgent) = true) (ht : s0.owe.task = id)
+    (hop : op.kind = EffectOpen) :
+    oweFailedFrom (pre ++ ms ++ [s0, op]) pre.length id why = pre ++ ms ++ [{ s0 with owe.failed := why }, op] := by
+  let g : Option Nat × Nat → Effect → Option Nat × Nat := fun r e =>
+    if (decide (r.2 ≥ pre.length) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) =
+        true then (some r.2, r.2 + 1) else (r.1, r.2 + 1)
+  have hcount : ∀ (l : List Effect) (r : Option Nat × Nat), (l.foldl g r).2 = r.2 + l.length := by
+    intro l
+    induction l with
+    | nil => intro r; rfl
+    | cons e l ih =>
+      intro r
+      rw [List.foldl_cons, ih]
+      simp only [g, List.length_cons]
+      split <;> simp only <;> omega
+  have hop' : (op.kind == EffectOweTask || op.kind == EffectAwaitAgent) = false := by
+    rw [hop]; decide
+  have hfold : ((pre ++ ms ++ [s0, op]).foldl g (none, 0)).1 = some (pre.length + ms.length) := by
+    rw [List.foldl_append]
+    have h2 := hcount (pre ++ ms) (none, 0)
+    simp only [List.length_append, Nat.zero_add] at h2
+    generalize (pre ++ ms).foldl g (none, 0) = r at h2
+    simp only [List.foldl_cons, List.foldl_nil, g, h2, ge_iff_le, Nat.le_add_right, decide_true, hs0, ht,
+      beq_self_eq_true, Bool.and_self, Bool.true_and, ↓reduceIte, hop', Bool.and_false, Bool.false_and,
+      Bool.false_eq_true]
+  unfold oweFailedFrom
+  simp only [Id.run_bind]
+  rw [forIn_congr _ _ (g := fun e r => pure (ForInStep.yield (g r e))) (fun e r => by
+    simp only [g]; split <;> rfl), forIn_yield_foldl]
+  simp only [Id.run, hfold]
+  have hlen : (pre ++ ms).length = pre.length + ms.length := List.length_append
+  rw [show pre ++ ms ++ [s0, op] = (pre ++ ms) ++ [s0, op] from rfl, List.set_append_right _ _ (by omega),
+    hlen, Nat.sub_self]
+  simp [List.getD_eq_getElem?_getD, List.getElem?_append_right] <;> rfl
+
+theorem emitTells_shape (tells : List Effect) (h : Quiet tells) (x : Stepping) :
+    let y := Id.run (forIn tells x fun e r => pure (ForInStep.yield (emit r e).2))
+    y.s.tasks = x.s.tasks ∧ ∃ tl, y.effects = x.effects ++ tl ∧ Quiet tl := by
+  intro y
+  refine forIn_inv_mem (β := Stepping) tells x _
+    (fun r => r.s.tasks = x.s.tasks ∧ ∃ tl, r.effects = x.effects ++ tl ∧ Quiet tl)
+    ⟨rfl, [], by simp, fun _ h => by simp at h⟩ ?_
+  intro e he r ⟨h1, tl, h2, h3⟩
+  refine ⟨h1, tl ++ [{ e with id := r.s.lastEffect + 1 }], by simp [ForInStep.val, emit, h2, id_pure],
+    fun f hf => ?_⟩
+  rcases List.mem_append.1 hf with hf | hf
+  · exact h3 f hf
+  · rw [List.mem_singleton.1 hf]
+    exact h e he
+
+theorem endedTail_default {tail : List Effect} (h : EndedTail default tail) : tail = [] := by
+  rcases h with ⟨-, h⟩ | ⟨h, -⟩
+  · exact h
+  · exact absurd rfl h
+
+/-- No children hold an entry whose move names no phase it left. -/
+theorem not_childrenHold_default (s : State) (t : Task) : ¬ ChildrenHold s t (default : Notice).phase := by
+  rintro ⟨h, -⟩
+  revert h
+  simp (config := { decide := true }) only [HoldingPhase, Planning, Implementing, Testing, Reviewing, StepPhase,
+    Accepting]
+
+/-- One input's tail (`inputTail`): the input `Y` written at its index and entered moved back with no
+phase-finished notice, its start marked with `why`, then the round's tells. -/
+theorem inputTail_exact (st : Stepping) (id : String) (Y : Task) (tells : List Effect) (why : FailedInput)
+    (carried : Handoff) (reason : String) (k : Nat) (hkk : (taskIndex st.s.tasks id).1 = k)
+    (hk : k < st.s.tasks.length) (hid : (st.s.tasks.getD k default).id = id) (hY : Y.id = id)
+    (ha : (stepAt Y Y.«at»).1.phase ≠ Accepting) (hr : (stepAt Y Y.«at»).1.phase ≠ Retro)
+    (hm : (stepAt Y Y.«at»).1.phase ≠ Merging) (htells : Quiet tells) :
+    let out := inputTail st id Y tells why carried reason
+    let step := (stepAt Y Y.«at»).1
+    out.s.tasks.length = st.s.tasks.length ∧
+    (∀ j, j ≠ k → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
+    (∀ i, starts i out = starts i st + one id i) ∧
+    (Busy st.s Y →
+      out.s.tasks.getD k default = { Y with wait := WaitAgent } ∧
+      ∃ ms aa op tl, out.effects = st.effects ++ ms ++ [aa, op] ++ tl ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+        Quiet tl ∧ aa.kind = EffectAwaitAgent ∧
+        aa.owe = { (default : Owe) with
+          claim := step.claim, role := step.role, task := id, place := Y.«at», phase := step.phase,
+          movedBack := true, report := carried, reason, failed := why } ∧
+        OpenRight st.s.issue st.s.owner aa op) ∧
+    (¬ Busy st.s Y →
+      out.s.tasks.getD k default = Y ∧
+      ∃ ms ot op tl, out.effects = st.effects ++ ms ++ [ot, op] ++ tl ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+        Quiet tl ∧ ot.kind = EffectOweTask ∧
+        ot.owe = { (default : Owe) with
+          claim := step.claim, role := step.role, task := id, place := Y.«at», phase := step.phase,
+          entry := nextEntry st.s step.role, movedBack := true, report := carried, reason, failed := why } ∧
+        OpenRight st.s.issue st.s.owner ot op) := by
+  intro out step
+  let st1 : Stepping := { st with s.tasks := putTask st.s.tasks k Y }
+  have hids : st1.s.tasks.map (·.id) = st.s.tasks.map (·.id) := ids_put (by rw [hid, hY])
+  have hidx : (taskIndex st1.s.tasks Y.id).1 = k := by rw [taskIndex_of_ids _ hids, hY, hkk]
+  have hget : st1.s.tasks.getD k default = Y := by
+    show (putTask st.s.tasks k Y).getD k default = Y
+    simp [putTask, List.getD_eq_getElem?_getD, hk]
+  have hlen1 : k < st1.s.tasks.length := by
+    show k < (putTask st.s.tasks k Y).length
+    simp [putTask, hk]
+  obtain ⟨hst, -, hlen, hoth, -, hB, hR⟩ := enter_exact st1 Y carried reason default k hidx hlen1 hget ha hr hm
+  have hnc := not_childrenHold_default st1.s Y
+  have hbp : Busy st1.s Y ↔ Busy st.s Y := busy_put st.s k Y (by rw [hid, hY])
+  let st2 := enter st1 Y true carried reason default
+  let st3 : Stepping := { st2 with effects := oweFailedFrom st2.effects st1.effects.length id why }
+  let L := (st3.effects.drop st1.effects.length).reverse
+  let f : Effect → Stepping → Id (ForInStep Stepping) := fun e r =>
+    if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
+      if (e.kind == EffectAwaitAgent) = true then pure (ForInStep.done (setAgentWaitFailure r e.id why))
+      else pure (ForInStep.done r)
+    else pure (ForInStep.yield r)
+  have hout : out = Id.run (forIn tells (Id.run (forIn L st3 f)) fun e r => pure (ForInStep.yield (emit r e).2)) := by
+    simp only [out, inputTail, Id.run_bind, id_pure, id_run, id_bind, hkk]
+    rfl
+  have hf : ∀ e r, (ForInStep.val (f e r)).s.tasks = r.s.tasks ∧ (ForInStep.val (f e r)).effects = r.effects := by
+    intro e r
+    simp only [f]
+    split
+    · split
+      · exact setAgentWaitFailure_tasks r e.id why
+      · exact ⟨rfl, rfl⟩
+    · exact ⟨rfl, rfl⟩
+  have hX : (Id.run (forIn L st3 f)).s.tasks = st3.s.tasks ∧ (Id.run (forIn L st3 f)).effects = st3.effects :=
+    forIn_inv (β := Stepping) L st3 f (fun r => r.s.tasks = st3.s.tasks ∧ r.effects = st3.effects) ⟨rfl, rfl⟩
+      (fun e r hr => ⟨(hf e r).1.trans hr.1, (hf e r).2.trans hr.2⟩)
+  rw [hout]
+  generalize Id.run (forIn L st3 f) = X at hX ⊢
+  obtain ⟨hXt, hXe⟩ := hX
+  obtain ⟨hTt, tl, hTe, hTq⟩ := emitTells_shape tells htells X
+  have hTs : ∀ i, starts i (Id.run (forIn tells X fun e r => pure (ForInStep.yield (emit r e).2))) = starts i st3 := by
+    intro i
+    show (Id.run (forIn tells X fun e r => pure (ForInStep.yield (emit r e).2))).effects.countP (isStart i) = _
+    have h0 : tl.countP (isStart i) = 0 :=
+      List.countP_eq_zero.2 (fun e he => by rw [quiet_start i (hTq e he)]; simp)
+    rw [hTe, List.countP_append, hXe, h0, Nat.add_zero]
+    rfl
+  have h3s : ∀ i, starts i st3 = starts i st2 := fun i => countP_oweFailedFrom (isStart i) (isStart_failed i) _ _ _ _
+  have hY1 : st1.effects.length = st.effects.length := rfl
+  refine ⟨?_, fun j hj => ?_, fun i => ?_, fun hb => ?_, fun hb => ?_⟩
+  · rw [hTt, hXt]
+    show st2.s.tasks.length = _
+    rw [hlen]
+    simp [st1, putTask]
+  · rw [hTt, hXt]
+    show st2.s.tasks.getD j default = _
+    rw [hoth j hj]
+    show (putTask st.s.tasks k Y).getD j default = _
+    simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
+  · rw [hTs, h3s, hst, hY]
+    rfl
+  · obtain ⟨hT, ms, aa, op, tail, w, he, hms, hak, haw, hor, het, -⟩ := hB hnc (hbp.2 hb)
+    rw [endedTail_default het, List.append_nil] at he
+    have hst3 : st3.effects = st.effects ++ ms ++ [{ aa with owe.failed := why }, op] := by
+      show oweFailedFrom st2.effects st1.effects.length id why = _
+      rw [he, hY1]
+      exact oweFailedFrom_last st.effects ms aa op id why (by rw [hak]; decide) (by rw [haw]; exact hY) hor.1
+    refine ⟨by rw [hTt, hXt]; exact hT, ms, { aa with owe.failed := why }, op, tl, ?_, hms, hTq, hak, ?_,
+      openRight_congr hor ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ ⟨rfl, rfl⟩⟩
+    · rw [hTe, hXe, hst3]
+    · show { aa.owe with failed := why } = _
+      rw [haw, hY]
+  · obtain ⟨hT, ms, ot, op, tail, he, hms, hok, how, hor, het, -⟩ := hR hnc (fun h => hb (hbp.1 h))
+    rw [endedTail_default het, List.append_nil] at he
+    have hst3 : st3.effects = st.effects ++ ms ++ [{ ot with owe.failed := why }, op] := by
+      show oweFailedFrom st2.effects st1.effects.length id why = _
+      rw [he, hY1]
+      exact oweFailedFrom_last st.effects ms ot op id why (by rw [hok]; decide) (by rw [how]; exact hY) hor.1
+    refine ⟨by rw [hTt, hXt]; exact hT, ms, { ot with owe.failed := why }, op, tl, ?_, hms, hTq, hok, ?_,
+      openRight_congr hor ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ ⟨rfl, rfl⟩⟩
+    · rw [hTe, hXe, hst3]
+    · show { ot.owe with failed := why } = _
+      rw [how, hY]
+      rfl
+
+theorem countRound_frame (s : State) (t : Task) (pr : PullRequest) (p : Int64) :
+    (countRound s t pr p).1 = { t with
+      rounds := (countRound s t pr p).1.rounds, conflictRounds := (countRound s t pr p).1.conflictRounds,
+      capTold := (countRound s t pr p).1.capTold } := by
+  unfold countRound
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  repeat' split
+  all_goals rfl
+
+end EnterExact
+
+/-! ## A return of an input, exactly -/
+
+/-- One input's return (doc.go 589-595): the input `X` at index `k` stands at `place`, running, its Pass raised and
+its count of runs again 0, a review round counted on it where `counts` (`R`, which changes only Rounds,
+ConflictRounds and CapTold), and that place entered moved back with no phase-finished notice, as `enter_exact`
+says of `R`. No children hold that entry, since the move names no phase it left. So the input keeps its id, line,
+OwnersRetro, RetroHeldTold, Needs, PassedHead, JoinedHead, JoinedInputs, JoinAttempt, JoinBlocked, JoinUnqueued,
+PullState, PullHead, PullMergeForward and AgentHeldByChildren, and only its Wait follows the cause: "agent" where
+its agent is busy, "" otherwise. Its one start carries the spec of the rule and why it failed (`why`), followed by
+its open; the round's tells come last; every other task is unchanged, and no task but the input gains a start. -/
+theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (counts : Bool)
+    (carried : Handoff) (reason : String) (k : Nat) (hkk : (taskIndex st.s.tasks id).1 = k)
+    (hk : k < st.s.tasks.length) (hid : (st.s.tasks.getD k default).id = id)
+    (ha : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Accepting)
+    (hr : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Retro)
+    (hm : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Merging) :
+    let out := returnInput st id place why counts carried reason
+    let X := st.s.tasks.getD k default
+    let X1 : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := 0 }
+    let R := if counts then (countRound st.s X1 (ownPull X1) X.«at»).1 else X1
+    let step := (stepAt X place).1
+    out.s.tasks.length = st.s.tasks.length ∧
+    (∀ j, j ≠ k → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
+    (∀ i, starts i out = starts i st + one id i) ∧
+    (Busy st.s R →
+      out.s.tasks.getD k default = { X with
+        «at» := place, state := TaskRunning, wait := WaitAgent, pass := X.pass + 1, reruns := 0,
+        rounds := R.rounds, conflictRounds := R.conflictRounds, capTold := R.capTold } ∧
+      ∃ ms aa op tl, out.effects = st.effects ++ ms ++ [aa, op] ++ tl ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+        Quiet tl ∧ aa.kind = EffectAwaitAgent ∧
+        aa.owe = { (default : Owe) with
+          claim := step.claim, role := step.role, task := id, place, phase := step.phase, movedBack := true,
+          report := carried, reason, failed := why } ∧
+        goodStart (specOf st.s R carried reason) aa = true ∧ OpenRight st.s.issue st.s.owner aa op) ∧
+    (¬ Busy st.s R →
+      out.s.tasks.getD k default = { X with
+        «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := 0,
+        rounds := R.rounds, conflictRounds := R.conflictRounds, capTold := R.capTold } ∧
+      ∃ ms ot op tl, out.effects = st.effects ++ ms ++ [ot, op] ++ tl ∧ (∀ x ∈ ms, x.kind = EffectMoot) ∧
+        Quiet tl ∧ ot.kind = EffectOweTask ∧
+        ot.owe = { (default : Owe) with
+          claim := step.claim, role := step.role, task := id, place, phase := step.phase,
+          entry := nextEntry st.s step.role, movedBack := true, report := carried, reason, failed := why } ∧
+        goodStart (specOf st.s R carried reason) ot = true ∧ OpenRight st.s.issue st.s.owner ot op) := by
+  intro out X X1 R step
+  have heq := returnInput_eq st id place why counts carried reason
+  rw [hkk] at heq
+  let ct := if counts = true then countRound st.s X1 (ownPull X1) X.«at» else (X1, [])
+  have hR : ct.1 = R := by by_cases hc : counts = true <;> simp [ct, R, hc]
+  have hq : Quiet ct.2 := by
+    by_cases hc : counts = true
+    · simp only [ct, hc, ↓reduceIte]
+      exact countRound_tells st.s X1 (ownPull X1) X.«at»
+    · simp only [ct, hc, Bool.false_eq_true, ↓reduceIte]
+      intro e he
+      cases he
+  obtain ⟨a, b, c, hRe⟩ : ∃ a b c, R = { X1 with rounds := a, conflictRounds := b, capTold := c } := by
+    by_cases hc : counts = true
+    · exact ⟨_, _, _, by simp only [R, hc, ↓reduceIte]; exact countRound_frame _ _ _ _⟩
+    · exact ⟨X1.rounds, X1.conflictRounds, X1.capTold, by simp only [R, hc, Bool.false_eq_true, ↓reduceIte]⟩
+  have hRid : R.id = id := by rw [hRe]; exact hid
+  have hRat : R.«at» = place := by rw [hRe]
+  have hline : R.line = X.line := by rw [hRe]
+  have hs' : stepAt R place = stepAt X place := stepAt_congr hline place
+  have hs : stepAt R R.«at» = stepAt X place := by rw [hRat]; exact hs'
+  have hout : out = inputTail st id R ct.2 why carried reason := by rw [← hR]; exact heq
+  obtain ⟨h1, h2, h3, hB, hN⟩ := inputTail_exact st id R ct.2 why carried reason k hkk hk hid hRid
+    (by rw [hs]; exact ha) (by rw [hs]; exact hr) (by rw [hs]; exact hm) hq
+  rw [← hout] at h1 h2 h3 hB hN
+  refine ⟨h1, h2, h3, fun hb => ?_, fun hb => ?_⟩
+  · obtain ⟨hT, ms, aa, op, tl, he, hms, htl, hak, haw, hor⟩ := hB hb
+    have haw' : aa.owe = { (default : Owe) with
+        claim := step.claim, role := step.role, task := id, place, phase := step.phase, movedBack := true,
+        report := carried, reason, failed := why } := by
+      rw [haw, hs, hRat]
+    refine ⟨?_, ms, aa, op, tl, he, hms, htl, hak, haw', ?_, hor⟩
+    · rw [hT, hRe]
+    · simp [goodStart, specOf, hak, haw', hs, hs', hRat, step, EffectAwaitAgent, EffectOweTask, EffectAwaitChildren]
+  · obtain ⟨hT, ms, ot, op, tl, he, hms, htl, hok, how, hor⟩ := hN hb
+    have how' : ot.owe = { (default : Owe) with
+        claim := step.claim, role := step.role, task := id, place, phase := step.phase,
+        entry := nextEntry st.s step.role, movedBack := true, report := carried, reason, failed := why } := by
+      rw [how, hs, hRat]
+    refine ⟨?_, ms, ot, op, tl, he, hms, htl, hok, how', ?_, hor⟩
+    · rw [hT, hRe]
+    · simp [goodStart, specOf, hok, how', hs, hs', hRat, step, EffectOweTask]
+
+/-- info: 'Workflow.Rows.returnInput_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnInput_exact
+
+namespace EnterExact
+
+/-- `returnInputs`' loop, one input at a time. -/
+def returnStep (base : FailedInput) (round : Bool) (carried : Handoff) (reason : String) (b : Stepping)
+    (id : String) : Stepping :=
+  if (!returnable (b.s.tasks.getD (taskIndex b.s.tasks id).1 default) ||
+      lastImplementation (b.s.tasks.getD (taskIndex b.s.tasks id).1 default) == 0) = true then b
+  else returnInput b id (lastImplementation (b.s.tasks.getD (taskIndex b.s.tasks id).1 default))
+    { base with input := id, head := (b.s.tasks.getD (taskIndex b.s.tasks id).1 default).passedHead }
+    (round || isDone (b.s.tasks.getD (taskIndex b.s.tasks id).1 default)) carried reason
+
+theorem returnInputs_foldl (st : Stepping) (ids : List String) (base : FailedInput) (round : Bool)
+    (carried : Handoff) (reason : String) :
+    returnInputs st ids base round carried reason = ids.foldl (returnStep base round carried reason) st := by
+  unfold returnInputs
+  simp only [Id.run_bind]
+  rw [forIn_congr _ _ (g := fun id b => pure (ForInStep.yield (returnStep base round carried reason b id))) ?_,
+    forIn_yield_foldl]
+  · rfl
+  · intro id b
+    unfold returnStep
+    split <;> rfl
+
+theorem takeWhile_stop {p : String → Bool} : ∀ {l : List String} (r : List String), (∃ y ∈ l, p y = false) →
+    (l ++ r).takeWhile p = l.takeWhile p
+  | [], _, ⟨_, hy, _⟩ => absurd hy List.not_mem_nil
+  | x :: l, r, ⟨y, hy, hpy⟩ => by
+    simp only [List.cons_append, List.takeWhile_cons]
+    by_cases hx : p x = true
+    · simp only [hx, ↓reduceIte]
+      rw [takeWhile_stop r ⟨y, ?_, hpy⟩]
+      rcases List.mem_cons.1 hy with rfl | hy
+      · rw [hx] at hpy
+        cases hpy
+      · exact hy
+    · simp only [hx, Bool.false_eq_true, ↓reduceIte]
+
+theorem takeWhile_all {p : String → Bool} : ∀ {l : List String} (r : List String), (∀ y ∈ l, p y = true) →
+    (l ++ r).takeWhile p = l ++ r.takeWhile p
+  | [], _, _ => rfl
+  | x :: l, r, h => by
+    simp only [List.cons_append, List.takeWhile_cons, h x List.mem_cons_self, ↓reduceIte]
+    rw [takeWhile_all r (fun y hy => h y (List.mem_cons_of_mem _ hy))]
+
+/-- The count a return of an input puts on it: `R` of `returnInput_exact`, for the input `X` returned from `b`. -/
+def liftR (b : Stepping) (X : Task) (round : Bool) : Task :=
+  if (round || isDone X) = true then
+    (countRound b.s { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1,
+                             reruns := 0 }
+      (ownPull { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1,
+                        reruns := 0 }) X.«at»).1
+  else { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := 0 }
+
+/-- The returned input `X`, counted `R`, waiting for `w`. -/
+def liftTask (X R : Task) (w : String) : Task :=
+  { X with «at» := lastImplementation X, state := TaskRunning, wait := w, pass := X.pass + 1, reruns := 0,
+           rounds := R.rounds, conflictRounds := R.conflictRounds, capTold := R.capTold }
+
+/-- What the returns of the inputs `done` leave of the task at index `j` of `st`. -/
+def Lifted (st : Stepping) (base : FailedInput) (round : Bool) (carried : Handoff) (reason : String)
+    (done : List String) (x : Stepping) (j : Nat) : Prop :=
+  (¬ Goes done (st.s.tasks.getD j default) → x.s.tasks.getD j default = st.s.tasks.getD j default ∧
+    starts (st.s.tasks.getD j default).id x = starts (st.s.tasks.getD j default).id st) ∧
+  (Goes done (st.s.tasks.getD j default) →
+    starts (st.s.tasks.getD j default).id x = starts (st.s.tasks.getD j default).id st + 1 ∧
+    (Busy ((done.takeWhile (· != (st.s.tasks.getD j default).id)).foldl (returnStep base round carried reason) st).s
+        (liftR ((done.takeWhile (· != (st.s.tasks.getD j default).id)).foldl (returnStep base round carried reason) st)
+          (st.s.tasks.getD j default) round) →
+      x.s.tasks.getD j default = liftTask (st.s.tasks.getD j default)
+        (liftR ((done.takeWhile (· != (st.s.tasks.getD j default).id)).foldl (returnStep base round carried reason)
+          st) (st.s.tasks.getD j default) round) WaitAgent) ∧
+    (¬ Busy ((done.takeWhile (· != (st.s.tasks.getD j default).id)).foldl (returnStep base round carried reason)
+        st).s (liftR ((done.takeWhile (· != (st.s.tasks.getD j default).id)).foldl
+          (returnStep base round carried reason) st) (st.s.tasks.getD j default) round) →
+      x.s.tasks.getD j default = liftTask (st.s.tasks.getD j default)
+        (liftR ((done.takeWhile (· != (st.s.tasks.getD j default).id)).foldl (returnStep base round carried reason)
+          st) (st.s.tasks.getD j default) round) "") ∧
+    ∃ e ∈ x.effects, (e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent) ∧
+      e.owe.task = (st.s.tasks.getD j default).id ∧
+      goodStart (specOf ((done.takeWhile (· != (st.s.tasks.getD j default).id)).foldl
+        (returnStep base round carried reason) st).s
+        (liftR ((done.takeWhile (· != (st.s.tasks.getD j default).id)).foldl (returnStep base round carried reason)
+          st) (st.s.tasks.getD j default) round) carried reason) e = true ∧
+      e.owe.failed = { base with input := (st.s.tasks.getD j default).id,
+                                 head := (st.s.tasks.getD j default).passedHead })
+
+theorem liftTask_id (X R : Task) (w : String) : (liftTask X R w).id = X.id := rfl
+
+theorem returnInputs_lifted (st : Stepping) (ids : List String) (base : FailedInput) (round : Bool)
+    (carried : Handoff) (reason : String) (hc : Contract st.s) (hids : ids.Nodup)
+    (hin : ∀ id ∈ ids, id ∈ st.s.tasks.map (·.id)) :
+    let out := ids.foldl (returnStep base round carried reason) st
+    out.s.tasks.length = st.s.tasks.length ∧ (∀ j < st.s.tasks.length, Lifted st base round carried reason ids out j) ∧
+      (∀ i, i ∉ st.s.tasks.map (·.id) → starts i out = starts i st) := by
+  intro out
+  obtain ⟨hnd, hsteps, hN⟩ := hc
+  let G := returnStep base round carried reason
+  let P : List String → Stepping → Prop := fun done x =>
+    x = done.foldl G st ∧ x.s.tasks.length = st.s.tasks.length ∧
+    (∀ j < st.s.tasks.length, (x.s.tasks.getD j default).id = (st.s.tasks.getD j default).id) ∧
+    (∀ j < st.s.tasks.length, Lifted st base round carried reason done x j) ∧
+    (∀ i, i ∉ st.s.tasks.map (·.id) → starts i x = starts i st)
+  have h0 : P [] st :=
+    ⟨rfl, rfl, fun _ _ => rfl, fun j _ => ⟨fun _ => ⟨rfl, rfl⟩, fun h => absurd h.1 (by simp)⟩, fun _ _ => rfl⟩
+  have hfin : P ids (forIn (m := Id) ids st fun a b => pure (ForInStep.yield (G b a))) := by
+    refine forIn_prefix ids st _ P h0 ?_
+    intro done a rest x hl hx
+    refine ⟨G x a, rfl, ?_⟩
+    obtain ⟨hxf, hxlen, hxid, hxj, hxi⟩ := hx
+    have hnot : a ∉ done := by
+      rw [hl] at hids
+      exact fun hm => (List.nodup_append.mp hids).2.2 a hm a List.mem_cons_self rfl
+    have hain : a ∈ st.s.tasks.map (·.id) := hin a (by rw [hl]; simp)
+    obtain ⟨hj0, hX0⟩ := taskIndex_mem hain
+    obtain ⟨j0, hj0eq⟩ : ∃ j0, (taskIndex st.s.tasks a).1 = j0 := ⟨_, rfl⟩
+    rw [hj0eq] at hj0 hX0
+    obtain ⟨X0, hX0eq⟩ : ∃ X0, st.s.tasks.getD j0 default = X0 := ⟨_, rfl⟩
+    rw [hX0eq] at hX0
+    have hfold : (done ++ [a]).foldl G st = G x a := by rw [List.foldl_append, ← hxf]; rfl
+    have hids_x : x.s.tasks.map (·.id) = st.s.tasks.map (·.id) := ids_of_getD hxlen (fun j hj => hxid j (by omega))
+    have hidx : (taskIndex x.s.tasks a).1 = j0 := by rw [taskIndex_of_ids a hids_x, hj0eq]
+    have hnotdone : ¬ Goes done X0 := fun h => hnot (hX0 ▸ h.1)
+    have hxX0 : x.s.tasks.getD j0 default = X0 := by
+      rw [((hxj j0 hj0).1 (by rw [hX0eq]; exact hnotdone)).1, hX0eq]
+    have hxs0 : starts a x = starts a st := by
+      have := ((hxj j0 hj0).1 (by rw [hX0eq]; exact hnotdone)).2
+      rwa [hX0eq, hX0] at this
+    have hidxu : ∀ j < st.s.tasks.length, (st.s.tasks.getD j default).id = a → j = j0 := fun j hj he => by
+      have := taskIndex_nodup hnd hj
+      rw [he, hj0eq] at this
+      exact this.symm
+    have hgoes : ∀ j < st.s.tasks.length, j ≠ j0 →
+        (Goes (done ++ [a]) (st.s.tasks.getD j default) ↔ Goes done (st.s.tasks.getD j default)) := by
+      intro j hj hne
+      unfold Goes
+      constructor
+      · rintro ⟨hm, h2, h3⟩
+        rcases List.mem_append.mp hm with hm | hm
+        · exact ⟨hm, h2, h3⟩
+        · exact absurd (hidxu j hj (List.mem_singleton.mp hm)) hne
+      · rintro ⟨hm, h2, h3⟩
+        exact ⟨List.mem_append_left _ hm, h2, h3⟩
+    have htw : ∀ j < st.s.tasks.length, Goes done (st.s.tasks.getD j default) →
+        (done ++ [a]).takeWhile (· != (st.s.tasks.getD j default).id) =
+          done.takeWhile (· != (st.s.tasks.getD j default).id) :=
+      fun j _ hg => takeWhile_stop _ ⟨_, hg.1, by simp⟩
+    have htw0 : (done ++ [a]).takeWhile (· != a) = done := by
+      rw [takeWhile_all _ (fun y hy => by
+        have : y ≠ a := fun h => hnot (h ▸ hy)
+        simpa using this)]
+      simp
+    have hG : G x a = if (!returnable X0 || lastImplementation X0 == 0) = true then x
+        else returnInput x a (lastImplementation X0) { base with input := a, head := X0.passedHead }
+          (round || isDone X0) carried reason := by
+      show returnStep base round carried reason x a = _
+      unfold returnStep
+      rw [hidx, hxX0]
+    have hother : ∀ (x' : Stepping), x' = G x a →
+        (∀ j, j ≠ j0 → x'.s.tasks.getD j default = x.s.tasks.getD j default) →
+        (∀ i, i ≠ a → starts i x' = starts i x) → (∀ e ∈ x.effects, e ∈ x'.effects) →
+        ∀ j < st.s.tasks.length, j ≠ j0 → Lifted st base round carried reason (done ++ [a]) x' j := by
+      intro x' _ hot hsi hef j hj hne
+      obtain ⟨l1, l2⟩ := hxj j hj
+      have hja : (st.s.tasks.getD j default).id ≠ a := fun h => hne (hidxu j hj h)
+      refine ⟨fun hg => ?_, fun hg => ?_⟩
+      · obtain ⟨h1, h2⟩ := l1 (fun h => hg ((hgoes j hj hne).2 h))
+        exact ⟨(hot j hne).trans h1, (hsi _ hja).trans h2⟩
+      · have hg' := (hgoes j hj hne).1 hg
+        rw [htw j hj hg']
+        obtain ⟨m1, m2, m3, e, he, m4⟩ := l2 hg'
+        exact ⟨(hsi _ hja).trans m1, fun h => (hot j hne).trans (m2 h), fun h => (hot j hne).trans (m3 h), e,
+          hef e he, m4⟩
+    by_cases hc : (!returnable X0 || lastImplementation X0 == 0) = true
+    · rw [ite_eq_left hc] at hG
+      have hng : ¬ Goes (done ++ [a]) X0 := by
+        rintro ⟨-, h2, h3⟩
+        simp [h2, h3] at hc
+      refine ⟨by rw [hfold, hG], by rw [hG]; exact hxlen, by rw [hG]; exact hxid, fun j hj => ?_, by rw [hG]; exact hxi⟩
+      by_cases hjj : j = j0
+      · subst hjj
+        unfold Lifted
+        rw [hX0eq, hG]
+        refine ⟨fun _ => ⟨hxX0, by rw [hX0]; exact hxs0⟩, fun h => absurd h hng⟩
+      · exact hother (G x a) rfl (fun j _ => by rw [hG]) (fun i _ => by rw [hG]) (fun e he => by rw [hG]; exact he)
+          j hj hjj
+    · rw [ite_eq_right hc] at hG
+      have hc' : returnable X0 = true ∧ lastImplementation X0 ≠ 0 := by
+        simp only [Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq, not_or, Bool.not_eq_false] at hc
+        exact hc
+      have hX0mem : X0 ∈ st.s.tasks := hX0eq ▸ getD_mem hj0
+      obtain ⟨hok, himp⟩ := (lastImplementation_spec X0 (hN X0 hX0mem)).1 hc'.2
+      obtain ⟨ha, hr, hm⟩ := hsteps X0 hX0mem _ (mem_of_stepAt himp) himp
+      obtain ⟨r1, r2, r3, rB, rN⟩ := returnInput_exact x a (lastImplementation X0)
+        { base with input := a, head := X0.passedHead } (round || isDone X0) carried reason j0 hidx
+        (by rw [hxlen]; exact hj0) (by rw [hxX0, hX0]) (by rw [hxX0]; exact ha) (by rw [hxX0]; exact hr)
+        (by rw [hxX0]; exact hm)
+      rw [← hG] at r1 r2 r3 rB rN
+      simp only [hxX0] at rB rN
+      have hgo : Goes (done ++ [a]) X0 := ⟨by rw [hX0]; simp, hc'.1, hc'.2⟩
+      have hpre : ∀ e ∈ x.effects, e ∈ (G x a).effects := by
+        intro e he
+        by_cases hbz : Busy x.s (liftR x X0 round)
+        · obtain ⟨-, ms, aa, op, tl, hef, -⟩ := rB hbz
+          rw [hef]
+          simp [he]
+        · obtain ⟨-, ms, ot, op, tl, hef, -⟩ := rN hbz
+          rw [hef]
+          simp [he]
+      refine ⟨hfold.symm, r1.trans hxlen, fun j hj => ?_, fun j hj => ?_, fun i hi => ?_⟩
+      · by_cases hjj : j = j0
+        · subst hjj
+          rw [hX0eq]
+          by_cases hbz : Busy x.s (liftR x X0 round)
+          · rw [(rB hbz).1]
+          · rw [(rN hbz).1]
+        · rw [r2 j hjj]; exact hxid j hj
+      · by_cases hjj : j = j0
+        · subst hjj
+          have hb : (((done ++ [a]).takeWhile (· != X0.id)).foldl G st) = x := by rw [hX0, htw0, ← hxf]
+          unfold Lifted
+          rw [hX0eq]
+          refine ⟨fun h => absurd hgo h, fun _ => ?_⟩
+          show starts X0.id (G x a) = _ ∧ (Busy (((done ++ [a]).takeWhile (· != X0.id)).foldl G st).s _ → _) ∧
+            (¬ Busy (((done ++ [a]).takeWhile (· != X0.id)).foldl G st).s _ → _) ∧ _
+          rw [hb, hX0, r3, hxs0]
+          refine ⟨by simp [one], fun hbz => ?_, fun hbz => ?_, ?_⟩
+          · exact (rB hbz).1
+          · exact (rN hbz).1
+          · by_cases hbz : Busy x.s (liftR x X0 round)
+            · obtain ⟨-, ms, aa, op, tl, hef, -, -, hak, haw, hgs, -⟩ := rB hbz
+              refine ⟨aa, by rw [hef]; simp, Or.inr hak, by rw [haw], hgs, by rw [haw]⟩
+            · obtain ⟨-, ms, ot, op, tl, hef, -, -, hok, how, hgs, -⟩ := rN hbz
+              refine ⟨ot, by rw [hef]; simp, Or.inl hok, by rw [how], hgs, by rw [how]⟩
+        · exact hother (G x a) rfl r2 (fun i hi => by rw [r3]; simp [one, Ne.symm hi]) hpre j hj hjj
+      · rw [r3, hxi i hi]
+        have : a ≠ i := fun h => hi (h ▸ hain)
+        simp [one, this]
+  rw [forIn_yield_foldl] at hfin
+  exact ⟨hfin.2.1, hfin.2.2.2.1, hfin.2.2.2.2⟩
+
+end EnterExact
+
+/-- `returnInputs` (doc.go 589-595), for distinct ids of tasks of the state under the rows' contract (`Contract`):
+each input the list names that may go back (`Goes`) is returned as `returnInput_exact` says, from the stepping its own
+return starts from (`b`: the returns of the inputs the list names before it): every field kept but Place (its last
+implementing place), State (running), Wait, Pass (raised), the count of runs again (0), and Rounds, ConflictRounds
+and CapTold as the round counted where the caller counts or the input was done (`R`); its Wait "agent" where its
+agent is busy in `b`, "" otherwise; exactly one start added for it, carrying the spec of the rule in `b` and why it
+failed. Every other task is unchanged and gains no start, and an id of no task gains none. -/
+theorem returnInputs_exact (st : Stepping) (ids : List String) (base : FailedInput) (round : Bool)
+    (carried : Handoff) (reason : String) (hc : Contract st.s) (hids : ids.Nodup)
+    (hin : ∀ id ∈ ids, id ∈ st.s.tasks.map (·.id)) :
+    let out := returnInputs st ids base round carried reason
+    out.s.tasks.length = st.s.tasks.length ∧
+    (∀ i, i ∉ st.s.tasks.map (·.id) → starts i out = starts i st) ∧
+    ∀ j < st.s.tasks.length,
+      let X := st.s.tasks.getD j default
+      let b := returnInputs st (ids.takeWhile (· != X.id)) base round carried reason
+      let X1 : Task := { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1,
+                                reruns := 0 }
+      let R := if round || isDone X then (countRound b.s X1 (ownPull X1) X.«at»).1 else X1
+      (¬ Goes ids X → out.s.tasks.getD j default = X ∧ starts X.id out = starts X.id st) ∧
+      (Goes ids X →
+        starts X.id out = starts X.id st + 1 ∧
+        (Busy b.s R → out.s.tasks.getD j default = { X with
+          «at» := lastImplementation X, state := TaskRunning, wait := WaitAgent, pass := X.pass + 1, reruns := 0,
+          rounds := R.rounds, conflictRounds := R.conflictRounds, capTold := R.capTold }) ∧
+        (¬ Busy b.s R → out.s.tasks.getD j default = { X with
+          «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := 0,
+          rounds := R.rounds, conflictRounds := R.conflictRounds, capTold := R.capTold }) ∧
+        ∃ e ∈ out.effects, (e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent) ∧ e.owe.task = X.id ∧
+          goodStart (specOf b.s R carried reason) e = true ∧
+          e.owe.failed = { base with input := X.id, head := X.passedHead }) := by
+  intro out
+  simp only [out, returnInputs_foldl]
+  obtain ⟨h1, h2, h3⟩ := returnInputs_lifted st ids base round carried reason hc hids hin
+  exact ⟨h1, h3, fun j hj => h2 j hj⟩
+
+/-- info: 'Workflow.Rows.returnInputs_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnInputs_exact
+
+end Workflow.Rows
