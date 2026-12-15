@@ -11,7 +11,12 @@ import {
   type BlockPairs,
   type BlockRecord,
   binomialTwoSided,
+  COLUMN_NAMES,
+  COLUMNS,
+  type Column,
   chosenPairs,
+  columnOf,
+  expectedHook,
   fisherOneSided,
   HOOK_MARKERS,
   holm,
@@ -20,14 +25,19 @@ import {
   judgeLaunch,
   judgeMarkdown,
   type LaunchRecord,
+  PAIR_STATES,
   PAIRING_KEYS,
   type Pairing,
+  type PairingCounts,
   type PairingKey,
+  type PairState,
   type PairSummary,
   type ParityLaunchConfig,
   pairingKey,
+  pairState,
   planJob,
   rowKinds,
+  STATE_PHRASES,
   summarizeBlock,
   validateConfig,
 } from "../acceptance/inbox-thread-parity-judge";
@@ -318,6 +328,11 @@ const healthy: Outcomes = (arm, _pairing, kind) =>
       ? { chosen: true }
       : { later: 2 };
 
+const SELECTED = "selected-conversation/";
+
+/** A launch of one Job and one round whose pairs are as their run records them: retention pairs
+ *  with their index and the hook's own count (none in the candidate's arm, one draw in each delay
+ *  control withdrawal and each chosen refresh), reply pairs with neither. */
 function launchOf(
   outcomes: Outcomes,
   options: {
@@ -373,7 +388,7 @@ function launchOf(
               earlier = 0,
               chosen: onChosen = false,
             } = outcomes(arm, pairing, kind, first);
-            return Array.from({ length: runs }, (_, run) => {
+            return Array.from({ length: runs }, (_, run): PairSummary => {
               const index = offset + run;
               const late =
                 options.laterAt !== undefined
@@ -384,11 +399,15 @@ function launchOf(
               return {
                 kind,
                 run: `run ${run + 1}`,
-                index,
-                hookDelays:
-                  arm === "positive-control" && kind === fixed.positiveControl.kind
+                index: kind.startsWith(SELECTED) ? index : null,
+                recorded: true,
+                hookDelays: !kind.startsWith(SELECTED)
+                  ? null
+                  : arm === "positive-control" && kind === fixed.positiveControl.kind
                     ? hookDelaysAt(index)
-                    : null,
+                    : arm === "delay-control" && kind === fixed.delayControl.kind
+                      ? 1
+                      : 0,
                 frames: {
                   selected: late
                     ? 3
@@ -397,8 +416,10 @@ function launchOf(
                       : 2,
                   control: 2,
                 },
-                mismatch: [],
-                unavailable: [],
+                content: [],
+                oracle: [],
+                crashedAfterRead: null,
+                checks: [],
               };
             });
           }),
@@ -416,6 +437,357 @@ const judged = (report: JudgeReport, arm: Arm, kind: string) => {
   return entry;
 };
 
+/** The pairs of `kind` in `arm`'s `pairing`, from the end of the selected-first block, then of
+ *  the control-first block. */
+const lastPairs = (blocks: BlockPairs[], arm: Arm, pairing: Pairing, kind: string) =>
+  blocks
+    .filter(({ block }) => block.arm === arm && block.pairing === pairing)
+    .flatMap(({ pairs }) => pairs.filter((pair) => pair.kind === kind).reverse());
+
+/** Marks the last `count` pairs of each of `kinds` in `arm`'s `pairing` as runs that recorded
+ *  no pair. */
+const markNoRecord = (
+  blocks: BlockPairs[],
+  arm: Arm,
+  pairing: Pairing,
+  kinds: readonly string[],
+  count: number
+) => {
+  for (const kind of kinds)
+    for (const pair of lastPairs(blocks, arm, pairing, kind).slice(0, count)) {
+      pair.recorded = false;
+      pair.frames = null;
+      pair.hookDelays = null;
+    }
+};
+
+/** Marks the last `count` pairs of `kind` in `arm`'s `pairing` as drawing different content. */
+const markContent = (
+  blocks: BlockPairs[],
+  arm: Arm,
+  pairing: Pairing,
+  kind: string,
+  count: number
+) => {
+  for (const pair of lastPairs(blocks, arm, pairing, kind).slice(0, count))
+    pair.content = [`${kind}.after: other turns`];
+};
+
+describe("the scoring table", () => {
+  /** Each state's expected cell in each column, in `COLUMNS` order, as the approved rules give
+   *  it: `later`, `not later`, `excluded`, `fail` or `no pass@<step>`, with `+cap` for a pair
+   *  that counts toward the caps and `~<lag>` for a chosen seeded pair's lag. */
+  const EXPECTED: Record<PairState, readonly string[]> = {
+    "no record": [
+      "later+cap",
+      "excluded+cap",
+      "excluded+cap",
+      "excluded+cap",
+      "no pass@instrument",
+      "excluded+cap",
+    ],
+    "hook count wrong": [
+      "no pass@harness",
+      "no pass@harness",
+      "no pass@harness",
+      "no pass@instrument",
+      "no pass@instrument",
+      "no pass@instrument",
+    ],
+    "content differs": [
+      "fail",
+      "no pass@harness",
+      "fail",
+      "excluded+cap",
+      "no pass@instrument",
+      "excluded+cap",
+    ],
+    "unpainted, content differs": [
+      "fail",
+      "no pass@harness",
+      "fail",
+      "excluded+cap",
+      "no pass@instrument",
+      "excluded+cap",
+    ],
+    "oracle unread": [
+      "later+cap",
+      "excluded+cap",
+      "excluded+cap",
+      "excluded+cap",
+      "no pass@instrument",
+      "excluded+cap",
+    ],
+    "crash after read": [
+      "later+cap",
+      "excluded+cap",
+      "excluded+cap",
+      "excluded+cap",
+      "no pass@instrument",
+      "excluded+cap",
+    ],
+    "paint not captured": [
+      "later+cap",
+      "excluded+cap",
+      "excluded+cap",
+      "excluded+cap",
+      "no pass@instrument",
+      "excluded+cap",
+    ],
+    "check failed": [
+      "later+cap",
+      "excluded+cap",
+      "excluded+cap",
+      "excluded+cap",
+      "no pass@instrument",
+      "excluded+cap",
+    ],
+    "later by one frame": ["later", "later", "later", "later", "later~exact", "later"],
+    "later by two or more frames": [
+      "later",
+      "later",
+      "later",
+      "later",
+      "later~two or more",
+      "later",
+    ],
+    "not later": ["not later", "not later", "not later", "not later", "not later", "not later"],
+  };
+  const parse = (code: string) => {
+    const [, outcome, step, cap, lag] =
+      /^(later|not later|excluded|fail|no pass)(?:@(\w+))?(\+cap)?(?:~(.+))?$/.exec(code) ?? [];
+    return { outcome, step, cap: cap !== undefined, lag };
+  };
+
+  const chosen = chosenPairs(UNIFORM.positiveControl, 270);
+  const unchosen = Array.from({ length: 135 }, (_, index) => index).find(
+    (index) => !chosen.includes(index)
+  );
+  /** One pair of each column in the healthy launch, and the state it is in there. */
+  const PLACES: Record<
+    Column,
+    { arm: Arm; pairing: Pairing; kind: string; index: number; was: PairState }
+  > = {
+    "candidate/base": {
+      arm: "candidate",
+      pairing: "ab",
+      kind: REFRESH,
+      index: 100,
+      was: "not later",
+    },
+    "base/base": { arm: "candidate", pairing: "bb", kind: REFRESH, index: 100, was: "not later" },
+    "candidate/candidate": {
+      arm: "candidate",
+      pairing: "aa",
+      kind: REFRESH,
+      index: 100,
+      was: "not later",
+    },
+    "delay control": {
+      arm: "delay-control",
+      pairing: "ab",
+      kind: WITHDRAWAL,
+      index: 100,
+      was: "later by one frame",
+    },
+    "seeded chosen": {
+      arm: "positive-control",
+      pairing: "ab",
+      kind: REFRESH,
+      index: chosen[3],
+      was: "later by one frame",
+    },
+    "seeded unchosen": {
+      arm: "positive-control",
+      pairing: "ab",
+      kind: REFRESH,
+      index: unchosen ?? -1,
+      was: "not later",
+    },
+  };
+  /** Puts a healthy pair of `column` into `state`. */
+  const PUT_IN: Record<PairState, (pair: PairSummary, column: Column) => void> = {
+    "no record": (pair) => {
+      pair.recorded = false;
+      pair.frames = null;
+      pair.hookDelays = null;
+    },
+    "hook count wrong": (pair, column) => {
+      pair.hookDelays = column === "delay control" || column === "seeded chosen" ? 0 : 1;
+    },
+    "content differs": (pair) => {
+      pair.content = ["after: other turns"];
+    },
+    "unpainted, content differs": (pair) => {
+      pair.content = ["after: other turns"];
+      pair.frames = null;
+    },
+    "oracle unread": (pair) => {
+      pair.oracle = ["authoritative.admitted: true -> false"];
+    },
+    "crash after read": (pair) => {
+      pair.crashedAfterRead = "Error: the written ask has no conversation";
+    },
+    "paint not captured": (pair) => {
+      pair.frames = null;
+      pair.checks = ["selected: missing visible paint frame"];
+    },
+    "check failed": (pair) => {
+      pair.checks = ['delivery.events: [] -> ["message.created"]'];
+    },
+    "later by one frame": (pair) => {
+      pair.frames = { selected: 3, control: 2 };
+    },
+    "later by two or more frames": (pair) => {
+      pair.frames = { selected: 4, control: 2 };
+    },
+    "not later": (pair) => {
+      pair.frames = { selected: 2, control: 2 };
+    },
+  };
+  const countsOf = (report: JudgeReport, place: (typeof PLACES)[Column]): PairingCounts => {
+    const counted = judged(report, place.arm, place.kind).pairings[place.pairing];
+    if (counted === undefined) throw new Error(`no ${place.arm} ${place.pairing} counts`);
+    return counted;
+  };
+  const contribution = (code: string) => {
+    const { outcome, cap } = parse(code);
+    return {
+      later: outcome === "later" ? 1 : 0,
+      notLater: outcome === "not later" ? 1 : 0,
+      excluded: outcome === "excluded" ? 1 : 0,
+      failing: outcome === "fail" ? 1 : 0,
+      noPass: outcome === "no pass" ? 1 : 0,
+      capped: cap ? 1 : 0,
+    };
+  };
+  const base = launchOf(healthy);
+  const baseline = judgeLaunch(base.launch, base.blocks, BUILDS);
+
+  test("covers every state, and the healthy launch it is read against passes with each column's pair in its column", () => {
+    expect(Object.keys(EXPECTED)).toEqual([...PAIR_STATES]);
+    expect(Object.keys(PUT_IN)).toEqual([...PAIR_STATES]);
+    expect(baseline.verdict).toBe("pass");
+    for (const column of COLUMNS) {
+      const place = PLACES[column];
+      expect(
+        columnOf(UNIFORM, new Set(chosen), place.arm, place.pairing, place.kind, place.index)
+      ).toBe(column);
+    }
+    expect(baseline.states["seeded chosen"]).toEqual({ "later by one frame": chosen.length });
+  });
+
+  for (const state of PAIR_STATES)
+    for (const [at, column] of COLUMNS.entries())
+      test(`scores a pair that is ${state} in ${column} as ${EXPECTED[state][at]}`, () => {
+        const place = PLACES[column];
+        const code = EXPECTED[state][at];
+        const expected = parse(code);
+        const { launch, blocks } = launchOf(healthy);
+        const pair = blocks
+          .filter(({ block }) => block.arm === place.arm && block.pairing === place.pairing)
+          .flatMap(({ pairs }) => pairs)
+          .find((entry) => entry.kind === place.kind && entry.index === place.index);
+        if (pair === undefined) throw new Error(`no ${column} pair ${place.index}`);
+        PUT_IN[state](pair, column);
+        expect(pairState(pair, expectedHook(UNIFORM, column, place.kind))).toBe(state);
+        const report = judgeLaunch(launch, blocks, BUILDS);
+        expect((report.states[column][state] ?? 0) - (baseline.states[column][state] ?? 0)).toBe(
+          state === place.was ? 0 : 1
+        );
+        const was = contribution(EXPECTED[place.was][at]);
+        const now = contribution(code);
+        const before = countsOf(baseline, place);
+        const after = countsOf(report, place);
+        for (const field of [
+          "later",
+          "notLater",
+          "excluded",
+          "failing",
+          "noPass",
+          "capped",
+        ] as const)
+          expect(after[field] - before[field], field).toBe(now[field] - was[field]);
+        const decided = report.findings.filter(({ reason }) =>
+          reason.startsWith(`${COLUMN_NAMES[column]} ${place.kind}: 1 pair ${STATE_PHRASES[state]}`)
+        );
+        if (expected.outcome === "fail" || expected.outcome === "no pass")
+          expect(decided.map(({ step }) => step)).toEqual([
+            expected.outcome === "fail" ? "content" : (expected.step ?? ""),
+          ]);
+        else expect(decided).toEqual([]);
+        expect(report.verdict).toBe(
+          expected.outcome === "fail" ? "fail" : expected.outcome === "no pass" ? "no pass" : "pass"
+        );
+        const lagWas = column === "seeded chosen" ? parse(EXPECTED[place.was][at]).lag : undefined;
+        expect(report.seeded.exactLag - baseline.seeded.exactLag).toBe(
+          (expected.lag === "exact" ? 1 : 0) - (lagWas === "exact" ? 1 : 0)
+        );
+        expect(report.seeded.laterByTwoOrMore - baseline.seeded.laterByTwoOrMore).toBe(
+          (expected.lag === "two or more" ? 1 : 0) - (lagWas === "two or more" ? 1 : 0)
+        );
+      });
+
+  test("reads a pair's state in order: no record, the hook's count, content, the oracle, a crash after the read, the paint, the checks, then the frames", () => {
+    const pair: PairSummary = {
+      kind: REFRESH,
+      run: "run 1",
+      index: 0,
+      recorded: false,
+      frames: null,
+      hookDelays: 1,
+      content: ["after: other turns"],
+      oracle: ["authoritative.admitted: true -> false"],
+      crashedAfterRead: "Error: a later step failed",
+      checks: ['delivery.events: [] -> ["message.created"]'],
+    };
+    const steps: [PairState, Partial<PairSummary>][] = [
+      ["no record", { recorded: true }],
+      ["hook count wrong", { hookDelays: 0 }],
+      ["unpainted, content differs", { frames: { selected: 4, control: 2 } }],
+      ["content differs", { content: [] }],
+      ["oracle unread", { oracle: [] }],
+      ["crash after read", { crashedAfterRead: null, frames: null }],
+      ["paint not captured", { frames: { selected: 4, control: 2 } }],
+      ["check failed", { checks: [] }],
+      ["later by two or more frames", { frames: { selected: 3, control: 2 } }],
+      ["later by one frame", { frames: { selected: 1, control: 2 } }],
+      ["not later", {}],
+    ];
+    for (const [state, next] of steps) {
+      expect(pairState(pair, "none"), state).toBe(state);
+      Object.assign(pair, next);
+    }
+  });
+
+  test("reads the hook's count where it is the pair's own: none in the candidate's pairings, a draw in the delay control's kind and each chosen pair, none in an unchosen pair of the seeded kind", () => {
+    for (const column of ["candidate/base", "base/base", "candidate/candidate"] as const)
+      expect(expectedHook(UNIFORM, column, REFRESH)).toBe("none");
+    expect(expectedHook(UNIFORM, "delay control", WITHDRAWAL)).toBe("some");
+    expect(expectedHook(UNIFORM, "delay control", REFRESH)).toBe("unread");
+    expect(expectedHook(UNIFORM, "seeded chosen", REFRESH)).toBe("some");
+    expect(expectedHook(UNIFORM, "seeded unchosen", REFRESH)).toBe("none");
+    expect(expectedHook(UNIFORM, "seeded unchosen", WITHDRAWAL)).toBe("unread");
+  });
+
+  test("puts each pairing's pairs in its column, a positive-control pair in the chosen column only for the seeded kind and a chosen index", () => {
+    const chosenSet = new Set(chosen);
+    expect(columnOf(UNIFORM, chosenSet, "candidate", "ab", REFRESH, 1)).toBe("candidate/base");
+    expect(columnOf(UNIFORM, chosenSet, "candidate", "bb", REFRESH, 1)).toBe("base/base");
+    expect(columnOf(UNIFORM, chosenSet, "candidate", "aa", REFRESH, 1)).toBe("candidate/candidate");
+    expect(columnOf(UNIFORM, chosenSet, "delay-control", "ab", REFRESH, 1)).toBe("delay control");
+    expect(columnOf(UNIFORM, chosenSet, "positive-control", "ab", REFRESH, chosen[0])).toBe(
+      "seeded chosen"
+    );
+    expect(columnOf(UNIFORM, chosenSet, "positive-control", "ab", WITHDRAWAL, chosen[0])).toBe(
+      "seeded unchosen"
+    );
+    expect(columnOf(UNIFORM, chosenSet, "positive-control", "ab", REFRESH, unchosen ?? -1)).toBe(
+      "seeded unchosen"
+    );
+  });
+});
+
 describe("the two-build judge", () => {
   test("passes a candidate no later than base/base when both controls fail their kinds", () => {
     const { launch, blocks } = launchOf(healthy);
@@ -428,13 +800,18 @@ describe("the two-build judge", () => {
     expect(judged(report, "delay-control", WITHDRAWAL).later).toBe(true);
     expect(judged(report, "positive-control", REFRESH).later).toBe(true);
     expect(judged(report, "candidate", REFRESH).pairings).toMatchObject({
-      ab: { later: 4, earlier: 0, equal: 266 },
-      bb: { later: 4, earlier: 0, equal: 266 },
-      aa: { later: 4, earlier: 0, equal: 266 },
+      ab: { later: 4, notLater: 266, earlier: 0, excluded: 0, capped: 0 },
+      bb: { later: 4, notLater: 266, earlier: 0, excluded: 0, capped: 0 },
+      aa: { later: 4, notLater: 266, earlier: 0, excluded: 0, capped: 0 },
     });
-    expect(judgeMarkdown(report)).toContain("Verdict: **pass**.");
-    expect(judgeMarkdown(report)).toContain("## The positive control's chosen pairs");
-    expect(judgeMarkdown(report)).toContain(`| 1 | ${"c".repeat(64)} |`);
+    const markdown = judgeMarkdown(report);
+    expect(markdown).toContain("Verdict: **pass**.");
+    expect(markdown).toContain("## Pair states");
+    expect(markdown).toContain(
+      `| later by one frame | ${4 * config.kinds.length} | ${4 * config.kinds.length} | ${4 * config.kinds.length} | 278 | 27 | 8 |`
+    );
+    expect(markdown).toContain("## The positive control's chosen pairs");
+    expect(markdown).toContain(`| 1 | ${"c".repeat(64)} |`);
   });
 
   test("fails a candidate whose later count beats base/base beyond Holm's correction", () => {
@@ -449,6 +826,7 @@ describe("the two-build judge", () => {
     expect(entry.p).toBeCloseTo(1.6119303852577013e-6, 15);
     expect(entry.threshold).toBeCloseTo(0.05 / config.kinds.length, 15);
     expect(entry.later).toBe(true);
+    expect(report.findings.map(({ step }) => step)).toEqual(["frames"]);
   });
 
   test("passes a kind that beats base/base only before the correction across the fixed list", () => {
@@ -465,7 +843,7 @@ describe("the two-build judge", () => {
     expect(report.verdict).toBe("pass");
   });
 
-  test("lets candidate/candidate decide nothing, however often it paints later", () => {
+  test("lets candidate/candidate frames decide nothing, however often it paints later", () => {
     const { launch, blocks } = launchOf((arm, pairing, kind, first) =>
       arm === "candidate" && pairing === "aa" && kind === REFRESH
         ? { later: 40 }
@@ -505,48 +883,31 @@ describe("the two-build judge", () => {
     expect(report.reasons).toEqual([`the full-frame delay control did not fail ${WITHDRAWAL}`]);
   });
 
-  /** Marks `count` measured equal pairs of `kind` in `arm`'s `pairing` unavailable, from the end
-   *  of the selected-first block, then of the control-first block. */
-  const markUnavailable = (
-    blocks: BlockPairs[],
-    arm: Arm,
-    pairing: Pairing,
-    kinds: readonly string[],
-    count: number
-  ) => {
-    for (const kind of kinds) {
-      const pairs = blocks
-        .filter(({ block }) => block.arm === arm && block.pairing === pairing)
-        .flatMap(({ pairs }) => pairs.filter((pair) => pair.kind === kind).reverse());
-      for (const pair of pairs.slice(0, count)) {
-        pair.frames = null;
-        pair.unavailable = ["the run recorded no pair"];
-      }
-    }
-  };
-
-  test("counts each unavailable candidate/base pair as later and keeps it in the report", () => {
+  test("counts each candidate/base pair with no record as later and keeps it in the report", () => {
     const { launch, blocks } = launchOf(healthy);
-    markUnavailable(blocks, "candidate", "ab", ["issue-comment/add"], 13);
-    markUnavailable(blocks, "candidate", "aa", [REFRESH], 13);
+    markNoRecord(blocks, "candidate", "ab", ["issue-comment/add"], 13);
+    markNoRecord(blocks, "candidate", "aa", [REFRESH], 13);
     const report = judgeLaunch(launch, blocks, BUILDS);
     const entry = judged(report, "candidate", "issue-comment/add");
-    expect(entry.pairings.ab).toMatchObject({ later: 4, unavailable: 13 });
+    expect(entry.pairings.ab).toMatchObject({ later: 17, notLater: 253, capped: 13 });
     // 4 + 13 of 270 later against 4: a candidate that never paints cannot drop out.
     expect(entry.p).toBeCloseTo(0.003080252119910532, 12);
-    expect(judged(report, "candidate", REFRESH).pairings.aa?.unavailable).toBe(13);
-    expect(report.unavailable).toHaveLength(26);
-    expect(report.unavailable[0].reasons).toEqual(["the run recorded no pair"]);
+    expect(judged(report, "candidate", REFRESH).pairings.aa).toMatchObject({
+      excluded: 13,
+      capped: 13,
+    });
+    expect(report.unmeasured).toHaveLength(26);
+    expect(report.unmeasured[0]).toMatchObject({ state: "no record", outcome: "later" });
     expect(report.verdict).toBe("pass");
   });
 
-  test("leaves an unavailable base/base pair out of the reference count, so it cannot raise the bar", () => {
+  test("leaves a base/base pair with no record out of the reference count, so it cannot raise the bar", () => {
     const { launch, blocks } = launchOf((arm, pairing, kind, first) =>
       arm === "candidate" && pairing === "ab" && kind === "issue-comment/add"
         ? { later: 10 }
         : healthy(arm, pairing, kind, first)
     );
-    markUnavailable(blocks, "candidate", "bb", ["issue-comment/add"], 13);
+    markNoRecord(blocks, "candidate", "bb", ["issue-comment/add"], 13);
     const report = judgeLaunch(launch, blocks, BUILDS);
     const entry = judged(report, "candidate", "issue-comment/add");
     // 20 later of 270 against 4 of the 257 measured: counted as later, the 13 would make it 17
@@ -556,14 +917,14 @@ describe("the two-build judge", () => {
     expect(report.verdict).toBe("fail");
   });
 
-  test("leaves a control's unavailable pairs out of its count, so it fails only on frames it drew later", () => {
+  test("leaves a control's pairs with no record out of its count, so it fails only on frames it drew later", () => {
     const { launch, blocks } = launchOf((arm, pairing, kind, first) =>
       arm === "delay-control" && kind === WITHDRAWAL
         ? { later: 3 }
         : healthy(arm, pairing, kind, first)
     );
-    markUnavailable(blocks, "delay-control", "ab", [WITHDRAWAL], 13);
-    markUnavailable(blocks, "positive-control", "ab", [WITHDRAWAL], 13);
+    markNoRecord(blocks, "delay-control", "ab", [WITHDRAWAL], 13);
+    markNoRecord(blocks, "positive-control", "ab", [WITHDRAWAL], 13);
     const report = judgeLaunch(launch, blocks, BUILDS);
     // 6 later of the 257 measured against 4: counted as later, the 13 would make it 19 of 270
     // and p 0.00106, under Holm's threshold.
@@ -576,39 +937,26 @@ describe("the two-build judge", () => {
     expect(report.reasons).toEqual([`the full-frame delay control did not fail ${WITHDRAWAL}`]);
   });
 
-  /** Marks the last `count` pairs of `kind` in `arm`'s `pairing` as drawing different content. */
-  const markMismatched = (
-    blocks: BlockPairs[],
-    arm: Arm,
-    pairing: Pairing,
-    kind: string,
-    count: number
-  ) => {
-    const pairs = blocks
-      .filter(({ block }) => block.arm === arm && block.pairing === pairing)
-      .flatMap(({ pairs }) => pairs.filter((pair) => pair.kind === kind).reverse());
-    for (const pair of pairs.slice(0, count)) pair.mismatch = [`${kind}.after: other turns`];
-  };
-
   test("reports no pass for content that differs in base/base, before a candidate that fails", () => {
     const { launch, blocks } = launchOf((arm, pairing, kind, first) =>
       arm === "candidate" && pairing === "ab" && kind === "issue-comment/add"
         ? { later: 15 }
         : healthy(arm, pairing, kind, first)
     );
-    markMismatched(blocks, "candidate", "bb", "issue-comment/edit", 1);
-    markMismatched(blocks, "candidate", "ab", "issue-comment/edit", 1);
+    markContent(blocks, "candidate", "bb", "issue-comment/edit", 1);
+    markContent(blocks, "candidate", "ab", "issue-comment/edit", 1);
     const report = judgeLaunch(launch, blocks, BUILDS);
     expect(judged(report, "candidate", "issue-comment/add").later).toBe(true);
-    expect(judged(report, "candidate", "issue-comment/edit").pairings.bb?.mismatched).toBe(1);
-    expect(report.mismatched).toHaveLength(2);
+    expect(judged(report, "candidate", "issue-comment/edit").pairings.bb?.noPass).toBe(1);
     expect(report.verdict).toBe("no pass");
-    expect(report.reasons[0]).toBe(
-      "base/base issue-comment/edit: 1 of its pairs drew different content, a fault of the harness"
-    );
+    expect(report.findings[0]).toEqual({
+      step: "harness",
+      reason:
+        "base/base issue-comment/edit: 1 pair whose painted pages drew different content, so the run does not count",
+    });
     expect(report.noPassCauses).toEqual([report.reasons[0]]);
     expect(report.failCauses).toEqual([
-      "issue-comment/edit: the candidate drew content unlike its partner's in 1 candidate/base and 0 candidate/candidate pairs",
+      "candidate/base issue-comment/edit: 1 pair whose painted pages drew different content, which fails the candidate's kind",
       expect.stringContaining(
         "issue-comment/add: the candidate paints later than the base beyond chance"
       ),
@@ -617,10 +965,10 @@ describe("the two-build judge", () => {
 
   test("names a candidate's content failure in the report when a missing build record makes the run no pass", () => {
     const { launch, blocks } = launchOf(healthy);
-    markMismatched(blocks, "candidate", "ab", "issue-comment/edit", 1);
+    markContent(blocks, "candidate", "ab", "issue-comment/edit", 1);
     const report = judgeLaunch(launch, blocks, []);
     const content =
-      "issue-comment/edit: the candidate drew content unlike its partner's in 1 candidate/base and 0 candidate/candidate pairs";
+      "candidate/base issue-comment/edit: 1 pair whose painted pages drew different content, which fails the candidate's kind";
     expect(report.verdict).toBe("no pass");
     expect(report.noPassCauses).toEqual(["Job 1 recorded no builds"]);
     expect(report.failCauses).toEqual([content]);
@@ -631,109 +979,121 @@ describe("the two-build judge", () => {
     const { launch, blocks } = launchOf((arm, pairing, kind, first) =>
       arm === "delay-control" && kind === WITHDRAWAL ? {} : healthy(arm, pairing, kind, first)
     );
-    markMismatched(blocks, "candidate", "ab", "issue-comment/edit", 1);
+    markContent(blocks, "candidate", "ab", "issue-comment/edit", 1);
     const report = judgeLaunch(launch, blocks, BUILDS);
     const control = `the full-frame delay control did not fail ${WITHDRAWAL}`;
     expect(report.verdict).toBe("fail");
     expect(report.noPassCauses).toEqual([control]);
     expect(report.failCauses).toEqual([
-      "issue-comment/edit: the candidate drew content unlike its partner's in 1 candidate/base and 0 candidate/candidate pairs",
+      "candidate/base issue-comment/edit: 1 pair whose painted pages drew different content, which fails the candidate's kind",
     ]);
     expect(judgeMarkdown(report)).toContain(`No-pass causes found:\n- ${control}\n`);
   });
 
   for (const kind of ["issue-comment/edit", REFRESH])
     for (const pairing of ["ab", "aa"] as const)
-      test(`fails the candidate on ${kind} where its ${pairing === "ab" ? "candidate/base" : "candidate/candidate"} pages drew different content, whatever the frames`, () => {
-        const { launch, blocks } = launchOf(healthy);
-        markMismatched(blocks, "candidate", pairing, kind, 1);
-        const report = judgeLaunch(launch, blocks, BUILDS);
-        expect(judged(report, "candidate", kind).later).toBe(false);
-        expect(report.verdict).toBe("fail");
-        expect(report.reasons).toEqual([
-          `${kind}: the candidate drew content unlike its partner's in ${pairing === "ab" ? 1 : 0} candidate/base and ${pairing === "aa" ? 1 : 0} candidate/candidate pairs`,
-        ]);
+      test(`fails the candidate on ${kind} where its ${pairing === "ab" ? "candidate/base" : "candidate/candidate"} pages drew different content, painted or not`, () => {
+        for (const painted of [true, false]) {
+          const { launch, blocks } = launchOf(healthy);
+          const [pair] = lastPairs(blocks, "candidate", pairing, kind);
+          pair.content = [`${kind}.after: other turns`];
+          if (!painted) pair.frames = null;
+          const report = judgeLaunch(launch, blocks, BUILDS);
+          expect(judged(report, "candidate", kind).later).toBe(false);
+          expect(report.verdict).toBe("fail");
+          expect(report.reasons).toEqual([
+            `${pairing === "ab" ? "candidate/base" : "candidate/candidate"} ${kind}: 1 pair ${painted ? STATE_PHRASES["content differs"] : STATE_PHRASES["unpainted, content differs"]}${pair.index === null ? "" : ` (index ${pair.index})`}, which fails the candidate's kind`,
+          ]);
+        }
       });
 
-  test("counts a control's pairs that drew different content toward its caps, beside its unavailable pairs", () => {
-    const launched = (mismatched: number) => {
+  test("counts a control's pairs that drew different content toward its caps, beside its pairs with no record", () => {
+    const launched = (differing: number) => {
       const { launch, blocks } = launchOf(healthy);
-      markUnavailable(blocks, "delay-control", "ab", [WITHDRAWAL], 7);
+      markNoRecord(blocks, "delay-control", "ab", [WITHDRAWAL], 7);
       const controlFirst = blocks
         .filter(({ block }) => block.arm === "delay-control" && block.first === "control")
         .flatMap(({ pairs }) => pairs.filter((pair) => pair.kind === WITHDRAWAL));
-      for (const pair of controlFirst.slice(0, mismatched))
-        pair.mismatch = [`${WITHDRAWAL}: other turns`];
+      for (const pair of controlFirst.slice(0, differing))
+        pair.content = [`${WITHDRAWAL}: other turns`];
       return judgeLaunch(launch, blocks, BUILDS);
     };
     const within = launched(6);
     expect(judged(within, "delay-control", WITHDRAWAL).pairings.ab).toMatchObject({
-      unavailable: 7,
-      mismatched: 6,
+      excluded: 13,
+      capped: 13,
     });
     expect(within.verdict).toBe("pass");
     const over = launched(7);
     expect(judged(over, "delay-control", WITHDRAWAL).later).toBe(true);
     expect(over.verdict).toBe("no pass");
     expect(over.reasons).toEqual([
-      `delay/base ${WITHDRAWAL}: 14 of 270 pairs unavailable or with other content, more than 5%`,
+      `delay/base ${WITHDRAWAL}: 14 of 270 pairs count toward the caps, more than 5%`,
     ]);
   });
 
-  test("reports no pass when more than 5% of one kind's pairs in a deciding pairing are unavailable", () => {
+  test("reports no pass when more than 5% of one kind's pairs in a pairing count toward the caps", () => {
     const within = launchOf(healthy);
-    markUnavailable(within.blocks, "candidate", "bb", ["agent/add"], 13);
+    markNoRecord(within.blocks, "candidate", "bb", ["agent/add"], 13);
     expect(judgeLaunch(within.launch, within.blocks, BUILDS).verdict).toBe("pass");
     const over = launchOf(healthy);
-    markUnavailable(over.blocks, "candidate", "bb", ["agent/add"], 14);
+    markNoRecord(over.blocks, "candidate", "bb", ["agent/add"], 14);
     const report = judgeLaunch(over.launch, over.blocks, BUILDS);
     expect(report.verdict).toBe("no pass");
     expect(report.reasons).toEqual([
-      "base/base agent/add: 14 of 270 pairs unavailable, more than 5%",
+      "base/base agent/add: 14 of 270 pairs count toward the caps, more than 5%",
     ]);
   });
 
-  test("reports no pass when more than 2% of a deciding pairing's pairs over the run are unavailable", () => {
+  test("reports no pass when more than 2% of a pairing's pairs over the run count toward the caps", () => {
     const within = launchOf(healthy);
-    markUnavailable(within.blocks, "candidate", "ab", config.kinds, 5);
+    markNoRecord(within.blocks, "candidate", "ab", config.kinds, 5);
     expect(judgeLaunch(within.launch, within.blocks, BUILDS).verdict).toBe("pass");
     const over = launchOf(healthy);
-    markUnavailable(over.blocks, "candidate", "ab", config.kinds, 6);
+    markNoRecord(over.blocks, "candidate", "ab", config.kinds, 6);
     const report = judgeLaunch(over.launch, over.blocks, BUILDS);
     expect(report.verdict).toBe("no pass");
     expect(report.reasons).toEqual([
-      `candidate/base: ${6 * config.kinds.length} of ${270 * config.kinds.length} pairs unavailable, more than 2%`,
+      `candidate/base: ${6 * config.kinds.length} of ${270 * config.kinds.length} pairs count toward the caps, more than 2%`,
     ]);
   });
 
   test("caps candidate/candidate pairs as every pairing's, though they decide nothing", () => {
     const within = launchOf(healthy);
-    markUnavailable(within.blocks, "candidate", "aa", ["agent/add"], 13);
+    markNoRecord(within.blocks, "candidate", "aa", ["agent/add"], 13);
     expect(judgeLaunch(within.launch, within.blocks, BUILDS).verdict).toBe("pass");
     const over = launchOf(healthy);
-    markUnavailable(over.blocks, "candidate", "aa", ["agent/add"], 14);
+    markNoRecord(over.blocks, "candidate", "aa", ["agent/add"], 14);
     const kind = judgeLaunch(over.launch, over.blocks, BUILDS);
     expect(kind.verdict).toBe("no pass");
     expect(kind.reasons).toEqual([
-      "candidate/candidate agent/add: 14 of 270 pairs unavailable, more than 5%",
+      "candidate/candidate agent/add: 14 of 270 pairs count toward the caps, more than 5%",
     ]);
     const run = launchOf(healthy);
-    markUnavailable(run.blocks, "candidate", "aa", config.kinds, 6);
+    markNoRecord(run.blocks, "candidate", "aa", config.kinds, 6);
     const pairing = judgeLaunch(run.launch, run.blocks, BUILDS);
     expect(pairing.verdict).toBe("no pass");
     expect(pairing.reasons).toEqual([
-      `candidate/candidate: ${6 * config.kinds.length} of ${270 * config.kinds.length} pairs unavailable, more than 2%`,
+      `candidate/candidate: ${6 * config.kinds.length} of ${270 * config.kinds.length} pairs count toward the caps, more than 2%`,
     ]);
   });
 
-  test("counts a missing block's runs as unavailable", () => {
+  test("scores each pair of a block that never ran as a pair with no record, a chosen seeded one as no pass", () => {
     const { launch, blocks } = launchOf(healthy);
     const kept = blocks.filter(
       ({ block }) => !(block.arm === "positive-control" && block.first === "control")
     );
     const report = judgeLaunch(launch, kept, BUILDS);
+    const missedChosen = chosenPairs(UNIFORM.positiveControl, 270).filter((index) => index >= 135);
+    expect(judged(report, "positive-control", REFRESH).pairings.ab).toMatchObject({
+      excluded: 135 - missedChosen.length,
+      noPass: missedChosen.length,
+    });
     expect(report.verdict).toBe("no pass");
-    expect(judged(report, "positive-control", REFRESH).pairings.ab?.unavailable).toBe(135);
+    expect(report.findings[0]).toEqual({
+      step: "instrument",
+      reason: `the positive control's chosen pairs ${REFRESH}: ${missedChosen.length} pairs ${STATE_PHRASES["no record"]} (index ${missedChosen.join(", ")}), so the run does not count`,
+    });
   });
 
   test("reports a launch of another pair count as no pass", () => {
@@ -742,7 +1102,7 @@ describe("the two-build judge", () => {
     });
     const report = judgeLaunch(launch, blocks, BUILDS);
     expect(report.verdict).toBe("no pass");
-    expect(report.reasons[0]).toBe("the launch ran 4 candidate/base pairs, not the fixed 270");
+    expect(report.reasons).toContain("the launch ran 4 candidate/base pairs, not the fixed 270");
   });
 
   test("reports no pass when any one pairing, even one that decides nothing, ran another count", () => {
@@ -779,8 +1139,11 @@ describe("the two-build judge", () => {
     expect(report.seeded.chosen.map(({ index }) => index)).toEqual(chosen);
     expect(
       report.seeded.chosen.every(
-        ({ hookDelays, frames }) =>
-          hookDelays === 1 && frames?.selected === 3 && frames.control === 2
+        ({ hookDelays, frames, state }) =>
+          hookDelays === 1 &&
+          frames?.selected === 3 &&
+          frames.control === 2 &&
+          state === "later by one frame"
       )
     ).toBe(true);
     expect(report.seeded.delayedUnchosen).toEqual([]);
@@ -843,27 +1206,33 @@ describe("the two-build judge", () => {
     ]);
   });
 
-  test("counts toward the exact-lag share only chosen pairs with a usable answer and no content difference", () => {
-    for (const spoil of [
-      (pair: PairSummary) => {
-        pair.unavailable = [`${REFRESH}: the paint schedule check failed`];
-      },
-      (pair: PairSummary) => {
-        pair.mismatch = [`${REFRESH}: other turns`];
-      },
-    ]) {
+  test("reports no pass for a chosen seeded pair with no usable answer or other content, which also leaves the exact-lag share", () => {
+    for (const [state, spoil] of [
+      [
+        "check failed",
+        (pair: PairSummary) => {
+          pair.checks = [`${REFRESH}.paint-schedule: [] -> [[1, 2]]`];
+        },
+      ],
+      [
+        "content differs",
+        (pair: PairSummary) => {
+          pair.content = [`${REFRESH}: other turns`];
+        },
+      ],
+    ] as const) {
       const launched = offLagLaunch(6, 5);
-      const spoiled = launched.blocks
+      const [spoiled] = launched.blocks
         .filter(({ block }) => block.arm === "positive-control")
         .flatMap(({ pairs }) => pairs)
-        .find((pair) => pair.kind === REFRESH && pair.index === chosen[11]);
-      if (spoiled === undefined) throw new Error("missing chosen pair");
+        .filter((pair) => pair.kind === REFRESH && pair.index === chosen[11]);
       expect(spoiled.frames).toEqual({ selected: 3, control: 2 });
       spoil(spoiled);
       const report = judgeLaunch(launched.launch, launched.blocks, BUILDS);
       expect(report.seeded.exactLag).toBe(33);
       expect(report.verdict).toBe("no pass");
       expect(report.reasons).toEqual([
+        `the positive control's chosen pairs ${REFRESH}: 1 pair ${STATE_PHRASES[state]} (index ${chosen[11]}), so the run does not count`,
         "the positive control's hook did not produce the claimed lag: 33 of 45 chosen pairs (0.733) painted exactly one frame later than the base, fewer than 0.75",
       ]);
     }
@@ -886,18 +1255,21 @@ describe("the two-build judge", () => {
     const unchosen = Array.from({ length: 450 }, (_, index) => index).find(
       (index) => !isChosen(index)
     );
-    for (const [hookDelaysAt, reason] of [
+    for (const [hookDelaysAt, column, index] of [
       [
         (index: number) => (index === chosen[0] ? 0 : isChosen(index) ? 1 : 0),
-        `chosen pairs the hook did not delay: ${chosen[0]}`,
+        "the positive control's chosen pairs",
+        chosen[0],
       ],
       [
         (index: number) => (index === unchosen || isChosen(index) ? 1 : 0),
-        `unchosen pairs the hook delayed: ${unchosen}`,
+        "the positive control's unchosen pairs",
+        unchosen,
       ],
       [
         (index: number) => (index === chosen[1] ? null : isChosen(index) ? 1 : 0),
-        `chosen pairs with no record of the hook: ${chosen[1]}`,
+        "the positive control's chosen pairs",
+        chosen[1],
       ],
     ] as const) {
       const { launch, blocks } = seededLaunch(isChosen, hookDelaysAt);
@@ -905,8 +1277,9 @@ describe("the two-build judge", () => {
       expect(judged(report, "positive-control", REFRESH).later).toBe(true);
       expect(report.verdict).toBe("no pass");
       expect(report.reasons).toEqual([
-        `the positive control's hook did not delay exactly the pairs its seed chose: ${reason}`,
+        `${column} ${REFRESH}: 1 pair ${STATE_PHRASES["hook count wrong"]} (index ${index}), so the run does not count`,
       ]);
+      expect(report.seeded.delayedUnchosen).toEqual(index === unchosen ? [unchosen] : []);
     }
   });
 
@@ -942,6 +1315,7 @@ describe("the two-build judge", () => {
       const report = judgeLaunch(launch, blocks, builds);
       expect(report.verdict).toBe("no pass");
       expect(report.reasons).toEqual(reasons);
+      expect(report.findings.every(({ step }) => step === "harness")).toBe(true);
     }
   });
 
@@ -977,12 +1351,13 @@ describe("the two-build judge", () => {
       beyondChance: true,
     });
     expect(report.verdict).toBe("no pass");
+    expect(report.findings[0].step).toBe("seats");
     expect(report.reasons[0]).toStartWith(
       "issue-comment/delete: the pairs are not balanced by seat, and base/base's position effect is beyond chance"
     );
   });
 
-  test("refuses blocks of another fixed input file, or more runs than a pairing holds", () => {
+  test("refuses blocks of another fixed input file, a pair run in two blocks, or one beyond a pairing's pairs", () => {
     const changed = launchOf(healthy);
     changed.blocks[0].block.configSha256 = "0".repeat(64);
     expect(() => judgeLaunch(changed.launch, changed.blocks, BUILDS)).toThrow(
@@ -991,8 +1366,11 @@ describe("the two-build judge", () => {
     const doubled = launchOf(healthy);
     doubled.blocks.push(structuredClone(doubled.blocks[0]));
     expect(() => judgeLaunch(doubled.launch, doubled.blocks, BUILDS)).toThrow(
-      "more than its 270 pairs"
+      "runs pair 0 in two blocks"
     );
+    const beyond = launchOf(healthy);
+    beyond.blocks[1].block.offset = 270;
+    expect(() => judgeLaunch(beyond.launch, beyond.blocks, BUILDS)).toThrow("beyond its 270 pairs");
   });
 
   test("lists a kind outside the fixed list and counts it in no test", () => {
@@ -1001,10 +1379,13 @@ describe("the two-build judge", () => {
       kind: "agent/edit",
       run: "extra",
       index: null,
+      recorded: true,
       hookDelays: null,
       frames: { selected: 9, control: 2 },
-      mismatch: [],
-      unavailable: [],
+      content: [],
+      oracle: [],
+      crashedAfterRead: null,
+      checks: [],
     });
     const report = judgeLaunch(launch, blocks, BUILDS);
     expect(report.outsideKinds).toEqual(["agent/edit"]);
@@ -1021,15 +1402,16 @@ describe("a block's pairs", () => {
     round: 1,
     runs: 2,
     rows: "selected-conversation",
-    offset: 0,
+    offset: 4,
     configSha256,
     exit: 1,
   };
 
-  test("hold one unavailable pair for each run that recorded none of a kind", () => {
+  test("hold one unrecorded pair for each run that recorded none of a kind, at that run's index", () => {
     const pairs = summarizeBlock(config, block, []);
     expect(pairs).toHaveLength(6);
-    expect(pairs.every((pair) => pair.unavailable[0] === "the run recorded no pair")).toBe(true);
+    expect(pairs.every((pair) => !pair.recorded && pair.frames === null)).toBe(true);
+    expect(pairs.filter((pair) => pair.kind === REFRESH).map((pair) => pair.index)).toEqual([4, 5]);
   });
 
   test("refuse a pair recorded in other seats than its block's", () => {

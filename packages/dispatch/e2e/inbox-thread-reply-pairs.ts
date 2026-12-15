@@ -939,6 +939,10 @@ async function prepareReplyWitness(
   );
 }
 
+/** Measures one reply update on both pages. A step that fails after both pages' drawn turns were
+ *  read does not end the measurement: the pair records the error as `crashedAfterRead` and keeps
+ *  its content result, and `failure` holds the error for the caller to raise once the pair is
+ *  recorded. */
 async function measureReplyUpdate(
   info: TestInfo,
   opened: ReplyFixture,
@@ -949,6 +953,7 @@ async function measureReplyUpdate(
   ids: readonly [string, string];
   replyPair: ReplyUpdatePair;
   evidence: ParityRecord["evidence"];
+  failure?: { error: unknown };
 }> {
   const { pair, events, thread, controlThread, aliases } = opened;
   const threads = [thread, controlThread] as const;
@@ -1160,44 +1165,51 @@ async function measureReplyUpdate(
       )
     );
     for (const id of ids) aliases[id] = `${opened.kind}/paired-${opened.fixture}`;
-    const retiredAfter =
-      retiredReadiness === undefined
-        ? undefined
-        : await pair.stages.run(
-            `${stage}/retired-after-oracle`,
-            async () =>
-              captureRetiredQuestion(
-                pair.pages[0],
-                thread,
-                aliases,
-                await retiredReadiness.read(),
-                update === "delete"
-              ),
-            15_000
-          );
-    const stored =
-      opened.kind !== "retired-decision"
-        ? undefined
-        : await Promise.all(
-            threads.map(async (target, side) => {
-              const read = await getAsk(target.id, { login: "alice", process: "b" });
-              if (read.replies === null) throw new Error("the written ask has no conversation");
-              const saved = read.replies.find((entry) => entry.id === ids[side]);
-              expect(saved?.ask_id).toBe(target.id);
-              expect(saved?.issue_key).toBe(target.issue);
-              expect(saved?.reply_to).toBeNull();
-              expect(saved?.author).toMatchObject({
-                id: THREAD_SESSION.session_id,
-                kind: "session",
-              });
-              return saved;
-            })
-          );
+    let retiredAfter: Awaited<ReturnType<typeof captureRetiredQuestion>> | undefined;
+    let stored: unknown[] | undefined;
+    let failure: { error: unknown } | undefined;
     const delivery = {
       reads: normalizedJson(pair.readActivity(), aliases),
       observations: normalizedJson(measured.observations, aliases),
     };
-    await writeFile(info.outputPath(`${key}-delivery.json`), JSON.stringify(delivery, null, 2));
+    try {
+      retiredAfter =
+        retiredReadiness === undefined
+          ? undefined
+          : await pair.stages.run(
+              `${stage}/retired-after-oracle`,
+              async () =>
+                captureRetiredQuestion(
+                  pair.pages[0],
+                  thread,
+                  aliases,
+                  await retiredReadiness.read(),
+                  update === "delete"
+                ),
+              15_000
+            );
+      stored =
+        opened.kind !== "retired-decision"
+          ? undefined
+          : await Promise.all(
+              threads.map(async (target, side) => {
+                const read = await getAsk(target.id, { login: "alice", process: "b" });
+                if (read.replies === null) throw new Error("the written ask has no conversation");
+                const saved = read.replies.find((entry) => entry.id === ids[side]);
+                expect(saved?.ask_id).toBe(target.id);
+                expect(saved?.issue_key).toBe(target.issue);
+                expect(saved?.reply_to).toBeNull();
+                expect(saved?.author).toMatchObject({
+                  id: THREAD_SESSION.session_id,
+                  kind: "session",
+                });
+                return saved;
+              })
+            );
+      await writeFile(info.outputPath(`${key}-delivery.json`), JSON.stringify(delivery, null, 2));
+    } catch (error) {
+      failure = { error };
+    }
     const named_ = (turns: Turn[]) =>
       turns.map((turn) => ({
         ...turn,
@@ -1242,6 +1254,7 @@ async function measureReplyUpdate(
                 after: retiredAfter,
                 writes: { selected: ids[0], control: ids[1] },
               },
+        crashedAfterRead: failure === undefined ? undefined : String(failure.error),
       },
       evidence: {
         focus: normalizedJson(focus, aliases),
@@ -1250,6 +1263,7 @@ async function measureReplyUpdate(
         ...delivery,
         stored: normalizedJson(stored ?? null, aliases),
       },
+      failure,
     };
   } finally {
     if (!released) for (const hold of events) hold.release();
@@ -1466,6 +1480,7 @@ export async function recordReplyPairs(
             replyPair: measured.replyPair,
             evidence: measured.evidence,
           });
+          if (measured.failure !== undefined) throw measured.failure.error;
         }
       });
     });
@@ -1542,9 +1557,10 @@ export async function calibrateReplyPairs(
                   measured.replyPair.control.paintedFrame !== null,
                 update: measured.replyPair,
                 instrumentFailures: replyPairDifferences(measured.replyPair, pairKind, true),
-                error: null,
+                error: measured.failure === undefined ? null : String(measured.failure.error),
               });
               await saveReport();
+              if (measured.failure !== undefined) throw measured.failure.error;
             }
           });
         } catch (error) {

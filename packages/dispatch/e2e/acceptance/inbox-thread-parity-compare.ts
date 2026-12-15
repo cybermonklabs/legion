@@ -282,6 +282,10 @@ export interface RelativeConversationUpdate extends PaintedPair {
    *  read it, differs from the frozen oracle (`stageContentDifferences`): the pair's content
    *  result, recorded apart from a crash or a missing paint. */
   mismatch?: string[];
+  /** Where the stage after this update disagreed with the frozen oracle only because the
+   *  oracle's read holds nothing to compare the page with: refused, not admitted, failed, or for
+   *  another reader or conversation. The pair has no content result, and no usable answer. */
+  oracleFailure?: string[];
 }
 
 export type ReplyUpdate = "add" | "edit" | "delete";
@@ -328,6 +332,9 @@ export interface ReplyUpdatePair extends PaintedPair {
   before: { selected: Turn[]; control: Turn[] };
   after: { selected: Turn[]; control: Turn[] };
   retired?: RetiredTimingProof;
+  /** The error of a step after both pages' drawn turns were read (the retired oracle after the
+   *  change, the stored reply's check): the pair keeps its content result. */
+  crashedAfterRead?: string;
 }
 
 export interface RetiredQuestionState {
@@ -666,14 +673,23 @@ export function conversationStageDifferences(
 /** The differences of `stage` in what the page drew of the conversation, not in the oracle's
  *  own read or in whom the page and the read were for: the content result a retention update
  *  records for its pair (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6). An
- *  oracle read that was refused, not admitted or failed holds nothing to compare the page with,
- *  so it gives no content result: its pair has no usable answer. */
+ *  oracle read that was refused, not admitted, failed, or answered for another reader or
+ *  conversation holds nothing to compare the page with, so it gives no content result: its pair
+ *  has no usable answer. */
 export function stageContentDifferences(
   stage: ConversationStage,
   reader: string,
   root: string
 ): string[] {
-  if (!stage.authoritative.admitted || stage.authoritative.status !== 200) return [];
+  const read = stage.authoritative;
+  if (
+    !read.admitted ||
+    read.status !== 200 ||
+    read.reader !== reader ||
+    read.root !== root ||
+    read.turns[0]?.id !== root
+  )
+    return [];
   const drawn = `selected-agent-current:${stage.key}.drawn`;
   return conversationStageDifferences(stage, reader, root).filter(
     (failure) =>
@@ -1163,6 +1179,8 @@ export function replyPairDifferences(
         out.push(`${at}: missing retired-action census after the update sequence`);
     }
   }
+  if (pair.crashedAfterRead !== undefined)
+    out.push(`${at}: a step after the drawn turns were read failed: ${pair.crashedAfterRead}`);
   out.push(...relativeUpdatePaintDifferences(pair, at));
   return out;
 }
@@ -1313,7 +1331,7 @@ export function relativeUpdateDifferences(
       differences(update.titles.expected, update.titles.control, `${at}.control-title`, out);
     }
   }
-  out.push(...(update.mismatch ?? []));
+  out.push(...(update.mismatch ?? []), ...(update.oracleFailure ?? []));
   return out;
 }
 

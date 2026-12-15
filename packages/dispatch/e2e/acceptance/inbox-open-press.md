@@ -259,25 +259,112 @@ The installed `playwright-core/browsers.json` names the pinned Chromium version;
 
 One pair never decides whether the candidate paints later: two identical builds paint the same update a frame apart in some pairs.
 The two-build rule judges a launch of pairs instead.
-For each compared update kind, it counts the pairs in which the selected page first paints in a later commanded frame than its partner.
-A one-sided Fisher exact test compares the candidate/base count with the base/base count of the same launch.
+Each pair counts as its cell of the scoring table below says.
+For each compared update kind, a one-sided Fisher exact test compares the candidate/base count of pairs counted later with the base/base count of the same launch.
 Holm's correction runs across the fixed list of update kinds at a family level of 0.05.
 The candidate fails a kind whose test Holm's correction rejects: its page paints that update later than an identical build does by chance.
 Candidate/candidate frames are counted and decide nothing.
-A pair with no usable answer (a crash before its drawn state was read, no record, an oracle read with nothing to compare, a page that never painted though both drew the same content, or a failed delivery or paint check) is unavailable, and the report keeps it with its reason.
-In candidate/base an unavailable pair counts as later, so a candidate that never paints cannot drop out.
-In base/base it leaves the count, so it cannot raise the bar the candidate is tested against.
-In both controls it also leaves the count, so a control fails only on frames it drew later; a chosen pair of the positive control with no record still makes the run no pass.
-More than 2% unavailable pairs in any pairing over the run, or more than 5% in one kind of it, makes the run no pass, candidate/candidate included.
-A pair whose pages drew different content is judged on its content, not its frames, whether or not each page painted the change.
-Its content result is recorded with the pair: the thread before and after the change, a retired document against its oracle, and the name drawn for a renamed session.
+
+### Scoring each pair
+
+The judge reads each pair's state from its record (`pairState` in `e2e/acceptance/inbox-thread-parity-judge.ts`).
+The state and the pairing the pair ran in name one cell of `SCORING`, which this table repeats.
+A pair is in the first state of the table, read from the top, that holds.
+"Later" and "not later" count in the pairing's frame count, "excluded" leaves the count, "fail" fails the candidate's kind, and "no pass" makes the run no pass at the verdict step named.
+"Cap" counts the pair toward both caps: more than 2% of a pairing's pairs over the run, or more than 5% of one kind's, makes the run no pass.
+
+| State | candidate/base | base/base | candidate/candidate | delay control | seeded chosen | seeded unchosen |
+| --- | --- | --- | --- | --- | --- | --- |
+| no record | later, cap | excluded, cap | excluded, cap | excluded, cap | no pass (instrument) | excluded, cap |
+| hook count wrong | no pass (harness) | no pass (harness) | no pass (harness) | no pass (instrument) | no pass (instrument) | no pass (instrument) |
+| content differs | fail | no pass (harness) | fail | excluded, cap | no pass (instrument) | excluded, cap |
+| unpainted, content differs | fail | no pass (harness) | fail | excluded, cap | no pass (instrument) | excluded, cap |
+| oracle unread | later, cap | excluded, cap | excluded, cap | excluded, cap | no pass (instrument) | excluded, cap |
+| crash after read | later, cap | excluded, cap | excluded, cap | excluded, cap | no pass (instrument) | excluded, cap |
+| paint not captured | later, cap | excluded, cap | excluded, cap | excluded, cap | no pass (instrument) | excluded, cap |
+| check failed | later, cap | excluded, cap | excluded, cap | excluded, cap | no pass (instrument) | excluded, cap |
+| later by one frame | later | later | later | later | later, exact lag | later |
+| later by two or more frames | later | later | later | later | later, record-only count | later |
+| not later | not later | not later | not later | not later | not later | not later |
+
+The states:
+
+- **no record:** the run recorded no pair: a crash or error before the drawn state was read, or a run or block that never ran.
+
+- **hook count wrong:** the hook's own count on the selected page disagrees with the build and the seed.
+
+- **content differs:** both pages painted, and their drawn states, read after the change, differ.
+
+- **unpainted, content differs:** a page never painted the change, and the drawn states read after it differ, the expected change being absent.
+
+- **oracle unread:** the drawn state was read, but the frozen oracle's read was refused, not admitted, failed, or answered for another reader or conversation, so it holds nothing to compare the page with.
+
+- **crash after read:** a step after the drawn state was read failed, and the drawn states are equal.
+
+- **paint not captured:** the drawn states are equal, but a page's first paint of the change fell outside the capture.
+
+- **check failed:** both pages painted the same content, but a delivery, setup or paint-evidence check failed, so the frames are no answer.
+
+- **later by one frame**, **later by two or more frames** and **not later:** both pages painted the same content with every check passing, and the selected page painted that many frames after its partner, or in the same or an earlier frame.
+
+"Seeded chosen" is a pair of the positive control's kind whose index its seed chose, and "seeded unchosen" every other positive-control pair.
+The cells follow these rules:
+
+- A pair with no usable answer counts as later in candidate/base, so a candidate that never paints cannot drop out.
+
+- In base/base it leaves the count, so it cannot raise the bar the candidate is tested against.
+
+- In both controls it also leaves the count, so a control fails only on frames it drew later.
+
+- It counts toward the caps in every pairing, candidate/candidate included.
+
+- Content is judged wherever the drawn state was read, whether or not each page painted the change.
+
+- In base/base a pair whose content differs is a fault of the harness, and the run is no pass before any other verdict.
+
+- In candidate/base or candidate/candidate it fails the candidate for that kind, since matching the base's content is required, and content that varies between two copies of the candidate depends on timing.
+
+- In a control it leaves the count and counts toward that control's caps, as a pair with no usable answer does (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+
+- A chosen seeded pair in any state that is not measured makes the run no pass: a chosen pair with no usable answer ends the run instead of counting as later (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461), and a control pair whose content differs is scored as a pair with no usable answer is (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+
+- A crash or error before the drawn state was read leaves no record of the pair, so it is scored as no record: the harness records a pair's content only once its drawn state was read (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+
+- The hook's own count makes the delayed pairs exactly the posted list (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
+
+- The judge reads it where it is the pair's own: none in the candidate's pairings, a held draw in each delay-control pair of its kind and each chosen pair, and none in an unchosen pair of the seeded kind.
+
+- The count runs over a whole run of refresh, withdrawal and rename, so a control's other kinds carry its earlier draws and their count is not read.
+
+- A count the build and the seed do not explain is a build fault in the candidate's pairings, as a candidate bundle holding the hook's markers is, and a control that does not do what it claims in the controls' pairings.
+
+- One frame later and two or more frames later both count as later; the seeded control's chosen pairs keep the two apart for the exact-lag share and its record-only count (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
+
+The verdict is that of the first of these steps that finds anything, and the report lists every finding of every step (`VERDICT_STEPS`):
+
+1. **Harness, no pass:** a base/base pair whose content differs, a hook count wrong in the candidate's pairings, or a build record that is missing, of another ref, shows the hook in the candidate's bundle, lacks a control's own markers, or differs between Jobs.
+
+2. **Content, fail:** a candidate/base or candidate/candidate pair whose content differs.
+
+3. **Instrument, no pass:** another pair count than the fixed one, a control that does not fail its kind, a control pair in a no-pass cell, an exact-lag share below the fixed floor, or a cap exceeded.
+
+4. **Frames, fail:** a kind the candidate paints later than base/base beyond Holm's correction.
+
+5. **Seats, no pass:** a pairing not balanced by seat where base/base's position effect is beyond chance.
+
+The launch's own rules are these steps, not pair states, since none of them belongs to one pair (dispatch://LINUX-3826/comment/54f29768-d480-4d33-948d-8bf67a7bed05).
+
+### Recording each pair
+
+A pair's content result is recorded with the pair: the thread before and after the change, a retired document against its oracle, and the name drawn for a renamed session.
 For refresh, withdrawal and rename, the retention proof's stage after each update writes where the selected page's drawn conversation differs from the frozen oracle into that pair's record as `mismatch` (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
-A pair enters the record only once that stage was read, and the row writes its record even when a later step fails, so the content result is never lost as a crash.
-An oracle read that was refused, not admitted or failed holds nothing to compare the page with, so it gives its pair no usable answer instead.
+A stage that disagrees with no drawn difference records the oracle's failure as `oracleFailure` instead, and the row goes on.
+A retention pair enters the record only once that stage was read, and the row writes its record even when a later step fails, so the content result is never lost as a crash.
+A reply pair whose step after the drawn read fails, such as the retired oracle after the change or the stored reply's check, keeps its content result and records the error as `crashedAfterRead`.
 A renamed session's name is compared only where both pages' names were read.
-In base/base a pair whose content differs is a fault of the harness, and the run is no pass, before any other verdict.
-In candidate/base or candidate/candidate it fails the candidate for that kind, since matching the base's content is required, and content that varies between two copies of the candidate depends on timing.
-In a control it leaves the count, as an unavailable pair does, and it counts toward that control's caps.
+
+### Fixed inputs and controls
+
 The kind list, each pairing's pair count, the family level, both caps and the positive control's rate, seed and exact-lag share are fixed before the launch in `e2e/acceptance/inbox-thread-parity-launch.json`.
 The file holds 450 candidate/base, base/base and positive-control pairs, and 90 full-frame delay control and candidate/candidate pairs.
 A kind added after the counts are seen does not enter the correction.
@@ -290,10 +377,9 @@ It draws the Agent thread with the update that live event brings one animation f
 The positive control is built to draw the refresh update one frame late in one pair of each `1 / rate`, the one its seed picks from the pair's index in the launch (`web/src/lib/seeded-delay.ts`), and it must fail the refresh update.
 The launcher writes and prints the seed and the chosen pair indices before the Jobs start, so they can be posted.
 The hook counts each draw it holds in the page's `__dispatchE2EDelays`, and the harness records that count for every update.
-If the hook's own count shows a chosen pair it did not delay, a chosen pair with no record, or an unchosen pair it delayed, the run is no pass.
-If fewer than three quarters of all the chosen pairs (the fixed `exactLagShare`, 0.75) paint exactly one frame later than their partner with a usable answer and the same content, the hook did not produce the claimed lag, and the run is no pass.
-The report lists each chosen pair with the hook's count and its frame difference from the base, and the share of chosen pairs that painted exactly one frame later.
-It also counts the chosen pairs with a usable answer that painted two or more frames later; that count decides nothing (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
+If fewer than three quarters of all the chosen pairs (the fixed `exactLagShare`, 0.75) are later by one frame, the hook did not produce the claimed lag, and the run is no pass.
+The report lists each chosen pair with the hook's count, its frame difference from the base and its state, and the share of chosen pairs that painted exactly one frame later.
+It also counts the chosen pairs later by two or more frames; that count decides nothing (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
 If either control does not fail its kind, the run is no pass, and the pair count is not raised to get one.
 Each Job records each bundle's digest, the frozen base server's sha256, each hook's commit, sources and build settings, and which of the hook's marker strings each bundle holds.
 A candidate bundle holding a marker, a control bundle lacking its own, or Jobs that built different bundles make the run no pass.
@@ -301,6 +387,9 @@ Each pairing puts each page in the first browser in half its pairs.
 The first browser is the one launched first, and its page also gets each frame command, the paired press and the held update's release first.
 The judge records base/base's position effect, and a pairing that is not balanced by seat passes only where that effect is within chance.
 There is no one-frame allowance, averaging or majority rule beyond this test.
+
+### The rows and their calibration
+
 The separate opt-in calibration below measures the instrument on five independent fixtures on frozen B/B as reader Alice; it is a diagnostic and decides nothing.
 The selected-conversation calibration keeps separate conversations in B's list window and exercises refresh, withdrawal and rename (15 pairs).
 The reply matrix has 34 add/edit/delete pairs, with additions only for Agent conversations; together with the three selected-conversation updates it gives 37 native-paint comparisons.
@@ -549,7 +638,6 @@ The judge alone is:
 bun e2e/acceptance/inbox-thread-parity-judge.ts <launch-dir> [--out <dir>]
 ```
 
-It writes `judge.json` and `judge.md`: the verdict and its reasons, every no-pass and fail cause it found whichever decided the verdict, the fixed inputs and their sha256, per kind every pairing's counts, p, the Holm threshold and the verdict, each chosen pair of the positive control and their exact-lag share, and each Job's builds.
-It exits 0 on pass, 1 when the candidate paints a kind later beyond chance or draws content unlike its partner's, 3 on no pass and 2 on missing or malformed input.
-No pass is a run that does not count: content that differs in base/base, another pair count than the fixed one, a control that does not fail its kind, a positive-control hook that did not delay exactly its chosen pairs or did not produce the claimed lag, a build record that is missing or shows a hook in the candidate, an unavailable-pair cap exceeded, or a pairing not balanced by seat with base/base's position effect beyond chance.
-`bun test e2e/__tests__/inbox-thread-parity-judge.test.ts` holds the judge's arithmetic and rules.
+It writes `judge.json` and `judge.md`: the verdict, every finding with its verdict step whichever step decided the verdict, the fixed inputs and their sha256, how many pairs of each pairing were in each state, per kind every pairing's counts, p, the Holm threshold and the verdict, each chosen pair of the positive control with its state and their exact-lag share, every pair in a state the frame count does not measure with its reasons, and each Job's builds.
+It exits 0 on pass, 1 on fail, 3 on no pass and 2 on missing or malformed input.
+`bun test e2e/__tests__/inbox-thread-parity-judge.test.ts` holds the judge's arithmetic and rules, with one row for each cell of the scoring table.

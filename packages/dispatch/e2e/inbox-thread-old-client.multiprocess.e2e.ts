@@ -1285,18 +1285,15 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         stages.push(after.stage);
         // What the selected page drew after the update, where it is not the frozen oracle's, is
         // the pair's content result: the row records it and goes on, so the judge reads it apart
-        // from a crash (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6). The
-        // pair enters the record only once its stage was read: a crash before then, or an
-        // oracle read with nothing to compare, leaves it out, so it counts as no usable answer.
+        // from a crash (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6). A
+        // disagreement with no drawn difference is the oracle's read holding nothing to compare,
+        // which the pair records as its oracle failure, and the row goes on. The pair enters the
+        // record only once its stage was read: a crash before then leaves it out.
         if (!after.agreed) {
-          const drawn = stageContentDifferences(
-            after.stage,
-            "alice",
-            seed.aliases[view.thread.id] ?? view.thread.id
-          );
-          if (drawn.length === 0)
-            throw new Error(`${after.stage.key}: the frozen oracle's read failed`);
-          update.mismatch = drawn;
+          const root = seed.aliases[view.thread.id] ?? view.thread.id;
+          const drawn = stageContentDifferences(after.stage, "alice", root);
+          if (drawn.length > 0) update.mismatch = drawn;
+          else update.oracleFailure = conversationStageDifferences(after.stage, "alice", root);
         }
         updates.push(update);
         windows.push(await frozenConversationWindow(context, seed.aliases));

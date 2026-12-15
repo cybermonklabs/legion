@@ -1,16 +1,12 @@
-/** The judge of the thread comparison's launch (`inbox-open-press.md`, "The two-build rule"). For
- *  each update kind of the fixed list (`inbox-thread-parity-launch.json`), it counts the pairs in
- *  which the selected page paints in a later commanded frame than its partner, and tests the
- *  candidate/base count against the base/base count of the same launch by a one-sided Fisher
- *  exact test, with Holm's correction across the list at the fixed family level. A pair with no
- *  usable answer counts as later in candidate/base and leaves the count elsewhere. A pair whose
- *  pages drew different content is judged on its content: in base/base the run is no pass, and in
- *  candidate/base or candidate/candidate the candidate fails the kind. Candidate/candidate frames
- *  decide nothing. The same test, against the same base/base counts, must fail the full-frame
- *  delay control's kind and the positive control's kind, the positive control's hook must have
- *  delayed exactly the pairs its seed chose and drawn enough of them exactly one frame late, and
- *  every Job must have built the same bundles with no hook in the candidate's, or the run is no
- *  pass. */
+/** The judge of the thread comparison's launch (`inbox-open-press.md`, "The two-build rule").
+ *  Each pair's state, read from its record (`pairState`), and the pairing it ran in name one cell
+ *  of the scoring table (`SCORING`): later or not later in its pairing's frame count, left out of
+ *  it, a failure of the candidate's kind, or a run that does not count, and whether the pair
+ *  counts toward the caps. For each update kind of the fixed list
+ *  (`inbox-thread-parity-launch.json`), a one-sided Fisher exact test compares the candidate/base
+ *  count of later pairs with the base/base count of the same launch, with Holm's correction
+ *  across the list at the fixed family level, and the same test must fail both controls' kinds.
+ *  The verdict is that of the first step of `VERDICT_STEPS` with a finding. */
 import { createHash } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -114,27 +110,141 @@ export interface BlockRecord extends PlannedBlock {
   exit: number;
 }
 
-/** One measured pair: its pairing's index where the run recorded one, its first paint frames
- *  from the release, how many draws the delay controls' hook held on the selected page where
- *  the run recorded it, and either its content result or the reasons it has no usable answer.
- *  `mismatch` holds where the pages' drawn state, read after the change, differs
- *  (`*ContentDifferences` in `inbox-thread-parity-compare.ts`); such a pair is judged on its
- *  content, never counted as unavailable. `unavailable` holds why any other pair cannot be
- *  counted: no paint frame, no record, or a failed delivery or paint check. */
+/** One pair as its run recorded it, or one run that recorded no pair of its kind: its pairing's
+ *  index where known, its first paint frames from the release (null where a page's paint was not
+ *  captured), the hook's own count of the draws it held on the selected page, where the pages'
+ *  drawn states read after the change differ (`content`, from `*ContentDifferences` in
+ *  `inbox-thread-parity-compare.ts`), why the frozen oracle's read holds nothing to compare
+ *  (`oracle`), the error of a step after the drawn state was read, and the pair's failed checks. */
 export interface PairSummary {
   kind: string;
   run: string;
   index: number | null;
+  recorded: boolean;
   frames: { selected: number; control: number } | null;
   hookDelays: number | null;
-  mismatch: string[];
-  unavailable: string[];
+  content: string[];
+  oracle: string[];
+  crashedAfterRead: string | null;
+  checks: string[];
 }
 
 export interface BlockPairs {
   block: BlockRecord;
   pairs: PairSummary[];
 }
+
+/** The pairings a pair can run in: the scoring table's columns. The seeded positive control's
+ *  pairs split by its seed: `seeded chosen` is a pair of the control's kind whose index the seed
+ *  chose, and `seeded unchosen` every other pair of that control. */
+export const COLUMNS = [
+  "candidate/base",
+  "base/base",
+  "candidate/candidate",
+  "delay control",
+  "seeded chosen",
+  "seeded unchosen",
+] as const;
+export type Column = (typeof COLUMNS)[number];
+
+/** The states a pair's record can show, in the order `pairState` tests them: a pair is in the
+ *  first state that holds. Content is judged wherever the drawn state was read, so the content
+ *  states come before every state with no usable answer. */
+export const PAIR_STATES = [
+  "no record",
+  "hook count wrong",
+  "content differs",
+  "unpainted, content differs",
+  "oracle unread",
+  "crash after read",
+  "paint not captured",
+  "check failed",
+  "later by one frame",
+  "later by two or more frames",
+  "not later",
+] as const;
+export type PairState = (typeof PAIR_STATES)[number];
+
+/** Each state as the report words it, after a count of pairs. */
+export const STATE_PHRASES: Record<PairState, string> = {
+  "no record": "with no record: a crash or error before the drawn state was read, or no run",
+  "hook count wrong": "whose hook count the build and the seed do not explain",
+  "content differs": "whose painted pages drew different content",
+  "unpainted, content differs":
+    "with a page that never painted the change, whose drawn states differ",
+  "oracle unread": "whose frozen oracle read holds nothing to compare the page with",
+  "crash after read": "whose run failed after the drawn state was read, with equal content",
+  "paint not captured": "with equal content but a first paint the capture did not hold",
+  "check failed": "with equal content but a failed delivery, setup or paint check",
+  "later by one frame": "painted exactly one frame later than the partner",
+  "later by two or more frames": "painted two or more frames later than the partner",
+  "not later": "painted in the partner's frame or earlier",
+};
+
+/** The verdict's steps in order: the first step with a finding decides the verdict, and the
+ *  report lists every finding of every step. `harness` is a fault of the harness or the builds,
+ *  `content` content the candidate drew unlike its partner's, `instrument` a launch whose pair
+ *  counts, controls or caps cannot show what it claims, `frames` a kind the candidate paints
+ *  later than base/base beyond chance, and `seats` pairs not balanced by seat. */
+export const VERDICT_STEPS = [
+  { step: "harness", verdict: "no pass" },
+  { step: "content", verdict: "fail" },
+  { step: "instrument", verdict: "no pass" },
+  { step: "frames", verdict: "fail" },
+  { step: "seats", verdict: "no pass" },
+] as const;
+export type VerdictStep = (typeof VERDICT_STEPS)[number]["step"];
+
+/** What one pair counts as: later or not later in its pairing's frame count, left out of it, a
+ *  failure of the candidate's kind (at the `content` step), or a run that does not count at the
+ *  step named. `cap` counts the pair toward its pairing's caps. `lag` marks a chosen seeded pair
+ *  that counts toward the exact-lag share (`exact`), or toward the record-only count beside it. */
+export type Cell =
+  | { outcome: "later" | "not later"; cap: boolean; lag?: "exact" | "two or more" }
+  | { outcome: "excluded" | "fail"; cap: boolean }
+  | { outcome: "no pass"; cap: boolean; step: "harness" | "instrument" };
+
+const LATER: Cell = { outcome: "later", cap: false };
+const NOT_LATER: Cell = { outcome: "not later", cap: false };
+const LATER_CAPPED: Cell = { outcome: "later", cap: true };
+const EXCLUDED: Cell = { outcome: "excluded", cap: true };
+const FAIL: Cell = { outcome: "fail", cap: false };
+const HARNESS: Cell = { outcome: "no pass", cap: false, step: "harness" };
+const INSTRUMENT: Cell = { outcome: "no pass", cap: false, step: "instrument" };
+const EXACT_LAG: Cell = { outcome: "later", cap: false, lag: "exact" };
+const TWO_OR_MORE: Cell = { outcome: "later", cap: false, lag: "two or more" };
+
+function row(...cells: [Cell, Cell, Cell, Cell, Cell, Cell]): Record<Column, Cell> {
+  return Object.fromEntries(COLUMNS.map((column, index) => [column, cells[index]])) as Record<
+    Column,
+    Cell
+  >;
+}
+
+/** The scoring table (`inbox-open-press.md`, "Scoring each pair"): each state's cell in each
+ *  pairing, in `COLUMNS` order. A pair with no usable answer counts as later in candidate/base,
+ *  so a candidate that never paints cannot drop out, and leaves the count elsewhere, so base/base
+ *  cannot raise the bar and a control fails only on frames it drew later; it counts toward the
+ *  caps in every pairing. Content that differs fails the candidate's kind in its pairings, is the
+ *  harness's fault in base/base, and leaves a control's count as a pair with no usable answer
+ *  does (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6). A chosen seeded
+ *  pair with no usable answer ends the run
+ *  (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461). A hook count the build
+ *  does not explain is a build fault in the candidate's pairings and a control that does not do
+ *  what it claims in the controls'. */
+export const SCORING: Record<PairState, Record<Column, Cell>> = {
+  "no record": row(LATER_CAPPED, EXCLUDED, EXCLUDED, EXCLUDED, INSTRUMENT, EXCLUDED),
+  "hook count wrong": row(HARNESS, HARNESS, HARNESS, INSTRUMENT, INSTRUMENT, INSTRUMENT),
+  "content differs": row(FAIL, HARNESS, FAIL, EXCLUDED, INSTRUMENT, EXCLUDED),
+  "unpainted, content differs": row(FAIL, HARNESS, FAIL, EXCLUDED, INSTRUMENT, EXCLUDED),
+  "oracle unread": row(LATER_CAPPED, EXCLUDED, EXCLUDED, EXCLUDED, INSTRUMENT, EXCLUDED),
+  "crash after read": row(LATER_CAPPED, EXCLUDED, EXCLUDED, EXCLUDED, INSTRUMENT, EXCLUDED),
+  "paint not captured": row(LATER_CAPPED, EXCLUDED, EXCLUDED, EXCLUDED, INSTRUMENT, EXCLUDED),
+  "check failed": row(LATER_CAPPED, EXCLUDED, EXCLUDED, EXCLUDED, INSTRUMENT, EXCLUDED),
+  "later by one frame": row(LATER, LATER, LATER, LATER, EXACT_LAG, LATER),
+  "later by two or more frames": row(LATER, LATER, LATER, LATER, TWO_OR_MORE, LATER),
+  "not later": row(NOT_LATER, NOT_LATER, NOT_LATER, NOT_LATER, NOT_LATER, NOT_LATER),
+};
 
 /** What the launcher records of a launch, beside its blocks' pairs. */
 export interface LaunchRecord {
@@ -276,8 +386,9 @@ export function planJob(
   }).flat();
 }
 
-/** The pairs of one block: every pair its `parity.json` snapshots hold, each with the reasons it
- *  cannot be counted, and one unavailable pair for each run that recorded none of a kind. */
+/** The pairs of one block: every pair its `parity.json` snapshots hold, with the facts the
+ *  scoring table reads, and one unrecorded pair for each run that recorded none of a kind, at
+ *  that run's index where the block's pairs carry theirs. */
 export function summarizeBlock(
   config: ParityLaunchConfig,
   block: BlockRecord,
@@ -297,6 +408,8 @@ export function summarizeBlock(
         pair: PaintedPair;
         check: () => string[];
         content: () => string[];
+        oracle: string[];
+        crashedAfterRead: string | null;
       }[] = [];
       if (record.selectedProof?.kind === "retention")
         for (const update of record.selectedProof.updates ?? []) {
@@ -307,6 +420,8 @@ export function summarizeBlock(
             pair: update,
             check: () => relativeUpdateDifferences(update, "alice", at),
             content: () => relativeUpdateContentDifferences(update, at),
+            oracle: update.oracleFailure ?? [],
+            crashedAfterRead: null,
           });
         }
       const reply = record.replyPair;
@@ -317,8 +432,10 @@ export function summarizeBlock(
           pair: reply,
           check: () => replyPairDifferences(reply, record.key, seats.selected === seats.control),
           content: () => replyPairContentDifferences(reply, record.key),
+          oracle: [],
+          crashedAfterRead: reply.crashedAfterRead ?? null,
         });
-      for (const { kind, at, pair, check, content } of measured) {
+      for (const { kind, at, pair, check, content, oracle, crashedAfterRead } of measured) {
         if (
           pair.seats?.selected !== seats.selected ||
           pair.seats.control !== seats.control ||
@@ -327,41 +444,45 @@ export function summarizeBlock(
           throw new Error(
             `${path}: ${at} records seats ${JSON.stringify(pair.seats)}, not its block's ${JSON.stringify(seats)}`
           );
-        const failures = check();
-        const frames = paintFramesFromRelease(pair);
-        // A recorded pair holds what each page drew, read after the change whether or not its
-        // paint witness matched: content is judged wherever that state was read, and a page that
-        // never drew the change differs in it. Only a pair the run never recorded has no answer.
-        const mismatch = content();
         pairs.push({
           kind,
           run: `${path}#${at}`,
           index: pair.pairIndex ?? null,
-          frames,
+          recorded: true,
+          frames: paintFramesFromRelease(pair),
           hookDelays: pair.hookDelays?.[0] ?? null,
-          mismatch,
-          unavailable:
-            mismatch.length > 0
-              ? []
-              : frames === null && failures.length === 0
-                ? [`${at}: no whole paint frame`]
-                : failures,
+          content: content(),
+          oracle,
+          crashedAfterRead,
+          checks: check(),
         });
       }
     }
   for (const kind of rowKinds(config, block.rows)) {
-    const found = pairs.filter((pair) => pair.kind === kind).length;
-    if (found > block.runs)
-      throw new Error(`the block holds ${found} ${kind} pairs, more than its ${block.runs} runs`);
-    for (let missing = found; missing < block.runs; missing += 1)
+    const found = pairs.filter((pair) => pair.kind === kind);
+    if (found.length > block.runs)
+      throw new Error(
+        `the block holds ${found.length} ${kind} pairs, more than its ${block.runs} runs`
+      );
+    const missing = found.every((pair) => pair.index !== null)
+      ? Array.from({ length: block.runs }, (_, run) => block.offset + run).filter(
+          (index) => !found.some((pair) => pair.index === index)
+        )
+      : Array.from({ length: block.runs - found.length }, () => null);
+    if (missing.length !== block.runs - found.length)
+      throw new Error(`the block's ${kind} pairs hold indices outside its runs, or one twice`);
+    for (const [at, index] of missing.entries())
       pairs.push({
         kind,
-        run: `run ${missing + 1} of ${block.runs}`,
-        index: null,
+        run: index === null ? `run ${found.length + at + 1} of ${block.runs}` : `pair ${index}`,
+        index,
+        recorded: false,
         frames: null,
         hookDelays: null,
-        mismatch: [],
-        unavailable: ["the run recorded no pair"],
+        content: [],
+        oracle: [],
+        crashedAfterRead: null,
+        checks: [],
       });
   }
   return pairs;
@@ -431,17 +552,20 @@ export function holm(pValues: readonly number[], level: number): HolmStep[] {
   return steps;
 }
 
+/** One pairing's pairs of one kind, by what the scoring table counts each as. */
 export interface PairingCounts {
   declared: number;
-  /** Measured pairs in which the selected page painted in a later, an earlier or the same
-   *  commanded frame as its partner. */
+  /** The pairs counted later and not later in the pairing's frame count, those left out of it,
+   *  those that fail the candidate's kind, and those that make the run no pass. */
   later: number;
+  notLater: number;
+  excluded: number;
+  failing: number;
+  noPass: number;
+  /** Of the pairs not later, those whose selected page painted in an earlier frame. */
   earlier: number;
-  equal: number;
-  /** Pairs with no usable answer (`tested` says how each test counts them). */
-  unavailable: number;
-  /** Pairs whose pages drew different content, which no frame count holds. */
-  mismatched: number;
+  /** The pairs that count toward the caps. */
+  capped: number;
   /** Pairs with the selected page in the first browser, and with its partner there. */
   selectedFirst: number;
   controlFirst: number;
@@ -450,22 +574,8 @@ export interface PairingCounts {
   secondLater: number;
 }
 
-/** The pairs a test counts, and those of them it counts as later. In candidate/base
- *  (`unavailableLater`) each pair with no usable answer counts as later, so a candidate that
- *  never paints cannot drop out. Elsewhere it leaves the count: in base/base it cannot raise the
- *  bar the candidate is tested against, and a control fails only on frames it drew later. */
-export function tested(
-  counts: PairingCounts,
-  unavailableLater: boolean
-): { later: number; of: number } {
-  const measured = counts.later + counts.earlier + counts.equal;
-  return unavailableLater
-    ? { later: counts.later + counts.unavailable, of: measured + counts.unavailable }
-    : { later: counts.later, of: measured };
-}
-
 export function allPairs(counts: PairingCounts): number {
-  return counts.later + counts.earlier + counts.equal + counts.unavailable + counts.mismatched;
+  return counts.later + counts.notLater + counts.excluded + counts.failing + counts.noPass;
 }
 
 export interface KindJudgement {
@@ -490,38 +600,49 @@ export interface PositionJudgement {
   balanced: boolean;
 }
 
-/** A pair the report lists with its reasons: one with no usable answer, or one whose pages drew
- *  different content. */
+/** A pair in a state the frame count does not measure, with what its record gives as reasons. */
 export interface ListedPair {
   arm: Arm;
   pairing: Pairing;
+  column: Column;
   /** Null for runs the launch holds no block of, whose first page is not known. */
   first: PairSeats["first"] | null;
   kind: string;
   run: string;
+  index: number | null;
+  state: PairState;
+  outcome: Cell["outcome"];
   reasons: string[];
 }
 
+export interface Finding {
+  step: VerdictStep;
+  reason: string;
+}
+
 export interface JudgeReport {
-  schema: 1;
+  schema: 2;
   verdict: "pass" | "fail" | "no pass";
+  /** Every finding's reason, in the order of `VERDICT_STEPS`. */
   reasons: string[];
-  /** Every cause of no pass the judge found, whichever decided the verdict: content that
-   *  differs in base/base, the builds, the pair counts, the controls, the caps and seat balance. */
+  findings: Finding[];
+  /** The reasons of the steps whose verdict is no pass, and of those whose verdict is fail,
+   *  whichever step decided the verdict. */
   noPassCauses: string[];
-  /** Every cause of fail: content the candidate drew unlike its partner's, and kinds it paints
-   *  later beyond chance. */
   failCauses: string[];
   fixed: ParityLaunchConfig;
   configSha256: string;
   launch: Omit<LaunchRecord, "configText">;
   arms: { arm: Arm; kinds: KindJudgement[] }[];
   position: PositionJudgement[];
+  /** How many pairs of each pairing were in each state. */
+  states: Record<Column, Partial<Record<PairState, number>>>;
   /** The seeded positive control: each pair its seed chose, with the hook's own count of the
-   *  draws it held there and the pair's first paint frames; how many chosen pairs painted exactly
-   *  one frame later than their partner, and how many two or more frames later, a count that
-   *  decides nothing (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461); and
-   *  the unchosen pairs the hook delayed. */
+   *  draws it held there, the pair's first paint frames and its state; how many chosen pairs
+   *  painted exactly one frame later than their partner, and how many two or more frames later,
+   *  a count that decides nothing
+   *  (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461); and the unchosen
+   *  pairs the hook delayed. */
   seeded: {
     seed: number;
     oneIn: number;
@@ -529,6 +650,7 @@ export interface JudgeReport {
       index: number;
       hookDelays: number | null;
       frames: { selected: number; control: number } | null;
+      state: PairState;
     }[];
     exactLag: number;
     exactLagShare: number | null;
@@ -537,15 +659,110 @@ export interface JudgeReport {
   };
   builds: JobBuilds[];
   outsideKinds: string[];
-  unavailable: ListedPair[];
-  mismatched: ListedPair[];
+  unmeasured: ListedPair[];
 }
 
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-/** Judges a launch from its record, every block's pairs and every Job's builds. */
+/** Each column as the report names it. */
+export const COLUMN_NAMES: Record<Column, string> = {
+  "candidate/base": "candidate/base",
+  "base/base": "base/base",
+  "candidate/candidate": "candidate/candidate",
+  "delay control": "the full-frame delay control",
+  "seeded chosen": "the positive control's chosen pairs",
+  "seeded unchosen": "the positive control's unchosen pairs",
+};
+
+/** What the hook's own count on the selected page must show for a pair of `kind` in `column`: a
+ *  held draw (`some`), none (`none`), or nothing the judge reads (`unread`). The candidate and
+ *  the base hold no hook; the delay control's hook holds each draw its event brings, and the
+ *  seeded control's the chosen pairs' draws of its kind. The count runs over a whole run of
+ *  refresh, withdrawal and rename, so a control's other kinds carry its earlier draws. */
+export function expectedHook(
+  config: ParityLaunchConfig,
+  column: Column,
+  kind: string
+): "some" | "none" | "unread" {
+  switch (column) {
+    case "candidate/base":
+    case "base/base":
+    case "candidate/candidate":
+      return "none";
+    case "delay control":
+      return kind === config.delayControl.kind ? "some" : "unread";
+    case "seeded chosen":
+      return "some";
+    case "seeded unchosen":
+      return kind === config.positiveControl.kind ? "none" : "unread";
+  }
+}
+
+/** The state a pair's record shows: the first of `PAIR_STATES` that holds. */
+export function pairState(pair: PairSummary, hook: "some" | "none" | "unread"): PairState {
+  if (!pair.recorded) return "no record";
+  const held = pair.hookDelays ?? 0;
+  if ((hook === "some" && held < 1) || (hook === "none" && held > 0)) return "hook count wrong";
+  if (pair.content.length > 0)
+    return pair.frames === null ? "unpainted, content differs" : "content differs";
+  if (pair.oracle.length > 0) return "oracle unread";
+  if (pair.crashedAfterRead !== null) return "crash after read";
+  if (pair.frames === null) return "paint not captured";
+  if (pair.checks.length > 0) return "check failed";
+  const lag = pair.frames.selected - pair.frames.control;
+  return lag === 1 ? "later by one frame" : lag > 1 ? "later by two or more frames" : "not later";
+}
+
+/** The column of a pair of `kind` and `index` that ran in `arm`'s `pairing`. */
+export function columnOf(
+  config: ParityLaunchConfig,
+  chosen: ReadonlySet<number>,
+  arm: Arm,
+  pairing: Pairing,
+  kind: string,
+  index: number | null
+): Column {
+  if (arm === "candidate")
+    return pairing === "ab"
+      ? "candidate/base"
+      : pairing === "bb"
+        ? "base/base"
+        : "candidate/candidate";
+  if (arm === "delay-control") return "delay control";
+  return kind === config.positiveControl.kind && index !== null && chosen.has(index)
+    ? "seeded chosen"
+    : "seeded unchosen";
+}
+
+const MEASURED_STATES: readonly PairState[] = [
+  "later by one frame",
+  "later by two or more frames",
+  "not later",
+];
+
+function stateReasons(pair: PairSummary, state: PairState): string[] {
+  switch (state) {
+    case "hook count wrong":
+      return [`the hook's own count: ${pair.hookDelays ?? "not recorded"}`];
+    case "content differs":
+    case "unpainted, content differs":
+      return pair.content;
+    case "oracle unread":
+      return pair.oracle;
+    case "crash after read":
+      return [pair.crashedAfterRead ?? ""];
+    case "paint not captured":
+    case "check failed":
+      return pair.checks;
+    default:
+      return [];
+  }
+}
+
+/** Judges a launch from its record, every block's pairs and every Job's builds: each pair by
+ *  its cell of `SCORING`, then the launch's own rules, then the verdict by `VERDICT_STEPS`. */
 export function judgeLaunch(
   launch: LaunchRecord,
   blocks: readonly BlockPairs[],
@@ -558,27 +775,122 @@ export function judgeLaunch(
     if (!Number.isInteger(launch.pairs?.[key]) || launch.pairs[key] <= 0 || launch.pairs[key] % 2)
       throw new Error(`the launch's ${key} pair count cannot be split by seat`);
   const kinds = new Set(config.kinds);
-  const counts = new Map<string, PairingCounts>();
-  const ran = new Map<string, number>();
-  const unavailable: ListedPair[] = [];
-  const mismatched: ListedPair[] = [];
-  const outsideKinds = new Set<string>();
+  const positive = config.positiveControl;
+  const oneIn = seededOneIn(positive);
+  const chosen = chosenPairs(positive, launch.pairs["positive-control"]);
+  const chosenSet = new Set(chosen);
   const key = (arm: Arm, pairing: Pairing, kind: string) => `${arm} ${pairing} ${kind}`;
+  const counts = new Map<string, PairingCounts>();
   for (const arm of ARMS)
     for (const pairing of ARM_PLAN[arm].pairings)
       for (const kind of rowKinds(config, ARM_PLAN[arm].rows))
         counts.set(key(arm, pairing, kind), {
           declared: launch.pairs[pairingKey(arm, pairing)],
           later: 0,
+          notLater: 0,
+          excluded: 0,
+          failing: 0,
+          noPass: 0,
           earlier: 0,
-          equal: 0,
-          unavailable: 0,
-          mismatched: 0,
+          capped: 0,
           selectedFirst: 0,
           controlFirst: 0,
           firstLater: 0,
           secondLater: 0,
         });
+  const states = Object.fromEntries(COLUMNS.map((column) => [column, {}])) as Record<
+    Column,
+    Partial<Record<PairState, number>>
+  >;
+  const decided = new Map<
+    string,
+    {
+      step: VerdictStep;
+      outcome: "fail" | "no pass";
+      column: Column;
+      kind: string;
+      state: PairState;
+      count: number;
+      indices: number[];
+    }
+  >();
+  const unmeasured: ListedPair[] = [];
+  const seededPairs = new Map<number, { pair: PairSummary; state: PairState; cell: Cell }>();
+  const delayedUnchosen: number[] = [];
+  const outsideKinds = new Set<string>();
+  const score = (
+    arm: Arm,
+    pairing: Pairing,
+    first: PairSeats["first"] | null,
+    run: string,
+    pair: PairSummary
+  ) => {
+    const counted = counts.get(key(arm, pairing, pair.kind));
+    if (counted === undefined) {
+      if (!kinds.has(pair.kind)) outsideKinds.add(pair.kind);
+      return;
+    }
+    const column = columnOf(config, chosenSet, arm, pairing, pair.kind, pair.index);
+    const state = pairState(pair, expectedHook(config, column, pair.kind));
+    const cell = SCORING[state][column];
+    states[column][state] = (states[column][state] ?? 0) + 1;
+    if (first === "selected") counted.selectedFirst += 1;
+    else if (first === "control") counted.controlFirst += 1;
+    if (cell.cap) counted.capped += 1;
+    if (cell.outcome === "later") counted.later += 1;
+    else if (cell.outcome === "not later") {
+      counted.notLater += 1;
+      if (pair.frames !== null && pair.frames.selected < pair.frames.control) counted.earlier += 1;
+    } else if (cell.outcome === "excluded") counted.excluded += 1;
+    else if (cell.outcome === "fail") counted.failing += 1;
+    else counted.noPass += 1;
+    if (cell.outcome === "fail" || cell.outcome === "no pass") {
+      const step = cell.outcome === "fail" ? "content" : cell.step;
+      const id = `${step} ${column} ${pair.kind} ${state}`;
+      const entry = decided.get(id) ?? {
+        step,
+        outcome: cell.outcome,
+        column,
+        kind: pair.kind,
+        state,
+        count: 0,
+        indices: [],
+      };
+      entry.count += 1;
+      if (pair.index !== null) entry.indices.push(pair.index);
+      decided.set(id, entry);
+    }
+    const measured = MEASURED_STATES.includes(state);
+    if (measured && pair.frames !== null) {
+      const { selected, control } = pair.frames;
+      const [inFirst, inSecond] = first === "selected" ? [selected, control] : [control, selected];
+      if (inFirst > inSecond) counted.firstLater += 1;
+      else if (inSecond > inFirst) counted.secondLater += 1;
+    }
+    if (arm === "positive-control" && pair.kind === positive.kind && pair.index !== null) {
+      if (seededPairs.has(pair.index))
+        throw new Error(
+          `the positive control holds two ${positive.kind} pairs of index ${pair.index}`
+        );
+      seededPairs.set(pair.index, { pair, state, cell });
+      if (column === "seeded unchosen" && state === "hook count wrong")
+        delayedUnchosen.push(pair.index);
+    }
+    if (!measured)
+      unmeasured.push({
+        arm,
+        pairing,
+        column,
+        first,
+        kind: pair.kind,
+        run,
+        index: pair.index,
+        state,
+        outcome: cell.outcome,
+        reasons: stateReasons(pair, state),
+      });
+  };
+  const covered = new Map<string, Set<number>>();
   for (const { block, pairs } of blocks) {
     if (block.configSha256 !== configSha256)
       throw new Error(
@@ -586,66 +898,47 @@ export function judgeLaunch(
       );
     if (!ARM_PLAN[block.arm]?.pairings.includes(block.pairing))
       throw new Error(`no launch runs a ${block.arm} ${block.pairing} block`);
-    const seat = `${block.arm} ${block.pairing} ${block.first}`;
-    ran.set(seat, (ran.get(seat) ?? 0) + block.runs);
-    for (const pair of pairs) {
-      const counted = counts.get(key(block.arm, block.pairing, pair.kind));
-      if (counted === undefined) {
-        if (!kinds.has(pair.kind)) outsideKinds.add(pair.kind);
-        continue;
-      }
-      if (block.first === "selected") counted.selectedFirst += 1;
-      else counted.controlFirst += 1;
-      const listed = {
-        arm: block.arm,
-        pairing: block.pairing,
-        first: block.first,
-        kind: pair.kind,
-        run: `job ${block.job} round ${block.round}: ${pair.run}`,
-      };
-      if (pair.mismatch.length > 0) {
-        counted.mismatched += 1;
-        mismatched.push({ ...listed, reasons: pair.mismatch });
-        continue;
-      }
-      if (pair.frames === null || pair.unavailable.length > 0) {
-        counted.unavailable += 1;
-        unavailable.push({ ...listed, reasons: pair.unavailable });
-        continue;
-      }
-      const { selected, control } = pair.frames;
-      if (selected > control) counted.later += 1;
-      else if (selected < control) counted.earlier += 1;
-      else counted.equal += 1;
-      const [first, second] =
-        block.first === "selected" ? [selected, control] : [control, selected];
-      if (first > second) counted.firstLater += 1;
-      else if (second > first) counted.secondLater += 1;
+    const indices = covered.get(`${block.arm} ${block.pairing}`) ?? new Set<number>();
+    for (let run = 0; run < block.runs; run += 1) {
+      if (indices.has(block.offset + run))
+        throw new Error(
+          `${block.arm} ${block.pairing} runs pair ${block.offset + run} in two blocks`
+        );
+      indices.add(block.offset + run);
     }
+    covered.set(`${block.arm} ${block.pairing}`, indices);
+    for (const pair of pairs)
+      score(
+        block.arm,
+        block.pairing,
+        block.first,
+        `job ${block.job} round ${block.round}: ${pair.run}`,
+        pair
+      );
   }
   for (const arm of ARMS)
     for (const pairing of ARM_PLAN[arm].pairings) {
       const declared = launch.pairs[pairingKey(arm, pairing)];
-      const runs =
-        (ran.get(`${arm} ${pairing} selected`) ?? 0) + (ran.get(`${arm} ${pairing} control`) ?? 0);
-      if (runs > declared)
-        throw new Error(`${arm} ${pairing} ran ${runs} runs, more than its ${declared} pairs`);
-      if (runs === declared) continue;
-      for (const kind of rowKinds(config, ARM_PLAN[arm].rows)) {
-        const counted = counts.get(key(arm, pairing, kind));
-        if (counted === undefined) continue;
-        counted.unavailable += declared - runs;
-        unavailable.push({
-          arm,
-          pairing,
-          first: null,
-          kind,
-          run: `${declared - runs} runs`,
-          reasons: ["the launch holds no block of these runs"],
-        });
-      }
+      const indices = covered.get(`${arm} ${pairing}`) ?? new Set<number>();
+      for (const index of indices)
+        if (index >= declared)
+          throw new Error(`${arm} ${pairing} ran pair ${index}, beyond its ${declared} pairs`);
+      for (let index = 0; index < declared; index += 1)
+        if (!indices.has(index))
+          for (const kind of rowKinds(config, ARM_PLAN[arm].rows))
+            score(arm, pairing, null, `pair ${index}: no block ran it`, {
+              kind,
+              run: `pair ${index}`,
+              index,
+              recorded: false,
+              frames: null,
+              hookDelays: null,
+              content: [],
+              oracle: [],
+              crashedAfterRead: null,
+              checks: [],
+            });
     }
-  const reasons: string[] = [];
   const arms = ARMS.map((arm) => {
     const measured = new Set(rowKinds(config, ARM_PLAN[arm].rows));
     const pValues = config.kinds.map((kind) => {
@@ -653,9 +946,12 @@ export function judgeLaunch(
       const selected = counts.get(key(arm, "ab", kind));
       const reference = counts.get(key("candidate", "bb", kind));
       if (selected === undefined || reference === undefined) return null;
-      const test = tested(selected, arm === "candidate");
-      const bar = tested(reference, false);
-      return fisherOneSided(test.later, test.of, bar.later, bar.of);
+      return fisherOneSided(
+        selected.later,
+        selected.later + selected.notLater,
+        reference.later,
+        reference.later + reference.notLater
+      );
     });
     const steps = holm(
       pValues.map((p) => p ?? 1),
@@ -705,212 +1001,161 @@ export function judgeLaunch(
       balanced: deciding.every((counted) => counted.selectedFirst === counted.controlFirst),
     };
   });
-  const verdictOf = (arm: Arm, kind: string) =>
-    arms.find((entry) => entry.arm === arm)?.kinds.find((entry) => entry.kind === kind);
-  // Content that differs is judged before any frame count, and needs no statistic: in base/base
-  // it is the harness's fault, and in the candidate's pairings it fails the kind. A control's
-  // pairs that differ leave its count, as its unavailable pairs do.
-  const harness: string[] = [];
-  const differing: string[] = [];
-  for (const kind of config.kinds) {
-    const reference = counts.get(key("candidate", "bb", kind))?.mismatched ?? 0;
-    if (reference > 0)
-      harness.push(
-        `base/base ${kind}: ${reference} of its pairs drew different content, a fault of the harness`
-      );
-    const against = counts.get(key("candidate", "ab", kind))?.mismatched ?? 0;
-    const itself = counts.get(key("candidate", "aa", kind))?.mismatched ?? 0;
-    if (against + itself > 0)
-      differing.push(
-        `${kind}: the candidate drew content unlike its partner's in ${against} candidate/base and ${itself} candidate/candidate pairs`
-      );
-  }
-  reasons.push(...harness, ...differing);
-  const changed = PAIRING_KEYS.filter((pairing) => launch.pairs[pairing] !== config.pairs[pairing]);
-  const notDecisive = changed.length > 0;
-  const miscounted = changed.map(
-    (pairing) =>
-      `the launch ran ${launch.pairs[pairing]} ${pairing} pairs, not the fixed ${config.pairs[pairing]}`
-  );
-  reasons.push(...miscounted);
-  const positive = config.positiveControl;
-  const oneIn = seededOneIn(positive);
-  const controls: string[] = [];
-  if (verdictOf("delay-control", config.delayControl.kind)?.later !== true)
-    controls.push(`the full-frame delay control did not fail ${config.delayControl.kind}`);
-  if (verdictOf("positive-control", positive.kind)?.later !== true)
-    controls.push(
-      `the positive control (seed ${positive.seed}, one pair in ${oneIn}) did not fail ${positive.kind}: the instrument is not strong enough at this pair count`
-    );
-  // The hook's own count, not the frames, says which pairs it delayed: a chosen pair whose base
-  // paints late by chance still shows the hook's delay.
-  const seededPairs = new Map<number, PairSummary>();
-  for (const { block, pairs } of blocks)
-    if (block.arm === "positive-control")
-      for (const pair of pairs)
-        if (pair.kind === positive.kind && pair.index !== null) {
-          if (seededPairs.has(pair.index))
-            throw new Error(
-              `the positive control holds two ${positive.kind} pairs of index ${pair.index}`
-            );
-          seededPairs.set(pair.index, pair);
-        }
-  const chosen = chosenPairs(positive, launch.pairs["positive-control"]);
-  const chosenSet = new Set(chosen);
-  const unmeasured = chosen.filter(
-    (index) => (seededPairs.get(index)?.hookDelays ?? null) === null
-  );
-  const undelayed = chosen.filter((index) => seededPairs.get(index)?.hookDelays === 0);
-  const delayedUnchosen = [...seededPairs.values()]
-    .filter((pair) => !chosenSet.has(pair.index ?? -1) && (pair.hookDelays ?? 0) > 0)
-    .map((pair) => pair.index ?? -1)
-    .sort((left, right) => left - right);
-  for (const [indices, what] of [
-    [unmeasured, "chosen pairs with no record of the hook"],
-    [undelayed, "chosen pairs the hook did not delay"],
-    [delayedUnchosen, "unchosen pairs the hook delayed"],
-  ] as const)
-    if (indices.length > 0)
-      controls.push(
-        `the positive control's hook did not delay exactly the pairs its seed chose: ${what}: ${indices.join(", ")}`
-      );
-  // How many frames later each chosen pair with a usable answer and no content difference
-  // painted; the share's denominator stays every chosen pair.
-  const lagOf = (index: number) => {
-    const pair = seededPairs.get(index);
-    if (
-      pair === undefined ||
-      pair.frames === null ||
-      pair.unavailable.length > 0 ||
-      pair.mismatch.length > 0
-    )
-      return null;
-    return pair.frames.selected - pair.frames.control;
-  };
-  const exactLag = chosen.filter((index) => lagOf(index) === 1).length;
-  if (exactLag < positive.exactLagShare * chosen.length)
-    controls.push(
-      `the positive control's hook did not produce the claimed lag: ${exactLag} of ${chosen.length} chosen pairs (${(exactLag / chosen.length).toFixed(3)}) painted exactly one frame later than the base, fewer than ${positive.exactLagShare}`
-    );
-  reasons.push(...controls);
-  const built: string[] = [];
+  const findings: Finding[] = [];
+  for (const entry of decided.values())
+    findings.push({
+      step: entry.step,
+      reason: `${COLUMN_NAMES[entry.column]} ${entry.kind}: ${entry.count} ${entry.count === 1 ? "pair" : "pairs"} ${STATE_PHRASES[entry.state]}${entry.indices.length === 0 ? "" : ` (index ${entry.indices.sort((left, right) => left - right).join(", ")})`}, ${entry.outcome === "fail" ? "which fails the candidate's kind" : "so the run does not count"}`,
+    });
   for (let job = 1; job <= launch.jobs; job += 1)
-    if (!builds.some((entry) => entry.job === job)) built.push(`Job ${job} recorded no builds`);
+    if (!builds.some((entry) => entry.job === job))
+      findings.push({ step: "harness", reason: `Job ${job} recorded no builds` });
   for (const entry of builds) {
     if (entry.ref !== launch.ref)
-      built.push(`Job ${entry.job} built ${entry.ref}, not the launch's ref`);
+      findings.push({
+        step: "harness",
+        reason: `Job ${entry.job} built ${entry.ref}, not the launch's ref`,
+      });
     for (const arm of ARMS) {
       const found = entry.markers[arm] ?? [];
       if (arm === "candidate" && found.length > 0)
-        built.push(
-          `Job ${entry.job}'s candidate bundle holds the hook's markers ${found.join(", ")}`
-        );
+        findings.push({
+          step: "harness",
+          reason: `Job ${entry.job}'s candidate bundle holds the hook's markers ${found.join(", ")}`,
+        });
       const lacking = REQUIRED_MARKERS[arm].filter((marker) => !found.includes(marker));
       if (lacking.length > 0)
-        built.push(
-          `Job ${entry.job}'s ${arm} bundle lacks the hook's markers ${lacking.join(", ")}, so the marker check sees nothing`
-        );
+        findings.push({
+          step: "harness",
+          reason: `Job ${entry.job}'s ${arm} bundle lacks the hook's markers ${lacking.join(", ")}, so the marker check sees nothing`,
+        });
     }
   }
   for (const name of [...ARMS, "base"] as const) {
     const digests = [...new Set(builds.map((entry) => entry.web[name]))];
     if (digests.length > 1)
-      built.push(`the Jobs built different ${name} bundles: ${digests.join(", ")}`);
+      findings.push({
+        step: "harness",
+        reason: `the Jobs built different ${name} bundles: ${digests.join(", ")}`,
+      });
   }
   const servers = [...new Set(builds.map((entry) => entry.baseServer))];
   if (servers.length > 1)
-    built.push(`the Jobs built different base servers: ${servers.join(", ")}`);
-  reasons.push(...built);
-  // The caps make a run no pass before its verdict: past them a broken instrument, not the
-  // builds, would decide, whichever way a pairing counts its unavailable pairs. They hold for
-  // every pairing, candidate/candidate included. A control's pairs whose content differs leave
-  // its count as unavailable ones do, and count toward its caps
-  // (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
-  const capped: string[] = [];
+    findings.push({
+      step: "harness",
+      reason: `the Jobs built different base servers: ${servers.join(", ")}`,
+    });
+  for (const pairing of PAIRING_KEYS)
+    if (launch.pairs[pairing] !== config.pairs[pairing])
+      findings.push({
+        step: "instrument",
+        reason: `the launch ran ${launch.pairs[pairing]} ${pairing} pairs, not the fixed ${config.pairs[pairing]}`,
+      });
+  const verdictOf = (arm: Arm, kind: string) =>
+    arms.find((entry) => entry.arm === arm)?.kinds.find((entry) => entry.kind === kind);
+  if (verdictOf("delay-control", config.delayControl.kind)?.later !== true)
+    findings.push({
+      step: "instrument",
+      reason: `the full-frame delay control did not fail ${config.delayControl.kind}`,
+    });
+  if (verdictOf("positive-control", positive.kind)?.later !== true)
+    findings.push({
+      step: "instrument",
+      reason: `the positive control (seed ${positive.seed}, one pair in ${oneIn}) did not fail ${positive.kind}: the instrument is not strong enough at this pair count`,
+    });
+  const lagOf = (index: number) => {
+    const cell = seededPairs.get(index)?.cell;
+    return cell !== undefined && "lag" in cell ? cell.lag : undefined;
+  };
+  const exactLag = chosen.filter((index) => lagOf(index) === "exact").length;
+  if (exactLag < positive.exactLagShare * chosen.length)
+    findings.push({
+      step: "instrument",
+      reason: `the positive control's hook did not produce the claimed lag: ${exactLag} of ${chosen.length} chosen pairs (${(exactLag / chosen.length).toFixed(3)}) painted exactly one frame later than the base, fewer than ${positive.exactLagShare}`,
+    });
+  // The caps make a run no pass before its frame verdict: past them a broken instrument, not
+  // the builds, would decide. They hold for every pairing, candidate/candidate included.
   for (const arm of ARMS)
     for (const pairing of ARM_PLAN[arm].pairings) {
       const declared = launch.pairs[pairingKey(arm, pairing)];
-      const lost = (counted: PairingCounts) =>
-        counted.unavailable + (arm === "candidate" ? 0 : counted.mismatched);
-      const what = arm === "candidate" ? "unavailable" : "unavailable or with other content";
       const measured = rowKinds(config, ARM_PLAN[arm].rows).flatMap((kind) => {
         const counted = counts.get(key(arm, pairing, kind));
         return counted === undefined ? [] : [{ kind, counted }];
       });
-      const missing = measured.reduce((sum, { counted }) => sum + lost(counted), 0);
-      if (missing > config.unavailableCaps.pairing * declared * measured.length)
-        capped.push(
-          `${PAIRING_NAMES[arm][pairing]}: ${missing} of ${declared * measured.length} pairs ${what}, more than ${config.unavailableCaps.pairing * 100}%`
-        );
+      const capped = measured.reduce((sum, { counted }) => sum + counted.capped, 0);
+      if (capped > config.unavailableCaps.pairing * declared * measured.length)
+        findings.push({
+          step: "instrument",
+          reason: `${PAIRING_NAMES[arm][pairing]}: ${capped} of ${declared * measured.length} pairs count toward the caps, more than ${config.unavailableCaps.pairing * 100}%`,
+        });
       for (const { kind, counted } of measured)
-        if (lost(counted) > config.unavailableCaps.kind * declared)
-          capped.push(
-            `${PAIRING_NAMES[arm][pairing]} ${kind}: ${lost(counted)} of ${declared} pairs ${what}, more than ${config.unavailableCaps.kind * 100}%`
-          );
+        if (counted.capped > config.unavailableCaps.kind * declared)
+          findings.push({
+            step: "instrument",
+            reason: `${PAIRING_NAMES[arm][pairing]} ${kind}: ${counted.capped} of ${declared} pairs count toward the caps, more than ${config.unavailableCaps.kind * 100}%`,
+          });
     }
-  reasons.push(...capped);
-  const failing = (arms.find((entry) => entry.arm === "candidate")?.kinds ?? []).filter(
-    (entry) => entry.later
-  );
-  const later = failing.map(
-    (entry) =>
-      `${entry.kind}: the candidate paints later than the base beyond chance (p ${figure(entry.p)} at Holm threshold ${figure(entry.threshold)})`
-  );
-  reasons.push(...later);
-  const placed = position.filter((entry) => !entry.balanced && entry.beyondChance);
-  const unbalanced = placed.map(
-    (entry) =>
-      `${entry.kind}: the pairs are not balanced by seat, and base/base's position effect is beyond chance (p ${figure(entry.p)})`
-  );
-  reasons.push(...unbalanced);
-  const verdict =
-    harness.length > 0 || built.length > 0
-      ? "no pass"
-      : differing.length > 0
-        ? "fail"
-        : notDecisive || controls.length > 0 || capped.length > 0
-          ? "no pass"
-          : failing.length > 0
-            ? "fail"
-            : placed.length > 0
-              ? "no pass"
-              : "pass";
+  for (const entry of arms.find((item) => item.arm === "candidate")?.kinds ?? [])
+    if (entry.later)
+      findings.push({
+        step: "frames",
+        reason: `${entry.kind}: the candidate paints later than the base beyond chance (p ${figure(entry.p)} at Holm threshold ${figure(entry.threshold)})`,
+      });
+  for (const entry of position)
+    if (!entry.balanced && entry.beyondChance)
+      findings.push({
+        step: "seats",
+        reason: `${entry.kind}: the pairs are not balanced by seat, and base/base's position effect is beyond chance (p ${figure(entry.p)})`,
+      });
+  const order: readonly VerdictStep[] = VERDICT_STEPS.map(({ step }) => step);
+  findings.sort((left, right) => order.indexOf(left.step) - order.indexOf(right.step));
+  const stepVerdict = (step: VerdictStep) =>
+    VERDICT_STEPS.find((entry) => entry.step === step)?.verdict ?? "no pass";
   const { configText: _configText, ...launchFields } = launch;
   return {
-    schema: 1,
-    verdict,
-    reasons,
-    noPassCauses: [...harness, ...built, ...miscounted, ...controls, ...capped, ...unbalanced],
-    failCauses: [...differing, ...later],
+    schema: 2,
+    verdict: findings.length === 0 ? "pass" : stepVerdict(findings[0].step),
+    reasons: findings.map(({ reason }) => reason),
+    findings,
+    noPassCauses: findings
+      .filter(({ step }) => stepVerdict(step) === "no pass")
+      .map(({ reason }) => reason),
+    failCauses: findings
+      .filter(({ step }) => stepVerdict(step) === "fail")
+      .map(({ reason }) => reason),
     fixed: config,
     configSha256,
     launch: launchFields,
     arms,
     position,
+    states,
     seeded: {
       seed: positive.seed,
       oneIn,
-      chosen: chosen.map((index) => ({
-        index,
-        hookDelays: seededPairs.get(index)?.hookDelays ?? null,
-        frames: seededPairs.get(index)?.frames ?? null,
-      })),
+      chosen: chosen.map((index) => {
+        const seeded = seededPairs.get(index);
+        return {
+          index,
+          hookDelays: seeded?.pair.hookDelays ?? null,
+          frames: seeded?.pair.frames ?? null,
+          state: seeded?.state ?? "no record",
+        };
+      }),
       exactLag,
       exactLagShare: chosen.length === 0 ? null : exactLag / chosen.length,
-      laterByTwoOrMore: chosen.filter((index) => (lagOf(index) ?? 0) >= 2).length,
-      delayedUnchosen,
+      laterByTwoOrMore: chosen.filter((index) => lagOf(index) === "two or more").length,
+      delayedUnchosen: delayedUnchosen.sort((left, right) => left - right),
     },
     builds: [...builds].sort((left, right) => left.job - right.job),
     outsideKinds: [...outsideKinds].sort(),
-    unavailable,
-    mismatched,
+    unmeasured,
   };
 }
 
 function cell(counts: PairingCounts | undefined): string {
   return counts === undefined
     ? ""
-    : `${counts.later} (+${counts.unavailable} unavailable) / ${counts.earlier} / ${counts.equal}${counts.mismatched > 0 ? ` (+${counts.mismatched} other content)` : ""} of ${allPairs(counts)}`;
+    : `${counts.later} / ${counts.notLater} (${counts.earlier} earlier) / ${counts.excluded}${counts.failing + counts.noPass > 0 ? ` (+${counts.failing} fail, ${counts.noPass} no pass)` : ""} of ${allPairs(counts)}; ${counts.capped} toward the caps`;
 }
 
 function figure(value: number | null): string {
@@ -938,10 +1183,19 @@ export function judgeMarkdown(report: JudgeReport): string {
     `Fail causes found:${report.failCauses.length === 0 ? " none" : ""}`,
     ...report.failCauses.map((cause) => `- ${cause}`),
     "",
-    `Fixed before the launch (sha256 ${report.configSha256}): ${PAIRING_KEYS.map((pairing) => `${fixed.pairs[pairing]} ${pairing}`).join(", ")} pairs, family level ${fixed.familyLevel}, Holm's correction over the ${fixed.kinds.length} kinds below; an unavailable pair counts as later in candidate/base and leaves the count elsewhere, and more than ${fixed.unavailableCaps.pairing * 100}% of any pairing's pairs, or ${fixed.unavailableCaps.kind * 100}% of one kind's, makes the run no pass.`,
+    `Fixed before the launch (sha256 ${report.configSha256}): ${PAIRING_KEYS.map((pairing) => `${fixed.pairs[pairing]} ${pairing}`).join(", ")} pairs, family level ${fixed.familyLevel}, Holm's correction over the ${fixed.kinds.length} kinds below, and caps of ${fixed.unavailableCaps.pairing * 100}% of any pairing's pairs and ${fixed.unavailableCaps.kind * 100}% of one kind's.`,
     `The full-frame delay control delays \`${fixed.delayControl.event}\` by one frame and must fail ${fixed.delayControl.kind}; the positive control draws ${fixed.positiveControl.kind} one frame late in the one pair of each ${report.seeded.oneIn} that seed ${report.seeded.seed} chooses, and must fail it.`,
     `Launch ${launch.id} at ${launch.ref}: ${launch.jobs} Jobs of ${launch.rounds} rounds, ${PAIRING_KEYS.map((pairing) => `${launch.pairs[pairing]} ${pairing}`).join(", ")} pairs.`,
-    "Each count is later / earlier / equal: the pairs in which the selected page painted in a later, earlier or the same commanded frame as its partner. Unavailable pairs count as later in candidate/base and leave the count elsewhere; pairs whose pages drew other content are judged on their content alone.",
+    'Each pair counts as its state\'s cell of the scoring table (`inbox-open-press.md`, "Scoring each pair") says. Each count is later / not later (of them earlier) / excluded, then the pairs that fail the kind or make the run no pass, and the pairs toward the caps.',
+    "",
+    "## Pair states",
+    "",
+    `| State | ${COLUMNS.join(" | ")} |`,
+    `| --- | ${COLUMNS.map(() => "---").join(" | ")} |`,
+    ...PAIR_STATES.map(
+      (state) =>
+        `| ${state} | ${COLUMNS.map((column) => report.states[column][state] ?? 0).join(" | ")} |`
+    ),
   ];
   for (const { arm, kinds } of report.arms) {
     const pairings: Pairing[] = arm === "candidate" ? ["ab", "bb", "aa"] : ["ab", "bb"];
@@ -977,11 +1231,11 @@ export function judgeMarkdown(report: JudgeReport): string {
     "",
     `Seed ${seeded.seed} chose ${seeded.chosen.length} pairs, one of each ${seeded.oneIn}. Each row is the hook's own count of the refresh draws it held on the selected page, and the first paint frames from the release.`,
     "",
-    "| Pair | Hook delays | Selected frame | Base frame | Difference |",
-    "| --- | --- | --- | --- | --- |",
+    "| Pair | Hook delays | Selected frame | Base frame | Difference | State |",
+    "| --- | --- | --- | --- | --- | --- |",
     ...seeded.chosen.map(
-      ({ index, hookDelays, frames }) =>
-        `| ${index} | ${hookDelays ?? "not recorded"} | ${frames?.selected ?? "none"} | ${frames?.control ?? "none"} | ${frames === null ? "none" : frames.selected - frames.control} |`
+      ({ index, hookDelays, frames, state }) =>
+        `| ${index} | ${hookDelays ?? "not recorded"} | ${frames?.selected ?? "none"} | ${frames?.control ?? "none"} | ${frames === null ? "none" : frames.selected - frames.control} | ${state} |`
     ),
     "",
     `Of the ${seeded.chosen.length} chosen pairs, ${seeded.exactLag}${seeded.exactLagShare === null ? "" : ` (${seeded.exactLagShare.toFixed(3)})`} painted exactly one frame later than the base, ${seeded.laterByTwoOrMore} two or more frames later, and ${seeded.chosen.length - seeded.exactLag - seeded.laterByTwoOrMore} otherwise; the fixed least share of the first is ${fixed.positiveControl.exactLagShare}.`,
@@ -1021,7 +1275,7 @@ export function judgeMarkdown(report: JudgeReport): string {
     );
   lines.push(
     "",
-    `Unavailable pairs: ${report.unavailable.length}; pairs whose pages drew different content: ${report.mismatched.length}; \`judge.json\` lists each.`,
+    `Pairs in a state the frame count does not measure: ${report.unmeasured.length}; \`judge.json\` lists each with its reasons.`,
     ""
   );
   return lines.join("\n");
@@ -1147,7 +1401,7 @@ if (import.meta.main) {
         `${JSON.stringify({ block, pairs } satisfies BlockPairs, null, 2)}\n`
       );
       console.log(
-        `${block.arm} ${block.pairing} ${block.first} round ${block.round}: ${pairs.length} pairs, ${pairs.filter((pair) => pair.unavailable.length > 0).length} unavailable, ${pairs.filter((pair) => pair.mismatch.length > 0).length} with different content`
+        `${block.arm} ${block.pairing} ${block.first} round ${block.round}: ${pairs.length} pairs, ${pairs.filter((pair) => !pair.recorded).length} with no record, ${pairs.filter((pair) => pair.content.length > 0).length} with different content, ${pairs.filter((pair) => pair.oracle.length > 0 || pair.crashedAfterRead !== null).length} with an unread oracle or a crash after the read, ${pairs.filter((pair) => pair.frames === null).length} without a captured paint`
       );
     } else {
       const directory = args[0];

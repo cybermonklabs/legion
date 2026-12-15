@@ -1042,7 +1042,7 @@ describe("the frozen selected-conversation proof", () => {
     expect(selectedProofDifferences(frozenProofs())).toEqual([]);
   });
 
-  test("records a retention update's drawn content failure as its pair's content result, and an oracle read that failed or was refused, or a name not read, as none", () => {
+  test("records a retention update's drawn content failure as its pair's content result, and an oracle read that failed, was refused or answered another reader or conversation, or a name not read, as none", () => {
     const [retention] = frozenProofs();
     const stage = retention.stages.find((entry) => entry.key === "refresh");
     const update = retention.updates?.find((entry) => entry.kind === "refresh");
@@ -1057,6 +1057,12 @@ describe("the frozen selected-conversation proof", () => {
       },
       (read: typeof stage.authoritative) => {
         read.admitted = false;
+      },
+      (read: typeof stage.authoritative) => {
+        read.root = "other/root";
+      },
+      (read: typeof stage.authoritative) => {
+        read.turns = read.turns.slice(1);
       },
     ]) {
       const refused = structuredClone(stage);
@@ -1099,18 +1105,32 @@ describe("the frozen selected-conversation proof", () => {
       configSha256: "",
       exit: 1,
     };
-    const pairs = summarizeBlock(fixed, block, [
-      {
-        path: "run/parity.json",
-        snapshot: {
-          records: [{ key: "agent/selected-proof/retention", selectedProof: retention }],
-        } as unknown as ParitySnapshot,
-      },
-    ]);
+    const pairs = () =>
+      summarizeBlock(fixed, block, [
+        {
+          path: "run/parity.json",
+          snapshot: {
+            records: [{ key: "agent/selected-proof/retention", selectedProof: retention }],
+          } as unknown as ParitySnapshot,
+        },
+      ]);
+    const withdrawal = retention.updates?.find((entry) => entry.kind === "withdrawal");
+    if (withdrawal === undefined) throw new Error("missing withdrawal fixture");
+    withdrawal.oracleFailure = [
+      "selected-agent-current:withdrawn.authoritative.admitted: true -> false",
+    ];
+    expect(relativeUpdateDifferences(withdrawal, "alice", "withdrawal")).toEqual(
+      withdrawal.oracleFailure
+    );
     const summary = (kind: string) =>
-      pairs.find((pair) => pair.kind === `selected-conversation/${kind}`);
-    expect(summary("refresh")).toMatchObject({ mismatch: drawn, unavailable: [] });
-    expect(summary("withdrawal")).toMatchObject({ mismatch: [], unavailable: [] });
+      pairs().find((pair) => pair.kind === `selected-conversation/${kind}`);
+    expect(summary("refresh")).toMatchObject({ recorded: true, content: drawn, oracle: [] });
+    expect(summary("withdrawal")).toMatchObject({
+      recorded: true,
+      content: [],
+      oracle: withdrawal.oracleFailure,
+    });
+    expect(summary("registry-rename")).toMatchObject({ recorded: true, content: [], oracle: [] });
   });
 
   test("rejects a candidate oracle even when the wrong actual and expected content agree", () => {
@@ -1351,7 +1371,7 @@ describe("equal-delivery reply pairs", () => {
     ).toBe(true);
   });
 
-  test("give a pair whose pages drew different content its content result, painted or not, and an unpainted pair that drew the same content none", () => {
+  test("give a reply pair whose pages drew different content its content result, painted or not, keep a crash after the drawn read on its pair, and list a run that recorded no pair", () => {
     const differing = replyPair("issue-comment/edit");
     differing.before.selected[1].text = "bob · A reply only the candidate drew.";
     const content = replyPairContentDifferences(differing, "issue-comment/edit");
@@ -1367,6 +1387,11 @@ describe("equal-delivery reply pairs", () => {
     unpainted.selected.paintedFrame = null;
     const late = replyPair("agent/add");
     late.selected.paintedFrame = null;
+    const crashed = replyPair("decision/add");
+    crashed.crashedAfterRead = "Error: the written ask has no conversation";
+    expect(replyPairDifferences(crashed, "decision/add")).toContain(
+      "decision/add: a step after the drawn turns were read failed: Error: the written ask has no conversation"
+    );
     const fixed = JSON.parse(
       readFileSync(
         fileURLToPath(new URL("../acceptance/inbox-thread-parity-launch.json", import.meta.url)),
@@ -1385,7 +1410,7 @@ describe("equal-delivery reply pairs", () => {
       configSha256: "",
       exit: 1,
     };
-    const records = [differing, undelivered, unpainted, late].map((replyPair) => ({
+    const records = [differing, undelivered, unpainted, late, crashed].map((replyPair) => ({
       key: `reply-pair/${replyPair.thread}/${replyPair.update}`,
       replyPair,
     }));
@@ -1394,19 +1419,27 @@ describe("equal-delivery reply pairs", () => {
     ]);
     const summary = (kind: string) => pairs.find((pair) => pair.kind === kind);
     expect(summary("issue-comment/edit")).toMatchObject({
-      mismatch: replyPairContentDifferences(differing, "reply-pair/issue-comment/edit"),
-      unavailable: [],
+      recorded: true,
+      content: replyPairContentDifferences(differing, "reply-pair/issue-comment/edit"),
     });
-    expect(summary("issue-message/edit")?.mismatch).toEqual([]);
-    expect(summary("issue-message/edit")?.unavailable).not.toEqual([]);
+    expect(summary("issue-message/edit")?.content).toEqual([]);
+    expect(summary("issue-message/edit")?.checks).not.toEqual([]);
     expect(summary("answered-ask/add")).toMatchObject({
       frames: null,
-      mismatch: replyPairContentDifferences(unpainted, "reply-pair/answered-ask/add"),
-      unavailable: [],
+      content: replyPairContentDifferences(unpainted, "reply-pair/answered-ask/add"),
     });
-    expect(summary("answered-ask/add")?.mismatch).not.toEqual([]);
-    expect(summary("agent/add")).toMatchObject({ frames: null, mismatch: [] });
-    expect(summary("agent/add")?.unavailable).not.toEqual([]);
+    expect(summary("answered-ask/add")?.content).not.toEqual([]);
+    expect(summary("agent/add")).toMatchObject({ frames: null, content: [], recorded: true });
+    expect(summary("decision/add")).toMatchObject({
+      content: [],
+      crashedAfterRead: "Error: the written ask has no conversation",
+    });
+    expect(summary("spec-comment/add")).toMatchObject({
+      recorded: false,
+      frames: null,
+      content: [],
+      run: "pair 0",
+    });
   });
 
   test("reject a pair whose base control does not show the change", () => {
