@@ -109,7 +109,7 @@ does not restore documents: a restore is refused with `409 RESTORE_NOT_AVAILABLE
 A document an earlier Dispatch marked deleted stays deleted. Its page reads **Deleted by** who
 deleted it **at** the time, and says that this Dispatch does not restore documents yet.
 
-An agent deletes a document with `dispatch artifact-delete`.
+Only a person deletes a document: an agent's `dispatch artifact-delete` is refused.
 
 ## Edits that could not be sent
 
