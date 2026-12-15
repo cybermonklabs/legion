@@ -105,7 +105,14 @@ interface BridgeLine {
 }
 
 /** What the bridge stand-in does with a line that no row and no queued line answers first. */
-type StandInAnswer = "write" | "refuse" | "withhold" | "queue" | "supersede" | "unread"
+type StandInAnswer =
+  | "write"
+  | "refuse"
+  | "withhold"
+  | "queue"
+  | "supersede"
+  | "unread"
+  | "legacyUnknown"
 
 /**
  * A stand-in for the Legion bridge's inbox in front of Claude Code's `transcript`, as
@@ -114,11 +121,13 @@ type StandInAnswer = "write" | "refuse" | "withhold" | "queue" | "supersede" | "
  * (`answeredNatively`), and one whose id a queued line carries is refused as already waiting. Any
  * other is written as a user row under its id and answered taken, unless `answer` refuses it,
  * withholds the answer as a bridge does whose plugin process died first, queues it unwritten until
- * `release`, or answers it `superseded`, or `transcript_unread` as a bridge does that cannot tell
+ * `release`, or answers it `superseded`, `transcript_unread` as a bridge does that cannot tell
  * whether Claude Code wrote the line, since its reads of the transcript failed (the stand-in
- * writes no row then). A `guarded` bridge (`INBOX_ATTEMPT_ROWS_VARIABLE`) also holds back,
- * unwritten and answered `legacy_unknown`, a line whose `legacy_uuid` a row of the transcript or a
- * queued line carries.
+ * writes no row then), or `legacy_unknown` as a guarded bridge does whose earlier line of the
+ * message's tag no read found a row of. A `guarded` bridge (`INBOX_ATTEMPT_ROWS_VARIABLE`) also
+ * answers taken, unwritten, a line whose `legacy_uuid` a row of the transcript carries
+ * (`takeByLegacyRow`), and holds back, unwritten and answered `legacy_unknown`, one whose
+ * `legacy_uuid` a queued line carries.
  */
 async function bridgeStandIn(transcript: string, guarded: boolean) {
   const socketPath = join(scratch(), "inbox.sock")
@@ -174,15 +183,27 @@ async function bridgeStandIn(transcript: string, guarded: boolean) {
           continue
         }
         const legacy = line.legacy_uuid
-        if (guarded && legacy !== undefined && (rows.includes(legacy) || waiting(legacy))) {
+        if (guarded && legacy !== undefined && rows.includes(legacy)) {
+          answerLine(socket, line.id, { ok: true })
+          continue
+        }
+        if (guarded && legacy !== undefined && waiting(legacy)) {
           answerLine(socket, line.id, {
             ok: false,
             code: "legacy_unknown",
-            error: "a row or line of this message's tag may be the same Send",
+            error: "a line of this message's tag waits to be written and may be the same Send",
           })
           continue
         }
         const answer = bridge.answer(line)
+        if (answer === "legacyUnknown") {
+          answerLine(socket, line.id, {
+            ok: false,
+            code: "legacy_unknown",
+            error: "the bridge wrote a line of this message's tag, and no read found its row",
+          })
+          continue
+        }
         if (answer === "refuse") {
           answerLine(socket, line.id, { ok: false, error: "not now" })
           continue
@@ -513,6 +534,7 @@ async function restoredPane(input: {
   return {
     ...pane,
     bridge,
+    transcript,
     async close() {
       await pane.close()
       bridge?.close()
@@ -1080,51 +1102,73 @@ async function behindQueuedLine(input: {
 }
 
 // An earlier release's process handed the bridge Z/1's Send under the message's tag and died,
-// and the bridge still holds that line, queued or written once the restarted process had read
-// the transcript, which never saw its row. The restarted process hands Z/1 over under its own
-// row id. A guarded bridge holds that line back, since the queued or written line of the
+// and the bridge still holds that line queued, unwritten. The restarted process hands Z/1 over
+// under its own row id. A guarded bridge holds that line back, since the queued line of the
 // message's tag may be the same Send: the message reaches the transcript once. The hold proves
 // no write, even where Dispatch's thread holds Z/1 alone, so Z/1 is not counted written and no
 // write receipt is posted; its frames hand nothing over again, no Stop withdraws or names it,
 // and recovery answers it with an error whose reason, transcript_unread, says its arrival cannot
 // be told, after which the session's real reply is still stored as Z/1's reply.
-for (const old of ["still queued", "written after the restore's read"] as const) {
-  test(`on a guarded bridge a Send behind an earlier release's line of its message, ${old}, is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once`, async () => {
-    const { pane, bridge, fake, transcript } = await behindQueuedLine({
-      guarded: true,
-      inboxRows: "attempt",
-      threads: [1],
-    })
-    try {
-      const { state, router } = pane.routing()
-      if (old === "written after the restore's read") bridge.release()
-      const handed = bridge.lines.length
-      await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
-      expect(bridge.lines.slice(handed).map((line) => line.legacy_uuid)).toEqual([inboxUserUUID(Z)])
-      expect(state.nativeWritten(Z1)).toBe(false)
-      expect(state.nativeUnknown(Z1)).toBe(true)
-      expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
-      expect(state.withdrawal(Z1)).toBeUndefined()
-      await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
-      expect(bridge.lines).toHaveLength(handed + 1)
-      await router.recover()
-      expect(fake.writes()).toEqual([])
-      expect(fake.replies).toEqual([
-        {
-          key: Z1,
-          error: NATIVE_WRITE_UNKNOWN_REPLY,
-          reason: "transcript_unread",
-          followUp: false,
-        },
-      ])
-      bridge.release()
-      expect(rowIds(transcript)).toEqual([inboxUserUUID(Z)])
-    } finally {
-      await pane.close()
-      bridge.close()
-    }
+test("on a guarded bridge a Send behind an earlier release's queued line of its message is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once", async () => {
+  const { pane, bridge, fake, transcript } = await behindQueuedLine({
+    guarded: true,
+    inboxRows: "attempt",
+    threads: [1],
   })
-}
+  try {
+    const { state, router } = pane.routing()
+    const handed = bridge.lines.length
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
+    expect(bridge.lines.slice(handed).map((line) => line.legacy_uuid)).toEqual([inboxUserUUID(Z)])
+    expect(state.nativeWritten(Z1)).toBe(false)
+    expect(state.nativeUnknown(Z1)).toBe(true)
+    expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
+    expect(state.withdrawal(Z1)).toBeUndefined()
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
+    expect(bridge.lines).toHaveLength(handed + 1)
+    await router.recover()
+    expect(fake.writes()).toEqual([])
+    expect(fake.replies).toEqual([
+      {
+        key: Z1,
+        error: NATIVE_WRITE_UNKNOWN_REPLY,
+        reason: "transcript_unread",
+        followUp: false,
+      },
+    ])
+    bridge.release()
+    expect(rowIds(transcript)).toEqual([inboxUserUUID(Z)])
+  } finally {
+    await pane.close()
+    bridge.close()
+  }
+})
+
+// The same earlier release's line, written once the restarted process had read the transcript,
+// so its row is there when the restarted process hands Z/1 over under its own row id: Claude Code
+// took the message, so a guarded bridge takes Z/1's line on that row and writes nothing. The
+// message reaches the transcript once, Z's take is recorded, and recovery posts no error reply.
+test("on a guarded bridge a Send behind an earlier release's line of its message written after the restore's read is taken on that line's row: the message is written once", async () => {
+  const { pane, bridge, fake, transcript } = await behindQueuedLine({
+    guarded: true,
+    inboxRows: "attempt",
+    threads: [1],
+  })
+  try {
+    const { router } = pane.routing()
+    bridge.release()
+    const handed = bridge.lines.length
+    expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
+    expect(bridge.lines.slice(handed).map((line) => line.legacy_uuid)).toEqual([inboxUserUUID(Z)])
+    await router.recover()
+    expect(fake.replies).toEqual([])
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
+    expect(rowIds(transcript)).toEqual([inboxUserUUID(Z)])
+  } finally {
+    await pane.close()
+    bridge.close()
+  }
+})
 
 // The same hold, and then the earlier release's queued line is written and Claude Code appends its
 // row, which the router hears. That row, unlike the hold, is message-scoped evidence of a write:
@@ -1558,17 +1602,21 @@ test("a transcript_unread answer to a Send's line holds the Send unknown: no sec
   }
 })
 
-// A guarded bridge answers `legacy_unknown` for an attempt's line whose message's tag the
-// transcript holds: which attempt was written cannot be told, so recovery's error reply carries
-// reason `transcript_unread` as it does for that answer.
+// A guarded bridge answers `legacy_unknown` for an attempt's line where it wrote a line of the
+// message's tag and no read found that line's row: which attempt was written cannot be told, so
+// recovery's error reply carries reason `transcript_unread` as it does for that answer.
 test("a legacy_unknown answer to a Send's line gets recovery's error reply with reason transcript_unread", async () => {
   const fake = dispatchFake({ threads: [[Z, [1]]] })
   const pane = await restoredPane({
     restored: { handled: [], receipt_states: [] },
-    rows: [inboxUserUUID(Z)],
+    rows: [],
     fake,
     inboxRows: "attempt",
-    bridge: (transcript) => bridgeStandIn(transcript, true),
+    bridge: async (transcript) => {
+      const bridge = await bridgeStandIn(transcript, true)
+      bridge.answer = (line) => (line.legacy_uuid === inboxUserUUID(Z) ? "legacyUnknown" : "write")
+      return bridge
+    },
   })
   try {
     const { state, router } = pane.routing()
@@ -1586,6 +1634,30 @@ test("a legacy_unknown answer to a Send's line gets recovery's error reply with 
       },
     ])
     expect(fake.writes()).toEqual([])
+  } finally {
+    await pane.close()
+  }
+})
+
+// The upgrade's sequence across both layers: an earlier release's line of Z was taken, its row in
+// the transcript under the message's tag, before the pane was relaunched, and the plugin offers
+// Z/1 again. The guarded bridge takes the line on that row and writes nothing, so the transcript,
+// which is what the model reads, holds Z's row once, and the Send is taken with no error reply.
+test("a Send whose earlier release's row the transcript holds is taken on that row by the guarded bridge: the model reads the Send once", async () => {
+  const fake = dispatchFake({ threads: [[Z, [1]]] })
+  const pane = await restoredPane({
+    restored: { handled: [], receipt_states: [] },
+    rows: [inboxUserUUID(Z)],
+    fake,
+    inboxRows: "attempt",
+    bridge: (transcript) => bridgeStandIn(transcript, true),
+  })
+  try {
+    expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
+    expect(pane.bridge?.lines.map((line) => line.legacy_uuid)).toEqual([inboxUserUUID(Z)])
+    expect(rowIds(pane.transcript)).toEqual([inboxUserUUID(Z)])
+    expect(fake.replies).toEqual([])
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
   } finally {
     await pane.close()
   }
