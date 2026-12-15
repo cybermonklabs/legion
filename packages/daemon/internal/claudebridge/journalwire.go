@@ -306,7 +306,6 @@ func (t *transcriptRows) syncAll() {
 		case r.gone:
 			s.gone = true
 		case r.dirFailed:
-			s.failure.directory = true
 			if t.log != nil {
 				t.log.Printf("the native transcript's directory could not be synced at %s: %v; no row of %s then settles a take", r.at, r.err, path)
 			}
