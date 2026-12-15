@@ -446,10 +446,11 @@ type runningTask struct {
 	at    int
 }
 
-// runningPlan writes the plan the owner gave the rig's root for generation 1: each of tasks, in
-// order, running at its place. Each step has the type plan.BuiltinRoles gives its role and keeps its
-// join (record.PlanStep.Together). record.NameAgents names the agents as it names a given plan's.
-// It answers the named steps of each task, by task id, in place order.
+// runningPlan writes the plan the owner gave the rig's root for generation 1 in place of the
+// default plan the root's seed wrote: each of tasks, in order, running at its place. Each step has
+// the type plan.BuiltinRoles gives its role and keeps its join (record.PlanStep.Together).
+// record.NameAgents names the agents as it names a given plan's. It answers the named steps of each
+// task, by task id, in place order.
 func (r *newsReconcileRig) runningPlan(tasks ...runningTask) map[string][]record.PlanStep {
 	r.t.Helper()
 	version := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -479,6 +480,9 @@ func (r *newsReconcileRig) runningPlan(tasks ...runningTask) map[string][]record
 			if _, _, err := r.records.EndRun(r.ctx, tx, run.Ref, ""); err != nil {
 				return err
 			}
+		}
+		if err := r.records.DeletePlan(r.ctx, tx, reconcileRoot, 1); err != nil {
+			return err
 		}
 		return r.records.PutPlan(r.ctx, tx, version, planned, steps)
 	})
