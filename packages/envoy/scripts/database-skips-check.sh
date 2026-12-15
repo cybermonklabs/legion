@@ -13,8 +13,13 @@
 #
 # Usage (the wrapper's call): database-skips-check.sh <test log> <the arguments the test ran with>...
 # TEST_TARGET, which Bazel sets, names the target, and so its package under packages/envoy.
-# database-skips.sh runs from the checkout, as the job ran it, since it lists the package with the
-# host go; the targets that run this check run outside the sandbox.
+# database-skips.sh runs from the test's runfiles, inside the sandbox or outside it alike: no target
+# that runs this check declares .bazelrc (//:.bazelrc is visible to //.github/scripts alone), so
+# `readlink -f` below names $TEST_SRCDIR/_main, the runfiles' root, and not the checkout. Its
+# `go list` of the package reads only go.work and the module files (//:go_work, the data of the go
+# tool each such target names, which also puts the declared SDK first on PATH) and the package's
+# own directory (its all_files); a missing import does not fail it. database-skips.sh itself is
+# this check's own data.
 #
 # The log holds each test's events only when rules_go's wrapper ran the test with
 # -test.v=test2json, which --config=ci asks for (.bazelrc: test:ci --test_env=GO_TEST_WRAP_TESTV=1).
