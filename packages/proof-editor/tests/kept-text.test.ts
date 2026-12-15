@@ -171,3 +171,33 @@ test("text typed concurrently by two of the entry's items at one place keeps Yjs
   expect(paragraphText(shown).toString()).toBe("aYXb");
   expect(keptEntries(rows).map((entry) => entry.runs)).toEqual([["YX"]]);
 });
+
+// A browser can keep one client's typing as many rows as it typed characters, and an entry joins
+// them all. Its time range is read without spreading every row's time into one call's arguments,
+// which a runtime refuses past its argument limit: Bun 1.4 throws RangeError between 600,000 and
+// 800,000 of them. The rows hold empty updates, so the entry's text is none.
+test("an entry of a million rows reads its time range without overflowing the call stack", () => {
+  const empty = Y.encodeStateAsUpdate(new Y.Doc());
+  const count = 1_000_000;
+  const rows: KeptRow[] = Array.from({ length: count }, (_, index) => ({
+    at: 2_000_000 - index,
+    clientId: 7,
+    deletes: undefined,
+    document: undefined,
+    key: newFormKey(ARTIFACT, 7, index + 1),
+    login: undefined,
+    parked: false,
+    seq: index + 1,
+    update: empty,
+  }));
+
+  const [entry, ...others] = keptEntries(rows);
+
+  expect(others).toHaveLength(0);
+  expect([entry?.from, entry?.to, entry?.keys.length, entry?.runs]).toEqual([
+    2_000_000 - count + 1,
+    2_000_000,
+    count,
+    [],
+  ]);
+});

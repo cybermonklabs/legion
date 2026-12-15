@@ -129,10 +129,11 @@ browser keeps those too, until you discard them.
 
 While your browser keeps such edits, the Inbox shows **Unsent edits that could not be sent**. It
 lists each document they belong to; a document that was removed reads **A removed document** when
-the edits do not name it. Each entry shows when the edits were saved and their text as
-**Position unknown**, with **Copy text** and **Discard**. **Discard** removes that entry alone,
-and is the only way an entry goes. Signing in or out removes none. A document whose page you have
-open shows the same line beside its connection.
+the edits do not name it. Each entry shows when the edits were saved and **Discard**. An entry
+whose edits typed text shows that text as **Position unknown**, with **Copy text**; an entry that
+holds only deletions or formatting changes says so, and has no text to copy. **Discard** removes
+that entry alone, and is the only way an entry goes. Signing in or out removes none. A document
+whose page you have open shows the same line beside its connection.
 
 Edits saved while you were signed in show only to you, also when Dispatch does not let you read
 their document. Edits saved by an older version of Dispatch name no person, so they show to whoever

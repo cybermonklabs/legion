@@ -202,12 +202,23 @@ function runsOf(rows: readonly KeptRow[]): string[] {
     .filter((text) => text.length > 0);
 }
 
+/** The earliest and the latest time of `rows`, read in one pass: spreading every row's time into
+ *  one call's arguments throws past the runtime's argument limit. */
+function timeRange(rows: readonly KeptRow[]): { from: number; to: number } {
+  let from = Number.POSITIVE_INFINITY;
+  let to = Number.NEGATIVE_INFINITY;
+  for (const row of rows) {
+    from = Math.min(from, row.at);
+    to = Math.max(to, row.at);
+  }
+  return { from, to };
+}
+
 /** The entries of `rows`, one for each run of one client's consecutive rows. */
 export function keptEntries(rows: readonly KeptRow[]): KeptEntry[] {
   return entriesOf(rows).map((entry) => ({
-    from: Math.min(...entry.map((row) => row.at)),
+    ...timeRange(entry),
     keys: entry.map((row) => row.key),
     runs: runsOf(entry),
-    to: Math.max(...entry.map((row) => row.at)),
   }));
 }

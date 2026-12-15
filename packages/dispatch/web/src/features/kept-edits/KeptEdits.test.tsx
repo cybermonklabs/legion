@@ -109,6 +109,34 @@ const live = (deleteCount: number): ArtifactText => ({
   version: 1,
 });
 
+// Rows of v36.7.0's form name no document, so the panel asks Dispatch for a live document's name.
+// A document Dispatch will not name, here because the read fails, settles that query with no
+// name: TanStack Query 5 counts a query function that answers undefined as a failure, so the
+// query answers null.
+test("the name query of a live document Dispatch will not name settles with no name rather than failing", async () => {
+  const artifactId = documentId();
+  written.push(artifactId);
+  await savedOldFormChanges(artifactId, serverWith("shared", 100), (browser) =>
+    typeInto(browser, " an old tab typed")
+  );
+  const getArtifact = spyOn(api, "getArtifact").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "the read failed" })
+  );
+  try {
+    const { queryClient } = renderSignedIn(
+      "alice",
+      <KeptEditsPanel answer={{ deleteCount: 0, kind: "live" }} artifactId={artifactId} />
+    );
+    const key = ["kept-edits", "name", artifactId];
+    await waitFor(() => expect(getArtifact).toHaveBeenCalled());
+    await waitFor(() => expect(queryClient.getQueryState(key)?.fetchStatus).toBe("idle"));
+    expect(queryClient.getQueryState(key)?.status).toBe("success");
+    expect(queryClient.getQueryData(key)).toBeNull();
+  } finally {
+    getArtifact.mockRestore();
+  }
+});
+
 test("a removed document's panel shows each client's run of rows as one entry of text whose place is unknown", async () => {
   const artifactId = documentId();
   await save(artifactId, alice, [" check the", " floor first"]);

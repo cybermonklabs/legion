@@ -46,12 +46,14 @@ interface KeptDocument {
   readonly name: string | undefined;
 }
 
-/** The name Dispatch gives a document that still exists, for rows that name none. */
-async function nameFromDispatch(artifactId: string): Promise<string | undefined> {
+/** The name Dispatch gives a document that still exists, for rows that name none, or null where
+ *  Dispatch will not name it: a query function that answers undefined fails its query
+ *  (TanStack Query 5). */
+async function nameFromDispatch(artifactId: string): Promise<string | null> {
   try {
     return (await api.getArtifact(artifactId)).name;
   } catch {
-    return undefined;
+    return null;
   }
 }
 
@@ -76,7 +78,9 @@ function useKeptDocuments(): { documents: readonly KeptDocument[]; loaded: boole
           }
           const name =
             recordedName(rows) ??
-            (answer.kind === "live" ? await nameFromDispatch(artifactId) : undefined);
+            (answer.kind === "live"
+              ? ((await nameFromDispatch(artifactId)) ?? undefined)
+              : undefined);
           return { answer, artifactId, name, rows };
         })
       );
