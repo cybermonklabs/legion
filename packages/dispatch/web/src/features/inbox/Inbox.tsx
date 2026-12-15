@@ -15,7 +15,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
-
 import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { ANSWERS_PATH } from "../../app-route-paths";
@@ -96,6 +95,7 @@ import {
   NO_FILTER_VALUE,
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import {
   DIALOG_SCOPE,
@@ -643,6 +643,7 @@ function AskShortRow({
   // it (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
   const question = (
     <MarkdownPreview
+      taskComments={WHOLE_TEXT}
       className={phone ? "" : "inline"}
       fullTitle
       lines={phone ? 2 : 1}

@@ -296,7 +296,7 @@ stopped() {
   [ -f "$file" ] && [ -z "$(proc_start "$(cat "$file")")" ] && echo true || echo false
 }
 
-for lane in full pull-request references; do
+for lane in full pull-request; do
   echo "case: $lane owns its store and restores all output from its own runtime"
   dir=$(fixture "$lane")
   printf 'GITHUB_RUN_ID=run-%s\nGITHUB_RUN_ATTEMPT=2\nGITHUB_JOB=shard\nRUNNER_NAME=GitHub Actions 7\nGITHUB_SHA=sha-%s\nOTHER=ignored\n' \
@@ -323,7 +323,6 @@ for lane in full pull-request references; do
   check 'keeps traces' "$(is "$(cat "$dir/outputs/test-results/trace.zip")" trace)"
   check 'removes only its private runtime' "$([ ! -d "$(cat "$dir/control/runtime")" ] && [ -d "$dir/temp" ] && echo true || echo false)"
   bucket=dispatch-e2e-files
-  [ "$lane" != references ] || bucket=dispatch-e2e-files-references
   check 'keeps its real preparation receipt' \
     "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-prepared.txt")" "$(printf 'collection=dispatch-e2e-objects\nbucket=%s' "$bucket")")"
   check 'keeps the actual final check status' \

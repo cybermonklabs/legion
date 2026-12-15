@@ -203,7 +203,7 @@ func TestTheReferencesReadListsOnlyMentionsAndDeclaredPointers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the graph out of %s: %v", decisions.refKey, err)
 	}
-	if !slices.ContainsFunc(edges, func(edge model.GraphEdge) bool {
+	if !slices.ContainsFunc(edges, func(edge Edge) bool {
 		return edge.Kind == graphstore.TupleDecidedBy && edge.Node.Kind == graphstore.KindPerson && edge.Node.ID == "alice"
 	}) {
 		var listed []string
