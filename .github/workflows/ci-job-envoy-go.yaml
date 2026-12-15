@@ -62,13 +62,22 @@ jobs:
       # One leg's failure leaves the others running, so each reports its own packages.
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4, 5]
+        leg: [1, 2, 3, 4, 5, 6, 7]
+        # Leg 5 runs cmd/dispatch's merge bot staging runtime proof alone, under a -timeout, a
+        # unit step limit and a job limit of its own; the other legs take the defaults below.
+        # why: .github/ci-notes/ci-job-envoy-go.md#why-leg-5-has-a-longer-timeout
+        include:
+          - leg: 5
+            go-timeout: 33m
+            unit-minutes: 43
+            job-minutes: 63
     # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
-    # the dump that names it: about 2 minutes of setup, then leg 3's Bun install's own 5 and its
-    # bun install's own 2, then the unit step's own timeout-minutes of 30 (its comment below says
-    # why 30), then the connections report's own 1, and the CPU record's 3 (its start's 1 and its
-    # report's 2), then the round-trip probe's 7 (5+2), within 52.
-    timeout-minutes: 52
+    # the dump that names it: about 2 minutes of setup, then legs 5 and 6's Bun install's own 5 and
+    # their bun install's own 2, then the unit step's own timeout-minutes, its -timeout and 10 for
+    # go_legs.py's listing and the builds (30 = 20 + 10, leg 5's 43 = 33 + 10), then the connections
+    # report's own 1, and the CPU record's 3 (its start's 1 and its report's 2), then the
+    # round-trip probe's 7 (5+2), within 52 (leg 5's 63).
+    timeout-minutes: ${{ matrix.job-minutes || 52 }}
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -87,7 +96,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 52 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: ${{ matrix.job-minutes || 52 }} # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -143,19 +152,19 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
-      # modelreplay remains in native leg 5.
+      # modelreplay remains in native leg 7, the rest of the module.
       - name: Install pinned Quint for model replay
-        if: matrix.leg == 5
+        if: matrix.leg == 7
         uses: ./.github/actions/install-model-tools
         with:
           java: 'false'
-      # cmd/dispatch remains in native leg 3, and its merge bot runtime proof runs the real
-      # dispatch command (packages/envoy-client/bin/dispatch.ts) under the pinned Bun.
-      # why: .github/ci-notes/ci-job-envoy-go.md#why-leg-3-installs-bun-and-the-workspace
-      - if: matrix.leg == 3
+      # cmd/dispatch runs in native legs 5 and 6, and tests of both run the real dispatch command
+      # (packages/envoy-client/bin/dispatch.ts) under the pinned Bun.
+      # why: .github/ci-notes/ci-job-envoy-go.md#why-legs-5-and-6-install-bun-and-the-workspace
+      - if: matrix.leg == 5 || matrix.leg == 6
         timeout-minutes: 5
         uses: ./.github/actions/setup-bun
-      - if: matrix.leg == 3
+      - if: matrix.leg == 5 || matrix.leg == 6
         timeout-minutes: 2
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Time round trips to the idle service and start the round-trip probe
@@ -166,10 +175,10 @@ jobs:
       # every package assigned to this leg, and the anchored skip names the rows run elsewhere.
       # why: .github/ci-notes/ci-job-envoy-go.md#what-the-unit-step-counts-and-skips
       - name: Unit test envoy Go package
-        timeout-minutes: 30
+        timeout-minutes: ${{ matrix.unit-minutes || 30 }}
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r scripts/database-skips.sh --timeout 20m --skip '^(TestABatchCutOffInFlightKeepsItsOrder|TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|TestADeletedBucketFailsAWriteWithinTheBudget|TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal|TestAProcessReportsASilentNATSCutWithinSeconds|TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce|TestAStalledListingFailsWithinTheReadTimeout|TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites|TestAStandbyTakesAFreeHoldWithNoNotification|TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce|TestAWriteIsEmbeddedOnItsNotification|TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded|TestAnOutboxThatLosesNATSReleasesThePublisher|TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther|TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown|TestEverySecretFormNamesTheSourceItUses|TestExecLearnsOfAGrantAfterAFullHold|TestExecLearnsOfTheGrantWithinASecond|TestGcloudLoginListAtItsDeadlineKillsGcloudsChild|TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline|TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild|TestGcloudSettingsReadIsBestEffort|TestGcloudThatExitsLeavingAChildTakesTheChildWithIt|TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild|TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline|TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering|TestHealthzAnswersWhilePostgresStopsAnswering|TestHoldExpiryMatchesTheDatabaseClock|TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail|TestIdentity|TestNoSecretFormAsksTheBrokerForACredential|TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds|TestOnlyOneOutboxPublishesAtATime|TestReserveTokensSharesItsBudgetAcrossConnections|TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument|TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument|TestSamplerHeapReadDelaysNoSample|TestScanPassReturnsWhenThePendingRowsFallDue|TestSettingsNameTheGoogleExchangeAudienceOnEitherStore|TestSyncDeadlineIsRecordedOnTheRow|TestTheChainSkipsAbsenceAndStopsOnABrokenSource|TestTheIdentityStepsRunOnceTheQueueFirstEmbeds|TestTheListenerReplacesAHalfOpenConnection|TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|TestTheMetadataServerIsPresentWhenItYieldsAToken|TestTheOutboxDoesNotScanWhileIdle|TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer|TestThePreviousScalarProducerResponse|TestTheWebFixtureFindsItsFilesFromAnyDirectory|TestUseCommandOutsideASessionReachesTheMachineSource|TestWebDisplayFixture|TestWithNoSourceTheRefusalNamesEverySource)$' --count-table
+          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r scripts/database-skips.sh --timeout ${{ matrix.go-timeout || '20m' }} --skip '^(TestABatchCutOffInFlightKeepsItsOrder|TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|TestADeletedBucketFailsAWriteWithinTheBudget|TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal|TestAProcessReportsASilentNATSCutWithinSeconds|TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce|TestAStalledListingFailsWithinTheReadTimeout|TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites|TestAStandbyTakesAFreeHoldWithNoNotification|TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce|TestAWriteIsEmbeddedOnItsNotification|TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded|TestAnOutboxThatLosesNATSReleasesThePublisher|TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther|TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown|TestEverySecretFormNamesTheSourceItUses|TestExecLearnsOfAGrantAfterAFullHold|TestExecLearnsOfTheGrantWithinASecond|TestGcloudLoginListAtItsDeadlineKillsGcloudsChild|TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline|TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild|TestGcloudSettingsReadIsBestEffort|TestGcloudThatExitsLeavingAChildTakesTheChildWithIt|TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild|TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline|TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering|TestHealthzAnswersWhilePostgresStopsAnswering|TestHoldExpiryMatchesTheDatabaseClock|TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail|TestIdentity|TestNoSecretFormAsksTheBrokerForACredential|TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds|TestOnlyOneOutboxPublishesAtATime|TestReserveTokensSharesItsBudgetAcrossConnections|TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument|TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument|TestSamplerHeapReadDelaysNoSample|TestScanPassReturnsWhenThePendingRowsFallDue|TestSettingsNameTheGoogleExchangeAudienceOnEitherStore|TestSyncDeadlineIsRecordedOnTheRow|TestTheChainSkipsAbsenceAndStopsOnABrokenSource|TestTheIdentityStepsRunOnceTheQueueFirstEmbeds|TestTheListenerReplacesAHalfOpenConnection|TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|TestTheMetadataServerIsPresentWhenItYieldsAToken|TestTheOutboxDoesNotScanWhileIdle|TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer|TestThePreviousScalarProducerResponse|TestTheWebFixtureFindsItsFilesFromAnyDirectory|TestUseCommandOutsideASessionReachesTheMachineSource|TestWebDisplayFixture|TestWithNoSourceTheRefusalNamesEverySource)$' --count-table
         working-directory: packages/envoy
         env:
           DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"

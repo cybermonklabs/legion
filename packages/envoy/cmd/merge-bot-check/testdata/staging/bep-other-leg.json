@@ -83,6 +83,18 @@
     },
     {
       "conclusion": "success",
+      "id": 20,
+      "name": "envoy-go-legs / envoy-go (leg 6)",
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "id": 21,
+      "name": "envoy-go-legs / envoy-go (leg 7)",
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
       "id": 10,
       "name": "envoy-go-race-docs / envoy-go-race-docs (leg 1)",
       "status": "completed"

@@ -21,6 +21,8 @@
     { "id": 7, "name": "envoy-go-legs / envoy-go (leg 3)", "status": "queued", "conclusion": "" },
     { "id": 8, "name": "envoy-go-legs / envoy-go (leg 4)", "status": "queued", "conclusion": "" },
     { "id": 9, "name": "envoy-go-legs / envoy-go (leg 5)", "status": "queued", "conclusion": "" },
+    { "id": 20, "name": "envoy-go-legs / envoy-go (leg 6)", "status": "queued", "conclusion": "" },
+    { "id": 21, "name": "envoy-go-legs / envoy-go (leg 7)", "status": "queued", "conclusion": "" },
     {
       "id": 10,
       "name": "envoy-go-race-docs / envoy-go-race-docs (leg 1)",

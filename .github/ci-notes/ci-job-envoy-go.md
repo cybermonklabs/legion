@@ -6,9 +6,10 @@ A value's own arithmetic stays beside the value.
 
 ## What the unit step counts and skips
 
-Each of the five static native legs runs the packages `.github/go-legs.yaml` gives it.
-`.github/scripts/go_legs.py` checks the current package listing and gives an unlisted package to leg 5 with a warning.
-The native command pipes those packages to `packages/envoy/scripts/database-skips.sh --timeout 20m --skip ... --count-table`.
+Each of the seven static native legs runs the packages `.github/go-legs.yaml` gives it, or one group of a package's tests.
+`.github/scripts/go_legs.py` checks the current package listing and gives an unlisted package to leg 7 with a warning.
+The native command pipes those packages to `packages/envoy/scripts/database-skips.sh --timeout 20m --skip ... --count-table`, leg 5 with its own `--timeout` ([below](#why-leg-5-has-a-longer-timeout)).
+For a leg that runs a group, go_legs.py prints the group's anchored `-run=^(<name>|...)$` before the package, and the skip counter passes it to `go test` as its `-run`.
 The skip counter runs `go test -json -count=1`, keeps its events, and holds the database broker suites
 (`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`) to run with `BROKER_TEST_DATABASE_URL` set and to skip nothing,
 except the airlock's model comparisons named in `EXPECTED_SKIPS`.
@@ -52,7 +53,7 @@ On an error it prints no test arguments, so the caller's `pipefail` and `xargs -
 
 The entry must name a job under `unlisted` whose last leg runs whole packages.
 A package in the current listing but in no placement runs in that job's last leg, after its listed packages, with a warning in every leg.
-For Envoy this is leg 5 of `envoy-go`; a new package therefore still runs before its assignment is added.
+For Envoy this is leg 7 of `envoy-go`; a new package therefore still runs before its assignment is added.
 Add, remove, rename or move its assignment in the same change as the package so its chosen leg and timing remain explicit.
 The document-service test groups have their own [native validation rules](ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated).
 
@@ -65,17 +66,29 @@ Some binaries also run tests in parallel, with a database and connection pools f
 Postgres's own background processes are not counted, and each sample counts one connection of the sampler's own.
 The loop runs in the background past its own step, until the runner ends the job.
 
-## Why leg 3 installs Bun and the workspace
+## Why legs 5 and 6 install Bun and the workspace
 
-`cmd/dispatch` runs in leg 3 (`.github/go-legs.yaml`).
-Its `TestMergeBotStagingRuntime` proves the merge bot with the real server, worker, checker and CLI, and its cases `group` and `tell` read the result through the real `dispatch` command: `dispatch merge-bot-staging` and `dispatch read` against the server the case started.
+`cmd/dispatch` runs in legs 5 and 6 (`.github/go-legs.yaml`), a group of its tests each.
+Leg 5's `TestMergeBotStagingRuntime` proves the merge bot with the real server, worker, checker and CLI, and its cases `group` and `tell` read the result through the real `dispatch` command: `dispatch merge-bot-staging` and `dispatch read` against the server the case started.
 The harness (`packages/envoy/cmd/dispatch/merge_bot_runtime_harness_test.go`, `cli`) runs `packages/envoy-client/bin/dispatch.ts` under the `bun` it finds on `PATH`, so the command, its imports and the Bun that runs it are part of what the two cases prove.
-So leg 3 installs the pinned Bun through `.github/actions/setup-bun` and the workspace's packages with `bun install --frozen-lockfile --ignore-scripts`, the install every other Go job that runs a TypeScript program takes.
-The other legs run no Bun and skip both steps; a change that moves `cmd/dispatch` to another leg moves their `if:` with it.
+Leg 6's group runs the package's other tests that start the dispatch command, or a script, under Bun: among them `deploys_e2e_test.go`, `served_addresses_e2e_test.go`, the two-build CLI cases and the standalone version readers.
+So both legs install the pinned Bun through `.github/actions/setup-bun` and the workspace's packages with `bun install --frozen-lockfile --ignore-scripts`, the install every other Go job that runs a TypeScript program takes.
+The other legs run no Bun and skip both steps; a change that moves `cmd/dispatch`, or a group of it, to another leg moves their `if:` with it.
 
 The two steps' limits follow `.github/ci-notes/dispatch-browser.md`'s rule, a step's measured maximum and 15 per cent, rounded up to whole minutes and at least 2.
 Setup-bun's maximum is 218 s, the download during the GitHub release CDN outage of 2026-11-08 that file records: 218 x 1.15 = 251 s, 5 minutes.
 `bun install`'s is the 52 s that file's census of the shard job records: 52 x 1.15 = 60 s, 2 minutes by the floor.
+
+## Why leg 5 has a longer timeout
+
+Leg 5 runs `TestMergeBotStagingRuntime` alone, group 1 of `.github/go-legs/packages/envoy/cmd/dispatch.yaml`.
+The test is not parallel (the whole-process proof runs serially under the four-CPU test budget, its comment says), and its cases run one after another.
+Whole, in the old leg 3, the package reached the unit legs' 20-minute `-timeout` inside this test's `land` case, and every later case and the package's parallel tests then failed or never finished (run 49515991473, job 152444419686).
+In ten build Jobs at slice 3's heads (INFRA-7964), the test alone took 1,405 to 1,676 s.
+Its `-timeout` follows the same rule as the Bun steps above: 1,676 x 1.15 = 1,927 s, 33 minutes.
+The unit step's limit is that `-timeout` and the 10 minutes every leg gives go_legs.py's listing and the builds, 43, and the job's is 63, by the sum beside the job's `timeout-minutes`.
+The other legs keep the 20-minute `-timeout`, the 30-minute step and the 52-minute job, so a hung test there still prints its dump as soon as before.
+The matrix's `include` sets leg 5's three values, and each of the three places reads its leg's value or the default.
 
 ## What the backend count counts
 

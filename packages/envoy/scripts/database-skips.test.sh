@@ -44,7 +44,12 @@
 #      API package passes with the lines of the tests the pattern leaves out unheld, a line whose
 #      test the pattern takes and the report lacks reads UNKNOWN and is the one named, a skip
 #      outside the table is still counted, a pattern that is no list of whole test names is
-#      refused, a name with a non-ASCII letter is taken, and either is refused without --report;
+#      refused, a name with a non-ASCII letter is taken, and -skip= is refused without --report;
+#      -run= in a run of its own, as a native leg that runs one group of a package's tests passes
+#      it (.github/scripts/go_legs.py): a failure planted in internal/fold that the pattern leaves
+#      out does not run and the run passes, the same failure named by the pattern fails the
+#      counter, which prints it, and a run of the API package whose pattern names none of the tests
+#      EXPECTED_SKIPS lists for it holds none of those lines and passes;
 #      and database-skips-targets.py, over test logs laid out as the legs upload them and a
 #      stand-in Bazel answering each target's args, passes when each target's report holds its own
 #      expected skips, reading -test.run and -test.skip as two words or as flag=value, and fails,
@@ -530,7 +535,7 @@ count table-bare bash "$COUNTER" --count-table
 judge "$([ "$(code table-bare)" = 1 ] && said table-bare 'needs a PACKAGE' && echo 0 || echo 1)" \
   "control 6: --count-table with no package is refused" "$(seen table-bare)"
 
-echo "database-skips.test.sh: control 7, -run= and -skip= beside --report" >&2
+echo "database-skips.test.sh: control 7, -run= and -skip= beside --report, and -run= in a run of its own" >&2
 # Beside --report, the pattern is the selection of the run that wrote the report, a Bazel target's
 # -test.run or -test.skip, so no line is held to the package's test list and nothing is compiled.
 # Each report holds the anchor, which passes, and the one expected skip it keeps,
@@ -574,11 +579,32 @@ count target-unicode bash "$COUNTER" --report "$WORK/target.json" \
 judge "$([ "$(code target-unicode)" = 0 ] && ! said target-unicode 'usage:' && grep -qxF 'database_skips=0' "$WORK/target-unicode.out" &&
   echo 0 || echo 1)" \
   "control 7: a -run= name holding a non-ASCII letter is taken, as a test group takes it" "$(seen target-unicode)"
-for flag in "-run=^($API_ANCHOR)\$" "-skip=^($API_ANCHOR)\$"; do
-  count own-run bash "$COUNTER" "$flag" ./internal/dispatch/api/
-  judge "$([ "$(code own-run)" = 1 ] && said own-run 'so they are refused without --report' && echo 0 || echo 1)" \
-    "control 7: ${flag%%=*}= is refused without --report, before any test runs" "$(seen own-run)"
-done
+count own-skip bash "$COUNTER" "-skip=^($API_ANCHOR)\$" ./internal/dispatch/api/
+judge "$([ "$(code own-skip)" = 1 ] && said own-skip 'so it is refused without --report' && echo 0 || echo 1)" \
+  "control 7: -skip= is refused without --report, before any test runs" "$(seen own-skip)"
+# In a run of its own, -run= is go test's -run, as go_legs.py prints it for a group leg (envoy-go's
+# legs 5 and 6 run cmd/dispatch's two groups through this counter), and it narrows the table's
+# lines as beside --report.
+fold_tests="$(cd "$ENVOY" && go test -list . ./internal/fold/)"
+fold_run="-run=^($(grep -m 1 -E '^Test' <<<"$fold_tests"))\$"
+count own-run-left env GOFLAGS="$GOFLAGS_EXEC -overlay=$WORK/fold-fail.overlay" bash "$COUNTER" \
+  --count-table "$fold_run" ./internal/fold/
+judge "$([ "$(code own-run-left)" = 0 ] && grep -qxF 'database_skips=NONE' "$WORK/own-run-left.out" &&
+  grep -qxF 'go_test_exit=0' "$WORK/own-run-left.out" && ! said own-run-left TestPlantedFail && echo 0 || echo 1)" \
+  "control 7: in a run of its own, a failure planted where -run= does not name it does not run, and the run passes" \
+  "$(seen own-run-left)"
+count own-run-named env GOFLAGS="$GOFLAGS_EXEC -overlay=$WORK/fold-fail.overlay" bash "$COUNTER" \
+  --count-table "-run=^(TestPlantedFail)\$" ./internal/fold/
+judge "$([ "$(code own-run-named)" = 1 ] && grep -qE '^go_test_exit=[1-9]' "$WORK/own-run-named.out" &&
+  said own-run-named "FAIL $fold TestPlantedFail" && echo 0 || echo 1)" \
+  "control 7: in a run of its own, the planted failure -run= names runs and fails the counter, which prints it" \
+  "$(seen own-run-named)" "$(tr '\n' '|' <"$WORK/own-run-named.err")"
+count own-run-api env GOFLAGS="$GOFLAGS_EXEC" bash "$COUNTER" --var DISPATCH_TEST_DATABASE_URL \
+  "-run=^($API_ANCHOR)\$" ./internal/dispatch/api/
+judge "$([ "$(code own-run-api)" = 0 ] && grep -qxF 'database_skips=0' "$WORK/own-run-api.out" &&
+  grep -qxF 'go_test_exit=0' "$WORK/own-run-api.out" && echo 0 || echo 1)" \
+  "control 7: in a run of its own, -run= holds no line whose test it does not name, and the run passes" \
+  "$(seen own-run-api)"
 # database-skips-targets.py, as envoy-go-race-api's skips job runs it over the legs' logs: each
 # target's report read with that target's own -test.run or -test.skip, which a stand-in Bazel
 # answers from the args below, in both shapes a target writes them (two words, and flag=value).

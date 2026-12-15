@@ -1,4 +1,4 @@
-# Native package and test-group assignments retained for envoy-go's five unit legs and the
+# Native package and test-group assignments retained for envoy-go's seven unit legs and the
 # document service's three race legs. Other jobs' entries document the original partition that
 # go_legs.py validates; their current execution is declared in their workflows.
 # ci-ok reads every native leg through the caller's result.
@@ -26,13 +26,14 @@ packages/envoy:
   # envoy-go (.github/workflows/ci-job-envoy-go.yaml, job envoy-go-legs): plain, through
   # packages/envoy/scripts/database-skips.sh, which counts the skips of the broker's packages among
   # a leg's packages; every package of the module but the race lane's, the text checks, the
-  # integration suite and envoy-go-build's. Every native call runs all five legs:
-  # legs 1-2 the broker, 3-4 Dispatch, 5 the rest. Each leg lists its
+  # integration suite and envoy-go-build's. Every native call runs all seven legs:
+  # legs 1-2 the broker, 3-4 Dispatch, 5-6 cmd/dispatch, 7 the rest. Each leg lists its
   # longest package first. The times beside the packages are each package's `Elapsed` in throwaway
   # run 45676312472 (2026-11-25, main at 7102278681e2), which ran these legs, each on an
-  # ubuntu-24.04-arm runner of its own with this job's setup (unit legs 1-5: jobs 139424681543,
-  # 139424681329, 139424680750, 139424681174, 139424681322; race legs 3-5: 139424681558,
-  # 139424681328, 139424681325, and cmd/listener alone, which legs 1-2 split, 139424681394).
+  # ubuntu-24.04-arm runner of its own with this job's setup (unit legs 1-5, whose leg 5 is leg 7
+  # here: jobs 139424681543, 139424681329, 139424680750, 139424681174, 139424681322; race legs
+  # 3-5: 139424681558, 139424681328, 139424681325, and cmd/listener alone, which legs 1-2 split,
+  # 139424681394).
   # Rebalance from the times the legs' own runs print,
   # `pass <package> <seconds>s` in the unit legs and `ok <package> <seconds>s` in the race legs.
   envoy-go:
@@ -120,12 +121,9 @@ packages/envoy:
       - internal/ciphertoken/ciphertokentest
       - internal/holdrecord/holdrecordtest
       - internal/cipher/api/unreadablekeysettest
-    # Dispatch's commands and the lighter half of its packages. cmd/dispatch's merge bot runtime
-    # proof runs the dispatch command under Bun, which this leg alone installs
-    # (.github/ci-notes/ci-job-envoy-go.md#why-leg-3-installs-bun-and-the-workspace).
+    # Dispatch's other commands and the lighter half of its packages.
     3:
       - internal/dispatch/legion                # 28 s (run 46168591394, its tests beside each other on the module's clock)
-      - cmd/dispatch                            # 316 s
       - internal/dispatch/specform              # 84 s (a dev box's run, not CI's)
       - cmd/dispatch-seed                       # 83 s
       - internal/dispatch/duty                  # 31 s
@@ -217,9 +215,21 @@ packages/envoy:
       - internal/dispatch/pmdoc/pmdoctest/crafted
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
+    # cmd/dispatch, in two legs, a group of its tests each
+    # (.github/go-legs/packages/envoy/cmd/dispatch.yaml): the merge bot's staging runtime proof,
+    # which runs alone and serially, and the package's other tests. Whole, in leg 3, the package
+    # reached its 20-minute -timeout in that proof (run 49515991473, job 152444419686).
+    # Both legs install Bun, which tests of both groups run the dispatch command under
+    # (.github/ci-notes/ci-job-envoy-go.md#why-legs-5-and-6-install-bun-and-the-workspace), and
+    # leg 5's -timeout is its own
+    # (.github/ci-notes/ci-job-envoy-go.md#why-leg-5-has-a-longer-timeout).
+    5:
+      - cmd/dispatch: 1                         # 1,676 s modelled: TestMergeBotStagingRuntime, the longest of ten build Jobs
+    6:
+      - cmd/dispatch: 2                         # 632 s modelled: the other 325 tests
     # Everything else: the NATS rig, the migrations both stores apply, the Postgres helpers, the
     # load test and the small packages.
-    5:
+    7:
       - internal/testnats                       # 142 s
       - internal/pgmigrate                      # 84 s
       - internal/dispatch/legionfacts           # 50 s (run 47345337242)

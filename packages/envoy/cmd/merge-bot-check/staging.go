@@ -200,7 +200,7 @@ func checkStaging(r *stagingRecord, o options) result {
 		"targets": true, "pr-title (staging)": true,
 		"private-names (staging)": true, "ci-ok (staging)": true,
 	}
-	for i := 1; i <= 5; i++ {
+	for i := 1; i <= 7; i++ {
 		required[fmt.Sprintf("envoy-go-legs / envoy-go (leg %d)", i)] = true
 	}
 	for i := 1; i <= 3; i++ {
