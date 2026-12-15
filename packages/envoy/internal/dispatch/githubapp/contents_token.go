@@ -32,9 +32,32 @@ var ErrNoChecksWrite = errors.New("the installation lacks Checks: write")
 // ErrNoContentsWrite means the installation has not granted Contents write.
 var ErrNoContentsWrite = errors.New("the installation lacks Contents: write")
 
+// ErrNoWorkflowsWrite means the installation has not granted Workflows write.
+var ErrNoWorkflowsWrite = errors.New("the installation lacks Workflows: write")
+
 // RepositoryContentsWriteToken is the repository-scoped staging writer's token.
 func (c *Client) RepositoryContentsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
 	return c.repositoryScopedToken(ctx, owner, repo, "contents", "write", func(int64) error { return ErrNoContentsWrite })
+}
+
+// RepositoryWorkflowsWriteToken is the staging writer's token for a push that adds, changes or
+// removes a file under .github/workflows/, which GitHub refuses an App's token without Workflows
+// write: Contents write and Workflows write on one repository.
+func (c *Client) RepositoryWorkflowsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
+	id, err := c.RepositoryInstallation(ctx, owner, repo)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	token, expires, err := c.installationScopedPermissionsToken(ctx, id, owner, repo, map[string]string{"contents": "write", "workflows": "write"}, func(permission string) error {
+		if permission == "contents" {
+			return ErrNoContentsWrite
+		}
+		return ErrNoWorkflowsWrite
+	})
+	if err != nil {
+		return "", time.Time{}, &ScopedMintError{InstallationID: id, Err: err}
+	}
+	return token, expires, nil
 }
 
 // RepositoryContentsToken mints a token restricted to one repository and Contents read.

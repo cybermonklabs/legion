@@ -180,11 +180,14 @@ type StagingBuilder interface {
 }
 
 // StagingTokens mints the tokens a staging needs for one repository: ContentsWriteToken for what
-// the conflict worker pushes, a token of the App the bot writes as, whose push starts the
-// staging's CI, as ci.yaml runs on a push of the bot's branches; and FetchToken for a fetch that
-// writes nothing, a contents-read token of Dispatch's own App.
+// the conflict worker pushes, and WorkflowsWriteToken, which holds Workflows write beside it, for
+// a staging push that adds, changes or removes a file under .github/workflows/, both tokens of the
+// App the bot writes as, whose push starts the staging's CI, as ci.yaml runs on a push of the
+// bot's branches; and FetchToken for a fetch that writes nothing, a contents-read token of
+// Dispatch's own App.
 type StagingTokens interface {
 	ContentsWriteToken(ctx context.Context, repo string) (string, error)
+	WorkflowsWriteToken(ctx context.Context, repo string) (string, error)
 	FetchToken(ctx context.Context, repo string) (string, error)
 }
 

@@ -162,6 +162,9 @@ func (w *treeWrites) ContentsWriteToken(context.Context, string) (string, error)
 func (w *treeWrites) FetchToken(context.Context, string) (string, error) {
 	return "contents-read", nil
 }
+func (w *treeWrites) WorkflowsWriteToken(context.Context, string) (string, error) {
+	return "workflows-write", nil
+}
 
 type treeHarness struct {
 	t    *testing.T

@@ -51,7 +51,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   check runs, the tree check's CI dispatches and cancels, and the queue entries and removals. Each
   write mints a token of that App that names one repository and holds only the permission the
   write needs: Checks write, Actions write, Contents write, or Contents write with Pull requests
-  write for a queue write. The App needs those writes granted on each repository the bot lands in.
+  write for a queue write, and Contents write with Workflows write for a staging push of a
+  workflow change ("Exact groups and staging refs", below). The App needs those writes granted on
+  each repository the bot lands in.
   The bot's reads stay on Dispatch's own App and take the bot's own check runs and queue events to
   be the bot App's. The staging worker fetches with the push token too. With none of the three set,
   the bot writes as Dispatch's own App. A ruleset that requires `merge-bot` from one App passes only
@@ -160,7 +162,12 @@ using that lower head as the merge base.
 
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
-rows. The ref is `automation/merge-bot/<lowercase UUIDv7>/<positive push number>`. On a send, the
+rows. A push whose staging has a member that adds, changes or removes a file under
+`.github/workflows/`, as its pull request's file list says, uses a token that holds Workflows
+write beside Contents write, since GitHub refuses an App's push of such a change without it; a
+file list GitHub cut short counts as such a change. So the staged run tests a workflow change by
+running it, as GitHub's own merge groups do. The ref is
+`automation/merge-bot/<lowercase UUIDv7>/<positive push number>`. On a send, the
 worker rebuilds the chain and refuses to push if it no longer matches the persisted staging SHA.
 Its create-only push accepts a retry only when the remote ref already points at that exact SHA.
 The worker does not consult the CI workflow-dispatch journal to recover a staging push.

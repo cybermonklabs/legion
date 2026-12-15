@@ -123,14 +123,19 @@ func (boot *bootConfig) mergeBotWriter(gitHub *githubapp.Client, limits githubap
 
 // mergeBotTokens mints the staging's tokens: through writer, the merge bot's writer, the
 // contents-write token the conflict worker pushes and deletes the staging refs with, and fetches
-// with beside the push; through reader, Dispatch's own App client, the contents-read token of a
-// fetch that writes nothing (the person-order coverage check).
+// with beside the push, and its twin with Workflows write for a push of a workflow change;
+// through reader, Dispatch's own App client, the contents-read token of a fetch that writes
+// nothing (the person-order coverage check).
 type mergeBotTokens struct {
 	writer, reader *githubapp.Client
 }
 
 func (t mergeBotTokens) ContentsWriteToken(ctx context.Context, repo string) (string, error) {
 	return repositoryToken(ctx, repo, t.writer.RepositoryContentsWriteToken)
+}
+
+func (t mergeBotTokens) WorkflowsWriteToken(ctx context.Context, repo string) (string, error) {
+	return repositoryToken(ctx, repo, t.writer.RepositoryWorkflowsWriteToken)
 }
 
 func (t mergeBotTokens) FetchToken(ctx context.Context, repo string) (string, error) {

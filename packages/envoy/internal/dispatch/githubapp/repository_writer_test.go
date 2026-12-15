@@ -24,7 +24,7 @@ const (
 func (f *cancelGitHub) addWriterApp() {
 	f.change(func(f *cancelGitHub) {
 		f.installations[writerTestClientID] = writerTestInstallation
-		f.grants[writerTestClientID] = map[string]string{"actions": "write", "checks": "write", "contents": "write", "pull_requests": "write", "metadata": "read"}
+		f.grants[writerTestClientID] = map[string]string{"actions": "write", "checks": "write", "contents": "write", "pull_requests": "write", "workflows": "write", "metadata": "read"}
 	})
 }
 
@@ -49,6 +49,7 @@ func TestARepositoryWriterMintsEachTokenForOneRepositoryByName(t *testing.T) {
 			{"checks", `{"permissions":{"checks":"write"},"repositories":["web"]}`, c.RepositoryChecksToken},
 			{"contents", `{"permissions":{"contents":"write"},"repositories":["web"]}`, c.RepositoryContentsWriteToken},
 			{"queue", `{"permissions":{"contents":"write","pull_requests":"write"},"repositories":["web"]}`, c.RepositoryQueueToken},
+			{"workflows", `{"permissions":{"contents":"write","workflows":"write"},"repositories":["web"]}`, c.RepositoryWorkflowsWriteToken},
 		}
 	}
 	app := func(t *testing.T) *auth.AppConfig {
@@ -118,6 +119,32 @@ func TestARepositoryWriterMintsEachTokenForOneRepositoryByName(t *testing.T) {
 			t.Errorf("the ordinary client named a repository by its name in %q, so the bodies above could not fail", got)
 		}
 	})
+}
+
+// A staging push token of a workflow change needs Workflows write beside Contents write. An
+// installation whose grant lacks either is refused with the permission it lacks, and no mint is
+// sent.
+func TestAWorkflowsWriteTokenNeedsBothGrants(t *testing.T) {
+	t.Parallel()
+	for lacked, want := range map[string]error{"workflows": ErrNoWorkflowsWrite, "contents": ErrNoContentsWrite} {
+		t.Run(lacked, func(t *testing.T) {
+			t.Parallel()
+			fake := startCancelGitHub(t)
+			fake.addWriterApp()
+			fake.change(func(f *cancelGitHub) { f.grants[writerTestClientID][lacked] = "read" })
+			_, pemText := testKeyPEM(t)
+			writer, err := NewRepositoryWriter(&auth.AppConfig{ID: writerTestAppID, ClientID: writerTestClientID, PEM: pemText}, fake.server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := writer.RepositoryWorkflowsWriteToken(t.Context(), "acme", "web"); !errors.Is(err, want) {
+				t.Errorf("a grant without %s write: %v, want %v", lacked, err, want)
+			}
+			if got := fake.mintBodies(); len(got) != 0 {
+				t.Errorf("a grant without %s write sent mints %q, want none", lacked, got)
+			}
+		})
+	}
 }
 
 // A repository writer's mint names its repository, and GitHub's answer to such a mint lists it, so

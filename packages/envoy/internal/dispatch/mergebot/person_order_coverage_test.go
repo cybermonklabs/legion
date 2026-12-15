@@ -28,7 +28,10 @@ func (p orderProof) ForwardMerges(_ context.Context, req conflicts.ForwardMergeR
 type orderTokens struct{}
 
 func (orderTokens) ContentsWriteToken(context.Context, string) (string, error) { return "write", nil }
-func (orderTokens) FetchToken(context.Context, string) (string, error)         { return "read", nil }
+func (orderTokens) WorkflowsWriteToken(context.Context, string) (string, error) {
+	return "workflows", nil
+}
+func (orderTokens) FetchToken(context.Context, string) (string, error) { return "read", nil }
 
 // The coverage check only fetches, so the worker fetches with the read token (FetchToken), never a
 // write token of the App the bot writes as.

@@ -219,15 +219,25 @@ func sameStagingMembers(a, b []Member) bool {
 	return slices.EqualFunc(a, b, func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head })
 }
 
-// stagingRequest is s's build request under a fresh contents-write token, or
-// not ok after a logged token refusal or an unresolved lower-layer head.
-func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool) {
-	token, err := b.Tokens.ContentsWriteToken(ctx, s.Repo)
+// workflowsPath is the directory GitHub lets an App push a file into, or change or remove one
+// in, only with a token that holds Workflows write.
+const workflowsPath = ".github/workflows/"
+
+// stagingRequest is s's build request, or its push request where push, under a fresh
+// contents-write token, or not ok after a logged token refusal or an unresolved lower-layer head.
+// A push request's token holds Workflows write too where a member may touch a workflow file
+// (stagingChangesWorkflows): GitHub refuses the push of such a merge without it.
+func (b *Bot) stagingRequest(ctx context.Context, s Staging, push bool, cache *causeCache) (conflicts.StageRequest, bool) {
+	mint := b.Tokens.ContentsWriteToken
+	if push && b.stagingChangesWorkflows(ctx, s, cache) {
+		mint = b.Tokens.WorkflowsWriteToken
+	}
+	token, err := mint(ctx, s.Repo)
 	if err != nil {
 		b.logTokenRefusal(s.Repo, "Contents: write", err)
 		return conflicts.StageRequest{}, false
 	}
-	req := conflicts.StageRequest{Repo: s.Repo, Token: token, Base: s.BaseSHA, Members: make([]conflicts.StageMember, 0, len(s.Members))}
+	req := conflicts.StageRequest{Repo: s.Repo, Token: token, Base: s.BaseSHA, Push: push, Members: make([]conflicts.StageMember, 0, len(s.Members))}
 	for _, m := range s.Members {
 		below := ""
 		if m.Lower != 0 {
@@ -242,6 +252,34 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
 		req.Members = append(req.Members, conflicts.StageMember{Number: m.Number, Head: m.Head, Below: below})
 	}
 	return req, true
+}
+
+// stagingChangesWorkflows is whether a member of s may add, change or remove a file under
+// workflowsPath, as its pull request's file list says (StagingReads.Changes), read once a step per
+// head through cache. A list cut short (MemberChange.Truncated) cannot show that it holds no such
+// file, and neither can a list GitHub did not answer, which is logged and read again by the next
+// request, so each counts as one: the push goes on with Workflows write rather than wait on a read.
+func (b *Bot) stagingChangesWorkflows(ctx context.Context, s Staging, cache *causeCache) bool {
+	if cache.changes == nil {
+		cache.changes = map[headKey]MemberChange{}
+	}
+	for _, m := range s.Members {
+		head := headKey{m.Number, m.Head}
+		change, held := cache.changes[head]
+		if !held {
+			var err error
+			if change, err = b.StagingGitHub.Changes(ctx, s.Repo, m.Number, m.Head); err != nil {
+				b.log().WarnContext(ctx, "dispatch: merge bot: staging push could not read a member's changes; it asks for Workflows write",
+					"repo", s.Repo, "staging", s.ID, "number", m.Number, "error", err)
+				return true
+			}
+			cache.changes[head] = change
+		}
+		if change.Truncated || slices.ContainsFunc(slices.Concat(change.Files, change.Removed), func(path string) bool { return strings.HasPrefix(path, workflowsPath) }) {
+			return true
+		}
+	}
+	return false
 }
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	mode := b.Modes.Of(s.Repo)
@@ -275,7 +313,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return b.endStaging(ctx, s, n, run, StagingNotReady, nil, nil)
 	}
 	if s.SHA == "" {
-		req, ok := b.stagingRequest(ctx, s)
+		req, ok := b.stagingRequest(ctx, s, false, cache)
 		if !ok {
 			return false, nil
 		}
@@ -293,11 +331,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	}
 	push := s.Pushes[len(s.Pushes)-1]
 	if push.SentAt.IsZero() {
-		req, ok := b.stagingRequest(ctx, s)
+		req, ok := b.stagingRequest(ctx, s, true, cache)
 		if !ok {
 			return false, nil
 		}
-		req.Push = true
 		req.Ref = push.Ref
 		req.ExpectSHA = s.SHA
 		answer, err := b.Builder.Stage(ctx, req)

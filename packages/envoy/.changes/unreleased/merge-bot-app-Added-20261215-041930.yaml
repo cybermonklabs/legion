@@ -9,7 +9,11 @@ body: |-
   names one repository by its name and holds only that write's permission, and
   the App mints no installation-wide token. The bot's reads, the merge window and
   every other part of Dispatch stay on the `DISPATCH_APP_*` App; the bot's reads
-  take its own check runs and queue events to be its App's. Unset, the bot writes
+  take its own check runs and queue events to be its App's. A staging push whose
+  member adds, changes or removes a file under `.github/workflows/`, or whose
+  member's file list GitHub cut short, asks for Workflows write beside Contents
+  write, since GitHub refuses such a push without it; an App without that grant
+  logs the refusal and stages no workflow change. Unset, the bot writes
   as the `DISPATCH_APP_*` App, as before. The `dispatch: merge window on` line
   names the App the bot writes as in `merge_bot_app_id` (0 where the bot writes
   as the `DISPATCH_APP_*` App and `DISPATCH_APP_ID` is unset). A setting given in

@@ -47,6 +47,12 @@ func (w *modeWritePaths) ContentsWriteToken(context.Context, string) (string, er
 	w.tokens++
 	return "test-scoped-token", nil
 }
+func (w *modeWritePaths) WorkflowsWriteToken(context.Context, string) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.tokens++
+	return "test-scoped-workflows-token", nil
+}
 func (w *modeWritePaths) FetchToken(context.Context, string) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -196,6 +202,8 @@ func TestMergeBotStageWritesOnlyStagingRefs(t *testing.T) {
 	database := storetest.Open(t)
 	seedModeStagings(t, database.Pool)
 	g, client := newRecordingGitHub(t)
+	// The push reads its member's change, to know whether its token needs Workflows write.
+	g.pull(1, time.Time{}, "a/a.go")
 	paths := &modeWritePaths{}
 	records := mergebotstore.New(database.Pool)
 	reads := mergebotgithub.New(client)

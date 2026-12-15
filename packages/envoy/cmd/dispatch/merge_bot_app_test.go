@@ -162,7 +162,7 @@ func (g *botAppGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		githubtest.Unexpected(g.t, w, r)
 		return
 	}
-	grant := map[string]string{"actions": "write", "checks": "write", "contents": "write", "pull_requests": "write", "metadata": "read"}
+	grant := map[string]string{"actions": "write", "checks": "write", "contents": "write", "pull_requests": "write", "workflows": "write", "metadata": "read"}
 	installation := "/app/installations/" + strconv.FormatInt(app.installation, 10)
 	repoPath := "/repos/" + botAppRepo
 	encode := func(status int, value any) {
@@ -264,11 +264,12 @@ func (g *botAppGitHub) graphQL(w http.ResponseWriter, body []byte) {
 }
 
 // botWrite is one GitHub write of the merge bot: what it is, the request that makes it, a route and
-// text its body holds ("" route for the staging worker's token, which the worker sends), and the
-// exact permissions its token must hold.
+// text its body holds, and the exact permissions its token must hold. A push the staging worker
+// sends has no route here: minted is the token driveMergeBot minted for it.
 type botWrite struct {
 	name, route, body string
 	permissions       map[string]string
+	minted            func(botDrive) string
 }
 
 // madeBy is whether r is a request of the write. A queue write's body is a GraphQL mutation; the
@@ -279,20 +280,22 @@ func (w botWrite) madeBy(r botAppRequest) bool {
 
 // botWrites is every GitHub write of the merge bot.
 var botWrites = []botWrite{
-	{"the merge-bot check run's post", "POST /repos/acme/widgets/check-runs", "", map[string]string{"checks": "write"}},
-	{"the merge-bot check run's completion", "PATCH /repos/acme/widgets/check-runs/501", "", map[string]string{"checks": "write"}},
-	{"the queue entry and removal", "POST /graphql", "mutation(", map[string]string{"contents": "write", "pull_requests": "write"}},
-	{"the staging push", "", "", map[string]string{"contents": "write"}},
+	{"the merge-bot check run's post", "POST /repos/acme/widgets/check-runs", "", map[string]string{"checks": "write"}, nil},
+	{"the merge-bot check run's completion", "PATCH /repos/acme/widgets/check-runs/501", "", map[string]string{"checks": "write"}, nil},
+	{"the queue entry and removal", "POST /graphql", "mutation(", map[string]string{"contents": "write", "pull_requests": "write"}, nil},
+	{"the staging push", "", "", map[string]string{"contents": "write"}, func(d botDrive) string { return d.pushToken }},
+	{"the staging push of a workflow change", "", "", map[string]string{"contents": "write", "workflows": "write"}, func(d botDrive) string { return d.workflowsToken }},
 }
 
-// botDrive is what driving the bot answered: the staging worker's push token and the token of a
-// fetch that writes nothing, the check runs the tree-check read takes for the bot's own, and the
-// queue timeline's state.
+// botDrive is what driving the bot answered: the staging worker's push tokens, of a push and of a
+// push of a workflow change, and the token of a fetch that writes nothing, the check runs the
+// tree-check read takes for the bot's own, and the queue timeline's state.
 type botDrive struct {
-	pushToken  string
-	fetchToken string
-	ownChecks  []int64
-	queued     string
+	pushToken      string
+	workflowsToken string
+	fetchToken     string
+	ownChecks      []int64
+	queued         string
 }
 
 // driveMergeBot makes every GitHub write of bot through the fields it makes them through, and the
@@ -321,6 +324,8 @@ func driveMergeBot(t *testing.T, bot *mergebot.Bot) botDrive {
 	var drive botDrive
 	drive.pushToken, err = bot.Tokens.ContentsWriteToken(ctx, botAppRepo)
 	must("mint the staging push token", err)
+	drive.workflowsToken, err = bot.Tokens.WorkflowsWriteToken(ctx, botAppRepo)
+	must("mint the staging push token of a workflow change", err)
 	drive.fetchToken, err = bot.Tokens.FetchToken(ctx, botAppRepo)
 	must("mint the person-order fetch token", err)
 	_, err = bot.StagingGitHub.EventRuns(ctx, botAppRepo, botAppHead, mergebot.StagingRunEvent)
@@ -336,11 +341,11 @@ func driveMergeBot(t *testing.T, bot *mergebot.Bot) botDrive {
 	return drive
 }
 
-// misrouted is each write of botWrites that some request of it, or the staging token, did not make
-// with a token of app with exactly that write's permissions on acme/widgets alone: named by its
-// name where byName, as a repository writer names it, and by name or by ID otherwise, as Dispatch's
-// own App client names it by the ID it reads first.
-func misrouted(requests []botAppRequest, tokens map[string]botAppToken, pushToken, app string, byName bool) []string {
+// misrouted is each write of botWrites that some request of it, or the token minted for it, did
+// not make with a token of app with exactly that write's permissions on acme/widgets alone: named
+// by its name where byName, as a repository writer names it, and by name or by ID otherwise, as
+// Dispatch's own App client names it by the ID it reads first.
+func misrouted(requests []botAppRequest, tokens map[string]botAppToken, drive botDrive, app string, byName bool) []string {
 	exact := func(token botAppToken, permissions map[string]string) bool {
 		scoped := token.scoped()
 		if byName {
@@ -350,8 +355,8 @@ func misrouted(requests []botAppRequest, tokens map[string]botAppToken, pushToke
 	}
 	var faults []string
 	for _, write := range botWrites {
-		if write.route == "" {
-			if !exact(tokens[pushToken], write.permissions) {
+		if write.minted != nil {
+			if !exact(tokens[write.minted(drive)], write.permissions) {
 				faults = append(faults, write.name)
 			}
 			continue
@@ -436,7 +441,7 @@ func TestEveryMergeBotWriteGoesThroughItsOwnApp(t *testing.T) {
 			plant: func(bot *mergebot.Bot, dispatch, _ *githubapp.Client) {
 				bot.Tokens = mergeBotTokens{writer: dispatch, reader: dispatch}
 			},
-			faults: []string{"the staging push"}},
+			faults: []string{"the staging push", "the staging push of a workflow change"}},
 		{name: "planted: the fetch token on the merge bot's App",
 			plant: func(bot *mergebot.Bot, _, writer *githubapp.Client) {
 				bot.Tokens = mergeBotTokens{writer: writer, reader: writer}
@@ -487,7 +492,7 @@ func TestEveryMergeBotWriteGoesThroughItsOwnApp(t *testing.T) {
 			}
 
 			if row.unset {
-				if faults := misrouted(requests, tokens, drive.pushToken, fake.dispatch.name, false); len(faults) != 0 {
+				if faults := misrouted(requests, tokens, drive, fake.dispatch.name, false); len(faults) != 0 {
 					t.Errorf("with no setting, writes not made as Dispatch's own App as before: %q", faults)
 				}
 				if slices.ContainsFunc(requests, func(r botAppRequest) bool { return r.app == fake.bot.name }) {
@@ -498,7 +503,7 @@ func TestEveryMergeBotWriteGoesThroughItsOwnApp(t *testing.T) {
 				}
 				return
 			}
-			if faults := misrouted(requests, tokens, drive.pushToken, fake.bot.name, true); !slices.Equal(faults, row.faults) {
+			if faults := misrouted(requests, tokens, drive, fake.bot.name, true); !slices.Equal(faults, row.faults) {
 				t.Errorf("misrouted writes %q, want %q; requests:\n%v", faults, row.faults, requests)
 			}
 			if faults := strayed(requests, tokens, fake.bot.name); len(faults) != 0 {

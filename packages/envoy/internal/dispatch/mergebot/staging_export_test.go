@@ -119,6 +119,9 @@ type stagingRequestTestTokens struct{}
 func (stagingRequestTestTokens) ContentsWriteToken(context.Context, string) (string, error) {
 	return "contents-write", nil
 }
+func (stagingRequestTestTokens) WorkflowsWriteToken(context.Context, string) (string, error) {
+	return "workflows-write", nil
+}
 func (stagingRequestTestTokens) FetchToken(context.Context, string) (string, error) {
 	return "contents-read", nil
 }
@@ -138,7 +141,7 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := Bot{Tokens: stagingRequestTestTokens{}}
-			request, ok := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: tc.members})
+			request, ok := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: tc.members}, false, &causeCache{})
 			if ok != tc.ok {
 				t.Fatalf("staging request accepted=%t, want %t: %+v", ok, tc.ok, request)
 			}
@@ -149,6 +152,71 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 				}
 				if !reflect.DeepEqual(below, tc.below) {
 					t.Fatalf("lower heads=%v, want %v", below, tc.below)
+				}
+			}
+		})
+	}
+}
+
+// stagingChangeReads answers each member's change from changes, or err, and counts the reads.
+type stagingChangeReads struct {
+	StagingReads
+	changes map[int]MemberChange
+	err     error
+	reads   int
+}
+
+func (r *stagingChangeReads) Changes(_ context.Context, _ string, number int, _ string) (MemberChange, error) {
+	r.reads++
+	return r.changes[number], r.err
+}
+
+// GitHub refuses an App's push that adds, changes or removes a file under .github/workflows/
+// unless its token holds Workflows write. So a staging push's token asks for it exactly when a
+// member's pull request touches such a file, or lists its files cut short or not at all, which
+// cannot show it does not; a build, which pushes nothing, never asks for it and reads no member's
+// change. The two requests of one step read each member's change once.
+func TestMergeBotStagingPushTokenHoldsWorkflowsWriteForAWorkflowChange(t *testing.T) {
+	t.Parallel()
+	members := []Member{{Number: 1, Head: "one"}, {Number: 2, Head: "two"}}
+	plain := MemberChange{Number: 1, Files: []string{"main.go", ".github/actions/setup/action.yml", ".github/workflows.md"}}
+	for _, tc := range []struct {
+		name   string
+		push   bool
+		second MemberChange
+		err    error
+		ok     bool
+		token  string
+		reads  int
+	}{
+		{name: "a push of no workflow change", push: true, second: MemberChange{Number: 2, Files: []string{"docs/a.md"}}, ok: true, token: "contents-write", reads: 2},
+		{name: "a push of a changed workflow", push: true, second: MemberChange{Number: 2, Files: []string{".github/workflows/ci.yaml"}}, ok: true, token: "workflows-write", reads: 2},
+		{name: "a push of a removed workflow", push: true, second: MemberChange{Number: 2, Removed: []string{".github/workflows/old.yaml"}}, ok: true, token: "workflows-write", reads: 2},
+		{name: "a push of a workflow in a subdirectory", push: true, second: MemberChange{Number: 2, Files: []string{".github/workflows/reusable/build.yaml"}, Added: []string{".github/workflows/reusable/build.yaml"}}, ok: true, token: "workflows-write", reads: 2},
+		{name: "a push of a list cut short", push: true, second: MemberChange{Number: 2, Truncated: true}, ok: true, token: "workflows-write", reads: 2},
+		{name: "a push whose changes are unread", push: true, err: errors.New("GitHub answered 502"), ok: true, token: "workflows-write", reads: 1},
+		{name: "a build of a changed workflow", second: MemberChange{Number: 2, Files: []string{".github/workflows/ci.yaml"}}, ok: true, token: "contents-write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := &stagingChangeReads{changes: map[int]MemberChange{1: plain, 2: tc.second}, err: tc.err}
+			b := Bot{Tokens: stagingRequestTestTokens{}, StagingGitHub: reads}
+			cache := &causeCache{}
+			s := Staging{Repo: "acme/widgets", BaseSHA: "base", Members: members}
+			request, ok := b.stagingRequest(t.Context(), s, tc.push, cache)
+			if ok != tc.ok || request.Token != tc.token {
+				t.Fatalf("staging request accepted=%t with token %q, want %t with %q", ok, request.Token, tc.ok, tc.token)
+			}
+			if reads.reads != tc.reads {
+				t.Errorf("the request read %d member changes, want %d", reads.reads, tc.reads)
+			}
+			if ok && tc.push {
+				// An unread change is read again; a read change is not.
+				want := tc.reads
+				if tc.err != nil {
+					want += tc.reads
+				}
+				if again, _ := b.stagingRequest(t.Context(), s, true, cache); again.Token != tc.token || reads.reads != want {
+					t.Errorf("a second push request of the step took %q after %d reads, want %q after %d", again.Token, reads.reads, tc.token, want)
 				}
 			}
 		})
