@@ -1,19 +1,19 @@
 name: Test times
 
 # The test times ci.yaml's targets job packs its legs by and keeps a test measured above 600 s off
-# pull requests by: each push to main merges the group runs of ci.yaml that landed it, and any
-# other not yet read, into the newest table, and keeps the result as the artifact test-times. It
-# runs no test.
+# pull requests by: each push to main merges the successful group runs of ci.yaml that the newest
+# table has not read, whatever order they ended in, into it, and keeps the result as the artifact
+# test-times. It runs no test.
 # why: .github/ci-notes/ci-job-targets.md#test-times
 on:
   push:
     branches: [main]
-  # A dispatch may name named-job dispatches or scheduled runs of ci.yaml whose successful legs bound
+  # A dispatch may name named-job dispatches or scheduled runs of main's ci.yaml whose legs bound
   # the pair limits, the leg limits of main's scheduled run, beside the newest scheduled run.
   workflow_dispatch:
     inputs:
       pair-runs:
-        description: Run ids of ci.yaml, separated by commas, whose successful legs bound the pair limits
+        description: Run ids of ci.yaml on main, separated by commas, whose legs bound the pair limits
         required: false
         default: ''
         type: string

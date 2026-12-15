@@ -1,31 +1,37 @@
 #!/usr/bin/env bash
 # The test times that ci.yaml's targets job packs its legs by and keeps a test measured above 600 s
 # off pull requests by: the artifact test-times, one file test-times.json, of the newest successful
-# run of .github/workflows/test-times.yaml on main. No file in the tree holds them, so no pull
-# request writes them.
+# run of .github/workflows/test-times.yaml whose commit is on main and whose artifact has not
+# expired. No file in the tree holds them, so no pull request writes them.
 #
 #   test-times.sh fetch <dir>  For the targets job: writes <dir>/test-times.json and <dir>/run, the
-#                              run whose artifact it is. Where it cannot (no such run, no artifact,
-#                              a file that is no table), it writes neither, prints a notice saying
-#                              why and exits 0: targets.py then estimates each test.
+#                              run whose artifact it is. Where it cannot (test-times.yaml not on
+#                              main yet, no such run or artifact, a file that is no table), it
+#                              writes main's last committed table in their place, with the run
+#                              seed-<SEED_COMMIT>, and a notice saying why; where that cannot be
+#                              read either, it writes neither, and targets.py estimates each test.
+#                              It exits 0.
 #   test-times.sh write <dir>  For test-times.yaml: writes <dir>/test-times.json, the newest table
-#                              with the group runs it has not read merged in by the writer
-#                              ($TEST_TIMES, a build of tools/bazelci/cmd/test-times). A group run
-#                              is a successful run of ci.yaml of a merge group, of the train (a
-#                              dispatch of a force-march/ branch) or of main's schedule; the newest
-#                              GROUP_RUNS (5) newer than every run the table read, the newest
-#                              GROUP_RUNS where there is no table yet. The pair limits, the leg
-#                              limits of main's scheduled run, which runs the daily pair, are bound
-#                              by the newest successful scheduled run of main newer than the runs
-#                              that bound them, and by each run of PAIR_RUNS, a dispatch's list
+#                              with the group runs it has not read (its runs.read) merged in by the
+#                              writer ($TEST_TIMES, a build of tools/bazelci/cmd/test-times),
+#                              whatever order they ended in, the newest GROUP_RUNS (5) of them. A
+#                              group run is a successful run of ci.yaml of a merge group, of the
+#                              train (a dispatch of a force-march/ branch by an account of
+#                              TRAIN_ACTORS) or of main's schedule. The pair limits, the leg limits
+#                              of main's scheduled run, which runs the daily pair, are bound by the
+#                              newest completed scheduled run of main newer than the runs that bound
+#                              them, and by each run of main in PAIR_RUNS, a dispatch's list
 #                              (test-times.yaml's input pair-runs). With no new run the table is
-#                              written as it was. A table that exists but cannot be read fails the
-#                              write, so the next one reads those runs, rather than starting over
-#                              and dropping every row the new runs did not measure.
+#                              written as it was. With no earlier table, or none whose artifact has
+#                              not expired, main's last committed table starts the first. A table
+#                              that exists but cannot be read fails the write, so the next one reads
+#                              those runs, rather than starting over and dropping every row the new
+#                              runs did not measure.
 #
 # Each run's measurements are its legs' artifacts bazel-bep-<job>-<leg> (ci-leg.sh), of which the
-# writer reads ordinary/bep.json and, on a scheduled run, fresh/bep.json. Run from the repository's
-# root with GITHUB_REPOSITORY and GH_TOKEN, a token that reads Actions.
+# writer reads ordinary/bep.json and, on a scheduled run, fresh/bep.json (bep.json at the root
+# before #9174). Run from the repository's root with GITHUB_REPOSITORY and GH_TOKEN, a token that
+# reads Actions and contents.
 set -euo pipefail
 
 repo=${GITHUB_REPOSITORY:?}
@@ -33,8 +39,9 @@ GROUP_RUNS=5
 # The accounts whose force-march/ dispatches ci.yaml runs as the train (its rule ALL).
 TRAIN_ACTORS='["sjawhar", "sjawhar-agent[bot]"]'
 # main's last commit that held the committed table, .github/ci/test-times.json. Where there is no
-# earlier artifact, the first table starts from it, so a test no group run read executed keeps
-# main's measurement rather than falling to the estimate, and the pair limits keep main's.
+# earlier artifact, or every one has expired, the first table starts from it, and fetch packs by it
+# where it cannot read the artifact, so a test no group run read executed keeps main's measurement
+# rather than falling to the estimate, and the pair limits keep main's.
 SEED_COMMIT=8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a
 
 notice() { echo "::notice::test times: $*" >&2; }

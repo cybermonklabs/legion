@@ -212,8 +212,8 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
-      # The test times main's newest test-times artifact holds (.github/workflows/test-times.yaml):
-      # without them each selected test runs at its estimate, so a failure here fails nothing.
+      # The test times main's newest test-times artifact holds (.github/workflows/test-times.yaml),
+      # or main's last committed table where it cannot be read, so a failure here fails nothing.
       # why: .github/ci-notes/ci-job-targets.md#test-times
       - name: Fetch the newest test times
         continue-on-error: true

@@ -65,9 +65,10 @@ CI by being a Bazel test target, and by nothing else.
    the whole table's, or at 60 s), and the `targets` job names it in a notice
    ([test times](../../../.github/ci-notes/ci-job-targets.md#test-times)).
    `.github/workflows/test-times.yaml` writes the artifact on each push to `main`: it reads the
-   leg artifacts of the successful merge-group runs the previous artifact has not read, and merges
-   them into that artifact with `bazel run //tools/bazelci/cmd/test-times -- table`. No pull
-   request writes timing data.
+   leg artifacts of the successful group runs (merge groups, the train's runs and main's scheduled
+   runs) that the artifact has not read, and merges them into it with the writer
+   `tools/bazelci/cmd/test-times`, which the job builds with `go build`. No pull request writes
+   timing data.
 
 ## Listing the tests a pull request leaves out for their time
 

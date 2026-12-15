@@ -78,28 +78,32 @@ One placement precedes the packing: where the selection holds a reader of the li
 With the [test times](#test-times), longest-processing-time packing uses each test's `uncached_seconds`, the median of its recent executed test-attempt times.
 A selected test with no row still runs: its estimate is the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements.
 The `targets` job names every such test in a notice.
-Without test times, each test is estimated at 60 seconds and named in a notice, so the packing deals the sorted labels to the legs in turn.
+Without test times, each test is estimated at its `deadline:` tag's seconds, or at 60 where it has none, and named in a notice: tests that each need a leg, as the exclusive browser shards do, are packed apart, and tests of equal estimates are dealt to the legs in turn.
 Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and tests may run in parallel, so neither number is a prediction of wall time.
 
 ## Test times
 
-The test times are no file of the tree, so no pull request writes them: they are the artifact `test-times`, one file `test-times.json`, of the newest successful run of `.github/workflows/test-times.yaml` on main.
-Each push to main runs it once, one at a time: `.github/scripts/test-times.sh write` downloads the newest table and merges into it the group runs of ci.yaml it has not read, with the writer `tools/bazelci/cmd/test-times` (`test-times table`), which the job builds with `go build`; it runs no test.
-A group run is a successful run of a merge group, of the train (a dispatch of a `force-march/` branch) or of main's schedule; the write reads the 5 newest newer than every run the table read, or the 5 newest where there is no table yet.
-From each it reads the legs' `bazel-bep-<job>-<leg>` artifacts, their `ordinary/bep.json` and on a scheduled run `fresh/bep.json`.
+The test times are no file of the tree, so no pull request writes them: they are the artifact `test-times`, one file `test-times.json`, of the newest successful run of `.github/workflows/test-times.yaml` whose commit is on main and whose artifact has not expired (90 days).
+Each push to main runs it once, one at a time: `.github/scripts/test-times.sh write` downloads that table and merges into it the group runs of ci.yaml it has not read, with the writer `tools/bazelci/cmd/test-times` (`test-times table`), which the job builds with `go build`; it runs no test.
+A group run is a successful run of a merge group, of the train (a dispatch of a `force-march/` branch by an account ci.yaml runs the train for, its rule `ALL`) or of main's schedule.
+The table's `runs.read` holds the 500 newest runs the writes read, and a write reads the 5 newest successful group runs not in it, whatever order they ended in: a run that ends after a newer one was read is still read.
+From each it reads the legs' `bazel-bep-*` artifacts: their `ordinary/bep.json`, on a scheduled run also `fresh/bep.json`, and, from before #9174, the `bep.json` at the artifact's root.
+A run whose artifacts kept no `bep.json` (they expired, or it ran no leg) is recorded as read, in `runs.unmeasured`, and measures nothing.
 A run's sample of a test is the sum of its executed attempts across shards, from the run's leg with the largest sum.
 A test the runs executed adds their samples to its row's, which keeps the 5 most recent, and its `uncached_seconds` is their median, not the largest: a sample more than 1.5 times above or below the median is left out and named, so one slow runner does not set the row, and where none lies within 1.5 times of it the row keeps them all and the writer names it.
 A test the runs did not execute keeps its row as it was: the cache answered it in every run, so it has not changed since it was measured.
 A row's `lead_seconds` is the median, over the kept group runs, of the seconds from the leg's Bazel command start to the test's earliest executed attempt; an `exclusive` or `exclusive-if-local` test, which Bazel runs after all other tests and build work, has none.
 The packing reads only `uncached_seconds`.
 `uncached_runs` names the row's kept runs and `samples` its recent ones; `runs` names the runs a write read, and each family's limits the runs that bound them.
-The pair limits, the leg limits of main's scheduled run, which runs the daily pair, are bound by the successful legs of the newest successful scheduled run of main newer than the runs that bound them, and of each run a dispatch of `test-times.yaml` names in its input `pair-runs`; a family no such run bounds keeps its limit.
-Where there is no earlier table, the first starts from main's last committed table, `.github/ci/test-times.json` at `8a83649a` (`SEED_COMMIT` in `test-times.sh`), each row one sample of its last run: a test the first group runs did not execute keeps main's measurement rather than falling to the estimate, and the pair limits keep main's.
+The pair limits, the leg limits of main's scheduled run, which runs the daily pair, are bound by the newest completed scheduled run of main newer than the runs that bound them, and by each run of main a dispatch of `test-times.yaml` names in its input `pair-runs`; a pair run not of main, or whose commit is not on main, fails the write.
+A successful leg bounds its family's pair limit at 1.5 times its time, and so does a leg cancelled or timed out at the pair limit it ran under, so a limit that cuts the daily run's legs rises with them; a family no such leg bounds keeps its limit.
+Where there is no earlier table, or every listed run's artifact has expired, the first starts from main's last committed table, `.github/ci/test-times.json` at `8a83649a` (`SEED_COMMIT` in `test-times.sh`), each row one sample of its last run: a test the first group runs did not execute keeps main's measurement rather than falling to the estimate, and the pair limits keep main's.
 A table the write cannot read fails the write, so the next push reads those runs, rather than starting over and dropping every row the new runs did not measure; with no new group run the table is kept as it was.
 
-Before it selects, `targets` runs `.github/scripts/test-times.sh fetch`, which downloads the newest table with the job's token, and passes it to `targets.py select --times`; `selection.json` records the run of that artifact as `times_run`.
-With no such run, no artifact, or a file that is no table, the step prints a notice saying why, and every selected test runs at its estimate: a failure to fetch the test times fails no run.
-To read the table a run used: `gh run download <times_run> -R cybermonklabs/legion -n test-times`.
+Before it selects, `targets` runs `.github/scripts/test-times.sh fetch`, which downloads that newest table with the job's token, passing over a run whose commit is not on main (a tag named `main` has the head branch `main` too) and a run whose artifact expired, and passes it to `targets.py select --times`; `selection.json` records the run of that artifact as `times_run`.
+Where it cannot (`test-times.yaml` is not on main yet, or no run, artifact or table can be read), the step prints a notice saying why and writes main's last committed table in its place, with `times_run` `seed-8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a`, so the legs are packed as that table packed them.
+Only where that table cannot be read either is each selected test estimated, as above; the step fails no run.
+To read the table a run used: `gh run download <times_run> -R cybermonklabs/legion -n test-times`, or, for `seed-<commit>`, `.github/ci/test-times.json` at that commit.
 
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
 The manifest records the run, attempt, head, route, completeness and each leg's exact labels.
@@ -205,7 +209,7 @@ Its legacy-run reader remains for comparing records made before graph selection.
 
 ## Whole-graph checks and other targets steps
 
-The slow-tag check asks about the whole graph, so it runs in `targets`, which already has a Bazel server; the graph checks use the exclusive placements described above.
+The graph checks use the exclusive placements described above.
 Ordinary lint and harness checks are test targets instead.
 The inventory holds every test file to a target and each `ci-inner` target to its wrapper.
 
