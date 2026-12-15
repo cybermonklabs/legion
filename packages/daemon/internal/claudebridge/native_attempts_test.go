@@ -1,10 +1,13 @@
 package claudebridge
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // The person's message has one legacy UUID, dispatchUUID, which a client that predates attempt
@@ -134,26 +137,43 @@ func TestAnExactLineIsNotWrittenBesideAnOlderClientsQueuedLine(t *testing.T) {
 
 // A line of the legacy UUID that the bridge wrote to Claude Code stays evidence of a possible
 // write for the bridge's life, though Claude Code refused it before checking its prompt and it
-// was answered not taken and left every list the bridge keeps. An exact line of the same message
-// that comes then is answered legacy_unknown and not written.
+// was answered not taken and left every list the bridge keeps. No read finds a row of it, so an
+// exact line of the same message that comes then, a person's Send, marked or not, or a card of
+// it, is answered legacy_unknown and not written.
 func TestAnExactLineIsNotWrittenAfterTheBridgeWroteItsLegacyUUID(t *testing.T) {
-	clock := &stopClock{}
-	r := newRigOn(t, clock, "-p", "--resume", sessionID)
-	held := r.holdTranscriptIn("held")
-	old := r.dialInbox()
-	old.attemptLine("old", dispatchUUID, "", "script queued,started,init,result:self:0:pc,cancelled")
-	finishTranscript(t, r.transcriptRead(held), "")
-	r.expect("agent_start", nil)
-	r.expect("message_end", nil)
-	r.expect("agent_end", nil)
-	if answer := old.answer(); answer != notTaken("old") {
-		t.Fatalf("the line Claude Code refused before checking its prompt was answered %+v, want %+v", answer, notTaken("old"))
+	const words = "say the message once"
+	for _, row := range []struct {
+		name string
+		id   string
+		line map[string]any
+	}{
+		{name: "an unmarked person's Send", id: "exact", line: map[string]any{"id": "exact", "uuid": exactUUID, "legacy_uuid": dispatchUUID, "message": "dispatch-person", "content": words}},
+		{name: "a marked person's Send", id: "exact", line: map[string]any{"id": "exact", "uuid": exactUUID, "legacy_uuid": dispatchUUID, "message": "dispatch-person", "content": words, "take_receipts": true}},
+		{name: "a card", id: releasedCardEvent, line: map[string]any{"id": releasedCardEvent, "uuid": exactUUID, "legacy_uuid": dispatchUUID,
+			"content": releasedCard(releasedCardEvent, dispatchUUID, words), "take_receipts": true}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newRigOn(t, clock, "-p", "--resume", sessionID)
+			held := r.holdTranscriptIn("held")
+			old := r.dialInbox()
+			old.attemptLine("old", dispatchUUID, "", "script queued,started,init,result:self:0:pc,cancelled")
+			finishTranscript(t, r.transcriptRead(held), "")
+			r.expect("agent_start", nil)
+			r.expect("message_end", nil)
+			r.expect("agent_end", nil)
+			if answer := old.answer(); answer != notTaken("old") {
+				t.Fatalf("the line Claude Code refused before checking its prompt was answered %+v, want %+v", answer, notTaken("old"))
+			}
+			exact := r.dialInbox()
+			exact.writeLine(row.line)
+			exact.refusedAs(row.id, "legacy_unknown")
+			r.quiet()
+			if recorded := r.messageWrites(1, 0); strings.Contains(recorded, words) {
+				t.Fatalf("Claude Code read the exact line's words:\n%s", recorded)
+			}
+		})
 	}
-	exact := r.dialInbox()
-	exact.attemptLine("exact", exactUUID, dispatchUUID, "say the message")
-	exact.refusedAs("exact", "legacy_unknown")
-	r.quiet()
-	r.messageWrites(1, 0)
 }
 
 // An exact line claims its legacy UUID for the bridge's life, whether it still waits in the queue
@@ -202,17 +222,18 @@ func TestAnOlderClientsLineAfterAnExactLineIsSuperseded(t *testing.T) {
 }
 
 // The transcript of a resumed session decides between the two families by their own rows. A row
-// of the legacy UUID leaves an exact line of the message unwritten and legacy_unknown, and still
-// answers the older client's line taken. A row of the exact UUID answers the exact line taken and
-// claims the legacy UUID before that answer, so an older client's line of it is superseded,
-// whether it comes later or waits unsent in the queue when the exact line comes.
+// of the legacy UUID is a write of the message an earlier release made, so an exact line of the
+// message is answered taken and not written, and the older client's line is taken too. A row of
+// the exact UUID answers the exact line taken and claims the legacy UUID before that answer, so an
+// older client's line of it is superseded, whether it comes later or waits unsent in the queue
+// when the exact line comes.
 func TestTheTranscriptsRowsDecideBetweenAnExactLineAndAnOlderClientsLine(t *testing.T) {
 	t.Run("a row of the legacy UUID", func(t *testing.T) {
 		r := newRig(t, "-p", "--resume", sessionID)
 		r.transcriptHolds(nativeRow(dispatchUUID))
 		exact := r.dialInbox()
 		exact.attemptLine("exact", exactUUID, dispatchUUID, "say the message")
-		exact.refusedAs("exact", "legacy_unknown")
+		exact.deliveryAnswer("exact", "", "")
 		old := r.dialInbox()
 		old.attemptLine("old", dispatchUUID, "", "say the message")
 		old.deliveryAnswer("old", "", "")
@@ -388,8 +409,8 @@ func (r *rig) waitsForTheSnapshot(id string) {
 // Before the first read of the transcript loads the snapshot, an older client's line that comes
 // after an exact line naming its UUID waits in the queue beside it, and the loaded snapshot decides
 // it as it decides a line that comes later, with the same exceptions to the exact line's claim.
-// Where the transcript records the older client's own row, that row leaves the exact line
-// legacy_unknown and answers the older client's line taken, not superseded. Where the older
+// Where the transcript records the older client's own row, that row, the message's write, answers
+// the exact line taken, unwritten, and the older client's line taken, not superseded. Where the older
 // client's own earlier line waits ahead of the exact line, that line leaves the exact line
 // legacy_unknown, the later line is refused beside it as already waiting, and the earlier line is
 // written once. Where neither holds, the exact line claims the UUID and the older client's line is
@@ -407,7 +428,7 @@ func TestBeforeTheFirstReadAnOlderClientsLineAfterAnExactLineWaitsForTheSnapshot
 		old.attemptLine("old", dispatchUUID, "", "say the message")
 		r.waitsForTheSnapshot("old")
 		finishTranscript(t, reading, "")
-		exact.refusedAs("exact", "legacy_unknown")
+		exact.deliveryAnswer("exact", "", "")
 		old.deliveryAnswer("old", "", "")
 		r.quiet()
 		r.messageWrites(0, 0)
@@ -508,7 +529,8 @@ func TestAnOlderClientsLineAfterARestartIsSupersededByAnAttemptsRow(t *testing.T
 // attempt, and a row that differs from the legacy UUID in the bit above those 31, leave an older
 // client's line to be written once and taken. An ID that is not a UUID has no family: a line of
 // one is written beside another such row, and the guard by equality still holds for it, so an
-// exact line that names it as its legacy UUID once it is written is answered legacy_unknown.
+// exact line that names it as its legacy UUID once Claude Code took it is answered taken from
+// that take, and not written.
 func TestOnlyUUIDsEqualButForTheirLow31BitsAreOneMessages(t *testing.T) {
 	for _, row := range []struct{ name, transcript string }{
 		{name: "another message's attempt", transcript: "44444444-4444-4444-8444-444444444445"},
@@ -536,7 +558,7 @@ func TestOnlyUUIDsEqualButForTheirLow31BitsAreOneMessages(t *testing.T) {
 		r.expect("agent_end", nil)
 		exact := r.dialInbox()
 		exact.attemptLine("exact", "opaque-attempt", "opaque-message-1", "say the message")
-		exact.refusedAs("exact", "legacy_unknown")
+		exact.deliveryAnswer("exact", "", "")
 		r.quiet()
 		recorded := r.recorded()
 		if l, e := writesIn(recorded, "opaque-message-1"), writesIn(recorded, "opaque-attempt"); l != 1 || e != 0 {
@@ -564,4 +586,249 @@ func TestAnotherAttemptsExactLineAfterARestartIsWrittenBesideTheFirstAttemptsRow
 	if n := writesIn(recorded, exactRetryUUID); n != 1 {
 		t.Fatalf("the bridge wrote the second attempt's exact line %d times, want once:\n%s", n, recorded)
 	}
+}
+
+// legacyRowWords is the person's Send S1 of the upgrade rows below: an earlier bridge handed
+// claude-envoy 7.3.0's line of it to Claude Code, which took it and wrote its row, and the pane was
+// relaunched onto this bridge and the current plugin before the model answered it.
+const legacyRowWords = "Upgrade row case A, Send S1: reply with URAS1."
+
+// relaunchedRig is the bridge an upgrade relaunches a pane onto, from the journal the bridge
+// before it left holding seed, none where seed is empty, and a restored transcript of rows; fsync,
+// where set, is its fsync of the transcript.
+func relaunchedRig(t *testing.T, seed []JournalRecord, rows string, fsync func(*os.File) error) *rig {
+	t.Helper()
+	files := &journalFiles{}
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile = files.open
+		if fsync != nil {
+			cfg.syncTranscript = fsync
+		}
+		writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), rows)
+		seedJournal(t, *cfg, seed)
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	return r
+}
+
+// sawLegacyRowOnce fails r's test unless the relaunched bridge handed Claude Code nothing of S1:
+// neither 7.3.0's line nor the current plugin's exact line or card of it, no handover of the exact
+// line, and none of S1's words, which the restored row already gave the model once.
+func (r *rig) sawLegacyRowOnce() {
+	r.t.Helper()
+	if recorded := r.messageWrites(0, 0); strings.Contains(recorded, legacyRowWords) {
+		r.t.Fatalf("Claude Code read S1's words a second time:\n%s", recorded)
+	}
+	if h := r.journalHolds(JournalHandover, exactUUID); h != nil {
+		r.t.Fatalf("the journal holds a handover of the exact line: %+v", h)
+	}
+}
+
+// An upgrade relaunched the pane while claude-envoy 7.3.0's line of S1, which names no legacy UUID
+// and carries no receipt mark, had been taken by Claude Code, its row in the transcript under the
+// line's UUID, and before the model answered it. The current plugin offers S1 again, an exact line
+// naming that UUID as its legacy UUID, or its card of S1's attempt. The relaunched bridge's
+// restored transcript holds the row, so Claude Code took the message: either line is taken on that
+// row, its take recorded as resting on it, nothing of it is handed over, and the model reads S1
+// once. A marked Send is answered as any take of it is: taken once a sync covers the row, before
+// that take_unrecorded and then a settled line of its own id and UUID once a sync covers it, and
+// transcript_unread where no sync can cover it.
+func TestAnExactLineWhoseLegacyRowTheRestoredTranscriptHoldsIsTaken(t *testing.T) {
+	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
+	released, _ := legacyHandover(t, dispatchUUID, legacyRowWords)
+	seed := []JournalRecord{start, released}
+	send := map[string]any{"id": "redelivered", "uuid": exactUUID, "legacy_uuid": dispatchUUID, "message": dispatchUUID,
+		"content": legacyRowWords, "take_receipts": true}
+	restsOnTheLegacyRow := func(t *testing.T, r *rig) {
+		t.Helper()
+		if take := r.journalHolds(JournalTake, exactUUID); take == nil || take.Row != dispatchUUID {
+			t.Fatalf("the journal's take of the exact line is %+v, want one resting on row %s", take, dispatchUUID)
+		}
+	}
+	t.Run("the Send, once a sync covers the row", func(t *testing.T) {
+		r := relaunchedRig(t, seed, nativeRow(dispatchUUID), nil)
+		rowFoundOnceSynced(t, r, true)
+		inbox := r.dialInbox()
+		inbox.writeLine(send)
+		inbox.deliveryAnswer("redelivered", "", "")
+		r.quiet()
+		r.sawLegacyRowOnce()
+		restsOnTheLegacyRow(t, r)
+	})
+	t.Run("its card", func(t *testing.T) {
+		r := relaunchedRig(t, seed, nativeRow(dispatchUUID), nil)
+		cards := r.dialInbox()
+		cards.writeLine(map[string]any{"id": releasedCardEvent, "uuid": exactUUID, "legacy_uuid": dispatchUUID,
+			"content": releasedCard(releasedCardEvent, dispatchUUID, legacyRowWords), "take_receipts": true})
+		cards.deliveryAnswer(releasedCardEvent, "", "")
+		r.quiet()
+		r.sawLegacyRowOnce()
+	})
+	t.Run("the Send before a sync covers the row", func(t *testing.T) {
+		loss := &powerLoss{hold: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(loss.hold) })
+		r := relaunchedRig(t, seed, nativeRow(dispatchUUID), loss.sync)
+		t.Cleanup(release)
+		inbox := r.dialInbox()
+		inbox.writeLine(send)
+		if got := inbox.answer(); got.ID != "redelivered" || got.OK || got.Code != codeTakeUnrecorded {
+			t.Fatalf("before the row's sync the Send got %+v, want %s; the bridge logged:\n%s", got, codeTakeUnrecorded, r.log)
+		}
+		release()
+		r.acknowledgedOnce(JournalAckSettled, "redelivered")
+		r.quiet()
+		r.sawLegacyRowOnce()
+		restsOnTheLegacyRow(t, r)
+	})
+	t.Run("the Send whose row no sync can cover", func(t *testing.T) {
+		r := relaunchedRig(t, seed, nativeRow(dispatchUUID), failFileSyncs)
+		inbox := r.dialInbox()
+		inbox.writeLine(send)
+		r.unreadOnceSynced(inbox, "redelivered")
+		r.quiet()
+		r.sawLegacyRowOnce()
+	})
+}
+
+// upgradeCard is the current plugin's card of attempt 1 of message, sent as Envoy event event and
+// issued at issued: a line that names the attempt's row ids and no message, its content the
+// message's envelope, whose at is issued floored to the second, as the plugin's renderer writes it
+// (inboundTimestamp in packages/envoy-client).
+func upgradeCard(t *testing.T, event, message, words string, issued time.Time) map[string]any {
+	t.Helper()
+	content := strings.Replace(releasedCard(event, message, words), `at: "2026-12-14T07:47:17Z"`,
+		`at: "`+issued.UTC().Truncate(time.Second).Format(time.RFC3339)+`"`, 1)
+	line, _ := guardedSend(t, event, message, 1, content)
+	delete(line, "message")
+	return line
+}
+
+// mintedRow is the row Claude Code wrote at at under a UUID of its own, uuid, of a line an earlier
+// bridge passed it with no UUID: a user row of content, or, where source is set, the queued_command
+// attachment of an input of that UUID that came mid-turn, its words in Claude Code's reminder.
+func mintedRow(t *testing.T, uuid, source string, at time.Time, content []map[string]any) string {
+	t.Helper()
+	row := map[string]any{"type": "user", "uuid": uuid, "timestamp": at.UTC().Format(time.RFC3339Nano),
+		"message": map[string]any{"role": "user", "content": content}}
+	if source != "" {
+		row = map[string]any{"type": "attachment", "uuid": uuid, "timestamp": at.UTC().Format(time.RFC3339Nano),
+			"attachment": map[string]any{"type": "queued_command", "prompt": content, "source_uuid": source},
+			"rendered":   []map[string]any{{"content": []map[string]any{{"type": "text", "text": "<system-reminder>\nThe user sent a new message while you were working:\n" + content[0]["text"].(string) + "\n\nThis is how Claude Code surfaces messages the user sends mid-turn - within the running turn, often alongside the next tool result, rather than as a separate conversation turn.\nAddress the message above as you continue this turn.\n</system-reminder>"}}}}}
+	}
+	data, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data) + "\n"
+}
+
+// The upgrade again, from a bridge that kept no journal and passed Claude Code no UUID, with the
+// times of the counted run that showed it: Claude Code wrote S1's row at 11:24:46.023 under a UUID
+// of its own, which nothing links to S1, and the current plugin offers S1 as its card, issued at
+// 11:24:45.997, so its envelope says 11:24:45. At this bridge's first start, which found no journal
+// of the session, the card is taken by the restored row whose words are S1's body, as the line rule
+// reads both, written no earlier than 2 s before that time: it is not written, and the model reads
+// S1 once. Its take is recorded, so after a restart, when a journal exists and the rule is off, the
+// card offered again is answered taken from the journal and still not written. The row may be the
+// attachment Claude Code writes for an input that came mid-turn, and a picture's markdown, which
+// reaches Claude Code as a block of its own, is no word of the row. A row 1.5 s before the message
+// takes the card; one 3 s before takes none. Each row takes one card: of two Sends of the same
+// words, only one of which Claude Code took, one card is taken and the other is written once. Any
+// row at a start that found a journal takes no card, which is written once.
+func TestAtAnUnjournaledStartACardIsTakenByTheRestoredRowOfItsWords(t *testing.T) {
+	issued := time.Date(2026, 12, 15, 11, 24, 45, 997_000_000, time.UTC)
+	rowAt := time.Date(2026, 12, 15, 11, 24, 46, 23_000_000, time.UTC)
+	const minted, other = "799f5209-bb10-4793-910e-b818636185d2", "dd0d3c7b-5b0e-4f1e-9c6a-2a3b4c5d6e7f"
+	card := upgradeCard(t, releasedCardEvent, releasedCardMessage, legacyRowWords, issued)
+	cardUUID := card["uuid"].(string)
+	restored := func(rows string) func(config string) {
+		return func(config string) {
+			writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), rows)
+		}
+	}
+	taken := func(t *testing.T, r *rig, line map[string]any) {
+		t.Helper()
+		inbox := r.dialInbox()
+		inbox.writeLine(line)
+		inbox.deliveryAnswer(line["id"].(string), "", "")
+	}
+	written := func(t *testing.T, r *rig, line map[string]any) {
+		t.Helper()
+		inbox := r.dialInbox()
+		inbox.writeLine(line)
+		r.expect("agent_start", nil)
+		inbox.deliveryAnswer(line["id"].(string), "", "")
+		r.expect("agent_end", nil)
+	}
+	notWritten := func(t *testing.T, r *rig, line map[string]any) {
+		t.Helper()
+		if n := r.writes(line["uuid"].(string)); n != 0 || userWritesIn(r.recorded()) != 0 {
+			t.Fatalf("the card was written %d times, or Claude Code read a user message:\n%s", n, r.recorded())
+		}
+	}
+	writtenOnce := func(t *testing.T, r *rig, line map[string]any) {
+		t.Helper()
+		if n := r.writes(line["uuid"].(string)); n != 1 {
+			t.Fatalf("the card was written %d times, want once:\n%s", n, r.recorded())
+		}
+	}
+	t.Run("Claude Code's own row of the Send, and a restart", func(t *testing.T) {
+		rows := mintedRow(t, minted, "", rowAt, textBlock(legacyRowWords))
+		r := relaunchedRig(t, nil, rows, nil)
+		taken(t, r, card)
+		r.quiet()
+		notWritten(t, r, card)
+		if take := r.journalHolds(JournalTake, cardUUID); take == nil || take.Row != minted {
+			t.Fatalf("the journal's take of the card is %+v, want one resting on row %s", take, minted)
+		}
+		again := r.restartedWith(restored(rows))
+		taken(t, again, card)
+		again.quiet()
+		notWritten(t, again, card)
+	})
+	t.Run("the attachment of the Send that came mid-turn", func(t *testing.T) {
+		r := relaunchedRig(t, nil, mintedRow(t, minted, "a8b1c2d3-0000-4000-8000-000000000001", rowAt, textBlock(legacyRowWords)), nil)
+		taken(t, r, card)
+		r.quiet()
+		notWritten(t, r, card)
+	})
+	t.Run("a Send with a picture", func(t *testing.T) {
+		const asked = "What colour is this picture?"
+		pictured := upgradeCard(t, releasedCardEvent, releasedCardMessage, asked+" ![blue](dispatch://agent/a1/artifact/blue-png@v1)", issued)
+		r := relaunchedRig(t, nil, mintedRow(t, minted, "", rowAt, append(textBlock(asked),
+			map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}})), nil)
+		taken(t, r, pictured)
+		r.quiet()
+		notWritten(t, r, pictured)
+	})
+	t.Run("a row 1.5 s before the message", func(t *testing.T) {
+		r := relaunchedRig(t, nil, mintedRow(t, minted, "", issued.Add(-1500*time.Millisecond), textBlock(legacyRowWords)), nil)
+		taken(t, r, card)
+		r.quiet()
+		notWritten(t, r, card)
+	})
+	t.Run("a row 3 s before the message", func(t *testing.T) {
+		r := relaunchedRig(t, nil, mintedRow(t, minted, "", issued.Add(-3*time.Second), textBlock(legacyRowWords)), nil)
+		written(t, r, card)
+		r.quiet()
+		writtenOnce(t, r, card)
+	})
+	t.Run("two Sends of the same words, one taken", func(t *testing.T) {
+		r := relaunchedRig(t, nil, mintedRow(t, minted, "", rowAt, textBlock(legacyRowWords)), nil)
+		second := upgradeCard(t, "second-card", other, legacyRowWords, issued)
+		taken(t, r, card)
+		written(t, r, second)
+		r.quiet()
+		writtenOnce(t, r, second)
+		if n := r.writes(cardUUID); n != 0 {
+			t.Fatalf("the card the row took was written %d times, want never:\n%s", n, r.recorded())
+		}
+	})
+	t.Run("a start that found a journal", func(t *testing.T) {
+		start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
+		r := relaunchedRig(t, []JournalRecord{start}, mintedRow(t, minted, "", rowAt, textBlock(legacyRowWords)), nil)
+		written(t, r, card)
+		r.quiet()
+		writtenOnce(t, r, card)
+	})
 }
