@@ -763,13 +763,11 @@ class BrowserProducerAdmission(unittest.TestCase):
             ("pull-request", "ask-card", {"ask-card"}),
             ("pull-request", "embedder", {"embedder"}),
             ("pull-request", "shard", {"shard", "merge"}),
-            ("pull-request", "references", set()),
             ("full", "visual", {"visual"}),
             ("full", "multiprocess", {"multiprocess"}),
             ("full", "alone", {"alone", "merge"}),
             ("full", "shard", {"shard", "merge"}),
             ("full", "embedder", {"embedder"}),
-            ("full", "references", set()),
             ("full", "ask-card", set()),
             ("pull-request", "alone", set()),
         ):
@@ -813,10 +811,10 @@ class BrowserProducerAdmission(unittest.TestCase):
         record = next(step for step in steps if step.get("name") == "Restore the shard's test outputs")
         self.assertEqual(len(normal), 2)
         self.assertEqual(len(uploads), 3)
-        refs = self.context("pull-request", "references")
-        self.assertFalse(any(runs(step, Evaluator(refs), "normal shard step") for step in normal))
-        self.assertFalse(any(runs(step, Evaluator(refs), "normal upload") for step in uploads))
-        self.assertFalse(runs(record, Evaluator(refs), "normal record"))
+        unselected = self.context("pull-request", "alone")
+        self.assertFalse(any(runs(step, Evaluator(unselected), "normal shard step") for step in normal))
+        self.assertFalse(any(runs(step, Evaluator(unselected), "normal upload") for step in uploads))
+        self.assertFalse(runs(record, Evaluator(unselected), "normal record"))
         shards = self.context("pull-request", "shard")
         self.assertEqual(sum(runs(step, Evaluator(shards), "normal shard step") for step in normal), 1)
         self.assertTrue(all(runs(step, Evaluator(shards), "normal upload") for step in uploads))
@@ -884,9 +882,9 @@ class BrowserProducerAdmission(unittest.TestCase):
         old = f"(needs.shard.result != 'skipped' && (inputs.ci-ok-changes == '' || {units}['shard'] != null))"
         self.assertEqual(gate.count(old), 1)
         no_selection["jobs"]["merge"]["if"] = gate.replace(old, "needs.shard.result != 'skipped'")
-        refs = self.context("pull-request", "references")
-        self.assertNotIn("merge", self.admitted(self.document, refs))
-        self.assertIn("merge", self.admitted(no_selection, refs))
+        unselected = self.context("pull-request", "alone")
+        self.assertNotIn("merge", self.admitted(self.document, unselected))
+        self.assertIn("merge", self.admitted(no_selection, unselected))
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

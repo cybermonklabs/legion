@@ -414,7 +414,6 @@ sh_binary(
     for lane in [
         "full",
         "pull-request",
-        "references",
     ]
     for shard in range(
         1,

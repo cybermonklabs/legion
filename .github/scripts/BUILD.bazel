@@ -1248,8 +1248,7 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's e2e/reference-lane.ts reads each lane's arm: e2e/__tests__/shard-split.test.ts
-    # holds it, and the web lane's surface-lists.test.ts reads the references lane's files with it.
+    # dispatch's pull-request-lane test reads each shard lane's project selection.
     srcs = ["dispatch-browser-shard-suite.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
