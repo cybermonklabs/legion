@@ -1388,6 +1388,9 @@ type identifierSharedRig struct {
 	protectedMu   sync.Mutex
 	protected     []identifierSideTokenPair
 	protectedSeen map[[2]string]bool
+	// seedLines is each seeding write's access line the stop scan of the stack it ran on sets aside
+	// for the tokens of the id it seeded (setAsideSeedLine).
+	seedLines []identifierSeedLine
 	// nextUserAgent is the harness's identifierRefusalsHarness.nextUserAgent, for a sender that
 	// holds a stack and not the harness (identifierRoleStack.nextUserAgent).
 	nextUserAgent func(prefix string) string
@@ -1820,12 +1823,15 @@ func (s *identifierRoleStack) stop(t testing.TB) {
 		}
 	}
 	if identifierEnforcingRole(s.Input.Role) {
-		tokens := s.Rig.protectedTokens()
+		tokens, seeds := s.Rig.protectedTokens(), s.Rig.seedLinesOf(s.Role)
 		for _, process := range append(slices.Clone(s.relaunched), s.Process) {
 			if process != nil {
-				identifierScanStoppedStderr(t, s.Role, process.Output.String(), tokens)
+				identifierScanStoppedStderr(t, s.Role, process.Output.String(), tokens, seeds...)
 			}
 		}
+	}
+	if s.Input.Role == "W" {
+		identifierRetainWStderr(t, s.Role, append(slices.Clone(s.relaunched), s.Process))
 	}
 	for _, record := range s.passes {
 		record.settle()
@@ -1854,17 +1860,122 @@ func identifierEnforcingRole(role string) bool {
 
 // identifierScanStoppedStderr scans raw, the whole stderr of an enforcement build's process that
 // has exited, for every protected token, so a line logged after a request's own log slice was read
-// is scanned too. label names the process in the findings.
-func identifierScanStoppedStderr(t testing.TB, label, raw string, tokens []identifierSideTokenPair) {
+// is scanned too; the one line each of seeds names is scanned as identifierStderrLeaks says. label
+// names the process in the findings.
+func identifierScanStoppedStderr(t testing.TB, label, raw string, tokens []identifierSideTokenPair, seeds ...identifierSeedLine) {
 	t.Helper()
 	lines := strings.Split(raw, "\n")
 	var findings []identifierLeakFinding
 	if len(tokens) > 0 {
-		findings = scanDispatchLogLines(lines, identifierLeakScanConfig{CaseID: "stop/" + label, Tokens: tokens})
+		findings = identifierStderrLeaks(label, lines, tokens, seeds)
 	}
-	t.Logf("scanned %s stderr at its stop: %d lines sha256=%s protected_token_pairs=%d findings=%d", label, len(lines), sha256HexString(raw), len(tokens), len(findings))
+	t.Logf("scanned %s stderr at its stop: %d lines sha256=%s protected_token_pairs=%d set_aside_seed_lines=%d findings=%d", label, len(lines), sha256HexString(raw), len(tokens), len(seeds), len(findings))
 	if len(findings) != 0 {
 		t.Errorf("%s stderr leaked a protected identifier: %s", label, formatLeakFindingsSummary(findings))
+	}
+}
+
+// identifierSeedLine is the access line of one seeding write that names, as its caller, the id a
+// lone-CR probe then spells: the reply family's definition writer, whose ask only that session can
+// write (reviewer.AskSubject's writerOf), so that session is the ask request's noted caller
+// (bearerSessionActor, accesslog.Note). The line is that request's, by its method, path and
+// User-Agent as the access line names them, logged before Before, the probe's window, on the stack
+// of Role; Tokens are the probe's side tokens.
+type identifierSeedLine struct {
+	Role, Method, Path, UserAgent string
+	Before                        time.Time
+	Tokens                        []identifierSideTokenPair
+}
+
+// names reports whether line is the seeding write's access line.
+func (seed identifierSeedLine) names(line string) bool {
+	fields := parseSlogTextLine(line)
+	at, err := time.Parse(time.RFC3339Nano, fields["time"])
+	return err == nil && at.Before(seed.Before) && fields["msg"] == "dispatch: request" &&
+		fields["method"] == seed.Method && fields["path"] == seed.Path && fields["user_agent"] == seed.UserAgent
+}
+
+// identifierStderrLeaks is each finding of tokens in lines, a stopped process's stderr, but in the
+// first line each of seeds names: that line alone is set aside for the seed's own tokens, and is
+// scanned for every other token and for each CR spelling of the seed's, raw or escaped (its left
+// token followed by a CR, a CR followed by its right one). A second line holding the seed's tokens,
+// the seed's own line among them, is scanned as any line is.
+func identifierStderrLeaks(label string, lines []string, tokens []identifierSideTokenPair, seeds []identifierSeedLine) []identifierLeakFinding {
+	cfg := identifierLeakScanConfig{CaseID: "stop/" + label, Tokens: tokens}
+	setAside := map[int]identifierSeedLine{}
+	for _, seed := range seeds {
+		for i, line := range lines {
+			if _, taken := setAside[i]; !taken && seed.names(line) {
+				setAside[i] = seed
+				break
+			}
+		}
+	}
+	scanned := slices.Clone(lines)
+	for i := range setAside {
+		scanned[i] = ""
+	}
+	findings := scanDispatchLogLines(scanned, cfg)
+	for _, i := range slices.Sorted(maps.Keys(setAside)) {
+		seed := setAside[i]
+		var kept []identifierSideTokenPair
+		for _, tok := range tokens {
+			if !slices.Contains(seed.Tokens, tok) {
+				kept = append(kept, tok)
+			}
+		}
+		for _, tok := range seed.Tokens {
+			if tok.Left != "" {
+				kept = append(kept, identifierSideTokenPair{FieldID: tok.FieldID, Left: tok.Left + "\r"})
+			}
+			if tok.Right != "" {
+				kept = append(kept, identifierSideTokenPair{FieldID: tok.FieldID, Right: "\r" + tok.Right})
+			}
+		}
+		for _, finding := range scanDispatchLogLines([]string{lines[i]}, identifierLeakScanConfig{CaseID: cfg.CaseID, Tokens: kept}) {
+			finding.Location = fmt.Sprintf("line[%d]", i) + strings.TrimPrefix(finding.Location, "line[0]")
+			findings = append(findings, finding)
+		}
+	}
+	return findings
+}
+
+// setAsideSeedLine records seed, whose line the stop scan of seed.Role's stack sets aside.
+func (r *identifierSharedRig) setAsideSeedLine(seed identifierSeedLine) {
+	r.protectedMu.Lock()
+	defer r.protectedMu.Unlock()
+	r.seedLines = append(r.seedLines, seed)
+}
+
+func (r *identifierSharedRig) seedLinesOf(role string) []identifierSeedLine {
+	r.protectedMu.Lock()
+	defer r.protectedMu.Unlock()
+	var out []identifierSeedLine
+	for _, seed := range r.seedLines {
+		if seed.Role == role {
+			out = append(out, seed)
+		}
+	}
+	return out
+}
+
+// identifierRetainWStderr keeps the whole stderr of each of a W stack's processes, a relaunch's
+// replaced ones among them, in the private store (identifierPrivateAnswerStore.retainStderr), where
+// the store is on: each process logs the server_processes row it registered and deregistered, so
+// a later window's prune of a row no stack stopped names the W process that left it.
+func identifierRetainWStderr(t testing.TB, label string, processes []*dispatchProcess) {
+	t.Helper()
+	store, err := identifierPrivateAnswersGlobal()
+	if store == nil || err != nil {
+		return
+	}
+	for _, process := range processes {
+		if process == nil {
+			continue
+		}
+		if err := store.retainStderr(label, process.Output.String()); err != nil {
+			t.Errorf("%s stderr not kept in the private store: %v", label, err)
+		}
 	}
 }
 
@@ -1987,6 +2098,46 @@ func TestIdentifierEnforcementStopScansWholeStderr(t *testing.T) {
 		if failures := identifierStopFailures(t, c.role, rig, c.current, c.relaunched...); (failures > 0) != c.fails {
 			t.Errorf("%s: stop failed %d check(s), want failure=%t", c.name, failures, c.fails)
 		}
+	}
+}
+
+// TestIdentifierStopScanSetsAsideOnlyTheSeedingWritesLine holds the stop scan's one exception
+// (identifierStderrLeaks): the access line of a lone-CR probe's own seeding write, named by its
+// method, path and User-Agent and logged before the probe, passes holding the probe's token on the
+// stack the write ran on; and an enforcement build's stop still fails on a second line holding the
+// token, on that line logged twice or after the probe began, on a CR spelling of the token in that
+// line, raw or escaped, and on that line in another stack's stderr.
+func TestIdentifierStopScanSetsAsideOnlyTheSeedingWritesLine(t *testing.T) {
+	const writer = "rq0123456789abcdef"
+	tokens := []identifierSideTokenPair{{FieldID: "actor.id", Right: writer}}
+	rig := &identifierSharedRig{}
+	rig.protectTokens(tokens...)
+	rig.setAsideSeedLine(identifierSeedLine{Role: "H", Method: http.MethodPost, Path: "/api/v1/issues/K-1/asks", UserAgent: "ar1-seed-7",
+		Before: time.Date(2026, 12, 15, 10, 0, 5, 0, time.UTC), Tokens: tokens})
+	access := func(at, caller, userAgent string) string {
+		return fmt.Sprintf(`time=%s level=INFO msg="dispatch: request" method=POST route=/api/v1/issues/{key}/asks path=/api/v1/issues/K-1/asks caller_kind=session caller=%s user_agent=%s status=201`, at, caller, userAgent)
+	}
+	seeding := access("2026-12-15T10:00:00.000Z", writer, "ar1-seed-7")
+	for _, c := range []struct {
+		name  string
+		lines []string
+		fails bool
+	}{
+		{"the seeding write's line alone", []string{seeding}, false},
+		{"a second line holding the token", []string{seeding, access("2026-12-15T10:00:01.000Z", writer, "ar1-seed-8")}, true},
+		{"the seeding write's line logged twice", []string{seeding, seeding}, true},
+		{"the seeding write's line logged after the probe began", []string{access("2026-12-15T10:00:06.000Z", writer, "ar1-seed-7")}, true},
+		{"a raw CR spelling in the seeding write's line", []string{access("2026-12-15T10:00:00.000Z", "\r"+writer, "ar1-seed-7")}, true},
+		{"a quoted CR spelling in the seeding write's line", []string{access("2026-12-15T10:00:00.000Z", strconv.Quote("\r"+writer), "ar1-seed-7")}, true},
+		{"a percent-encoded CR spelling in the seeding write's line", []string{access("2026-12-15T10:00:00.000Z", "%0D"+writer, "ar1-seed-7")}, true},
+	} {
+		if failures := identifierStopFailures(t, "H", rig, identifierExitedProcess(c.lines...)); (failures > 0) != c.fails {
+			t.Errorf("%s: stop failed %d check(s), want failure=%t", c.name, failures, c.fails)
+		}
+	}
+	other := &identifierRoleStack{Role: "H-other", Input: identifierRoleInput{Role: "H"}, Rig: rig, Process: identifierExitedProcess(seeding)}
+	if failures := identifierRunSoftly(t, func(tb testing.TB) { other.stop(tb) }); failures == 0 {
+		t.Error("another stack's stop must scan the seeding write's line as any line")
 	}
 }
 

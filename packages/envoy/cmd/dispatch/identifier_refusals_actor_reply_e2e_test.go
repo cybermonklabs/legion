@@ -100,9 +100,12 @@ var actorReplyRoutes = []actorReplyRoute{
 	},
 }
 
+// actorReplySeed is a branch's seeded item and the session that may reply to it; writerAsk is,
+// on the definition branch, the access line of the ask whose writer that session is.
 type actorReplySeed struct {
-	itemID  string
-	replier string
+	itemID    string
+	replier   string
+	writerAsk identifierSeedLine
 }
 
 type actorReplyObs struct {
@@ -193,6 +196,14 @@ func runActorReplyBranch(
 				stack.quiesce(t, stack.Role+" before "+rt.name+"/"+branch+"/"+form)
 				before := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extraTables)
 				eventsBefore := actorReplyEventCount(t, stack)
+				if branch == "definition" {
+					// Only its writer can write the ask a definition's writer is read from, so the
+					// ask's access line names the probe's replier as its caller; the stop scan sets
+					// that one line aside.
+					seed := probe.writerAsk
+					seed.Role, seed.Before, seed.Tokens = stack.Role, time.Now(), tokens
+					h.Rig.setAsideSeedLine(seed)
+				}
 				ans, _, logLines := stack.sendBuilt(t, req)
 				stack.quiesce(t, stack.Role+" after "+rt.name+"/"+branch+"/"+form)
 				after := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extraTables)
@@ -436,11 +447,13 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		writer := sid("writer")
 		c.registerListenerSession(writer, []string{"notifications.team.ar1rp"})
 		issue := c.seedIssue()
-		askAns := c.seedCall(http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		path := "/api/v1/issues/" + issue.Key + "/asks"
+		userAgent := fmt.Sprintf("ar1-seed-%d", actorRowSeedSeq.Add(1))
+		askAns := actorReplySeedAsk(c, path, userAgent, map[string]any{
 			"question": "Should the reply branch frobnicate the widget store today?",
 			"options":  []map[string]any{{"label": "Yes"}, {"label": "No"}},
 			"actor":    actorRowSession(writer),
-		}, credSharedAgent, http.StatusCreated)
+		})
 		askID := actorRowExtractID(c.t, askAns.body)
 		c.recordSeed("asks.id", askID)
 		defAns := c.seedCall(http.MethodPost, "/api/v2/definitions", map[string]any{
@@ -458,12 +471,25 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 			c.t.Fatalf("%s seeded definition %s has writer=%q question_len=%d, want writer=%q and non-empty question",
 				c.stack.Role, defID, storedWriter, len(storedQuestion), writer)
 		}
-		return actorReplySeed{itemID: defID, replier: writer}
+		return actorReplySeed{itemID: defID, replier: writer, writerAsk: identifierSeedLine{Method: http.MethodPost, Path: path, UserAgent: userAgent}}
 
 	default:
 		c.t.Fatalf("unknown reply branch %q", branch)
 		return actorReplySeed{}
 	}
+}
+
+// actorReplySeedAsk is seedCall's ask as the shared agent token under userAgent, so the stop scan
+// can name its access line (identifierSeedLine).
+func actorReplySeedAsk(c *actorRowCase, path, userAgent string, body any) httpAnswer {
+	c.t.Helper()
+	h := c.stack.credentialHeaders(c.t, credSharedAgent, http.MethodPost, path)
+	h.Set("User-Agent", userAgent)
+	ans := doHTTPRequest(c.t, c.stack.DirectHTTP, http.MethodPost, c.stack.Process.url(path), idRefCanonicalHost, h, actorRowMarshal(c.t, body))
+	if ans.status != http.StatusCreated {
+		c.t.Fatalf("seed POST %s (%s/%s on %s): status=%d want 201 body=%s", path, c.entry.ID, c.form, c.stack.Role, ans.status, string(ans.body))
+	}
+	return ans
 }
 
 func actorReplyBuildReq(
