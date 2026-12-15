@@ -14,19 +14,20 @@ import (
 )
 
 // anonymousCensus is the status each route that answers before the route table's credential checks
-// gives a request that carries no credential, on a router with header identity and no sign-in
-// configured: each routing.Mount row this binary registers, and each row of the table whose index
-// names it public. A row a method-less mount serves is asked with GET, and a wildcard is filled
-// with x. E8's anonymous-census.sh asks the same paths of a deployment.
+// gives a request that carries no credential, on a router with header identity, no sign-in issuer
+// configured (so sign-in's start and callback answer 503) and no dashboard build (so / answers
+// 404): each routing.Mount row this binary registers, and each row of the table whose index names
+// it public. A row a method-less mount serves is asked with GET, and a wildcard is filled with x.
+// E8's anonymous-census.sh asks the same paths of a deployment.
 var anonymousCensus = map[string]int{
-	"GET /auth/start":           http.StatusNotFound,
-	"GET /auth/callback":        http.StatusNotFound,
-	"POST /auth/logout":         http.StatusNoContent,
-	"GET /auth/whoami":          http.StatusOK,
+	"GET /auth/start":           http.StatusServiceUnavailable,
+	"GET /auth/callback":        http.StatusServiceUnavailable,
+	"POST /auth/logout":         http.StatusUnauthorized,
+	"GET /auth/whoami":          http.StatusUnauthorized,
 	"POST /api/csp-reports":     http.StatusUnsupportedMediaType,
 	"POST /api/v2/rum/forward":  http.StatusUnauthorized,
 	"GET /api/github/rest/":     http.StatusUnauthorized,
-	"GET /":                     http.StatusOK,
+	"GET /":                     http.StatusNotFound,
 	"GET /auth/_dev/signin":     http.StatusNotFound,
 	"GET /ws/doc/x":             http.StatusUnauthorized,
 	"GET /ws/live":              http.StatusUnauthorized,

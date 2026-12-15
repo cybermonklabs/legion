@@ -69,13 +69,14 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 		map[string]any{"branch": "main"}, "alice"); saved.Code != http.StatusOK {
 		t.Fatalf("save HIDDEN's architecture source %s: %d %s", repo, saved.Code, saved.Body.String())
 	}
-	// The rest of what a project's and an issue's rows read: a spec source, a Legion daemon, a
-	// controller session, an ask that waits on the control viewer, whom the issue is assigned to,
-	// a sub-issue on the issue's map, and the search coverage counts.
+	// The rest of what a project's and an issue's rows read: a spec source on the repository the
+	// tour's GitHub serves, a Legion daemon, a controller session, an ask that waits on the
+	// control viewer, whom the issue is assigned to, a sub-issue on the issue's map, and the search
+	// coverage counts.
 	for path, body := range map[string]map[string]any{
-		"/api/v1/projects/" + sightHidden + "/spec-sources/" + driveSpecRepo: {"branch": "main"},
-		"/api/v1/projects/" + sightHidden + "/legion/daemon":                 {"state_url": sightHiddenDaemon(t)},
-		"/api/v1/issues/" + issue.Key:                                        {"assignee": sightControl},
+		"/api/v1/projects/" + sightHidden + "/spec-sources/" + repo: {"branch": "main"},
+		"/api/v1/projects/" + sightHidden + "/legion/daemon":        {"state_url": sightHiddenDaemon(t)},
+		"/api/v1/issues/" + issue.Key:                               {"assignee": sightControl},
 	} {
 		method := http.MethodPut
 		if strings.HasPrefix(path, "/api/v1/issues/") {
