@@ -1267,7 +1267,7 @@ func (p *identifierExternalProbes) recordAgentStreamFrame(msg *natsgo.Msg) {
 func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string) identifierEffectSnapshot {
 	t.Helper()
 	identifierInventoryPhase(t, "snapshot")
-	snap, err := captureEffectSnapshotResult(ctx, pool, probes, extraTables, false)
+	snap, err := captureEffectSnapshotResult(identifierAgentRelayCaseContext(ctx, t), pool, probes, extraTables, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2872,8 +2872,9 @@ func TestIdentifierFixtureSessionsRefreshEachCase(t *testing.T) {
 // (identifierSearchIndexBusy), the keyword fill (identifierKeywordFillBusy) and the term
 // statistics refresh (identifierTermStatsRefreshBusy). It also waits for a listener_ready report,
 // a document compaction (identifierCompactionOwed), a suggestion outcome pass
-// (identifierSuggestionPassOwed) and a hook stack's relay viewer's renewal (renewAgentRelay) due
-// within readyLead; a readyLead of 0 waits for none of these four.
+// (identifierSuggestionPassOwed) and the lapse of a hook stack's relay viewer's sign-in
+// confirmation (agentRelayConfirmationOwed) due within readyLead; a readyLead of 0 waits for none
+// of these four.
 func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration) error {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
@@ -3065,15 +3066,15 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			}
 		}
 		if readyLead > 0 {
-			lapse, err := s.renewAgentRelay(ctx, readyLead)
+			lapse, owed, err := s.agentRelayConfirmationOwed(ctx, readyLead)
 			if err != nil {
-				return fmt.Errorf("%s quiesce (%s) renew the agent relay viewer: %w", s.Role, label, err)
+				return fmt.Errorf("%s quiesce (%s) read the agent relay viewer's sign-in confirmation: %w", s.Role, label, err)
 			}
-			if lapse > 0 {
-				if lapseDeadline := time.Now().Add(lapse + identifierAgentRelayRenewGrace); lapseDeadline.After(deadline) {
+			if owed {
+				if lapseDeadline := time.Now().Add(lapse + identifierAgentRelayRefreshGrace); lapseDeadline.After(deadline) {
 					deadline = lapseDeadline
 				}
-				busy = append(busy, fmt.Sprintf("the agent relay viewer's sign-in confirmation lapses in %s", lapse.Round(time.Millisecond)))
+				busy = append(busy, fmt.Sprintf("the agent relay viewer's sign-in confirmation lapses in %s, until its heartbeat refreshes it", lapse.Round(time.Millisecond)))
 			}
 		}
 		if readyLead > 0 {
@@ -3374,7 +3375,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	var windowOpen time.Time
 	if req.inventoryEffects != nil {
 		tables := append(slices.Clone(req.ExtraTables), identifierOwnRequestTablesOf(req)...)
-		capture := s.beginInventoryEffectCapture(tables, identifierPresentsBrokerToken(req))
+		capture := s.beginInventoryEffectCapture(t, tables, identifierPresentsBrokerToken(req))
 		windowOpen = capture.before.At
 		defer func() {
 			delta, guard := s.finishInventoryEffectCapture(capture, tables)
@@ -5323,6 +5324,9 @@ type identifierInventoryEffectCapture struct {
 	// presentedAt counts the credentials the harness had presented to the stack's database at the
 	// before snapshot (identifierPresentedCount).
 	presentedAt int
+	// t is the case the capture runs in, which a hook stack's relay viewer fails where a frame
+	// published before one of its snapshots reaches it after (identifierAgentRelay.reportLate).
+	t identifierAgentRelayCase
 }
 
 // identifierWakeSettle is how long the notification stream and the listener's wake report lines
@@ -5334,8 +5338,8 @@ const identifierWakeSettle = 300 * time.Millisecond
 // (ciphertoken.AffirmativeCacheTTL), and reads the broker's metadata only where none holds its last
 // read of it, so the snapshot waits until every earlier answer has left each cache
 // (identifierBrokerCacheWait): each stack then asks the broker itself.
-func (s *identifierRoleStack) beginInventoryEffectCapture(tables []string, introspects bool) identifierInventoryEffectCapture {
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelayCase, tables []string, introspects bool) identifierInventoryEffectCapture {
+	ctx, cancel := context.WithTimeout(identifierAgentRelayCaseContext(context.Background(), t), 120*time.Second)
 	defer cancel()
 	if err := s.quiesceResult(ctx, "inventory before request", true, identifierCaptureReadyLead); err != nil {
 		return identifierInventoryEffectCapture{failure: identifierFailedEffects("before-quiesce", err)}
@@ -5348,7 +5352,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(tables []string, intro
 	if err != nil {
 		return identifierInventoryEffectCapture{failure: identifierFailedEffects("before-snapshot", err)}
 	}
-	return identifierInventoryEffectCapture{before: snap, readyReports: ready, presentedAt: identifierPresentedCount(s.DatabaseURL)}
+	return identifierInventoryEffectCapture{before: snap, readyReports: ready, presentedAt: identifierPresentedCount(s.DatabaseURL), t: t}
 }
 
 // finishInventoryEffectCapture reads the after snapshot once Dispatch's work and the listener's
@@ -5363,7 +5367,7 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	if c.failure != nil {
 		return c.failure, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	ctx, cancel := context.WithTimeout(identifierAgentRelayCaseContext(context.Background(), c.t), 120*time.Second)
 	defer cancel()
 	// Inside the window a wait for the next listener_ready report could only bring it in.
 	if err := s.quiesceResult(ctx, "inventory after request", true, 0); err != nil {
