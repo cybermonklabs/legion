@@ -292,10 +292,13 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 				}
 				version := record.PlanVersion{Issue: r.key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 					Source: record.PlanSourceOwner, GivenAt: time.Now()}
-				tasks := []record.PlanTask{{Issue: r.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.",
-					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}
+				tasks := []record.PlanTask{{Issue: r.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting}}
 				steps := []record.PlanStep{{Issue: r.key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}}
-				return r.records.PutPlan(ctx, tx, version, tasks, steps)
+				if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+					return err
+				}
+				return r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, r.key, 1, "a"),
+					record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
 			}); err != nil {
 				t.Fatalf("record %s with its one task and no pull request: %v", r.key, err)
 			}
