@@ -325,6 +325,25 @@ func treeSequences() []sequence {
 			},
 		},
 		{
+			name:    "a parent held before retro retains its implementation agent in the running snapshot",
+			control: "holding the retro loses the implementation agent reservation",
+			start: with(approvedBeneath, func(s *State) {
+				s.RunningAgentsKnown = true
+				s.RunningAgents = []AgentOccupant{{Task: "a", ClaimAgent: cReviewer}}
+				s.Tasks[0].Line[1].Agent, s.Tasks[0].Line[1].ClaimAgent = "builder", "impl"
+			}),
+			steps: []step{{NewReport(200, reviewerReport()), with(heldBefore(with(approvedBeneath, func(s *State) {
+				s.RunningAgentsKnown = true
+				s.RunningAgents = []AgentOccupant{{Task: "a", ClaimAgent: cReviewer}}
+				s.Tasks[0].Line[1].Agent, s.Tasks[0].Line[1].ClaimAgent = "builder", "impl"
+			}), signOffChildInWorkflow, 3), func(s *State) {
+				s.RunningAgents = []AgentOccupant{{Task: "a", Agent: "builder", ClaimAgent: "impl"}}
+			}), []Effect{reviewFinished,
+				retroHeld(heldNoticeWords("these issues beneath it are still in the workflow: LEG-9",
+					"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true)),
+				reviewerEnd(3, ResultPassed, 0)}}},
+		},
+		{
 			name: "on the line of the retro beside the merge, the approval of the last step, with an issue beneath still in the workflow, " +
 				"holds the task before its merge and its retro and tells the owner",
 			control: "the holds on the acceptance are read only at a retro place",

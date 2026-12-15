@@ -12,7 +12,7 @@ Lean proves the core's theorems over the copy.
 - `Cores/Core.lean`: the copy of `internal/core` (`Time`, `EffectID`, `Bound`, `Outcome`, `validOutcome`, `Withdrawal`, `Open`, `Close`, `Moot`, and the producer-qualified notice subjects).
 - `Cores/Core/OutcomeTests.lean`: the allowed and refused outcome matrix, including notice and unknown kinds.
 - `Cores/Codec.lean`: the byte encoding Go's `internal/core/leancodec` shares, the proof that its reader undoes its writer (`Codec.Wire`), and the marks of the round trip (`Codec.Mark`).
-- `Cores/Core/Link.lean`: the round trip of the leaf's types, which `leancodec`'s test runs.
+- `Cores/Core/Link.lean`: the round trip of the leaf's types. The `step-daemon` entry runs the `leancodec` round trips and `leancopy` theorem checks.
 - `Cores/<Core>/`: one core's copy: its types, their `Wire` and `Mark` instances, its step, its `Link` module, its theorems and its planted faults.
 - `entries/<id>.json`: one file per step entry, which `ci-job-lean-cores` reads as its matrix.
 

@@ -606,10 +606,10 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		token("LEGION-219", claim.RoleArchitect):   at(19, 10, 20, 0),
 	}
 	for _, c := range []supervise.Claim{
-		// The pacing holds this claim's relaunch onto this daemon's plugin: its process registered
-		// at the fleet's floor.
+		// The stale session began its current turn before the daemon started, so the refresh lane
+		// counts it until that turn ends.
 		{Token: token("LEGION-207", claim.RoleImplementer), Project: "legion", Tree: "LEGION-207", Issue: "LEGION-207", Role: claim.RoleImplementer,
-			Generation: 2, State: supervise.StateWorking, Session: "ses_implementer_207",
+			Generation: 2, State: supervise.StateWorking, Session: "ses_implementer_207", LastTurnStart: at(22, 9, 14, 0),
 			Locator: populatedPodLocator(token("LEGION-207", claim.RoleImplementer), "LEGION-207", 2), PluginContract: api.ServingFloor},
 		// The architect is ready in the pod: the turn it began and ended, its ready, the cause its
 		// process was last found gone under and a start failure of a launch since that ready, each
@@ -852,7 +852,7 @@ func populatedDeployment(s *seeding) composition {
 	repos.keepWebhookAnswer(ghrepo.MustParse("zeta/tools"),
 		"Dispatch's GitHub App is not installed on zeta/tools: GitHub sends Legion none of its events, nothing redelivers them, and no periodic pass makes up for them, so its issues stand still until the App is installed")
 	return composition{
-		cfg: cfg, now: populatedReadAt, startedAt: at(22, 9, 15, 2),
+		cfg: cfg, now: populatedReadAt, started: at(22, 9, 15, 0), startedAt: at(22, 9, 15, 2),
 		// A wave going out at its operator's pace, with one wake of each lane the machines hold:
 		// LEGION-207's implementer waits for its relaunch onto this daemon's plugin, and LEGION-208's
 		// planner for its launch onto the pod's replacement.

@@ -290,8 +290,8 @@ jobs:
             exit 1
           fi
           if (($(wc -l < "$stages") != 4)); then
-            echo "Only $(wc -l < "$stages") of the 4 timed checks ended, so the limit is not measured: a step before this one failed, and the leg fails on it"
-            exit 0
+            echo "::error::Only $(wc -l < "$stages") of the 4 timed checks ended. The limit cannot be measured."
+            exit 1
           fi
           elapsed=$(($(tail -n 1 "$stages" | cut -f 3) - $(head -n 1 "$stages" | cut -f 2)))
           printf '\n%s s from the first check to the last, limit %s (%s s)\n' "$elapsed" "$LIMIT" "$limit" >> "$GITHUB_STEP_SUMMARY"

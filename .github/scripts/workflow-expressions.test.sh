@@ -451,6 +451,35 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertEqual(interpolate(no_schedule["jobs"]["lean-cores"]["with"]["depth"],
                                      Evaluator(make_context(no_schedule, "schedule"))), "ci")
 
+    def test_lean_limit_rejects_missing_and_late_stages(self):
+        workflow = yaml.safe_load((REPO / ".github/workflows/ci-job-lean-cores.yaml").read_text())
+        steps = workflow["jobs"]["lean-cores-legs"]["steps"]
+        stage = next(step for step in steps if step.get("name") ==
+                     "Write each stage's time, and hold the checks to the entry's limit at ci")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = os.environ | {"RUNNER_TEMP": tmp, "GITHUB_STEP_SUMMARY": str(root / "summary"),
+                                "ID": "fixture", "DEPTH": "ci", "LIMIT": "5m"}
+            cases = (
+                ("missing", [("build", 0, 20), ("archive", 20, 40), ("test", 40, 80)], False),
+                ("over", [("build", 0, 20), ("archive", 20, 40), ("test", 40, 80), ("fuzz", 80, 301)], False),
+                ("boundary", [("build", 0, 20), ("archive", 20, 40), ("test", 40, 80), ("fuzz", 80, 300)], True),
+                ("within", [("build", 0, 20), ("archive", 20, 40), ("test", 40, 80), ("fuzz", 80, 299)], True),
+            )
+            for label, rows, succeeds in cases:
+                with self.subTest(label=label):
+                    (root / "lean-cores-stages.tsv").write_text(
+                        "".join(f"{name}\t{start}\t{end}\n" for name, start, end in rows))
+                    result = subprocess.run(["bash", "-e", "-u", "-o", "pipefail", "-c", stage["run"]],
+                                            cwd=REPO, env=env, capture_output=True, text=True)
+                    if label == "boundary":
+                        mutant = stage["run"].replace("elapsed > limit", "elapsed >= limit")
+                        self.assertNotEqual(mutant, stage["run"], "the boundary mutation did not apply")
+                        broken = subprocess.run(["bash", "-e", "-u", "-o", "pipefail", "-c", mutant],
+                                                cwd=REPO, env=env, capture_output=True, text=True)
+                        self.assertNotEqual(broken.returncode, 0, "the boundary control missed the >= fault")
+                    self.assertEqual(result.returncode == 0, succeeds, result.stdout + result.stderr)
+
     def test_comparison_base_and_real_migration_base_handoff(self):
         # Every non-deep event runs base before select and hands steps.base.outputs.sha to select's BASE
         # rather than pull_request.base.sha or merge_group.base_sha.

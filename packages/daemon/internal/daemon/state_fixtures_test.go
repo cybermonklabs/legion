@@ -140,6 +140,50 @@ func TestTheStateFixturesSettingsAreReadFromInternalAPIsGoldens(t *testing.T) {
 	}
 }
 
+func TestThePopulatedStateFixtureIncludesAClaimAwaitingPluginRefresh(t *testing.T) {
+	t.Parallel()
+	s := newSeeding(t)
+	composed := seedPopulated(s)
+	project, err := claim.ProjectToken(composed.cfg.Project)
+	s.must("the project token", err)
+	claims, err := s.st.EveryClaimOfProject(s.ctx, project)
+	s.must("the claims", err)
+	token := s.token("LEGION", "LEGION-207", claim.RoleImplementer)
+	for _, c := range claims {
+		if c.Token != token {
+			continue
+		}
+		start, open := c.OpenTurn()
+		if !supervise.RelaunchesWithoutATask(c, composed.started) {
+			t.Fatalf("the fixture claim is not awaiting a refresh: state=%s turn=%v open=%t daemon-start=%v", c.State, start, open, composed.started)
+		}
+		s.in("the stale claim's plugin policy", func(ctx context.Context, tx pgx.Tx) error {
+			noInstall := stateNoPluginInstall(composed.cfg)
+			stale, err := staleForTheLane(ctx, c, func(ctx context.Context, c supervise.Claim) (bool, error) {
+				return noInstall(ctx, tx, c)
+			})
+			if err != nil {
+				return err
+			}
+			if !stale {
+				t.Fatalf("the fixture claim is not stale for the refresh lane: state=%s contract=%d daemon-contract=%d round=%q", c.State, c.PluginContract, api.DaemonAPIVersion(), c.UpdateRound)
+			}
+			return nil
+		})
+		var state struct {
+			ClaimsToRefresh int `json:"claimsToRefresh"`
+		}
+		if err := json.Unmarshal(s.served(composed), &state); err != nil {
+			t.Fatal(err)
+		}
+		if state.ClaimsToRefresh == 0 {
+			t.Fatal("the composed fixture does not report the seeded claim awaiting plugin refresh")
+		}
+		return
+	}
+	t.Fatalf("the populated seed has no %s claim", token)
+}
+
 // The state fixtures are the daemon's own answer over a seeded record. Each case seeds a cloned
 // database through the stores' own writers, builds this daemon's state source over it as serve
 // builds it (stateSource), over a supervision of the stored claims and capability reports as
@@ -214,6 +258,8 @@ type composition struct {
 	// now is the daemon's one clock at the read (plan.clock), which the source, the workflow
 	// engine and the admission read (source.now, workflow.Config.Clock, admit's UseClock).
 	now time.Time
+	// started is when the daemon process began, before it became ready (plan.started).
+	started time.Time
 	// startedAt is when this daemon became ready (source.startedAt). Each seed records its newest
 	// boot's row at that moment too, as a daemon without the workflow records it; a daemon with the
 	// workflow records its row earlier, before its readiness probes (workflowRuntime.recordBoot).
@@ -272,7 +318,7 @@ func (s *seeding) served(c composition) []byte {
 	if repos == nil {
 		repos = newRepositories(cfg.Project, cfg.RepositoryRenames)
 	}
-	p := plan{project: projectToken, clock: clock, repositories: repos}
+	p := plan{project: projectToken, clock: clock, repositories: repos, started: c.started}
 	if c.secretsIssued {
 		p.secretsLogin = issuedSecretsLogin(s.t)
 	}

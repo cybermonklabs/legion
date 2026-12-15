@@ -31,6 +31,18 @@
     }
   },
   "theorems": [
+    { "name": "Sessions.Faults.L7.refutes", "module": "Cores.Sessions.Faults.L7", "test": "TestLean_l7_refutes" },
+    { "name": "Sessions.Faults.L7.valid", "module": "Cores.Sessions.Faults.L7", "test": "TestLean_l7_valid" },
+    { "name": "Sessions.Faults.L7.ready_refutes", "module": "Cores.Sessions.Faults.L7", "test": "TestLean_l7_ready_refutes" },
+    { "name": "Sessions.Faults.L7.ready_valid", "module": "Cores.Sessions.Faults.L7", "test": "TestLean_l7_ready_valid" },
+    { "name": "Sessions.Faults.L12.owed_refutes", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_owed_refutes" },
+    { "name": "Sessions.Faults.L12.owed_valid", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_owed_valid" },
+    { "name": "Sessions.Faults.L12.owed_ready_refutes", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_owed_ready_refutes" },
+    { "name": "Sessions.Faults.L12.owed_ready_valid", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_owed_ready_valid" },
+    { "name": "Sessions.Faults.L12.queue_refutes", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_queue_refutes" },
+    { "name": "Sessions.Faults.L12.queue_valid", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_queue_valid" },
+    { "name": "Sessions.Faults.L12.queue_ready_refutes", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_queue_ready_refutes" },
+    { "name": "Sessions.Faults.L12.queue_ready_valid", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_queue_ready_valid" },
     {
       "name": "Sessions.state_decode_encode",
       "module": "Cores.Sessions.Codec",
@@ -118,7 +130,20 @@
       "kind": "lean",
       "module": "Cores.Sessions.Faults.L7",
       "refutes": "Sessions.NoIdlePodStop",
-      "witness": "Sessions.Faults.L7.refutes"
+      "witness": "Sessions.Faults.L7.refutes",
+      "test": "TestLean_l7_refutes",
+      "valid": "Sessions.Faults.L7.valid",
+      "valid_test": "TestLean_l7_valid"
+    },
+    {
+      "id": "l7-idle-release-ready-worker",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.L7",
+      "refutes": "Sessions.NoIdlePodStop",
+      "witness": "Sessions.Faults.L7.ready_refutes",
+      "test": "TestLean_l7_ready_refutes",
+      "valid": "Sessions.Faults.L7.ready_valid",
+      "valid_test": "TestLean_l7_ready_valid"
     },
     {
       "id": "l8-suspension-keeps-slot",
@@ -132,14 +157,40 @@
       "kind": "lean",
       "module": "Cores.Sessions.Faults.L12",
       "refutes": "Sessions.RelaunchOnlyDesired",
-      "witness": "Sessions.Faults.L12.owed_refutes"
+      "witness": "Sessions.Faults.L12.owed_refutes",
+      "test": "TestLean_l12_owed_refutes",
+      "valid": "Sessions.Faults.L12.owed_valid",
+      "valid_test": "TestLean_l12_owed_valid"
+    },
+    {
+      "id": "l12-displaced-owes-nothing-ready-worker",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.L12",
+      "refutes": "Sessions.RelaunchOnlyDesired",
+      "witness": "Sessions.Faults.L12.owed_ready_refutes",
+      "test": "TestLean_l12_owed_ready_refutes",
+      "valid": "Sessions.Faults.L12.owed_ready_valid",
+      "valid_test": "TestLean_l12_owed_ready_valid"
     },
     {
       "id": "l12-second-queue",
       "kind": "lean",
       "module": "Cores.Sessions.Faults.L12",
       "refutes": "Sessions.RelaunchOnlyDesired",
-      "witness": "Sessions.Faults.L12.queue_refutes"
+      "witness": "Sessions.Faults.L12.queue_refutes",
+      "test": "TestLean_l12_queue_refutes",
+      "valid": "Sessions.Faults.L12.queue_valid",
+      "valid_test": "TestLean_l12_queue_valid"
+    },
+    {
+      "id": "l12-second-queue-ready-worker",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.L12",
+      "refutes": "Sessions.RelaunchOnlyDesired",
+      "witness": "Sessions.Faults.L12.queue_ready_refutes",
+      "test": "TestLean_l12_queue_ready_refutes",
+      "valid": "Sessions.Faults.L12.queue_ready_valid",
+      "valid_test": "TestLean_l12_queue_ready_valid"
     },
     {
       "id": "late-admitted",

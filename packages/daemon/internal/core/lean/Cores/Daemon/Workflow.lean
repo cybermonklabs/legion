@@ -84,13 +84,23 @@ def cut (s : String) : String × Bool :=
 /-- `workPoint`. -/
 def workPoint (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID) : WorkflowRouting :=
   let st :=
-    if ref.kind = Workflow.ObligationStep ∨ ref.kind = Workflow.ObligationNotice then
+    if ref.kind = Workflow.ObligationStep ∨ ref.kind = Workflow.ObligationNotice ∨ ref.kind = "start" then
       let subject := if ref.kind = Workflow.ObligationNotice then
         (ref.subject.dropPrefix ("workflow:" : String)).toString else ref.subject
       let (issue, cut) := cut subject
       if cut then core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode) else st
     else st
   give l st (ownerCheckEvent at_ ref)
+
+theorem workPoint_start_order (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID)
+    (issue : String) (hk : ref.kind = "start") (hc : cut ref.subject = (issue, true)) :
+    workPoint l st at_ ref =
+      give l (core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode))
+        (ownerCheckEvent at_ ref) := by
+  simp [workPoint, hk, hc, Workflow.ObligationStep, Workflow.ObligationNotice]
+
+/-- info: 'Daemon.workPoint_start_order' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workPoint_start_order
 
 example : cut (("workflow:LEG-7/a" : String).dropPrefix ("workflow:" : String)).toString = ("LEG-7", true) := by
   decide +kernel

@@ -101,7 +101,31 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.valid_report_advances_coverage_21", "Workflow.valid_report_advances_coverage_22",
 	"Workflow.valid_report_advances_coverage_24", "Workflow.valid_report_advances_coverage_25",
 	"Workflow.valid_report_advances_coverage_26", "Workflow.valid_report_advances_coverage_27",
+	"Workflow.enters_from", "Workflow.busy_review_entry", "Workflow.merge_entry_clears_retro_hold",
 )
+
+func TestLean_enters_from(t *testing.T)       { proofs.Check(t, "Workflow.enters_from") }
+func TestLean_busy_review_entry(t *testing.T) { proofs.Check(t, "Workflow.busy_review_entry") }
+func TestLean_merge_entry_clears_retro_hold(t *testing.T) {
+	proofs.Check(t, "Workflow.merge_entry_clears_retro_hold")
+}
+
+var restated = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.Restated",
+	"Workflow.Witnesses.live_hold_keeps_record_and_obligations", "Workflow.Witnesses.held_pass_ends_run",
+	"Workflow.Witnesses.late_review_reports_step", "Workflow.Witnesses.row_falls_back_to_latest_run")
+
+func TestLean_Witnesses_live_hold_keeps_record_and_obligations(t *testing.T) {
+	restated.Check(t, "Workflow.Witnesses.live_hold_keeps_record_and_obligations")
+}
+func TestLean_Witnesses_held_pass_ends_run(t *testing.T) {
+	restated.Check(t, "Workflow.Witnesses.held_pass_ends_run")
+}
+func TestLean_Witnesses_late_review_reports_step(t *testing.T) {
+	restated.Check(t, "Workflow.Witnesses.late_review_reports_step")
+}
+func TestLean_Witnesses_row_falls_back_to_latest_run(t *testing.T) {
+	restated.Check(t, "Workflow.Witnesses.row_falls_back_to_latest_run")
+}
 
 func TestLean_valid_report_advances(t *testing.T) { proofs.Check(t, "Workflow.valid_report_advances") }
 func TestLean_valid_report_advances_coverage_0(t *testing.T) {
@@ -437,6 +461,8 @@ var returnedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsRe
 	"Workflow.oweFailedFrom_last_returned_owe", "Workflow.returnAttested_coverage",
 	"Workflow.returnInputStep_skipped", "Workflow.failedTellSegments_coverage",
 	"Workflow.oweFailedFrom_shape", "Workflow.oweFailedFrom_account",
+	"Workflow.oweFailedFrom_none", "Workflow.oweFailedFrom_last", "Workflow.returnInputStep_effects",
+	"Workflow.returnInputTrace_chain", "Workflow.enter_attests",
 )
 
 func TestLean_returnAttested_input_trace(t *testing.T) {
@@ -473,15 +499,35 @@ func TestLean_oweFailedFrom_shape(t *testing.T) {
 func TestLean_oweFailedFrom_account(t *testing.T) {
 	returnedInputs.Check(t, "Workflow.oweFailedFrom_account")
 }
+func TestLean_oweFailedFrom_none(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.oweFailedFrom_none")
+}
+func TestLean_oweFailedFrom_last(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.oweFailedFrom_last")
+}
+func TestLean_returnInputStep_effects(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.returnInputStep_effects")
+}
+func TestLean_returnInputTrace_chain(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.returnInputTrace_chain")
+}
+func TestLean_enter_attests(t *testing.T) { returnedInputs.Check(t, "Workflow.enter_attests") }
 
 var returnOweFailure = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReturnOweFailure",
-	"Workflow.Faults.ReturnOweFailure.refutes", "Workflow.Faults.ReturnOweFailure.witness")
+	"Workflow.Faults.ReturnOweFailure.refutes", "Workflow.Faults.ReturnOweFailure.witness",
+	"Workflow.Faults.ReturnOweFailure.refutes_first", "Workflow.Faults.ReturnOweFailure.refutes_from")
 
 func TestLean_Faults_ReturnOweFailure_refutes(t *testing.T) {
 	returnOweFailure.Check(t, "Workflow.Faults.ReturnOweFailure.refutes")
 }
 func TestLean_Faults_ReturnOweFailure_witness(t *testing.T) {
 	returnOweFailure.Check(t, "Workflow.Faults.ReturnOweFailure.witness")
+}
+func TestLean_Faults_ReturnOweFailure_refutes_first(t *testing.T) {
+	returnOweFailure.Check(t, "Workflow.Faults.ReturnOweFailure.refutes_first")
+}
+func TestLean_Faults_ReturnOweFailure_refutes_from(t *testing.T) {
+	returnOweFailure.Check(t, "Workflow.Faults.ReturnOweFailure.refutes_from")
 }
 
 var mergedEvent = leanlink.NewTheorems("../../lean", "Cores.Workflow.PullRequestMergeWitness",

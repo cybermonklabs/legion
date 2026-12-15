@@ -50,18 +50,79 @@
       "Cores.Daemon.Faults.WorkflowNoticePublish",
       "Cores.Daemon.WorkflowDeliveryLink",
       "Cores.Daemon.WorkflowDeliveryProofs",
-      "Cores.Daemon.Faults.WorkflowDeliveryNotice"
+      "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "Cores.Daemon.Faults.WorkflowStart"
     ],
     "archive": "Cores.Daemon.WorkflowDeliveryLink"
   },
   "go": {
-    "packages": ["./internal/core/daemon/..."],
+    "packages": ["./internal/core/daemon/...", "./internal/core/leancodec/...", "./internal/core/leancopy/..."],
     "fuzz": {
       "package": "./internal/core/daemon",
       "target": "FuzzWorkflowDeliveryStepAgreesWithLean"
     }
   },
   "theorems": [
+    {
+      "name": "Codec.decode_encode",
+      "module": "Cores.Codec",
+      "test": "TestLean_decode_encode"
+    },
+    {
+      "name": "Codec.getCount_putCount",
+      "module": "Cores.Codec",
+      "test": "TestLean_getCount_putCount"
+    },
+    {
+      "name": "Codec.getU64_putU64",
+      "module": "Cores.Codec",
+      "test": "TestLean_getU64_putU64"
+    },
+    {
+      "name": "Codec.getList_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_getList_put"
+    },
+    {
+      "name": "Codec.int64_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_int64_get_put"
+    },
+    {
+      "name": "Codec.bool_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_bool_get_put"
+    },
+    {
+      "name": "Codec.string_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_string_get_put"
+    },
+    {
+      "name": "Codec.list_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_list_get_put"
+    },
+    {
+      "name": "Codec.open_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_open_get_put"
+    },
+    {
+      "name": "Codec.close_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_close_get_put"
+    },
+    {
+      "name": "Codec.moot_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_moot_get_put"
+    },
+    {
+      "name": "Core.workflowNoticeSubject_slash_collision",
+      "module": "Cores.Core",
+      "test": "TestLean_workflowNoticeSubject_slash_collision"
+    },
     {
       "name": "Daemon.workflowDeliveryState_get_put",
       "module": "Cores.Daemon.WorkflowDeliveryLink",
@@ -216,14 +277,103 @@
       "name": "Daemon.Faults.WorkflowDeliveryNotice.other_notice_fault_distinguished",
       "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
       "test": "TestLean_other_notice_fault_distinguished"
+    },
+    {
+      "name": "Daemon.workPoint_start_order",
+      "module": "Cores.Daemon.Workflow",
+      "test": "TestLean_workPoint_start_order"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowStart.start_cases",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "test": "TestLean_start_cases"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowStart.free_core_closes_started_then_owes_and_opens",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "test": "TestLean_free_core_closes_started_then_owes_and_opens"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowStart.owner_first_refuted",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "test": "TestLean_owner_first_refuted"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowStart.close_without_owe_refuted",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "test": "TestLean_close_without_owe_refuted"
     }
   ],
   "faults": [
+    {
+      "id": "go-codec-swapped-fields",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault/swapped_fields",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
+      "id": "go-codec-reversed-list",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault/reversed_list",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
+      "id": "go-codec-big-endian-int64",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault/big_endian_int64",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
+      "id": "go-route-codec-swapped-id-fields",
+      "kind": "go",
+      "test": "TestWorkflowDeliveryCodecRoundTrip/swapped_ID_fields",
+      "refutes": "TestWorkflowDeliveryCodecRoundTrip"
+    },
     {
       "id": "go-dropped-external-carry-refusal",
       "kind": "go",
       "test": "TestWorkflowDeliveryComparisonRejectsDroppedRefusal",
       "refutes": "TestWorkflowDeliveryStepAgreesWithLean"
+    },
+    {
+      "id": "go-start-owner-before-core",
+      "kind": "go",
+      "test": "TestWorkflowStartWorkPointFaultControls/owner_before_core",
+      "refutes": "TestWorkflowStartWorkPoint"
+    },
+    {
+      "id": "go-start-close-without-owe",
+      "kind": "go",
+      "test": "TestWorkflowStartWorkPointFaultControls/close_without_owe",
+      "refutes": "TestWorkflowStartWorkPoint"
+    },
+    {
+      "id": "go-composed-start-owner-before-core",
+      "kind": "go",
+      "test": "TestWorkflowStepAgreesWithLean_PlantedFault/start_work_point_faults/owner_before_core",
+      "refutes": "TestWorkflowStepAgreesWithLean"
+    },
+    {
+      "id": "go-composed-start-close-without-owe",
+      "kind": "go",
+      "test": "TestWorkflowStepAgreesWithLean_PlantedFault/start_work_point_faults/close_without_owe",
+      "refutes": "TestWorkflowStepAgreesWithLean"
+    },
+    {
+      "id": "workflow-start-owner-first",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "refutes": "Daemon.Faults.WorkflowStart.start_cases",
+      "witness": "Daemon.Faults.WorkflowStart.owner_first_refuted",
+      "test": "TestLean_owner_first_refuted"
+    },
+    {
+      "id": "workflow-start-close-without-owe",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "refutes": "Daemon.Faults.WorkflowStart.start_cases",
+      "witness": "Daemon.Faults.WorkflowStart.close_without_owe_refuted",
+      "test": "TestLean_close_without_owe_refuted"
     },
     {
       "id": "workflow-delivery-publish",
