@@ -331,6 +331,12 @@ type Viewer struct {
 	Lists           []string
 }
 
+// SeesEveryRow reports whether viewer sees every row without a statement reading one: the server's
+// own viewer, and an open viewer of a deployment that holds no private project (R9).
+func (viewer Viewer) SeesEveryRow() bool {
+	return viewer.All || viewer.Open && !viewer.AnyPrivate
+}
+
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
 // uses gates per viewer where it leaves the server: it sees every project and every party.
 var ServerViewer = &Viewer{Open: true, All: true}

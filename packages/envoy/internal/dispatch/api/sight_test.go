@@ -252,10 +252,6 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 			return hiddenPrivate || login == sightRestricted
 		}
 		return route.Auth != authBearer && login != sightControl && (hiddenPrivate || login == sightRestricted)
-	case sightUntilPrivate:
-		// The gate admits every full member, whatever is private, and refuses a restricted member
-		// alone, so a full member meets what lies behind it, which holds what its own reads hold.
-		return login == sightRestricted
 	case sightOpenOnly:
 		return login == sightRestricted
 	}
@@ -921,7 +917,7 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		says          string
 	}{
 		{"a row states a class", row(http.MethodGet, "/widgets", authAny, "", sightUnset),
-			row(http.MethodGet, "/widgets", authAny, "", sightUntilPrivate), "no sight class"},
+			row(http.MethodGet, "/widgets", authAny, "", sightFiltered), "no sight class"},
 		{"a path row's path names a row", row(http.MethodGet, "/widgets/{id}", authAny, "", sightPath),
 			row(http.MethodGet, "/issues/{key}/widgets", authAny, "", sightPath), "names no row"},
 		{"a public row reads no project's row", row(http.MethodGet, "/widgets", authPublic, "", sightOwn),

@@ -321,6 +321,9 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/people":                                 "a person is no project's row, and every member who is not restricted reads every person, so no answer to the control viewer holds what one to the outsider does not; TestARestrictedViewerSeesOnlyPeopleOfItsProjects holds it",
 	"GET /api/v1/users":                                  "a person is no project's row, and every member who is not restricted reads every person, so no answer to the control viewer holds what one to the outsider does not; TestARestrictedViewerSeesOnlyPeopleOfItsProjects holds it",
 	"GET /api/v2/users":                                  "a person is no project's row, and every member who is not restricted reads every person, so no answer to the control viewer holds what one to the outsider does not; TestARestrictedViewerSeesOnlyPeopleOfItsProjects holds it",
+	"GET /api/v2/agents/{session_id}/stream/history": "the fixture's HIDDEN session is tied to no person, so while HIDDEN is private no viewer, the control " +
+		"viewer among them, may read its conversation (access.SessionContentClause), and every caller is answered as for a session nobody holds; " +
+		"TestTheAgentStreamOfAHiddenSessionIsRefused holds it with a session the control's own person proved",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
@@ -425,18 +428,13 @@ func (f *sightFixture) controlReadsHidden(route apiRoute, call sightCall, index 
 // TestTheMountedServerHoldsAHiddenViewerOnEveryRow walks every row the registered server mounts but
 // its test hooks, through the server whole:
 //
-//   - sightRestricted is sent every read, and every write the row's class refuses it, at HIDDEN's
-//     values, and every read at SEEN's, SEEN's issue blocked by HIDDEN's among them: no field of an
-//     answer holds anything of HIDDEN (hiddenMarkers) beyond the values the request sent; where a
-//     sightPath row refuses it, its answer is its answer at the values of rows nobody holds
-//     (sightMissing), byte for byte once each value is a placeholder (sightNormalized), and where
-//     another class refuses it the answer is 403 RESTRICTED_MEMBER;
-//   - sightOutsider, a full member who does not see HIDDEN, is held the same way on every row but
-//     a sightUntilPrivate one. There the gate admits every full member, since no statement holds
-//     those rows to a viewer yet, so the walk holds such a row to admitting it and counts it
-//     (unheld): its answer may name HIDDEN, as main's answer to every caller does, until E2a, E2b
-//     and E3 hold those rows to what their caller sees. The restricted member is refused there,
-//     and that refusal is checked;
+//   - sightRestricted and sightOutsider are sent every read, and every write the row's class refuses
+//     them, at HIDDEN's values, and every read at SEEN's, SEEN's issue blocked by HIDDEN's among
+//     them: no field of an answer holds anything of HIDDEN (hiddenMarkers) beyond the values the
+//     request sent; where a sightPath row refuses them, its answer is its answer at the values of
+//     rows nobody holds (sightMissing), byte for byte once each value is a placeholder
+//     (sightNormalized), and where another class refuses them it is
+//     403 RESTRICTED_MEMBER;
 //   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a sightOwn or
 //     sightDeployment row answers nothing of HIDDEN, and every sightPath, sightFiltered and
 //     sightOpenOnly row but those sightBlindExempt names must read HIDDEN in at least one call
@@ -466,7 +464,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	markers := f.hiddenMarkers()
 	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
 	walked, hooks, blind := 0, 0, 0
-	unheld := map[string]bool{}
 	writesHeld := map[string]bool{}
 	for _, write := range hiddenWrites {
 		writesHeld[write.name] = true
@@ -500,18 +497,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					continue
 				}
 				response := f.serve(route, call, login)
-				if route.Sight == sightUntilPrivate && !refused {
-					// No statement holds this row to a viewer yet, so the gate admits every full
-					// member and its answer may name HIDDEN, as main's answer to every caller
-					// does. The walk holds the row to that admission and counts it; the leak
-					// check speaks here once E2a, E2b or E3 holds the row to its caller.
-					if refusedByTheGate(route, response) {
-						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,
-							call.target, login, response.Code, response.Body.String())
-					}
-					unheld[name] = true
-					continue
-				}
 				checkLeaks(route, call, login, response)
 				switch {
 				case !refused, call.short:
@@ -560,11 +545,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		for _, of := range []projectFixture{f.seen, waiting} {
 			for _, call := range f.calls(route, of) {
 				for _, login := range []string{sightRestricted, sightOutsider} {
-					if route.Sight == sightUntilPrivate && login == sightOutsider {
-						// Held by no statement yet, as above: its answer at SEEN's values may name
-						// HIDDEN to a full member, which main's answer does too.
-						continue
-					}
 					checkLeaks(route, call, login, f.serve(route, call, login))
 				}
 			}
@@ -574,8 +554,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		t.Fatalf("walked %d rows and left out %d test hooks, want every one of the %d the server mounts", walked, hooks, mounted)
 	}
 	f.holdHiddenWrites(t, tour, writes)
-	t.Logf("walked %d rows, left out %d test hooks; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
-		walked, hooks, blind, len(unheld))
+	t.Logf("walked %d rows, left out %d test hooks; %d blind", walked, hooks, blind)
 }
 
 // writeValues are the rows a write of hiddenWrites names, HIDDEN's or rows nobody holds, each of its

@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -186,23 +185,14 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-// sessionContentHidden reports whether the caller of r may not read the conversation of the session
-// sessionID names (access.SessionContentClause), the rule the live agent view holds the turns it
-// shows to; a viewer that sees every row reads every one, with no read.
+// sessionContentHidden is agentSessionHidden for the caller of r, under the viewer its handler
+// holds the rows it answers to (heldViewer).
 func (s *server) sessionContentHidden(r *http.Request, sessionID string) (bool, error) {
-	viewer, err := s.callerViewer(r)
+	viewer, _, err := s.heldViewer(r)
 	if err != nil {
 		return false, err
 	}
-	if viewerSeesEveryRow(viewer) {
-		return false, nil
-	}
-	var seen bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select `+access.SessionContentClause("$1::text", "$2"),
-		sessionID, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
-		return false, fmt.Errorf("read whether the caller sees session %s: %w", sessionID, err)
-	}
-	return !seen, nil
+	return s.agentSessionHidden(r.Context(), viewer, sessionID)
 }
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {

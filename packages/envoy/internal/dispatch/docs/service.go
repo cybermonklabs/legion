@@ -676,10 +676,18 @@ type Service struct {
 	roomSlots     roomSlots
 	residentRooms atomic.Int64
 	connections   atomic.Int64
-	// documentSockets holds the close of every document socket this process is serving, keyed by
-	// the record the socket holds (holdDocumentSocket): the schema switch closes them all
-	// (CloseDocumentSockets), and each socket forgets its own as it ends.
+	// documentSockets holds every document socket this process is serving, keyed by the record the
+	// socket holds (holdDocumentSocket): the schema switch closes them all (CloseDocumentSockets),
+	// an access change asks each to read its room again (AccessChanged), and each socket forgets
+	// its own as it ends.
 	documentSockets sync.Map
+	// accessChanges counts AccessChanged's asks. A socket's admission reads it before it reads what
+	// its person sees and again once the socket is held, so an ask between the two, which found no
+	// socket to ask, reaches the socket all the same (ServeHTTP).
+	accessChanges atomic.Uint64
+	// recheckViewers is what each person with an open document socket sees, resolved once per
+	// AccessChanged ask for all of that person's sockets (recheckViewer).
+	recheckViewers recheckViewers
 	// schemaSwitches counts the schema switches this process has run (CloseDocumentSockets). A
 	// socket's admission reads it before it reads the document and again once the socket is
 	// held, so a switch between the two, whose close found nothing to close, closes the socket

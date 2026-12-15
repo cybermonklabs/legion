@@ -91,6 +91,11 @@ type startupState struct {
 	outboxStopped     chan struct{}
 	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
 
+	// liveSocketsAccessChanged is the API server's Background.AccessChanged, bound once prepareServer
+	// builds the server; the shared listener's access-change handlers, registered before it, call it
+	// through here (startStoreLoops).
+	liveSocketsAccessChanged atomic.Pointer[func()]
+
 	listenerHub *pglisten.Hub
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]

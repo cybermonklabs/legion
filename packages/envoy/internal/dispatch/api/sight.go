@@ -50,15 +50,6 @@ const (
 	// (access.ProjectClause and the clauses over thread rows): search, the search records, the
 	// search coverage and the answerer.
 	sightFiltered
-	// sightUntilPrivate is a route whose rows no statement holds to the caller's viewer yet: the
-	// gate admits every full member, whatever is private, and refuses a restricted member 403
-	// RESTRICTED_MEMBER. So the class refuses no caller production serves today, which is every
-	// caller it has; only a restricted member, whom production has none of, is refused beyond
-	// main. The gate's admission is not the whole answer: a route of this class whose own reads
-	// hold a row to its caller keeps those holds (the prefix layer's document clause, for one),
-	// and a later slice holds each row of these routes to what its caller sees, which is what the
-	// collaborator needs and this class does not give.
-	sightUntilPrivate
 	// sightOpenOnly is a route refused to a restricted member, 403 RESTRICTED_MEMBER, and served
 	// to every other caller: the merge bot, the forward-merge read, GitHub's reads, the credential
 	// decisions, the deployment's own writes, and the creates whose path names no row (an issue,
@@ -81,8 +72,6 @@ func (class sightClass) String() string {
 		return "sightPath"
 	case sightFiltered:
 		return "sightFiltered"
-	case sightUntilPrivate:
-		return "sightUntilPrivate"
 	case sightOpenOnly:
 		return "sightOpenOnly"
 	case sightOwn:
@@ -152,10 +141,10 @@ func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 	return viewer, resolved
 }
 
-// viewerSeesEveryRow reports whether viewer sees every row without a statement reading one: the
-// server's own viewer, and an open viewer of a deployment that holds no private project (R9).
+// viewerSeesEveryRow reports whether viewer sees every row without a statement reading one
+// (model.Viewer.SeesEveryRow).
 func viewerSeesEveryRow(viewer model.Viewer) bool {
-	return viewer.All || viewer.Open && !viewer.AnyPrivate
+	return viewer.SeesEveryRow()
 }
 
 // viewerHidesRows reports whether ctx carries the viewer of a caller that does not see every row,
@@ -598,8 +587,6 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 			}
 			next(w, r)
 		}
-	case sightUntilPrivate:
-		return s.holdUntilPrivate(name, s.requestViewer, next)
 	case sightOpenOnly:
 		return func(w http.ResponseWriter, r *http.Request) {
 			r, viewer, resolved, err := s.requestViewer(r)
@@ -608,7 +595,7 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 				return
 			}
 			if resolved && viewer.Restricted {
-				writeError(w, r, apicode.RestrictedMember, name+" is served to no restricted member")
+				writeError(w, r, apicode.RestrictedMember, servedToNoRestrictedMember(name))
 				return
 			}
 			next(w, r)
@@ -667,48 +654,11 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 	return next
 }
 
-// holdUntilPrivate admits every caller of a sightUntilPrivate route but a restricted member, whom
-// it answers 403 RESTRICTED_MEMBER naming what, the route. A full member is admitted whatever is
-// private, since no statement holds these rows to a viewer yet and a gate that refused a full
-// member here would refuse a caller production serves. What the route answers once admitted is its
-// own: a read of it that holds a row to its caller still holds it. viewerOf reads the caller's
-// viewer: requestViewer for a route of the table and the live socket, browserViewer for the
-// document socket, which admits its browser credential alone. A caller that did not authenticate
-// reaches next, whose own refusal it is. The two sockets stand behind it (register), since what
-// they relay is held to no viewer yet.
-func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error), next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		r, viewer, resolved, err := viewerOf(r)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if resolved && viewer.Restricted {
-			writeError(w, r, apicode.RestrictedMember, what+" does not yet hold what it answers to the projects its caller sees, "+
-				"so it answers no restricted member")
-			return
-		}
-		next(w, r)
-	}
-}
-
-// browserViewer is what the person r's browser credential signs in sees at a browser: the sign-in
-// cookie, or the upgrade's IAP assertion, and nothing else r carries, which is the one credential
-// the document socket admits (signInStillResolves). resolved is false for a request that signs no
-// person in, which the document service refuses itself, and for a server with no store.
-func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
-	if s.deps.Identity == nil || s.deps.Store == nil {
-		return r, model.Viewer{}, false, nil
-	}
-	login, err := s.deps.Identity.Login(r)
-	if err != nil {
-		return r, model.Viewer{}, false, nil
-	}
-	viewer, err := access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, model.BrowserActor(login))
-	if err != nil {
-		return r, model.Viewer{}, false, err
-	}
-	return r, viewer, true, nil
+// servedToNoRestrictedMember is the message of the 403 RESTRICTED_MEMBER a sightOpenOnly route
+// answers a restricted member, which names the route (method and pattern), and so does the live
+// socket's refusal of a delivery view whose route is one (refusedToSight).
+func servedToNoRestrictedMember(route string) string {
+	return route + " is served to no restricted member"
 }
 
 // sightResolver reads the row a request's path names and whether viewer sees it: found is false
@@ -810,10 +760,10 @@ func (s *server) sightOf(of projectPath) (sightResolver, bool) {
 // sightClassRefusals names, in the table's order, every route whose sight class the gate cannot
 // hold: a route that states none; a sightPath route whose path names no row; a route that answers
 // a caller with no credential (authPublic) stating any class but sightDeployment, since such a
-// caller sees no project; a project's write (scopeProject) stating a class that does not hold the
-// row its path names, sightPath or the stricter sightUntilPrivate; and a route whose path names a
-// project's row stating sightOwn or sightDeployment, which read no such row. register refuses to
-// mount a table this names anything for.
+// caller sees no project; a project's write (scopeProject) stating any class but sightPath, which
+// holds the row its path names; and a route whose path names a project's row stating sightOwn or
+// sightDeployment, which read no such row. register refuses to mount a table this names anything
+// for.
 func sightClassRefusals(routes []apiRoute) []string {
 	var refused []string
 	for _, route := range routes {
@@ -827,7 +777,7 @@ func sightClassRefusals(routes []apiRoute) []string {
 		case route.Auth == authPublic && route.Sight != sightDeployment:
 			refused = append(refused, name+": a public route answers a caller with no credential, which sees no project's row, and states "+
 				route.Sight.String()+", where sightDeployment is the one class it may state")
-		case route.Method != http.MethodGet && route.Scope == scopeProject && route.Sight != sightPath && route.Sight != sightUntilPrivate:
+		case route.Method != http.MethodGet && route.Scope == scopeProject && route.Sight != sightPath:
 			refused = append(refused, name+": a project's write states "+route.Sight.String()+
 				", which does not hold the row its path names to its caller (sightPath)")
 		case addressed && (route.Sight == sightOwn || route.Sight == sightDeployment):

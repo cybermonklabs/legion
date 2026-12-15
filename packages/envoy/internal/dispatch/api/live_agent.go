@@ -5,14 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -97,8 +100,9 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 // session's live frames, the verdict again should nobody answering turn to somebody, and any later
 // replay; a view whose session answered no replay request in time sends no live frame before a
 // later replay. It ends the view with an ended frame should the view fall behind, Dispatch's
-// connection to the sessions be lost, or the session stop listening while the view holds its
-// frames for a replay (behind), or should the relay drop the viewer or fail it (dropped).
+// connection to the sessions be lost, the session stop listening while the view holds its frames
+// for a replay, the socket's sight move, or its caller no longer read the session or come to read
+// one it could not (behind), or should the relay drop the viewer or fail it (dropped).
 func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
 	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
 	running.agentExit = &s.natsExit
@@ -107,13 +111,33 @@ func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer
 
 // relayAgentConversation is one agent subscription's whole life: it returns once the subscription
 // has ended, on its own or because ctx did.
+//
+// A session whose conversation the caller may not read (agentSessionHidden) answers as one nobody
+// holds, and is sent no subscribe, watch or replay request (answerHiddenAgentView). The view
+// relays the session's raw transcript, and a write that ties the session to a project the caller
+// does not see commits before the session publishes the frame after it, so the rule is asked
+// again, under the viewer the socket holds then, before what the session answered a replay request
+// is sent, before each batch of its frames and before each re-arm. A session the caller may no
+// longer read ends the view (behind), and so does a move of the socket's sight; the page subscribes
+// again and is answered as above.
 func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer, sub, sessionID string) {
 	source := s.deps.AgentStream
-	queue := newAgentStreamQueue()
+	sight := sightOf(stream)
 	// lost closes once Dispatch's connection to the sessions is lost, and with it every frame a
-	// session publishes until nats.go has subscribed again. It is taken before the subscribe, so a
-	// loss between the two ends the view too.
+	// session publishes until nats.go has subscribed again. It is taken before anything else, so a
+	// loss before the subscribe ends the view too, and a hidden session's view ends at a loss as the
+	// view of a session nobody answers for does.
 	lost := source.Disconnected()
+	hidden, err := s.agentSessionHidden(ctx, sight.Viewer(), sessionID)
+	if err != nil {
+		s.endAgentAfterFailure(ctx, stream, sub, "read whether the caller sees the session", err)
+		return
+	}
+	if hidden {
+		s.answerHiddenAgentView(ctx, stream, sub, sessionID, sight, lost)
+		return
+	}
+	queue := newAgentStreamQueue()
 	// queue.overflow closes once a frame would take the view past its budget; dropped once the
 	// relay ended this viewer, which only the in-memory source's test hook does
 	// (agentstream.Memory.Drop): a session's own frame is never nil. The e2e suite has no other way
@@ -165,6 +189,28 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		}
 		return stream.SendWait(ctx, frame) == nil
 	}
+	// endBehind ends the view (behind), letting go of the session's frames before the page hears
+	// of the end; it is always false.
+	endBehind := func() bool {
+		stopRelay()
+		_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
+		return false
+	}
+	// stillReads asks the rule again under the viewer the socket holds now and reports whether the
+	// view goes on: a move of the socket's sight, a session the caller may no longer read and a
+	// failed read each end it.
+	stillReads := func() bool {
+		if sight.hasMoved() {
+			return endBehind()
+		}
+		hidden, err := s.agentSessionHidden(ctx, sight.Viewer(), sessionID)
+		if err != nil {
+			stopRelay()
+			s.endAgentAfterFailure(ctx, stream, sub, "read whether the caller still sees the session", err)
+			return false
+		}
+		return !hidden || endBehind()
+	}
 	// The session's answer to a replay request says whether anyone is listening on its control
 	// subject, which says whether it can stream at all - every plugin release that can answers, and
 	// one that predates the live view never does - and carries the history the session can still
@@ -183,7 +229,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	// page as it comes, and its first answer at a re-arm replays its history all the same.
 	replay := s.replayAgentStream(ctx, source, sessionID)
 	state := replay.state
-	if !send(agentEventResponder, responderEvent(state != replayNoResponder)) {
+	if !stillReads() || !send(agentEventResponder, responderEvent(state != replayNoResponder)) {
 		return
 	}
 	if len(replay.frame) > 0 && !send(agentEventReplay, replay.frame) {
@@ -192,8 +238,9 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 
 	// endedBy is why the view has ended, or "": it fell past its budget and lost a frame, or its
 	// frames were lost with Dispatch's connection to the sessions (behind); or the relay dropped it
-	// (dropped). The view ends two more ways that are not read here: a held view whose session stops
-	// listening ends behind (answer), and one whose relay call fails ends dropped
+	// (dropped). The view ends more ways that are not read here: a held view whose session stops
+	// listening ends behind (answer), and so does one whose sight moved or whose caller may no
+	// longer read the session (stillReads), and one whose relay call fails ends dropped
 	// (endAgentAfterFailure).
 	endedBy := func() string {
 		select {
@@ -226,6 +273,9 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			return false
 		case reply.state <= state:
 			return true
+		}
+		if !stillReads() {
+			return false
 		}
 		// Short of that end, the verdict changes only from nobody answering to somebody.
 		if state == replayNoResponder && !send(agentEventResponder, responderEvent(true)) {
@@ -264,6 +314,9 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		select {
 		case <-ctx.Done():
 			return
+		case <-sight.moved:
+			endBehind()
+			return
 		case <-queue.overflow:
 		case <-lost:
 		case <-dropped:
@@ -277,6 +330,9 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			// watch over a lost connection would fail and end it dropped instead of behind.
 			if endedBy() != "" {
 				break
+			}
+			if !stillReads() {
+				return
 			}
 			if err := source.Watch(sessionID); err != nil {
 				stopRelay()
@@ -306,6 +362,9 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			rearm.Next()
 			continue
 		}
+		if len(frames) > 0 && !stillReads() {
+			return
+		}
 		for _, frame := range frames {
 			if !send(agentEventFrame, frame) {
 				return
@@ -313,6 +372,57 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		}
 		queue.release(size)
 	}
+}
+
+// answerHiddenAgentView answers sub's view of a session its caller may not read as the view of a
+// session nobody answers for: the no-responder verdict and nothing after it. It asks the rule again
+// at each re-arm, every agentStreamWatchInterval on the server's clock, and ends the view (behind)
+// once the caller may read the session, so the page subscribes again and is relayed it; a move of
+// the socket's sight and a loss of Dispatch's connection to the sessions (lost) end it too, the
+// loss as it ends the view of a session nobody answers for.
+func (s *server) answerHiddenAgentView(ctx context.Context, stream liveStreamer, sub, sessionID string, sight liveSight, lost <-chan struct{}) {
+	if stream.SendWait(ctx, liveAgentFrame(sub, agentEventResponder, responderEvent(false))) != nil {
+		return
+	}
+	recheck := clock.NewTicker(s.clock(), agentStreamWatchInterval, false)
+	defer recheck.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sight.moved:
+		case <-lost:
+		case <-recheck.C():
+			recheck.Took()
+			hidden, err := s.agentSessionHidden(ctx, sight.Viewer(), sessionID)
+			if err != nil {
+				s.endAgentAfterFailure(ctx, stream, sub, "read whether the caller sees the session", err)
+				return
+			}
+			if hidden {
+				recheck.Next()
+				continue
+			}
+		}
+		_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
+		return
+	}
+}
+
+// agentSessionHidden reports whether viewer may not read session's conversation
+// (access.SessionContentClause), the rule of a session's transcript, whose tool results hold
+// whatever the session read. A viewer that sees every row, and the session's own, read it with no
+// statement.
+func (s *server) agentSessionHidden(ctx context.Context, viewer model.Viewer, session string) (bool, error) {
+	if viewerSeesEveryRow(viewer) || viewer.Session != "" && viewer.Session == session {
+		return false, nil
+	}
+	var visible bool
+	if err := s.deps.Store.Pool.QueryRow(asof.WithoutCut(ctx), `select `+access.SessionContentClause("$1::text", "$2"),
+		session, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
+		return false, fmt.Errorf("read whether the caller sees session %s: %w", session, err)
+	}
+	return !visible, nil
 }
 
 // endAgentAfterFailure ends a view whose relay call failed with an ended frame (dropped), so its

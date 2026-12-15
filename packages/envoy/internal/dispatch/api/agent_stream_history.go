@@ -42,6 +42,17 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.StreamUnavailable, "this deployment has no agent conversation relay (it needs NATS)")
 		return
 	}
+	// A session whose conversation the caller may not read is answered as one nobody answers for
+	// and is asked nothing; every answer above is the same for it as for such a session.
+	hidden, err := s.sessionContentHidden(r, sessionID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if hidden {
+		writeAgentHistoryNoAnswer(w, r)
+		return
+	}
 	ctx, cancel := s.clock().WithTimeout(r.Context(), agentStreamReplayTimeout)
 	defer cancel()
 	frame, err := source.History(ctx, sessionID, before)
@@ -58,6 +69,10 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(frame)
 		return
 	}
+	writeAgentHistoryNoAnswer(w, r)
+}
+
+func writeAgentHistoryNoAnswer(w http.ResponseWriter, r *http.Request) {
 	writeError(w, r, apicode.AgentHistoryNoAnswer, "the session did not answer with a valid history page")
 }
 

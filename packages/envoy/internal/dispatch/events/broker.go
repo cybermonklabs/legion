@@ -341,9 +341,10 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 // trigger events_session_projects_inserted records for each such event, in the insert's own
 // statement), the marker the fill writes once it has filled those pairs from the stored events
 // (access.FillSessionProjects), and the writes later slices add, of a stored listener answer. It
-// carries no payload. A later slice moves each process's document access epoch on it, so a
-// document socket asks its rule again before its next frame; a project's owner, visibility or
-// access list and a group announce on store.AccessChangedChannel instead.
+// carries no payload. Each process hears it on its shared listener (cmd/dispatch), as it hears
+// store.AccessChangedChannel, on which a project's owner, visibility or access list and a group
+// announce instead: each open document socket reads its room again (docs.Service.AccessChanged)
+// and each open live socket resolves what its caller sees again (api.Background.AccessChanged).
 const SessionAccessChannel = "dispatch_session_access_changed"
 
 // AnnounceSessionAccess is the notification on SessionAccessChannel as an SQL expression, for the

@@ -362,11 +362,6 @@ A deployment that holds no private project and no restricted member answers ever
   A caller that does not see every row is answered `400 MESSAGE_INPUT`, and nothing is stored, for a send to a session it may not see, one nobody holds among them.
   A row the caller sees leaves out the rows it names that the caller does not see: an issue's `blocked_by`, `needs`, `parent`, `priority_from` and `blocks`, its children and the issue map's cards, and the names an event's payload holds.
 
-- `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
-  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate; what the route's own reads hold they still hold, such as the prefix layer's document clause.
-  A later slice holds each of these rows to the projects its caller sees, which is what an outside collaborator needs and this class does not give.
-  `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only: its heartbeat re-checks the credential alone, until a later slice of INFRA-7414 re-checks the viewer.
-
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
   So do the creates whose path names no row: an issue and a project.
@@ -376,6 +371,16 @@ A deployment that holds no private project and no restricted member answers ever
 
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
 A kept comment list or event feed is keyed by the projects its caller sees.
+
+The two sockets beside the table hold what they send to the viewer of the caller that opened them, which they resolve again while they are open: on each access change the process hears (`store.AccessChangedChannel`, `events.SessionAccessChannel`); at each heartbeat of the live socket and each re-check of the open document sockets (every live window of the server registry), which catch an access change this process did not hear; and, on the live socket, at each relayed event that can move what a caller sees (a project's access, an access group, a new project) and as each subscription starts.
+
+- `GET /ws/live`'s events view sends each event its caller sees, with the names of the rows it does not see left out of its payload, as `GET /api/v1/events/log` answers them; its replay reads as its caller under that viewer.
+  Its agent view, like `GET /api/v2/agents/{session_id}/stream/history`, answers a session whose conversation the caller may not read (`access.SessionContentClause`) as a session nobody holds, and asks again before the session's replay, before each batch of its frames and at each re-arm: a view of a session it may no longer read ends (`behind`), and a view answered as nobody holds ends once the caller may read the session, so the page subscribes again.
+  Each delivery view is shared only by subscribers who see alike and is read as its route answers them: the timeline, the measures and the pipeline answer a restricted member `RESTRICTED_MEMBER`, and a project's Legion board or an issue's Legion view of a project the caller does not see answers as one nobody holds.
+  Once the caller sees otherwise, every subscription of the socket ends (`behind`), and the page subscribes each again under what it sees then.
+- `GET /ws/doc/{room}` answers a room whose document its person does not see (`access.DocumentClause`) as a room nobody holds, and closes an open socket whose person no longer reads its room with `4412` (`DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`), on which the provider reconnects and is judged again.
+
+For a viewer that sees every row neither socket reads a row to judge what it sends: it resolves the viewer again and reads nothing more.
 
 The session check holds the rows classed *the calling session's* whose path names a session
 — the `agents/{session_id}` writes and `PUT /api/v1/me/agents/{session_id}/state` — to the session the caller's credential proved:

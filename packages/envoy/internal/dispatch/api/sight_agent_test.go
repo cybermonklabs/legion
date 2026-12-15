@@ -1,0 +1,221 @@
+package api
+
+// sight_agent_test.go holds the agent view on the live socket and the stream history route to the
+// rule of a session's conversation (access.SessionContentClause, agentSessionHidden).
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+// The sessions the tests below watch, uuids as an agent view names them: sightHiddenAgent acted in
+// HIDDEN and is tied to sightControl, and sightSeenAgent acted in SEEN, which sightOutsider reads
+// once it is tied to sightOutsider.
+const (
+	sightHiddenAgent = "3b8e5a1c-7d24-4f69-8c0e-5a9d2b7f1e43"
+	sightSeenAgent   = "9c4f2e7a-1b36-4d58-a0e9-6f3b8d2c5a71"
+)
+
+// newAgentSightRig is the sight fixture (sightFixtureOn) on a server built from options that serves
+// GET /ws/live behind a real listener and on a lifetime of its own, as newLiveSocketRig's does.
+func newAgentSightRig(t *testing.T, options testServerOptions) (*sightFixture, *liveSocketRig) {
+	t.Helper()
+	lifetime, stop := context.WithCancel(t.Context())
+	options.lifetime = lifetime
+	rig := newBrokerTokenRigOn(t, options)
+	listener := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, listener.Close)
+	host := strings.TrimPrefix(listener.URL, "http://")
+	sockets := &liveSocketRig{handler: rig.handler, database: rig.database, served: rig.served, host: host, url: "ws://" + host + "/ws/live", stop: stop}
+	return sightFixtureOn(t, rig, nil), sockets
+}
+
+// sightHistoryPage is an empty history page of session, which the relay passes on as it is.
+func sightHistoryPage(session string) string {
+	return `{"v":1,"kind":"history","session_id":"` + session + `","frames":[]}`
+}
+
+// TestTheAgentStreamOfAHiddenSessionIsRefused: while HIDDEN is private, sightOutsider's read of the
+// history of a session that acted in HIDDEN is answered byte for byte as its read of a session
+// nobody answers for, and its agent view of that session is told that nobody answers while the
+// session is asked nothing and holds no viewer; sightControl, the person the session is tied to,
+// reads its history and watches its replay and frames. A session sightOutsider sees reaches its
+// view until the session acts in HIDDEN: the next frame ends the view (behind) rather than reaching
+// it, and the view the page opens again is told that nobody answers.
+func TestTheAgentStreamOfAHiddenSessionIsRefused(t *testing.T) {
+	t.Parallel()
+	source := agentstream.NewMemory()
+	f, sockets := newAgentSightRig(t, testServerOptions{agentStream: source})
+	database := f.rig.database
+	for _, seed := range []struct{ what, statement, session, value string }{
+		{"place HIDDEN's agent in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, sightHiddenAgent, sightHidden},
+		{"tie HIDDEN's agent to " + sightControl, `insert into session_owners (session_id, login) values ($1, $2)`, sightHiddenAgent, sightControl},
+		{"place SEEN's agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, sightSeenAgent, sightSeen},
+		{"tie SEEN's agent to " + sightOutsider, `insert into session_owners (session_id, login) values ($1, $2)`, sightSeenAgent, sightOutsider},
+	} {
+		seedExec(t, database, seed.what, seed.statement, seed.session, seed.value)
+	}
+	const hiddenReplay = `{"v":1,"kind":"hidden-replay"}`
+	source.SetReplay(sightHiddenAgent, agentstream.Frame(hiddenReplay))
+	source.SetHistory(sightHiddenAgent, "probe", agentstream.Frame(sightHistoryPage(sightHiddenAgent)))
+
+	history := func(version, session, login string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, f.rig.handler, http.MethodGet, version+"/agents/"+session+"/stream/history?before=probe", nil, login)
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		silent := history(version, sightSeenAgent, sightOutsider)
+		requireHistoryRefusal(t, silent, apicode.AgentHistoryNoAnswer)
+		if hidden := history(version, sightHiddenAgent, sightOutsider); hidden.Code != silent.Code || hidden.Body.String() != silent.Body.String() {
+			t.Errorf("%s history of HIDDEN's agent as %s: %d %s, and of a session nobody answers for %d %s; want one answer",
+				version, sightOutsider, hidden.Code, hidden.Body.String(), silent.Code, silent.Body.String())
+		}
+		requireHistoryPage(t, history(version, sightHiddenAgent, sightControl), sightHistoryPage(sightHiddenAgent))
+	}
+	// The answer the hidden read was held to is the relay's: once SEEN's agent answers, its page
+	// reaches sightOutsider.
+	source.SetHistory(sightSeenAgent, "probe", agentstream.Frame(sightHistoryPage(sightSeenAgent)))
+	requireHistoryPage(t, history("/api/v2", sightSeenAgent, sightOutsider), sightHistoryPage(sightSeenAgent))
+
+	outsider := sockets.dialBuild(t, "dev", asUser(sightOutsider))
+	outsider.subscribeAgent(t, "hidden", sightHiddenAgent)
+	if data := outsider.agentFrame(t, "hidden", agentEventResponder); data != string(responderEvent(false)) {
+		t.Fatalf("%s's view of HIDDEN's agent opened with %s, want the no-responder verdict", sightOutsider, data)
+	}
+	if viewers, watches := source.Viewers(sightHiddenAgent), source.Watches(sightHiddenAgent); viewers != 0 || watches != 0 {
+		t.Fatalf("%s's view of HIDDEN's agent left %d viewers on the session and watched it %d times, want neither", sightOutsider, viewers, watches)
+	}
+	control := sockets.dialBuild(t, "dev", asUser(sightControl))
+	control.subscribeAgent(t, "hidden", sightHiddenAgent)
+	if data := control.agentFrame(t, "hidden", agentEventResponder); data != string(responderEvent(true)) {
+		t.Fatalf("%s's view of HIDDEN's agent opened with %s, want the session responding", sightControl, data)
+	}
+	if data := control.agentFrame(t, "hidden", agentEventReplay); data != hiddenReplay {
+		t.Fatalf("%s's view of HIDDEN's agent replayed %s, want %s", sightControl, data, hiddenReplay)
+	}
+	// A frame the session publishes reaches each viewer subscribed to it then, which is
+	// sightControl's view alone.
+	if viewers := source.Viewers(sightHiddenAgent); viewers != 1 {
+		t.Fatalf("HIDDEN's agent holds %d viewers, want %s's alone", viewers, sightControl)
+	}
+	const hiddenFrame = `{"v":1,"kind":"message","seq":1}`
+	source.Publish(sightHiddenAgent, agentstream.Frame(hiddenFrame))
+	if data := control.agentFrame(t, "hidden", agentEventFrame); data != hiddenFrame {
+		t.Fatalf("%s's view of HIDDEN's agent got %s, want %s", sightControl, data, hiddenFrame)
+	}
+
+	source.SetResponder(sightSeenAgent, true)
+	outsider.subscribeAgent(t, "seen", sightSeenAgent)
+	if data := outsider.agentFrame(t, "seen", agentEventResponder); data != string(responderEvent(true)) {
+		t.Fatalf("%s's view of SEEN's agent opened with %s, want the session responding", sightOutsider, data)
+	}
+	const before, after = `{"v":1,"kind":"message","seq":1}`, `{"v":1,"kind":"message","seq":2}`
+	source.Publish(sightSeenAgent, agentstream.Frame(before))
+	if data := outsider.agentFrame(t, "seen", agentEventFrame); data != before {
+		t.Fatalf("%s's view of SEEN's agent got %s, want %s", sightOutsider, data, before)
+	}
+	seedExec(t, database, "place SEEN's agent in HIDDEN too", `insert into session_projects (session_id, project_key) values ($1, $2)`,
+		sightSeenAgent, sightHidden)
+	source.Publish(sightSeenAgent, agentstream.Frame(after))
+	if reason := outsider.endedAs(t, "seen"); reason != liveEndedBehind {
+		t.Fatalf("%s's view of SEEN's agent once it acted in HIDDEN ended %s, want %s", sightOutsider, reason, liveEndedBehind)
+	}
+	outsider.subscribeAgent(t, "seen", sightSeenAgent)
+	if data := outsider.agentFrame(t, "seen", agentEventResponder); data != string(responderEvent(false)) {
+		t.Fatalf("%s's view of SEEN's agent opened again with %s, want the no-responder verdict", sightOutsider, data)
+	}
+	if viewers := source.Viewers(sightSeenAgent); viewers != 0 {
+		t.Fatalf("SEEN's agent holds %d viewers once %s may no longer read it, want none", viewers, sightOutsider)
+	}
+}
+
+// TestAHiddenAgentViewEndsOnceItsSessionIsReadable: sightOutsider's view of a session that acted in
+// SEEN and is tied to nobody is told that nobody answers, and keeps that answer through a re-arm
+// that finds the session still hidden; the re-arm after the session is tied to sightOutsider ends
+// the view (behind), and the view the page opens again relays the session.
+//
+// The server's clock is a fake only the test moves, so the view asks again only at the re-arm the
+// test moves it to, and the next re-arm armed shows the one before has done its read
+// (clock.Ticker).
+func TestAHiddenAgentViewEndsOnceItsSessionIsReadable(t *testing.T) {
+	t.Parallel()
+	source := agentstream.NewMemory()
+	source.SetResponder(sightSeenAgent, true)
+	fake := clocktest.New(time.Now())
+	f, sockets := newAgentSightRig(t, testServerOptions{agentStream: source, clock: fake})
+	seedExec(t, f.rig.database, "place SEEN's agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
+		sightSeenAgent, sightSeen)
+	outsider := sockets.dialBuild(t, "dev", asUser(sightOutsider))
+	first := fake.Now().Add(agentStreamWatchInterval)
+	early := armedCountAt(fake, first)
+	outsider.subscribeAgent(t, "agent", sightSeenAgent)
+	if data := outsider.agentFrame(t, "agent", agentEventResponder); data != string(responderEvent(false)) {
+		t.Fatalf("%s's view of a session tied to nobody opened with %s, want the no-responder verdict", sightOutsider, data)
+	}
+	fake.AwaitArmedCountAt(t, "the hidden view's first re-arm", first, early+1)
+	second := first.Add(agentStreamWatchInterval)
+	early = armedCountAt(fake, second)
+	fake.Set(first)
+	fake.AwaitArmedCountAt(t, "the hidden view's next re-arm, once the first found the session still hidden", second, early+1)
+	if viewers, watches := source.Viewers(sightSeenAgent), source.Watches(sightSeenAgent); viewers != 0 || watches != 0 {
+		t.Fatalf("the hidden view left %d viewers on the session and watched it %d times, want neither", viewers, watches)
+	}
+	seedExec(t, f.rig.database, "tie SEEN's agent to "+sightOutsider, `insert into session_owners (session_id, login) values ($1, $2)`,
+		sightSeenAgent, sightOutsider)
+	fake.Set(second)
+	if reason := outsider.endedAs(t, "agent"); reason != liveEndedBehind {
+		t.Fatalf("the hidden view, at the re-arm after its session was tied to %s, ended %s, want %s", sightOutsider, reason, liveEndedBehind)
+	}
+	outsider.subscribeAgent(t, "agent", sightSeenAgent)
+	if data := outsider.agentFrame(t, "agent", agentEventResponder); data != string(responderEvent(true)) {
+		t.Fatalf("%s's view of the session tied to it opened with %s, want the session responding", sightOutsider, data)
+	}
+	const frame = `{"v":1,"kind":"message","seq":1}`
+	source.Publish(sightSeenAgent, agentstream.Frame(frame))
+	if data := outsider.agentFrame(t, "agent", agentEventFrame); data != frame {
+		t.Fatalf("%s's view of the session tied to it got %s, want %s", sightOutsider, data, frame)
+	}
+}
+
+// TestAViewerThatSeesEveryRowJudgesAnAgentSessionWithNoStatement: the server's own viewer, an open
+// viewer while no project is private and the session's own viewer read a session's conversation
+// with no statement, and a viewer that does not see every row is judged by a statement the count
+// sees.
+func TestAViewerThatSeesEveryRowJudgesAnAgentSessionWithNoStatement(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{tracer: counter})
+	ctx := context.WithValue(t.Context(), countedRead{}, true)
+	for name, viewer := range map[string]model.Viewer{
+		"the server's own viewer":                    *model.ServerViewer,
+		"an open viewer while no project is private": {Person: sightOutsider, Open: true},
+		"the session's own viewer":                   {Session: plannerSessionID, Open: true, AnyPrivate: true},
+	} {
+		if hidden, err := served.agentSessionHidden(ctx, viewer, plannerSessionID); err != nil || hidden {
+			t.Errorf("%s: hidden %t, %v; want the session read", name, hidden, err)
+		}
+		if statements := counter.take(); len(statements) != 0 {
+			t.Errorf("%s was judged with %d statements, want none:\n%s", name, len(statements), strings.Join(statements, "\n"))
+		}
+	}
+	outsider := model.Viewer{Person: sightOutsider, Open: true, AnyPrivate: true}
+	if hidden, err := served.agentSessionHidden(ctx, outsider, plannerSessionID); err != nil || !hidden {
+		t.Fatalf("an open viewer while a project is private, of a session tied to nobody: hidden %t, %v; want it hidden", hidden, err)
+	}
+	judged := false
+	for _, statement := range counter.take() {
+		judged = judged || strings.Contains(statement, "session_content_visible")
+	}
+	if !judged {
+		t.Fatal("the count saw no statement judge the session for a viewer that does not see every row")
+	}
+}

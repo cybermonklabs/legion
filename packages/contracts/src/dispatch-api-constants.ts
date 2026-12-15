@@ -826,7 +826,10 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
  * unless a live process admits it. 412 is HTTP's "Precondition Failed", which the admission the
  * fleet withdrew is. The socket closes with it too once the Identity-Aware Proxy assertion its
  * upgrade carried expires (`DISPATCH_IDENTITY=iap`): the reconnect carries a fresh assertion, which
- * is judged again. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
+ * is judged again. And it closes with it once the person it was admitted as no longer sees its
+ * document, a project turned private or an access list that no longer names them: the reconnect is
+ * answered as a room nobody holds. Generated into Go as
+ * `contracts.DocumentAdmissionRevokedCloseCode`.
  */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 

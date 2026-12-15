@@ -173,8 +173,11 @@
 // GET /ws/live admits browser identity, a trusted harness header or a bearer credential.
 //
 // GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It uses
-// the browser’s sign-in cookie or, with IAP, the assertion on the upgrade. It ignores
-// Authorization for admission and rechecks only the browser credential during the connection.
+// the browser’s sign-in cookie or, with IAP, the assertion on the upgrade, and ignores
+// Authorization. It answers a room whose document that person does not see 404, as a room nobody
+// holds. During the connection it rechecks the browser credential, and on each access change and
+// every 15 seconds whether the person still sees the document; once they do not, it closes the
+// socket with 4412 (DOC_ADMISSION_REVOKED).
 //
 // # Live socket: subscriptions and close codes
 //

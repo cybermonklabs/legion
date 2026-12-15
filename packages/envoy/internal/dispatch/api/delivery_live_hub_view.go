@@ -1,14 +1,19 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // parseDeliveryLiveView resolves a subscribed view as the matching GET route reads its query, or
@@ -44,6 +49,49 @@ func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *LiveError)
 func invalidLiveView(code, message string) *LiveError {
 	refusal := liveRefusal("", code, message)
 	return &refusal
+}
+
+// refusedToSight is the error frame refusing viewer a view of kind before the view is read, and nil
+// for a view it may follow: a restricted member is refused a kind whose GET route serves no
+// restricted member (deliveryLiveClasses.openOnly) in the code and the words that route refuses it
+// with (holdToSight), named as /api/v2 names the route, the version that outlives /api/v1.
+func refusedToSight(kind string, viewer *model.Viewer) *LiveError {
+	route := deliveryLiveKinds[kind].openOnly
+	if viewer == nil || !viewer.Restricted || route == "" {
+		return nil
+	}
+	return invalidLiveView(apicode.RestrictedMember.V1Name(), servedToNoRestrictedMember(http.MethodGet+" "+versionPrefix(apiV2)+route))
+}
+
+// sighted is spec as its subscriber's viewer sees it. A viewer that does not see every row
+// (viewerSeesEveryRow) has the view read under itself, and its sight keys the view
+// (deliverySightKey), so subscribers share a view only where they see alike and each is sent only
+// what its own sight passes. A viewer that sees every row, a subscription that names none, and a
+// kind whose body names no row a viewer could be kept from (deliveryLiveClasses.shared) leave spec
+// as every such subscriber shares it, so while no project is private and no member is restricted
+// every view is shared, read and answered as it was before any could be.
+func (spec deliveryLiveSpec) sighted(viewer *model.Viewer) deliveryLiveSpec {
+	if viewer == nil || spec.classes().shared {
+		return spec
+	}
+	if sight := deliverySightKey(*viewer); sight != "" {
+		held := *viewer
+		spec.viewer, spec.key = &held, spec.key+"|"+sight
+	}
+	return spec
+}
+
+// deliverySightKey is the part of a delivery view's key that its subscriber's sight decides: empty
+// for a viewer that sees every row, which every such viewer shares, and otherwise a hash of the
+// viewer as every clause binds it (access.VisibilityArgument). The view's read binds the viewer only
+// through those clauses and the members of the argument, so two viewers whose arguments are one
+// read one answer.
+func deliverySightKey(viewer model.Viewer) string {
+	if viewerSeesEveryRow(viewer) {
+		return ""
+	}
+	digest := sha256.Sum256(access.VisibilityArgument(viewer))
+	return "sight=" + hex.EncodeToString(digest[:])
 }
 
 // parseDeliveryWindowView reads a timeline or measures view: its window, and the query the

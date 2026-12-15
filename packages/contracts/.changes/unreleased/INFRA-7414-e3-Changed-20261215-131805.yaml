@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI document's `GET /api/v2/agents/{session_id}/stream/history` no longer lists
+  `403 RESTRICTED_MEMBER`: a session whose conversation the caller may not read is answered as a
+  session nobody holds. `DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE` (`4412`) also closes an open
+  document socket whose person no longer sees its document; the provider reconnects, and the
+  reconnect is answered as a room nobody holds.
+time: 2026-12-15T13:18:05Z
+custom:
+  Issue: INFRA-7414

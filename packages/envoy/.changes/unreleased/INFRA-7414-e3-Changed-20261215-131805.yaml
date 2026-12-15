@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  Dispatch's live socket and document socket send a caller only what it sees, judged again as what
+  it sees changes, so a private project shows nothing of itself over either socket to a member its
+  access list does not name. The events view sends each event the caller sees, with the names of
+  the rows it does not see left out, as the event log answers them, and its replay reads as its
+  caller. The agent view and the agent stream's history answer a session whose conversation the
+  caller may not read as a session nobody holds. Each delivery view is read as its subscriber sees
+  it, as its route answers: the timeline, measures and pipeline refuse a restricted member, and a
+  Legion board or issue view of a project the subscriber does not see answers as one nobody holds.
+  Once a caller's access changes, every subscription of its live socket ends and the page
+  subscribes again. The document socket answers a room whose document the person does not see as a
+  room nobody holds, and closes an open socket with 4412 once its person no longer reads its room.
+  No route is held only until a project is private any more. A deployment with no private project
+  and no restricted member answers as before.
+time: 2026-12-15T13:18:05Z
+custom:
+  Issue: INFRA-7414

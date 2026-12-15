@@ -238,7 +238,8 @@ type Deps struct {
 	TestHooksEnabled bool
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
-	// pings its page and sends it a heartbeat frame.
+	// pings its page, sends it a heartbeat frame and resolves what its caller sees again
+	// (watchSight).
 	StreamHeartbeat time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
@@ -281,7 +282,8 @@ type Deps struct {
 	LiveSocketClock clock.Clock
 	// LiveSocketPingClock is what a GET /ws/live socket's heartbeat runs on: the ping, and the
 	// heartbeat frame beside it, its writer sends every StreamHeartbeat, arming each next one once
-	// the one before it is written (clock.Ticker). Nil is clock.Real(), as a deployment leaves it;
+	// the one before it is written (clock.Ticker), and the resolution of what its caller sees that
+	// each heartbeat asks for (watchSight). Nil is clock.Real(), as a deployment leaves it;
 	// only a test sets another, a clocktest fake it moves a heartbeat at a time. It is neither Clock
 	// nor LiveSocketClock, so a test that holds a socket's reads or moves the server's clock still
 	// has its sockets pinged on the wall clock.
@@ -891,6 +893,7 @@ func (s *server) background() Background {
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
+		AccessChanged: s.accessChanged,
 	}
 }
 
@@ -940,6 +943,11 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
+	// AccessChanged asks every open live socket to resolve what its caller sees again now
+	// (accessChanged), as the process hears an access change announced (store.AccessChangedChannel,
+	// events.SessionAccessChannel). It never waits, so the process's shared listener calls it on
+	// its own goroutine.
+	AccessChanged func()
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
@@ -1261,12 +1269,13 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		ServeHTTP(http.ResponseWriter, *http.Request)
 	}); ok {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
-		// re-checks that cookie and nothing the request carries beside it (signInStillResolves),
-		// and the sight gate reads what that cookie's person sees (browserViewer).
+		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
+		// What that cookie's person sees the service judges itself: a room whose document the
+		// person does not see answers as one nobody holds, and an open socket whose person no
+		// longer reads its room closes (docs.Service.AccessChanged).
 		pattern := documentSocketPath.Pattern()
 		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.holdUntilPrivate("GET "+pattern, s.browserViewer,
-				s.refuseUnstorableParameters(pattern, websocket.ServeHTTP)))), s.clock(), s.deps.Logger))
+			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock(), s.deps.Logger))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
@@ -1512,14 +1521,13 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // and READ_ONLY_TOKEN for every other. A results token is answered 403 RESULTS_ONLY_TOKEN and an
 // approve-only token 403 APPROVE_ONLY_TOKEN there too. The socket is admitted by whichever
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
-// its heartbeat resolves that same credential again (callerStillResolves). What the socket relays
-// is held to no viewer yet, so the sight gate serves it only to an open viewer while no project is
-// private (holdUntilPrivate).
+// its heartbeat resolves that same credential again (callerStillResolves). What the socket sends
+// it holds to its caller's viewer itself, which it resolves again for as long as it is open
+// (serveLiveSocket, watchSight), so no sight gate stands in front of it.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.requestViewer,
-				s.refuseUnstorableParameters(liveSocketPattern, serve)))))), s.clock(), s.deps.Logger)
+			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock(), s.deps.Logger)
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check

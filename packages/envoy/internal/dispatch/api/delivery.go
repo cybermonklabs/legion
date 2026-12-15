@@ -171,9 +171,9 @@ func deliveryNotConfigured(version apiVersion) string {
 // measure from stored facts on request"), and the measures of that same window and selection, so a
 // page showing both reads the population once. GET /api/v1/delivery/measures and GET
 // /api/v2/delivery/measures are the measures alone, for another window. The answer is
-// readDeliveryPopulation's read and deliveryTimelineCompute's compute, the two halves the live hub
-// calls too, so a live page's snapshot is this body for a caller who sees every row; between the
-// two halves this route holds the population to what its caller sees (deliveryPopulationSeen).
+// readDeliveryPopulation's read and deliveryTimelineCompute's compute, with the population held to
+// what the caller sees between the two (deliveryPopulationSeen); the live hub calls the same three,
+// holding a view to its subscriber's viewer, so a live page's snapshot is this body.
 func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -512,32 +512,39 @@ func deliveryIssueProjects(issues map[string]deliveryIssue) []string {
 	return projects
 }
 
-// deliveryPopulationSeen is pop as the caller of r may read it (callerViewer). Every pull request
-// stays, since a pull request is its repository's, which GitHub guards and no project does, as the
-// merge bot's reads keep each one (mergeBotGroupV2Of); but one whose issue is of a project the
-// caller does not see (access.IssueProjectClause) carries nothing of that issue: it names no issue,
-// so it shows no issue title, priority or component, no facet counts it under them, and no
-// selection by them keeps it. Its title, and every pull request's, drops each word that holds an
-// issue key of a project the caller does not see (deliveryTitleSeen), so neither the title the
-// timeline shows nor its search reads one. A session the caller does not see
-// (access.SessionClause) is left out of each pull request's sessions, as a session that wrote
-// nothing in it, so its Parent agent is the first session the caller sees; out of each session
-// group, and a group none of whose sessions the caller sees is left out whole, as a group nobody
-// holds; and its title goes. An issue whose resolved priority comes from an issue above it that
-// the caller does not see (priority_from) keeps no priority, as the issue read answers it, so the
-// open P0 issues with no owner keep only those the caller sees that are P0 by their own priority
-// or by one the caller sees. A component needs no such rule: an issue takes its components from
-// an issue of its own project alone (issueComponentsTerms), which the caller sees where it sees the
-// issue. A caller who sees every row reads pop as it is, and pays no read.
+// deliveryPopulationSeen is pop as the caller of r may read it (callerViewer,
+// deliveryPopulationSeenBy).
 func (s *server) deliveryPopulationSeen(r *http.Request, pop deliveryPopulation) (deliveryPopulation, error) {
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		return deliveryPopulation{}, err
 	}
+	return s.deliveryPopulationSeenBy(r.Context(), viewer, pop)
+}
+
+// deliveryPopulationSeenBy is pop as viewer may read it, read on ctx: the GET routes' hold of their
+// caller's population, and the live hub's of a view read under its subscriber's viewer. Every pull
+// request stays, since a pull request is its repository's, which GitHub guards and no project does,
+// as the merge bot's reads keep each one (mergeBotGroupV2Of); but one whose issue is of a project
+// the viewer does not see (access.IssueProjectClause) carries nothing of that issue: it names no
+// issue, so it shows no issue title, priority or component, no facet counts it under them, and no
+// selection by them keeps it. Its title, and every pull request's, drops each word that holds an
+// issue key of a project the viewer does not see (deliveryTitleSeen), so neither the title the
+// timeline shows nor its search reads one. A session the viewer does not see
+// (access.SessionClause) is left out of each pull request's sessions, as a session that wrote
+// nothing in it, so its Parent agent is the first session the viewer sees; out of each session
+// group, and a group none of whose sessions the viewer sees is left out whole, as a group nobody
+// holds; and its title goes. An issue whose resolved priority comes from an issue above it that
+// the viewer does not see (priority_from) keeps no priority, as the issue read answers it, so the
+// open P0 issues with no owner keep only those the viewer sees that are P0 by their own priority
+// or by one the viewer sees. A component needs no such rule: an issue takes its components from
+// an issue of its own project alone (issueComponentsTerms), which the viewer sees where it sees the
+// issue. A viewer who sees every row reads pop as it is, and pays no read.
+func (s *server) deliveryPopulationSeenBy(ctx context.Context, viewer model.Viewer, pop deliveryPopulation) (deliveryPopulation, error) {
 	if viewerSeesEveryRow(viewer) {
 		return pop, nil
 	}
-	ctx := r.Context()
+	var err error
 	issueKeys, sessionIDs := map[string]bool{}, map[string]bool{}
 	for _, pr := range slices.Concat(pop.prs, pop.waiting) {
 		if pr.IssueKey != nil {
@@ -587,7 +594,7 @@ func (s *server) deliveryPopulationSeen(r *http.Request, pop deliveryPopulation)
 	if err != nil {
 		return deliveryPopulation{}, err
 	}
-	// readsP0 is whether the caller reads the priority of the issue the facts describe as P0, as
+	// readsP0 is whether the viewer reads the priority of the issue the facts describe as P0, as
 	// every reader answers a resolved priority (priorityFromSeen).
 	readsP0 := func(issue deliveryIssue) bool {
 		resolved, _ := priorityFromSeen(issue.resolvedPriority, issue.priorityFrom, issuesSeen)
