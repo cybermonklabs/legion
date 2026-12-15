@@ -24,12 +24,11 @@ import (
 // process of the release before writing an answer state to the row alone and the decisions step's
 // catch-up tick that states it on the node; R3 holds the reads that show an answer to the node,
 // and a count shows none. It reads each project's rank revision through one joined read too
-// (store.ProjectRankRevisionJoin); it and projectRowQuery are vars because they splice store's
-// join helpers, which are functions.
-var projectListQuery = `
+// (store.ProjectRankRevisionJoin).
+const projectListQuery = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
-			p.created_at, ` + deliveryrank.SettingColumn + ` as rank_order, ` + store.ProjectRankRevisionColumn("rank_revision") + ` as rank_revision
-		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + store.ProjectRankRevisionJoin("rank_revision", "p.key") + `
+			p.created_at, ` + deliveryrank.SettingColumn + ` as rank_order, ` + store.ProjectRankRevisionColumn + ` as rank_revision
+		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + store.ProjectRankRevisionJoin + `
 		order by p.key
 	`
 
@@ -54,7 +53,7 @@ const projectOpenAsksJoin = `
 
 // projectRowQuery reads one project as GET /api/v1/projects lists it (projectListQuery), so the
 // answer of the proven-sessions routes carries the open-ask count the list shows, not a zero.
-var projectRowQuery = `select * from (` + projectListQuery + `) listed where listed.key = $1`
+const projectRowQuery = `select * from (` + projectListQuery + `) listed where listed.key = $1`
 
 // scanListedProject reads one row of projectListQuery or projectRowQuery. A stored list of gated
 // steps may hold the retired `decisions` step until the decisions step rewrites it, and the

@@ -20,12 +20,10 @@ import (
 )
 
 // acceptPhase moves the root of the status harness's tree into at, the phase that makes it an
-// ancestor the daemon has already accepted.
+// ancestor the daemon has already accepted (setIssue, through recordtest.SeedAt).
 func acceptPhase(t *testing.T, h *harness, key string, at phase.Phase) {
 	t.Helper()
-	if _, err := h.store.Pool().Exec(context.Background(), "update issues set phase = $2 where key = $1", key, string(at)); err != nil {
-		t.Fatalf("move %s into %s: %v", key, at, err)
-	}
+	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase = at })
 }
 
 // holdFrom stands key at phase.Held, held from at: where a root whose worker died stands. The
@@ -33,10 +31,7 @@ func acceptPhase(t *testing.T, h *harness, key string, at phase.Phase) {
 // merging is accepted still (record.Accepted).
 func holdFrom(t *testing.T, h *harness, key string, at phase.Phase) {
 	t.Helper()
-	if _, err := h.store.Pool().Exec(context.Background(), "update issues set phase = $2, held_from = $3 where key = $1",
-		key, string(phase.Held), string(at)); err != nil {
-		t.Fatalf("hold %s from %s: %v", key, at, err)
-	}
+	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase, issue.Hold = phase.Held, &record.Hold{From: at} })
 }
 
 // ownersBacklog is the owning architect's own write of backlog on key in Dispatch, as the event
@@ -169,24 +164,20 @@ func TestTheRoleWorkingAnAcceptedRootMovesItBackAndTheRerunIsTaken(t *testing.T)
 		{role: "reviewer", typ: plan.TypeReview, agent: "reviewer"},
 	}
 	implementing := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-	// seed is the live tree with its child out of the workflow by its architect's backlog, and its
-	// root's one task a at place, its retro or its merge; held holds the task there, as a failed
-	// claim does.
-	seed := func(t *testing.T, place string, held bool) (*harness, liveClaim) {
+	// seed is the live tree with its child out of the workflow by its architect's backlog.
+	// Replace the harness's default plan before writing task a; acceptPhase or holdFrom then
+	// places it with the runs its accepted phase needs (recordtest.SeedAt).
+	seed := func(t *testing.T) (*harness, liveClaim) {
 		t.Helper()
 		h, handlers, statuses := statusHarness(t)
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 		ownersBacklog(t, h, handlers, statuses, architect, statusChild)
-		seedOwnerActPlan(t, h, statusRoot, ownerActTaskSeed{id: "a", steps: steps, state: record.TaskRunning, place: 1})
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			records := record.NewStore()
-			if err := records.MoveTask(ctx, tx, statusRoot, 1, "a", record.TaskPlace{Kind: place}, record.TaskRunning); err != nil || !held {
-				return err
-			}
-			return records.HoldTask(ctx, tx, statusRoot, 1, "a", "")
+			return record.NewStore().DeletePlan(ctx, tx, statusRoot, 1)
 		}); err != nil {
-			t.Fatalf("move task a of %s to its %s: %v", statusRoot, place, err)
+			t.Fatalf("replace the default plan of %s: %v", statusRoot, err)
 		}
+		seedOwnerActPlan(t, h, statusRoot, ownerActTaskSeed{id: "a", steps: steps})
 		return h, architect
 	}
 	rerun := func(t *testing.T, h *harness, architect liveClaim) *httptest.ResponseRecorder {
@@ -222,15 +213,14 @@ func TestTheRoleWorkingAnAcceptedRootMovesItBackAndTheRerunIsTaken(t *testing.T)
 	}
 
 	for _, tc := range []struct {
-		at    phase.Phase
-		place string
-		role  claim.Role
+		at   phase.Phase
+		role claim.Role
 	}{
-		{at: phase.Retro, place: record.PlaceRetro, role: claim.RoleImplementer},
-		{at: phase.Merging, place: record.PlaceMerge, role: claim.RoleMerger},
+		{at: phase.Retro, role: claim.RoleImplementer},
+		{at: phase.Merging, role: claim.RoleMerger},
 	} {
 		t.Run(string(tc.at), func(t *testing.T) {
-			h, architect := seed(t, tc.place, false)
+			h, architect := seed(t)
 			acceptPhase(t, h, statusRoot, tc.at)
 
 			message := refused(t, rerun(t, h, architect), http.StatusConflict, "CHILD_UNDER_ACCEPTED_PARENT")
@@ -251,7 +241,7 @@ func TestTheRoleWorkingAnAcceptedRootMovesItBackAndTheRerunIsTaken(t *testing.T)
 	}
 
 	t.Run("held from retro", func(t *testing.T) {
-		h, architect := seed(t, record.PlaceRetro, true)
+		h, architect := seed(t)
 		holdFrom(t, h, statusRoot, phase.Retro)
 
 		message := refused(t, rerun(t, h, architect), http.StatusConflict, "CHILD_UNDER_ACCEPTED_PARENT")
