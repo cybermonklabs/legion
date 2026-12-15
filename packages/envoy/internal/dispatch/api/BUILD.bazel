@@ -1968,7 +1968,7 @@ go_test(
     # would override that file's value. Only the runner identity is inherited.
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
-    # The declared go runs its check's test2json; no test compiles Go at run time (readBrokerReference
+    # The declared go runs its check's test2json; readBrokerReference compiles nothing at run time (it
     # runs the cipher-refgen binary above). Its tests read the checkout (testcheckout).
     # daily-compare: the scheduled run on main compares cached and fresh results. Its race
     # binary's resident memory reached 7.1 GB in a test-arm64 leg, so Bazel reserves that much
