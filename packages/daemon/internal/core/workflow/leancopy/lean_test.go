@@ -367,6 +367,27 @@ func TestLean_Faults_QueueReversed_agent_available(t *testing.T) {
 	queueReversed.Check(t, "Workflow.Faults.QueueReversed.agent_available")
 }
 
+var awaitLosesSince = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AwaitLosesSince",
+	"Workflow.Faults.AwaitLosesSince.refutes", "Workflow.Faults.AwaitLosesSince.unchanged",
+	"Workflow.Faults.AwaitLosesSince.fires", "Workflow.Faults.AwaitLosesSince.refutes_kept_legacy",
+	"Workflow.Faults.AwaitLosesSince.fires_kept_legacy")
+
+func TestLean_Faults_AwaitLosesSince_refutes(t *testing.T) {
+	awaitLosesSince.Check(t, "Workflow.Faults.AwaitLosesSince.refutes")
+}
+func TestLean_Faults_AwaitLosesSince_unchanged(t *testing.T) {
+	awaitLosesSince.Check(t, "Workflow.Faults.AwaitLosesSince.unchanged")
+}
+func TestLean_Faults_AwaitLosesSince_fires(t *testing.T) {
+	awaitLosesSince.Check(t, "Workflow.Faults.AwaitLosesSince.fires")
+}
+func TestLean_Faults_AwaitLosesSince_refutes_kept_legacy(t *testing.T) {
+	awaitLosesSince.Check(t, "Workflow.Faults.AwaitLosesSince.refutes_kept_legacy")
+}
+func TestLean_Faults_AwaitLosesSince_fires_kept_legacy(t *testing.T) {
+	awaitLosesSince.Check(t, "Workflow.Faults.AwaitLosesSince.fires_kept_legacy")
+}
+
 var withdrawalSilent = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.WithdrawalSilent",
 	"Workflow.Faults.WithdrawalSilent.refutes_withdrawal", "Workflow.Faults.WithdrawalSilent.refutes_stale",
 	"Workflow.Faults.WithdrawalSilent.unchanged")

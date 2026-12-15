@@ -762,6 +762,16 @@
       "test": "TestLean_Faults_QueueReversed_agent_available"
     },
     {
+      "name": "Workflow.Faults.AwaitLosesSince.fires",
+      "module": "Cores.Workflow.Faults.AwaitLosesSince",
+      "test": "TestLean_Faults_AwaitLosesSince_fires"
+    },
+    {
+      "name": "Workflow.Faults.AwaitLosesSince.fires_kept_legacy",
+      "module": "Cores.Workflow.Faults.AwaitLosesSince",
+      "test": "TestLean_Faults_AwaitLosesSince_fires_kept_legacy"
+    },
+    {
       "name": "AccWf.AwaitSilentStartPointClosed.fires",
       "module": "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed",
       "test": "TestLean_Acc_AwaitSilentStartPointClosed_fires"
@@ -2039,6 +2049,26 @@
       "test": "TestLean_Faults_AwaitDropsOwed_refutes",
       "valid": "Workflow.Faults.AwaitDropsOwed.unchanged",
       "valid_test": "TestLean_Faults_AwaitDropsOwed_unchanged"
+    },
+    {
+      "id": "c5-await-loses-since",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AwaitLosesSince",
+      "refutes": "Workflow.await_agent_holds_start",
+      "witness": "Workflow.Faults.AwaitLosesSince.refutes",
+      "test": "TestLean_Faults_AwaitLosesSince_refutes",
+      "valid": "Workflow.Faults.AwaitLosesSince.unchanged",
+      "valid_test": "TestLean_Faults_AwaitLosesSince_unchanged"
+    },
+    {
+      "id": "c5-await-keeps-legacy",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AwaitLosesSince",
+      "refutes": "Workflow.await_agent_holds_start",
+      "witness": "Workflow.Faults.AwaitLosesSince.refutes_kept_legacy",
+      "test": "TestLean_Faults_AwaitLosesSince_refutes_kept_legacy",
+      "valid": "Workflow.Faults.AwaitLosesSince.unchanged",
+      "valid_test": "TestLean_Faults_AwaitLosesSince_unchanged"
     },
     {
       "id": "c5-queue-reversed",
