@@ -113,8 +113,6 @@ async function seedIssueThread(issueKey: string, quote: string, body: string) {
   return root;
 }
 
-// SLOW(>=2s): nine comments seeded over a spec and a project document, an edit polled until it
-// orphans one anchor, then three rows read in the pane.
 test("the reading pane marks the quoted range of a comment on document text", async ({
   browser,
 }) => {

@@ -1,5 +1,6 @@
 /** @stack real writes a reply and re-reads the thread; live event feed; lands in the document's
  *  live room */
+import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
@@ -311,21 +312,25 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
   });
 
   try {
-    // The quiet after the snapshot lands is spent on the page's clock at once (`spendPageClock`):
-    // installed before the page's first load, so every timer the page sets is the clock's.
+    // The batch window and the quiet after the snapshot lands are spent on the page's clock at
+    // once (`spendPageClock`): installed before the page's first load, so every timer the page sets
+    // is the clock's.
     await page.clock.install();
     const navigation = page.goto("/");
     const [, socket] = await Promise.all([listRequested.promise, streamResponse]);
-    // The reply has to reach the page before the held snapshot does, and the page shows nothing
-    // to wait on meanwhile: its only Inbox read is the one held open above. So the snapshot is
-    // released once the reply's event has crossed the live socket, and a round trip through the
-    // page after that frame has let the page handle it.
+    // The reply has to reach the page, and its batch's refresh go out, before the held snapshot
+    // lands, and the page shows nothing to wait on meanwhile: its only Inbox read is the one held
+    // open above. So the snapshot is released once the reply's event has crossed the live socket,
+    // a round trip through the page after that frame has let the page handle it, and the page's
+    // clock has run the batch window the event opened (`BATCH_WINDOW_MS`) out: the batch's
+    // refresh has found no thread of the ask to read again.
     const replied = socket.waitForEvent("framereceived", {
       predicate: ({ payload }) => liveEventNames(payload, ask.id),
     });
     await createComment(issue.key, { ask_id: ask.id, body: "Reply after the snapshot." }, session);
     await replied;
     await page.evaluate(() => undefined);
+    await page.clock.runFor(BATCH_WINDOW_MS);
     releaseList.resolve();
     await navigation;
 
@@ -1713,6 +1718,9 @@ test("a mentioned session's callback reply reaches the open ask card", async ({ 
 // `["ask-thread", id]` refresh matches a query that does not exist yet, the Inbox's own fetch
 // after the flush is held here as a slow server's would be, and a card mounting in the gap seeds
 // its thread from the pre-event row under `staleTime: Infinity` and never refetches.
+// SLOW(>=2s): the page reads the Inbox again a second after its held read began
+// (`MIN_REFETCH_INTERVAL_MS`), on the wall clock, and the poll that waits for that read steps out
+// to a second between its looks.
 test("a stale Inbox body landing inside the debounce seeds a later card's thread", async ({
   browser,
 }) => {

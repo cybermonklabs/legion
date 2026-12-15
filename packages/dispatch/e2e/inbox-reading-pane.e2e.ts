@@ -1718,7 +1718,6 @@ test("an approval whose spec changed since its request is approved from the Inbo
   }
 });
 
-// SLOW(>=2s): a request of two documents seeded through five writes, and an answer refused.
 test("a refused approval in the Inbox writes nothing more @phone", async ({ browser }) => {
   const seed = await seedPairedRequest("verification");
   const refusal = "Only the issue's assignee may approve this request.";
