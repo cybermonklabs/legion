@@ -144,7 +144,8 @@ func (i *Issue) phaseLine(at time.Time) []string {
 
 // rolePhase is the phase each role's first event on the issue starts, until the issue is first
 // sent back (phaseSteps). The implementer works two phases, implementing and retro, "because the
-// daemon gives retro to the implementer" (RoleFor in packages/daemon/internal/phase), and its
+// daemon gives retro to the implementer" (the daemon's record.PlaceRole, the rule of the role each
+// start writes on its run, in packages/daemon/internal/record), and its
 // first event starts the first of them: retro starts at the `retro` status the workflow writes
 // for it (statusPhase). The merger's first event starts merging, which the event log tells from
 // retro by nothing else, since the workflow keeps the status `retro` through both: so before

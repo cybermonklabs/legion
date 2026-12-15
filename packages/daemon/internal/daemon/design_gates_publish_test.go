@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -96,6 +97,9 @@ func (d *gatePublishDispatch) ListChildren(context.Context, string) ([]dispatch.
 }
 func (d *gatePublishDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	return dispatch.Issue{Key: key}, nil
+}
+func (d *gatePublishDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *gatePublishDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
@@ -202,9 +206,9 @@ func (r *gatePublishRig) seedRoot(key string, at phase.Phase, rank string) {
 		r.t.Fatalf("the project token of %s: %v", gatePublishProject, err)
 	}
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: key, Tree: key, Phase: at, Generation: 1,
-			Status: "in_progress", DispatchStatus: "in_progress", Rank: rank, HandedOver: true, LastDispatchSeq: 1}); err != nil {
+			Status: "in_progress", DispatchStatus: "in_progress", Rank: rank, HandedOver: true, LastDispatchSeq: 1}, at); err != nil {
 			return err
 		}
 		slots, err := r.records.Slots(ctx, tx)
@@ -224,9 +228,10 @@ func (r *gatePublishRig) seedRoot(key string, at phase.Phase, rank string) {
 func (r *gatePublishRig) seedMember(key, tree, parent string, at phase.Phase, status, rank string, seq int64) {
 	r.t.Helper()
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutIssue(ctx, tx, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
+		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: key, Tree: tree, Parent: record.ParentOf(parent),
-			Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: rank, HandedOver: true, LastDispatchSeq: seq})
+			Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: rank, HandedOver: true, LastDispatchSeq: seq}, at)
+		return err
 	})
 }
 
@@ -398,10 +403,11 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	const old, child, oldCriteria, oldSpec = "LEGION-200", "LEGION-201", "artifact-old-criteria", "artifact-old-spec"
 	until := r.clock().Add(time.Hour)
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutIssue(ctx, tx, record.Issue{Key: old, Repo: "acme/widgets", DefaultBranch: "main",
+		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: old, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: old, Tree: old, Phase: phase.Done,
 			Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", HandedOver: true, LingerUntil: &until,
-			LastDispatchSeq: 1})
+			LastDispatchSeq: 1}, phase.Done)
+		return err
 	})
 	carried := []record.DesignGateDocument{
 		{Step: record.DesignStepCriteria, ArtifactID: oldCriteria, Holds: new(true)},
@@ -513,10 +519,11 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 		// The queued root never ran, so it is adoptable: its own tree, waiting in the line, with
 		// two members under it and gates on two of the three.
 		r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutIssue(ctx, tx, record.Issue{Key: queued, Repo: "acme/widgets", DefaultBranch: "main",
+			return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{Key: queued, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: queued, Tree: queued,
 				Parent: record.ParentOf(live), Phase: phase.Admitted, Generation: 1, Status: "todo",
 				DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 2})
+
 		})
 		r.seedGates(queued, criteria, spec)
 		r.seedMember(member, queued, queued, phase.Done, "backlog", "C", 2)
@@ -539,10 +546,11 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 		r := newGatePublishRig(t, 3, gatePublishSteps)
 		until := r.clock().Add(time.Hour)
 		r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main",
+			_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: root, Tree: root, Phase: phase.Done,
 				Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true,
-				LingerUntil: &until, LastDispatchSeq: 1})
+				LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+			return err
 		})
 		r.seedGates(root, criteria, spec)
 		r.seedMember(member, root, root, phase.Done, "done", "B", 1)
@@ -550,6 +558,9 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 		r.seedMember(ungated, root, root, phase.Done, "done", "C", 1)
 		r.wantPublished("the seeded records", r.published())
 
+		// The root closed with no merge in its record: a person's confirmation that its work never
+		// merged (D17) is what lets the todo take today's re-admission.
+		confirmOutboxNeverMerged(t, r.pool, root)
 		r.apply("root-todo", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 4,
 			Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: true})
 		if got := readIssue(t, r.pool, root); got == nil || got.Generation != 2 {

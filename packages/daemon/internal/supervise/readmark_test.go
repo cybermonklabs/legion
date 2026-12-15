@@ -220,8 +220,8 @@ func TestTheRunAClaimServes(t *testing.T) {
 			if got := tc.claim.ServingRun(); got != tc.serving {
 				t.Fatalf("ServingRun() = %d, want %d", got, tc.serving)
 			}
-			if got := tc.claim.ServingEntry(); got != tc.entry {
-				t.Fatalf("ServingEntry() = %d, want %d", got, tc.entry)
+			if got := tc.claim.ServingEntry(tc.claim.Role); got != tc.entry {
+				t.Fatalf("ServingEntry(%q) = %d, want %d", tc.claim.Role, got, tc.entry)
 			}
 			if got := tc.claim.ServingCheck(); got != tc.look {
 				t.Fatalf("ServingCheck() = %+v, want %+v", got, tc.look)
