@@ -1815,20 +1815,14 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 //
 // With an evidence bucket the observation goes into the head's evidence record, and the record of
 // the pull request it names is derived from it (writeHead); a workflow run's event of a suite,
-// which names no pull request, writes no pull request's record. A workflow run's event alone, on a
-// head with no series, writes nothing at all: it is asked before writeHead, whose bridge of a record
-// the build before wrote would start the series, and foldSuite judges a head whose series ends
-// between the two. Without a bucket, a workflow run's event alone is no suite state the record
-// keeps, and writes nothing.
+// which names no pull request, writes no pull request's record. A workflow run's event alone writes
+// nothing to a head with no series (writeHeadOn), not even the bridge of a record the build before
+// wrote: a new series asks a whole read, and the head's first check run or status starts one whose
+// read answer carries the event. Without a bucket, a workflow run's event alone is no suite state
+// the record keeps, and writes nothing.
 func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
 	if s.evidence.Opened() {
-		if observation.Status == "" {
-			value, _, err := s.readEvidence(ctx, evidenceHeadOf(observation))
-			if err != nil || value.Seq == 0 {
-				return false, err
-			}
-		}
-		_, changed, err := s.writeHead(ctx, evidenceHeadOf(observation), s.naming(observation.Number, source), foldSuite(observation))
+		_, changed, err := s.writeHeadOn(ctx, evidenceHeadOf(observation), s.naming(observation.Number, source), foldSuite(observation), observation.Status == "")
 		return changed, err
 	}
 	if observation.Status == "" && observation.WorkflowEvent != "" {

@@ -76,6 +76,13 @@ func evidenceHeadOf(o contracts.CIObservation) cievidence.Head {
 // writes the record. It answers the evidence record as it stands and whether the write changed it
 // or the pull request's record. With no evidence bucket it writes nothing.
 func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *listedPull, fold func(*evidenceValue, uint64) bool) (evidenceValue, bool, error) {
+	return s.writeHeadOn(ctx, head, pull, fold, false)
+}
+
+// writeHeadOn is writeHead, where onSeries takes nothing into a head with no series, the bridge of a
+// record the build before wrote included: each fenced decision judges the head afresh, so a series
+// that expires between two attempts starts no new one.
+func (s *Store) writeHeadOn(ctx context.Context, head cievidence.Head, pull *listedPull, fold func(*evidenceValue, uint64) bool, onSeries bool) (evidenceValue, bool, error) {
 	if !s.evidence.Opened() {
 		return evidenceValue{}, false, nil
 	}
@@ -92,6 +99,9 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 		}
 		take := fold
 		value, took, err := s.changeEvidence(ctx, head, func(value *evidenceValue, seq uint64) bool {
+			if onSeries && value.Seq == 0 {
+				return false
+			}
 			bridged := value.bridge(records, seq)
 			folded := take != nil && take(value, seq)
 			carried := value.takeCarriedFrom(records, seq)

@@ -936,8 +936,41 @@ func TestAWorkflowEventAloneStartsNoSeries(t *testing.T) {
 	})
 }
 
-// A suite's workflow event recorded after the check run that started the series joins the run, and
-// the same event again commits nothing.
+// A head whose series expires between a workflow event's first look and its fenced write, while a
+// record the build before wrote stands, still gets no new series from the event: each fenced
+// decision judges the head afresh, so the retry after the expiry bridges nothing.
+func TestAWorkflowEventAloneStartsNoSeriesWhenItsSeriesExpiresMidWrite(t *testing.T) {
+	r := newRevisionRig(t, evidenceBucketConfig())
+	r.living(time.Second)
+	o := capturedRunAt(t, "in_progress")
+	observeEvidence(t, r.store, o)
+	main := openStore(t, r.conn)
+	if err := main.Record(t.Context(), capturedEvidenceRun(t)); err != nil {
+		t.Fatal(err)
+	}
+	head := evidenceHead(o)
+	testwait.Until(t, "the build before's completion to be there for the bridge", func() (int, bool) {
+		records, err := r.store.headRecords(t.Context(), head)
+		return len(records), err == nil && len(records) == 1 && records[0].Ext == nil
+	})
+	sweeper := r.skewed(t, 0)
+	r.fence(r.store).beforeNext(func() error {
+		r.awaitPast(t, sweeper, head)
+		outcome, err := sweeper.expireHead(t.Context(), head)
+		if err == nil && outcome != expiryWritten {
+			t.Errorf("the sweep did not expire the series: %v", outcome)
+		}
+		return err
+	})
+	event := contracts.CIObservation{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA, SuiteID: o.CheckSuiteID, WorkflowEvent: "pull_request"}
+	if err := r.store.RecordSuite(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	if snap := r.snapshot(t, head); snap.receipt == nil && snap.sourceAt != 0 {
+		t.Fatalf("the event alone started a series %d asking %q after the old one expired", snap.source.Seq, snap.source.AskReason)
+	}
+}
+
 func TestASuitesWorkflowEventJoinsARunThatStartedTheSeries(t *testing.T) {
 	s, w, _ := evidenceRig(t)
 	o := capturedEvidenceRun(t)
