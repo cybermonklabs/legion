@@ -215,12 +215,18 @@ func sightRequest(route apiRoute, path, login string) *http.Request {
 	return request
 }
 
-// refusedByTheGate reports whether response is the gate's own refusal of route, 403
-// RESTRICTED_MEMBER, which every class but sightPath refuses with; a sightPath route answers a
-// hidden row as the route answers a row nobody holds (answerAsMissing).
+// refusedByTheGate reports whether response is the gate's own answer to a caller route's class
+// refuses: on a sightPath route the 404 of a row the caller does not see or nobody holds
+// (sightNotFound), and on every other class 403 RESTRICTED_MEMBER.
 func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool {
-	name, status, _ := codePair(route.Version, apicode.RestrictedMember)
-	return response.Code == status && gateRefusalOf(response).Code == name
+	code, message := apicode.RestrictedMember, ""
+	if route.Sight == sightPath {
+		notFound, noun := sightNotFound(route)
+		code, message = notFound, noun+" not found"
+	}
+	name, status, _ := codePair(route.Version, code)
+	refusal := gateRefusalOf(response)
+	return response.Code == status && refusal.Code == name && (message == "" || refusal.Error == message)
 }
 
 // sightWalkWant is what one viewer, at a browser, is to meet on one row: the gate's refusal, or
@@ -242,13 +248,12 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 // (routeHandler), test hooks in, with the row's handler replaced by a counter that notes the
 // value of the path's row it was handed, and sends each, at HIDDEN's values, as sightRestricted,
 // sightOutsider and sightControl, once while HIDDEN is private and once after it turned public,
-// and again with the {id} the path's row is written as eight characters. A viewer a sightPath row
-// refuses reaches the handler once, handed a value no row holds in place of HIDDEN's
-// (answerAsMissing), and a viewer every other class refuses meets 403 RESTRICTED_MEMBER and no
-// handler; every other viewer meets no refusal of the gate, and a read's handler runs once,
-// handed HIDDEN's value. A write behind the gate may be refused by its own decoder or keyed layer
-// for the probe body, so a write it passes is held to meeting no refusal of the gate. Each pass's
-// count is held to the rows the server mounts.
+// and again with the {id} the path's row is written as eight characters. A viewer a row's class
+// refuses meets the gate's own answer and no handler: a sightPath row's 404 of a row nobody holds
+// (sightNotFound), every other class's 403 RESTRICTED_MEMBER. Every other viewer meets no refusal
+// of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
+// be refused by its own decoder or keyed layer for the probe body, so a write it passes is held to
+// meeting no refusal of the gate. Each pass's count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -294,17 +299,9 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want the 404 of an id nobody holds",
 								name, path, login, runs, response.Code, response.Body.String())
 						}
-					case refused && route.Sight == sightPath:
-						// The handler is handed a value no row holds in HIDDEN's place, unless a
-						// layer inside the gate refuses that value first, as it refuses a missing row.
-						if runs > 1 || runs == 1 && (handed == hiddenValue || handed == "" || response.Code != http.StatusNoContent) ||
-							runs == 0 && response.Code < http.StatusBadRequest {
-							t.Errorf("%s at %s as %s: ran %d times handed %q, answered %d %s; want a value no row holds handed, or a refusal",
-								name, path, login, runs, handed, response.Code, response.Body.String())
-						}
 					case refused:
 						if runs != 0 || !refusedByTheGate(route, response) {
-							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
+							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want the gate's own answer",
 								name, route.Sight, path, login, runs, response.Code, response.Body.String())
 						}
 					case refusedByTheGate(route, response):
@@ -502,6 +499,38 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 	if after := results(); after != before {
 		t.Fatalf("HIDDEN's issue holds %s results, %s before", after, before)
 	}
+}
+
+// TestAHiddenRowAnswersTheCodeOfAMissingOne holds the code the gate answers for a row a sightPath
+// route's path names and the caller does not see or nobody holds (sightNotFound) to the code the
+// route tour records the route answering for one nobody holds, wherever the tour names that row's
+// value missing, so a viewer that sees every row and one that does not meet one code for it.
+func TestAHiddenRowAnswersTheCodeOfAMissingOne(t *testing.T) {
+	t.Parallel()
+	mounted := map[string]apiRoute{}
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		mounted[route.Method+" "+route.Pattern] = route
+	}
+	compared := 0
+	for _, step := range tourSteps() {
+		route, held := mounted[step.route()]
+		if !held || route.Sight != sightPath {
+			continue
+		}
+		for _, missing := range step.Missing {
+			if missing.Param != sightStatements[route.ProjectOf].value {
+				continue
+			}
+			compared++
+			if code, _ := sightNotFound(route); code != missing.Code {
+				t.Errorf("%s: the gate answers a hidden {%s} %s, and the route a missing one %s", step.route(), missing.Param, code, missing.Code)
+			}
+		}
+	}
+	if compared == 0 {
+		t.Fatal("no tour step names a path's row missing, so nothing was compared")
+	}
+	t.Logf("compared %d missing rows", compared)
 }
 
 // TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer

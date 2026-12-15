@@ -17,17 +17,10 @@ package api
 // did before the gate.
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
-	"strings"
-
-	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -120,19 +113,6 @@ func RestrictedMember(ctx context.Context, database *store.Store, login string) 
 	return kind == model.MemberRestricted, err
 }
 
-// canNameARow reports whether value, a path value, has the shape of a row of of's kind: an issue
-// key, a project key, or a uuid.
-func canNameARow(value string, of projectPath) bool {
-	switch of {
-	case projectPathIssue:
-		return issueKeyPattern.MatchString(value)
-	case projectPathProject:
-		return projectKeyPattern.MatchString(value)
-	}
-	_, err := uuid.Parse(value)
-	return err == nil
-}
-
 // requestViewer is r carrying what its caller sees, and that viewer: the one r carries already,
 // else access.Resolve over the caller optionalActor resolves, carried beside that caller
 // (resolvedCallerKey) so no layer behind resolves either again. resolved is false, with r carrying
@@ -168,10 +148,13 @@ func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bo
 //
 // It runs inside the prefix layer, which has rewritten an id written short into the whole id of a
 // row the caller sees (resolveIDPrefixes), so the row it reads is the row the handler reads. On a
-// write it runs inside the login, sign-in, session and project checks, so a write to a row the
-// caller does not see is answered as the same write to a row nobody holds: a project-scoped
-// credential's 403 PROJECT_SCOPE where the project check answers one, and the route's 404
-// otherwise.
+// write it runs inside the login, sign-in, session and project checks, and outside the keyed
+// layer, the body's spool and its decoder. So for a caller that does not see every row, a sightPath
+// route answers a row the caller does not see and a row nobody holds with one answer, the gate's
+// own 404 (sightNotFound), before any of those reads the request: no idempotency key is claimed,
+// no body is read, and no header or word of the route's own answer tells the two apart. A
+// project-scoped credential's write to another project's object meets the project check's 403
+// PROJECT_SCOPE first, as it did.
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
@@ -210,15 +193,13 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 				s.writeHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, sightPath))
 			}
 		}
-		value := sightStatements[route.ProjectOf].value
+		notFound, noun := sightNotFound(route)
 		bearerOnly := route.Auth == authBearer
 		return func(w http.ResponseWriter, r *http.Request) {
-			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn || !canNameARow(r.PathValue(value), route.ProjectOf) {
-				// A route that admits a bearer alone refuses a browser whatever row its path
-				// names, and a value of no row's shape names none, so the gate answers neither
-				// with a row's sight: a refusal of its own would tell a hidden row from a missing
-				// one, and a read would reach the database before the route's own check of the
-				// value.
+			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
+				// The route refuses a browser whatever row its path names, so the gate answers
+				// it no row's sight: a refusal of its own would tell a hidden row from a missing
+				// one.
 				next(w, r)
 				return
 			}
@@ -236,8 +217,10 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if found && !sees {
-				answerAsMissing(w, r, value, route.ProjectOf, next)
+			if !found || !sees {
+				// A row the caller does not see and a row nobody holds, under any spelling of
+				// its value the database does not read as a row the caller sees, get one answer.
+				writeError(w, r, notFound, noun+" not found")
 				return
 			}
 			next(w, r)
@@ -289,8 +272,7 @@ func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bo
 }
 
 // sightResolver reads the row a request's path names and whether viewer sees it: found is false
-// for a row nobody holds and for a path value Postgres reads as no id, whose answer is the
-// handler's.
+// for a row nobody holds and for a path value Postgres reads as no id.
 type sightResolver func(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (found, sees bool, err error)
 
 // sightStatements is each kind of row a path names (sightRow), with the statement sightOf runs to
@@ -303,31 +285,31 @@ type sightResolver func(ctx context.Context, q queryer, r *http.Request, viewer 
 // check belongs to, since a retraction is appended there.
 var sightStatements = map[projectPath]sightRow{
 	projectPathIssue: {
-		value:     "key",
+		value: "key", code: apicode.IssueNotFound, noun: "issue",
 		statement: `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`,
 	},
 	projectPathProject: {
-		value:     "key",
+		value: "key", code: apicode.ProjectNotFound, noun: "project",
 		statement: `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = $1`,
 	},
 	projectPathArtifact: {
-		value: "id", kind: "artifact",
+		value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document",
 		statement: `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`,
 	},
 	projectPathAsk: {
-		value: "id", kind: "ask",
+		value: "id", kind: "ask", code: apicode.NotFound, noun: "ask",
 		statement: `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`,
 	},
 	projectPathComment: {
-		value: "id", kind: "comment",
+		value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment",
 		statement: `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`,
 	},
 	projectPathMessage: {
-		value: "id", kind: "message",
+		value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message",
 		statement: `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`,
 	},
 	projectPathResult: {
-		value: "id",
+		value: "id", code: apicode.ResultNotFound, noun: "result",
 		statement: `select ` + access.IssueProjectClause("c.issue_key", "$2") +
 			` and (c.check_issue_key is null or ` + access.IssueProjectClause("c.check_issue_key", "$2") + `)
 			from check_results c where c.id = $1`,
@@ -336,76 +318,29 @@ var sightStatements = map[projectPath]sightRow{
 
 // sightRow is one kind of row a path names: the path value that names it, the kind the prefix
 // layer resolves an id of it as (idRoute.Kind; empty for a row addressed by key, or of a kind the
-// layer does not resolve), and the statement that reads it (sightStatements).
+// layer does not resolve), the 404 a route answers for one nobody holds where its ID names none,
+// the noun that 404 names it by, and the statement that reads it (sightStatements).
 type sightRow struct {
 	value, kind string
+	code        apicode.Code
+	noun        string
 	statement   string
 }
 
-// answerAsMissing answers r, whose path value names a row the caller does not see, with the
-// answer next gives the same request naming, in that value's place, a row nobody holds
-// (missingValue), the substitute written back as the value r named wherever the answer echoes it.
-// So the caller meets, byte for byte, the answer of a row that does not exist: the route's own
-// status, code and words, which differ from route to route. The substitute is derived from the
-// value, so a request sent again, an idempotency key's retry among them, names the same one.
-func answerAsMissing(w http.ResponseWriter, r *http.Request, value string, of projectPath, next http.HandlerFunc) {
-	held := r.PathValue(value)
-	missing := missingValue(held, of)
-	substituted := r.Clone(r.Context())
-	substituted.SetPathValue(value, missing)
-	substituted.URL.Path = strings.Replace(r.URL.Path, held, missing, 1)
-	substituted.URL.RawPath = ""
-	answer := &missingAnswer{header: http.Header{}}
-	next(answer, substituted)
-	for name, values := range answer.header {
-		if name != "Content-Length" {
-			w.Header()[name] = values
-		}
+// sightNotFound is the 404 the gate answers, for a caller that does not see every row, a sightPath
+// route's row the caller does not see and a row nobody holds alike, and the noun its message names
+// the row by: the code the route's ID states for an {id} it does not hold where its path's row is
+// that id's (idRoute.NotFound), and otherwise the code of a missing row of that kind, which is the
+// code the route answers for one (TestAHiddenRowAnswersTheCodeOfAMissingOne).
+func sightNotFound(route apiRoute) (apicode.Code, string) {
+	row, held := sightStatements[route.ProjectOf]
+	if !held {
+		return apicode.NotFound, "row"
 	}
-	status := answer.status
-	if status == 0 {
-		status = http.StatusOK
+	if ids := route.IDs; ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
+		return ids.NotFound, row.noun
 	}
-	w.WriteHeader(status)
-	_, _ = w.Write(bytes.ReplaceAll(answer.body.Bytes(), []byte(missing), []byte(held)))
-}
-
-// missingValue is a value of held's shape that no row holds, derived from held alone: an issue
-// key of held's project numbered past any issue a project files, a project key no project is
-// given, and for an id the name-based uuid of held.
-func missingValue(held string, of projectPath) string {
-	digest := sha256.Sum256([]byte("sight-missing:" + held))
-	switch of {
-	case projectPathIssue:
-		project, _, _ := strings.Cut(held, "-")
-		return fmt.Sprintf("%s-%d", project, 1_000_000_000+binary.BigEndian.Uint32(digest[:4])%1_000_000_000)
-	case projectPathProject:
-		return "Z" + strings.ToUpper(strconv.FormatUint(binary.BigEndian.Uint64(digest[:8]), 36))[:9]
-	}
-	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("sight-missing:"+held)).String()
-}
-
-// missingAnswer holds next's whole answer to the substituted request, so answerAsMissing writes
-// it back with the value r named.
-type missingAnswer struct {
-	header http.Header
-	status int
-	body   bytes.Buffer
-}
-
-func (a *missingAnswer) Header() http.Header { return a.header }
-
-func (a *missingAnswer) WriteHeader(status int) {
-	if a.status == 0 {
-		a.status = status
-	}
-}
-
-func (a *missingAnswer) Write(p []byte) (int, error) {
-	if a.status == 0 {
-		a.status = http.StatusOK
-	}
-	return a.body.Write(p)
+	return row.code, row.noun
 }
 
 // sightOf is the resolver of the row a route's path names (ProjectOf), and whether that path names

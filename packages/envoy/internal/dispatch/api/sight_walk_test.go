@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -131,6 +132,19 @@ func (f *sightFixture) missingCall(route apiRoute, call sightCall) sightCall {
 		missing.sent = append(missing.sent, sent)
 	}
 	return missing
+}
+
+// sightSameHeaders reports whether two answers carry the same headers but the ones that differ from
+// answer to answer whatever row it names: the date, the request's own id and its timing.
+func sightSameHeaders(a, b http.Header) bool {
+	strip := func(header http.Header) http.Header {
+		kept := header.Clone()
+		for _, name := range []string{"Date", "X-Request-Id", "Server-Timing", "Content-Length"} {
+			kept.Del(name)
+		}
+		return kept
+	}
+	return reflect.DeepEqual(strip(a), strip(b))
 }
 
 // sightNormalized is body with each value call sent written as a placeholder of its place, so two
@@ -388,19 +402,20 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					continue
 				}
 				response := f.serve(route, call, login)
+				checkLeaks(route, call, login, response)
 				switch {
-				case !refused:
-					checkLeaks(route, call, login, response)
-				case call.short:
+				case !refused, call.short:
 				case route.Sight == sightPath:
 					// A row the caller does not see answers as the same call at a row nobody
-					// holds, byte for byte once the two rows' values are one placeholder: what
-					// such an answer echoes is the request's own.
+					// holds: one status, one set of headers, and one body once the two rows'
+					// values are one placeholder, the gate's 404 for both.
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)
-					if hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall); response.Code != missing.Code || hidden != absent {
-						t.Errorf("%s at %s as %s answered %d %.600s, and at a row nobody holds (%s) %d %.600s; want one answer",
-							name, call.target, login, response.Code, hidden, missingCall.target, missing.Code, absent)
+					hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall)
+					if response.Code != missing.Code || hidden != absent || !sightSameHeaders(response.Header(), missing.Header()) ||
+						!refusedByTheGate(route, response) {
+						t.Errorf("%s at %s as %s answered %d %v %.600s, and at a row nobody holds (%s) %d %v %.600s; want the gate's 404 for both",
+							name, call.target, login, response.Code, response.Header(), hidden, missingCall.target, missing.Code, missing.Header(), absent)
 					}
 				case !refusedByTheGate(route, response):
 					t.Errorf("%s (%s) at %s as %s answered %d %.600s, want 403 RESTRICTED_MEMBER", name, route.Sight, call.target, login,
