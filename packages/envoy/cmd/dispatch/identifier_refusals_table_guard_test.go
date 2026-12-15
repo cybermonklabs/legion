@@ -2218,6 +2218,25 @@ func identifierWindowProcesses(processes []identifierStackProcess, window identi
 	return stopped, launched
 }
 
+// identifierStoppedBefore is the stack's process that its own log says deregistered last before
+// window opened, where no stack process was live at the window's start: the stopped process of a
+// restart whose case stops the process before it opens the window
+// (r4PreparedRestartReconcileWindowed, r4PreparedReconcilePass). ok is false where a stack process
+// was live at the start or none had stopped before it.
+func identifierStoppedBefore(processes []identifierStackProcess, window identifierTimeWindow) (last identifierStackProcess, ok bool) {
+	start := window.Start.Truncate(time.Millisecond)
+	for _, process := range processes {
+		stopped := !process.Deregistered.IsZero() && process.Deregistered.Before(start)
+		if !process.Registered.IsZero() && process.Registered.Before(start) && !stopped {
+			return identifierStackProcess{}, false
+		}
+		if stopped && (!ok || process.Deregistered.After(last.Deregistered)) {
+			last, ok = process, true
+		}
+	}
+	return last, ok
+}
+
 // identifierStackOwn adds to own the processes the stack launched on the window's database
 // (processes), those it stopped and launched inside the window, and each registry row live at the
 // window's end (live, server_processes rows by instance) that no process's registry line names.
@@ -2341,8 +2360,11 @@ func identifierProcessRowChange(table, key string, old, next map[string]any, own
 // by table and key), with each process named only as stopped or launched, so the sets of two
 // builds compare equal exactly where their shutdowns and starts wrote alike: a hold the stopped
 // process left as it was is in the set as left held, which another build's release does not match.
-// The keyword fill cursor's holder moves only from the stopped process's logged fill holder to the
-// launched one's.
+// The keyword fill cursor's holder moves only to the launched process's logged fill holder, and only
+// from the logged fill holder of a process the stack stopped inside the window or, where the case
+// stopped its process before it opened the window, of the stack's process that stopped last before
+// it (identifierStoppedBefore): the cursor row's value before the window must be that holder
+// exactly.
 func identifierProcessChanges(before, after map[string]map[string]map[string]any, own identifierOwnRows, window identifierTimeWindow) (changes, violations []string) {
 	if len(own.Stopped) == 0 && len(own.Launched) == 0 {
 		return nil, nil
@@ -2369,12 +2391,18 @@ func identifierProcessChanges(before, after map[string]map[string]map[string]any
 	old, had := before["search_text_versions_fill"]["1"]
 	next, has := after["search_text_versions_fill"]["1"]
 	if had && has && !jsonEqualExact(old["holder"], next["holder"]) {
-		stopped := slices.ContainsFunc(own.Stopped, func(p identifierStackProcess) bool {
-			return p.Holders["search-text-versions-fill"] == fmt.Sprint(old["holder"])
-		})
-		launched := slices.ContainsFunc(own.Launched, func(p identifierStackProcess) bool {
-			return p.Holders["search-text-versions-fill"] == fmt.Sprint(next["holder"])
-		})
+		holds := func(holder any) func(identifierStackProcess) bool {
+			text, isText := holder.(string)
+			return func(p identifierStackProcess) bool {
+				logged := p.Holders["search-text-versions-fill"]
+				return isText && logged != "" && text == logged
+			}
+		}
+		stopped := slices.ContainsFunc(own.Stopped, holds(old["holder"]))
+		if last, ok := identifierStoppedBefore(own.Processes, window); ok && holds(old["holder"])(last) {
+			stopped = true
+		}
+		launched := slices.ContainsFunc(own.Launched, holds(next["holder"]))
 		if !stopped || !launched {
 			violations = append(violations, fmt.Sprintf("search_text_versions_fill holder moved from %v to %v, not from the stopped process's fill holder to the launched one's", old["holder"], next["holder"]))
 		} else {
@@ -3911,7 +3939,12 @@ func TestIdentifierCursorRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 // taking, an intake hold taken while a live registry row no stack process names stands, an intake
 // row left under the stopped process's holder, the fill hold or the fill cursor's holder moved to
 // any other holder, and a launched row stamped outside the window fail; and two sides whose sets
-// of changes differ, one leaving a hold held, compare unequal.
+// of changes differ, one leaving a hold held, compare unequal. Where the stack stopped its process
+// just before the window and launched one inside it, a cursor moving from the last-stopped
+// process's fill holder to the launched one's passes; an older process's holder, a holder no stack
+// process logged, the holder of a process live at the window's start that did not stop, the
+// last-stopped process's holder while another process was live at the start, and a before value
+// that differs from the last-stopped process's holder fail.
 func TestIdentifierRestartWindowJudgesTheStacksOwnProcesses(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
@@ -4055,6 +4088,67 @@ func TestIdentifierRestartWindowJudgesTheStacksOwnProcesses(t *testing.T) {
 		}), processes)
 		if differences := compare(both, heldOn); len(differences) == 0 {
 			t.Errorf("a side that left a hold held compared equal: %q against %q", heldOn, both)
+		}
+	})
+	// A case that stops its process before it opens the window leaves only the launch inside it:
+	// the cursor's holder before the window is then the holder of the stack's process that stopped
+	// last before it, with no stack process live at its start (identifierStoppedBefore).
+	t.Run("a stop just before the window, then a launch inside it", func(t *testing.T) {
+		const took = "dispatch: the keyword fill took its hold; this process fills the keyword table"
+		process := func(instance, holder string, registered, deregistered time.Duration) identifierStackProcess {
+			log := line(registered, "dispatch: registered this server process", "instance="+instance) + line(registered, took, "holder="+holder)
+			if deregistered != 0 {
+				log += line(deregistered, "dispatch: deregistered this server process", "instance="+instance)
+			}
+			return identifierStackProcessOf(log)
+		}
+		older := process("inst-older", "fill-older", -2*time.Hour, -time.Hour)
+		last := process("inst-last", "fill-last", -time.Hour, -500*time.Millisecond)
+		launched := process("inst-new", "fill-new", time.Second, 0)
+		live := process("inst-live", "fill-live", -time.Hour, 0)
+		liveRow := map[string]any{"instance": "inst-live", "started_at": at(-time.Hour), "heartbeat_at": at(-10 * time.Second)}
+		images := func(holder string, withLive bool) (before, after map[string]map[string]map[string]any) {
+			before = map[string]map[string]map[string]any{
+				"server_processes":          {},
+				"duty_holds":                {},
+				"search_text_versions_fill": {"1": {"id": json.Number("1"), "holder": holder}},
+			}
+			after = map[string]map[string]map[string]any{
+				"server_processes":          {"inst-new": {"instance": "inst-new", "started_at": at(time.Second), "heartbeat_at": at(time.Second)}},
+				"duty_holds":                {"search-text-versions-fill": {"name": "search-text-versions-fill", "holder": "fill-new", "token": "", "expires_at": at(16 * time.Second)}},
+				"search_text_versions_fill": {"1": {"id": json.Number("1"), "holder": "fill-new"}},
+			}
+			if withLive {
+				before["server_processes"]["inst-live"], after["server_processes"]["inst-live"] = liveRow, liveRow
+			}
+			return before, after
+		}
+		stack := []identifierStackProcess{older, last, launched}
+		before, after := images("fill-last", false)
+		violations, changes := judge(before, after, stack)
+		if len(violations) > 0 || !slices.Contains(changes, "search_text_versions_fill holder: moved from the stopped process to the launched process") {
+			t.Fatalf("a move from the last-stopped process's holder to the launched one's: violations=%q changes=%q", violations, changes)
+		}
+		for _, c := range []struct {
+			name     string
+			holder   string
+			withLive bool
+		}{
+			{"an older process's holder", "fill-older", false},
+			{"a holder no stack process logged", "fill-stranger", false},
+			{"the holder of a process live at the window's start that did not stop", "fill-live", true},
+			{"the last-stopped process's holder while another process was live at the window's start", "fill-last", true},
+			{"a before value that differs from the last-stopped process's holder", "FILL-LAST", false},
+		} {
+			processes := stack
+			if c.withLive {
+				processes = append(slices.Clone(stack), live)
+			}
+			before, after := images(c.holder, c.withLive)
+			violations, _ := judge(before, after, processes)
+			if !slices.ContainsFunc(violations, func(v string) bool { return strings.HasPrefix(v, "search_text_versions_fill holder moved") }) {
+				t.Errorf("%s: no fill-holder violation, got %q", c.name, violations)
+			}
 		}
 	})
 }
