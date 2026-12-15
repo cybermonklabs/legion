@@ -10,7 +10,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
+
+var daemonVisibilityBound = 2 * time.Second
+
+func init() {
+	programbound.Register(&daemonVisibilityBound)
+}
 
 func (g *Guard) daemonVisibility(ctx context.Context, slug string) (Visibility, bool) {
 	env := g.base()
@@ -32,7 +40,7 @@ func (g *Guard) daemonVisibility(ctx context.Context, slug string) (Visibility, 
 	if err != nil {
 		return "", false
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&daemonVisibilityBound))
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address+"/legion/v1/repositories/visibility", bytes.NewReader(body))
 	if err != nil {

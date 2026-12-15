@@ -1372,3 +1372,41 @@ func TestKeptVisibilityDoesNotWaitForHungDaemon(t *testing.T) {
 		t.Fatalf("Visibility = %q, %v, daemon requests %d; want kept private without a request", got, err, requests.Load())
 	}
 }
+
+func TestHungDaemonLeavesTimeForVisibilityFallback(t *testing.T) {
+	tokenPath := filepath.Join(t.TempDir(), "boot-token")
+	if err := os.WriteFile(tokenPath, []byte("test-boot-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-release
+	}))
+	defer server.Close()
+	defer close(release)
+	guard := New(Options{
+		RoleState: t.TempDir(),
+		Env: append(fixtureenv.Isolated(t.TempDir()),
+			"LEGION_DAEMON_URL="+server.URL,
+			"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+			"LEGION_GENERATION=1",
+			"XDG_STATE_HOME="+t.TempDir()),
+		Visibility: func(ctx context.Context, _ string) (Visibility, error) {
+			return Private, ctx.Err()
+		},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	started := time.Now()
+	got, err := guard.Visibility(ctx, theRepo)
+	elapsed := time.Since(started)
+	if err != nil || got != Private || elapsed >= 3500*time.Millisecond {
+		t.Fatalf("Visibility = %q, %v after %s; want private fallback before caller deadline", got, err, elapsed)
+	}
+	short, stop := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer stop()
+	started = time.Now()
+	if _, ok := guard.daemonVisibility(short, theRepo); ok || short.Err() != context.DeadlineExceeded || time.Since(started) >= time.Second {
+		t.Fatal("daemon read did not stop at the shorter caller deadline")
+	}
+}
