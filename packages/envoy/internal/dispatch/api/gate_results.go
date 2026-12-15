@@ -60,14 +60,14 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	body, _, err := g.s.readIssueChecks(ctx, issueKey, head, nil)
+	body, _, err := g.s.readIssueChecks(ctx, *model.ServerViewer, issueKey, head, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
 	var live []displaymodel.CheckBlock
 	at := gateHead{commit: head, repo: repo, number: number}
 	if slices.ContainsFunc(body.Checks, func(check displaymodel.CheckBlock) bool { return len(check.Branches) > 0 }) {
-		read, reader, err := g.s.readIssueChecks(ctx, issueKey, "", nil)
+		read, reader, err := g.s.readIssueChecks(ctx, *model.ServerViewer, issueKey, "", nil)
 		if err != nil {
 			return mergebot.IssueResults{}, err
 		}

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -65,9 +66,11 @@ const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is
 //
 // It answers for who. An ask, a comment or a message who may not see belongs to no document, as
 // one no row holds does, and so does one whose walk passes through a comment who may not see or
-// ends at a document who may not see: a document's id is answered only to who may see it. A
-// document's own id is answered as it is given, read or not, as an id no row holds is, and
-// QuestionMap answers it nothing where who may not see it.
+// ends at a document who may not see: a document's id is answered only to who may see it. Under a
+// context that holds a viewer (WithViewer), the same holds of what that viewer does not see: the
+// source by its own clause (access.ItemOwnerClause, access.MessageClause) and the document by
+// access.DocumentClause. A document's own id is answered as it is given, read or not, as an id no
+// row holds is, and QuestionMap answers it nothing where who may not see it.
 func ScopeOf(ctx context.Context, q store.Queryer, who model.Actor, kind, id string) (ScopeMeta, error) {
 	return scopeOf(ctx, q, &who, kind, id)
 }
@@ -146,7 +149,7 @@ func AskScopeOf(ask model.Ask, spec string) string {
 }
 
 // scopeOf is ScopeOf for who, or for no person at all where who is nil: the index-time resolver's
-// read (Reader.scope), which answers no reader.
+// read (Reader.scope), which answers no reader and so holds nothing to a viewer.
 func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id string) (ScopeMeta, error) {
 	id, ok := canonicalUUID(id)
 	if !ok {
@@ -157,6 +160,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 	// the arguments of one call against a call inside another of them.
 	var args queryArgs
 	key := args.param(id)
+	sees := heldViewerOf(ctx, who)
 	var query string
 	switch kind {
 	case "artifact":
@@ -169,7 +173,10 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 			       ` + ownerRevisionSQL(`k.issue_key`, `k.artifact_id`) + `
 			from asks k ` + askScopeJoin + `
 			left join artifacts s on s.id = ` + askScope + `
-			where k.id = ` + key + args.andVisible(who, "ask", `k.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
+			where k.id = ` + key + args.andVisible(who, "ask", `k.id::text`) + args.andVisible(who, "artifact", `s.ref_key`) +
+			args.andHeldTo(sees, func(bound string) string {
+				return access.ItemOwnerClause("k.issue_key", "k.artifact_id", bound) + ` and (s.id is null or ` + access.DocumentClause("s", bound) + `)`
+			})
 	case "comment":
 		return commentScope(ctx, q, who, id)
 	case "message":
@@ -179,7 +186,10 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 			       null::text,
 			       ` + ownerRevisionSQL(`m.issue_key`, `null::uuid`) + `
 			from messages m ` + messageScopeJoin + `
-			where m.id = ` + key + args.andVisible(who, "message", `m.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
+			where m.id = ` + key + args.andVisible(who, "message", `m.id::text`) + args.andVisible(who, "artifact", `s.ref_key`) +
+			args.andHeldTo(sees, func(bound string) string {
+				return access.MessageClause("m", bound) + ` and ` + access.DocumentClause("s", bound)
+			})
 	default:
 		return ScopeMeta{}, nil
 	}
@@ -215,15 +225,22 @@ func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMe
 // commentScope walks a comment's chain of parents up to the first comment that names a document
 // (commentOwnScope), or to the thread's root, whose issue's spec it then is, in one recursive SQL
 // statement. A comment who may not see ends the walk as a comment no row holds does, and a
-// document who may not see ends the walk as none rather than falling through to a visible ancestor.
-// The same statement reads the starting comment's owner with its revision, and whether the walk
-// read a comment or an ask of another owner (ScopeMeta.CrossedOwner).
+// document who may not see ends the walk as none rather than falling through to a visible ancestor;
+// under a context that holds a viewer (WithViewer), so do a comment and a document that viewer does
+// not see. The same statement reads the starting comment's owner with its revision, and whether the
+// walk read a comment or an ask of another owner (ScopeMeta.CrossedOwner).
 func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (ScopeMeta, error) {
 	var args queryArgs
 	key := args.param(id)
 	ownVisible := args.visible(who, "artifact", `own.ref_key`)
 	specVisible := args.visible(who, "artifact", `cs.ref_key`)
 	commentVisible := args.andVisible(who, "comment", `c.id::text`)
+	if sees := heldViewerOf(ctx, who); sees != nil {
+		seen := args.param(access.VisibilityArgument(*sees))
+		ownVisible = `(` + ownVisible + ` and ` + access.DocumentClause("own", seen) + `)`
+		specVisible = `(` + specVisible + ` and ` + access.DocumentClause("cs", seen) + `)`
+		commentVisible += ` and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", seen)
+	}
 	query := `
 		with recursive walk (
 			depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible,

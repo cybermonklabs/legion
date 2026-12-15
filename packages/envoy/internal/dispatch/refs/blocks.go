@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -2141,11 +2142,12 @@ type OwedBlock struct {
 // node whose text the caller holds. Authors that do not decode (storedActors) fail the read.
 // Nothing here indexes the document; the reconciliation does, out of the request.
 //
-// A document who may not see is not Seen. A node who may not see, of a document who may see, is
-// not Stated, as a block the store holds no node of is, and the block's predicate is bound in the
-// join that reads the node, so its row is not read: a caller that answers every block that is
-// not Stated alike answers a block who may not see what it answers a block id nothing holds on
-// that document, as Node answers a node reserved for another author (visibility.go).
+// A document who may not see is not Seen, and neither, under a context that holds a viewer
+// (WithViewer), is one that viewer does not see. A node who may not see, of a document who may see,
+// is not Stated, as a block the store holds no node of is, and the block's predicate is bound in the
+// join that reads the node, so its row is not read: a caller that answers every block that is not
+// Stated alike answers a block who may not see what it answers a block id nothing holds on that
+// document, as Node answers a node reserved for another author (visibility.go).
 func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (block OwedBlock, owed bool, err error) {
 	refKey, blockID, addressed := strings.Cut(nodeID, "#")
 	if !addressed {
@@ -2163,9 +2165,15 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 	// The block's first recorded text is read by blockFirstVersion's own join, as loadBlockNodes
 	// reads it, and the node through writeStatedBlock's rule and the block's predicate; the query is
 	// built here, at the read, since VisibleKind reads the registry this package's init builds.
+	seenDocument := VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")
+	args := []any{nodeID, refKey, VisibilityArg(who), blockID}
+	if sees := HeldViewer(ctx); sees != nil {
+		seenDocument = `(` + seenDocument + ` and ` + access.DocumentClause("a", "$5") + `)`
+		args = append(args, access.VisibilityArgument(*sees))
+	}
 	err = q.QueryRow(ctx, `
 		select `+documentColumns("a")+`,
-		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+`,
+		       `+seenDocument+`,
 		       owed.number, owed.created_at, owed.authors, `+madeThereSQL("a.id", "owed.number")+`,
 		       `+blockFirstColumns("first")+`,
 		       coalesce(stated.held, false), `+StoredColumnsOf("stated")+`
@@ -2177,8 +2185,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 			from graph_nodes n
 			where n.kind = '`+BlockNodeKind+`' and n.id = $1 and `+writeStatedBlock("n")+` and `+VisibleKind(BlockNodeKind, "$1", "$3")+`
 		) stated on true
-		where a.ref_key = $2 and `+blockIndexOwedSQL("a", "owed.number"),
-		nodeID, refKey, VisibilityArg(who), blockID).Scan(targets...)
+		where a.ref_key = $2 and `+blockIndexOwedSQL("a", "owed.number"), args...).Scan(targets...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OwedBlock{}, false, nil
 	}

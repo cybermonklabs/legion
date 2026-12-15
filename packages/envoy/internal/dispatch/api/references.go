@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -62,7 +63,8 @@ const referencesSinceWait = time.Second
 // getReferences reads one node's edges in the reference graph: ?to= lists every edge pointing
 // at the node (backlinks), ?from= every edge it writes; exactly one is required. ?kind= narrows
 // edge types and ?since= keeps mentions introduced after an events.id, which excludes
-// structural edges. Cross-project by design: no project filter. A block reference names a
+// structural edges. Cross-project by design: the query names no project, and an edge's far end may
+// be of any project the caller sees (readReferences). A block reference names a
 // block node carrying its whole current text; one pinned to a version of its document, or a
 // revision of its ask's parts or of its comment, also reads the block as that version or revision
 // recorded it (blockReferenceNode, itemBlockReferenceNode). A finding of a lens
@@ -115,14 +117,20 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 // readReferences is the read of one node's edges both versions of the references route make once
 // each has read its own query into query, ref and unknownKinds (parseReferencesQuery, and
 // listReferencesV2's): the node, every edge of it the query names, and the excerpts of the
-// mentions a document wrote, as getReferences describes them, each as who may see it. It writes a
+// mentions a document wrote, as getReferences describes them, each as who may see it and as the
+// caller sees it (readsHeldToCaller): a node of a project or a conversation the caller does not see
+// answers as an address nobody holds, and an edge whose far end is one is not listed. It writes a
 // refusal itself and answers false, so each route writes only what it answers.
 func (s *server) readReferences(
 	w http.ResponseWriter, r *http.Request, who model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
 ) (graphReferencesRead, bool) {
+	r, sees, ok := s.readsHeldToCaller(w, r)
+	if !ok {
+		return graphReferencesRead{}, false
+	}
 	var err error
 	if query.Direction == "in" {
-		resolved, ok := s.wholeReference(w, r, ref, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		resolved, ok := s.wholeReference(w, r, ref, who, refs.Viewer{Human: human, Origins: s.deps.Origins, Sees: sees})
 		if !ok {
 			return graphReferencesRead{}, false
 		}
@@ -163,7 +171,12 @@ func (s *server) readReferences(
 		}
 	} else {
 		if query.Direction == "out" && ref.Kind == "artifact" {
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `select id::text from artifacts where ref_key = $1`, query.ID).Scan(&query.ID); err != nil {
+			statement, args := `select a.id::text from artifacts a where a.ref_key = $1`, []any{query.ID}
+			if sees != nil {
+				statement += ` and ` + access.DocumentClause("a", "$2")
+				args = append(args, access.VisibilityArgument(*sees))
+			}
+			if err := s.deps.Store.Pool.QueryRow(r.Context(), statement, args...).Scan(&query.ID); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					s.writeHandlerError(w, r, errorf(apicode.NotFound, "no document at %s", query.ID))
 					return graphReferencesRead{}, false
@@ -245,6 +258,30 @@ func (s *server) readReferences(
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
 	return answer, true
+}
+
+// readsHeldToCaller is r holding every read of the graph made under it to what its caller sees now
+// (callerViewer, through readsHeldTo), and that viewer where the reads are held to it, nil where the
+// caller sees every row. A viewer that cannot be read is written as the failed read it is, and
+// answers false.
+func (s *server) readsHeldToCaller(w http.ResponseWriter, r *http.Request) (*http.Request, *model.Viewer, bool) {
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return r, nil, false
+	}
+	r = r.WithContext(readsHeldTo(r.Context(), viewer))
+	return r, refs.HeldViewer(r.Context()), true
+}
+
+// readsHeldTo is ctx holding every read of the graph made under it to viewer by the project rule
+// (refs.WithViewer), and ctx as it stands for a viewer that sees every row (viewerSeesEveryRow), whose
+// reads bind the node rule alone and send the statements they sent before a project could be private.
+func readsHeldTo(ctx context.Context, viewer model.Viewer) context.Context {
+	if viewerSeesEveryRow(viewer) {
+		return ctx
+	}
+	return refs.WithViewer(ctx, viewer)
 }
 
 // graphNodeText is the key readGraphFootnotes reads the queried node's own text under, in the one
@@ -605,7 +642,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	// prefix, or where the seal has no key.
 	var aad []byte
 	if canonicalID != "" && s.questionMapSeal.ready() {
-		aad = s.questionMapAAD(trees, kind, canonicalID, who)
+		aad = questionMapSightAAD(r.Context(), s.questionMapAAD(trees, kind, canonicalID, who))
 		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
 		if checkErr != nil {
 			s.writeHandlerError(w, r, checkErr)
@@ -654,14 +691,20 @@ func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who mod
 }
 
 // readQuestionMapWithTag is readQuestionMap with the state a 200's ETag seals (questionMapTag):
-// nil for a read by an id prefix and for a map that carries no tag.
+// nil for a read by an id prefix and for a map that carries no tag. Its reads are held to what the
+// caller sees (readsHeldToCaller): a source or a document of a project or a conversation the caller
+// does not see answers as one no row holds.
 func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, *questionMapTagState, bool) {
+	r, sees, held := s.readsHeldToCaller(w, r)
+	if !held {
+		return referenceQuestions{}, nil, false
+	}
 	ctx := r.Context()
 	isPrefix := mentions.IsIDPrefix(id)
 	if isPrefix {
 		// A prefix nothing carries is left as written, and the read below answers this route's
 		// own 404 for a source whose text belongs to no document.
-		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins, Sees: sees})
 		if err != nil {
 			s.writeIDPrefixError(w, r, err)
 			return referenceQuestions{}, nil, false
