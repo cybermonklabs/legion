@@ -6385,13 +6385,22 @@ server runs with NATS; the recipe holds the outbox's publisher hold (`dispatch-o
 `duty_holds` row, taken while that server is stopped and renewed every second for 6 s, each one
 statement with no transaction open), so the server's outbox stands by, and the intake server is
 stopped and kept out of the site's wave. A renewal or the release that finds the row gone,
-another's or lapsed fails the site, and the record keeps the hold's span and renewals. The send
-makes no try and writes nothing, so the attempt's only writers are the sender's refresh, its
-drain's release, a keyed repeat's claim and, once the attempt is owed, the delivery sweep's; setup
-checks the attempt is claimed, the copy rule is read again (its pattern a PostgreSQL ARE, `\m` for
-a word's start) and no send reaches the listener, which a gate watches until the publisher hold is
-given back. Only a backend blocked in the intended writer's own statement, or in the owner's hold
-while it asks for the issue's owner key, is the reach that starts the 8 s hold.
+another's or lapsed fails the site, and the record keeps the hold's span and renewals. While the
+server is stopped, setup also settles every pending mention attempt earlier sites left (failed,
+as a failed send settles one), so the server boots with no lane to read the copy rule but the
+probe's. The send makes no try and writes nothing, so the attempt's only writers are the sender's
+refresh, its drain's release, a keyed repeat's claim and, once the attempt is owed, the delivery
+sweep's. The copy rule is the first thing each try of a send reads, at the base and the head, so
+setup takes the probe's send as parked once its attempt is pending and claimed and the copy rule
+(its pattern a PostgreSQL ARE, `\m` for a word's start) was read three times with no other
+pending attempt standing, read on both sides of each read of `pg_stat_statements`, which lives in
+a database of its own; another pending attempt fails setup, and one at the hold leaves the drive
+without a verdict. A gate fails the site on a send of the probe's own mention, told by its
+`target_session` and its idempotency key (`<comment>:session:<session>:<mode>` at both builds),
+until the publisher hold is given back, and forwards every other send, such as the sweep's of an
+earlier site's attempt. Only a backend blocked in the intended writer's own statement, or in the
+owner's hold while it asks for the issue's owner key, first seen after the probe's send was seen
+parked, is the reach that starts the 8 s hold, so the probe's first try is never its reach.
 `mention-claim-refresh` waits for the sender's refresh of that claim, every 20 s
 (`refreshMentionClaims`), and completes once the claim was written after the hold.
 `mention-claim-release` stops the auxiliary server: a parked lane has no goroutine, so its drain
