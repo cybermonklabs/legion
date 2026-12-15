@@ -34,10 +34,12 @@ var wantControllerNoticeClasses = map[NoticeKind]NoticeClass{
 	ClosedCheckFailedNotice:   ClassWake,
 	MergeUnreadNotice:         ClassWake,
 	"next-change-count":       ClassWake,
+	RefreshHeldNotice:         ClassWake,
 	ClaimWriteRefusedNotice:   ClassAlert,
 	"session-store-fault":     ClassAlert,
 	"worker-stalled":          ClassAlert,
 	StallStoppedNotice:        ClassAlert,
+	RefreshHeldAlertNotice:    ClassAlert,
 }
 
 // The daemon's table classes each kind as R12 does, and classes no kind it does not name: a kind

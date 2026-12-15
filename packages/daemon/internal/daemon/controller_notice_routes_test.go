@@ -128,6 +128,8 @@ var alertKinds = []record.ControllerNotice{
 	{Kind: "session-store-fault", Role: claim.RoleImplementer, Phase: phase.Implementing, Reason: "the session store could not be asked"},
 	{Kind: "worker-stalled", Role: claim.RoleArchitect, Reason: "silent 3,600 s past its bound; the stop was not confirmed"},
 	{Kind: record.StallStoppedNotice, Role: claim.RoleArchitect, Reason: "the architect of LEGION-208 has a `bash` call that its stall watch cannot recover from on its own"},
+	{Kind: record.RefreshHeldAlertNotice, Role: claim.RoleImplementer, HeldSince: new(time.Date(2026, 12, 15, 2, 0, 0, 0, time.UTC)),
+		Reason: "The plugin refresh of implementer on LEGION-208 is held since 2026-12-15T02:00:00Z."},
 }
 
 // An alert goes to its topic, never to a controller topic or the controller's read-back.

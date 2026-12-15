@@ -24,8 +24,8 @@ var ceilings = map[string]int{
 	"sub-owner of an implementer's task":    63299,
 	"sub-owner of a tester's task":          61781,
 	"sub-owner of a reviewer's task":        68716,
-	"controller in the operator's terminal": 19002,
-	"controller launched by the daemon":     19118,
+	"controller in the operator's terminal": 19277,
+	"controller launched by the daemon":     19393,
 }
 
 const claudeCodePartCeiling = 2871

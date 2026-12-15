@@ -2427,7 +2427,19 @@ Closing the terminal leaves the project without one, and the daemon logs
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
 Each failed watched run has the key
 `run/<owner>/<repo>/<run id>/<attempt>`. Each `claim-write-refused`, `session-store-fault`,
-`worker-stalled`, or `stall-stopped` notice has the key `outbox/<row id>`.
+`worker-stalled`, `stall-stopped`, or `refresh-held-alert` notice has the key `outbox/<row id>`.
+
+A `refresh-held-alert` tells of a stale-plugin refresh held past `worker_background_hours` whose
+telling no architect will hear, and whose copy for the project's controller the daemon cannot
+publish: no controller is registered, the registered session does not hold the controller's role
+live, under `controller: daemon` the session that holds it is not the one the daemon's controller
+claim records, the publish failed, or the listener refused the copy.
+The daemon queues one alert for each such copy.
+The copy is tried again on its own backoff and reaches the controller once one holds the role,
+but a copy the listener refused ends with that refusal.
+The alert's `role` is the held role, its `issue` the held role's issue, its `text` the telling's
+own words, and its detail the time the hold began.
+[The controller](/legion/legion/troubleshooting/#the-controller) says what to do next.
 
 Each alert is one WARN line of the daemon's log, `legion alert`, with the fields `project`,
 `kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,
@@ -2443,7 +2455,8 @@ line's text, `Legion daemon of <KEY>: ` and the summary; `url`, the alert's own 
 one (a failed watched run's GitHub URL), else this part of this page; `program`,
 `Legion daemon of <KEY>`; `key`, `legion/<KEY>/<alert key>`; `state`, `firing`; `summary`,
 `<kind> on <issue>`, then `, role <role>` where the alert names a role, then `: <detail>` where
-named (such as `<owner>/<repo>/<file>` for a watched workflow); and `instructions`, the whole text.
+named (such as `<owner>/<repo>/<file>` for a watched workflow, or the time the hold began for a
+`refresh-held-alert`); and `instructions`, the whole text.
 The line names the alert's subject and link; read the whole text in the alert line of the daemon's
 log.
 
@@ -2454,10 +2467,14 @@ that is not a topic's full name stops the daemon at boot, naming the variable;
 to it: a notice's outbox row stays for its backoff, and a watched run's message is delivered again
 until the intake gives it up and tells the controller
 ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
-With the variable unset, alerts reach no one and never the controller.
+With the variable unset, alerts reach no one and never the controller, and a `refresh-held-alert`
+reaches only the operator who reads its alert line in the daemon's log: that line is then the
+deployment's telling of the held refresh.
 Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
 naming the alert and the variable.
 The notice's outbox row ends, or the watched run's message is acknowledged, rather than tried again.
+A `refresh-held-alert`'s row ends too, once its line is written, and the controller's copy it tells
+of still waits for a controller, unless the listener refused it.
 Set the variable before upgrading.
 
 ### Read a wait on a delivery issue

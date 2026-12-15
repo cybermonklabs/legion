@@ -385,6 +385,20 @@ that runs on the signal's context, or once it is ready, and stamps any boot it r
 - **The plugin refusal.** `legion controller start` probes your Oh My Pi before it asks the daemon
   for a controller credential, and refuses one that does not load Legion's plugin or loads one speaking another
   daemon contract. Install the plugin from the same image as the daemon.
+- **A `legion alert` line with `kind=refresh-held-alert`.** A stale-plugin refresh has been held
+  past `worker_background_hours`, no architect will hear its `refresh-held` notice, and the daemon
+  could not publish the notice's copy to the project's controller
+  ([Alerts](/legion/legion/running-legion/#alerts),
+  [A tree does not move after a restart](#a-tree-does-not-move-after-a-restart)).
+  The daemon also logs `outbox alert queued: the controller's copy of a refresh-held telling is not
+  published`, naming the copy's `row`, `issue`, `role` and `key`.
+  First start the controller, or bring it back to a registered session that holds the controller's
+  role live, as the entries above say: the copy reaches the controller at its next attempt after
+  that, unless the listener refused it.
+  Then read the held role's state, its claim in `legion state --json` and its hold line, before you
+  act on the alert's text, since the hold can end before you read it.
+  The hold keeps the role's process, its work and its task until the work ends or an act the text
+  names ends the hold.
 
 Whether the daemon sees a controller:
 
@@ -1443,6 +1457,8 @@ background job the controller runs, since the controller reports no activity.
   The claim's next task waits with it, with no bound while that work runs, so a job that never
   ends, such as a forgotten dev server or a hung subagent, holds the relaunch and the task until
   you suspend the claim and resume it (below).
+  Past `worker_background_hours` the daemon tells the issue's architect of the hold (below), and
+  the hold goes on.
   A report sent in a turn raises the relaunch at that turn's end; after a daemon restart over a
   task the claim never confirmed, that end first waits out the restart's doubt about which turn ran
   the task, one `worker_rpc_timeout_seconds`, so the relaunch comes that long after the turn's end.
@@ -1474,6 +1490,37 @@ background job the controller runs, since the controller reports no activity.
 A job that a turn starts after the turn's last report of no running work, and that no report names
 before the turn ends, is not waited for: the turn's end decides from that last report and can
 relaunch the process over the job.
+
+A hold that stands past `worker_background_hours` (four hours by default) is told, whatever its
+`hold=`, a turn included; at exactly the limit nothing is told yet.
+The hold of one launch begins when the daemon first holds that launch's relaunch, and the daemon
+keeps that time in its store, so a turn, a change of `hold=`, a report that lets the relaunch
+through followed by another hold at the same launch, and a daemon restart all leave it as it was;
+a relaunch begins a new hold.
+Once the hold has stood past the limit, the daemon queues one `refresh-held` notice on the held
+role's issue, for the architect that owns that issue, and a held architect is told itself.
+The notice names the role and its issue, when the hold began, the limit, why the relaunch waits,
+the last report of the process, the task that waits for the relaunch or that none waits, and the
+acts that end the hold for that kind of role, the move of the issue to `backlog` or `icebox` only
+where that move stops the role.
+It goes once for each launch, also across a restart, and once more for each task that starts to
+wait after it and waits past the limit, naming that task.
+The notice changes nothing: the hold goes on, and nothing is relaunched, paced, charged or sent to
+the role.
+The minute sweep reads every held claim too, so a claim is told even when no event reaches it,
+but not while it is in a pod update round.
+Each telling the daemon queues writes `supervise: a held stale-plugin refresh has passed its limit;
+its owner is told` at Info, with `claim=`, `generation=`, `hold=`, `heldSince=` and `limit=`.
+A telling the store could not write writes `supervise: the telling of a held stale-plugin refresh
+could not be written; nothing was told, and the next decision or sweep tries again` at Warn, with
+the store's error under `error=`, and tells nothing until a later try succeeds.
+Where no architect will hear the notice (the owner is an architect that failed, retired or stopped
+with its finished tree and will not hold its role again, no architect is found, or the delivery to
+the owner fails), the project's controller gets a copy of it.
+So it does where the owner's claim is suspended other than by the idle release, in a tree that
+does not linger; the owner's own notice then waits and reaches it when its claim resumes.
+Where the controller's copy cannot be published, the alert route gets one alert
+([The controller](#the-controller)).
 
 A restart re-adopts every process still running, but a claim with no process runs again only when
 something starts it. A worker is started by the workflow when its phase begins, a tree's architect
@@ -1655,6 +1702,7 @@ A worker whose own session — the process the claim runs now — reports backgr
 No bound can tell a forty-minute job from a worker that stopped, so the daemon prompts no such worker at all.
 When that report has stood past `worker_background_hours`, four hours by default, the daemon writes one `worker-background-stalled` notice to the architect that owns the issue, naming the kinds the session reported and how long they have stood, and sends the worker nothing, because a background job can hang.
 The architect reads what the session says it is waiting on and decides.
+Where that worker runs on an earlier plugin and the report also holds its relaunch, the architect gets a `refresh-held` notice of that hold as well, counted from when the hold began ([A tree does not move after a restart](#a-tree-does-not-move-after-a-restart)).
 The report counts for the process the claim runs now and for no other.
 A worker whose pod was replaced while a background task of its own ran left that report behind, and the work it names died with the pod, so the daemon reads such a worker as one that has reported nothing: it is prompted at the silence bound like any other, and it earns no `worker-background-stalled` notice.
 That is why the daemon clears a worker's report when it launches the worker again, and why a worker on the Claude Code backend is repaired at all: that session reports at the end of a turn alone, and a worker nothing prompts has no turn to end.

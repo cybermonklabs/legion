@@ -23,6 +23,7 @@ var sweepConsumers = []string{
 	"1 reconcilePodReplacementHolds",
 	"1 reconcilePodUpdates",
 	"1 refreshStalePlugins",
+	"1 tellHeldRefreshes",
 	"1 tellSilentPhaseWorkers",
 	"2 walkPodUpdates",
 	"3 finishReplacements",

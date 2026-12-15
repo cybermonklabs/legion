@@ -1347,6 +1347,18 @@ type ClaimView struct {
 	// daemon's delivery wake reads it to hold a row until the turn of a launch that waits over no
 	// process (internal/daemon's wakeForDelivery).
 	WakeWaiting *WakeWaiting
+	// RefreshHold is the replacement hold the machine's last decision of it found
+	// (holdsReplacement), and RefreshHoldGeneration the launch that decision held, while the hold
+	// still stands: the claim still records that launch, still speaks another plugin contract than
+	// this daemon's, still holds its capability and, for a turn's hold, is still in a turn
+	// (Machine.refreshHoldStands). Otherwise they are HoldNone and 0. The claim can leave what a
+	// hold was decided over with no decision of the hold, a turn whose end leaves its re-decision
+	// to the prompt's result (afterTurn) or a registration on this daemon's contract, so the view
+	// reads the hold against the claim at each publish. internal/daemon's sweep reads it, to tell
+	// a held refresh's owner whether or not the stale-plugin pass posts the claim. It is memory
+	// only, which is why it is on the view and not on the claim: a claim write carries none of it.
+	RefreshHold           RefreshHold
+	RefreshHoldGeneration uint64
 }
 
 // treeRoot is whether the claim is its tree's root claim (claim.IsTreeArchitect), which ends only
@@ -1643,6 +1655,15 @@ type Deps struct {
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
 	// retried at the next adoption decision.
 	AdoptionBackgroundStalled func(context.Context, Claim, AdoptionBackgroundStall) (bool, error)
+	// RefreshHeld is told every decision of the replacement hold that holds the claim's automatic
+	// stale-plugin replacement, a turn's included, with the claim as the machine holds it then, whose
+	// Pending is the task that waits for the replacement, if any, and the decision
+	// (holdsReplacement). It hears each decision, not only a change of hold, because whether a
+	// telling is due is the daemon's to judge, from the start of the hold it keeps (internal/daemon's
+	// refreshHeld). It answers nothing and changes no decision: the hold goes on whatever it does,
+	// and it logs its own failures. It runs inside the decision, under the bound of a store call
+	// (bounded), so it must not wait on this machine. nil tells nothing.
+	RefreshHeld func(ctx context.Context, c Claim, held RefreshHeld)
 	// StepStands says whether d, a delivery queued for c, is still the work of c's issue: the step
 	// the workflow queued it for still stands, c's claim running an open run of the issue at d's
 	// phase and run whose task is not held (internal/daemon's workflowRuntime.stepStands, over
@@ -2528,6 +2549,12 @@ type Machine struct {
 	// names itself again, and with the process it was read for (letGo, build): a restart names the
 	// hold again at its boot pass.
 	loggedHold loggedHold
+	// refreshHold is the replacement hold the machine's last decision of it found, and the launch
+	// it held (holdsReplacement), which publish names on the view while it still stands
+	// (refreshHoldStands, ClaimView.RefreshHold); zero where that decision let the replacement
+	// through. It is memory only, and goes with the process it was read for (letGo, build): the
+	// hold of a later launch, or of the same launch after a restart, is decided again.
+	refreshHold loggedHold
 	// reregistering is whether the decision in hand is relaunching a stale re-registration's
 	// process (staleRegistration), so the wake that relaunch parks reads the replacement hold
 	// again at its turn (wake.readsHold, reserveWake, runWake). It lasts only for that call.
@@ -3051,7 +3078,8 @@ func (m *Machine) build(c Claim, event string) {
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks = false, 0
-	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn, m.loggedHold = nil, false, nil, nil, false, loggedHold{}
+	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
+	m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
@@ -4255,7 +4283,21 @@ func (m *Machine) publish() {
 	} else if m.waitsOutLaunchFailures() {
 		view.until, view.WakeWaiting = m.relaunch.until, &WakeWaiting{Kind: WakeLaunchHeld}
 	}
+	if m.refreshHoldStands() {
+		view.RefreshHold, view.RefreshHoldGeneration = m.refreshHold.hold, m.refreshHold.generation
+	}
 	m.view.Store(view)
+}
+
+// refreshHoldStands is whether the hold the machine's last decision of it found (refreshHold)
+// still holds over the claim as it is now: the claim records the launch it held, still speaks
+// another plugin contract than this daemon's, holds its capability and, for a turn's hold, is in
+// a turn. The caller holds mu.
+func (m *Machine) refreshHoldStands() bool {
+	h := m.refreshHold
+	return h.hold != HoldNone && h.generation == m.claim.Generation &&
+		m.claim.PluginContract != m.deps.PluginContract && HoldsCapability(m.claim.State) &&
+		(h.hold != HoldTurn || m.claim.State == StateWorking)
 }
 
 // pacedWake is the wake this machine holds while it waits for the wake pacing, and nil for none.
@@ -7142,7 +7184,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.unsaved = true
 	}
 	m.held, m.heldLaunch = nil, false
-	m.staleRelaunch, m.turnRepoint, m.loggedHold = nil, nil, loggedHold{}
+	m.staleRelaunch, m.turnRepoint, m.loggedHold, m.refreshHold = nil, nil, loggedHold{}, loggedHold{}
 	m.busyTurn = false
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil

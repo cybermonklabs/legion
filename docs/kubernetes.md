@@ -3884,6 +3884,7 @@ A launch over a claim that records no process lets no process go, so no report h
 A hold keeps the process, its child processes and its task, parks no wake, holds no credit of the refresh gate, charges nothing and writes nothing of the claim.
 The claim stays stale, which is the refresh still owed: it stays in the lane's stale set and in `claimsToRefresh` until its relaunch runs, and each sweep posts it again.
 Its next task is held too, since a stale claim is handed no task (below), so a hold for running work holds that task for as long as the work runs, with no bound of its own.
+Past `worker_background_hours` the hold's owner is told, and the hold goes on (below).
 
 The hold logs `supervise: the process speaks another plugin contract; its relaunch waits for the work its process reported` at Info, once for each change of hold or generation rather than at every sweep.
 The line names `claim`, `hold`, `generation`, `reportedAt` (the time of the report it read, zero for none), `lastTurnStart`, `kinds` (the kinds of work the report names: `async-job`, `subagent`, `claude-background-task`), `trigger` and, for a read that failed, `error`.
@@ -3901,6 +3902,21 @@ The report raises the refresh only of a claim the pass would post.
 While the refresh is held, the old plugin can still report: its ready, its activity reports and its re-registration are served, and every other `legion` call keeps its stale refusal (below).
 The project controller is never held: it keeps its immediate relaunch, also mid-turn (above).
 
+A hold is a wait that the daemon dates and tells.
+The hold of one launch (claim and generation) begins when the daemon first holds that launch's refresh, for a turn or for any `hold`, as the daemon's clock reads it, and the store keeps that time in a table of its own, `stale_refresh_holds`, never in the claim's row.
+So a turn, a change of `hold`, a report that lets the refresh through followed by another hold at the same launch, and a daemon restart all leave it as it was, and a relaunch begins a new hold.
+The supervisor hands each of its hold decisions to the daemon's teller (`Deps.RefreshHeld` in `packages/daemon/internal/supervise/machine.go`, `refreshHeld` in `packages/daemon/internal/daemon/refresh_hold.go`), and publishes the hold it last decided on the claim's view (`ClaimView.RefreshHold`) while that hold stands.
+The minute sweep has a teller of its own beside the stale-plugin pass, never inside it (`tellHeldRefreshes`), that reads the published hold rather than the report the store holds, so a held claim the pass posts to no machine is told too: a `read-failed` hold whose report reads settled while the refresh gate is full, or an idle claim nothing else reaches.
+The sweep's teller tells no claim the lane would not take: one with no session, no process or no capability, nor, until its round ends, one in a pod update round, which has its own bound and its own telling.
+
+Past `worker_background_hours` (4 hours by default; at exactly the limit nothing is told), the daemon queues one `refresh-held` notice on the held role's issue, for the architect the notice routing names from that issue, so a held architect is told itself.
+It queues it once for each launch, through the once-only queue, with the told time written to `stale_refresh_holds` in the same transaction, so a later sweep or a restart tells nobody twice.
+A task queued after that telling that has waited past the limit is told once more, by name.
+The notice's reason names the held role and its issue, when the hold began, the limit, the hold's class, the last report of the process, the waiting task or that none waits, and the acts that end the hold for that kind of role: the work's end in the role's own session; a stop (never offered for a tree's root architect), a suspension and resumption, or a fresh session (only outside a turn), each asked of the controller; and a move of the issue to `backlog` or `icebox` where the issue's leave would not keep the role.
+The telling changes no credit, no pacing, no task and no session, and the hold goes on.
+Where the notice's delivery to that architect ends undelivered, or waits on an architect's claim suspended other than by the idle release in a tree that does not linger, the project's controller is given a copy of the same words, and while that copy cannot be published the alert route gets one `refresh-held-alert` for it ([Alerts](site/src/content/docs/legion/running-legion.md#alerts)).
+A store read or write that fails tells nothing and writes one Warn line, and the next decision or sweep tries again.
+
 Four limits follow from what the rule reads:
 
 - A contract relaunch still ends a project controller's own long background job, because the controller reports no activity.
@@ -3908,6 +3924,7 @@ Four limits follow from what the rule reads:
 - A worker whose process reports background work running waits on its old contract, with its next task, for as long as that work runs.
   A job that never ends, such as a forgotten dev server or a hung subagent, holds both until an operator suspends and resumes its claim (`legion claims suspend`, then `legion claims resume`), which brings a process on the current plugin.
   The suspension stops the old process and the job it runs.
+  Past `worker_background_hours` the architect that owns the issue is told of the hold, with the task that waits and the acts that end it (above).
 
 - A worker that has sent no activity report in its launch, such as a Claude Code role under tmux that has run no turn, waits on its old contract until it reports, or until an operator suspends and resumes its claim, which stops the old process and whatever it still runs.
 

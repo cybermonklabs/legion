@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+    An automatic plugin-contract refresh of a role (any but the project controller) that waits for
+    the role's turn, or for its process to report that no work runs, is told once it has waited past
+    `worker_background_hours` (4 hours by default). The daemon queues one `refresh-held` notice for the architect that owns
+    the held role's issue, once for each launch and also across a restart, naming the role, when
+    the hold began, why it waits, the process's last report, the task that waits and the acts that
+    end the hold for that kind of role, and once more for each task that starts to wait after that
+    notice and waits past the limit. The hold goes on: nothing is relaunched, paced, charged or sent
+    to the role. Where no architect will hear the notice, the project's controller gets a copy,
+    which it sends to the issue's architect when one holds its role; while that copy cannot be
+    published, the alert route gets one `refresh-held-alert`, keyed `outbox/<row id>`, whose detail
+    is the time the hold began. The store gains `stale_refresh_holds` (migration
+    `20261215225818_stale_refresh_holds`, whose header holds its way back).
+time: 2026-12-15T23:56:22Z
+custom:
+    Issue: pr8632

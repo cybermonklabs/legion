@@ -3084,37 +3084,93 @@ func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID 
 	return w.enqueueOutboxRows(ctx, issue, eventID, []record.OutboxPayload{notice})
 }
 
-func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID string, payloads []record.OutboxPayload) (bool, error) {
+// onceNotice is a notice a caller decided, inside the transaction of enqueueOutboxOnceWith, to
+// queue once: the event id that queues it once (processed_events), the notice, and the caller's
+// own write, nil for none, which commits with the notice and only with it.
+type onceNotice struct {
+	eventID string
+	notice  record.Notice
+	written func(ctx context.Context, tx pgx.Tx) error
+}
+
+// enqueueOutboxOnceWith runs decide in one transaction of its own, and queues on issue the notice
+// decide answers, once under its event id, then runs its write, all in that same transaction: a
+// caller whose notice depends on what it reads and writes there (the teller of a held refresh,
+// supervision.refreshHeld) decides and tells in one commit, so a restart or a second teller
+// between its read and its telling tells nobody twice. decide answering nil queues nothing and
+// commits what decide wrote. It answers whether it queued the notice: not for an issue of another
+// project, where decide does not run (enqueueOutbox), nor where the event was marked already,
+// where the write does not run either.
+func (w *workflowRuntime) enqueueOutboxOnceWith(ctx context.Context, issue string, decide func(context.Context, pgx.Tx) (*onceNotice, error)) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil
 	}
-	rows := make([]record.OutboxRow, 0, len(payloads))
-	for _, payload := range payloads {
-		row, err := record.NewOutboxRow(issue, payload, time.Now().UTC())
-		if err != nil {
-			return false, fmt.Errorf("enqueue a %s row of %s: %w", payload.OutboxKind(), issue, err)
-		}
-		rows = append(rows, row)
-	}
 	written := false
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if eventID != "" {
-			fresh, err := w.records.MarkProcessed(ctx, tx, terminalSource, eventID)
-			if err != nil || !fresh {
-				return err
-			}
+		once, err := decide(ctx, tx)
+		if err != nil || once == nil {
+			return err
 		}
-		for _, row := range rows {
-			if err := w.records.Enqueue(ctx, tx, row); err != nil {
-				return fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
-			}
+		rows, err := newOutboxRows(issue, []record.OutboxPayload{once.notice})
+		if err != nil {
+			return err
 		}
-		written = true
-		return nil
+		if written, err = w.enqueueRowsIn(ctx, tx, issue, once.eventID, rows); err != nil || !written || once.written == nil {
+			return err
+		}
+		return once.written(ctx, tx)
 	}); err != nil {
 		return false, err
 	}
 	return written, nil
+}
+
+func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID string, payloads []record.OutboxPayload) (bool, error) {
+	if !claim.KeyOfProject(w.dispatchProject, issue) {
+		return false, nil
+	}
+	rows, err := newOutboxRows(issue, payloads)
+	if err != nil {
+		return false, err
+	}
+	written := false
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+		written, err = w.enqueueRowsIn(ctx, tx, issue, eventID, rows)
+		return err
+	}); err != nil {
+		return false, err
+	}
+	return written, nil
+}
+
+// newOutboxRows is a row of issue, due now, for each of payloads.
+func newOutboxRows(issue string, payloads []record.OutboxPayload) ([]record.OutboxRow, error) {
+	rows := make([]record.OutboxRow, 0, len(payloads))
+	for _, payload := range payloads {
+		row, err := record.NewOutboxRow(issue, payload, time.Now().UTC())
+		if err != nil {
+			return nil, fmt.Errorf("enqueue a %s row of %s: %w", payload.OutboxKind(), issue, err)
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+// enqueueRowsIn queues rows of issue in tx, under eventID once where it names one, and answers
+// whether it queued them: not where that event was marked already.
+func (w *workflowRuntime) enqueueRowsIn(ctx context.Context, tx pgx.Tx, issue, eventID string, rows []record.OutboxRow) (bool, error) {
+	if eventID != "" {
+		fresh, err := w.records.MarkProcessed(ctx, tx, terminalSource, eventID)
+		if err != nil || !fresh {
+			return false, err
+		}
+	}
+	for _, row := range rows {
+		if err := w.records.Enqueue(ctx, tx, row); err != nil {
+			return false, fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
+		}
+	}
+	return true, nil
 }
 
 // sweptFact is one fact a sweep of supervision read and the id it is applied under. It is held

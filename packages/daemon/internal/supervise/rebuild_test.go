@@ -417,6 +417,7 @@ var rebuildFields = map[string]string{
 	"staleRelaunch":          built,
 	"turnRepoint":            built,
 	"loggedHold":             built,
+	"refreshHold":            built,
 	"reregistering":          built,
 	"busyTurn":               built,
 	"turnsDelivery":          built,

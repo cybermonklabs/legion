@@ -520,6 +520,10 @@ type NoticeKind string
 // WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
+// RefreshHeldNotice tells the owner of a held role's issue that the role's stale-plugin refresh has
+// been held past the limit (validNoticeKinds says when it is written).
+const RefreshHeldNotice NoticeKind = "refresh-held"
+
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
 // worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the deployment). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
@@ -723,6 +727,13 @@ type Notice struct {
 	// (validateOutboxPayload). The notice is delivered only while that run is open: a notice of a
 	// run that ended is stale, and the daemon's executor finishes it undelivered.
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
+	// HeldSince is when the replacement hold began to defer the stale-plugin refresh that a
+	// refresh-held notice or a refresh-held-alert tells of: the daemon's clock at the first deferral of
+	// that launch's refresh, which the store keeps across restarts
+	// (store.StartStaleRefreshHold). Each of those two kinds carries it, and no other kind does
+	// (validateOutboxPayload), so a rollback that deletes the rows of those two kinds leaves no row
+	// with a field an earlier release refuses.
+	HeldSince *time.Time `json:"heldSince,omitempty"`
 }
 
 // NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the
@@ -1374,6 +1385,15 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // admit.Admission.wakeController: the daemon applies that fact once for each claim, generation,
 // SQLSTATE and constraint, also across a restart (the daemon's claimWriteRefused). validNoticeKinds
 // says which architect is told, and for which claim none.
+//
+// A refresh-held notice is the controller's copy of the telling of a stale-plugin refresh held past
+// its limit (validNoticeKinds says what it tells), with the owner's words and its HeldSince, given
+// where the delivery to the owner ends undelivered or waits on an owner whose claim is suspended.
+// A refresh-held-alert is queued once for each such copy the daemon cannot publish to the
+// controller: its Role is the held role, its Reason the telling's words and its HeldSince the
+// hold's start, and the daemon's alert route delivers it, since the people who run the deployment
+// are then the only readers left. No earlier release decodes either kind, so the way back of the
+// migration that adds stale_refresh_holds deletes their unsent rows.
 const (
 	TriageNotice            NoticeKind = "triage"
 	SlotFreeNotice          NoticeKind = "slot-free"
@@ -1392,6 +1412,7 @@ const (
 	ClosedCheckFailedNotice NoticeKind = "closed-check-failed"
 	MergeUnreadNotice       NoticeKind = "merge-unread"
 	ClaimWriteRefusedNotice NoticeKind = "claim-write-refused"
+	RefreshHeldAlertNotice  NoticeKind = "refresh-held-alert"
 	// ArchitectEscalationNotice is an architect's escalation to the controller (the `legion`
 	// tool's `escalate`, `POST /legion/v1/escalations`): Role is the architect, and Reason the
 	// architect's words, which say what it needs of the controller.
@@ -4320,6 +4341,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 			return err
 		}
+		if err := validateNoticeHeldSince(value.Kind, value.HeldSince); err != nil {
+			return err
+		}
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
@@ -4376,6 +4400,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
+			return err
+		}
+		if err := validateNoticeHeldSince(value.Kind, value.HeldSince); err != nil {
 			return err
 		}
 		if value.Kind == ArchitectStalledNotice && value.Reason == "" {
@@ -4918,6 +4945,22 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // the adoption case Role names the waiting role and Reason names the holding claim. The
 // notice does not release either hold.
 //
+// `refresh-held` (RefreshHeldNotice) is a stale-plugin refresh that the replacement hold
+// (supervise.ReplacementHold) has deferred for longer than `worker_background_hours`, told to the
+// owner of the held role's issue. The daemon queues it on that issue (internal/daemon's
+// refreshHeld) once for each launch of the held claim, once the hold of that launch has stood past
+// the limit, and once more for each task that began to wait after that telling and has waited past
+// the limit. HeldSince is when the hold of that launch began, which the store keeps across
+// restarts (store.StartStaleRefreshHold), and Reason names the held role and its issue, the
+// hold's class, the last report of the process, the waiting task, the limit and the acts that end
+// the hold. The owner walk starts at the issue (NoticeStartsAtParent), so a held architect is told
+// itself. Where the delivery to the owner ends undelivered, or waits on an owner whose claim is
+// suspended, the project's controller is given a copy of the same kind and words
+// (ControllerNotice, a wake); where that copy cannot be published, the daemon queues one
+// refresh-held-alert for it (RefreshHeldAlertNotice), which the alert route delivers. The telling
+// does not release the hold. No earlier release decodes either kind, so the way back of the
+// migration that adds stale_refresh_holds deletes their unsent rows.
+//
 // `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
 // provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
 // controller, the controller's copy in a row of its own (ProviderErrorsNotice); internal/daemon's
@@ -5106,7 +5149,7 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // request whose head is in a fork, or that the record holds for another issue (workflow's
 // refuseLink).
 var validNoticeKinds = []NoticeKind{
-	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
+	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, RefreshHeldNotice, "held",
 	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested", "resting-root",
@@ -5188,7 +5231,7 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 // the architect's because no live role of the issue is there to push the work, and the architect
 // is who can bring one back. Where the owning architect will not hold its role again, the notice
 // reaches the project's controller instead, as a ControllerNotice of the same kind and words
-// (internal/daemon's tellControllerOfKeptPod), since the pod counts as told once its notice is
+// (internal/daemon's handToController), since the pod counts as told once its notice is
 // queued. No earlier release decodes it, so a rollback deletes its unsent rows, the controller's
 // among them, first (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 //
@@ -5312,6 +5355,21 @@ func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	return nil
 }
 
+// validateNoticeHeldSince holds the start of a held refresh to the two kinds that tell of one,
+// each of which names it: the refresh-held notice, the owner's and the controller's copy alike,
+// and the refresh-held-alert. Both arms of the switch above call it, as they call
+// validateNoticeFailure and for the same reason.
+func validateNoticeHeldSince(kind NoticeKind, heldSince *time.Time) error {
+	tells := kind == RefreshHeldNotice || kind == RefreshHeldAlertNotice
+	if !tells && heldSince != nil {
+		return fmt.Errorf("a %s notice carries the start of a held refresh; only a refresh-held or a refresh-held-alert notice does", kind)
+	}
+	if tells && (heldSince == nil || heldSince.IsZero()) {
+		return fmt.Errorf("a %s notice names the start of the hold it tells", kind)
+	}
+	return nil
+}
+
 // NoticeClass says who acts on a notice. The controller receives wakes and escalations. The
 // daemon's alert route delivers operational alerts outside the controller when it has an alert
 // topic. Without a topic, alerts are logged as undelivered and reach no controller.
@@ -5331,7 +5389,7 @@ const (
 // A wake is a kind the controller's job acts on: admission and the tick, a person's decision on
 // a parked tree, the operator's pause and resume, a stopped tree or root architect, the intake's
 // give-ups, a tree root architect whose claim failed (`worker-died`, workflow's claimFailed), a
-// disk no architect will hear of (the daemon's tellControllerOfKeptPod), a pod no path can read,
+// disk no architect will hear of (the daemon's handToController), a pod no path can read,
 // whose notice gives the controller its steps for that pod (WorkspaceNoReaderNotice, the
 // daemon's noReaderControllerSteps), an update round held past its bound, whose holds the
 // controller lifts or names to the operator
@@ -5340,15 +5398,19 @@ const (
 // controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
 // after an issue closed by its checks, which the controller routes as it routes any defect
 // (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), a request awaiting a person's merge
-// evidence (MergeUnreadNotice, workflow's tellMergeUnread), or an issue whose next changes reached
+// evidence (MergeUnreadNotice, workflow's tellMergeUnread), an issue whose next changes reached
 // a multiple of the round cap, where the controller decides whether the work goes on
-// (`next-change-count`, workflow's tellChangeCount). An escalation is an architect's hand-off:
-// the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
-// (ArchitectEscalationNotice). An alert is a fault of the deployment
+// (`next-change-count`, workflow's tellChangeCount), or a stale-plugin refresh held past its limit
+// whose telling no architect will hear, where the controller sends the reason to the issue's
+// architect when one holds its role and leaves the held work running unless the tree's record
+// shows the work is not wanted (RefreshHeldNotice, the daemon's handToController). An escalation
+// is an architect's hand-off: the escalated hold (`held`, workflow's retryOrEscalate) and the
+// architect's own escalation (ArchitectEscalationNotice). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not
 // answer, a tree root architect's stall whose stop the runtime did not confirm
-// (`worker-stalled`, the daemon's enqueueStallNotice), and a root architect's stall watch that
-// stopped short of the step that would free its stuck call (StallStoppedNotice).
+// (`worker-stalled`, the daemon's enqueueStallNotice), a root architect's stall watch that
+// stopped short of the step that would free its stuck call (StallStoppedNotice), and a refresh-held
+// telling whose controller copy cannot be published (RefreshHeldAlertNotice).
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	TriageNotice:              ClassWake,
 	SlotFreeNotice:            ClassWake,
@@ -5371,12 +5433,14 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	ClosedCheckFailedNotice:   ClassWake,
 	MergeUnreadNotice:         ClassWake,
 	"next-change-count":       ClassWake,
+	RefreshHeldNotice:         ClassWake,
 	"held":                    ClassEscalation,
 	ArchitectEscalationNotice: ClassEscalation,
 	ClaimWriteRefusedNotice:   ClassAlert,
 	"session-store-fault":     ClassAlert,
 	"worker-stalled":          ClassAlert,
 	StallStoppedNotice:        ClassAlert,
+	RefreshHeldAlertNotice:    ClassAlert,
 }
 
 // ControllerNoticeClass is kind's class, and false for a kind no row of controllerNoticeClasses

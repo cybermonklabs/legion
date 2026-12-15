@@ -778,11 +778,24 @@ func reportHold(c Claim, report ActivityReport, readErr error) RefreshHold {
 	}
 }
 
-// loggedHold is the hold a machine last named in its line (holdsReplacement), and the launch it
-// named it for.
+// loggedHold is a replacement hold and the launch it was decided for: the one a machine last named
+// in its line (Machine.loggedHold), or the one its last decision of the hold found
+// (Machine.refreshHold).
 type loggedHold struct {
 	hold       RefreshHold
 	generation uint64
+}
+
+// RefreshHeld is one decision of the replacement hold that held a claim's automatic stale-plugin
+// replacement (holdsReplacement), as the machine tells it (Deps.RefreshHeld): the hold, the launch
+// it holds (Generation), and what the decision read of that launch's activity report, the report
+// or the store's failure to read it (ReadErr). A turn's hold is decided over the claim alone
+// (claimHold) and reads no report, so both are zero for it.
+type RefreshHeld struct {
+	Hold       RefreshHold
+	Generation uint64
+	Report     ActivityReport
+	ReadErr    error
 }
 
 // holdsReplacement reads the replacement hold over the machine's claim and acts on it, for the pass
@@ -802,6 +815,11 @@ type loggedHold struct {
 // after either — at the turn of the wake that replacement parked, at a later pass whose gate was
 // full, or at the end of that turn — names itself again. A hold parks no wake and writes nothing of
 // the claim: the claim stays stale, which is the refresh still owed.
+//
+// Every hold, a turn's included, is told at each decision, once it is decided and before it acts
+// (Deps.RefreshHeld), and is the hold the machine publishes (Machine.refreshHold,
+// ClaimView.RefreshHold); a replacement the rule lets through tells nothing and ends the hold
+// published.
 func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
 	hold, decided := claimHold(m.claim)
 	var report ActivityReport
@@ -810,20 +828,25 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
 		report, _, readErr = m.readLaunchActivity(ctx)
 		hold = reportHold(m.claim, report, readErr)
 	}
-	switch hold {
-	case HoldNone:
-		m.loggedHold = loggedHold{}
+	if hold == HoldNone {
+		m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
 		return false
-	case HoldTurn:
+	}
+	m.refreshHold = loggedHold{hold: hold, generation: m.claim.Generation}
+	if tell := m.deps.RefreshHeld; tell != nil {
+		telling, cancel := m.bounded(ctx)
+		tell(telling, m.current(), RefreshHeld{Hold: hold, Generation: m.claim.Generation, Report: report, ReadErr: readErr})
+		cancel()
+	}
+	if hold == HoldTurn {
 		m.loggedHold = loggedHold{}
 		m.holdStaleRelaunch(trigger)
 		return true
 	}
-	logged := loggedHold{hold: hold, generation: m.claim.Generation}
-	if m.loggedHold == logged {
+	if m.loggedHold == m.refreshHold {
 		return true
 	}
-	m.loggedHold = logged
+	m.loggedHold = m.refreshHold
 	attrs := []any{"hold", string(hold), "generation", m.claim.Generation, "reportedAt", report.At,
 		"lastTurnStart", m.claim.LastTurnStart, "kinds", report.Kinds, "trigger", trigger}
 	if readErr != nil {

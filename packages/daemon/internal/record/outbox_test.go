@@ -685,6 +685,13 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "an escalation's words on a held notice to the controller of no escalation", payload: ControllerNotice{Kind: "held", Escalation: "a person should look at the runner"}, reason: "only a held notice of an escalation does"},
 		{name: "a stopper on a held notice", payload: Notice{Kind: "held", StoppedBy: "legion-legion-legion-208-architect"}, reason: "only a task-stopped notice does"},
 		{name: "a stopper on a held notice to the controller", payload: ControllerNotice{Kind: "held", StoppedBy: "legion-legion-legion-208-architect"}, reason: "only a task-stopped notice does"},
+		{name: "a hold's start on a held notice", payload: Notice{Kind: "held", HeldSince: new(now)}, reason: "only a refresh-held or a refresh-held-alert notice does"},
+		{name: "a hold's start on a held notice to the controller", payload: ControllerNotice{Kind: "held", HeldSince: new(now)}, reason: "only a refresh-held or a refresh-held-alert notice does"},
+		{name: "a refresh-held notice naming no start", payload: Notice{Kind: RefreshHeldNotice, Role: claim.RoleImplementer}, reason: "names the start of the hold it tells"},
+		{name: "a refresh-held notice naming the zero time as its start", payload: Notice{Kind: RefreshHeldNotice, Role: claim.RoleImplementer, HeldSince: new(time.Time{})}, reason: "names the start of the hold it tells"},
+		{name: "a refresh-held notice to the controller naming no start", payload: ControllerNotice{Kind: RefreshHeldNotice, Role: claim.RoleImplementer}, reason: "names the start of the hold it tells"},
+		{name: "a refresh-held-alert naming no start", payload: ControllerNotice{Kind: RefreshHeldAlertNotice, Role: claim.RoleImplementer}, reason: "names the start of the hold it tells"},
+		{name: "a refresh-held-alert notice for an architect", payload: Notice{Kind: RefreshHeldAlertNotice, Role: claim.RoleImplementer, HeldSince: new(now)}, reason: "unknown notice kind"},
 		{name: "a tick notice carrying an update round", payload: ControllerNotice{Kind: TickNotice, Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "carries an update round only when it is one"},
 		{name: "an update-stalled notice carrying no update round", payload: ControllerNotice{Kind: UpdateStalledNotice}, reason: "carries an update round only when it is one"},
 		{name: "an update-stalled notice with no claims", payload: ControllerNotice{Kind: UpdateStalledNotice, Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "requires its round and the claims it waits on"},
@@ -888,6 +895,35 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 			_, err := NewOutboxRow("LEGION-208", tc.payload, now)
 			if err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("NewOutboxRow error = %v, want %q", err, tc.reason)
+			}
+		})
+	}
+}
+
+// The controller's copy of a refresh-held telling (ControllerNotice of the owner's notice) and the
+// refresh-held-alert the daemon queues when that copy cannot be published are each a row the outbox
+// takes, and each reads back from its row with the hold's start it was written with. A validation
+// that refused the start on every controller notice, or a decode that dropped it, fails here.
+func TestAHeldRefreshsControllerCopyAndItsAlertKeepTheHoldsStart(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 15, 4, 0, 0, 0, time.UTC)
+	told := Notice{Kind: RefreshHeldNotice, Role: claim.RoleImplementer, Phase: phase.Implementing, HeldSince: &since,
+		Reason: "The plugin refresh of implementer on LEGION-208 is held since 2026-12-15T04:00:00Z."}
+	alert := ControllerNotice{Kind: RefreshHeldAlertNotice, Role: claim.RoleImplementer, HeldSince: &since, Reason: told.Reason}
+	for _, payload := range []ControllerNotice{ControllerNotice(told), alert} {
+		t.Run(string(payload.Kind), func(t *testing.T) {
+			row, err := NewOutboxRow("LEGION-208", payload, since)
+			if err != nil {
+				t.Fatalf("NewOutboxRow(%s with its hold's start) = %v, want the row", payload.Kind, err)
+			}
+			row.ID = 7
+			decoded, err := DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatalf("decode the %s row: %v", payload.Kind, err)
+			}
+			back, ok := decoded.(ControllerNotice)
+			if !ok || back.HeldSince == nil || !back.HeldSince.Equal(since) {
+				t.Fatalf("the %s row reads back as %#v, want a controller notice whose hold began at %s", payload.Kind, decoded, since)
 			}
 		})
 	}
@@ -1674,6 +1710,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "LEGION-208's tester is a phase worker nothing will prompt: its process is up and between turns, it holds no task of testing, and its agent last stepped at 2026-11-08T08:00:00Z, 1h0m0s ago, past the bound this deployment gives a phase worker (worker_silence_minutes), so the daemon wrote the start row that sends the phase's task again, on phase entry 2 its run names and its claim was already given. A suspension the operator or the controller holds over the agent refuses that start when the outbox runs it."},
 		{Kind: "worker-background-stalled", Role: claim.RoleTester, Phase: phase.Testing,
 			Reason: "LEGION-208's tester is waiting on background work of its own that has stood too long: its session reports async-job running and last said so at 2026-11-08T08:00:00Z, 1h0m0s ago, past the bound this deployment sets (worker_background_hours). Nothing was sent to it and nothing will be: the daemon cannot tell a background job that hung from a long one, so this is yours to read."},
+		{Kind: RefreshHeldNotice, Role: claim.RoleImplementer, Phase: phase.Implementing, HeldSince: new(answered.Add(-5 * time.Hour)),
+			Reason: "The plugin refresh of implementer on LEGION-208 is held since 2026-11-08T04:00:00Z. The limit is 4h0m0s. Reason: the process reported that its background work runs. Last report: 2026-11-08T04:00:00Z, background work runs (async-job). Task outbox:42 (implementing) waits for the refresh. The hold continues and the work continues."},
 		{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: string(HoldEscalated)},
 		{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "pull request #42 is blocked: ci is red at head", Resends: 1},
 		{Kind: "pr-merged", Role: claim.RoleArchitect, Reason: "pull request #42 merged at c0de"},

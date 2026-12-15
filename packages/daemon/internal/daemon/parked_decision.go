@@ -143,43 +143,67 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	return nil
 }
 
-// keptPodControllerSource is the processed-event source of the copies of workspace-kept and
-// workspace-taken notices that the outbox queues for the controller (tellControllerOfKeptPod). Its
-// event id is the dedupe key the undelivered notice went under (record.Notice.Published: a re-held
-// copy's is its original row's), so one notice queues one controller row however often its row
-// runs and however many copies carry it.
-const keptPodControllerSource = "workspace-kept-controller"
+// controllerCopySource is the processed-event source of the copies of notices that the outbox
+// queues for the controller (handToController). Its event id is the dedupe key the undelivered
+// notice went under (record.Notice.Published: a re-held copy's is its original row's), so one
+// notice queues one controller row however often its row runs, however many copies carry it and
+// at however many of its endings it is handed over. The value is what processed_events holds, so
+// it does not follow the constant's name.
+const controllerCopySource = "workspace-kept-controller"
 
 // diskNotice is whether kind is a notice of an issue pod's disk that must not finish with nobody
 // told: a pod the daemon keeps for its disk (record.WorkspaceKeptNotice), or a replacement that
 // still took a disk that may hold work (record.WorkspaceTakenNotice, R7 of #5285).
 // Where its owning architect will not hold its role again, it goes to the controller
-// (tellControllerOfKeptPod).
+// (handToController).
 func diskNotice(kind record.NoticeKind) bool {
 	return kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice
 }
 
-// tellControllerOfKeptPod hands a notice of an issue pod's disk (diskNotice) whose owning
-// architect will not hold its role again, for why, to the project's controller (the Legion
-// reviewer's point 1 on R6 of #5285). The daemon counts a kept pod told when it
-// queues the notice (store's recordDecline), and keeps the pod until a read finds it clean, and a
-// workspace-taken notice is the one word of a disk that is gone, so neither must finish with
-// nobody told: the controller gets a controller notice of its own with the notice's words
-// (record.ControllerNotice, published on the controller's role topic by its own row once the
-// registered controller session holds that role live, controllerNotice), queued once under key in
-// a transaction that marks key processed, so a row whose finish did not commit runs again and
-// queues nothing more. The undelivered row then finishes.
+// tellsHeldRefresh is whether kind is the telling of a stale-plugin refresh the replacement hold
+// has held past its limit (record.RefreshHeldNotice). The hold goes on and the held role's work
+// runs, and the telling is the one word of it, so it goes to the controller wherever its delivery
+// to its owner ends undelivered or waits on an owner whose claim is suspended (handToController).
+func tellsHeldRefresh(kind record.NoticeKind) bool {
+	return kind == record.RefreshHeldNotice
+}
+
+// noArchitectWillHear is whether an ending where no architect will hold the owner's role hands a
+// notice of kind to the controller: a notice of the issue pod's disk (diskNotice) or the telling
+// of a held refresh (tellsHeldRefresh).
+func noArchitectWillHear(kind record.NoticeKind) bool {
+	return diskNotice(kind) || tellsHeldRefresh(kind)
+}
+
+// handToController hands notice, whose delivery to its owning architect ends undelivered for why,
+// or waits on that architect, to the project's controller, where takes says the ending hands a
+// notice of its kind over. The controller gets a controller notice of its own with the notice's
+// words (record.ControllerNotice, published on the controller's role topic by its own row once
+// the registered controller session holds that role live, controllerNotice), queued once under key
+// in a transaction that marks key processed, so a row whose finish did not commit runs again and
+// queues nothing more. The caller then ends its row, or, for an owner whose claim is suspended,
+// leaves it waiting for that owner.
 //
-// It does nothing for a kind that is no disk notice, as parkDecision does nothing for a kind that
-// is no spec decision, so every place a notice finishes undelivered because nobody will hold its
-// architect's role calls both, before its own line: an architect that will not hold its role
-// again (noticeAnswered), and one that stopped with its finished tree, found before a publish
-// (deliverNotice, the Legion reviewer's point 3 on R6's review fixes) or before a re-hold
-// (reholdNotice). Every outcome logs one line that pairs the undelivered row with what became of
-// its notice, sent or handed over before under the same key, once the transaction has committed.
-func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
-	architect claim.Token, why string) error {
-	if !diskNotice(notice.Kind) {
+// A notice of an issue pod's disk (diskNotice) is handed over where no architect will hold the
+// owner's role again: the daemon counts a kept pod told when it queues the notice (store's
+// recordDecline), and keeps the pod until a read finds it clean, and a workspace-taken notice is
+// the one word of a disk that is gone, so neither must finish with nobody told. Those endings take
+// noArchitectWillHear: an architect that will not hold its role again (noticeAnswered), and one
+// that stopped with its finished tree, found before a publish (deliverNotice) or before a re-hold
+// (reholdNotice). The telling of a held refresh (tellsHeldRefresh) is handed over there too, and
+// at every other place where its delivery ends undelivered, which take tellsHeldRefresh alone: no
+// architect found for its issue (deliverNotice), a holder that does not take the delivery mode and
+// a forward the listener's grant denies (noticeAnswered), copies spent (reholdNotice) and a
+// message the listener refused (finishRefused). It is handed over as well where it waits on an
+// owner whose claim is suspended by anyone but the idle release (deliverNotice,
+// waitsOnSuspendedOwner), whose resume can be as far off as the hold's end. A kind an ending does
+// not take is left to that ending, as parkDecision leaves a kind that is no spec decision. Every
+// outcome logs one line that pairs the row with what became of its notice once the transaction
+// has committed: sent, or, at Debug, handed over before under the same key, which a row that
+// waits on a suspended owner meets at each attempt.
+func (r *outbox) handToController(ctx context.Context, takes func(record.NoticeKind) bool, issue string, row int64,
+	notice record.Notice, key string, architect claim.Token, why string) error {
+	if !takes(notice.Kind) {
 		return nil
 	}
 	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
@@ -188,16 +212,16 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 	}
 	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := r.records.MarkProcessed(ctx, tx, keptPodControllerSource, key)
+		fresh, err := r.records.MarkProcessed(ctx, tx, controllerCopySource, key)
 		if err != nil {
 			return err
 		}
 		store.OnCommit(ctx, func() {
 			if !fresh {
-				r.log.Info("outbox disk notice handed to the controller before under this key", args...)
+				r.log.Debug("outbox notice handed to the controller before under this key", args...)
 				return
 			}
-			r.log.Info("outbox disk notice sent to the controller: no architect will hear it", args...)
+			r.log.Info("outbox notice sent to the controller: its architect does not hear it", args...)
 		})
 		if !fresh {
 			return nil

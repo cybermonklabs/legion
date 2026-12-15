@@ -819,6 +819,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		// Supervision's outbox writes use the workflow's transaction and project scope.
 		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
+		plan.enqueueOnceWith, plan.leaveKeeps = workflow.enqueueOutboxOnceWith, workflow.engine.LeaveKeeps
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
 		plan.reviewCommits = workflow.reviewCommits
@@ -2083,6 +2084,14 @@ type plan struct {
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
 	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
+	// enqueueOnceWith runs a caller's decision in one transaction of the workflow's store and
+	// queues the notice it decides once, with the caller's write beside it
+	// (workflowRuntime.enqueueOutboxOnceWith), and leaveKeeps answers, inside such a transaction,
+	// whether a move of a claim's issue to backlog or icebox leaves that claim running
+	// (workflow.Engine.LeaveKeeps). The teller of a held stale-plugin refresh reads both
+	// (supervision.refreshHeld); both are nil in a deployment with no workflow, which tells nothing.
+	enqueueOnceWith func(ctx context.Context, issue string, decide func(context.Context, pgx.Tx) (*onceNotice, error)) (bool, error)
+	leaveKeeps      func(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
 	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
 	// names; nil holds, runs, tells, drops and fails nothing.
@@ -3480,11 +3489,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	supervisionOf.backends, supervisionOf.planRole = backends, planRole
-	// The machines' report of a stalled turn they ended goes to supervision, which is built
-	// after their deps: the one callback whose receiver is supervision itself, set here before
-	// any machine exists, as every answer the workflow lends supervision is on the plan built
-	// before it.
-	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
+	// The machines' report of a stalled turn they ended, and every decision of theirs that holds
+	// a stale-plugin refresh, go to supervision, which is built after their deps: the two
+	// callbacks whose receiver is supervision itself, set here before any machine exists, as every
+	// answer the workflow lends supervision is on the plan built before it.
+	sup.deps.StallBackstopped, sup.deps.RefreshHeld = supervisionOf.stallBackstopped, supervisionOf.refreshHeld
 	supervisionOf.holdReviewDeliveries(sup)
 	return supervisionOf, nil
 }
@@ -4480,12 +4489,14 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 // pod replacement put on a claim's process whose act the runtime reads as not made
 // (reconcilePodReplacementHolds), re-posts StalePlugin for every live claim whose contract still
 // differs — the retry a relaunch the boot pass (refreshStalePlugins) could not complete needs —
-// carries every update round a step (reconcilePodUpdates), ends the turn of every claim whose
-// agent has stopped stepping (backstopStalledTurns), and tells the workflow of every phase worker
-// that nothing will prompt (tellSilentPhaseWorkers). All five ride the sweep because it is the one
-// periodic pass that already reads the claims, rather than running a timer of their own; its
-// minute is far below the smallest backstop bound a configuration can hold, and far below the
-// floor under `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
+// tells the owner of each claim whose refresh its machine holds past the limit
+// (tellHeldRefreshes), carries every update round a step (reconcilePodUpdates), ends the turn of
+// every claim whose agent has stopped stepping (backstopStalledTurns), and tells the workflow of
+// every phase worker that nothing will prompt (tellSilentPhaseWorkers). All six ride the sweep
+// because it is the one periodic pass that already reads the claims, rather than running a timer
+// of their own; its minute is far below the smallest backstop bound a configuration can hold, and
+// far below the floor under `worker_silence_minutes`. Every one of them takes the one list
+// sweepClaims reads.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -4507,6 +4518,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		}
 		s.reconcilePodReplacementHolds(ctx, claims)
 		s.refreshStalePlugins(ctx, claims, "sweep")
+		s.tellHeldRefreshes(ctx, claims)
 		s.reconcilePodUpdates(ctx, claims)
 		s.backstopStalledTurns(ctx, claims)
 		s.tellSilentPhaseWorkers(ctx, claims)

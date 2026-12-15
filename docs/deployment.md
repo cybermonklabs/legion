@@ -1707,9 +1707,14 @@ A name in no row of this table is the pane's as the daemon holds it.
   for the work its process reported`, with `hold=` naming why, once for each change of hold or
   generation, and its plugin's ready and activity reports are served meanwhile. Its next task is
   held with it, since a stale claim is handed no task, and a hold for running work
-  (`hold=background`) has no bound while that work runs. The relaunch follows within a minute, plus
-  the pacing's wait, after a report that names no work running. A pane that has sent no report
-  (`hold=unreported`), such as a Claude Code pane that has run no turn, waits until it reports.
+  (`hold=background`) has no bound while that work runs. Past `worker_background_hours` (four hours
+  by default), a hold of any `hold=` is told once for each launch to the architect that owns the
+  issue, in a `refresh-held` notice that names the task that waits and the acts that end the hold,
+  and the hold goes on
+  ([Troubleshooting](site/src/content/docs/legion/troubleshooting.md#a-tree-does-not-move-after-a-restart)).
+  The relaunch follows within a minute, plus the pacing's wait, after a report that names no work
+  running. A pane that has sent no report (`hold=unreported`), such as a Claude Code pane that has
+  run no turn, waits until it reports.
   Where a `background` or an `unreported` wait does not end, such as for a forgotten dev server or
   a hung subagent, suspend the claim and resume it (`legion claims suspend`, then `legion claims
   resume`), which stops whatever it still runs, the job included, and relaunches it on the current
