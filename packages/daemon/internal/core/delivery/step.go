@@ -215,11 +215,17 @@ func (st *stepping) expire() {
 				st.chargePrompt(u.Agent)
 			}
 		case expireNoResult:
+			// The worker's turn ended with the task still owed: it is owed again (R7), so the
+			// deliver obligation opens, as a session's down opens it (requeued).
 			u.Phase = TaskQueued
-			st.dropWithdrawn(ti)
+			if !st.dropWithdrawn(ti) {
+				st.requeued(ti)
+			}
 		case expireDoubt:
 			u.Doubt, u.Phase = false, TaskQueued
-			st.dropWithdrawn(ti)
+			if !st.dropWithdrawn(ti) {
+				st.requeued(ti)
+			}
 		}
 	}
 }
