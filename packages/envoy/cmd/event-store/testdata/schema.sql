@@ -83,11 +83,14 @@ CREATE TABLE IF NOT EXISTS events.dispatch_history_by_issue (
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (issue_key, source_table, source_id);
 
--- The store's rule for the issue a pull request belongs to, events.pull_request_issue, and what it
--- reads: theorem-labs/agent-infra#12344 at f3e3805b, transcript-store-infra/events_0002_timeline.sql,
--- each statement as that file holds it, its comments left there, and the view made with CREATE VIEW IF
--- NOT EXISTS where that file replaces it, which this schema user may not. The history acceptance holds the
--- copied credit rows to this view, which is slice 2's: this copy follows that file.
+-- Copied from agent-infra's transcript-store-infra/events_0002_timeline.sql at commit
+-- f3e3805b46c17424ad973612dc9026bf1d3bda2e: the store's rule for the issue a pull request belongs
+-- to, the view events.pull_request_issue, and what it reads. Each statement is as that file holds
+-- it, without its comments, but two: the view is made with CREATE VIEW IF NOT EXISTS where that
+-- file replaces it, which this schema user may not, and the file's list of the deployment's
+-- repositories and their former names (events.code_repositories, version 1) is left out, since it
+-- names the deployment's repositories, and the view reads an empty list as no former name. When
+-- that file changes, this copy changes with it.
 CREATE TABLE IF NOT EXISTS events.pull_request_links (
     repo String,
     number UInt64,
@@ -107,19 +110,6 @@ CREATE TABLE IF NOT EXISTS events.code_repositories (
     start_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (version, project, repository);
-
-INSERT INTO events.code_repositories (version, project, repository, former_names, start_at)
-SELECT 1, project, repository, former_names, toDateTime64(start_at, 3, 'UTC')
-FROM values('project String, repository String, former_names Array(String), start_at String',
-    ('AENGENVS', 'theorem-labs/binary-equivalence-taiga', [], '2026-09-09 19:39:49.000'),
-    ('INFRA', 'cybermonklabs/legion', ['sjawhar/legion'], '2026-09-09 19:39:49.000'),
-    ('INFRA', 'theorem-labs/agent-infra', [], '2026-10-13 22:28:19.000'),
-    ('LINUX', 'theorem-labs/machcsl-riscv', [], '2026-09-25 16:11:20.000'),
-    ('OSSV', 'theorem-labs/oss-verify-proofs-internal', [], '2026-10-19 03:37:26.000'),
-    ('VLX', 'theorem-labs/machcsl-riscv', [], '2026-09-25 16:11:20.000'),
-    ('XV6SSH', 'theorem-labs/dropbear-xv6', [], '2026-10-21 23:58:24.000'),
-    ('ZLIB', 'theorem-labs/zlib-proof-hdo', [], '2026-10-19 21:40:08.000'))
-WHERE (SELECT count() FROM events.code_repositories WHERE version = 1) = 0;
 
 CREATE VIEW IF NOT EXISTS events.pull_request_issue AS
 WITH

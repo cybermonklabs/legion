@@ -66,8 +66,8 @@ type cutSource struct {
 	// page binds by name; every other source only gates the copy's start.
 	cuts bool
 	// nodes marks a source only the step, run and plan tables wait for: Dispatch publishes it
-	// only from the release whose builds publish step.recorded and plan.recorded (F0,
-	// cybermonklabs/legion#9599), which no other table waits for.
+	// only from the release whose builds publish step.recorded and plan.recorded
+	// (cybermonklabs/legion#9599), which no other table waits for.
 	nodes   bool
 	lacking string
 }

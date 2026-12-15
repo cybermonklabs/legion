@@ -36,11 +36,10 @@ import (
 // copied row that credits nobody is no move, so a pull request whose copied rows credit nobody and
 // that no event moved has no row (acme/widgets#2).
 //
-// creditView is slice 2's rule for the issue a pull request belongs to, over the copied credit
-// rows and the attribution events after them (theorem-labs/agent-infra#12344,
-// events_0002_timeline.sql). It is the only such rule: this command copies Dispatch's rows and
-// states none of its own, and the acceptance runs the view the store ships, loaded with the rest
-// of the schema through EVENTSTORE_SCHEMA_FILES.
+// creditView is the store's rule for the issue a pull request belongs to, over the copied credit
+// rows and the attribution events after them (agent-infra's events_0002_timeline.sql). It is the
+// only such rule: this command copies Dispatch's rows and states none of its own, and the
+// acceptance runs the view the store ships, which testdata/schema.sql copies from that file.
 const creditView = "events.pull_request_issue"
 
 // attributionChanged is the type of Dispatch's event of a pull request's move
@@ -278,10 +277,8 @@ func (f *historyFixture) loadStore() {
 			"CREATE USER IF NOT EXISTS ts_schema IDENTIFIED BY 'schema'",
 			"GRANT SELECT, CREATE TABLE, CREATE VIEW, DROP VIEW ON events.* TO ts_schema",
 			"GRANT INSERT ON events.bus_items TO ts_schema",
-			// The refresh of events.pull_request_links, which events.pull_request_issue reads, and
-			// the list of repositories the view reads too (theorem-labs/agent-infra#12344).
+			// The refresh of events.pull_request_links, which events.pull_request_issue reads.
 			"GRANT INSERT ON events.pull_request_links TO ts_schema",
-			"GRANT INSERT ON events.code_repositories TO ts_schema",
 		} {
 			f.admin(endpoint, sql)
 		}
@@ -890,7 +887,7 @@ func (f *historyFixture) refusesUntilEveryCutSourceIsStored() {
 		dispatchEvent(f.marginID, "HIST-3", "comment.created", at.dispatchPublished.Add(5*time.Minute), nil))
 }
 
-// publishStepEvents stores what F0's release starts publishing: Dispatch's events of a step's and a
+// publishStepEvents stores what the release that adds the step events starts publishing: Dispatch's events of a step's and a
 // plan's write, and the announcements Dispatch made before the build that publishes both.
 func (f *historyFixture) publishStepEvents() {
 	at := f.times
@@ -929,7 +926,7 @@ func (f *historyFixture) announce(announced time.Time) {
 	f.insertRaw(startup.Subject, announced.Add(time.Second), raw)
 }
 
-// leavesTheStepsUntilABuildPublishesThem runs the copy as production can before F0's release, whose
+// leavesTheStepsUntilABuildPublishesThem runs the copy as production can before the release whose
 // builds first publish step.recorded and plan.recorded: it copies every table whose cut is a stored
 // message, leaves the step, run and plan tables, names them and why, and exits 0. It does so while
 // the stream holds no step.recorded; then, with those events stored, while no row of
@@ -1273,8 +1270,7 @@ func (f *historyFixture) creditsEachPullRequest() {
 			"repo": "acme/widgets", "number": 4, "url": "https://github.com/acme/widgets/pull/4",
 			"from": "HIST-3", "to": "HIST-7", "source": "link", "reason": "the issue names it"}))
 	if f.storedOne("SELECT count() FROM system.tables WHERE database = 'events' AND name = 'pull_request_issue'") != "1" {
-		f.t.Errorf("the store's schema holds no %s: load theorem-labs/agent-infra#12344's events_0002_timeline.sql, "+
-			"which holds slice 2's rule for the issue a pull request belongs to, through EVENTSTORE_SCHEMA_FILES", creditView)
+		f.t.Errorf("the store's schema holds no %s: testdata/schema.sql copies it from agent-infra's events_0002_timeline.sql", creditView)
 		return
 	}
 	// The view reads the links its refresh appends every two minutes; this refresh reads them now.

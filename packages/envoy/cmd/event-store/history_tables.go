@@ -144,8 +144,8 @@ func nodeAtCut(cut string) string {
 // row changes with no event of its own; a reader takes each key's newest row.
 //
 // Which issue a pull request belongs to is one rule over those rows and the events after the copy,
-// and it lives in the store, not here: the view events.pull_request_issue (theorem-labs/agent-infra
-// #12344, events_0002_timeline.sql), which the README names and the acceptance runs. A head row
+// and it lives in the store, not here: the view events.pull_request_issue (agent-infra's
+// events_0002_timeline.sql), which the README names and the acceptance runs. A head row
 // before a delivery row, the newest move among them, and the row Dispatch's delivery row follows
 // on a tie.
 func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) {

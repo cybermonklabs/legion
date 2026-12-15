@@ -190,7 +190,7 @@ after its cut left out or taken as they stood at it (below), beside its source t
 time, project and issue: the event log, the daemon's field changes (`legion_observations`), the
 handoffs, the steps and plans (`workflow_nodes` and `workflow_tuples`), the document versions less
 their text and bytes, and Dispatch's credit rows (`pull_request_heads` and
-`delivery_pull_requests`), which slice 2's `events.pull_request_issue` reads as each pull request's
+`delivery_pull_requests`), which the store's `events.pull_request_issue` reads as each pull request's
 issue.
 The store's schema change that orders history by issue creates that table and grants the history
 login its reads and inserts there; this command runs only once that change is applied.
@@ -352,8 +352,8 @@ Some writes reach no bus event at all; each has its ruling:
   names one stored row; the copy runs in production only once that fix is deployed, so each move
   after the copy reaches the store as an event. The copy chooses nothing among the rows of one
   pull request: which issue a pull request belongs to is one rule, and it lives in the store, not
-  here, as the view `events.pull_request_issue` (theorem-labs/agent-infra#12344,
-  `events_0002_timeline.sql`) over these rows and the attribution events after them: a head row
+  here, as the view `events.pull_request_issue` (agent-infra's
+  `transcript-store-infra/events_0002_timeline.sql`) over these rows and the attribution events after them: a head row
   before a population row, the newest move among them (a head row's `event_at`, a population row's
   `updated_at`, an event's `created_at`), and on a tie the head row Dispatch's population row
   follows, the one whose repository is that row's exactly and else the first by repository in byte
