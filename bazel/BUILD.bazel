@@ -38,8 +38,8 @@ harness_test(
     src = "coverage-list.test.sh",
     data = [
         "bazel_patterns.py",
-        "coverage-list-rc.sh",
         "coverage-list.py",
+        "coverage-list-rc.sh",
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
         "//.github/scripts:test-lib.sh",
