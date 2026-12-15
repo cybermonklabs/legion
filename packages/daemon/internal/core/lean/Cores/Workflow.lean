@@ -6,6 +6,7 @@ import Cores.Workflow.Link
 import Cores.Workflow.ProofsBase
 import Cores.Workflow.Proofs
 import Cores.Workflow.SettleRules
+import Cores.Workflow.SettlePasses
 import Cores.Workflow.C5
 import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Witnesses.Restated
@@ -35,6 +36,8 @@ import Cores.Workflow.Faults.OpenOnResend
 import Cores.Workflow.Faults.ReturnOweFailure
 import Cores.Workflow.Faults.RestartMoots
 import Cores.Workflow.Faults.SettleStartRetro
+import Cores.Workflow.Faults.RunEndOwnEnds
+import Cores.Workflow.Faults.SettleReleaseFirst
 import Cores.Workflow.Faults.Compare
 
 /-!

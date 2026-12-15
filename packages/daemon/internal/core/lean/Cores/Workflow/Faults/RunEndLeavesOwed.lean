@@ -16,13 +16,14 @@ open C5Witness
 
 /-- The copy's `endOverRuns` without the withdrawal of the tasks owed for an ended run. -/
 def endOverRunsKeep (st : Stepping) (starting : Option StartPlace) : Stepping := Id.run do
+  let settled := st.effects.length
   let mut st := st
   let mut kept : List OpenRun := []
   for r in st.s.openRuns do
     if !runOver st.s r starting then
       kept := kept ++ [r]
       continue
-    if endedInStep st r then
+    if endedInStep st r settled then
       continue
     st := (emit st (runEnd r)).2
   if kept.length != st.s.openRuns.length then

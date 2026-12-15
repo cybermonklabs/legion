@@ -6,9 +6,8 @@ import Cores.Workflow.AgentWaitRules
 
 doc.go's "A Settle at time t" (lines 671-695) settles in four passes; "A SettleStart at time t" (701-704) runs the
 second alone. This module states the second pass (`RunsEnded`) from the rule, proves the copy's `endOverRuns` meets
-it, and states the `SettleStart` with it. A run the rule ends names its Generation on its `end_step`, and a move's
-`end_step` names Generation 0 (doc.go line 331), so the copy can tell a move's end from the run end's only where no
-open run is of Generation 0: `settle_start_false_gen0` is a run where the copy and the rule differ without that.
+it, and states the `SettleStart` with it. The planted fault [Faults/RunEndOwnEnds.lean](Faults/RunEndOwnEnds.lean)
+puts back the reading that took the pass's own stopped `end_step`s for a move's.
 -/
 
 namespace Workflow
@@ -54,10 +53,10 @@ instance (s : State) (starting : Option StartPlace) (r : OpenRun) : Decidable (R
   unfold RunOver; infer_instance
 
 /-- doc.go: a move of the same step already ended `r`, writing an `end_step` of its Task and Place among the effects
-`before` the run end. A move ends only a run of the issue's Generation, and its `end_step` names Generation 0. -/
+`before` the run end. A move ends only a run of the issue's Generation. -/
 def MoveEnded (s : State) (before : List Effect) (r : OpenRun) : Prop :=
   r.generation = s.generation ∧
-    ∃ e ∈ before, e.kind = EffectEndStep ∧ e.step.generation = 0 ∧ e.step.task = r.task ∧ e.step.place = r.place
+    ∃ e ∈ before, e.kind = EffectEndStep ∧ e.step.task = r.task ∧ e.step.place = r.place
 
 instance (s : State) (before : List Effect) (r : OpenRun) : Decidable (MoveEnded s before r) := by
   unfold MoveEnded; infer_instance
@@ -207,30 +206,23 @@ theorem forIn_yield_mem {α β : Type} (l : List α) (init : β) (f : α → β 
     exact this
 
 theorem endedInStep_eq {A x : Stepping} {E : List Effect} (hx : x.s.generation = A.s.generation)
-    (he : x.effects = A.effects ++ E) (hE : ∀ e ∈ E, e.kind = EffectEndStep → e.step.generation ≠ 0)
-    (r : OpenRun) : endedInStep x r = decide (MoveEnded A.s A.effects r) := by
-  have hn : E.any (fun e => e.kind == EffectEndStep && e.step.generation == 0 && e.step.task == r.task &&
-      e.step.place == r.place) = false := by
-    rw [List.any_eq_false]
-    intro e hm h
-    simp only [Bool.and_eq_true, beq_iff_eq] at h
-    exact hE e hm h.1.1.1 h.1.1.2
+    (he : x.effects = A.effects ++ E) (r : OpenRun) :
+    endedInStep x r A.effects.length = decide (MoveEnded A.s A.effects r) := by
   unfold endedInStep MoveEnded
-  rw [he, hx, List.any_append, hn, Bool.or_false]
+  rw [he, hx, List.take_left' rfl]
   by_cases h : r.generation = A.s.generation ∧
-      ∃ e ∈ A.effects, e.kind = EffectEndStep ∧ e.step.generation = 0 ∧ e.step.task = r.task ∧
-        e.step.place = r.place
+      ∃ e ∈ A.effects, e.kind = EffectEndStep ∧ e.step.task = r.task ∧ e.step.place = r.place
   · rw [decide_eq_true h]
-    obtain ⟨hg, e, hm, h1, h2, h3, h4⟩ := h
+    obtain ⟨hg, e, hm, h1, h3, h4⟩ := h
     simp only [hg, beq_self_eq_true, Bool.true_and, List.any_eq_true, Bool.and_eq_true, beq_iff_eq]
-    exact ⟨e, hm, ⟨⟨h1, h2⟩, h3⟩, h4⟩
+    exact ⟨e, hm, ⟨h1, h3⟩, h4⟩
   · rw [decide_eq_false h]
     simp only [Bool.and_eq_false_iff, beq_eq_false_iff_ne, ne_eq, List.any_eq_false, Bool.and_eq_true,
       beq_iff_eq, not_and]
     by_cases hg : r.generation = A.s.generation
     · right
       intro e hm h1 h2
-      exact h ⟨hg, e, hm, h1.1.1, h1.1.2, h1.2, h2⟩
+      exact h ⟨hg, e, hm, h1.1, h1.2, h2⟩
     · exact Or.inl hg
 
 theorem owedFor_pos {r : OpenRun} (h : r.entry > 0) :
@@ -249,26 +241,22 @@ def LoopAt (A : Stepping) (starting : Option StartPlace) (done : List OpenRun) (
             lastEffect := (done.foldl (stepRun A.s A.effects starting) ([], A.s.owed, A.s.lastEffect)).2.2 },
           effects := A.effects ++ (done.foldl (stepRun A.s A.effects starting) ([], A.s.owed, A.s.lastEffect)).1,
           «at» := A.«at» } ∧
-    b.2 = done.filter (fun r => !decide (RunOver A.s starting r)) ∧
-    ∀ e ∈ (done.foldl (stepRun A.s A.effects starting) ([], A.s.owed, A.s.lastEffect)).1,
-      e.kind = EffectEndStep → e.step.generation ≠ 0
+    b.2 = done.filter (fun r => !decide (RunOver A.s starting r))
 
-theorem runsEnded_endOverRuns (A : Stepping) (starting : Option StartPlace)
-    (hG : ∀ r ∈ A.s.openRuns, r.generation ≠ 0) : RunsEnded starting A (endOverRuns A starting) := by
+theorem runsEnded_endOverRuns (A : Stepping) (starting : Option StartPlace) :
+    RunsEnded starting A (endOverRuns A starting) := by
   unfold endOverRuns
   simp only [Id.run_bind]
   generalize hres : (forIn A.s.openRuns (A, ([] : List OpenRun)) _ : Id (Stepping × List OpenRun)) = res
   have hL : LoopAt A starting A.s.openRuns res := by
     rw [← hres]
-    refine forIn_yield_mem _ _ _ (LoopAt A starting)
-      ⟨by simp only [List.foldl_nil, List.append_nil], rfl, by simp⟩ ?_
-    rintro done a ⟨x, kept⟩ ha ⟨hx, hk, hE⟩
-    dsimp only at hx hk hE ⊢
+    refine forIn_yield_mem _ _ _ (LoopAt A starting) ⟨by simp only [List.foldl_nil, List.append_nil], rfl⟩ ?_
+    rintro done a ⟨x, kept⟩ _ ⟨hx, hk⟩
+    dsimp only at hx hk ⊢
     have hro : runOver x.s a starting = decide (RunOver A.s starting a) := by
       rw [hx, ← runOver_iff]; rfl
-    have hen : endedInStep x a = decide (MoveEnded A.s A.effects a) := by
-      rw [endedInStep_eq (A := A) (E := (done.foldl (stepRun A.s A.effects starting)
-        ([], A.s.owed, A.s.lastEffect)).1) (by rw [hx]) (by rw [hx]) hE]
+    have hen : endedInStep x a A.effects.length = decide (MoveEnded A.s A.effects a) :=
+      endedInStep_eq (by rw [hx]) (by rw [hx]) a
     simp only [LoopAt, List.foldl_append, List.foldl_cons, List.foldl_nil, List.filter_append, List.filter_cons,
       List.filter_nil]
     by_cases hov : RunOver A.s starting a
@@ -278,31 +266,23 @@ theorem runsEnded_endOverRuns (A : Stepping) (starting : Option StartPlace)
       · simp only [hen, decide_eq_true hme, ↓reduceIte]
         refine ⟨_, rfl, ?_⟩
         simp only [stepRun, hov, hme, not_true_eq_false, and_false, ↓reduceIte]
-        exact ⟨hx, hk, hE⟩
+        exact ⟨hx, hk⟩
       · simp only [hen, decide_eq_false hme, Bool.false_eq_true, ↓reduceIte]
         simp only [stepRun, hov, hme, not_false_eq_true, and_self, ↓reduceIte]
-        have hE' : ∀ e ∈ (endRun A.s.issue (done.foldl (stepRun A.s A.effects starting)
-            ([], A.s.owed, A.s.lastEffect)) a).1, e.kind = EffectEndStep → e.step.generation ≠ 0 := by
-          intro e he hk'
-          simp only [endRun, List.mem_append, List.mem_singleton] at he
-          rcases he with (he | he) | rfl
-          · exact hE e he hk'
-          · exact absurd hk' (by rw [(mem_emitted_moot he).1]; decide)
-          · exact hG a ha
         by_cases hp : a.entry > 0
         · simp only [hp, ↓reduceIte]
-          refine ⟨_, rfl, ?_, hk, hE'⟩
+          refine ⟨_, rfl, ?_, hk⟩
           simp only [hx, mootOwed_eq, emit_eq, endRun, owedFor_pos hp, endOf, List.append_assoc]
         · simp only [hp, ↓reduceIte]
-          refine ⟨_, rfl, ?_, hk, hE'⟩
+          refine ⟨_, rfl, ?_, hk⟩
           simp only [hx, emit_eq, endRun, (owedFor_nonpos hp _).1, (owedFor_nonpos hp _).2, endOf, emitted,
             lastAfter, List.append_assoc, List.nil_append, List.append_nil]
     · have hov' : (!runOver x.s a starting) = true := by rw [hro, decide_eq_false hov]; rfl
       simp only [hov', ↓reduceIte, decide_eq_false hov, Bool.not_false]
       refine ⟨_, rfl, ?_⟩
       simp only [stepRun, hov, false_and, ↓reduceIte]
-      exact ⟨hx, by rw [hk], hE⟩
-  obtain ⟨h1, h2, -⟩ := hL
+      exact ⟨hx, by rw [hk]⟩
+  obtain ⟨h1, h2⟩ := hL
   obtain ⟨x, kept⟩ := res
   dsimp only [Id.run] at h1 h2 ⊢
   subst h1 h2
@@ -389,50 +369,28 @@ doc.go "A SettleStart at time t": the run end of a `Settle`'s second pass alone,
 at `starting`'s place is over whatever its Generation and whether or not its retro is open. It ends, in `OpenRuns`'
 order, each run that is over: each task `Owed` still holds for it mooted as run end, then its `end_step`, Result
 stopped; every run that is over leaves `OpenRuns`.
-
-`hG` says no open run is of Generation 0. A move's `end_step` names Generation 0 (doc.go line 331), and the copy's
-`endedInStep` reads the `end_step`s its own pass wrote, so it reads a stopped end of a Generation-0 run as a move's
-end of a later run of the same task and place. `settle_start_false_gen0` is the run where the statement fails
-without `hG`; the rule holds without it only once the copy stops reading its own pass's `end_step`s.
 -/
-theorem settle_start_runs_end (s : State) (t : Core.Time) (starting : StartPlace)
-    (hG : ∀ r ∈ s.openRuns, r.generation ≠ 0) :
+theorem settle_start_runs_end (s : State) (t : Core.Time) (starting : StartPlace) :
     ∃ B, RunsEnded (some starting) { s, effects := [], «at» := t } B ∧ settleStart s t starting = (B.s, B.effects) :=
-  ⟨_, runsEnded_endOverRuns _ _ hG, rfl⟩
+  ⟨_, runsEnded_endOverRuns _ _, rfl⟩
 
 /-- doc.go: a `SettleStart` runs no other pass of a `Settle`: no attestation settle, no release and no join. Of the
 state only `OpenRuns`, `Owed` and the last effect id change, and it writes only run-end moots and stopped
 `end_step`s. -/
-theorem settle_start_no_other_pass (s : State) (t : Core.Time) (starting : StartPlace)
-    (hG : ∀ r ∈ s.openRuns, r.generation ≠ 0) :
+theorem settle_start_no_other_pass (s : State) (t : Core.Time) (starting : StartPlace) :
     (∃ runs owed last, (settleStart s t starting).1 = { s with openRuns := runs, owed := owed, lastEffect := last }) ∧
     ∀ e ∈ (settleStart s t starting).2, e.kind = EffectMoot ∧ e.moot.by_ = Core.RunEnd ∨
       e.kind = EffectEndStep ∧ e.step.result = ResultStopped := by
-  obtain ⟨B, hB, hS⟩ := settle_start_runs_end s t starting hG
+  obtain ⟨B, hB, hS⟩ := settle_start_runs_end s t starting
   rw [hS]
   unfold RunsEnded at hB
   subst hB
   exact ⟨⟨_, _, _, rfl⟩, by simpa using runEnds_kinds s [] (some starting)⟩
 
-/-- Without `hG` the statement fails: in `gen0State` the restarted place has two open runs of Generation 0. The rule
-ends both; the copy reads the first's stopped `end_step` as a move's end of the second, and ends one. -/
-theorem settle_start_false_gen0 :
-    ¬ ∀ (s : State) (t : Core.Time) (starting : StartPlace),
-      ∃ B, RunsEnded (some starting) { s, effects := [], «at» := t } B ∧
-        settleStart s t starting = (B.s, B.effects) := by
-  intro h
-  obtain ⟨B, hB, hS⟩ := h gen0State 300 ⟨"a", 1⟩
-  have h1 : (settleStart gen0State 300 ⟨"a", 1⟩).2.length = 1 := by decide +kernel
-  have h2 : (runEnds gen0State [] (some ⟨"a", 1⟩)).1.length = 2 := by decide +kernel
-  rw [hS, hB] at h1
-  simp only [List.nil_append] at h1
-  omega
-
 /-- The `SettleStart` of `a`'s place 2 in `startState`: the tester's run, its retro open, is over as the place
 starting again; the implementer's of Generation 2 is over; `b`'s stands. The tester's owed task is mooted as run end
 before its `end_step`, which names Generation 3; `b`'s run stays open. -/
 theorem settle_start_coverage :
-    (∀ r ∈ startState.openRuns, r.generation ≠ 0) ∧
     (startState.openRuns.getD 0 default).retroOpen = true ∧
     RunOver startState (some ⟨"a", 2⟩) (startState.openRuns.getD 0 default) ∧
     let out := step startState (NewSettleStart 300 "a" 2)
@@ -443,13 +401,25 @@ theorem settle_start_coverage :
     out.1.openRuns = [startState.openRuns.getD 2 default] ∧ out.1.owed = [] ∧ out.1.tasks = startState.tasks := by
   decide +kernel
 
+/-- The `SettleStart` of `a`'s place 1 in `gen0State`, whose two open runs of that place are of Generation 0: both
+end, each with its own `end_step`, and both leave `OpenRuns`. -/
+theorem settle_start_gen0_coverage :
+    let out := step gen0State (NewSettleStart 300 "a" 1)
+    out.2.map (·.kind) = [EffectEndStep, EffectEndStep] ∧ (out.2.getD 0 default).step.claim = "t" ∧
+    (out.2.getD 1 default).step.claim = "u" ∧ out.1.openRuns = [] := by
+  decide +kernel
+
 /-- info: 'Workflow.settle_start_runs_end' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_start_runs_end
 /-- info: 'Workflow.settle_start_no_other_pass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_start_no_other_pass
-/-- info: 'Workflow.settle_start_false_gen0' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_start_false_gen0
 /-- info: 'Workflow.settle_start_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_start_coverage
+/-- info: 'Workflow.settle_start_gen0_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settle_start_gen0_coverage
+/-- info: 'Workflow.SettleRules.runsEnded_endOverRuns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms runsEnded_endOverRuns
+/-- info: 'Workflow.SettleRules.runOver_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms runOver_iff
 
 end Workflow
