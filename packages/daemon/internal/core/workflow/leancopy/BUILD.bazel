@@ -21,6 +21,7 @@ go_library(
 go_test(
     name = "leancopy_test",
     srcs = [
+        "acceptance_lean_test.go",
         "c5_helpers_lean_test.go",
         "causal_moot_lean_test.go",
         "codec_lean_test.go",
