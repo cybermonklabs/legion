@@ -415,7 +415,9 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 		"POST /legion/v1/handoff/complete":             refusedCoded(HandoffCompleteRequest{GrantID: grantID, Summary: "implemented"}),
 		"POST /legion/v1/issues/status": refusedCoded(IssueStatusRequest{
 			GrantID: grantID, Issue: issue, Status: "todo", ExpectedSequence: 1}),
-		"POST /legion/v1/issues/pod-update":    refusedCoded(PodUpdateRequest{GrantID: grantID, Issue: issue}),
+		"POST /legion/v1/issues/pod-update": refusedCoded(PodUpdateRequest{GrantID: grantID, Issue: issue}),
+		"POST /legion/v1/reviews/assign": refusedCoded(ReviewAssignRequest{
+			GrantID: grantID, Issue: issue, Repo: "cybermonklabs/legion", PullRequest: 1, Head: strings.Repeat("a", 40)}),
 		"POST /legion/v1/claims/fresh-session": agentDoor,
 		"POST /legion/v1/claims/compact":       agentDoor,
 		"POST /legion/v1/agents/stop":          agentDoor,
