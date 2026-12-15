@@ -59,7 +59,7 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
-		putPlan(t, tx, v, tasks, steps)
+		putPlanThenMoveTasks(t, tx, v, tasks, steps)
 		putPlan(t, tx, early, earlyTasks, earlySteps)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -244,7 +244,7 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	tasks[0].Counts = ReturnCounts{Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
-		putPlan(t, tx, v, tasks, steps)
+		putPlanThenMoveTasks(t, tx, v, tasks, steps)
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, false))
 	})
 
@@ -280,7 +280,7 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 2, Rounds: 1, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
+		putPlanThenMoveTasks(t, tx, v, tasks, steps)
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
 		must(t, NewStore().CarryPlan(ctx, tx, "LEGION-OLD", 1, 2, true))
 	})
@@ -856,9 +856,7 @@ func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
 		for _, issue := range []Issue{current, older, elsewhere} {
 			must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		}
-		putPlan(t, tx, v, tasks, steps)
-		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, current.Key, current.Generation, "a").ID, tasks[0].Place, TaskRunning))
-		must(t, records.PutReturnCounts(ctx, tx, current.Key, current.Generation, "a", tasks[0].Counts))
+		putPlanThenMoveTasks(t, tx, v, tasks, steps)
 		olderV, olderTasks, olderSteps := ownersPlan(older.Key, older.Generation-1, 2, planOwner, planGivenAt)
 		putPlan(t, tx, olderV, olderTasks, olderSteps)
 		otherV, otherTasks, otherSteps := ownersPlan(elsewhere.Key, elsewhere.Generation, 2, planOwner, planGivenAt)
@@ -980,7 +978,7 @@ func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
 			seedAt(t, tx, member, at)
 		}
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: noPlan, Role: claim.RoleImplementer}))
-		putPlan(t, tx, PlanVersion{Issue: converted, Generation: 2, Source: PlanSourceDefault, GivenAt: planGivenAt},
+		putPlanThenMoveTasks(t, tx, PlanVersion{Issue: converted, Generation: 2, Source: PlanSourceDefault, GivenAt: planGivenAt},
 			[]PlanTask{{Issue: converted, Generation: 2, Task: "default", BlockText: "The project's default steps.",
 				StepsByDefault: true, State: TaskDone, Counts: counts}}, nil)
 		_, err := tx.Exec(ctx, `update plan_tasks set legacy_phase_counts = true where issue = any($1)`,

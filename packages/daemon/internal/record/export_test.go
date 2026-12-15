@@ -13,36 +13,37 @@ var JudgedTables = judgedTables
 // podWaitText, podWaitStart, awaitsPodSince and queueWaitingChecker (outbox_awaits_pod_test.go),
 // taskOf (plan_branch_test.go), and the fixtures of shared_fixtures_test.go.
 var (
-	EmptyStore          = emptyStore
-	MigratedStore       = migratedStore
-	InTx                = inTx
-	Must                = must
-	IssueFixture        = issueFixture
-	ReadIssue           = readIssue
-	Written             = written
-	WrittenAll          = writtenAll
-	ForgetNothing       = forgetNothing
-	SameInstant         = sameInstant
-	SameProductionCheck = sameProductionCheck
-	ClosedIssueFixture  = closedIssueFixture
-	OutboxKeys          = outboxKeys
-	RowsText            = rowsText
-	PutRoot             = putRoot
-	ArchitectToken      = architectToken
-	ClaimRow            = claimRow
-	ClaimHeldBy         = claimHeldBy
-	PodWaitStart        = podWaitStart
-	AwaitsPodSince      = awaitsPodSince
-	QueueWaitingChecker = queueWaitingChecker
-	TaskOf              = taskOf
-	PlanGivenAt         = planGivenAt
-	OwnersPlan          = ownersPlan
-	PutPlan             = putPlan
-	ReadPlan            = readPlan
-	ChainIssue          = chainIssue
-	RecordOf            = recordOf
-	InLine              = inLine
-	KeysOf              = keysOf
+	EmptyStore           = emptyStore
+	MigratedStore        = migratedStore
+	InTx                 = inTx
+	Must                 = must
+	IssueFixture         = issueFixture
+	ReadIssue            = readIssue
+	Written              = written
+	WrittenAll           = writtenAll
+	ForgetNothing        = forgetNothing
+	SameInstant          = sameInstant
+	SameProductionCheck  = sameProductionCheck
+	ClosedIssueFixture   = closedIssueFixture
+	OutboxKeys           = outboxKeys
+	RowsText             = rowsText
+	PutRoot              = putRoot
+	ArchitectToken       = architectToken
+	ClaimRow             = claimRow
+	ClaimHeldBy          = claimHeldBy
+	PodWaitStart         = podWaitStart
+	AwaitsPodSince       = awaitsPodSince
+	QueueWaitingChecker  = queueWaitingChecker
+	TaskOf               = taskOf
+	PlanGivenAt          = planGivenAt
+	OwnersPlan           = ownersPlan
+	PutPlan              = putPlan
+	PutPlanThenMoveTasks = putPlanThenMoveTasks
+	ReadPlan             = readPlan
+	ChainIssue           = chainIssue
+	RecordOf             = recordOf
+	InLine               = inLine
+	KeysOf               = keysOf
 )
 
 const (
