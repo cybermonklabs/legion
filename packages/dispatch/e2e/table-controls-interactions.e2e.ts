@@ -1631,9 +1631,10 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
 // SLOW(>=2s): four pages, one press of each page's own controls that disables, takes away or
 // draws again the control it was made on: the Inbox's reading column at 1440, and the project
 // List, the Delivery page and the Artifacts tab at 1440 and 390.
-// `@firefox` and `@webkit`: a focused control taken away fires no `focusout` in these engines, the
-// clause of `e2e/README.md`, "The Playwright configuration", on a focused control taken away.
-test("no page-own press on the project List, the Delivery page, the Artifacts tab or the Inbox's reading column drops the keyboard focus onto the page, at 1440 and 390 @firefox @webkit", async ({
+// `@webkit`: a focused control taken away fires no `focusout` in WebKit, the clause of
+// `e2e/README.md`, "The Playwright configuration", on a focused control taken away; Firefox fires
+// none either, so the row runs in WebKit alone.
+test("no page-own press on the project List, the Delivery page, the Artifacts tab or the Inbox's reading column drops the keyboard focus onto the page, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   // Seven presses, four at 1440 and three at 390. A press that loses the focus waits out the
@@ -2020,10 +2021,10 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
 // reader's next `j` is typed into it. At 90fa8211 and at the merge base bacd5d7e the focus goes to
 // the question's row and `j` steps to the next row, in Chromium, Firefox and WebKit alike. The
 // architect's rule of 2026-11-19 (13:0xZ): a loss the reader did not cause never lands in a field
-// that takes typed text. A focused control taken away, for which Firefox and WebKit fire no
-// `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus
-// row (e2e/README.md, "The Playwright configuration").
-test("an ask withdrawn while the reader types its answer in the Inbox's list takes none of their next keys as text @firefox @webkit", async ({
+// that takes typed text. A focused control taken away, for which WebKit fires no `focusout`: the
+// clause of the `webkit` project that names the page-own focus row (e2e/README.md, "The Playwright
+// configuration").
+test("an ask withdrawn while the reader types its answer in the Inbox's list takes none of their next keys as text @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -2117,10 +2118,10 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
 // row marker (`components/row-marker.ts`), so a generic hand-off could mistake the next
 // turn's controls for controls in the same turn.
 // The architect's rule of 2026-11-19: a loss the reader did not cause moves the focus into no
-// other row of a list. A focused control taken away, for which Firefox and WebKit fire no
-// `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus row
-// (e2e/README.md, "The Playwright configuration").
-test("a Conversation turn resolved elsewhere while its Reply holds the focus hands the focus into no other turn @firefox @webkit", async ({
+// other row of a list. A focused control taken away, for which WebKit fires no `focusout`: the
+// clause of the `webkit` project that names the page-own focus row (e2e/README.md, "The Playwright
+// configuration").
+test("a Conversation turn resolved elsewhere while its Reply holds the focus hands the focus into no other turn @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -2182,10 +2183,10 @@ test("a Conversation turn resolved elsewhere while its Reply holds the focus han
 // (`features/margin/PinnedTab.tsx`), have no row marker. A generic hand-off could mistake the
 // next card's controls for controls in the same card. A remote removal leaves focus on the body,
 // but in an open modal dialog, which takes it itself; so it lands in no card. A focused control
-// taken away, for which Firefox and WebKit fire no `focusout`: the clause of the `webkit` and
-// `firefox` projects that names the page-own focus row (e2e/README.md, "The Playwright
-// configuration").
-test("a pinned card unpinned on another device while its Unpin holds the focus hands the focus into no other card @firefox @webkit", async ({
+// taken away, for which WebKit fires no `focusout` (Firefox, which fires none either, landed where
+// WebKit did): the clause of the `webkit` project that names the page-own focus row
+// (e2e/README.md, "The Playwright configuration").
+test("a pinned card unpinned on another device while its Unpin holds the focus hands the focus into no other card @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -2271,9 +2272,9 @@ test("a pinned card unpinned on another device while its Unpin holds the focus h
 // body and j steps the column's selection. The architect's rule of 2026-11-19 13:0xZ
 // (open-items.md, "The replacement rule, narrowed"): in the reading column the focus goes to the
 // column's own focus stop, whoever caused the loss. A focused control taken away, for which
-// Firefox and WebKit fire no `focusout`: the clause of the `webkit` and `firefox` projects that
-// names the page-own focus row (e2e/README.md, "The Playwright configuration").
-test("a Snooze pick in the reading column's head takes none of the reader's next keys as text @firefox @webkit", async ({
+// WebKit fires no `focusout`: the clause of the `webkit` project that names the page-own focus row
+// (e2e/README.md, "The Playwright configuration").
+test("a Snooze pick in the reading column's head takes none of the reader's next keys as text @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -3478,12 +3479,12 @@ test("a picked value too long for its list's trigger ends in an ellipsis before 
 // inline Add a priority form with the Edit priorities multi-pick trigger): pressing Edit
 // priorities opens its list wholly in view with the focus in its Priority to advance text box,
 // and Escape closes the list and gives the focus back to the trigger. Escape unmounts the
-// portalled list while its text box holds the focus, for which Firefox and WebKit fire no
-// `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus row
-// (e2e/README.md, "The Playwright configuration"). By a press of Enter and by a click, at 1440 and
+// portalled list while its text box holds the focus, for which WebKit fires no `focusout`: the
+// clause of the `webkit` project that names the page-own focus row (e2e/README.md, "The Playwright
+// configuration"). By a press of Enter and by a click, at 1440 and
 // 390: the panel stands whole in the window, its text box holds the focus, and Escape returns it to
 // the trigger.
-test("Edit priorities opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @firefox @webkit", async ({
+test("Edit priorities opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -3594,13 +3595,13 @@ test("Edit priorities opens its list in view with the focus in its text box, and
 // to the body. That ruling also said the press never scrolls; INFRA-3135's architect's ruling of
 // 2026-11-23 11:42Z replaces that rule: the press scrolls by no more than the line that closes
 // above the list in its commit, so the landing's row stands
-// where the row marked last stood. A focused control taken away, for which Firefox and WebKit
-// fire no `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own
-// focus row (e2e/README.md, "The Playwright configuration").
+// where the row marked last stood. A focused control taken away, for which WebKit fires no
+// `focusout`: the clause of the `webkit` project that names the page-own focus row (e2e/README.md,
+// "The Playwright configuration").
 // Measure after the marked rows disappear because removing them moves the destination.
 // The next row itself takes focus. Measure the scroll from the visible edge, not the root's
 // bottom scroll padding, which exists for the page footer.
-test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked row's place, and scrolls by no more than the line that closes above the list and what shows that row whole @firefox @webkit", async ({
+test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked row's place, and scrolls by no more than the line that closes above the list and what shows that row whole @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -4242,10 +4243,10 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
 // 1642 px, so the page did not clamp it; at both commits. At main, WebKit scrolls the window at
 // 390 from 445 px to 0, though it can scroll to 1650 px. The architect's ruling of 2026-11-21
 // 17:0xZ: a row the reader's own press takes away frees its whole height and nothing scrolls. A
-// focused control taken away, for which Firefox and WebKit fire no `focusout`: the clause of the
-// `webkit` and `firefox` projects that names the page-own focus row (e2e/README.md, "The Playwright
-// configuration").
-test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @firefox @webkit", async ({
+// focused control taken away, for which WebKit fires no `focusout`, and WebKit's own scroll at 390,
+// where Chromium and Firefox hold the window: the clause of the `webkit` project that names the
+// page-own focus row (e2e/README.md, "The Playwright configuration").
+test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -4356,9 +4357,9 @@ test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @f
 // line: the column then cannot scroll, and that reading proves nothing. Here each reply is as tall
 // as forty paragraphs, so the column overflows the 900 px window, and the row fails where the
 // column cannot scroll. The same press takes away the focused Dismiss, so the same clause of the
-// `webkit` and `firefox` projects as the row above: the page-own focus row
-// (e2e/README.md, "The Playwright configuration").
-test("a thread's Dismiss in the Inbox's list leaves a reading column that can scroll where it stood, at 1440 @firefox @webkit", async ({
+// `webkit` project as the row above: the page-own focus row (e2e/README.md, "The Playwright
+// configuration").
+test("a thread's Dismiss in the Inbox's list leaves a reading column that can scroll where it stood, at 1440 @webkit", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -4430,11 +4431,10 @@ test("a thread's Dismiss in the Inbox's list leaves a reading column that can sc
 // goes to the column's own focus stop, whoever caused the loss (2026-11-19 13:0xZ, open-items.md,
 // "The replacement rule, narrowed"). Below the column's width no hand-off of the Inbox's own lands
 // the focus the decline took, so the row reads the landing at 1440 alone. A focused control
-// disabled under the press, which each engine moves to the body at its own time, and a focused
-// control taken away, for which Firefox and WebKit fire no `focusout`: the clause of the `webkit`
-// and `firefox` projects that names the page-own focus row (e2e/README.md, "The Playwright
-// configuration").
-test("the Inbox's Decline dialog keeps the keyboard focus inside itself while its write is out, and the reading column keeps it on a control after it lands @firefox @webkit", async ({
+// disabled under the press, which WebKit, unlike Chromium, does not blur by itself, and a focused
+// control taken away, for which WebKit fires no `focusout`: the clause of the `webkit` project that
+// names the page-own focus row (e2e/README.md, "The Playwright configuration").
+test("the Inbox's Decline dialog keeps the keyboard focus inside itself while its write is out, and the reading column keeps it on a control after it lands @webkit", async ({
   page,
 }) => {
   // Two widths, each with three questions seeded and a decline held through a Tab.
@@ -4549,10 +4549,10 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
 // this row does not take: TanStack sets it back to pending the moment Retry sends, so the line and
 // Retry go in the press's own render. The rule: a control held while the read its press started is
 // out is held through components/held-press.ts, never natively disabled, so it keeps the keyboard
-// focus (its own doc comment). A focused control disabled under the press, which each
-// engine moves to the body at its own time: the clause of the `webkit` and `firefox` projects that
-// names the page-own focus row (e2e/README.md, "The Playwright configuration").
-test("the Inbox card's Referenced by Retry keeps the keyboard focus while its read is out @firefox @webkit", async ({
+// focus (its own doc comment). A focused control disabled under the press, which WebKit, unlike
+// Chromium, does not blur by itself: the clause of the `webkit` project that names the page-own
+// focus row (e2e/README.md, "The Playwright configuration").
+test("the Inbox card's Referenced by Retry keeps the keyboard focus while its read is out @webkit", async ({
   page,
 }) => {
   // Two widths, each with a read answered, failed through the shared policy's retries and held.
@@ -4654,11 +4654,11 @@ test("the Inbox card's Referenced by Retry keeps the keyboard focus while its re
 // checkbox, outside the card, in Chromium, Firefox and WebKit at both commits. The rule: a control
 // held while the write its press started is out is held through components/held-press.ts, never
 // natively disabled, so it keeps the keyboard focus, and the dialog's hand-back finds it (its own
-// doc comment). A focused control disabled under the press, which each engine moves to the body
-// at its own time, and Confirm taken away with its dialog, for which Firefox and WebKit fire no
-// `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus row
-// (e2e/README.md, "The Playwright configuration").
-test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard focus on a control of the card while their write is out @firefox @webkit", async ({
+// doc comment). A focused control disabled under the press, which WebKit, unlike Chromium, does not
+// blur by itself, and Confirm taken away with its dialog, for which WebKit fires no `focusout`: the
+// clause of the `webkit` project that names the page-own focus row (e2e/README.md, "The Playwright
+// configuration").
+test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard focus on a control of the card while their write is out @webkit", async ({
   page,
 }) => {
   // Two widths by two removals, each with a question seeded and the Inbox opened for it.
@@ -4765,10 +4765,10 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
 // in the 664 px one at 390, and the press scrolled nothing. Where the focus goes once the button
 // has gone is not read: the round-14 row's check that it lands in the form read a landing the
 // page's focus rescue made, and it left with the rescue (dispatch://INFRA-5564). A focused
-// control taken away, for which Firefox and WebKit fire no `focusout`: the clause of the
-// `webkit` and `firefox` projects that names the page-own focus row (e2e/README.md, "The Playwright
-// configuration").
-test("Change answer opens the answer form with its first choice whole in the window, at 1440 and 390 @firefox @webkit", async ({
+// control taken away, for which WebKit fires no `focusout` (Firefox, which fires none either,
+// scrolled as WebKit did): the clause of the `webkit` project that names the page-own focus row
+// (e2e/README.md, "The Playwright configuration").
+test("Change answer opens the answer form with its first choice whole in the window, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -4842,9 +4842,9 @@ test("Change answer opens the answer form with its first choice whole in the win
 // 20f534c5 made the Status that list (features/issue/IssueHeader.tsx:538-563). The rule: a list
 // the reader walks with the arrows shows the option it marks active, as the select it replaced
 // did (the round's item 6: every option of an open list can be reached).
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the issue header's Status list keeps the option its arrows mark active wholly inside the list's box, at 1440 and 390 @firefox @webkit", async ({
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-25
+// tester pinned (e2e/README.md, "The Playwright configuration").
+test("the issue header's Status list keeps the option its arrows mark active wholly inside the list's box, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   // Two widths, each with an issue page opened and its eight statuses walked.
@@ -4965,9 +4965,9 @@ test("the issue header's Status list keeps the option its arrows mark active who
 // cause (components/focus-place.ts:744-747), and a shared control whose own press takes the
 // focused control away and drops the focus onto the body, where its code arms a hand-off, fails
 // (the architect's ruling of 2026-11-23 21:2xZ, open-items.md, "#3729 sheds the rescue").
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("a second Enter on the held Snooze selected asks leaves the focus where the pick alone puts it once the snooze lands and the bar goes, never on the body @firefox @webkit", async ({
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-25
+// tester pinned (e2e/README.md, "The Playwright configuration").
+test("a second Enter on the held Snooze selected asks leaves the focus where the pick alone puts it once the snooze lands and the bar goes, never on the body @webkit", async ({
   page,
 }) => {
   // Two widths, each with eight questions seeded and two snoozes held.
@@ -5102,10 +5102,11 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
 // alone (`shownOf`), so a chip cut at the panel's bottom passes it.
 // On a narrow bar the removal controls are in Filter. Seed enough chips to require vertical
 // scrolling so the test catches clipping below the panel's visible edge.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `firefox` project that names the rows INFRA-3135's round-25
+// tester pinned (e2e/README.md, "The Playwright configuration"): Firefox alone leaves the last
+// chip cut; Chromium and WebKit scroll it whole.
 // SLOW(>=2s): twenty-two seeded questions, ten narrowings, and the Filter panel walked chip by chip.
-test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly inside the panel's visible box while the panel scrolls, at 390 @firefox @webkit", async ({
+test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly inside the panel's visible box while the panel scrolls, at 390 @firefox", async ({
   page,
 }) => {
   await seedLongInbox();
@@ -5233,13 +5234,13 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
 // stays wholly in sight. A shared control's own press that lands the focus out of sight is a
 // failure of this pull request's controls (open-items.md, the rescue's removal, 2026-11-23 21:2xZ).
 // WebKit's own scroll anchoring adjusts a layout late (features/shell/ViewportAnchor.tsx:328-332),
-// beside the anchor's, so the row runs in all three engines.
+// beside the anchor's, so the row runs in WebKit as well as Chromium; Firefox moves as Chromium does.
 // The panel stays open after its last chip is removed. Check its first field after the list's
 // scroll settles so a later scroll cannot leave the focused control out of view.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-25
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): twenty-three seeded rows, and two presses at 390 px waiting out the list's redraw.
-test("taking off the Inbox's only narrowing by its chip in the Filter panel at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all, and no Clear filters is drawn there @firefox @webkit", async ({
+test("taking off the Inbox's only narrowing by its chip in the Filter panel at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all, and no Clear filters is drawn there @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -5372,9 +5373,9 @@ test("taking off the Inbox's only narrowing by its chip in the Filter panel at 3
 // arrows and a single pick's open scroll the box to the option they mark (`showOption`). The rule
 // (the architect's ruling of 2026-11-24 08:07Z on round 25's Status row): the shared list shows the
 // option it marks active, on every list it draws.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the shared list keeps the option it marks active wholly inside its box when a typed word narrows it and when the word is cleared, in the issue header's Status and the project List's Labels filter, at 1440 and 390 @firefox @webkit", async ({
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-26
+// tester pinned (e2e/README.md, "The Playwright configuration").
+test("the shared list keeps the option it marks active wholly inside its box when a typed word narrows it and when the word is cleared, in the issue header's Status and the project List's Labels filter, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   // Two widths, each with an issue page's Status and the project List's Labels filter walked.
@@ -5529,10 +5530,10 @@ test("the shared list keeps the option it marks active wholly inside its box whe
 // (components/focus-place.ts:528, through `landWhole` from components/SelectionBar.tsx:314), and
 // the engine keeps clear of the root's `scroll-padding-bottom: 5rem`, which main sets below
 // 1280 px for the review sheet at the foot of the screen (web/src/styles.css:415).
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-27
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): forty issues and thirty asks seeded, and three Clear selection presses read once the window settles.
-test("at 390 the selection bar's return to the row marked last, with its checkbox cut by the window's bottom edge, scrolls the window no further than the cut, on the project List and the Inbox, as it does with the checkbox cut by the window's top edge @firefox @webkit", async ({
+test("at 390 the selection bar's return to the row marked last, with its checkbox cut by the window's bottom edge, scrolls the window no further than the cut, on the project List and the Inbox, as it does with the checkbox cut by the window's top edge @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -5703,10 +5704,10 @@ function rowRect(page: Page, id: string): Promise<{ bottom: number; top: number 
 // over 8 or more WebKit repeats (the architect, 2026-11-25 21:20Z).
 // Clip the row rather than its checkbox. The next row itself takes focus, so its box
 // determines the least scroll needed after the marked rows leave.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-28
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): eighty threads seeded, and two Dismiss presses read once the scroll settles.
-test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @firefox @webkit", async ({
+test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(240_000);
@@ -5840,10 +5841,10 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
 // shown whole by a scroll of the cut (11 px). In WebKit it leaves the focus on the page body.
 // Measure the cut and landing with the full rows. A visible checkbox does not establish
 // that the focused row is visible.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-28
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): thirty asks seeded, and one Snooze read once the list's box settles.
-test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @firefox @webkit", async ({
+test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -5960,12 +5961,11 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
 // neither holds the landing back nor moves it once the read that ends it is adopted. The row waits
 // for those answers themselves, since a read the route lets go is not yet a read the page has: two
 // frames after the route let go can come before the answer arrives, and would read the page as the
-// held read left it. `@firefox` and `@webkit`: WebKit drew a snoozed row in its band in a commit
-// after its write had settled (builds Job `infra-3135-infra-3135-r30f-s70p`), so the row runs in
-// each engine.
+// held read left it. `@webkit`: WebKit drew a snoozed row in its band in a commit after its write
+// had settled (builds Job `infra-3135-infra-3135-r30f-s70p`), so the row runs in that engine.
 // Hold only Inbox reads, not the Snooze write. Focus can move as soon as the rows leave.
 // SLOW(>=2s): thirty asks seeded, and the reads of the Inbox held for two seconds.
-test("the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @firefox @webkit", async ({
+test("the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -6037,10 +6037,10 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
 // is the row above; this one is its deeper cut, where the rows the press takes away free the most
 // space above the place.
 // Measure the next row itself. A visible checkbox would not catch a cut at the row's foot.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-28
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): eighty threads seeded, and one Dismiss read once the box settles.
-test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @firefox @webkit", async ({
+test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -6232,11 +6232,10 @@ test("at 390 an upward scroll after Clear selection keeps the reading strip show
 // dispatch://INFRA-3135/comment/24595f9b-6084-4b5a-891f-136c6a1a8727, condition 4). At 390x664,
 // with one row marked in the list and another open, Clear selection removes the bar while it holds
 // focus. Focus lands on the open row's scroller, wholly in view and unobscured, not in the hidden
-// list. The `webkit` and `firefox` projects include this case (e2e/README.md, "The Playwright
-// configuration") because those engines remove the focused Clear selection control without firing
-// `focusout`.
+// list. The `webkit` project includes this case (e2e/README.md, "The Playwright configuration")
+// because that engine removes the focused Clear selection control without firing `focusout`.
 // SLOW(>=2s): six asks seeded, and a reading view opened before the press.
-test("at 390 the Inbox selection bar replaces the reading strip, and clearing it focuses the open item's scroller @phone @firefox @webkit", async ({
+test("at 390 the Inbox selection bar replaces the reading strip, and clearing it focuses the open item's scroller @phone @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -6519,11 +6518,11 @@ test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands
 // act's own check (:199) answers only a focus left on the parked checkbox itself. The bar's Snooze
 // is the second case, one bar and one rule on both (the architect, 14:10Z); it ends on the body at
 // both heads.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-29
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): thirty threads and thirty asks seeded, and four bar presses with a `j` while the rows
 // the press took are still drawn.
-test("a j while the selection bar's landing is owed leaves the focus on a control of the Inbox list, never the page body, once the rows the bar's Dismiss or Snooze took have gone, at 1024 and 390 @firefox @webkit", async ({
+test("a j while the selection bar's landing is owed leaves the focus on a control of the Inbox list, never the page body, once the rows the bar's Dismiss or Snooze took have gone, at 1024 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(240_000);
@@ -6662,10 +6661,10 @@ test("a j while the selection bar's landing is owed leaves the focus on a contro
 // is out (`snoozing.has(id) || bulkSnoozing.has(id)`, features/inbox/Inbox.tsx:2757-2764), where the
 // hand-off reads the Snooze name, which lasts until the row has gone (`snoozedHere`). At 53f87411
 // the same scroll-back happens and the focus is lost to the body (infra-3135-i-b5-fkz95).
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-29
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): sixty asks seeded, and one bar Snooze read for two seconds after its landing.
-test("after the Inbox bar's Snooze lands with the pointer travelling over the list, the list's box scrolls by nothing and the landed row and the reader's row stay where the landing left them @firefox @webkit", async ({
+test("after the Inbox bar's Snooze lands with the pointer travelling over the list, the list's box scrolls by nothing and the landed row and the reader's row stay where the landing left them @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);

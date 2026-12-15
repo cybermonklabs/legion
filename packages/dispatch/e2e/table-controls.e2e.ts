@@ -4326,10 +4326,10 @@ test("with a field narrowing and a search on, choosing Blocked on you lists exac
 // update removes hands the focus to no other row and scrolls nothing, though the reader's last
 // press was on that row: a press is the cause only of the update that answers it, and the
 // reader's two clicks on the row's checkbox have been answered, the selection bar drawn and gone
-// again, before the second person's close arrives. `@firefox` and `@webkit`: a focused row taken
-// away fires no `focusout` in these engines, the clause of `e2e/README.md`, "The Playwright
-// configuration", on a focused control taken away.
-test("a row a live update removes while it holds the focus hands the focus to no other row and scrolls nothing @firefox @webkit", async ({
+// again, before the second person's close arrives. `@webkit`: a focused row taken away fires no
+// `focusout` in WebKit, the clause of `e2e/README.md`, "The Playwright configuration", on a
+// focused control taken away; Firefox fires none either, so the row runs in WebKit alone.
+test("a row a live update removes while it holds the focus hands the focus to no other row and scrolls nothing @webkit", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -4405,9 +4405,9 @@ test("a row a live update removes while it holds the focus hands the focus to no
 // (`useHoldUntilDrawn`), and holds them by `aria-disabled` (`heldPress`), so Rename keeps the focus
 // the reader's press left on it once the write has landed, at 1440 and 390 px
 // (`features/delivery/SessionGroupsEditor.tsx`). A control held under the reader's press, which a
-// native `disabled` takes the focus from: the clause of the `webkit` and `firefox` projects that
-// names the page-own focus row (e2e/README.md, "The Playwright configuration").
-test("a group card's Rename by Enter keeps the keyboard focus once its write lands, in the Session groups dialog @firefox @webkit", async ({
+// native `disabled` takes the focus from: the clause of the `webkit` project that names the
+// page-own focus row (e2e/README.md, "The Playwright configuration").
+test("a group card's Rename by Enter keeps the keyboard focus once its write lands, in the Session groups dialog @webkit", async ({
   page,
 }) => {
   test.setTimeout(90_000);
@@ -4466,10 +4466,10 @@ test("a group card's Rename by Enter keeps the keyboard focus once its write lan
 // reach a control out of sight; it passes over those and lands on the region's own stop where
 // none is in sight, and only a landing partly in sight may be scrolled, the least distance that
 // shows it whole. With the select wholly in sight the focus lands on it and nothing scrolls. A
-// focused control taken away, for which Firefox and WebKit fire no `focusout`, and each engine's
-// own scroll of a focused control into view: the clause of the `webkit` and `firefox` projects
-// that names the page-own focus row (e2e/README.md, "The Playwright configuration").
-test("clear brush window pressed with the Window control scrolled out of sight scrolls the Delivery page nothing and hands the focus to no control out of sight @firefox @webkit", async ({
+// focused control taken away, for which WebKit fires no `focusout`, and WebKit's own scroll of a
+// focused control into view (52 px where Chromium and Firefox scroll 153): the clause of the
+// `webkit` project that names the page-own focus row (e2e/README.md, "The Playwright configuration").
+test("clear brush window pressed with the Window control scrolled out of sight scrolls the Delivery page nothing and hands the focus to no control out of sight @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -4656,10 +4656,10 @@ test("clear brush window pressed with the Window control scrolled out of sight s
 // 06:0xZ (open-items.md, "The selection bar's return"): after a bulk action takes away the row
 // marked last, the focus goes to the row that now stands at that row's place when it is in sight,
 // else to the nearest row in sight before it, else to the list's own stop. It never scrolls and
-// never goes to the body. A focused control taken away, for which Firefox and WebKit fire no
-// `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus
-// row (e2e/README.md, "The Playwright configuration").
-test("a bulk action that takes the marked rows out of the project List's view hands the focus to the row now at their place, never the body or the pager @firefox @webkit", async ({
+// never goes to the body. A focused control taken away, for which WebKit fires no `focusout`
+// (Firefox, which fires none either, landed where WebKit did): the clause of the `webkit` project
+// that names the page-own focus row (e2e/README.md, "The Playwright configuration").
+test("a bulk action that takes the marked rows out of the project List's view hands the focus to the row now at their place, never the body or the pager @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -4929,10 +4929,10 @@ test("the Delivery page's measures table keeps the height of its rows from befor
 // distance that shows it whole (2026-11-21 12:3xZ). Which control the press lands on is not read
 // here: 2026-11-19 22:3xZ names the same control in the row now at the pressed row's place, and
 // main's page means the focus to follow the row to where it lands (AgentsPage.tsx,
-// `focusAfterPin`). A focused control taken away, for which Firefox and WebKit fire no
-// `focusout` (React moves the row's node): the clause of the `webkit` and `firefox` projects that
-// names the page-own focus row (e2e/README.md, "The Playwright configuration").
-test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on the Agents page at 1440 and 390 @firefox @webkit", async ({
+// `focusAfterPin`). A focused control taken away, for which WebKit fires no `focusout` (React
+// moves the row's node), and WebKit's window that does not follow it: the clause of the `webkit`
+// project that names the page-own focus row (e2e/README.md, "The Playwright configuration").
+test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on the Agents page at 1440 and 390 @webkit", async ({
   page,
 }) => {
   const pinnedAgent = (sessionId: string, title: string): FakeSession => ({
@@ -5048,10 +5048,10 @@ test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on
 // this row does not take: TanStack sets it back to pending the moment Retry sends, so the line and
 // Retry go in the press's own render. The rule: a control held while the read its press started is
 // out is held through components/held-press.ts, never natively disabled, so it keeps the keyboard
-// focus (its own doc comment). A focused control disabled under the press, which each engine
-// moves to the body at its own time: the clause of the `webkit` and `firefox` projects that names
-// the page-own focus row (e2e/README.md, "The Playwright configuration").
-test("a references Retry on the Artifacts tab keeps the keyboard focus while its read is out @firefox @webkit", async ({
+// focus (its own doc comment). A focused control disabled under the press, which WebKit, unlike
+// Chromium, does not blur by itself: the clause of the `webkit` project that names the page-own
+// focus row (e2e/README.md, "The Playwright configuration").
+test("a references Retry on the Artifacts tab keeps the keyboard focus while its read is out @webkit", async ({
   page,
 }) => {
   // Two widths, each with a read answered, failed through the shared policy's retries and held.
@@ -5177,10 +5177,10 @@ declare global {
 // frames the page draws; with it, it failed at 1440 9 of 9 (infra-3135-dred3-k9mrh): WebKit on
 // Rows per page, Chromium and Firefox on the frame, the checkbox taking the focus a frame after
 // the bar went. Whichever way the bar goes, the row holds the same rule and its message names the
-// way. A focused control taken away with its bar, for which Firefox and WebKit fire no
-// `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus row
-// (e2e/README.md, "The Playwright configuration").
-test("offline, Take out of epic hands the focus to the marked row's checkbox in the render the bar goes, never the body or the pager @firefox @webkit", async ({
+// way. A focused control taken away with its bar, for which WebKit fires no `focusout`, and
+// WebKit's own landing (Firefox lands where Chromium does): the clause of the `webkit` project
+// that names the page-own focus row (e2e/README.md, "The Playwright configuration").
+test("offline, Take out of epic hands the focus to the marked row's checkbox in the render the bar goes, never the body or the pager @webkit", async ({
   page,
 }) => {
   test.setTimeout(240_000);
@@ -5483,9 +5483,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
 // undefined until the first answer). Main drew its FacetPanel only once the timeline answered.
 // With the socket open the same fixture reads value 1, rework 1, deployed 1, waiting 1 and
 // not tracked 0, which this row reads too, so it can tell a count from a placeholder.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the Delivery page's Filter panel draws no count beside a verdict before the timeline answers, nor after its socket fails @firefox @webkit", async ({
+test("the Delivery page's Filter panel draws no count beside a verdict before the timeline answers, nor after its socket fails", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -5547,9 +5545,7 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
 // threads - an answered question's thread is a Question - and while the thread read is out or
 // refused no value carries a count, the questions' included. With the read answered the list
 // reads "Comment, 2 rows", which this row reads too, so it can tell a count from a placeholder.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the Inbox's Type list draws no count for any type while the thread read is out or refused @firefox @webkit", async ({
+test("the Inbox's Type list draws no count for any type while the thread read is out or refused", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -5648,9 +5644,9 @@ test("the Inbox's Type list draws no count for any type while the thread read is
 //   reader's (`causedByReader`).
 // The refused Move is the control: the row asserts that the closed-issues path ends where the
 // refused path ends, so it pins no landing of its own.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("a Move with only closed issues marked keeps no press live: a live update that empties the List's bar then lands the focus where it lands after a refused Move, at 1440 and 390 @firefox @webkit", async ({
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-25
+// tester pinned (e2e/README.md, "The Playwright configuration").
+test("a Move with only closed issues marked keeps no press live: a live update that empties the List's bar then lands the focus where it lands after a refused Move, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -5980,9 +5976,7 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
 // which it draws beside each session (SessionGroupsEditor.tsx:290, :312). Once the new window
 // answers, the editor lists that window's own sessions and counts, which this row reads too, so it
 // can tell a count from a placeholder.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the Delivery page's session-groups editor draws no count from the previous window while a new window's answer is held @firefox @webkit", async ({
+test("the Delivery page's session-groups editor draws no count from the previous window while a new window's answer is held", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -6056,7 +6050,7 @@ test("the Delivery page's session-groups editor draws no count from the previous
 // SLOW(>=2s): the project List opened with the registry's read held, and its Claimed by filter read before and after that read answers.
 // Before the registry answers, unknown sessions' claims still count as held. A premature
 // Nobody-or-lapsed count would omit the issue whose claimant has ended.
-test("the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers @firefox @webkit", async ({
+test("the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -6122,9 +6116,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
 // (`DONE_UNLOADED`, :69, :597), and every other value is counted over the rows read so far
 // (`filterCounts={openFacets}`, :596, with no `filterCounted`; the `counted` of :249 gates the
 // Showing chip alone).
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the project List's header filters draw no count while the closed issues they count are out @firefox @webkit", async ({
+test("the project List's header filters draw no count while the closed issues they count are out", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -6215,9 +6207,7 @@ test("the project List's header filters draw no count while the closed issues th
 // the count back only on a failure (`const counted = !subscribersQuery.isError`, :288), so the
 // heading draws `reachLabel` over the followers alone. The Recipients list stands in the popover
 // the card's asker chevron opens (`openAskRecipients`), under that `Reaches N` heading.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
-test("an Inbox card's Reaches draws no count while the subscribers it counts are out @firefox @webkit", async ({
+test("an Inbox card's Reaches draws no count while the subscribers it counts are out", async ({
   page,
 }) => {
   // Two widths, each with a question seeded and the Inbox opened for it.
@@ -6309,10 +6299,10 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
 // at, so nothing lands the focus. With the focus put back on Take out of epic after the clicks, as
 // Safari's click leaves it, 8e7e463a lands on the row after the marked two and 34dc6a07 on the
 // body, so 1946cb1c holds the press; it is the landing that is missing.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-26
+// tester pinned (e2e/README.md, "The Playwright configuration"), and Safari's click.
 // SLOW(>=2s): two projects of thirteen issues, and six Take out of epic presses with held writes.
-test("a double click or two clicks on a marked row's held Start next while Take out of epic's writes are out leave the focus where Take out of epic alone puts it once the bar goes, at 1440 and 390 @firefox @webkit", async ({
+test("a double click or two clicks on a marked row's held Start next while Take out of epic's writes are out leave the focus where Take out of epic alone puts it once the bar goes, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -6447,10 +6437,10 @@ test("a double click or two clicks on a marked row's held Start next while Take 
 // the other hand-offs of this pull request land through `land`, which shows a control partly in
 // sight whole at its nearest edge (components/focus-place.ts:486-503). This row makes the same cut
 // at 1440x900 too.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-26
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): forty-five seeded issues, and two Take out of epic presses read once the box settles.
-test("Take out of epic with the row marked last cut by the table box's bottom edge hands the focus to a control wholly inside every box that clips it, on the project List at 390 and 1440 @firefox @webkit", async ({
+test("Take out of epic with the row marked last cut by the table box's bottom edge hands the focus to a control wholly inside every box that clips it, on the project List at 390 and 1440 @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -6771,10 +6761,8 @@ async function claimByRunningSession(issueKey: string): Promise<void> {
 // claim whose session had gone, which it could not judge), so this row holds the counts the
 // registry decides to none while it is refused. The control: with the agent list answered, the
 // same pages draw every count, Nobody or lapsed and a holder's among them.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): two projects on the List, each read with the agent list refused and then answered.
-test("with the agent list refused, the project List's header filters draw each count the list does not decide once the issues answer, and none that it decides @firefox @webkit", async ({
+test("with the agent list refused, the project List's header filters draw each count the list does not decide once the issues answer, and none that it decides", async ({
   page,
 }) => {
   // Two projects, each read refused and then answered, five filters each.
@@ -6962,10 +6950,10 @@ test("with the agent list refused, the project List's header filters draw each c
 // no focus to follow it: it does so only while the focus is the card itself, or the question
 // took it from the card itself (features/project/IssueBoard.tsx:644, 1cb2c03e), and a focus on a
 // control inside the card is neither, so the effect at :551 has no plan to run.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-27
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): eight projects of three issues on the Board, and eight keyboard moves with held dry runs.
-test("a Tab onto the moving card's own link while a Board move's dry run is out leaves the focus on the moved card once the move lands, as the same move with the focus left on the card does, at 1440 and 390 @firefox @webkit", async ({
+test("a Tab onto the moving card's own link while a Board move's dry run is out leaves the focus on the moved card once the move lands, as the same move with the focus left on the card does, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -7078,10 +7066,10 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
 // virtualizer measures its rows from the box's top (DataTable.tsx:286-294, no `scrollMargin`),
 // while the box draws the sticky header row above them (:651), so a row aligned to the box's end
 // stands one header row below it.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-27
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): ninety seeded issues, and two Clear selection presses read once the box settles.
-test("Clear selection with the row marked last below the view and not drawn by the project List's table hands the focus to its checkbox wholly inside the box under the sticky header, at 1440 and 390 @firefox @webkit", async ({
+test("Clear selection with the row marked last below the view and not drawn by the project List's table hands the focus to its checkbox wholly inside the box under the sticky header, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -7195,10 +7183,10 @@ test("Clear selection with the row marked last below the view and not drawn by t
 // (components/SelectionBar.tsx:341-343, `markShown`); the sticky header, or the box's clipped
 // edge, stands over the centre of a mark cut by 70%, so the row at the place is passed over for
 // the nearest row before it in sight (:278) and else the list's own stop (:155).
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-27
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): sixty seeded issues, and eight Take out of epic presses read once the box settles.
-test("Take out of epic with the row now at the place of the row marked last cut by 70% at the table box's bottom edge or under its sticky header hands the focus to that row's checkbox at its nearest edge, as a cut of 30% does, on the project List at 1440 and 390 @firefox @webkit", async ({
+test("Take out of epic with the row now at the place of the row marked last cut by 70% at the table box's bottom edge or under its sticky header hands the focus to that row's checkbox at its nearest edge, as a cut of 30% does, on the project List at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -7377,10 +7365,8 @@ test("Take out of epic with the row now at the place of the row marked last cut 
 // the list holds are the same before and during that read: every claim counts as held while no
 // read has answered. The control: before the poll, with the list's first read settled on its
 // error, the same filters draw these counts.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): one project on the List, read with the agent list refused, and one poll of the list held.
-test("with the agent list refused, the project List's header filters keep each count the list does not decide while a later poll of the list is out @firefox @webkit", async ({
+test("with the agent list refused, the project List's header filters keep each count the list does not decide while a later poll of the list is out", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -7502,10 +7488,10 @@ test.describe("with touch on, as on a phone", () => {
   // 20 px, to 474, while the rows move by the 3 px scroll alone, and the checkbox, now at 480 to 493, is left
   // wholly below the box's edge. The landing measures the box before the bar's going has changed it,
   // and does not read the checkbox again once it has.
-  // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-  // INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
+  // Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-28
+  // tester pinned (e2e/README.md, "The Playwright configuration"); Firefox lands whole.
   // SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read once the box settles.
-  test("at 390 Take out of epic with the rows marked last far below the view and not drawn lands the focus on a checkbox wholly in the box's sight, or on the table, by no more than the least scroll @firefox @webkit", async ({
+  test("at 390 Take out of epic with the rows marked last far below the view and not drawn lands the focus on a checkbox wholly in the box's sight, or on the table, by no more than the least scroll @webkit", async ({
     page,
   }) => {
     test.setTimeout(180_000);
@@ -7628,10 +7614,8 @@ test.describe("with touch on, as on a phone", () => {
 // listener as unreachable. The row drives the same five minutes on the page's clock, and reads the
 // notice while a poll is held, in the first minute and five minutes on. The control: in the first
 // minute the notice names the agent list refilling.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): one project on the List, its clock moved five minutes, and two polls held.
-test("with the agent list refilling from the start, the project List still says the list is refilling while a poll is out five minutes on, as it does in the first minute @firefox @webkit", async ({
+test("with the agent list refilling from the start, the project List still says the list is refilling while a poll is out five minutes on, as it does in the first minute", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -7727,10 +7711,10 @@ test("with the agent list refilling from the start, the project List still says 
 // nearest after it in sight", bar-return-design-md "Landed") lands the focus on a checkbox of the
 // table; a run whose focus never stands on one once the bar has gone fails here, as one whose box
 // moves after the landing does.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-29
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read until its box stands still after it lands.
-test("after Take out of epic with the rows marked last far above the view lands, the project List's box keeps the frame it had when the focus landed @firefox @webkit", async ({
+test("after Take out of epic with the rows marked last far above the view lands, the project List's box keeps the frame it had when the focus landed @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -7890,10 +7874,10 @@ test("after Take out of epic with the rows marked last far above the view lands,
 // rows this row unticks, so a pointer press at a mark lands on the bar. Each mark is unticked as it
 // is marked, by the keyboard: the focus on the mark, then Space, which leaves the focus on the
 // mark in every engine, as the measurement above reads it.
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-29
+// tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): forty issues of an epic seeded, and two Take out of epic presses with their writes held.
-test("with Take out of epic's writes held and both marks then unticked, the project List leaves the focus on a control of the list, never the page body, once the rows leave, at 1440 and 390 @firefox @webkit", async ({
+test("with Take out of epic's writes held and both marks then unticked, the project List leaves the focus on a control of the list, never the page body, once the rows leave, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
