@@ -15,10 +15,11 @@ A test leg of the graph uploads no such artifact: its Go events are in its `baze
 Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time;
 `test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
 
-The service step of `.github/scripts/ci-leg.sh` uses the Go `runtime-inputs services` writer to record actual job-service images and settings, including preparation's extra Postgres, in the frozen runtime rc file.
+The service step of `.github/scripts/ci-leg.sh` uses the Go `runtime-inputs services` writer to record the job's own container (a container job's image and options; a host leg records none) in the frozen runtime rc file.
+The job's services are no input of it: a test that reads one is `external`, so it executes whatever its key holds.
 Both the ordinary and fresh test invocation read its explicit `test:ci --test_env` values; applicable runner bytes, declared payload/data/tool edges and public-test execution options remain inputs too.
-When CI supplies `LEGION_TEST_RUNTIME_ID`, it identifies `.github/ci-images.yaml`, `.github/ci-tools.yaml` and `.bazelrc` option lines, not its comments or blank lines.
-The caller's whole workflow file is not a runtime identity, so an unrelated comment or job edit changes no otherwise unchanged test key unless that target reads the file as declared data.
+No hash of `.github/ci-images.yaml`, `.github/ci-tools.yaml` or `.bazelrc` reaches a test: Bazel keys what an option line changes in a test's action, and a pinned tool reaches only the tests that run it (through a declared tool, the runner's tool hash, or a `LEGION_TEST_*` path, which only its readers inherit).
+The caller's whole workflow file is not a runtime identity either, so an unrelated comment or job edit changes no otherwise unchanged test key unless that target reads the file as declared data.
 Prove consumed runtime values with the executed test spawn's compact log or the actual test's observed environment, not `bazel aquery`: an analysis query does not expose the executed test environment, and `test:ci` lines do not apply to it.
 An identity records inputs but does not make an uncovered server, generated payload or host Docker/kernel dependency cacheable; those targets remain `external`, including retained direct callers whose complete runtime coverage is not yet declared.
 
