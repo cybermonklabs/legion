@@ -969,6 +969,23 @@ func (r *idleWakeRig) quietIssues(issues ...idleRigIssue) {
 	}
 }
 
+// quietWritten is quietIssues for only the rows of those claims written since they were last
+// back-dated: a row already back-dated is older than any moment it could be moved to, so it is
+// left as it is, and a wait may ask this at every poll while writing only what a role or the
+// daemon wrote since.
+func (r *idleWakeRig) quietWritten(issues ...idleRigIssue) {
+	r.t.Helper()
+	keys := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		keys = append(keys, issue.key)
+	}
+	if _, err := r.pool.Exec(context.Background(),
+		`update claims set updated_at = now() - interval '30 minutes'
+		 where project = $1 and issue = any($2) and updated_at > now() - interval '30 minutes'`, r.project, keys); err != nil {
+		r.t.Fatalf("back-date the claims of %v written since their last back-dating: %v", keys, err)
+	}
+}
+
 // keepListenerGateShut ages the project's `listener_reports` row past the window the daemon
 // reads it in, which shuts the one gate the idle release passes before it takes a pod
 // (workflowRuntime.listenerLive, listenerReadyWindow), and keeps every report written after it
@@ -1042,17 +1059,18 @@ func (r *idleWakeRig) awaitReleased(issues ...idleRigIssue) {
 			r.t.Log(r.diagnose())
 		}
 	}()
-	var quieted time.Time
 	// This is every launch undone at once: the wait with the most work behind it.
 	idleRigEventually(r.t, "every pod of the rig released", func() bool {
 		// The pods are back-dated rather than waited out: the idle rule reads the claim rows and
 		// nothing else (pods.IdleView), so those rows are the clock it is measured against. Only
 		// the claims of the issues this waits for are back-dated, so a pod that a wake brings
-		// back while this waits is not made idle and released again.
-		if time.Since(quieted) > 2*time.Second {
-			quieted = time.Now()
-			r.quietIssues(issues...)
-		}
+		// back while this waits is not made idle and released again. A row is back-dated at the
+		// first poll that finds it written since its last back-dating: a woken role's turn end and
+		// its activity report can land after this wait began, and the idle period runs from the
+		// newest of them. Back-dated every two seconds instead, such a row held the release until
+		// the next back-dating, up to two seconds more (CI run 49477145248, 11 of the production
+		// checker's 27 releases).
+		r.quietWritten(issues...)
 		// One listing for every pod of the rig, not one each: the operator's route answers every
 		// claim at once (daemon.claims, which daemon.claim reads to find one), and the pass this
 		// waits for reads the same rows through the same pool, so a wait that asked once for each
