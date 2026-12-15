@@ -28,8 +28,12 @@ import (
 // Leave drop_outbox_kinds pending because the withheld cap_prompt migration
 // inserts into outbox_kinds during the upgrade. Leave migrations out by name, not by a version
 // cutoff: run_retro_beside_merge stands below 20261204000500_stacked_merge_snapshots, which the
-// seeded store holds.
-var retroLineLacks = []string{"_run_retro_beside_merge.up.sql", "_cap_prompt.up.sql", "_drop_outbox_kinds.up.sql", "_plan_step_together.up.sql", "_join_reports.up.sql"}
+// seeded store holds. Leave task_attestations out too: no release before it writes the column, and
+// it gives each run row it finds the completion rules of the release before (false) while a row
+// written after it takes the task attestations (true), so seeded under it, the runs the release
+// before left would take rules none of them ran under.
+var retroLineLacks = []string{"_run_retro_beside_merge.up.sql", "_cap_prompt.up.sql", "_drop_outbox_kinds.up.sql", "_plan_step_together.up.sql",
+	"_join_reports.up.sql", "_task_attestations.up.sql"}
 
 // retroLineTitles is the title of each issue of the run: the three the release before left, then
 // the one admitted after the boot. Dispatch refuses a title that is a near copy of an open one's
@@ -222,12 +226,15 @@ func (r *retroLineRig) seedDefaultRun(issue *inFlightIssue) {
 	}
 	r.exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 		values ($1, 1, 0, 'default', '', '', now() - interval '1 day')`, key)
-	r.exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default, state, running_kind, position)
-		values ($1, 1, 'default', 0, 'The project''s default steps.', true, 'running', $2, $3)`, key, kind, position)
-	r.exec(`insert into plan_steps (issue, generation, task, position, role, type, agent_key)
-		values ($1, 1, 'default', 1, 'planner', 'planning', ''), ($1, 1, 'default', 2, 'implementer', 'implementation', ''),
-		($1, 1, 'default', 3, 'tester', 'testing', ''), ($1, 1, 'default', 4, 'reviewer', 'review', ''),
-		($1, 1, 'default', 5, 'acceptance', 'review', 'owner')`, key)
+	r.exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default, state, running_kind, position, pass, branch)
+		values ($1, 1, 'default', 0, 'The project''s default steps.', true, 'running', $2, $3, 0, $4)`, key, kind, position, claim.IssueBranch(key))
+	r.exec(`insert into plan_branches (issue, generation, branch, one_task) values ($1, 1, $2, true)`, key, claim.IssueBranch(key))
+	r.exec(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
+		($1, 1, 'default', 1, 'planner', 'planning', '', 'planner'),
+		($1, 1, 'default', 2, 'implementer', 'implementation', '', 'implementer'),
+		($1, 1, 'default', 3, 'tester', 'testing', '', 'tester'),
+		($1, 1, 'default', 4, 'reviewer', 'review', '', 'reviewer'),
+		($1, 1, 'default', 5, 'acceptance', 'review', 'owner', '')`, key)
 	r.exec(`update phases set step_task = 'default', step_place = $2 where issue = $1 and role = 'implementer'`, key, implemented)
 	r.exec(`insert into run_retros (issue, generation, tree, started_at, retro_started_at)
 		values ($1, 1, $1, now() - interval '1 day', `+retroStarted+`)`, key)
