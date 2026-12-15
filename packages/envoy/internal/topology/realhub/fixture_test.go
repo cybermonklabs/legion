@@ -492,19 +492,37 @@ func (h *hub) open(t *testing.T, id identity) *probe {
 	return h.connect(t, id, h.urls[0])
 }
 
+// openCIIntake connects as Dispatch to the first member with its CI intake's own inbox prefix
+// (natsgrant.DispatchCIInbox), as the CI intake connects. Every other Dispatch connection, its
+// revisions pull among them, keeps nats.go's _INBOX (inboxOf).
+func (h *hub) openCIIntake(t *testing.T) *probe {
+	t.Helper()
+	return h.dial(t, service("dispatch"), h.urls[0], natsgrant.DispatchCIInbox)
+}
+
 func (h *hub) connect(t *testing.T, id identity, server string) *probe {
 	t.Helper()
-	p := &probe{id: id, inbox: "_INBOX", errors: make(chan error, 64)}
+	return h.dial(t, id, server, inboxOf(id))
+}
+
+// inboxOf is the inbox prefix id's connections use: its grant's own prefix where the grant
+// subscribes no _INBOX.>, and nats.go's _INBOX otherwise.
+func inboxOf(id identity) string {
 	switch id.name {
 	case "topology":
-		p.inbox = natsgrant.TopologyInbox
+		return natsgrant.TopologyInbox
 	case "jsread":
-		p.inbox = natsgrant.JSReadInbox
+		return natsgrant.JSReadInbox
 	case "revisions":
-		p.inbox = revisionsInbox
-	case "dispatch":
-		p.inbox = natsgrant.DispatchCIInbox
+		return revisionsInbox
 	}
+	return "_INBOX"
+}
+
+// dial connects as id to server with the inbox prefix inbox.
+func (h *hub) dial(t *testing.T, id identity, server, inbox string) *probe {
+	t.Helper()
+	p := &probe{id: id, inbox: inbox, errors: make(chan error, 64)}
 	opts := []nats.Option{nats.Name(t.Name() + "/" + id.String()), nats.NoReconnect(), nats.Timeout(2 * time.Second),
 		nats.CustomInboxPrefix(p.inbox), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { p.errors <- err })}
 	if id.seeded {

@@ -14,47 +14,77 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// The hub's scrape keeps the nats_consumer_ series of the OSS Verify find-index runner's one
-// consumer alone: for ossv-find-builder, nats_consumer_num_pending and
-// nats_consumer_num_ack_pending, which an alert reads, are kept with every label the exporter
-// served but consumer_desc, and without the rules' mark, __tmp_kept_consumer. The series of every
-// other consumer are dropped: ossv-find-test, which an earlier contract kept beside it, a name
-// that only begins or ends with ossv-find-builder, one that holds it beside a ";", another name,
-// and an empty or absent consumer_name. The stream's series, which carry no consumer label, are
-// kept as served.
+// The hub's scrape keeps the nats_consumer_ series of the two durables an alert reads alone. Of
+// the OSS Verify find-index runner's ossv-find-builder it keeps each series:
+// nats_consumer_num_pending and nats_consumer_num_ack_pending, which its alert reads, and
+// nats_consumer_num_redelivered. Of Dispatch's CI intake's dispatch-ci-delivery on ENVOY_CI_EVENTS
+// it keeps nats_consumer_num_pending and nats_consumer_num_ack_pending alone. Each kept series has
+// every label the exporter served but consumer_desc, and not the rules' mark, __tmp_kept_consumer.
+// Every other consumer series is dropped: ossv-find-test, which an earlier contract kept beside
+// ossv-find-builder; a name that only begins or ends with either durable's, or holds it beside a
+// ";"; another name; an empty or absent consumer_name; dispatch-ci-delivery on another stream, or
+// on a stream whose name holds ENVOY_CI_EVENTS beside a ";"; and dispatch-ci-delivery's other
+// series. The streams' series, which carry no consumer label, are kept as served.
 //
 // The test applies the PodMonitoring's metricRelabeling, as the hub registers it, to written
 // series of the exporter's shape. The control applies the single drop the hub registered before,
-// of every series named nats_consumer_.+, to the same series: it keeps none of the consumer's
-// series, so the test sees what the three rules change.
-// TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender applies the same rules to
+// of every series named nats_consumer_.+, to the same series: it keeps none of the consumers'
+// series, so the test sees what the rules change.
+// TestTheHubsScrapeKeepsTheAlertedConsumersSeriesAloneOnEveryRender applies the same rules to
 // what the exporter serves.
-func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAlone(t *testing.T) {
+func TestTheHubsScrapeKeepsTheAlertedConsumersSeriesAlone(t *testing.T) {
 	t.Parallel()
 	podMonitoring, rules := hubMetricRelabeling(t, runClusteredHub(t, clusteredArgs()))
-	const findIndex = "ossv-find-builder"
+	const (
+		notifications = "ENVOY_NOTIFICATIONS"
+		findIndex     = "ossv-find-builder"
+		ciEvents      = "ENVOY_CI_EVENTS"
+		ciDelivery    = "dispatch-ci-delivery"
+	)
 	pending := []string{"nats_consumer_num_pending", "nats_consumer_num_ack_pending"}
 	var served, keptConsumers, stream []promSeries
-	for _, metric := range pending {
-		s := notificationConsumerSeries(metric, findIndex)
+	keep := func(s promSeries) {
 		served = append(served, s)
 		keptConsumers = append(keptConsumers, withoutDescription(s))
 	}
+	for _, metric := range pending {
+		keep(consumerSeries(metric, notifications, findIndex))
+		keep(consumerSeries(metric, ciEvents, ciDelivery))
+	}
+	keep(consumerSeries("nats_consumer_num_redelivered", notifications, findIndex))
 	for _, consumer := range []string{
 		"ossv-find-test", "ossv-find-builder-x", "x-ossv-find-builder", "ossv-find", "delivery-events",
-		"x;ossv-find-builder", "ossv-find-builder;x", "",
+		"x;ossv-find-builder", "ossv-find-builder;x", "", ciDelivery,
 	} {
 		for _, metric := range pending {
-			served = append(served, notificationConsumerSeries(metric, consumer))
+			served = append(served, consumerSeries(metric, notifications, consumer))
 		}
 	}
+	for _, consumer := range []string{
+		"dispatch-ci-revisions", "dispatch-ci-delivery-x", "x-dispatch-ci-delivery", "x;dispatch-ci-delivery",
+		"dispatch-ci-delivery;x", "", findIndex + "-x",
+	} {
+		for _, metric := range pending {
+			served = append(served, consumerSeries(metric, ciEvents, consumer))
+		}
+	}
+	for _, other := range []string{"ENVOY_CI_REVISIONS", "x;" + ciEvents, ciEvents + ";x"} {
+		for _, metric := range pending {
+			served = append(served, consumerSeries(metric, other, ciDelivery))
+		}
+	}
+	for _, metric := range []string{"nats_consumer_num_redelivered", "nats_consumer_delivered_stream_seq", "nats_consumer_num_waiting"} {
+		served = append(served, consumerSeries(metric, ciEvents, ciDelivery))
+	}
 	for _, metric := range pending {
-		absent := notificationConsumerSeries(metric, "")
+		absent := consumerSeries(metric, notifications, "")
 		delete(absent.labels, "consumer_name")
 		served = append(served, absent)
 	}
-	for _, metric := range []string{"nats_stream_last_seq", "nats_stream_limit_bytes"} {
-		stream = append(stream, promSeries{name: metric, labels: notificationStreamLabels(), value: 1})
+	for _, name := range []string{notifications, ciEvents} {
+		for _, metric := range []string{"nats_stream_last_seq", "nats_stream_limit_bytes"} {
+			stream = append(stream, promSeries{name: metric, labels: streamLabels(name), value: 1})
+		}
 	}
 	served = append(served, stream...)
 	texts := func(series []promSeries) []string {
@@ -68,40 +98,48 @@ func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAlone(t *testing.T) {
 
 	kept := applyRelabeling(rules, served)
 	require.Equal(t, servedTexts, texts(served), "the relabeling changes copies of the served series, never the series themselves")
+	alerted := func(s promSeries) bool {
+		switch s.labels["consumer_name"] {
+		case findIndex:
+			return true
+		case ciDelivery:
+			return s.labels["stream_name"] == ciEvents && slices.Contains(pending, s.name)
+		}
+		return false
+	}
 	if leaked := seriesWhere(kept, func(s promSeries) bool {
-		return strings.HasPrefix(s.name, "nats_consumer_") && s.labels["consumer_name"] != findIndex
+		return strings.HasPrefix(s.name, "nats_consumer_") && !alerted(s)
 	}); len(leaked) > 0 {
-		t.Fatalf("the PodMonitoring %s keeps %d series of other consumers at the hub's scrape, %s among them", podMonitoring, len(leaked), seriesText(leaked[0]))
+		t.Fatalf("the PodMonitoring %s keeps %d consumer series no alert reads at the hub's scrape, %s among them", podMonitoring, len(leaked), seriesText(leaked[0]))
 	}
 	for _, s := range kept {
 		require.NotContains(t, s.labels, "__tmp_kept_consumer", "the PodMonitoring %s leaves its mark on %s", podMonitoring, seriesText(s))
 		require.NotContains(t, s.labels, "consumer_desc", "the PodMonitoring %s keeps a consumer's description on %s", podMonitoring, seriesText(s))
 	}
 	require.Equal(t, slices.Concat(keptConsumers, stream), kept,
-		"the PodMonitoring %s keeps the consumer's series with every label but consumer_desc, the stream's series as served, and nothing else", podMonitoring)
+		"the PodMonitoring %s keeps the alerted consumers' series with every label but consumer_desc, the streams' series as served, and nothing else", podMonitoring)
 
 	// The control goes through the same parse and the same model as the hub's rules.
 	before := relabelRules(t, []any{map[string]any{"action": "drop", "sourceLabels": []any{"__name__"}, "regex": "nats_consumer_.+"}})
-	require.Equal(t, stream, applyRelabeling(before, served), "the single drop keeps the stream's series alone, none of the consumer's")
+	require.Equal(t, stream, applyRelabeling(before, served), "the single drop keeps the streams' series alone, none of the consumers'")
 }
 
-// notificationStreamLabels is the labels the exporter gives each series of ENVOY_NOTIFICATIONS
-// one server serves (prometheus-nats-exporter 0.20.2, collector/jsz.go:92-104), with example
-// values.
-func notificationStreamLabels() map[string]string {
+// streamLabels is the labels the exporter gives each series of the stream named stream one server
+// serves (prometheus-nats-exporter 0.20.2, collector/jsz.go:92-104), with example values.
+func streamLabels(stream string) map[string]string {
 	return map[string]string{
 		"server_id": "NEXAMPLESERVER", "server_name": "envoy-nats-0", "cluster": "envoy-nats", "domain": "",
 		"meta_leader": "envoy-nats-1", "is_meta_leader": "false",
 		"account": "$G", "account_name": "$G", "account_id": "$G",
-		"stream_name": "ENVOY_NOTIFICATIONS", "stream_leader": "envoy-nats-0", "is_stream_leader": "true", "stream_raft_group": "S-R3F-example",
+		"stream_name": stream, "stream_leader": "envoy-nats-0", "is_stream_leader": "true", "stream_raft_group": "S-R3F-example",
 	}
 }
 
-// notificationConsumerSeries is the series named name of the consumer of ENVOY_NOTIFICATIONS
-// named consumer: the stream's labels and the consumer's (collector/jsz.go:111-115), its name, its
-// leader, and a description its creator chose, which names a project.
-func notificationConsumerSeries(name, consumer string) promSeries {
-	labels := notificationStreamLabels()
+// consumerSeries is the series named name of the consumer of stream named consumer: the stream's
+// labels and the consumer's (collector/jsz.go:111-115), its name, its leader, and a description
+// its creator chose, which names a project.
+func consumerSeries(name, stream, consumer string) promSeries {
+	labels := streamLabels(stream)
 	labels["consumer_name"] = consumer
 	labels["consumer_leader"] = "envoy-nats-0"
 	labels["is_consumer_leader"] = "true"

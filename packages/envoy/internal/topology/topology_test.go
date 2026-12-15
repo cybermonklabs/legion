@@ -93,14 +93,19 @@ func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
 	return js
 }
 
-// apply applies stores to the hub in the fixed consumer-name mode.
+// apply applies stores to the hub in the fixed consumer-name mode, and fails t on a consumer Apply
+// owes another creator, which the fixed mode never does.
 func (h *hub) apply(t *testing.T, stores []topology.Store) ([]reconcile.Change, error) {
 	t.Helper()
-	return h.applyIn(t, stores, reconcile.FixedNames)
+	changes, owed, err := h.applyIn(t, stores, reconcile.FixedNames)
+	if len(owed) > 0 {
+		t.Fatalf("Apply in the fixed mode owed %v to another creator, want nothing owed", owed)
+	}
+	return changes, err
 }
 
 // applyIn applies stores to the hub in the consumer-name mode names.
-func (h *hub) applyIn(t *testing.T, stores []topology.Store, names reconcile.ConsumerNames) ([]reconcile.Change, error) {
+func (h *hub) applyIn(t *testing.T, stores []topology.Store, names reconcile.ConsumerNames) ([]reconcile.Change, []reconcile.Owed, error) {
 	t.Helper()
 	return reconcile.Apply(testwait.Context(t), h.api, stores, names)
 }
@@ -1266,9 +1271,9 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 				}
 				created = before.Created
 			}
-			changes, err := h.applyIn(t, []topology.Store{store}, row.names)
-			if err != nil {
-				t.Fatalf("apply: %v", err)
+			changes, owed, err := h.applyIn(t, []topology.Store{store}, row.names)
+			if err != nil || len(owed) > 0 {
+				t.Fatalf("apply returned owed %v and %v, want neither", owed, err)
 			}
 			if got := changeKeys(changes); !slices.Equal(got, row.want) {
 				t.Fatalf("apply returned %v, want changes of %v", changes, row.want)
@@ -1497,15 +1502,61 @@ func withoutConsumers(stores []topology.Store) []topology.Store {
 	return bare
 }
 
-// freshMade is stores with the declared consumers an apply in the fresh consumer-name mode makes,
-// those a reader binds by their fixed name (topology.Consumer.FixedName), for a wait (settle) on
-// what that apply made.
-func freshMade(stores []topology.Store) []topology.Store {
-	made := slices.Clone(stores)
-	for i := range made {
-		made[i].Consumers = slices.DeleteFunc(slices.Clone(made[i].Consumers), func(c topology.Consumer) bool { return !c.FixedName })
+// In the fresh consumer-name mode the apply makes no declared consumer. Dispatch makes its
+// revisions durable under a fresh name. The fresh mode creates no name twice, and the apply cannot
+// tell a first create of Dispatch's CI durable, which its reader binds by its fixed name, from a
+// create again. So the apply on an empty hub makes the five stores alone, and returns no error and
+// both durables owed: the revisions durable to Dispatch, the CI durable to the hub's operator. A
+// second apply sends nothing. Check owes the revisions durable to Dispatch on one line, and reports
+// the CI durable missing, a difference, since no creator makes it.
+func TestApplyMakesNoDurableInTheFreshMode(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	changes, owed, err := h.applyIn(t, topology.Declared(), reconcile.FreshNames)
+	if err != nil {
+		t.Fatalf("the fresh-mode apply: %v", err)
 	}
-	return made
+	want := []reconcile.Change{
+		{Stream: "ENVOY_CI_REVISIONS"},
+		{Stream: "KV_envoy_listener"},
+		{Stream: "ENVOY_MEASURE"},
+		{Stream: "KV_legion_tasks"},
+		{Stream: "ENVOY_CI_EVENTS"},
+	}
+	wantOwed := []reconcile.Owed{
+		{Stream: "ENVOY_CI_REVISIONS", Consumer: "dispatch-ci-revisions"},
+		{Stream: "ENVOY_CI_EVENTS", Consumer: "dispatch-ci-delivery", FixedName: true},
+	}
+	if !slices.Equal(changes, want) || !slices.Equal(owed, wantOwed) {
+		t.Fatalf("the fresh-mode apply returned %v and owed %v, want exactly the five stores %v and owed %v", changes, owed, want, wantOwed)
+	}
+	h.settle(t, withoutConsumers(topology.Declared()))
+	for _, stream := range []string{topology.CIRevisionsStream, topology.CIEventsStream} {
+		if consumers := h.consumersOn(t, stream); len(consumers) > 0 {
+			t.Fatalf("after the fresh-mode apply %s holds the consumers %v, want none", stream, consumers)
+		}
+	}
+
+	watch := h.watchWrites(t)
+	changes, owed, err = h.applyIn(t, topology.Declared(), reconcile.FreshNames)
+	if err != nil || len(changes) > 0 || !slices.Equal(owed, wantOwed) {
+		t.Fatalf("a second fresh-mode apply returned changes %v, owed %v and error %v, want no change and owed %v", changes, owed, err, wantOwed)
+	}
+	watch.requireNone(t, "a fresh-mode apply with both declared durables missing")
+
+	differences, checkOwed := h.checkIn(t, topology.Declared(), reconcile.FreshNames)
+	if wantMissing := []reconcile.Difference{{Stream: "ENVOY_CI_EVENTS", Consumer: "dispatch-ci-delivery"}}; !slices.Equal(differences, wantMissing) {
+		t.Fatalf("Check in the fresh mode returned the differences %v, want exactly %v", differences, wantMissing)
+	}
+	if !slices.Equal(checkOwed, wantOwed[:1]) {
+		t.Fatalf("Check in the fresh mode owed %v, want exactly %v", checkOwed, wantOwed[:1])
+	}
+	if line, want := checkOwed[0].String(), "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"; line != want {
+		t.Fatalf("the owed line reads %q, want %q", line, want)
+	}
+	if line, want := owed[1].String(), "consumer dispatch-ci-delivery on stream ENVOY_CI_EVENTS is owed to the hub's operator: "; !strings.HasPrefix(line, want) || !strings.Contains(line, "fixed-mode apply") {
+		t.Fatalf("the owed line reads %q, want one that starts %q and names the fixed-mode apply that makes it", line, want)
+	}
 }
 
 // consumersOn is the admin's list of the consumers on stream. It waits for the stream info's count
@@ -1525,57 +1576,6 @@ func (h *hub) consumersOn(t *testing.T, stream string) []string {
 		return info.State.Consumers, info.State.Consumers == len(names)
 	})
 	return names
-}
-
-// In the fresh consumer-name mode Dispatch makes its revisions durable under a fresh name, so the
-// apply on an empty hub makes the five stores and, of the declared consumers, Dispatch's CI durable
-// alone, which its reader binds by its fixed name and never makes, and returns exactly those six;
-// a second apply sends nothing. Check then owes the revisions durable to Dispatch on one line and
-// counts no difference.
-func TestApplyMakesOnlyTheFixedNameDurableInTheFreshMode(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
-	changes, err := h.applyIn(t, topology.Declared(), reconcile.FreshNames)
-	if err != nil {
-		t.Fatalf("the fresh-mode apply: %v", err)
-	}
-	want := []reconcile.Change{
-		{Stream: "ENVOY_CI_REVISIONS"},
-		{Stream: "KV_envoy_listener"},
-		{Stream: "ENVOY_MEASURE"},
-		{Stream: "KV_legion_tasks"},
-		{Stream: "ENVOY_CI_EVENTS"},
-		{Stream: "ENVOY_CI_EVENTS", Consumer: "dispatch-ci-delivery"},
-	}
-	if !slices.Equal(changes, want) {
-		t.Fatalf("the fresh-mode apply returned %v, want exactly the five stores and the CI durable %v", changes, want)
-	}
-	h.settle(t, freshMade(topology.Declared()))
-	if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {
-		t.Fatalf("after the fresh-mode apply %s holds the consumers %v, want none", topology.CIRevisionsStream, consumers)
-	}
-	if consumers := h.consumersOn(t, topology.CIEventsStream); !slices.Equal(consumers, []string{topology.DispatchCIDeliveryDurable}) {
-		t.Fatalf("after the fresh-mode apply %s holds the consumers %v, want %s alone", topology.CIEventsStream, consumers, topology.DispatchCIDeliveryDurable)
-	}
-
-	watch := h.watchWrites(t)
-	changes, err = h.applyIn(t, topology.Declared(), reconcile.FreshNames)
-	if err != nil || len(changes) > 0 {
-		t.Fatalf("a second fresh-mode apply returned changes %v and error %v, want neither", changes, err)
-	}
-	watch.requireNone(t, "a fresh-mode apply with Dispatch's revisions durable missing")
-
-	differences, owed := h.checkIn(t, topology.Declared(), reconcile.FreshNames)
-	if len(differences) > 0 {
-		t.Fatalf("Check in the fresh mode returned the differences %v, want none", differences)
-	}
-	wantOwed := []reconcile.Owed{{Stream: "ENVOY_CI_REVISIONS", Consumer: "dispatch-ci-revisions"}}
-	if !slices.Equal(owed, wantOwed) {
-		t.Fatalf("Check in the fresh mode owed %v, want exactly %v", owed, wantOwed)
-	}
-	if line, want := owed[0].String(), "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"; line != want {
-		t.Fatalf("the owed line reads %q, want %q", line, want)
-	}
 }
 
 // durableMade has the admin make the revisions stream as its row declares it and, under its fixed
@@ -1646,9 +1646,9 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the durable before Apply: %v", err)
 		}
-		changes, err := h.applyIn(t, []topology.Store{revisionsRow(t)}, reconcile.FreshNames)
-		if err != nil {
-			t.Fatalf("Apply in the fresh mode: %v", err)
+		changes, owed, err := h.applyIn(t, []topology.Store{revisionsRow(t)}, reconcile.FreshNames)
+		if err != nil || len(owed) > 0 {
+			t.Fatalf("Apply in the fresh mode returned owed %v and %v, want neither for a durable the hub holds", owed, err)
 		}
 		wantChange := reconcile.Change{
 			Stream: ackWait.Stream, Consumer: ackWait.Consumer, Field: ackWait.Field,
@@ -1721,9 +1721,12 @@ func TestFreshConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 			hook := &deleteBeforeUpdate{Requester: h.api, admin: h.admin}
 			h.api = hook
 			stores := []topology.Store{revisionsRow(t)}
-			changes, err := h.applyIn(t, stores, names)
+			changes, owed, err := h.applyIn(t, stores, names)
 			if !hook.called {
-				t.Errorf("Apply never sent the update-only request: changes %v, error %v", changes, err)
+				t.Errorf("Apply never sent the update-only request: changes %v, owed %v, error %v", changes, owed, err)
+			}
+			if len(owed) > 0 {
+				t.Errorf("Apply owed %v for a durable it read, want nothing owed", owed)
 			}
 			var refused *reconcile.APIError
 			if !errors.As(err, &refused) || refused.ErrCode != consumerDoesNotExist || !strings.Contains(err.Error(), topology.DispatchCIRevisionsDurable) ||

@@ -7354,6 +7354,17 @@
                         "targetLabel": "__tmp_kept_consumer"
                       },
                       {
+                        "action": "replace",
+                        "regex": "(?:nats_consumer_num_pending|nats_consumer_num_ack_pending);ENVOY_CI_EVENTS;dispatch-ci-delivery",
+                        "replacement": "kept",
+                        "sourceLabels": [
+                          "__name__",
+                          "stream_name",
+                          "consumer_name"
+                        ],
+                        "targetLabel": "__tmp_kept_consumer"
+                      },
+                      {
                         "action": "drop",
                         "regex": "nats_consumer_.+;",
                         "sourceLabels": [
@@ -8844,6 +8855,17 @@
                         "replacement": "kept",
                         "sourceLabels": [
                           "__name__",
+                          "consumer_name"
+                        ],
+                        "targetLabel": "__tmp_kept_consumer"
+                      },
+                      {
+                        "action": "replace",
+                        "regex": "(?:nats_consumer_num_pending|nats_consumer_num_ack_pending);ENVOY_CI_EVENTS;dispatch-ci-delivery",
+                        "replacement": "kept",
+                        "sourceLabels": [
+                          "__name__",
+                          "stream_name",
                           "consumer_name"
                         ],
                         "targetLabel": "__tmp_kept_consumer"
@@ -11209,6 +11231,17 @@
                         "replacement": "kept",
                         "sourceLabels": [
                           "__name__",
+                          "consumer_name"
+                        ],
+                        "targetLabel": "__tmp_kept_consumer"
+                      },
+                      {
+                        "action": "replace",
+                        "regex": "(?:nats_consumer_num_pending|nats_consumer_num_ack_pending);ENVOY_CI_EVENTS;dispatch-ci-delivery",
+                        "replacement": "kept",
+                        "sourceLabels": [
+                          "__name__",
+                          "stream_name",
                           "consumer_name"
                         ],
                         "targetLabel": "__tmp_kept_consumer"

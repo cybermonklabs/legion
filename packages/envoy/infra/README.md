@@ -271,7 +271,7 @@ named after `<n>` rather than after the hub's own name:
 | PriorityClass read `<n>-priority-class` (only with `priorityClassName`) | Reads the class. The chart, the tailnet hosts and the session listener wait on the read, so a missing class fails the preview rather than the rollout. |
 | Helm chart `<n>` (`kubernetes:helm.sh/v4:Chart`) | The bundled NATS chart, release `<n>`. It renders the protected StatefulSet `<n>` (see [The protected StatefulSet](#the-protected-statefulset)); the client Service `serviceName` on port 4222; the headless Service `<n>-headless`; the ConfigMap `<n>-config` with `nats.conf` and `auth.conf`; and the PodDisruptionBudget `<n>` with `maxUnavailable: 1`. It renders no nats-box Deployment or test Pod. |
 | NetworkPolicy `<n>` | An Ingress policy on the hub pods: TCP 4222 from every pod of each `clientNamespaces` namespace, with `tailnet` from the tailnet hosts, which forward the tailnet's 4222, and with a session listener from the listener's pod; TCP 6222, the route port, from the hub pods alone; TCP 8222, monitoring, from each `monitorNamespaces` namespace, and from none without one; TCP 7777, the exporter, from each `metricsNamespaces` namespace. |
-| PodMonitoring `<n>` (`monitoring.googleapis.com/v1`) | Google Managed Prometheus scrapes each hub pod's exporter on its port `prom-metrics` every 30 seconds, and keeps no `nats_consumer_*` series but those of the consumer `ossv-find-builder`, without their `consumer_desc` ([Metrics and alerts](#metrics-and-alerts)). |
+| PodMonitoring `<n>` (`monitoring.googleapis.com/v1`) | Google Managed Prometheus scrapes each hub pod's exporter on `prom-metrics` every 30 seconds. It keeps the `ossv-find-builder` series and the two pending counts of `dispatch-ci-delivery`, without `consumer_desc` ([Metrics and alerts](#metrics-and-alerts)). |
 | Secret `<n>-tailnet-authkey` (only with `tailnetAuthKey`) | `tailnetAuthKey`, under the key `TS_AUTHKEY`. |
 | ConfigMap `<n>-tailnet` (only with `tailnet`) | The tailnet hosts' serve config, `serve.json`: the Service's port 4222 forwarded as TCP to `<serviceName>.<namespace>.svc.cluster.local:4222`, and its port 9020 to the session listener's own Service, `<n>-listener.<namespace>.svc.cluster.local:9020`. |
 | ServiceAccount `<n>-tailnet` (only with `tailnet`) | The tailnet hosts' account. It mounts no token because no container calls the Kubernetes API. With `tailnetIdentity` it carries `iam.gke.io/gcp-service-account: <googleServiceAccount>`. |
@@ -909,10 +909,10 @@ serves one series per stream for each server holding a copy of it, labelled with
 the stream's names; it has no metric of whether a copy is current. An alert on a stream with fewer
 than three current copies therefore counts the servers whose copy's `nats_stream_last_seq` equals
 the stream's highest; a KV bucket is the stream `KV_<bucket>`, so the same query covers it. The
-PodMonitoring drops every series named `nats_consumer_*`, each of which names a JetStream consumer,
-but those of the OSS Verify find-index runner's consumer, `ossv-find-builder`, whose name carries
-no project's text and which it keeps without their `consumer_desc`, so no other consumer's series
-reaches Managed Prometheus; `-jsz=streams` would serve none of them, but no
+PodMonitoring keeps the `nats_consumer_*` series of the OSS Verify find-index runner's consumer,
+`ossv-find-builder`, and the pending and unacknowledged counts of `dispatch-ci-delivery` on
+`ENVOY_CI_EVENTS`. It removes `consumer_desc` and drops other consumer series before storage.
+`-jsz=streams` would serve no consumer series, but no
 `nats_stream_limit_bytes` or `nats_stream_limit_messages` either.
 [Metrics and alerts](docs/nats-hub.md#metrics-and-alerts) in `docs/nats-hub.md` gives the metric
 names, their labels and the PromQL. A pod that is down, a hub pod (container `nats`), a tailnet
@@ -5075,14 +5075,18 @@ id, and counted in no CI series. GitHub does not send a failed delivery again by
 a delivery is lost unless someone asks GitHub for it.
 
 `dispatch-ci-delivery` is Dispatch's CI intake's durable on `ENVOY_CI_EVENTS`. Dispatch binds it
-by name and never creates, changes or reads its configuration, so `topology apply` makes it in
-both consumer-name modes:
+by name and never creates, changes or reads its configuration, so `topology apply` in the fixed
+consumer-name mode makes it (the fresh mode makes no durable, below):
 
 - filter subjects `notifications.ci.*.*.workflow_run` and `notifications.ci.*.*.workflow_job`, so
   a `check_run` copy never reaches it;
 - explicit acknowledgement, a 2-minute ack wait and no redelivery limit;
 - one delivery awaiting acknowledgement at a time (`max_ack_pending` 1);
-- deliver policy `new`, so on a stream that already holds deliveries it starts at the next one;
+- deliver policy `new`, so it starts at the stream's next delivery after the apply that makes it,
+  not when Dispatch's intake is switched on. From then it holds every `workflow_run` and
+  `workflow_job` delivery the stream keeps, up to the stream's 72-hour age, while no Dispatch reads
+  it, and an intake switched on later reads that backlog first, one delivery at a time, before
+  newer deliveries;
 - no inactive threshold, so it waits while no Dispatch reads it. The stream's age removes what it
   holds at limits retention, and an acknowledgement removes nothing.
 
@@ -5112,7 +5116,8 @@ The only keys it skips are the metadata keys that start `_nats.`, which the serv
 `check` sends no create, update or delete and prints one line per difference, naming the key by its JSON name (`max_bytes`, `allow_msg_ttl`, `metadata.<key>`).
 A source, mirror, republish or subject transform is a difference, and so is a key that `check` has no rule for.
 
-`apply` prints one line per item it creates and per key it changes.
+`apply` prints one line per item it creates and per key it changes, then one line per durable it
+leaves owed in the fresh mode (below).
 It moves each differing key to its declared value, or to the server's default where the table declares none, and keeps every other key as the hub holds it.
 It changes nothing when the hub matches the table and never deletes a store or consumer.
 It refuses to lower a byte limit, message limit, bucket history, age, replica count or a consumer's limit of unacknowledged deliveries.
@@ -5122,15 +5127,32 @@ It prints each refusal on its own line and exits 1.
 
 Both commands read `ENVOY_CONSUMER_NAMES` once.
 Unset or `fixed` selects fixed names: `apply` creates each declared durable when absent.
-With `fresh`, Dispatch creates `dispatch-ci-revisions` under a fresh name and records that
-selection, and the topology command does not create it.
-The topology command still creates `dispatch-ci-delivery` in that mode, because Dispatch binds it
-by its fixed name.
-`check` still compares an existing fixed-name durable.
-When `dispatch-ci-revisions` is absent, `check` prints one line saying it is owed to its
-fresh-mode creator, Dispatch, without counting it as a difference. An absent
-`dispatch-ci-delivery` is a difference in both modes.
-Publication must wait for Dispatch's revisions durable in this mode.
+With `fresh`, `apply` creates no durable.
+It cannot tell a name the hub never held from one whose consumer was deleted, and the fresh mode
+never creates a name twice: a deleted consumer's late state write can fail the new create or hand
+the new consumer the old one's state (`consumernames`).
+It still updates an existing durable in place, and `check` compares it as in the fixed mode.
+For each absent durable, `apply` prints one line saying whom it is owed to, sends no create, and
+still exits 0, so the rest of the table is provisioned:
+
+- `dispatch-ci-revisions` is owed to its fresh-mode creator, Dispatch, which creates it under a
+  fresh name and records that selection. `check` prints the same line without counting it as a
+  difference. Publication must wait for Dispatch's revisions durable in this mode.
+- `dispatch-ci-delivery` is owed to the hub's operator, because Dispatch binds it by its fixed name
+  and nothing creates it in this mode. `check` reports it missing, a difference, in both modes, and
+  exits 1: nothing reads the CI events for Dispatch, so the intake's coverage is unknown, not
+  complete.
+
+The safe path is a fixed-mode `apply`, with `ENVOY_CONSUMER_NAMES` unset or `fixed`, before the
+hub's consumer creators move to fresh names: it creates `dispatch-ci-delivery` once, and each
+fresh-mode `apply` after keeps it.
+
+Do not run a fixed-mode `apply` on a hub whose creators already run fresh names: it would also
+create `dispatch-ci-revisions` under its retired fixed name, which no reader binds, and the
+revisions stream's interest retention would keep every revision for it until the stream is full.
+No command of this release creates `dispatch-ci-delivery` again on such a hub: Dispatch's CI intake
+binds no fresh name.
+
 Any other setting value is a usage error.
 A value containing an nkey seed is refused without printing the value.
 
@@ -5139,7 +5161,7 @@ On an authorization refusal, the command logs the refusal and its time.
 With a positive wait, it retries every 10 seconds until admission or the wait expires.
 At the bound it exits with the last refusal.
 Any other connection error ends the command immediately, and cancellation ends an admission wait.
-Exit `0` means apply succeeded or check found no difference.
+Exit `0` means apply succeeded, a durable it leaves owed included, or check found no difference.
 Exit `1` means drift, a refused change, a failed request or failed admission.
 Exit `2` means a usage error, including both credential flags, neither credential flag or an
 invalid consumer-name mode.
@@ -6503,9 +6525,9 @@ on every Legion daemon's state lane); the pull and acknowledgements of the CI in
 `dispatch-ci-delivery` on `ENVOY_CI_EVENTS`
 (`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery` and
 `$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`), with no create, info or delete of it, which
-the topology service makes; the key-value calls for `envoy_webhook_redelivery`; publication of
-every session's agent-stream control subject; subscription to the CI intake's inbox prefix
-`_INBOX_envoy._dispatch_ci.>` (`natsgrant.DispatchCIInbox`), so a pulled GitHub body reaches no
+the topology service's fixed-mode apply makes; the key-value calls for `envoy_webhook_redelivery`;
+publication of every session's agent-stream control subject; subscription to the CI intake's inbox
+prefix `_INBOX_envoy._dispatch_ci.>` (`natsgrant.DispatchCIInbox`), so a pulled GitHub body reaches no
 user that subscribes `_INBOX.>`, the host user a host's sessions share among them; subscription to
 every session's agent-stream frames; and publication and subscription on `dispatch.rooms.>` for
 document-room
@@ -6729,11 +6751,12 @@ either entry, as an entry of an unknown kind.
 `natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
 checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
 below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS`. Its lists are built from that
-table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It
-publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
-`$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
-by the stream's exact name; and for each declared consumer,
+`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS` with its durable
+`dispatch-ci-delivery`. Its lists are built from that table (`topology.Declared()`), so a store
+reaches the grant only through a row of the table. It publishes `$JS.API.INFO`; for each declared
+stream, a bucket's `KV_<bucket>` included, `$JS.API.STREAM.INFO.<name>`,
+`$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>` by the stream's exact name; and
+for each declared consumer,
 `$JS.API.CONSUMER.INFO.<stream>.<durable>`, `$JS.API.CONSUMER.CREATE.<stream>.<durable>` and
 `$JS.API.CONSUMER.CREATE.<stream>.<durable>.>`, the last because nats.go sends the create of a
 consumer with one filter subject on the subject that ends in that filter. It subscribes its own
@@ -6743,16 +6766,19 @@ wildcard over a stream or a consumer and nothing of `ENVOY_NOTIFICATIONS`, and i
 no acknowledgement, no delete of a stream or a consumer, no stored-message get and no direct get.
 What its names do not hold back: a stream create or update carries a configuration of the caller's
 choosing, whose source or republish can read any stream of the account (`released`, above), and a
-consumer create carries one too, so while `dispatch-ci-revisions` is absent a holder can create it
-as a push consumer that delivers each revision to a subject of its choosing. NATS checks no
+consumer create carries one too, so while `dispatch-ci-revisions` or `dispatch-ci-delivery` is
+absent a holder can create it as a push consumer that delivers each message of its stream that a
+filter the holder names admits to a subject of its choosing, and since the create subject also
+updates a durable that exists, it can bring that absence about. An absent `dispatch-ci-delivery`
+stays absent in the fresh consumer-name mode, where `apply` creates no durable. NATS checks no
 request's body, so only the provisioning Job's service account holds the kind, and its token
 reaches no serving process; on a hub with no auth callout the same reach is a static user's
 long-lived seed, whose permissions are a copy of `natsgrant.Topology()`. As every grant that holds
 a JetStream API request, it can have the server publish a JetStream answer on a reply subject of
-its choosing (`released`, above). The table holds every project's revisions, so the grant cannot
-be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
-one with a machine id or with `-` at its start, naming the entry. A broker older than this release
-refuses to start on a `topology` entry, as an entry of an unknown kind.
+its choosing (`released`, above). The table holds every project's revisions and CI deliveries, so
+the grant cannot be held to projects: a `topology` entry takes no machine id and `*` alone, and the
+broker refuses one with a machine id or with `-` at its start, naming the entry. A broker older
+than this release refuses to start on a `topology` entry, as an entry of an unknown kind.
 
 **The operator's clocks.** Every `envoy-infra hold` command signs the row it writes with its own
 machine's clock, and the broker refuses a row signed more than five minutes

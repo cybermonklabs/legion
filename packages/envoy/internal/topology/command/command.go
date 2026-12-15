@@ -28,22 +28,25 @@ import (
 // usageText is the help of the command named name, with "<name>" in place of the name.
 const usageText = `usage: <name> apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        <name> check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
-  apply makes missing stores and their declared consumers, in fresh consumer-name mode only those
-    a reader binds by a fixed name, and updates toward the declared settings without deleting
-    anything or lowering a limit.
+  apply makes missing stores and, in fixed consumer-name mode, their declared consumers, and
+    updates toward the declared settings without deleting anything or lowering a limit. In fresh
+    mode it makes no consumer and prints each missing one as owed: to Dispatch, or to the hub's
+    operator for one a reader binds by a fixed name.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key. A missing consumer that Dispatch makes in fresh mode is reported as owed to Dispatch,
-    not as a difference.
+    not as a difference; a missing one a reader binds by a fixed name is a difference in both
+    modes.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. Exactly one credential file is required.
   --admit-wait defaults to 0. Authorization refusals are logged with the time and retried every
     10 seconds until this duration passes. Any other connection error ends the command at once.
   --help prints this help.
-  ENVOY_CONSUMER_NAMES: unset or fixed makes every declared consumer; fresh leaves the creation
-    of the ones Dispatch names freshly to Dispatch. Any other value is a usage error.
-  Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
+  ENVOY_CONSUMER_NAMES: unset or fixed makes every declared consumer; fresh makes none. Any other
+    value is a usage error.
+  Exit codes: 0 applied, owed consumers included, or no differences; 1 a difference, refusal or
+    failed request; 2 usage.
 `
 
 // admissionInterval is the fixed wait between authorization refusals, not a reconnect backoff.
@@ -127,9 +130,12 @@ func Command(ctx context.Context, name string, args []string, stdout, stderr io.
 	}
 	defer conn.Close()
 	if word == "apply" {
-		changes, err := reconcile.Apply(work, conn, topology.Declared(), names)
+		changes, owed, err := reconcile.Apply(work, conn, topology.Declared(), names)
 		for _, change := range changes {
 			fmt.Fprintln(stdout, change.String())
+		}
+		for _, consumer := range owed {
+			fmt.Fprintln(stdout, consumer.String())
 		}
 		if err != nil {
 			printErrors(stderr, program, requestError(work, err))

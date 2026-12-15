@@ -451,12 +451,13 @@ func TestClusteredNatsHubNetworkPolicyWithoutMonitorsOrTailnet(t *testing.T) {
 
 // Google Managed Prometheus scrapes the exporter of each hub pod: the PodMonitoring selects the
 // hub pods by the chart's selector labels, scrapes the exporter's named port every 30 s, and its
-// metricRelabeling is exactly three rules, in order: a replace that marks each series of the OSS
-// Verify find-index runner's one consumer, ossv-find-builder, with __tmp_kept_consumer, a drop of
-// each consumer series without that mark, and a labeldrop of the mark and consumer_desc.
-// TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAlone applies them to
-// written series and TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender to what
-// the exporter serves.
+// metricRelabeling is exactly four rules, in order: a replace that marks each series of the OSS
+// Verify find-index runner's one consumer, ossv-find-builder, with __tmp_kept_consumer, a replace
+// that marks the pending and acknowledgement-pending series of Dispatch's CI intake's durable,
+// dispatch-ci-delivery, on ENVOY_CI_EVENTS alone, a drop of each consumer series without that
+// mark, and a labeldrop of the mark and consumer_desc.
+// TestTheHubsScrapeKeepsTheAlertedConsumersSeriesAlone applies them to written series and
+// TestTheHubsScrapeKeepsTheAlertedConsumersSeriesAloneOnEveryRender to what the exporter serves.
 func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())
@@ -474,6 +475,11 @@ func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 					map[string]any{
 						"action": "replace", "sourceLabels": []any{"__name__", "consumer_name"},
 						"regex":       "nats_consumer_[^;]+;ossv-find-builder",
+						"targetLabel": "__tmp_kept_consumer", "replacement": "kept",
+					},
+					map[string]any{
+						"action": "replace", "sourceLabels": []any{"__name__", "stream_name", "consumer_name"},
+						"regex":       "(?:nats_consumer_num_pending|nats_consumer_num_ack_pending);ENVOY_CI_EVENTS;dispatch-ci-delivery",
 						"targetLabel": "__tmp_kept_consumer", "replacement": "kept",
 					},
 					map[string]any{

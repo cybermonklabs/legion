@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -215,9 +216,11 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 // clusteredHubMetricRelabeling is the metricRelabeling of the hub's PodMonitoring, on its one
 // endpoint, the exporter's port.
 //
-// The scrape keeps the consumer series of the OSS Verify find-index runner's one durable
-// (natsgrant.OSSVFindDurable), whose nats_consumer_num_pending and nats_consumer_num_ack_pending
-// an alert reads, and drops every other consumer series. The exporter runs the chart's -jsz=all,
+// The scrape keeps the consumer series of two durables, whose nats_consumer_num_pending and
+// nats_consumer_num_ack_pending an alert reads, and drops every other consumer series: each series
+// of the OSS Verify find-index runner's one durable (natsgrant.OSSVFindDurable), and those two
+// series alone of Dispatch's CI intake's durable (topology.DispatchCIDeliveryDurable) on the CI
+// events stream (topology.CIEventsStream). The exporter runs the chart's -jsz=all,
 // which serves a series of each JetStream consumer labelled with its consumer_name and
 // consumer_desc (prometheus-nats-exporter 0.20.2, collector/jsz.go:111-115, :430-431), either of
 // which can hold a private project's text, and Managed Prometheus would keep each one for every
@@ -227,22 +230,32 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 // nats_stream_limit_messages either (:540-543), the divisor of a stream's byte-limit alert.
 //
 // A rule's regex is RE2, which has no negative lookahead, so no one drop can name every consumer
-// but one, and the metricRelabeling is three rules, applied in order, each matching the values of
-// its source labels, joined by the default separator ";", with its regex anchored at both ends
-// (Google's Prometheus fork, v2.53.5-gmp.7, model/relabel/relabel.go:34, :173-175, :232-251):
-//   - The replace sets __tmp_kept_consumer to "kept" on each series whose name and consumer_name
-//     match nats_consumer_[^;]+;ossv-find-builder (:270-285), the name quoted from
+// but the kept ones, and the metricRelabeling is four rules, applied in order, each matching the
+// values of its source labels, joined by the default separator ";", with its regex anchored at
+// both ends (Google's Prometheus fork, v2.53.5-gmp.7, model/relabel/relabel.go:34, :173-175,
+// :232-251):
+//   - The first replace sets __tmp_kept_consumer to "kept" on each series whose name and
+//     consumer_name match nats_consumer_[^;]+;ossv-find-builder (:270-285), the name quoted from
 //     natsgrant.OSSVFindDurable, so it has one source. It marks a consumer_name that is the
 //     durable's whole, and none that only begins or ends with it. The name's part takes no ";", as
 //     no metric name holds one: nats-server takes a ";" in a consumer name
 //     (server/jetstream.go:2879-2884), so nats_consumer_.+ would also mark a consumer named
 //     <anything>;ossv-find-builder.
+//   - The second replace sets the same mark on each series whose name, stream_name and
+//     consumer_name match
+//     (?:nats_consumer_num_pending|nats_consumer_num_ack_pending);ENVOY_CI_EVENTS;dispatch-ci-delivery,
+//     the names quoted from topology.CIEventsStream and topology.DispatchCIDeliveryDurable. Neither
+//     name holds a ";", so the joined values match only where the stream's whole name and the
+//     consumer's whole name are those two: a durable of that name on another stream, where any
+//     holder of a consumer create on that stream can make one, is not marked. Its other series are
+//     not marked either, so only the two counts the alert reads reach Managed Prometheus. A replace
+//     that does not match changes nothing, so it leaves the first replace's mark as it was.
 //   - The drop removes each series whose name and __tmp_kept_consumer match nats_consumer_.+;
 //     (:254-257), each consumer series without the mark, an absent label's value being empty
 //     (:249).
 //   - The labeldrop removes the mark, and consumer_desc from each kept series (:302-307): a
 //     description is the one free-text label left on a kept series, which the creator of a
-//     consumer of that name chooses, so no kept series carries text the durable's name does not.
+//     consumer of that name chooses, so no kept series carries text its durable's name does not.
 //     Only nats_consumer_ series carry consumer_desc (collector/jsz.go:111-115), and the drop
 //     removed every other one, so it leaves every other series as the exporter served it.
 //
@@ -255,11 +268,20 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 // Config.Validate, :153-161). clusteredhub_relabel_test.go applies the rules to written series,
 // and clusteredhub_exporter_live_test.go to what the exporter serves.
 func clusteredHubMetricRelabeling() pulumi.Array {
+	ciDelivery := "(?:nats_consumer_num_pending|nats_consumer_num_ack_pending);" +
+		regexp.QuoteMeta(topology.CIEventsStream) + ";" + regexp.QuoteMeta(topology.DispatchCIDeliveryDurable)
 	return pulumi.Array{
 		pulumi.Map{
 			"action":       pulumi.String("replace"),
 			"sourceLabels": pulumi.StringArray{pulumi.String("__name__"), pulumi.String("consumer_name")},
 			"regex":        pulumi.String("nats_consumer_[^;]+;" + regexp.QuoteMeta(natsgrant.OSSVFindDurable)),
+			"targetLabel":  pulumi.String(clusteredHubKeptConsumerMark),
+			"replacement":  pulumi.String("kept"),
+		},
+		pulumi.Map{
+			"action":       pulumi.String("replace"),
+			"sourceLabels": pulumi.StringArray{pulumi.String("__name__"), pulumi.String("stream_name"), pulumi.String("consumer_name")},
+			"regex":        pulumi.String(ciDelivery),
 			"targetLabel":  pulumi.String(clusteredHubKeptConsumerMark),
 			"replacement":  pulumi.String("kept"),
 		},

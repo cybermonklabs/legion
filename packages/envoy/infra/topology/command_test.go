@@ -97,8 +97,9 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
 		seedFile:     writeFile(t, t.TempDir(), "topology.seed", seed)}
 	if prepare {
-		_, err = reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)
+		_, owed, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)
 		require.NoError(t, err)
+		require.Empty(t, owed)
 		h.settle(t, reconcile.FixedNames)
 	}
 	process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary,
@@ -108,15 +109,14 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 	return h
 }
 
-// settle waits for each declared stream's copies and the copies of each durable the mode makes:
-// every declared durable in fixed mode, and in fresh mode the ones a reader binds by their fixed
-// name (topology.Consumer.FixedName).
+// settle waits for each declared stream's copies and, in fixed mode, each declared durable's
+// copies: a fresh-mode apply makes no durable.
 func (h *commandHub) settle(t *testing.T, mode reconcile.ConsumerNames) {
 	t.Helper()
 	for _, store := range topology.Declared() {
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
-		for _, consumer := range store.Consumers {
-			if mode == reconcile.FixedNames || consumer.FixedName {
+		if mode == reconcile.FixedNames {
+			for _, consumer := range store.Consumers {
 				testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumer.Config.Replicas)
 			}
 		}
@@ -550,29 +550,35 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 	}
 }
 
-// Fresh-mode Apply makes the five streams and, of the declared durables, only the CI durable its
-// reader binds by its fixed name, and Check owes the missing revisions durable to Dispatch. The
-// write watch catches a command that accidentally uses FixedNames for either word.
-func TestTopologyApplyMakesOnlyTheFixedNameDurableInTheFreshMode(t *testing.T) {
+// Fresh-mode Apply makes the five streams and no durable, exits 0 and prints each durable it left
+// missing as owed: the revisions durable to Dispatch, which makes it under a fresh name, and the CI
+// durable to the hub's operator, since the fresh mode creates no name twice and nothing else makes
+// it. Check owes the revisions durable to Dispatch and reports the CI durable missing, so it exits
+// 1. The write watch catches a command that accidentally uses FixedNames for either word.
+func TestTopologyApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fresh", &stdout, &stderr), stderr.String())
-	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", "made stream ENVOY_CI_EVENTS", "made consumer dispatch-ci-delivery on stream ENVOY_CI_EVENTS"}, lines(stdout.String()))
+	revisionsOwed := "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
+	deliveryOwed := reconcile.Owed{Stream: topology.CIEventsStream, Consumer: topology.DispatchCIDeliveryDurable, FixedName: true}.String()
+	require.True(t, strings.HasPrefix(deliveryOwed, "consumer dispatch-ci-delivery on stream ENVOY_CI_EVENTS is owed to the hub's operator: "), deliveryOwed)
+	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", "made stream ENVOY_CI_EVENTS", revisionsOwed, deliveryOwed}, lines(stdout.String()))
+	require.Empty(t, stderr.String())
 	h.settle(t, reconcile.FreshNames)
-	freshWrites := slices.DeleteFunc(madeWrites(), func(subject string) bool {
-		return strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+topology.CIRevisionsStream+".")
+	streamWrites := slices.DeleteFunc(madeWrites(), func(subject string) bool {
+		return strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE.")
 	})
-	require.ElementsMatch(t, freshWrites, watch.take(t))
-	_, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, nats.Context(testwait.Context(t)))
-	require.ErrorIs(t, err, nats.ErrConsumerNotFound)
-	for consumer := range h.admin.ConsumersInfo(topology.CIRevisionsStream, nats.Context(testwait.Context(t))) {
-		t.Errorf("fresh-mode Apply made consumer %s", consumer.Name)
+	require.ElementsMatch(t, streamWrites, watch.take(t))
+	for _, stream := range []string{topology.CIRevisionsStream, topology.CIEventsStream} {
+		for consumer := range h.admin.ConsumersInfo(stream, nats.Context(testwait.Context(t))) {
+			t.Errorf("fresh-mode Apply made consumer %s on %s", consumer.Name, stream)
+		}
 	}
 	stdout.Reset()
-	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fresh", &stdout, &stderr), stderr.String())
-	require.Equal(t, "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch\n", stdout.String())
+	require.Equal(t, 1, run(testwait.Context(t), h.args("check"), "fresh", &stdout, &stderr), stderr.String())
+	require.Equal(t, []string{"consumer dispatch-ci-delivery on stream ENVOY_CI_EVENTS is missing", revisionsOwed}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t))
 }

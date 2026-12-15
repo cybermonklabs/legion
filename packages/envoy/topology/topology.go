@@ -173,8 +173,11 @@ type Consumer struct {
 	// Source is where the consumer's settings come from.
 	Source string
 	// FixedName marks a consumer whose reader binds it by its declared name in every consumer-name
-	// mode and never makes it, so the topology makes it in the fresh mode too. A consumer without
-	// it is made by its reader under a fresh name in that mode.
+	// mode and never makes it. The topology makes it in the fixed mode alone: the fresh mode creates
+	// no name twice, and the topology cannot tell a name the hub never held from one whose consumer
+	// was deleted, so in that mode it leaves a missing one owed to the hub's operator, and its check
+	// reports it missing. A consumer without it is made by its reader under a fresh name in that
+	// mode.
 	FixedName bool
 }
 

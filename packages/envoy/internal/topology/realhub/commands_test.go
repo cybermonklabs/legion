@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -29,7 +30,10 @@ var madeLines = []string{
 	"made consumer dispatch-ci-delivery on stream ENVOY_CI_EVENTS",
 }
 
-const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
+const (
+	owedLine    = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
+	missingLine = "consumer dispatch-ci-delivery on stream ENVOY_CI_EVENTS is missing"
+)
 
 func TestTopologyCommandsOnARealHub(t *testing.T) {
 	// Not parallel: the ordered cases share cluster state and assert 60–75 s and 40 s admission bounds.
@@ -82,10 +86,12 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			t.Fatal("seeded apply failed")
 		}
 		t.Run("step_09_refuse_other_stream_update", func(t *testing.T) {
+			// The hub's notification stream takes bus's subjects, which leave the CI lane to
+			// ENVOY_CI_EVENTS: nats-server refuses a stream whose subjects overlap another stream's.
 			admin := h.open(t, user("admin"))
 			var stream nats.StreamInfo
 			admin.api(t, jsAPI+"STREAM.CREATE."+bus.Stream, nats.StreamConfig{
-				Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, Replicas: 3,
+				Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3,
 			}, &stream)
 			stream.Config.MaxMsgs = 1
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+bus.Stream, stream.Config)
@@ -94,10 +100,11 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	t.Run("step_11_fresh_names_and_invalid_mode", func(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
+		deliveryOwed := reconcile.Owed{Stream: topology.CIEventsStream, Consumer: topology.DispatchCIDeliveryDurable, FixedName: true}.String()
 		h.topology(t, "apply", service("topology"), "fresh").want(t, 0,
-			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5], madeLines[6])
+			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5], owedLine, deliveryOwed)
 		h.settle(t, false)
-		h.topology(t, "check", service("topology"), "fresh").want(t, 0, owedLine)
+		h.topology(t, "check", service("topology"), "fresh").want(t, 1, missingLine, owedLine)
 		require.Empty(t, h.consumerNames(t))
 		invalid := h.topology(t, "check", service("topology"), "Fresh")
 		invalid.want(t, 2)
@@ -336,7 +343,7 @@ func stepCIDelivery(t *testing.T, h *hub) {
 		}
 	}
 
-	reader, err := h.open(t, service("dispatch")).conn.JetStream(nats.MaxWait(time.Minute))
+	reader, err := h.openCIIntake(t).conn.JetStream(nats.MaxWait(time.Minute))
 	require.NoError(t, err)
 	sub, err := reader.PullSubscribe("", topology.DispatchCIDeliveryDurable,
 		nats.Bind(topology.CIEventsStream, topology.DispatchCIDeliveryDurable), nats.SkipConsumerLookup())
@@ -616,17 +623,17 @@ func (h *hub) awaitCount(t *testing.T, want uint64) {
 	})
 }
 
-// settle waits until each declared stream and Dispatch's CI durable, which an apply makes in both
-// consumer-name modes, hold settled copies, and the revisions durable too if withConsumer.
-func (h *hub) settle(t *testing.T, withConsumer bool) {
+// settle waits until each declared stream holds settled copies, and both declared durables too if
+// durables, as a fixed-mode apply makes them: a fresh-mode apply makes none.
+func (h *hub) settle(t *testing.T, durables bool) {
 	t.Helper()
 	js, err := h.open(t, user("admin")).conn.JetStream()
 	require.NoError(t, err)
 	for _, row := range topology.Declared() {
 		testnats.AwaitSettledStream(t, js, row.Name())
 	}
-	testnats.AwaitConsumerCopies(t, js, topology.CIEventsStream, topology.DispatchCIDeliveryDurable, 3)
-	if withConsumer {
+	if durables {
 		testnats.AwaitConsumerCopies(t, js, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, 3)
+		testnats.AwaitConsumerCopies(t, js, topology.CIEventsStream, topology.DispatchCIDeliveryDurable, 3)
 	}
 }

@@ -236,3 +236,67 @@ func TestTheCIDurablesDeclaredSettingsAreComparedAndNeverCut(t *testing.T) {
 	}
 	watch.requireNone(t, "an apply whose every difference is refused")
 }
+
+// In the fresh consumer-name mode Apply never makes Dispatch's CI durable: it cannot tell a name the
+// hub never held from one whose consumer was deleted, and the fresh mode creates no name twice. It
+// keeps the durable a fixed-mode apply made, updating a drifted setting in place. Once the durable
+// is deleted, alone or with its stream, the fresh-mode apply sends no create of it, returns no error
+// and returns the durable owed to the hub's operator, and Check reports it missing, a difference
+// rather than an owed consumer. The control is the fixed-mode apply, which makes it again.
+func TestTheFreshModeNeverMakesDispatchsCIDurableAgain(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	stores := []topology.Store{rowNamed(t, topology.CIEventsStream)}
+	h.applied(t, stores)
+	durable := reconcile.Change{Stream: topology.CIEventsStream, Consumer: topology.DispatchCIDeliveryDurable}
+	toOperator := []reconcile.Owed{{Stream: topology.CIEventsStream, Consumer: topology.DispatchCIDeliveryDurable, FixedName: true}}
+	missing := []reconcile.Difference{{Stream: topology.CIEventsStream, Consumer: topology.DispatchCIDeliveryDurable}}
+
+	watch := h.watchWrites(t)
+	if changes, owed, err := h.applyIn(t, stores, reconcile.FreshNames); len(changes) > 0 || len(owed) > 0 || err != nil {
+		t.Fatalf("the fresh-mode apply over the durable returned changes %v, owed %v and %v, want none", changes, owed, err)
+	}
+	watch.requireNone(t, "a fresh-mode apply over the durable a fixed-mode apply made")
+	h.updateConsumer(t, topology.CIEventsStream, topology.DispatchCIDeliveryDurable, func(c *nats.ConsumerConfig) {
+		c.InactiveThreshold = time.Hour
+	})
+	field := []changeKey{{topology.CIEventsStream, topology.DispatchCIDeliveryDurable, "inactive_threshold"}}
+	if changes, owed, err := h.applyIn(t, stores, reconcile.FreshNames); !slices.Equal(changeKeys(changes), field) || len(owed) > 0 || err != nil {
+		t.Fatalf("the fresh-mode apply over a drifted durable returned changes %v, owed %v and %v, want the one update %v", changes, owed, err, field)
+	}
+
+	if err := h.admin.DeleteConsumer(topology.CIEventsStream, topology.DispatchCIDeliveryDurable, nats.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("delete %s: %v", topology.DispatchCIDeliveryDurable, err)
+	}
+	// The durable's leader answered the delete once it applied the removal; Apply's read of the
+	// durable is answered from the meta leader's assignments, which may apply it later.
+	h.cluster.AwaitMetaApplied(t)
+	watch = h.watchWrites(t)
+	changes, owed, err := h.applyIn(t, stores, reconcile.FreshNames)
+	if len(changes) > 0 || !slices.Equal(owed, toOperator) || err != nil {
+		t.Fatalf("the fresh-mode apply after the durable's delete returned changes %v, owed %v and %v, want no change and owed %v", changes, owed, err, toOperator)
+	}
+	watch.requireNone(t, "a fresh-mode apply after the durable's delete")
+	if differences, owed := h.checkIn(t, stores, reconcile.FreshNames); !slices.Equal(differences, missing) || len(owed) > 0 {
+		t.Fatalf("fresh-mode Check after the durable's delete returned differences %v and owed %v, want %v and nothing owed", differences, owed, missing)
+	}
+
+	if err := h.admin.DeleteStream(topology.CIEventsStream); err != nil {
+		t.Fatalf("delete %s: %v", topology.CIEventsStream, err)
+	}
+	changes, owed, err = h.applyIn(t, stores, reconcile.FreshNames)
+	if !slices.Equal(changes, []reconcile.Change{{Stream: topology.CIEventsStream}}) || !slices.Equal(owed, toOperator) || err != nil {
+		t.Fatalf("the fresh-mode apply after the stream's delete returned changes %v, owed %v and %v, want the stream alone and owed %v", changes, owed, err, toOperator)
+	}
+	h.settle(t, withoutConsumers(stores))
+	if consumers := h.consumersOn(t, topology.CIEventsStream); len(consumers) > 0 {
+		t.Fatalf("after the fresh-mode apply the stream made again holds the consumers %v, want none", consumers)
+	}
+	if differences, owed := h.checkIn(t, stores, reconcile.FreshNames); !slices.Equal(differences, missing) || len(owed) > 0 {
+		t.Fatalf("fresh-mode Check after the stream's delete returned differences %v and owed %v, want %v and nothing owed", differences, owed, missing)
+	}
+
+	if changes := h.applied(t, stores); !slices.Equal(changes, []reconcile.Change{durable}) {
+		t.Fatalf("control: the fixed-mode apply made %v, want the durable %v", changes, durable)
+	}
+}

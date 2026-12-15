@@ -71,19 +71,35 @@ func showField(field string) string {
 	return field
 }
 
-// Owed is a declared consumer the hub lacks that Check counts as no difference: in the fresh
-// consumer-name mode (FreshNames) its creator makes it, under a fresh name, and Apply never does.
-// Dispatch is the creator of every declared consumer but one its reader binds by its fixed name
-// (topology.Consumer.FixedName), which Apply makes in both modes and is never owed.
+// Owed is a declared consumer the hub lacks that the topology leaves to another creator in the
+// fresh consumer-name mode (FreshNames), where Apply makes no consumer: Dispatch owes each, which
+// it makes under a fresh name, but one its reader binds by its fixed name
+// (topology.Consumer.FixedName), which the hub's operator owes. Apply returns each one it found
+// missing. Check counts one Dispatch owes as no difference, and reports one the operator owes
+// missing, a difference, as nothing makes it.
 type Owed struct {
 	// Stream is the stream's name.
 	Stream string
 	// Consumer is the consumer's declared name.
 	Consumer string
+	// FixedName marks a consumer its reader binds by its fixed name, which the hub's operator owes
+	// rather than Dispatch.
+	FixedName bool
 }
 
-// String is the line that names the consumer and the creator it is owed to.
+// fixedNameOwed is what the hub's operator does for a fixed-name consumer the fresh mode leaves
+// missing. A fixed-mode apply on a hub whose creators run fresh names would also make Dispatch's
+// revisions durable under its retired fixed name, which no reader binds.
+const fixedNameOwed = "its reader binds it by this name, which the fresh consumer-name mode never creates; " +
+	"a fixed-mode apply makes it before the hub's consumer creators move to fresh names, and never after " +
+	`(packages/envoy/infra/README.md, "envoy-infra topology")`
+
+// String is the line that names the consumer and the creator it is owed to, with the operator's
+// step for one the operator owes.
 func (o Owed) String() string {
+	if o.FixedName {
+		return named(o.Stream, o.Consumer) + " is owed to the hub's operator: " + fixedNameOwed
+	}
 	return named(o.Stream, o.Consumer) + " is owed to its fresh-mode creator, Dispatch"
 }
 
@@ -103,13 +119,14 @@ func (o Owed) String() string {
 // In the fresh consumer-name mode (FreshNames) it compares a declared consumer the hub holds under
 // its declared name exactly as in the fixed mode, and returns each declared consumer the hub lacks,
 // also where it lacks the consumer's stream, as Owed to its fresh-mode creator, which makes it
-// under a fresh name, and not as a difference; a fixed-name consumer the hub lacks is a difference
-// in both modes. In the fixed mode (FixedNames) nothing is owed.
+// under a fresh name, and not as a difference; a fixed-name consumer the hub lacks, which nothing
+// makes in that mode, is a difference in both modes. In the fixed mode (FixedNames) nothing is
+// owed.
 func Check(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Difference, []Owed, error) {
 	var differences []Difference
 	var owed []Owed
 	lacks := func(stream string, consumer topology.Consumer) {
-		if !names.makes(consumer) {
+		if names == FreshNames && !consumer.FixedName {
 			owed = append(owed, Owed{Stream: stream, Consumer: consumer.Config.Durable})
 			return
 		}
