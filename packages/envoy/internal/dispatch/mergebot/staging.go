@@ -263,6 +263,7 @@ func (b *Bot) stagingChangesWorkflows(ctx context.Context, s Staging, cache *cau
 	if cache.changes == nil {
 		cache.changes = map[headKey]MemberChange{}
 	}
+	isWorkflow := func(path string) bool { return strings.HasPrefix(path, workflowsPath) }
 	for _, m := range s.Members {
 		head := headKey{m.Number, m.Head}
 		change, held := cache.changes[head]
@@ -275,7 +276,7 @@ func (b *Bot) stagingChangesWorkflows(ctx context.Context, s Staging, cache *cau
 			}
 			cache.changes[head] = change
 		}
-		if change.Truncated || slices.ContainsFunc(slices.Concat(change.Files, change.Removed), func(path string) bool { return strings.HasPrefix(path, workflowsPath) }) {
+		if change.Truncated || slices.ContainsFunc(change.Files, isWorkflow) || slices.ContainsFunc(change.Removed, isWorkflow) {
 			return true
 		}
 	}
