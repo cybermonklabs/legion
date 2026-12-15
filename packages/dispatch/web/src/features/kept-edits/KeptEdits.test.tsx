@@ -323,16 +323,18 @@ test("a document's connection dot links to its kept rows, and its read-only noti
   readOnly.view.unmount();
 });
 
-test("keptGroups keeps every row of a removed or deleted document, and nothing a refused read said nothing of", () => {
-  const row = (overrides: Partial<{ deletes: number; parked: boolean }>) => ({
+test("keptGroups keeps every row of a removed or deleted document, and of a read that said nothing only the signed-in login's own", () => {
+  const row = (
+    overrides: Partial<{ deletes: number; parked: boolean; login: string; seq: number }>
+  ) => ({
     at: 1,
     clientId: 1,
     deletes: overrides.deletes,
     document: undefined,
-    key: ["\u0001doc", 1, 1] as [string, number, number],
-    login: undefined,
+    key: ["\u0001doc", 1, overrides.seq ?? 1] as [string, number, number],
+    login: overrides.login,
     parked: overrides.parked ?? false,
-    seq: 1,
+    seq: overrides.seq ?? 1,
     update: new Uint8Array(),
   });
   const rows = [row({ deletes: 0 }), row({ parked: true }), row({ deletes: 2 })];
@@ -351,4 +353,48 @@ test("keptGroups keeps every row of a removed or deleted document, and nothing a
     ["parked", 1],
     ["read-only", 1],
   ]);
+
+  // A row that names a login is the signed-in person's own typing (the store shows no other
+  // login's): it shows whatever the read answered. A row that names none waits for a read that
+  // succeeds or answers 410.
+  const own = row({ login: "alice", seq: 2 });
+  expect(
+    keptGroups([...rows, own], { kind: "unknown" }, false).map((group) => [
+      group.reason,
+      group.rows.map((each) => each.seq),
+    ])
+  ).toEqual([["unread", [2]]]);
+});
+
+// The signed-in person's own typing shows to them whatever the read of its document answers: a
+// refused read, here a token that no longer covers the document's project, still shows alice's
+// row. A row that names no login, which a tab of v36.7.0 wrote, waits for a read that succeeds or
+// answers 410, and stays hidden, and stored.
+test("a refused read of the document still shows the signed-in person's own rows, and hides a row that names no login", async () => {
+  const artifactId = documentId();
+  await save(artifactId, alice, [" alice typed"]);
+  await savedOldFormChanges(artifactId, serverWith("shared", 100), (browser) =>
+    typeInto(browser, " an old tab typed")
+  );
+  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(403, { code: "PROJECT_SCOPE", error: "this token does not cover project CORE" })
+  );
+
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />);
+
+    const panel = await screen.findByTestId("kept-edits");
+    expect(
+      within(panel).getByRole("heading", {
+        name: "Saved edits of a document this page could not read",
+      })
+    ).not.toBeNull();
+    await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1));
+    expect(panel.textContent).toContain("“ alice typed”");
+    expect(panel.textContent).not.toContain("an old tab typed");
+    const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+    expect(held?.rows).toHaveLength(2);
+  } finally {
+    getArtifactText.mockRestore();
+  }
 });

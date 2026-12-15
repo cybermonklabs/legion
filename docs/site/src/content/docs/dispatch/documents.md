@@ -125,8 +125,9 @@ the edits do not name it. Each entry shows when the edits were saved and their t
 and is the only way an entry goes. Signing in or out removes none. A document whose page you have
 open shows the same line beside its connection.
 
-Edits saved while you were signed in show only to you. Edits saved by an older version of
-Dispatch name no person, so they show to whoever signs in on that browser.
+Edits saved while you were signed in show only to you, also when Dispatch does not let you read
+their document. Edits saved by an older version of Dispatch name no person, so they show to whoever
+signs in on that browser, once that person can read the document, or the document is gone.
 
 ## Comments in the margin
 
