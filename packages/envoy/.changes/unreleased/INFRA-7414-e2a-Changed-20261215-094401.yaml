@@ -5,11 +5,16 @@ body: |-
   broadcasts, asks, the Inbox and its counts and writes, the caller's threads, answers, reviews,
   marks and read states, block links and Define. A row of a project the caller does not see is
   left out of every page, total and count, and an id or key naming one answers as one nobody holds.
-  A row the caller sees leaves out the issues of a project it does not see that it names, and the
-  sessions it may not see that an event names. A caller that does not see every row is answered
-  `400 MESSAGE_INPUT` for a send to a session it may not see. `PUT /api/v1/me/issues/{key}/state`
-  answers `404 ISSUE_NOT_FOUND`, not 500, for a key no issue holds or an issue the caller does not
-  see. A deployment with no private project and no restricted member answers as before.
+  A row the caller sees leaves out the issues of a project it does not see that it names, its
+  children's subtree counts stop at such an issue, and the names an event holds of sessions and
+  roles it may not see are masked (and, for a restricted member, of persons). A priority an issue
+  takes from an issue the caller does not see reads as none in issue reads, lists and their
+  priority filter, the issue map, the Inbox and threads, the narrowing of Mark all read and of a
+  filtered dismissal, each issue write's answer and each issue event. A caller that does not see
+  every row is answered `400 MESSAGE_INPUT` for a send to a session it may not see.
+  `PUT /api/v1/me/issues/{key}/state` answers `404 ISSUE_NOT_FOUND`, not 500, for a key no issue
+  holds or an issue the caller does not see. A deployment with no private project and no
+  restricted member answers as before.
 time: 2026-12-15T09:44:01Z
 custom:
   Issue: INFRA-7414

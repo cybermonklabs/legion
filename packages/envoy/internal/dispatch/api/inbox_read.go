@@ -2,8 +2,8 @@ package api
 
 import (
 	"cmp"
-	"errors"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
