@@ -271,6 +271,9 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 		Grace:        programbound.Of(&workerShimGrace),
 		StopGrace:    given.stopGrace,
 		ReapOrphans:  given.reapOrphans,
+		// A tmux pane, which names its directory, has no role-init above it to remove its session's
+		// working copies once the role ends (internal/launcher's removeSessionCopies): its shim does.
+		RemoveOwnCopies: set["dir"],
 	}
 	if given.warmCodegraph {
 		cfg.WarmCodegraph = workspace.WarmCodegraphIndex

@@ -206,6 +206,10 @@ type Config struct {
 	// DefaultRestoreBudget. A copy the budget does not reach is put back by its task's `legion
 	// working-copy`.
 	RestoreBudget time.Duration
+	// RemoveOwnCopies removes each working copy of the shim's agent session that holds nothing
+	// origin does not hold once its agent has exited (removeOwnCopies): a tmux pane's shim, which no
+	// role-init stands above to remove them when the role ends (`legion worker-shim --dir`).
+	RemoveOwnCopies bool
 	// Clock is the time the shim waits on; nil is the real one.
 	Clock Clock
 }
@@ -260,7 +264,11 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	if err := s.restoreAtLaunch(); err != nil {
 		return 1, err
 	}
-	return s.run()
+	code, err := s.run()
+	if s.cfg.RemoveOwnCopies {
+		s.removeOwnCopies()
+	}
+	return code, err
 }
 
 type shim struct {

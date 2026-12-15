@@ -146,3 +146,33 @@ func (s *shim) restoreAtLaunch() error {
 	}
 	return nil
 }
+
+// removeOwnCopies removes each working copy of the shim's agent session (workspace.AgentEnv)
+// beside the issue's workspace that holds nothing origin does not hold, once its agent has exited
+// (workspace.RemoveSessionCopies), so a tmux host keeps a session's copies only while the session
+// runs or while a copy holds unpushed work, which the session's next launch finds as it was. The
+// read snapshots each copy under its lock before it decides. A shim told no workspace, issue or
+// agent has none to remove, and a failed removal is logged and leaves the copy for the issue's
+// removal.
+func (s *shim) removeOwnCopies() {
+	dir, issue, agent := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE"), shimwire.EnvValue(s.cfg.Env, "LEGION_ISSUE"), shimwire.EnvValue(s.cfg.Env, workspace.AgentEnv)
+	if dir == "" || issue == "" || agent == "" {
+		return
+	}
+	jj, jjErr := exec.LookPath("jj")
+	git, gitErr := exec.LookPath("git")
+	if err := errors.Join(jjErr, gitErr); err != nil {
+		s.log.Printf("[worker-shim] the working copies of %s stay: %v", agent, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), workspace.CommandTimeout)
+	defer cancel()
+	run := workspace.NewRunner(s.children.Starter(), workspace.CommandTimeout, map[string]string{"git": git, "jj": jj})
+	removed, err := workspace.RemoveSessionCopies(ctx, run, dir, issue, claim.Agent(agent), func(line string) { s.log.Printf("[worker-shim] %s", line) })
+	for _, copy := range removed {
+		s.log.Printf("[worker-shim] removed the working copy %s of %s, which held nothing unpushed", copy, agent)
+	}
+	if err != nil {
+		s.log.Printf("[worker-shim] %v", err)
+	}
+}

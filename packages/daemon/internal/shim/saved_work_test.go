@@ -246,3 +246,30 @@ func TestALaunchThatAsksNoRestoreLeavesTheSavedWork(t *testing.T) {
 		t.Fatalf("the remote's saved refs are %q, want the task's kept", refs)
 	}
 }
+
+// A tmux pane's shim (Config.RemoveOwnCopies) removes its session's working copies once its agent
+// has exited, each that holds nothing origin does not hold: the session's copy of the issue's
+// branch, which stands where provisioning left it, goes, and its copy of task d, which holds an edit
+// no push carried, stays for the session's next launch, with its edit.
+func TestAPanesShimRemovesItsSessionsPushedCopiesWhenItsAgentEnds(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	own := pod.taskCopy(t, "legion/INFRA-1")
+	task := pod.taskCopy(t, "legion/INFRA-1.d")
+	if err := os.WriteFile(filepath.Join(task, "unpushed.txt"), []byte("work no push carried\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sh, daemon := pod.launch(t, func(cfg *shim.Config) { cfg.RemoveOwnCopies = true })
+	p := daemon.accept(t)
+	p.open(t)
+
+	p.send(t, shimwire.Shutdown{})
+	sh.wait(t)
+
+	if _, err := os.Stat(own); !os.IsNotExist(err) {
+		t.Fatalf("the session's copy %s of the issue's branch after its agent ended = %v, want it removed: it held nothing unpushed", own, err)
+	}
+	if body, err := os.ReadFile(filepath.Join(task, "unpushed.txt")); err != nil || string(body) != "work no push carried\n" {
+		t.Fatalf("the session's copy %s of task d holds unpushed.txt as %q, %v after its agent ended; want it kept with its edit", task, body, err)
+	}
+}
