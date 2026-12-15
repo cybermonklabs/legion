@@ -237,6 +237,25 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			shownKeys = []string{in.Issue}
 		}
 	}
+	// Owner attempts are not plan steps. Read their latest claims separately, including a
+	// reported attempt whose task still waits for attestations or its merge.
+	var ownerRuns map[record.TaskID]record.OwnerRun
+	for _, key := range shownKeys {
+		if !slices.ContainsFunc(tasksOf[key], func(task record.PlanTask) bool { return task.Place.Kind == record.PlaceOwner }) {
+			continue
+		}
+		byIssue, err := in.Store.OwnerRunsOf(ctx, in.Tx, shownKeys)
+		if err != nil {
+			return api.State{}, err
+		}
+		ownerRuns = make(map[record.TaskID]record.OwnerRun)
+		for _, runs := range byIssue {
+			for _, run := range runs {
+				ownerRuns[run.ID.Task()] = run
+			}
+		}
+		break
+	}
 	// The set of pull requests, the merge and each task's own pull request of every shown issue, by
 	// issue key, from one read of their rows (record.Store.ProjectionPullRequests). The set is each
 	// pull request on the branch of its plan's task and each pull request it links, in any repository,
@@ -557,36 +576,27 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 		view.PullRequest = pullRequestView(own, reviewerOn(reviewer, own, merge))
 		view.PullRequests = setPullRequestViews(set, reviewer, merge)
-		// The wait the issue's review round serves (api.Issue.MergeWait). An issue with plan rows,
-		// whatever their count, serves the wait of the task of its merge
-		// (record.StoredPlan.LastMerge: the one unfinished task that merges, the last in id order
-		// of several), read where that task stands and on that task's own pull request (taskView),
-		// and nil where that task's view holds none or the plan names no task that merges. The task
-		// is found by its id, never by a pull request's number: the merge the record ranks for the
-		// task need not be the pull request the task's run works on. An issue
-		// with no plan rows serves the wait of the phase it stands in, on the newest open pull
-		// request of its set, else on its merge (issuePullRequest).
+		// The legacy issue-level wait is the first actionable task wait in task ID order.
+		// Task views carry every wait and its own pull request. With no plan, the issue's
+		// review round still uses the newest open pull request of its set, else its merge.
 		if len(tasks) == 0 {
 			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, pr, merge), pr)
 		} else {
-			var merging string
-			var merges, mergingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
 				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key], issueRuns, projectToken)
-				if task.State == record.TaskRunning {
+				if task.Place.Kind == record.PlaceOwner {
+					if run, ok := ownerRuns[task.ID]; ok && (task.State == record.TaskRunning || task.State == record.TaskPassed) {
+						view.Tasks[i].Role = string(run.Role)
+						view.Tasks[i].Claim = run.Claim
+					}
+				} else if task.State == record.TaskRunning {
 					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
 				}
-				if view.Tasks[i].MergeWait != nil {
-					if !mergingRead {
-						merging, merges = (&record.StoredPlan{Tasks: tasks}).LastMerge()
-						mergingRead = true
-					}
-					if merges && task.Task == merging {
-						view.MergeWait = view.Tasks[i].MergeWait
-					}
+				if view.MergeWait == nil && view.Tasks[i].MergeWait != nil {
+					view.MergeWait = view.Tasks[i].MergeWait
 				}
 			}
 		}
@@ -1507,13 +1517,17 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 	}
 	if task.Place.Started() {
 		view.Phase = string(act.Phase)
-		if task.State == record.TaskPassed || task.State == record.TaskDone || task.State == record.TaskLeft {
+		if task.Place.Kind == record.PlaceOwner && task.State != record.TaskDone && task.State != record.TaskLeft {
+			view.Phase = string(phase.Step)
+		} else if task.State == record.TaskPassed || task.State == record.TaskDone || task.State == record.TaskLeft {
 			view.Phase = string(phase.Done)
 		}
 	}
-	switch task.State {
-	case record.TaskRunning, record.TaskHeld, record.TaskStopped:
-		view.Role, view.Agent, view.Claim = string(act.Role), string(act.Agent), stepClaim(project, issue.Key, act, open)
+	if task.Place.Kind != record.PlaceOwner {
+		switch task.State {
+		case record.TaskRunning, record.TaskHeld, record.TaskStopped:
+			view.Role, view.Agent, view.Claim = string(act.Role), string(act.Agent), stepClaim(project, issue.Key, act, open)
+		}
 	}
 	if task.State == record.TaskHeld {
 		view.HoldReason = string(task.HoldReason)
