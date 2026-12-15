@@ -842,11 +842,12 @@ test("at 390 px a row the reader slid the strip away on opens again with its str
   }
 });
 
-// The column keeps the strip's band clear as scroll padding only while the strip lies over it:
-// once the reader has slid the strip away, the top of the column is in sight and counts as in
-// view. The padding comes and goes with the strip and writes no scroll of its own. happy-dom reads
-// no Tailwind rule, so the row reads the class that gives the scroller its padding.
-test("at 390 px the column keeps the strip's band clear only while the strip shows, and the change moves no scroll", async () => {
+// The column keeps the strip's band as its scroll padding while the strip is slid away too. A
+// padding that left with the strip would let a scroll the page makes up the column, which shows
+// the strip again, land its target under the returning strip, and a Skip to the answer's later
+// re-run move the column by the band with no act of the reader's. happy-dom reads no Tailwind
+// rule, so the row reads the class that gives the scroller its padding.
+test("at 390 px the column keeps the strip's band as its scroll padding after the reader slides the strip away", async () => {
   const user = userEvent.setup();
   const restoreViewport = phoneViewport();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
@@ -865,14 +866,7 @@ test("at 390 px the column keeps the strip's band clear only while the strip sho
     scroller.scrollTop = 600;
     reportScroll(scroller);
     expect(readingStrip()).toHaveAttribute("data-inbox-strip-hidden", "");
-    expect(padded(scroller)).toBe(false);
-    expect(scroller.scrollTop).toBe(600);
-
-    scroller.scrollTop = 500;
-    reportScroll(scroller);
-    expect(readingStrip()).not.toHaveAttribute("data-inbox-strip-hidden");
     expect(padded(scroller)).toBe(true);
-    expect(scroller.scrollTop).toBe(500);
   } finally {
     unmount();
     disarm();

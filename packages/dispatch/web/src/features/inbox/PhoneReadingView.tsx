@@ -319,11 +319,8 @@ export function PhoneReadingView({
         ref={menuRef}
         tabIndex={-1}
       />
-      {/* The column keeps the strip's band clear as its scroll padding only while the strip lies
-          over it, so what the column measures as in view is what the reader sees. Scroll padding
-          moves no scroll by itself: the column has no scroll snapping. */}
       <div
-        className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11"} ${selectionShown || stripHidden ? "" : "[&_[data-testid=inbox-pane-scroller]]:scroll-pt-11"}`}
+        className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11 [&_[data-testid=inbox-pane-scroller]]:scroll-pt-11"}`}
         ref={body}
       >
         <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
