@@ -17,6 +17,7 @@ import {
   deleteRows,
   keptEditEntry,
   keptEditsPanel,
+  keptKey,
   missingRows,
   olderBuildCopies,
   openedOffline,
@@ -333,5 +334,102 @@ test("a row that names the signed-in login shows to that login when the read of 
     ).toEqual(ownRows.map(() => "alice"));
   } finally {
     await alice.close();
+  }
+});
+
+// SLOW(>=2s): two tabs type into a document offline, one tab's rows are written again as a row
+// that parked and names no login, and the document's panel is read with its read answered,
+// refused, failed and marked deleted.
+test("a row that names no login shows on a live document only once the reader's read of it succeeds or answers 410, and stays hidden and stored while that read is refused or fails", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const document = await savedEditDocument("No-login notes");
+  const older = "Typed in an older tab.";
+  const own = "Typed by bob.";
+  const bob = await asUser(browser, "bob");
+  try {
+    // Both tabs open before either types, so neither restores the other's rows.
+    const olderTab = await openedOffline(bob, document);
+    const ownTab = await openedOffline(bob, document);
+    const olderRows = await olderTab.type(older);
+    const ownRows = await ownTab.type(own);
+    await ownTab.page.close();
+    // The older tab's rows as a row of a build before the kept rows becomes once a page of this
+    // tree parks it: moved to this tree's key, marked parked, and naming no login.
+    const noLogin = olderRows.map(({ at, seq, update }) => ({
+      artifactId: keptKey(document.id),
+      at,
+      clientId: 4_000_000_005,
+      parked: true,
+      seq,
+      update,
+    }));
+    await seedRows(olderTab.page, noLogin);
+    await deleteRows(olderTab.page, olderRows);
+    await olderTab.page.close();
+
+    const page = await bob.newPage();
+    const textRead = new RegExp(`/api/v1/artifacts/${document.id}/text(\\?|$)`, "u");
+    const panel = keptEditsPanel(page);
+    const noLonger = panel.getByRole("heading", {
+      name: "Saved edits that no longer fit this document",
+    });
+    const unread = panel.getByRole("heading", {
+      name: "Saved edits of a document this page could not read",
+    });
+
+    // The read succeeds: the document exists and bob may read it, so the row shows.
+    await page.goto(`/unsent-edits/${document.id}`);
+    await expect(noLonger).toBeVisible();
+    await expect(keptEditEntry(panel, older)).toBeVisible();
+
+    // The read refused: Dispatch scopes no person's read today, so the refusal is answered here.
+    // Bob's own row shows, which is how the panel is known to have read the rows; the row that
+    // names no login does not.
+    await page.route(textRead, (route) =>
+      route.fulfill({
+        body: JSON.stringify({
+          code: "PROJECT_SCOPE",
+          error: "this token does not cover project KEPT",
+        }),
+        contentType: "application/json",
+        status: 403,
+      })
+    );
+    await page.reload();
+    await expect(unread).toBeVisible();
+    await expect(keptEditEntry(panel, own)).toBeVisible();
+    await expect(keptEditEntry(panel, older)).toHaveCount(0);
+    await page.unroute(textRead);
+
+    // The read failed: it never answers.
+    await page.route(textRead, (route) => route.abort("failed"));
+    await page.reload();
+    await expect(unread).toBeVisible();
+    await expect(keptEditEntry(panel, own)).toBeVisible();
+    await expect(keptEditEntry(panel, older)).toHaveCount(0);
+    await page.unroute(textRead);
+
+    // The read answers 410: a mark a build that marked deletes wrote, which no route of this
+    // Dispatch writes. Every room closes, so the next read meets it.
+    await sql(
+      `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+       values ('${document.id}', now(), '{"kind": "user", "id": "alice"}'::jsonb, 1)`
+    );
+    await quiesceDocuments();
+    await page.reload();
+    await expect(
+      panel.getByRole("heading", {
+        name: "This document was deleted, and this Dispatch does not restore documents yet",
+      })
+    ).toBeVisible();
+    await expect(keptEditEntry(panel, older)).toBeVisible();
+    expect(
+      await missingRows(page, document.id, [...ownRows, ...noLogin]),
+      "the rows of both tabs, after the four reads"
+    ).toEqual([]);
+  } finally {
+    await bob.close();
   }
 });
