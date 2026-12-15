@@ -2050,40 +2050,42 @@ func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
 // EXCLUSIVE on table a, and its second waits on table b, which another session holds in ACCESS
 // SHARE, idle in transaction. The attempt takes a session-level advisory lock around
 // pgx.BeginFunc and releases it before returning, as Dispatch's inMigrationLockTx does. The runner
-// applies it through RetryLockTimeouts under a 200 ms lock_timeout and a one-attempt RetryBudget.
-// Its signIn hook gives the connections the lock watches and the diagnosis dial a tracer that
-// holds the diagnosis as it begins its read-only transaction, for 1 s and until the test has read
-// the runner's pg_stat_activity.state. No watch begins a transaction, so the hold falls on the
-// diagnosis alone, however many times the watches signed in before it: a watch signs in at its
-// first reading, so the first lock's watch does too whenever the first lock outlasts one watch
-// interval (8 ms here), and a hold on a watch's sign-in would keep that watch from reading the
-// wait. Once the migration holds a and is queued on b, a reader reads a and another session
-// waits for the session advisory lock:
+// applies it through RetryLockTimeouts under a 1 s lock_timeout and a one-attempt RetryBudget.
+// The watch of the migration's statements has no connection when its first reading comes, so it
+// must sign in, connect and read the wait on b inside that bound, which a loaded runner needs a
+// second for. Its signIn hook gives the connections the lock watches and the diagnosis dial a
+// tracer that holds the diagnosis as it begins its read-only transaction, for 2 s and until the
+// test has read the runner's pg_stat_activity.state. No watch begins a transaction,
+// so the hold falls on the diagnosis alone, however many times the watches signed in before it: a
+// watch signs in at its first reading, so the first lock's watch does too whenever the first lock
+// outlasts one watch interval (40 ms here), and a hold on a watch's sign-in would keep that watch
+// from reading the wait. Once the migration holds a and is queued on b, a reader reads a and
+// another session waits for the session advisory lock:
 //
 //   - the runner's state during the diagnosis is idle, not idle in transaction (aborted),
 //     because BeginFunc rolled back before DiagnoseLockTimeout ran;
-//   - the session advisory lock waiter gets the lock within 200 ms plus an allowance of 300 ms,
-//     well under the 1 s hold, because the attempt released it before returning;
-//   - the reader of a also answers within 200 ms plus 300 ms (this check passes without the
+//   - the session advisory lock waiter gets the lock within 1 s plus an allowance of 300 ms,
+//     well under the 2 s hold, because the attempt released it before returning;
+//   - the reader of a also answers within 1 s plus 300 ms (this check passes without the
 //     deferral too: when statement 2 fails with 55P03, Postgres's AbortTransaction releases the
 //     top-level transaction's relation locks before ROLLBACK);
 //   - the returned error still carries the holder's diagnosis.
 //
 // Controls: run diagnoseHolders inside watchExec before Exec returns, and both the state check
-// (idle in transaction (aborted)) and the advisory lock waiter check (waits past the 1 s hold)
-// fail, while the reader of a still answers inside 500 ms. Hold signIn from its second call on,
+// (idle in transaction (aborted)) and the advisory lock waiter check (waits past the 2 s hold)
+// fail, while the reader of a still answers inside 1.3 s. Hold signIn from its second call on,
 // as a count of sign-ins would, with a session holding SHARE UPDATE EXCLUSIVE on a until the
 // first call, so that the first lock's watch signs in first: the hold falls on the watch of the
 // migration's statements, which never reads the wait on b, and the error names no lock and
 // carries no diagnosis.
 //
-// Not parallel: the 500 ms bounds are read on the wall clock, and the package's parallel tests
+// Not parallel: the 1.3 s bounds are read on the wall clock, and the package's parallel tests
 // would load Postgres and this process beside it.
 func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 	const (
-		lockWait            = 200 * time.Millisecond
+		lockWait            = 1 * time.Second
 		allowance           = 300 * time.Millisecond
-		diagnosisHold       = 1 * time.Second
+		diagnosisHold       = 2 * time.Second
 		advisoryKey   int64 = 9055001
 	)
 	ctx := testwait.Context(t)
@@ -2191,6 +2193,10 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 		case <-diagnosisBegan:
 			return true, true
 		case err := <-done:
+			// The reader and the waiter answer once the attempt has returned; take their answers
+			// before the failure's cleanup closes the connections they are still using.
+			testwait.Receive(t, "reader of a to answer", readDone)
+			testwait.Receive(t, "advisory lock waiter to answer", advisoryDone)
 			t.Fatalf("RetryLockTimeouts returned before any diagnosis began: %v", err)
 		default:
 		}
