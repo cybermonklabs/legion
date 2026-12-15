@@ -1312,7 +1312,11 @@ describe("the frozen selected-conversation proof", () => {
       "check failed",
       "check failed",
     ]);
-    const failed = { content: [], oracle: [], checks: [] };
+    const failed: { content: string[]; oracle: string[]; checks: string[] } = {
+      content: [],
+      oracle: [],
+      checks: [],
+    };
     failRow(failed, new Error("the other reader's page never drew"));
     expect(failed.checks).toEqual([
       "row: the row failed after its pairs were recorded: Error: the other reader's page never drew",
