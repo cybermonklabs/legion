@@ -120,12 +120,18 @@ def OpensOne (fx : List Effect) (kind subject owner : String) (limit : Core.Boun
   ∃ x ∈ opens fx, x.«open».kind = kind ∧ x.«open».subject = subject ∧ x.«open».owner = owner ∧
     x.«open».workLimit = limit ∧ x.«open».«until» = 0
 
-/-- No other agent's task can carry the subject of `ev`'s task: the subject `agent/task` names one
-agent, as it does for agents named `<issue>/<role>` with no slash in either part. Without it, the
-step's expiry may owe again another agent's started task under the same subject string, and the
-row then opens nothing of its own (`TaskReadyProofs`' collision witness). -/
+/-- No other agent's task can carry a subject of a task of `ev`'s agent: the subject `agent/task`
+names one agent. `subjectOwn_of_named` proves it where every agent is `AgentNamed`;
+`subject_collision_breaks_open` is a `task_ready` that opens no record under its agent's bound where
+two agents' subjects meet. -/
 def SubjectOwn (s : State) (ev : TaskReady) : Prop :=
-  ∀ x ∈ s.sessions, x.agent ≠ ev.agent → ∀ id, deliverSubject x.agent id ≠ deliverSubject ev.agent ev.task
+  ∀ x ∈ s.sessions, x.agent ≠ ev.agent → ∀ id id', deliverSubject x.agent id ≠ deliverSubject ev.agent id'
+
+/-- `a` is an agent key `<issue>/<role>` with no '/' in either part. An issue key holds none:
+Dispatch's key validation makes it `PROJECT-number` (`Cores/Workflow/README.md`). A role matches
+`[a-z][a-z0-9-]{0,31}` (`packages/daemon/internal/plan/validate.go:49`, the role grammar of
+`packages/daemon/internal/claim/token.go:15`). -/
+def AgentNamed (a : String) : Prop := ∃ i r, a = i ++ "/" ++ r ∧ '/' ∉ i.toList ∧ '/' ∉ r.toList
 
 /-- `delivery_opens_at_trigger`. The triggering events: a `task_ready` for an agent the sessions
 core told of, not blocked and not waiting, holding no task and no obligation of that subject, opens
@@ -160,8 +166,10 @@ already, news while the agent holds work, and a resend while the agent waits; el
 A task it takes supersedes the agent's queued news and earlier entries of the same run and role: their
 records pass to it, under their subjects and episodes, and it opens no record of its own. Where none
 passes, it opens the task's deliver obligation once the sessions core told of the agent, while the
-agent is not blocked and no record of that subject is open. The conditions are read where the step's
-expiry leaves them as they were: the tasks it may drop are the withdrawn ones. -/
+agent is not blocked and no record of that subject is open. The step's expiry runs before the row: it
+drops withdrawn tasks, and it puts a started task whose turn ended owed back in the queue with a new
+record (R7), which passes on like any other where the event supersedes that task. So a record the
+step opened for a superseded task counts as one the task carried. -/
 
 /-- The entry of `role` that `a`'s session was given last, 0 for none. -/
 def State.givenOf (s : State) (a role : String) : Int64 :=
@@ -195,19 +203,38 @@ def TakenReady (s : State) (ev : TaskReady) : Prop :=
 def NoneCarried (s : State) (ev : TaskReady) : Prop :=
   ∀ u ∈ s.tasks, Supersedes ev u → ∀ o ∈ s.owed, o.kind = KindDeliver → o.carrier ≠ deliverSubject u.agent u.id
 
-/-- The queued task `u`, which `ev` supersedes, carries the deliver record `o`. -/
-def CarriedOver (s : State) (ev : TaskReady) (u : Task) (o : Owed) : Prop :=
-  u ∈ s.tasks ∧ Supersedes ev u ∧ u.phase = TaskQueued ∧ u.withdrawn = "" ∧
-    o ∈ s.owed ∧ o.kind = KindDeliver ∧ o.carrier = deliverSubject u.agent u.id
+/-- The step's effects `fx` open a deliver record of `u`'s subject. -/
+def OpenedFor (fx : List Effect) (u : Task) : Prop :=
+  ∃ y ∈ opens fx, y.«open».kind = KindDeliver ∧ y.«open».subject = deliverSubject u.agent u.id
+
+/-- `u` is a task `ev` supersedes, not withdrawn, that waits in the queue in `s` or for which the
+step's effects `fx` open a record. -/
+def PassesOver (s : State) (fx : List Effect) (ev : TaskReady) (u : Task) : Prop :=
+  u ∈ s.tasks ∧ Supersedes ev u ∧ u.withdrawn = "" ∧ (u.phase = TaskQueued ∨ OpenedFor fx u)
+
+/-- `u` carries in `s` the deliver record of subject `sub` and episode `ep`. -/
+def HeldBy (s : State) (u : Task) (sub : String) (ep : Int64) : Prop :=
+  ∃ o ∈ s.owed, o.kind = KindDeliver ∧ o.carrier = deliverSubject u.agent u.id ∧ o.subject = sub ∧ o.episode = ep
+
+/-- `u` carries in `s` the deliver record of subject `sub` and episode `ep`, or the step's effects
+`fx` open that record for `u`. -/
+def CarriedOrOpened (s : State) (fx : List Effect) (u : Task) (sub : String) (ep : Int64) : Prop :=
+  HeldBy s u sub ep ∨
+    ∃ y ∈ opens fx, y.«open».kind = KindDeliver ∧ y.«open».subject = deliverSubject u.agent u.id ∧
+      y.«open».subject = sub ∧ y.«open».episode = ep
 
 /-- A `tick` at `t`: an event no row applies. -/
 def tickAt (t : Core.Time) : Event := { (default : Event) with kind := EventTick, «at» := t }
 
 /-- `delivery_task_ready_cases`: an ignored `task_ready` does what a `tick` at its time does, so it
-opens nothing; a taken one whose superseded tasks carry no record opens the task's deliver obligation,
-owed by the agent's owner, under the deliver bound when the agent's session is up and the start bound
-when it is not; and a taken one that supersedes a task carrying a record keeps that record under its
-subject and episode, carried by the new task, and opens no record that the new task carries. -/
+opens nothing. A taken one whose superseded tasks carry no record and had none opened by the step
+opens the task's deliver obligation, owed by the agent's owner, under the deliver bound when the
+agent's session is up and the start bound when it is not. A taken one keeps each record a
+superseded task carried, or had opened by the step, under its subject and episode, carried by the new
+task; where that task was not queued or the record was opened by the step, this holds while no other
+agent's subject is one of the agent's. And where some superseded task carried a record or had one
+opened, the new task carries no record but one the state held or the step opened for a superseded
+task. -/
 def TaskReadyCases (f : StepFn) : Prop :=
   ∀ l s e, Reach f l s → e.kind = EventTaskReady →
     (IgnoredReady s e.taskReady → f l s e = f l s (tickAt e.«at»)) ∧
@@ -215,15 +242,23 @@ def TaskReadyCases (f : StepFn) : Prop :=
       (s.sessOf e.taskReady.agent).known = true → (s.sessOf e.taskReady.agent).facts.blocked = "" →
       (∀ o ∈ s.owed, o.kind = KindDeliver → o.subject ≠ deliverSubject e.taskReady.agent e.taskReady.task) →
       SubjectOwn s e.taskReady →
+      (∀ u ∈ s.tasks, Supersedes e.taskReady u → ¬ OpenedFor (f l s e).2 u) →
       OpensOne (f l s e).2 KindDeliver (deliverSubject e.taskReady.agent e.taskReady.task)
         (s.sessOf e.taskReady.agent).facts.owner
         (if (s.sessOf e.taskReady.agent).up then Core.DeliverBound else Core.StartBound)) ∧
-    (TakenReady s e.taskReady → ∀ u o, CarriedOver s e.taskReady u o →
-      ∃ o' ∈ (f l s e).1.owed, o'.kind = o.kind ∧ o'.subject = o.subject ∧ o'.episode = o.episode ∧
+    (TakenReady s e.taskReady → ∀ u sub ep, PassesOver s (f l s e).2 e.taskReady u →
+      CarriedOrOpened s (f l s e).2 u sub ep →
+      ((u.phase = TaskQueued ∧ HeldBy s u sub ep) ∨ SubjectOwn s e.taskReady) →
+      ∃ o' ∈ (f l s e).1.owed, o'.kind = KindDeliver ∧ o'.subject = sub ∧ o'.episode = ep ∧
         o'.carrier = deliverSubject e.taskReady.agent e.taskReady.task) ∧
-    (TakenReady s e.taskReady → (∃ u o, CarriedOver s e.taskReady u o) → SubjectOwn s e.taskReady →
+    (TakenReady s e.taskReady →
+      (∃ u sub ep, PassesOver s (f l s e).2 e.taskReady u ∧ CarriedOrOpened s (f l s e).2 u sub ep) →
+      SubjectOwn s e.taskReady →
       ∀ o' ∈ (f l s e).1.owed, o'.carrier = deliverSubject e.taskReady.agent e.taskReady.task →
-        ∃ o ∈ s.owed, o.kind = o'.kind ∧ o.subject = o'.subject ∧ o.episode = o'.episode)
+        (∃ o ∈ s.owed, o.kind = o'.kind ∧ o.subject = o'.subject ∧ o.episode = o'.episode) ∨
+        ∃ u ∈ s.tasks, Supersedes e.taskReady u ∧ ∃ y ∈ opens (f l s e).2, y.«open».kind = o'.kind ∧
+          y.«open».subject = deliverSubject u.agent u.id ∧ y.«open».subject = o'.subject ∧
+          y.«open».episode = o'.episode)
 
 /-- `delivery_opens_shaped`: every Open the step emits has the shape of `OpenShape`, and the Opens
 name the next episodes, one after another from the state's last, so no episode is opened twice. -/
