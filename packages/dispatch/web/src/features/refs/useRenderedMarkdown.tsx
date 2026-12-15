@@ -128,6 +128,12 @@ export type PaintMarkdown = (
 ) => void;
 
 export interface RenderedMarkdown {
+  /** The references the element's portals were last drawn from, where the caller asked for them
+   *  (`tracksDrawnReferences`): the `references` of the paint that last set them, the pending
+   *  source's included, and undefined before the first. A caller whose references have changed
+   *  since has portals still to mount (`MarkdownBody`). Always undefined for a caller that did not
+   *  ask, so painting its body sets no state for it. */
+  drawnReferences: ReferenceLinking | undefined;
   /** The element holds literal source because the engine was unavailable, the engine refused
    *  the source, or the final retained paint failed during reconciliation. */
   isFallback: boolean;
@@ -265,6 +271,10 @@ export type RenderedMarkdownOptions = {
   decorate?: DecorateMarkdown;
   /** Called after each render lands; none by default. */
   onRendered?: () => void;
+  /** Whether to report the references each paint drew its portals from (`drawnReferences`), and,
+   *  when turned on, those of the last paint at once; off by default. Only a body on a page that
+   *  gathers its reads waits on it (`MarkdownBody`). */
+  tracksDrawnReferences?: boolean;
   /** The soft-break parse policy (`SoftBreaks`): `space`, the default, or `line`. */
   softBreaks?: SoftBreaks;
   /** The raw-HTML parse policy (`RawHtml`): `refuse`, the default, which keeps an HTML comment
@@ -637,15 +647,22 @@ export function useRenderedMarkdown(
     rawHtml = "refuse",
     references,
     softBreaks = "space",
+    tracksDrawnReferences = false,
     taskComments,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
   onRenderedRef.current = onRendered;
+  const tracksDrawn = useRef(tracksDrawnReferences);
+  tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
+  const [drawnReferences, setDrawnReferences] = useState<ReferenceLinking | undefined>(undefined);
+  /** The references the last paint drew its portals from, kept whether or not the caller asks
+   *  for them, so a caller that starts asking is told what is already drawn. */
+  const anchoredReferences = useRef<ReferenceLinking | undefined>(undefined);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
   const [isFallback, setIsFallback] = useState(false);
@@ -732,6 +749,8 @@ export function useRenderedMarkdown(
     function setAnchors(anchors: PortalAnchors): void {
       setReferenceAnchors(anchors.references);
       setPictureAnchors(anchors.pictures);
+      anchoredReferences.current = references;
+      if (tracksDrawn.current) setDrawnReferences(references);
     }
 
     function showSource(): void {
@@ -973,6 +992,12 @@ export function useRenderedMarkdown(
     tree,
   ]);
 
+  // A caller can start asking with no new paint: a margin card keeps its body when its ask moves
+  // into Needs you (`MarginAskCard`), and that body's links are drawn already.
+  useLayoutEffect(() => {
+    if (tracksDrawnReferences) setDrawnReferences(anchoredReferences.current);
+  }, [tracksDrawnReferences]);
+
   // Every reference the element draws, each with the element that is it, goes to the page's one
   // copy handler while the element is on the page, which reads them with those of every other
   // element a selection crosses (`copy-references.ts`): so a copy keeps each reference's address
@@ -989,6 +1014,7 @@ export function useRenderedMarkdown(
   const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
 
   return {
+    drawnReferences,
     isFallback,
     isPending,
     portals: [
