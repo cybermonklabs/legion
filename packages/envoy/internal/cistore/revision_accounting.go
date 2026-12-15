@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"math"
 	"sort"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -430,8 +432,9 @@ func (l *RevisionLoop) applyReceiptLocked(entry kvwatch.Entry, row *revisionRow,
 }
 
 // loseLocked lets go the row of a head whose state the bucket no longer holds, with no receipt the
-// watch applied (a read that found none of it, a marker, or a sweep that found its source missing): its
-// owed revisions leave the owed index, uncounted, and the segment is incomplete where it owed any.
+// watch applied (a read that found none of it, of a head of which the stream's leader holds nothing
+// either; a marker; or a sweep that found its source missing): its owed revisions leave the owed
+// index, uncounted, and the segment is incomplete where it owed any.
 // A series that no receipt ended logs its end here (ci revision expiry outcome missing), with its
 // logical deadline, as a receipt's logs ci revision expired: the unreadable heads' set closes each
 // series by one of the two.
@@ -465,16 +468,21 @@ func (l *RevisionLoop) beginReadLocked(read kvwatch.Read) {
 }
 
 // completeReadLocked ends a read that delivered every value of the bucket: the row of each head it
-// found nothing of is lost (loseLocked), and every live head that owes is queued again, even where
-// the read delivered no newer value. The first complete read takes the accounting's baseline,
-// starts its first segment and has the loop write its checkpoint (writeCut).
+// found nothing of, and the stream's leader holds nothing of either (unheldLocked), is lost
+// (loseLocked), and every live head that owes is queued again, even where the read delivered no
+// newer value. The first complete read takes the accounting's baseline, starts its first segment
+// and has the loop write its checkpoint (writeCut).
 func (l *RevisionLoop) completeReadLocked(read kvwatch.Read) {
+	var unread []string
 	for key, row := range l.rows {
 		if row.read != l.read {
-			l.loseLocked(key, row)
+			unread = append(unread, key)
 		} else if row.count > 0 {
 			l.settleLocked(key, row)
 		}
+	}
+	for _, key := range l.unheldLocked(unread) {
+		l.loseLocked(key, l.rows[key])
 	}
 	if l.acct.counting {
 		return
@@ -492,6 +500,62 @@ func (l *RevisionLoop) completeReadLocked(read kvwatch.Read) {
 	case l.cutWake <- struct{}{}:
 	default:
 	}
+}
+
+// unheldReads is how many of a completed read's unread heads unheldLocked reads at once.
+const unheldReads = 16
+
+// unheldLocked answers each of keys, rows a completed read found nothing of, whose head the stream's
+// leader holds no value of either (holdsHead). A read finds nothing of a head whose every message a
+// write replaced before the read reached it: that write lies past the read's stream read, and the
+// watch delivers it only once the read has completed, so its row stays for it. A key whose leader
+// read fails, or that RecordWait leaves unread, stays as well, and the next read judges it again.
+// The leader reads run while the caller holds the index's lock, and no delivery comes meanwhile,
+// since the watch hands the cache one hook at a time.
+func (l *RevisionLoop) unheldLocked(keys []string) []string {
+	if len(keys) == 0 {
+		return nil
+	}
+	heads := make([]cievidence.Head, len(keys))
+	for i, key := range keys {
+		heads[i] = l.rows[key].head
+	}
+	ctx, cancel := l.store.clock.WithTimeout(context.Background(), RecordWait)
+	defer cancel()
+	unheld := make([]bool, len(keys))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(len(keys), unheldReads) {
+		wg.Go(func() {
+			for i := int(next.Add(1) - 1); i < len(keys) && ctx.Err() == nil; i = int(next.Add(1) - 1) {
+				held, err := l.holdsHead(ctx, heads[i])
+				unheld[i] = err == nil && !held
+			}
+		})
+	}
+	wg.Wait()
+	var gone []string
+	for i, key := range keys {
+		if unheld[i] {
+			gone = append(gone, key)
+		}
+	}
+	return gone
+}
+
+// holdsHead reports whether the stream's leader holds a value of head's source series or of its
+// sending state, the keys the index reads.
+func (l *RevisionLoop) holdsHead(ctx context.Context, head cievidence.Head) (bool, error) {
+	for _, key := range []string{sourceKeyPrefix + ">", sentKey} {
+		msg, ok, err := l.store.lastOnLeader(ctx, evidenceSubject(head, key))
+		if err != nil {
+			return false, err
+		}
+		if ok && len(msg.Data) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // applyCutLocked splits the segment at a checkpoint (cutKey) the watch delivered at seq: the lines of

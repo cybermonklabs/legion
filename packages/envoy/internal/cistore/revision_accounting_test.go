@@ -1684,6 +1684,66 @@ func TestTheAccountingStateTable(t *testing.T) {
 		}
 	})
 
+	t.Run("a read a write overtook, and a head the stream no longer holds", func(t *testing.T) {
+		r, a := newStateRig(t, evidenceBucketConfig(), time.Hour)
+		observeEvidence(t, r.store, o)
+		key := indexKey(head)
+		testwait.Until(t, "the head's row", func() (bool, bool) {
+			a.loop.mu.Lock()
+			defer a.loop.mu.Unlock()
+			row := a.loop.rows[key]
+			return true, row != nil && row.count == 1
+		})
+		const ghostKey = "ghost-org.ghost-repo.0123456789abcdef0123456789abcdef01234567"
+		const ghostRepo = "ghost-org/ghost-repo"
+		a.loop.mu.Lock()
+		ghost := sentEntry(t, ghostKey, a.loop.acct.applied+1, headLedger{Series: "ghost", Transition: 1, Changes: 1, Mode: modeJoining,
+			Owed: []owedRange{{1, 1}}, Peak: peakOwed{Joining: 1}, Delta: ledgerDelta{Kind: transitionChange, Op: "ghost"}})
+		a.loop.mu.Unlock()
+		revisionIndex{a.loop}.Apply(ghost, kvwatch.Read{})
+
+		// The read reaches the head's one message only after a change replaced it, and the watch
+		// delivers the change after the read: the index's lock holds that delivery back. The ghost's
+		// row names a head the stream holds nothing of.
+		a.loop.mu.Lock()
+		read := kvwatch.Read{Epoch: 1, LastSeq: a.loop.acct.applied}
+		a.loop.read++
+		a.loop.beginReadLocked(read)
+		observeEvidence(t, r.store, capturedRunAt(t, "in_progress"))
+		a.loop.completeReadLocked(read)
+		kept, ghostLost := a.loop.rows[key] != nil, a.loop.rows[ghostKey] == nil
+		a.loop.mu.Unlock()
+		missing := func(sha string) int {
+			n := 0
+			for _, line := range loggedLines(r.logs, "ci revision expiry outcome missing") {
+				if line["sha"] == sha {
+					n++
+				}
+			}
+			return n
+		}
+		if !kept || missing(head.SHA) != 0 {
+			t.Errorf("the read let the head's row go (kept %t) with %d missing-outcome lines, though the stream holds its change past the read", kept, missing(head.SHA))
+		}
+		if !ghostLost || missing("0123456789abcdef0123456789abcdef01234567") != 1 {
+			t.Errorf("the read kept the ghost's row (lost %t) with %d missing-outcome lines, though the stream holds nothing of it", ghostLost, missing("0123456789abcdef0123456789abcdef01234567"))
+		}
+		testwait.Until(t, "the change delivered after the read", func() (bool, bool) {
+			a.loop.mu.Lock()
+			defer a.loop.mu.Unlock()
+			row := a.loop.rows[key]
+			return true, row != nil && row.counts.changes == 2
+		})
+		lines := a.endHour(t)
+		if line := lines[repo]; line["complete"] != true || !balanced(line) || num(line, "changes") != 2 || num(line, "joined") != 1 || num(line, "owed_end") != 1 {
+			t.Errorf("the head's hour is %v, want complete, counting each of its two changes once", line)
+		}
+		reasons, _ := lines[ghostRepo]["incomplete"].([]any)
+		if lines[ghostRepo]["complete"] != false || !slices.Contains(reasons, any("expiry outcome missing")) || num(lines[ghostRepo], "owed_end") != 0 {
+			t.Errorf("the ghost's hour is %v, want it incomplete for the missing expiry outcome", lines[ghostRepo])
+		}
+	})
+
 	t.Run("a rolling overlap", func(t *testing.T) {
 		r := newRevisionRig(t, evidenceBucketConfig())
 		r.makeStream(t, nil)
