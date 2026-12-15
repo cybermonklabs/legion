@@ -7,10 +7,11 @@ body: |-
   held, unread, revision, revision_at, settled, complete, checks, statuses}. A head the copy has
   no record of answers 200 with held false and unread absent, and one whose record holds no
   revision unread not_held; revision, revision_at, settled, complete, checks and statuses are then
-  null, never false or empty. revision_at is when intake made the newest revision the copy
-  applied: it says how old the answer is, not that it is current. settled is intake's: every check
-  had finished and its settlement was ready, so an unsettled head may have every check finished
-  with its settlement pending. A held head lists every check run the copy holds, whatever its
+  null, never false or empty. revision_at is when intake's revisions stream stored the newest
+  revision the copy applied, at or after intake made it: the evidence is at least that old, and
+  it is not proven current. settled is intake's: every check had finished and its settlement was
+  ready, so an unsettled head may have every check finished with its settlement pending. A held
+  head lists every check run the copy holds, whatever its
   name, by name, app_id and check_run_id, every attempt of a re-run kept, each with its App slug,
   check-suite id, workflow event, status, conclusion, start and completion times and URL, null
   where GitHub gave none, unresolved where two completed observations differ, and the revision

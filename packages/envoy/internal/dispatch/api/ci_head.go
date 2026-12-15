@@ -25,10 +25,11 @@ const (
 // have every check finished and its settlement pending. Complete says a whole read of GitHub made
 // that revision, so a head that is not complete may lack a run or a status GitHub has.
 //
-// RevisionAt is when intake made the newest revision the copy applied, which says how old the
-// answer is and not that it is current: the copy applies a revision only as it arrives, and its
-// backfill asks intake only for an enrolled head that holds no revision, so a revision that never
-// reached the copy leaves an older one standing.
+// RevisionAt is when intake's revisions stream stored the newest revision the copy applied, the
+// message's JetStream time, since a revision carries no time of its own. Intake made the revision
+// at or before then, so the evidence is at least that old, and it is not proven current: the copy
+// applies a revision only as it arrives, and its backfill asks intake only for an enrolled head
+// that holds no revision, so a revision that never reached the copy leaves an older one standing.
 type ciHeadV2 struct {
 	Repo       string           `json:"repo"`
 	SHA        string           `json:"sha"`

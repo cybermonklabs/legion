@@ -42,16 +42,13 @@ function statusLine(status: CiHeadStatusV2): string {
 
 function ciHeadText(head: CiHeadV2): string {
   const name = `${head.repo}@${head.sha}`;
-  if (!head.held || head.revision === null || head.checks === null) {
+  if (!head.held || head.revision === null || head.checks === null || head.statuses === null) {
     return `${name}: unread (${head.unread ?? "unknown"}): ${unreadReason(head.unread)}. Nothing here is a pass.`;
   }
-  // A Dispatch server older than these two members leaves them out of its answer.
-  const madeAt: string | null | undefined = head.revision_at;
-  const statuses: readonly CiHeadStatusV2[] | null | undefined = head.statuses;
   const lines = [
-    madeAt == null
-      ? `${name}: revision ${head.revision}; the answer names no time of it.`
-      : `${name}: revision ${head.revision}, which intake made at ${madeAt}.`,
+    head.revision_at === null
+      ? `${name}: revision ${head.revision}; the copy holds no time of it.`
+      : `${name}: revision ${head.revision}, which intake's revisions stream stored at ${head.revision_at}.`,
     "Not proven current: it is the newest revision the copy applied, and a later one may not have reached it.",
     head.settled === true
       ? "Settled: every check had finished and its settlement was ready at that revision."
@@ -62,9 +59,8 @@ function ciHeadText(head: CiHeadV2): string {
   ];
   if (head.checks.length === 0) lines.push("Check runs: none in the copy.");
   else lines.push(`Check runs: ${head.checks.length}`, ...head.checks.map(checkLine));
-  if (statuses == null) lines.push("Commit statuses: not in this answer, so unknown.");
-  else if (statuses.length === 0) lines.push("Commit statuses: none in the copy.");
-  else lines.push(`Commit statuses: ${statuses.length}`, ...statuses.map(statusLine));
+  if (head.statuses.length === 0) lines.push("Commit statuses: none in the copy.");
+  else lines.push(`Commit statuses: ${head.statuses.length}`, ...head.statuses.map(statusLine));
   return lines.join("\n");
 }
 
@@ -88,7 +84,7 @@ export async function ciHeadCommand(context: SessionContext): Promise<DispatchTo
       held: head.held,
       unread: head.unread,
       revision: head.revision,
-      revision_at: head.revision_at ?? null,
+      revision_at: head.revision_at,
       settled: head.settled,
       complete: head.complete,
       checks: head.checks?.length ?? null,

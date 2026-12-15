@@ -7,7 +7,7 @@ import { runDispatchCli } from "../dispatch-cli";
 const directory = temporaryDirectories("dispatch-ci-head");
 const sha = "0123456789abcdef0123456789abcdef01234567";
 const route = `/api/v2/ci/heads/acme/widgets/${sha}`;
-const madeAt = "2026-12-15T02:10:00Z";
+const storedAt = "2026-12-15T02:10:00Z";
 const run = {
   check_suite_id: null,
   workflow_event: null,
@@ -25,7 +25,7 @@ const held: CiHeadV2 = {
   held: true,
   unread: null,
   revision: 2,
-  revision_at: madeAt,
+  revision_at: storedAt,
   settled: true,
   complete: true,
   checks: [
@@ -89,7 +89,7 @@ const held: CiHeadV2 = {
 };
 
 const heldHeader = [
-  `acme/widgets@${sha}: revision 2, which intake made at ${madeAt}.`,
+  `acme/widgets@${sha}: revision 2, which intake's revisions stream stored at ${storedAt}.`,
   "Not proven current: it is the newest revision the copy applied, and a later one may not have reached it.",
   "Settled: every check had finished and its settlement was ready at that revision.",
   "Complete: a whole read of GitHub made that revision.",
@@ -160,11 +160,6 @@ async function lines(answer: unknown) {
   return result.output.trimEnd().split("\n");
 }
 
-// The command reads the one route and prints the head's revision and intake's time of it apart
-// from any claim that it is current, its two flags, each run by name, App and check-run id, both
-// attempts of go-checks among them, and each status by context, each part GitHub gave none of
-// named as missing. A command that dropped a missing part, kept only the newest attempt or left
-// the statuses out fails.
 test("dispatch ci-head prints each run and status of a held head with every missing part named", async () => {
   expect(await lines(held)).toEqual([
     ...heldHeader,
@@ -208,10 +203,7 @@ test("dispatch ci-head never prints a partial, unsettled or unresolved view as a
   ]);
 });
 
-// A head holding statuses alone, a head holding neither, and the answer of a Dispatch server
-// older than revision_at and statuses each say what the copy holds: no run is no pass, and a
-// missing member is unknown, never none.
-test("dispatch ci-head names statuses alone, an empty head and an answer without statuses", async () => {
+test("dispatch ci-head names statuses alone and an empty head", async () => {
   const statusesAlone = await lines({ ...held, checks: [] });
   expect(statusesAlone.slice(4)).toEqual([
     "Check runs: none in the copy.",
@@ -223,18 +215,15 @@ test("dispatch ci-head names statuses alone, an empty head and an answer without
     "Check runs: none in the copy.",
     "Commit statuses: none in the copy.",
   ]);
-  const older = await lines({
-    repo: held.repo,
-    sha,
-    held: true,
-    unread: null,
-    revision: 2,
-    settled: true,
-    complete: true,
-    checks: [],
-  });
-  expect(older[0]).toBe(`acme/widgets@${sha}: revision 2; the answer names no time of it.`);
-  expect(older.at(-1)).toBe("Commit statuses: not in this answer, so unknown.");
+});
+
+// Dispatch answers a held head's revision_at null where the copy stored no time of its revision.
+test("dispatch ci-head prints a held head whose revision has no time", async () => {
+  const timed = await lines(held);
+  expect(await lines({ ...held, revision_at: null })).toEqual([
+    `acme/widgets@${sha}: revision 2; the copy holds no time of it.`,
+    ...timed.slice(1),
+  ]);
 });
 
 // A head the copy has no record of, and one whose record holds no revision, print unread with
@@ -251,7 +240,6 @@ test("dispatch ci-head prints a head the copy does not hold as unread", async ()
   }
 });
 
-// A credential the route refuses fails the command with Dispatch's code, and prints no head.
 test("dispatch ci-head fails with the code of a refused credential", async () => {
   const result = await cli(["ci-head", "--repo", "acme/widgets", "--sha", sha], () =>
     Response.json(

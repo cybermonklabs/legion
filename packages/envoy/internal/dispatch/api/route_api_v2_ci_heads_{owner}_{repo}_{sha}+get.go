@@ -16,8 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"held says whether a revision of the head has been applied. A head that is not held is unread, never a pass: " +
 			"unread is absent where the copy holds no record of the head, and not_held where it holds the head's record and no revision of it; " +
 			"revision, revision_at, settled, complete, checks and statuses are then null. A held head's unread is null; revision is its " +
-			"newest applied revision; revision_at is when intake made that revision, which says how old the answer is and not that it " +
-			"is current, since a revision that never reached the copy leaves an older one standing; settled is intake's: every check " +
+			"newest applied revision; revision_at is when intake's revisions stream stored that revision, at or after intake made it, " +
+			"which says the evidence is at least that old and not that it is current, since a revision that never reached the copy " +
+			"leaves an older one standing; settled is intake's: every check " +
 			"had finished and its settlement was ready at that revision, so a head that is not settled may have every check finished " +
 			"and its settlement pending, and proves no pass; complete says a whole read of GitHub made the revision, so a head that is " +
 			"not complete is a partial view, which may lack a run or a status GitHub has and proves no check passed. " +
