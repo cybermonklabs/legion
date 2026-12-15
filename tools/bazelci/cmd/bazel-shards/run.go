@@ -198,11 +198,16 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	// The evidence attempt must end before the bazel-test step's own limit: it starts only where
-	// its failed targets' measured time fits before this deadline.
+	// its failed targets' measured time fits before this deadline. The limit is read from the
+	// workflow file of the checkout the leg tests.
 	start := time.Now()
 	deadline := start
 	if slices.ContainsFunc(e.Groups, func(g group) bool { return len(g.Evidence) > 0 }) {
-		limit, err := configurations.StepLimit(fromWorkingDirectory(*selection.workflow), e.Job, e.Unit)
+		workflow := *selection.workflow
+		if !filepath.IsAbs(workflow) {
+			workflow = filepath.Join(*selection.root, workflow)
+		}
+		limit, err := configurations.StepLimit(workflow, e.Job, e.Unit)
 		if err != nil {
 			fmt.Fprintf(stdout, "bazel-shards: no evidence attempt: the step's limit cannot be read: %v\n", err)
 		} else {

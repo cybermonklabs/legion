@@ -338,10 +338,16 @@ func TestUnderTheBudgetsFloorCollectLeavesTheRestToTheNextReadingWithoutWaiting(
 		t.Errorf("second reading: runs %+v, pending %+v, complete %v, %d invocations; want run 102 read whole", second.Runs, second.Pending, second.Complete, len(second.Invocations))
 	}
 
-	// A reading past its time limit starts no run, and leaves each to the next one.
-	late := collected(t, next, collectOptions{from: from, through: windowEnd, workers: 1, stopAt: time.Now().Add(-time.Minute)})
-	if len(late.Runs) != 0 || len(late.Pending) != 2 || !strings.Contains(late.Cost.Left, "time limit") {
-		t.Errorf("past the time limit: runs %+v, pending %+v, left %q; want both runs left to the next reading", late.Runs, late.Pending, late.Cost.Left)
+	// A reading past its time limit starts no run, fetches no carried run, and leaves each to the
+	// next one.
+	before := len(f.requests)
+	late := collected(t, next, collectOptions{from: from, through: windowEnd, workers: 1, stopAt: time.Now().Add(-time.Minute),
+		carried: []pendingRun{{ID: 99, CreatedAt: at, Reason: "it had not completed by the cutoff"}}})
+	if len(late.Runs) != 0 || len(late.Pending) != 3 || !strings.Contains(late.Cost.Left, "time limit") {
+		t.Errorf("past the time limit: runs %+v, pending %+v, left %q; want all three runs left to the next reading", late.Runs, late.Pending, late.Cost.Left)
+	}
+	if slices.Contains(f.requests[before:], "/repos/o/r/actions/runs/99") {
+		t.Errorf("requests %v: want no fetch of carried run 99 past the time limit", f.requests[before:])
 	}
 }
 

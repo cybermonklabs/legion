@@ -340,6 +340,10 @@ func collect(ctx context.Context, client *gh.Client, o collectOptions, now func(
 		}
 	}
 	for _, id := range ids {
+		if !o.stopAt.IsZero() && now().After(o.stopAt) {
+			leave(id, created[id], "the reading reached its time limit before it")
+			continue
+		}
 		run, err := client.Run(ctx, id)
 		switch {
 		case leftOver(err):

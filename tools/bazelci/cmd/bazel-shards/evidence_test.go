@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -115,5 +116,98 @@ func TestNoEvidenceAttemptFollowsAGroupWithNoFailedTest(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "evidence")); !os.IsNotExist(err) {
 		t.Errorf("evidence directory exists (%v), want none", err)
+	}
+}
+
+// TestTheFirstInvocationsVerdictStandsAfterAPassingEvidenceAttempt runs a whole leg: the group's
+// invocation fails fail_test, the evidence attempt passes it, and the leg still fails.
+func TestTheFirstInvocationsVerdictStandsAfterAPassingEvidenceAttempt(t *testing.T) {
+	t.Setenv("GITHUB_RUN_ID", "42")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	p, _ := planFixture(t, "pull_request")
+	for i := range p.Entries {
+		for j := range p.Entries[i].Groups {
+			p.Entries[i].Groups[j].Evidence = []string{"--nocache_test_results", "--noremote_upload_local_results"}
+		}
+	}
+	root := t.TempDir()
+	planPath := filepath.Join(root, "plan", "configured-plan.json")
+	if err := writePlan(planPath, p); err != nil {
+		t.Fatal(err)
+	}
+	workflow := filepath.Join(root, ".github", "workflows", "work.yaml")
+	if err := os.MkdirAll(filepath.Dir(workflow), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(workflow, []byte("jobs:\n  producer:\n    timeout-minutes: 30\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitStub := "#!/bin/sh\n[ \"$1\" = -C ] && [ \"$3\" = rev-parse ] || exit 2\nprintf '%s\\n' \"" + testHead + "\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(gitStub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// The first invocation writes the failure shape's events; the second, which alone has
+	// --nocache_test_results, writes them with fail_test passed.
+	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "bazel", "failure", "bep.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execroot := filepath.Join(root, "execroot")
+	failedEvents := bytes.ReplaceAll(raw, []byte(capturedExecroot), []byte(execroot))
+	passedEvents := bytes.ReplaceAll(failedEvents, []byte(`"FAILED"`), []byte(`"PASSED"`))
+	failedPath, passedPath := filepath.Join(root, "failed-bep.json"), filepath.Join(root, "passed-bep.json")
+	for path, content := range map[string][]byte{failedPath: failedEvents, passedPath: passedEvents} {
+		if err := os.WriteFile(path, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := filepath.Join(execroot, "bazel-out", "k8-fastbuild", "testlogs", "fail_test", "test.log")
+	if err := os.MkdirAll(filepath.Dir(log), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log, []byte("a test log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bazel := filepath.Join(bin, "bazel")
+	stub := "#!/bin/sh\nevents=" + failedPath + "\nfor a in \"$@\"; do [ \"$a\" = --nocache_test_results ] && events=" + passedPath + "; done\n" +
+		"for a in \"$@\"; do case \"$a\" in --build_event_json_file=*) cp \"$events\" \"${a#--build_event_json_file=}\";; esac; done\n"
+	if err := os.WriteFile(bazel, []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The verdict reader fails a stream that holds a failed result and passes any other.
+	reader := filepath.Join(bin, "native-reader")
+	readerStub := "#!/bin/sh\nfor last; do :; done\nif grep -q '\"FAILED\"' \"$last\"; then echo '{\"outcome\":\"FAIL\",\"complete\":true}'; else echo '{\"outcome\":\"PASS\",\"complete\":true}'; fi\n"
+	if err := os.WriteFile(reader, []byte(readerStub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var listOut, listErr bytes.Buffer
+	if code := runList([]string{"--plan", planPath, "--workflow", ".github/workflows/work.yaml", "--source", "caller/unit", "--leg", "1", "--root", root}, &listOut, &listErr); code != 0 {
+		t.Fatalf("list exited %d: %s", code, listErr.String())
+	}
+	var listed struct {
+		Selection string `json:"selection"`
+	}
+	if err := json.Unmarshal(listOut.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(root, "keep")
+	var out, errBuf bytes.Buffer
+	code := runRun([]string{
+		"--plan", planPath, "--workflow", ".github/workflows/work.yaml", "--source", "caller/unit", "--leg", "1",
+		"--root", root, "--selection", listed.Selection, "--keep", keep, "--bazel", bazel, "--verdict-reader", reader,
+	}, &out, &errBuf)
+	second, err := os.ReadFile(filepath.Join(keep, "evidence", "bep.json"))
+	if err != nil || !bytes.Contains(second, []byte(`"PASSED"`)) || bytes.Contains(second, []byte(`"FAILED"`)) {
+		t.Fatalf("evidence/bep.json: %v; want the evidence attempt's pass of fail_test\nstdout: %s\nstderr: %s", err, out.String(), errBuf.String())
+	}
+	if code != 1 {
+		t.Errorf("run exited %d after the evidence attempt passed fail_test, want 1: the first invocation's verdict", code)
 	}
 }
