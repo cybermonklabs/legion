@@ -186,10 +186,7 @@ theorem core_close_valid {si : Workflow.State} {ev : Workflow.Event} {f : Workfl
 theorem core_moot {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectMoot) :
     withdrawing f.moot.by_ = true := by
-  obtain ⟨-, hm⟩ := Workflow.moot_only_at_withdrawal si ev f hf hk
-  unfold Workflow.MootOK at hm
-  obtain ⟨o, -, -, h⟩ := hm
-  rcases h with ⟨hb, -⟩ | ⟨hb, -⟩ <;> rw [hb] <;> decide
+  rcases Workflow.workflow_moot_reason si ev f hf hk with hb | hb <;> rw [hb] <;> decide
 
 theorem work_deliver (l : Limits) : l.work DeliverBound = (l.workDeliver, true) := by
   simp [Limits.work, DeliverBound, StartBound]
@@ -808,9 +805,7 @@ theorem workflow_no_notice_end (s : WorkflowState) (e : WorkflowEvent) (id : ID)
     have heq : f.close.kind = id.kind := congrArg ID.kind hid
     rw [hkind, hn] at heq
     exact absurd heq (by decide)
-  · obtain ⟨_, hm⟩ := Workflow.moot_only_at_withdrawal _ _ f hstep hk
-    obtain ⟨o, _, hm, _⟩ := hm
-    have hkind : f.moot.kind = Workflow.ObligationStep := by rw [hm]
+  · have hkind := Workflow.workflow_moot_kind _ _ f hstep hk
     have heq : f.moot.kind = id.kind := congrArg ID.kind hid
     rw [hkind, hn] at heq
     exact absurd heq (by decide)
