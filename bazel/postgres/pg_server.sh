@@ -10,14 +10,14 @@
 # verifier at one iteration (scram_iterations=1, where the default is 4096), so every connection
 # still authenticates by SCRAM, and a wrong password is still refused, but a client's key
 # derivation is one HMAC rather than 4096: under the race detector those cost a test package's
-# connections about 40 s of CPU (server-auth.test.sh holds all three). The one-iteration verifier
-# serves pgx and libpq clients only: Bun 1.4.4's SQL client refuses fewer than 4,096 iterations,
-# so no Bun target may take this server (bazel/bun/defs.bzl refuses services). The last setting
-# above is production's Cloud SQL flag too: pg_textsearch 1.5.1, the archive's, cannot read a
-# compressed posting block near a segment's end, and an index holding one refuses every read until
-# REINDEX (timescale/pg_textsearch#584, fixed in 1.6.0). The server listens on no Unix socket: a
-# socket's path must fit in 108 bytes, and Bazel's $TEST_TMPDIR is longer than that inside a
-# sandbox.
+# connections about 40 s of CPU (server-auth.test.sh holds all three). Bun 1.4.4's SQL client
+# refuses a verifier of fewer than 4,096 iterations (src/sql_jsc/postgres/PostgresSQLConnection.rs
+# at bun-v1.4.4), so a Bun client of this server needs a role whose password was set under
+# scram_iterations of 4,096 or more. The last setting above is production's Cloud SQL flag too:
+# pg_textsearch 1.5.1, the archive's, cannot read a compressed posting block near a segment's end,
+# and an index holding one refuses every read until REINDEX (timescale/pg_textsearch#584, fixed in
+# 1.6.0). The server listens on no Unix socket: a socket's path must fit in 108 bytes, and Bazel's
+# $TEST_TMPDIR is longer than that inside a sandbox.
 #
 # Usage: PORT=<port> POSTGRES=<runfiles path of bin/postgres> LOCALE_CTYPE=<runfiles path> pg_server.sh [option...]
 #   Each option goes on postgres' command line after the settings above, and a later -c wins

@@ -62,16 +62,7 @@ if [ "$got" != '{want}' ]; then
 fi
 """.format(package = package, want = want)
 
-# A Bun target takes no server of bazel/go/services.bzl: Bun 1.4.4's SQL client refuses a SCRAM
-# verifier of fewer than 4,096 iterations, and //bazel/postgres:server stores its superuser's at one
-# (pg_server.sh), which only pgx and libpq clients take. So a Bun suite that moves onto that server
-# fails here, at loading, naming why, and not at its first sign-in.
-def _refuse_services(name, kwargs):
-    if "services" in kwargs:
-        fail("%s: a Bun target takes no services: Bun 1.4.4's SQL client refuses a SCRAM verifier of fewer than 4,096 iterations, and //bazel/postgres:server stores one of one iteration for pgx and libpq clients (bazel/postgres/pg_server.sh); a Bun suite reads the job's own Postgres instead" % name)
-
 def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], **kwargs):
-    _refuse_services(name, kwargs)
     options = []
     if junit:
         options.append("--junit")

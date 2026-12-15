@@ -138,7 +138,7 @@ postgres_server(
 
 # The server's password authentication: SCRAM over TCP with the verifier stored at one iteration,
 # a wrong password refused and the right one taken (server-auth.test.sh), on //bazel/postgres:server
-# (the postgres service). tooling-checks' unit in .github/ci/configurations.json holds it.
+# (the postgres service).
 harness_test(
     name = "server_auth_test",
     size = "small",

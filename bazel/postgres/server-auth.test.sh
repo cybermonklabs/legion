@@ -5,9 +5,9 @@
 # after initdb (the setting initdb writes into postgresql.conf), the password the service's URL
 # names connects, and another is refused as a failed password. So a wrong password still fails,
 # and a server that stored the default 4096 iterations, or trusted every host, fails this harness.
-# The one-iteration verifier serves pgx and libpq clients only (this harness's psql among them):
-# Bun 1.4.4's SQL client refuses fewer than 4,096 iterations, so bazel/bun/defs.bzl refuses
-# services on a Bun target.
+# Bun 1.4.4's SQL client refuses a verifier of fewer than 4,096 iterations
+# (src/sql_jsc/postgres/PostgresSQLConnection.rs at bun-v1.4.4), so a Bun client of this server
+# needs a role whose password was set under scram_iterations of 4,096 or more.
 #
 # The harness runs psql, the file beside bin/postgres in the runfiles (POSTGRES, as pg_server.sh
 # finds initdb), against the service's URL (DISPATCH_TEST_DATABASE_URL).
