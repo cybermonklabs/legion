@@ -296,23 +296,32 @@ func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {
 	})
 }
 
-// replyBlockSlice is the most replies, or the most blocks of whole items, one statement reads for
-// hydrateCommentReplyBlocks (refs.ReplyBlocksWithin). Among 400,000 other comments and blocks,
-// analyzed, and with every buffer of the database emptied first, a statement of 250 replies' own
-// rows touched at most 731 pages and one of 250 blocks 2,072 - about 8 a block, however many
-// replies name it - 1.4 s at the 0.687 ms per page read Cloud SQL took in production, under the
-// 2.5 s a transaction may stay open after a failover, where one statement that read 1,500 replies
-// each with the block it names touched 6,068, 4.2 s.
+// replyBlockSlice is the most replies, or the most named blocks of whole items, one statement
+// reads for hydrateCommentReplyBlocks (refs.ReplyBlocksWithin). Among 400,000 other comments and
+// blocks, analyzed, and with every buffer of the database emptied first, a statement of 250
+// replies' own rows touched at most 731 pages and one of 250 blocks 2,072 - about 8 a block,
+// however many replies name it - 1.4 s at the 0.687 ms per page read Cloud SQL took in production,
+// under the 2.5 s a transaction may stay open after a failover, where one statement that read
+// 1,500 replies each with the block it names touched 6,068, 4.2 s.
 const replyBlockSlice = 250
+
+// replyBlockItemLimit is the most blocks an item may hold for its named blocks to be read in one
+// statement by its key (refs.ReplyBlockBounds.ItemBlocks); an item that holds more is read in
+// slices between reads of its version. That statement reads every block the item holds. Among
+// 400,000 other comments and blocks, analyzed, with every buffer emptied first, it touched at most
+// 2,364 pages for 768 blocks whose excerpts are each 480 four-byte characters, which TOAST stores
+// apart, 1.6 s at 0.687 ms a page, and 78 for 768 of 480 ASCII ones; 1,024 such blocks touched
+// 3,305, 2.3 s. A slice of 250 such blocks read by node touched at most 2,386, 1.6 s.
+const replyBlockItemLimit = 768
 
 // hydrateCommentReplyBlocks sets each comment's ReplyBlock, the block of its parent it answers
 // (null when it names none, or names one who may not see), in one query per kind of item the
-// named blocks belong to while they number replyBlockSlice or fewer, and otherwise in statements
-// of replyBlockSlice replies, or of whole items' blocks, each block read once and each item's in
-// one statement (hydrateCommentReplyBlocksWithin): a reply under an ask names a part of that ask,
-// every other reply a block of the comment it answers (replyBlockOwner). A comment that already
-// carries its block is left alone: its writer read that block before its row was written, and its
-// insert may still be queued, where this read would find nothing (namedBlock.replyBlock).
+// named blocks belong to while they number replyBlockSlice or fewer, and otherwise in the
+// statements refs.ReplyBlocksWithin cuts along items (hydrateCommentReplyBlocksWithin): a reply
+// under an ask names a part of that ask, every other reply a block of the comment it answers
+// (replyBlockOwner). A comment that already carries its block is left alone: its writer read that
+// block before its row was written, and its insert may still be queued, where this read would find
+// nothing (namedBlock.replyBlock).
 func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, comments ...*model.Comment) error {
 	return hydrateCommentReplyBlocksWithin(ctx, q, who, replyBlockSlice, comments...)
 }
@@ -327,7 +336,8 @@ func hydrateCommentReplyBlocksWithin(ctx context.Context, q queryer, who model.A
 	}
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
 	for owner, owned := range ids {
-		found, err := refs.ReplyBlocksWithin(ctx, q, who, owner, owned, slice)
+		found, err := refs.ReplyBlocksWithin(ctx, q, who, owner, owned,
+			refs.ReplyBlockBounds{Slice: slice, ItemBlocks: replyBlockItemLimit, Attempts: commentListUpdateAttempts})
 		if err != nil {
 			return err
 		}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -96,13 +97,13 @@ func (r commentAttemptRig) attempt(t *testing.T, comment string) (claimed *time.
 }
 
 // commentAttemptWriter is one writer of a comment's delivery attempt: whether the rig's attempt
-// starts claimed, write, which runs the writer on served as its production caller does - on a
-// context no request marks - and answers whether it wrote, and wrote, which reads the attempt's
-// row after it.
+// starts claimed, write, which runs the writer on served as its production caller does, on ctx -
+// which no request marks - and answers whether it wrote, and wrote, which reads the attempt's row
+// after it.
 type commentAttemptWriter struct {
 	name    string
 	claimed bool
-	write   func(t *testing.T, served *server, rig commentAttemptRig) bool
+	write   func(t *testing.T, ctx context.Context, served *server, rig commentAttemptRig) bool
 	wrote   func(t *testing.T, rig commentAttemptRig)
 }
 
@@ -112,9 +113,9 @@ type commentAttemptWriter struct {
 var commentAttemptWriters = []commentAttemptWriter{
 	{
 		name: "recordCommentDeliveryResolution", claimed: true,
-		write: func(t *testing.T, served *server, rig commentAttemptRig) bool {
+		write: func(t *testing.T, ctx context.Context, served *server, rig commentAttemptRig) bool {
 			s1 := "s1"
-			_, _, held, err := served.recordCommentDeliveryResolution(context.Background(), rig.comment,
+			_, _, held, err := served.recordCommentDeliveryResolution(ctx, rig.comment,
 				ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: &s1}, rig.claim(), nil)
 			if err != nil {
 				t.Errorf("record the resolution: %v", err)
@@ -129,8 +130,8 @@ var commentAttemptWriters = []commentAttemptWriter{
 	},
 	{
 		name: "holdCommentDeliveryClaim", claimed: true,
-		write: func(t *testing.T, served *server, rig commentAttemptRig) bool {
-			_, held, err := served.holdCommentDeliveryClaim(context.Background(), rig.comment, "session:s1", rig.claim())
+		write: func(t *testing.T, ctx context.Context, served *server, rig commentAttemptRig) bool {
+			_, held, err := served.holdCommentDeliveryClaim(ctx, rig.comment, "session:s1", rig.claim())
 			if err != nil {
 				t.Errorf("re-check the claim: %v", err)
 			}
@@ -144,8 +145,8 @@ var commentAttemptWriters = []commentAttemptWriter{
 	},
 	{
 		name: "awaitMentionRoleHolder", claimed: true,
-		write: func(t *testing.T, served *server, rig commentAttemptRig) bool {
-			_, released, err := served.awaitMentionRoleHolder(context.Background(), rig.comment,
+		write: func(t *testing.T, ctx context.Context, served *server, rig commentAttemptRig) bool {
+			_, released, err := served.awaitMentionRoleHolder(ctx, rig.comment,
 				model.CommentDelivery{CommentID: rig.comment.ID, Target: "session:s1"}, rig.claim())
 			if err != nil {
 				t.Errorf("give the claim back: %v", err)
@@ -160,8 +161,8 @@ var commentAttemptWriters = []commentAttemptWriter{
 	},
 	{
 		name: "claimQueuedMention",
-		write: func(t *testing.T, served *server, rig commentAttemptRig) bool {
-			_, mine, err := served.claimQueuedMention(context.Background(), rig.comment, rig.key())
+		write: func(t *testing.T, ctx context.Context, served *server, rig commentAttemptRig) bool {
+			_, mine, err := served.claimQueuedMention(ctx, rig.comment, rig.key())
 			if err != nil {
 				t.Errorf("claim the owed attempt: %v", err)
 			}
@@ -175,8 +176,8 @@ var commentAttemptWriters = []commentAttemptWriter{
 	},
 	{
 		name: "releaseMentionClaims", claimed: true,
-		write: func(t *testing.T, served *server, rig commentAttemptRig) bool {
-			err := served.releaseMentionClaims(context.Background(), []mentionClaim{rig.mentionClaim()})
+		write: func(t *testing.T, ctx context.Context, served *server, rig commentAttemptRig) bool {
+			err := served.releaseMentionClaims(ctx, []mentionClaim{rig.mentionClaim()})
 			if err != nil {
 				t.Errorf("give the claims back: %v", err)
 			}
@@ -190,8 +191,8 @@ var commentAttemptWriters = []commentAttemptWriter{
 	},
 	{
 		name: "refreshMentionClaims", claimed: true,
-		write: func(t *testing.T, served *server, rig commentAttemptRig) bool {
-			refreshed, err := served.refreshMentionClaims(context.Background(), []mentionClaim{rig.mentionClaim()})
+		write: func(t *testing.T, ctx context.Context, served *server, rig commentAttemptRig) bool {
+			refreshed, err := served.refreshMentionClaims(ctx, []mentionClaim{rig.mentionClaim()})
 			if err != nil {
 				t.Errorf("refresh the claims: %v", err)
 			}
@@ -221,7 +222,7 @@ func TestCommentAttemptWritersWaitForTheirListsOwnerOutsideTheirTransactions(t *
 			rig := newCommentAttemptRig(t, "LOCK", row.claimed)
 			call, pid := oneConnectionServer(t, rig.deps)
 			wrote, samples := storetest.HoldPastTries(t, rig.database, pid, heldCommentList(rig.issue, store.OwnerHoldStatement).Writing("comment_deliveries"),
-				func() bool { return row.write(t, call, rig) })
+				func() bool { return row.write(t, context.Background(), call, rig) })
 			samples.RequireOutside(t, store.OwnerHoldStatement)
 			if !wrote {
 				t.Fatal("the writer answered that it wrote nothing once the lock was given back")
@@ -291,7 +292,7 @@ func TestCommentAttemptWritersWaitForAnOwnerlessSendersRowsOutsideTheirTransacti
 				call, pid := oneConnectionServer(t, rig.deps)
 				lock := storetest.HeldWaitLock{Take: held.take(rig), Statement: held.statement}.
 					Under(storetest.OwnerWitnessKey(t, rig.database, store.IssueOwner(rig.issue))).Writing("comment_deliveries")
-				wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, func() bool { return row.write(t, call, rig) })
+				wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, func() bool { return row.write(t, context.Background(), call, rig) })
 				samples.RequireOutside(t, held.statement)
 				if !wrote {
 					t.Fatal("the writer answered that it wrote nothing once the row was let go")
@@ -321,7 +322,7 @@ func TestTheMentionSendersRefreshAndReleaseWaitForAnEarlierBuildsOwnerRowOutside
 			rig := newCommentAttemptRigOn(t, earlierBuildStore(t), "LEGACY", row.claimed)
 			call, pid := oneConnectionServer(t, rig.deps)
 			lock := heldEarlierBuildRow(t, rig.database, store.IssueOwner(rig.issue)).Writing("comment_deliveries")
-			wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, func() bool { return row.write(t, call, rig) })
+			wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, func() bool { return row.write(t, context.Background(), call, rig) })
 			samples.RequireOutside(t, lock.Statement)
 			if !wrote {
 				t.Fatal("the writer answered that it wrote nothing once the row was let go")
@@ -372,7 +373,7 @@ func TestCommentAttemptWritersWaitForAnOwnerlessSendersInsertOfTheirListsWaterma
 				},
 				Statement: commentWatermarkMade,
 			}.Under(storetest.OwnerWitnessKey(t, rig.database, store.IssueOwner(rig.issue))).Writing("comment_deliveries")
-			wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, func() bool { return row.write(t, call, rig) })
+			wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, func() bool { return row.write(t, context.Background(), call, rig) })
 			samples.RequireOutside(t, commentWatermarkMade)
 			if !wrote {
 				t.Fatal("the writer answered that it wrote nothing once the insert was let go")
@@ -457,5 +458,126 @@ func TestARefreshThatWaitsForOneAttemptRowHoldsNoOther(t *testing.T) {
 	done := testwait.Receive(t, "the refresh to answer once the rows are let go", answered)
 	if done.err != nil || len(done.claims) != 2 {
 		t.Fatalf("the refresh wrote %d claims (%v) once the rows were let go, want both", len(done.claims), done.err)
+	}
+}
+
+// commentAttemptWriterNames is the application_name each writer of commentAttemptWriters shows
+// under the test hooks.
+var commentAttemptWriterNames = map[string]string{
+	"recordCommentDeliveryResolution": CommentResolutionApplicationName,
+	"holdCommentDeliveryClaim":        CommentClaimHoldApplicationName,
+	"awaitMentionRoleHolder":          CommentRoleWaitApplicationName,
+	"claimQueuedMention":              CommentClaimQueuedApplicationName,
+	"releaseMentionClaims":            CommentClaimReleaseApplicationName,
+	"refreshMentionClaims":            CommentClaimRefreshApplicationName,
+}
+
+// Under the test hooks each writer of commentAttemptWriters shows its own name in pg_stat_activity
+// on each wait of its hold and on its transaction, so a reader tells its wait from another
+// caller's of the same owner hold on a pooled connection; without the hooks neither shows anything
+// but the connection's own name, which is back once the write ends. Here a transaction with no
+// owner lock holds, in turn, each thing the hold waits for: the list's owner lock (the owner
+// hold), its watermark row (a row wait, commentWatermarkWait) and, where the list has no such row,
+// an uncommitted insert of it (commentWatermarkMade). The writer's backend is read while it queues
+// behind the holder, and again inside its transaction, just before its COMMIT
+// (store.WithBeforeCommit).
+func TestCommentAttemptWritersNameTheirWaitsAndTransactionsOnlyUnderTestHooks(t *testing.T) {
+	t.Parallel()
+	const ownName = "comment-attempt-connection"
+	for _, held := range []struct {
+		name string
+		drop bool
+		take func(ctx context.Context, tx pgx.Tx, issue string) error
+	}{
+		{"owner", false, func(ctx context.Context, tx pgx.Tx, issue string) error {
+			return store.LockOwner(ctx, tx, store.IssueOwner(issue))
+		}},
+		{"watermark row", false, func(ctx context.Context, tx pgx.Tx, issue string) error {
+			var one int
+			return tx.QueryRow(ctx, `select 1 from comment_watermarks where issue_key = $1 for update`, issue).Scan(&one)
+		}},
+		{"watermark insert", true, func(ctx context.Context, tx pgx.Tx, issue string) error {
+			_, err := tx.Exec(ctx, `insert into comment_watermarks (issue_key, seq) values ($1, 1)`, issue)
+			return err
+		}},
+	} {
+		for _, row := range commentAttemptWriters {
+			for _, hooks := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/hooks=%t", held.name, row.name, hooks), func(t *testing.T) {
+					t.Parallel()
+					rig := newCommentAttemptRig(t, "NAMED", row.claimed)
+					if held.drop {
+						rig.dropWatermark(t)
+					}
+					deps := rig.deps
+					deps.TestHooksEnabled = hooks
+					call, pid := oneConnectionServer(t, deps)
+					ctx := context.Background()
+					if _, err := call.deps.Store.Pool.Exec(ctx, `select set_config('application_name', $1, false)`, ownName); err != nil {
+						t.Fatalf("set the connection's own application_name: %v", err)
+					}
+					want := ownName
+					if hooks {
+						want = commentAttemptWriterNames[row.name]
+					}
+					nameOf := func() (name string, queued bool) {
+						if err := rig.database.Pool.QueryRow(ctx, `
+							select application_name, cardinality(pg_blocking_pids(pid)) > 0 from pg_stat_activity where pid = $1
+						`, pid).Scan(&name, &queued); err != nil {
+							t.Errorf("read backend %d's application_name: %v", pid, err)
+						}
+						return name, queued
+					}
+
+					holder, err := rig.database.Pool.Begin(ctx)
+					if err != nil {
+						t.Fatalf("begin the holder: %v", err)
+					}
+					defer holder.Rollback(ctx)
+					if err := held.take(ctx, holder, rig.issue); err != nil {
+						t.Fatalf("hold the list's %s: %v", held.name, err)
+					}
+					// The commit step reads on the test's own context: the refresh and the release
+					// mark theirs tracked, and a tracked context refuses a second pool connection.
+					var committing []string
+					writeCtx := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
+						name, _ := nameOf()
+						committing = append(committing, name)
+						return nil
+					})
+					answered := make(chan bool, 1)
+					go func() { answered <- row.write(t, writeCtx, call, rig) }()
+					if wrote, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
+						t.Fatalf("the writer answered (wrote %t) before it queued behind the held %s", wrote, held.name)
+					}
+					waiting := testwait.Until(t, fmt.Sprintf("backend %d's name while it queues behind the held %s", pid, held.name), nameOf)
+					if err := holder.Rollback(ctx); err != nil {
+						t.Fatalf("let the %s go: %v", held.name, err)
+					}
+					if !testwait.Receive(t, "the write once the holder ends", answered) {
+						t.Fatal("the writer answered that it wrote nothing once the holder ended")
+					}
+					if waiting != want {
+						t.Errorf("with TestHooksEnabled=%t, backend %d waits for the held %s as %q, want %q", hooks, pid, held.name, waiting, want)
+					}
+					if len(committing) == 0 {
+						t.Fatal("the write committed no transaction under its context's commit step")
+					}
+					for _, name := range committing {
+						if name != want {
+							t.Errorf("with TestHooksEnabled=%t, backend %d's transaction commits as %q, want %q", hooks, pid, name, want)
+						}
+					}
+					var afterPID uint32
+					var after string
+					if err := call.deps.Store.Pool.QueryRow(ctx, `select pg_backend_pid(), current_setting('application_name')`).Scan(&afterPID, &after); err != nil {
+						t.Fatalf("read the connection after the write: %v", err)
+					}
+					if afterPID != pid || after != ownName {
+						t.Fatalf("after the write, backend %d's connection is named %q, want backend %d named %q", afterPID, after, pid, ownName)
+					}
+				})
+			}
+		}
 	}
 }

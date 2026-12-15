@@ -1493,6 +1493,73 @@ func TestAHoldsWaitsCarryItsNameAndLeaveTheConnectionItsOwn(t *testing.T) {
 	}
 }
 
+// A held run made under WithHoldApplicationName waits for a held row (HoldStep.AwaitingRows) and
+// probes a held insert (TryWrite) under that name, as its owner holds do, so a reader of
+// pg_stat_activity finds its backend by name and statement; once the run has ended no backend of
+// the database carries the name.
+func TestAHeldRunsRowWaitsAndInsertProbesCarryItsName(t *testing.T) {
+	t.Parallel()
+	s, _ := heldStore(t)
+	const name = "dispatch-run-named"
+	ctx := context.Background()
+	if _, err := s.Pool.Exec(ctx, `create table held_named (id int primary key); insert into held_named values (1)`); err != nil {
+		t.Fatalf("make the held row: %v", err)
+	}
+	const wait, insert = `select 1 from held_named where id = 1 for update`, `insert into held_named values (2)`
+	holder := connectApart(t, s)
+	// The two share the holder's connection and the table, so they run one after the other.
+	for _, held := range []struct {
+		name, hold, statement string
+		step                  HoldStep
+		attempt               func(pgx.Tx) error
+	}{
+		{"row wait", wait, wait, HoldKeys().AwaitingRows(wait, wait+` nowait`), func(pgx.Tx) error { return nil }},
+		{"insert probe", insert, insert, HoldKeys(), func(tx pgx.Tx) error {
+			_, err := TryWrite(ctx, tx, insert)
+			return err
+		}},
+	} {
+		t.Run(held.name, func(t *testing.T) {
+			tx, err := holder.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the holder: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, held.hold); err != nil {
+				t.Fatalf("hold the row: %v", err)
+			}
+			answered := make(chan error, 1)
+			go func() {
+				answered <- s.Pool.RunHolding(WithHoldApplicationName(WithTransactionTracking(ctx), name), pgx.TxOptions{}, []HoldStep{held.step}, held.attempt)
+			}()
+			testwait.Until(t, "the run to wait behind the holder under its name", func() (int, bool) {
+				var waiters int
+				if err := s.Pool.QueryRow(ctx, `
+					select count(*) from pg_stat_activity
+					where datname = current_database() and application_name = $1 and query = $2 and `+lockwaittest.Waiting,
+					name, held.statement).Scan(&waiters); err != nil {
+					t.Fatalf("read the run's wait: %v", err)
+				}
+				return waiters, waiters == 1
+			})
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatalf("let the row go: %v", err)
+			}
+			if err := testwait.Receive(t, "the run to answer once the row is let go", answered); err != nil {
+				t.Fatalf("the run answered %v once the row was let go", err)
+			}
+		})
+	}
+	var named int
+	if err := s.Pool.QueryRow(ctx, `
+		select count(*) from pg_stat_activity where datname = current_database() and application_name = $1`, name).Scan(&named); err != nil {
+		t.Fatalf("read the sessions named %q: %v", name, err)
+	}
+	if named != 0 {
+		t.Errorf("%d sessions still carry the run's name after it ended, want none", named)
+	}
+}
+
 // pairKey is a key of one advisory lock named by two texts, the hashtext of each its own int4
 // key, as ProjectDependenciesKey's statement names a project: ("a", "bc") and ("ab", "c") are two
 // locks, though their texts run together alike when printed bare.

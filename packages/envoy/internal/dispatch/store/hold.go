@@ -158,12 +158,13 @@ func (s HoldStep) Within(budget time.Duration) HoldStep {
 
 type holdNameKey struct{}
 
-// WithHoldApplicationName is ctx under which a hold's waits (Pool.BeginHolding) show name as the
-// application_name of their backend in pg_stat_activity, so a test tells one writer's wait from
-// another's on the same statement. Each try sets the name for its own implicit transaction alone
-// (sessionLockTryName): the connection's own name is back the moment a try ends, whether the hold
-// then begins its transaction, ends without one or fails, so no pooled connection keeps it. The
-// transaction names itself, where its caller wants that, as it does without a hold.
+// WithHoldApplicationName is ctx under which a hold's waits show name as the application_name of
+// their backend in pg_stat_activity, so a test tells one writer's wait from another's on the same
+// statement: Pool.BeginHolding's owner holds, Pool.RunHolding's owner holds, row waits and insert
+// probes, and Pool.WaitForOwnerRows' owner row waits. Each try sets the name for its own
+// transaction alone (sessionLockTryName): the connection's own name is back the moment a try ends,
+// whether the hold then begins its transaction, ends without one or fails, so no pooled connection
+// keeps it. The transaction names itself, where its caller wants that, as it does without a hold.
 func WithHoldApplicationName(ctx context.Context, name string) context.Context {
 	return context.WithValue(ctx, holdNameKey{}, name)
 }
@@ -750,7 +751,7 @@ func (p *Pool) RunHolding(ctx context.Context, options pgx.TxOptions, steps []Ho
 		}
 		for _, step := range steps {
 			for _, rows := range step.rows {
-				if err := waitForHeldRows(ctx, conn, rows); err != nil {
+				if err := waitForHeldRows(ctx, conn, name, rows); err != nil {
 					return err
 				}
 			}
@@ -766,14 +767,17 @@ func (p *Pool) RunHolding(ctx context.Context, options pgx.TxOptions, steps []Ho
 		}
 		var busy *busyInsert
 		if errors.As(err, &busy) {
-			if err := probeHeldInsert(ctx, conn, busy); err != nil {
+			if err := probeHeldInsert(ctx, conn, name, busy); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, rows rowWait) error {
+// waitForHeldRows sends rows' wait statement in tries until one ends neither at its bound nor in a
+// deadlock. A name that is not empty is the application_name each try shows while it waits
+// (sessionLockTryName), local to the try's implicit transaction.
+func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, name string, rows rowWait) error {
 	if rows.wait == "" {
 		return nil
 	}
@@ -791,6 +795,9 @@ func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, rows rowWait) erro
 		}
 		batch := &pgx.Batch{}
 		batch.Queue(RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
+		if name != "" {
+			batch.Queue(sessionLockTryName, name)
+		}
 		batch.Queue(rows.wait, rows.args...)
 		err := conn.SendBatch(ctx, batch).Close()
 		if ctx.Err() != nil {
@@ -888,7 +895,10 @@ func TryWrite(ctx context.Context, tx pgx.Tx, statement string, args ...any) (pg
 	return tag, err
 }
 
-func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, busy *busyInsert) error {
+// probeHeldInsert waits for busy's insert in tries, each a transaction of its own that it rolls
+// back, until one ends neither at its bound nor in a deadlock. A name that is not empty is the
+// application_name each try shows while it waits (sessionLockTryName).
+func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, name string, busy *busyInsert) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -913,6 +923,9 @@ func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, busy *busyInsert) 
 			}()
 			batch := &pgx.Batch{}
 			batch.Queue(RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
+			if name != "" {
+				batch.Queue(sessionLockTryName, name)
+			}
 			batch.Queue(busy.statement, busy.args...)
 			return tx.SendBatch(ctx, batch).Close()
 		}()
