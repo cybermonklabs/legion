@@ -2465,6 +2465,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   updateIssue: "issue-update",
   // `dispatch issue-update` with --include-children, --unlink-children or --include-parent.
   changeIssueStatus: "issue-update",
+  // Its dry run, which `dispatch issue-update` asks before a close with one of them posts its reason.
+  dryRunStatusChange: "issue-update",
   claimIssue: "claim",
   releaseIssueClaim: "claim",
   ask: "ask",

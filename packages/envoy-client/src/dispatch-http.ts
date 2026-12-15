@@ -2397,6 +2397,24 @@ export class DispatchClient {
     }
   }
 
+  /**
+   * `POST /api/v1/issues/{key}/status-change` with `dry_run`: the status change `input` asks,
+   * checked under the owner locks of every issue it would write as the call itself is, with
+   * nothing written. It answers what the call would change, or the refusal the call would get,
+   * except that it answers `409 PARENT_STATUS_CONFLICT` as the parent-status rule is on, whatever
+   * Dispatch's setting. A build without the route is told as `changeIssueStatus` tells it.
+   */
+  async dryRunStatusChange(issue: string, input: StatusChangeInput): Promise<void> {
+    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
+    try {
+      await this.#writingNothing(path, WRITE_ROWS.dryRunStatusChange, { ...input, dry_run: true });
+    } catch (error) {
+      throw this.#refusalOfNoRoute(error, path, (route) =>
+        statusChangeNoRouteRefusal(this.#baseUrl, route)
+      );
+    }
+  }
+
   /** `POST /api/v1/issues/{key}/claim`: this session takes the issue. 409 ISSUE_CLAIMED when a
    *  running session, or any human, holds it; 409 CLAIM_CONTENDED when the holder changed twice
    *  while the request ran, so nothing was applied. The answer's `legion_managed_status` says

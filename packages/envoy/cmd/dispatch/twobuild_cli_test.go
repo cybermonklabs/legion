@@ -363,6 +363,103 @@ func TestThePreviousBuildKeepsADueDateItDoesNotKnow(t *testing.T) {
 	}
 }
 
+// servedRelative is the part of GET /api/v1/issues/{key} the close rows read back.
+type servedRelative struct {
+	Status string  `json:"status"`
+	Parent *string `json:"parent"`
+}
+
+// A close that moves the open issues under the issue with it (`dispatch issue-update --status done
+// --reason ... --include-children`) posts its reason as a message before it sends the status
+// change. A build whose status change refuses that close to a token (403 BROWSER_SIGN_IN_REQUIRED)
+// must leave no reason behind, so each CLI's close leaves the reason on the issue exactly where the
+// issue and its child closed, and exits 0 exactly there.
+//
+// Whether the previous build takes the close from a token is read from that build itself, by the
+// status change sent straight to it, so the row holds where the previous build is a release that
+// refuses it and where it is this tree, which takes it. This build's CLI must then close the issue
+// against the previous build exactly where that build takes it. The controls are closes every build
+// takes: against the previous build, this build's CLI's close with --unlink-children posts the
+// reason, closes the issue and leaves its child without a parent; against this build, its close
+// with --include-children posts the reason and closes the issue and its child.
+func TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	// The lane template is resolved; reserve the two slots the running pair needs.
+	dispatchSlots.reserve(t, 2)
+	previous := builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, nil)
+	project := uniqueProjectKey(t, "CLS")
+	current.createProject(t, project, "Two builds")
+	word := strings.ToLower(uniqueProjectKey(t, "twobuild"))
+	home := t.TempDir()
+
+	// family makes, through this build, an issue and one open child under it.
+	family := func(name string) (parent, child string) {
+		t.Helper()
+		parent, _ = current.createIssueIn(t, project, name+" parent "+word, "The spec.")
+		child, _ = current.createIssueIn(t, project, name+" child "+word, "The spec.")
+		current.call(t, http.MethodPatch, "/api/v1/issues/"+child, jsonBody(t, map[string]string{"parent": parent}), http.StatusOK)
+		return parent, child
+	}
+	read := func(key string) servedRelative {
+		t.Helper()
+		var issue servedRelative
+		getJSON(t, current, "/api/v1/issues/"+key, &issue)
+		return issue
+	}
+	reasonPosted := func(key, reason string) bool {
+		t.Helper()
+		return strings.Contains(string(getJSON(t, current, "/api/v1/issues/"+key+"/messages", nil)), reason)
+	}
+	// closeWithChildren runs cli's close of a new family with --include-children against server,
+	// requires the reason, the exit and both statuses to agree, and answers whether it closed.
+	closeWithChildren := func(cli cliBuild, server *dispatchProcess) bool {
+		t.Helper()
+		parent, child := family(cli.name)
+		reason := "Closed with its children by the " + cli.name + " " + word
+		run := cli.run(t, server, home, "issue-update", "--issue", parent, "--status", "done", "--reason", reason, "--include-children")
+		closed, childClosed, posted := read(parent).Status == "done", read(child).Status == "done", reasonPosted(parent, reason)
+		if (run.code == 0) != closed || childClosed != closed || posted != closed {
+			t.Fatalf("%s against the %s: dispatch issue-update --status done --include-children left %s closed %t, its child %s closed %t and the reason posted %t:\n%s",
+				cli.name, builds.buildName(server), parent, closed, child, childClosed, posted, run)
+		}
+		return closed
+	}
+
+	probeParent, _ := family("Probe")
+	probe := previous.send(t, http.MethodPost, "/api/v1/issues/"+probeParent+"/status-change",
+		jsonBody(t, map[string]any{"status": "done", "include_children": true, "actor": map[string]string{"kind": "session", "id": cliSession}}),
+		agentBearer())
+	var previousTakes bool
+	switch {
+	case probe.status == http.StatusOK:
+		previousTakes = true
+	case probe.status == http.StatusForbidden && probe.code() == "BROWSER_SIGN_IN_REQUIRED":
+		previousTakes = false
+	default:
+		t.Fatalf("the %s answers a token's close of %s with its children %s, want 200 or 403 BROWSER_SIGN_IN_REQUIRED", builds.previousName(), probeParent, probe)
+	}
+	t.Logf("the %s takes a token's close with the issue's children: %t", builds.previousName(), previousTakes)
+
+	currentCLI := builds.currentCLI(t)
+	if closed := closeWithChildren(currentCLI, previous); closed != previousTakes {
+		t.Fatalf("%s against the %s closed the issue with its children %t, want %t, as that build answers the status change", currentCLI.name, builds.previousName(), closed, previousTakes)
+	}
+	if !closeWithChildren(currentCLI, current) {
+		t.Fatalf("%s against the %s did not close the issue with its children", currentCLI.name, builds.currentName())
+	}
+	closeWithChildren(builds.previousCLI(), current)
+
+	parent, child := family("Unlinked")
+	reason := "Closed without its child " + word
+	currentCLI.runOK(t, previous, builds.previousName(), home, "issue-update", "--issue", parent, "--status", "done", "--reason", reason, "--unlink-children")
+	if got, orphan := read(parent), read(child); got.Status != "done" || orphan.Parent != nil || !reasonPosted(parent, reason) {
+		t.Fatalf("after %s's close of %s with --unlink-children against the %s, %s is %q and %s's parent is %v; the reason posted: %t",
+			currentCLI.name, parent, builds.previousName(), parent, got.Status, child, orphan.Parent, reasonPosted(parent, reason))
+	}
+}
+
 // key is the issue key of project in what a CLI printed.
 func key(t *testing.T, project, output string) string {
 	t.Helper()
