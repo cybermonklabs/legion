@@ -32,6 +32,8 @@ sh -c 'printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -H
 ```
 
 In a pod, `gh` refuses `GH_TOKEN`, so call GitHub with `curl` that way, under a GitHub profile such as `GITHUB_READ`.
+Your deployment's instructions can name stores that already hold GitHub Actions runs and jobs; a read of such a store spends none of a GitHub profile's calls, which every session of the installation shares.
+Read the store before you read many runs or jobs through a profile such as `GITHUB_READ`.
 
 Read the body, not the exit status alone: Slack and many HTTP APIs answer `200` with `"ok": false`.
 Send the body to `jq` straight from `curl` or through `printf '%s'`, never through `echo`, which can turn a `\n` inside a JSON string into a control character.
