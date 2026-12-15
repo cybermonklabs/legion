@@ -509,6 +509,7 @@ func TestRefusedResetIsWrittenAtTheNextSetup(t *testing.T) {
 	if err := setUp(ctx, &w); err != nil {
 		t.Fatal(err)
 	}
+	storeThroughLast(t, &w)
 	cover()
 	if missing := unaccounted(second, checkpointKey(id), 3, fresh[:3]); len(missing) > 0 {
 		t.Fatalf("the second replica holds neither %v nor a gap over them: the refused reset was lost; it holds %v, gaps %v, rows %+v, writer coverage %d", missing, second.raws(), second.gapList(), second.allCoverage(), w.covered)

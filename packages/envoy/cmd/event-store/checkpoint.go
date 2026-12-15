@@ -64,8 +64,8 @@ func checkpointDecision(covered, first, last uint64, caughtUp bool) (uint64, uin
 
 // setup runs at start and after every failure. It reads each address's replica once, takes the
 // checkpoint from the serving replica's own row and every row of every replica that answers
-// (readCoverage), proves that own row (guard), closes the rows of streams a recreation left behind
-// (closeStreams), writes a reset whose writes failed, records a restore or recreation of the
+// (readCoverage), writes a reset whose writes failed, proves that own row (guard), closes the rows
+// of streams a recreation left behind (closeStreams), records a restore or recreation of the
 // stream, creates the durable when it is gone, and starts a read-back of what the durable
 // acknowledged past the coverage, which the serve loop runs between delivered batches.
 func (w *writer) setup(ctx context.Context) error {
@@ -89,19 +89,21 @@ func (w *writer) setup(ctx context.Context) error {
 		return err
 	}
 	if found {
-		// Compared before setup writes the own row again.
+		// Compared before setup writes any row.
 		ownWritten := merged.ownFound && w.wrote(merged.own)
+		// A reset whose writes failed goes first, before any other row, on whichever replica setup
+		// now serves.
+		if w.pendingReset != nil {
+			if err := w.writeReset(ctx); err != nil {
+				return err
+			}
+		}
 		synced, err := w.guard(ctx, merged.own, merged.ownFound)
 		if err != nil {
 			return err
 		}
 		if err := w.closeStreams(ctx, closed, synced); err != nil {
 			return err
-		}
-		if w.pendingReset != nil {
-			if err := w.writeReset(ctx); err != nil {
-				return err
-			}
 		}
 		reason, err := w.streamReset(ctx, info)
 		// The serving replica's own row can predate a restore of the stream that the last_seen setup
