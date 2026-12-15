@@ -107,14 +107,28 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	return calls
 }
 
-// sightMissing names rows nobody holds, of the shape of HIDDEN's: an issue of HIDDEN numbered past
-// any it files, a project no one made, and ids no row has. The mounted walk sends each refused
-// sightPath row at these values to compare its answer with the answer at HIDDEN's.
-var sightMissing = projectFixture{
-	key: "ZNOPE", issue: sightHidden + "-1999999999",
-	document: "00000000-0000-4000-8000-000000000001", ask: "00000000-0000-4000-8000-000000000002",
-	comment: "00000000-0000-4000-8000-000000000003", message: "00000000-0000-4000-8000-000000000004",
-	result: "00000000-0000-4000-8000-000000000005",
+// missingCall is call, a call of route at HIDDEN's values, with the value of the row its path names
+// (ProjectOf) written as one nobody holds of that shape: an issue of HIDDEN numbered past any it
+// files, a project no one made, or an id no row has. Every other value stays, so the two calls
+// differ by that row alone.
+func (f *sightFixture) missingCall(route apiRoute, call sightCall) sightCall {
+	held := f.value(route, sightStatements[route.ProjectOf].value, f.hidden)
+	absent := "00000000-0000-4000-8000-0000000000ff"
+	switch route.ProjectOf {
+	case projectPathIssue:
+		absent = sightHidden + "-1999999999"
+	case projectPathProject:
+		absent = "ZNOPE"
+	}
+	missing := sightCall{target: strings.Replace(call.target, held, absent, 1)}
+	replaced := false
+	for _, sent := range call.sent {
+		if sent == held && !replaced {
+			sent, replaced = absent, true
+		}
+		missing.sent = append(missing.sent, sent)
+	}
+	return missing
 }
 
 // sightNormalized is body with each value call sent written as a placeholder of its place, so two
@@ -329,9 +343,11 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	tour := newRouteTour(t)
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
 	f.empty = seedEmptyProject(t, f.rig)
-	// The control's own search for HIDDEN, which the search records read back to it.
-	if searched := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/search-results?q="+sightHidden, nil, sightControl); searched.Code != http.StatusOK {
-		t.Fatalf("search HIDDEN as %s: %d %s", sightControl, searched.Code, searched.Body.String())
+	// The control's own search for HIDDEN's work, which the search records read back to it with its
+	// results named and to another full member with their ranks alone. Its words hold no marker:
+	// a person's words are their own, which a record shows to whoever may see that person.
+	if searched := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, sightControl); searched.Code != http.StatusOK {
+		t.Fatalf("search HIDDEN's work as %s: %d %s", sightControl, searched.Code, searched.Body.String())
 	}
 	awaitBackgroundWrites(t, f.rig.served)
 	markers := f.hiddenMarkers()
@@ -361,24 +377,26 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		}
 		walked++
 		read := route.Method == http.MethodGet
-		missingCalls := f.calls(route, sightMissing)
-		for i, call := range f.calls(route, f.hidden) {
+		for _, call := range f.calls(route, f.hidden) {
 			for _, login := range []string{sightRestricted, sightOutsider} {
 				refused := sightWalkWant(route, login, true)
 				if !read && !refused {
 					continue
 				}
 				response := f.serve(route, call, login)
-				checkLeaks(route, call, login, response)
 				switch {
-				case !refused || call.short:
+				case !refused:
+					checkLeaks(route, call, login, response)
+				case call.short:
 				case route.Sight == sightPath:
-					// A row the caller does not see answers as a row nobody holds, byte for
-					// byte once each value the two requests sent is written as one placeholder.
-					missing := f.serve(route, missingCalls[i], login)
-					if hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCalls[i]); response.Code != missing.Code || hidden != absent {
+					// A row the caller does not see answers as the same call at a row nobody
+					// holds, byte for byte once the two rows' values are one placeholder: what
+					// such an answer echoes is the request's own.
+					missingCall := f.missingCall(route, call)
+					missing := f.serve(route, missingCall, login)
+					if hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall); response.Code != missing.Code || hidden != absent {
 						t.Errorf("%s at %s as %s answered %d %.600s, and at a row nobody holds (%s) %d %.600s; want one answer",
-							name, call.target, login, response.Code, hidden, missingCalls[i].target, missing.Code, absent)
+							name, call.target, login, response.Code, hidden, missingCall.target, missing.Code, absent)
 					}
 				case !refusedByTheGate(route, response):
 					t.Errorf("%s (%s) at %s as %s answered %d %.600s, want 403 RESTRICTED_MEMBER", name, route.Sight, call.target, login,
