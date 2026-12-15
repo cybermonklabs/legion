@@ -6,6 +6,8 @@ import Cores.Workflow.Link
 import Cores.Workflow.ProofsBase
 import Cores.Workflow.Proofs
 import Cores.Workflow.SettleRules
+import Cores.Workflow.AwaitAgentRepeat
+import Cores.Workflow.Faults.AwaitAgentRetakes
 import Cores.Workflow.SettlePasses
 import Cores.Workflow.C5
 import Cores.Workflow.PullRequestMergeWitness
