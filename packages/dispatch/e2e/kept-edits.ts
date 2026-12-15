@@ -149,37 +149,50 @@ export interface SavedEditDocument {
   readonly shows: string;
 }
 
-/** Opens `document` in a new tab of `context`, admitted writable and connected, cuts its document
- *  socket and holds every reconnect, types `text` into it, and answers the tab once the browser's
- *  store holds a row of the tab's own for each character typed, with those rows: the rows of the
- *  document the store did not hold before the tab opened it. */
-export async function typedOffline(
+/** Opens `document` in a new tab of `context`, admitted writable and connected, and cuts its
+ *  document socket and holds every reconnect. Answers the tab and a `type` that types `text` into
+ *  it and answers once the browser's store holds a row of the tab's own for each character typed,
+ *  with the rows the store did not hold just before the typing. A tab's writable admission
+ *  restores every other tab's row it finds and sends it, so tabs whose rows must stay unsent each
+ *  open before any of them types. */
+export async function openedOffline(
   context: BrowserContext,
-  document: SavedEditDocument,
-  text: string
-): Promise<{ page: Page; rows: StoredEditRow[] }> {
+  document: SavedEditDocument
+): Promise<{ page: Page; type: (text: string) => Promise<StoredEditRow[]> }> {
   const page = await context.newPage();
   const transport = await documentTransport(page);
-  // A new tab is on no page of the origin, whose store it reads: the dashboard's icon is a
-  // document of the origin every build serves.
-  await page.goto("/favicon.svg");
-  const before = new Set((await storedRows(page, document.id)).map(rowName));
-  const typed = async () =>
-    (await storedRows(page, document.id)).filter((row) => !before.has(rowName(row)));
   await page.goto(document.path);
   await expect(documentEditor(page)).toContainText(document.shows);
   await expect(connectedDot(page)).toHaveText("connected");
   await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
   transport.hold();
   await transport.sever();
-  await typeAtEnd(page, text);
-  await expect
-    .poll(async () => (await typed()).length, {
-      intervals: [50, 50, 100, 200, 500],
-      message: "the store holds a row of the tab's for each character typed",
-    })
-    .toBeGreaterThanOrEqual(text.length);
-  return { page, rows: await typed() };
+  return {
+    page,
+    async type(text) {
+      const before = new Set((await storedRows(page, document.id)).map(rowName));
+      const typed = async () =>
+        (await storedRows(page, document.id)).filter((row) => !before.has(rowName(row)));
+      await typeAtEnd(page, text);
+      await expect
+        .poll(async () => (await typed()).length, {
+          intervals: [50, 50, 100, 200, 500],
+          message: "the store holds a row of the tab's for each character typed",
+        })
+        .toBeGreaterThanOrEqual(text.length);
+      return typed();
+    },
+  };
+}
+
+/** `openedOffline` and its `type` of `text` in one: the tab, and the rows it saved. */
+export async function typedOffline(
+  context: BrowserContext,
+  document: SavedEditDocument,
+  text: string
+): Promise<{ page: Page; rows: StoredEditRow[] }> {
+  const { page, type } = await openedOffline(context, document);
+  return { page, rows: await type(text) };
 }
 
 /** Removes the document `id` in the database itself, as a removal of it leaves the database: the
@@ -287,9 +300,10 @@ export async function openKeptEditsFromInbox(page: Page, id: string): Promise<Lo
   return panel;
 }
 
-/** The section a document page shows in the editor's place for a document that has gone. */
+/** What a document page shows in the editor's place for a document that has gone: the server's
+ *  sentence and the panel of the edits this browser kept of it. */
 export function removedDocument(page: Page): Locator {
-  return page.locator('section[data-testid="removed-document"]');
+  return page.getByTestId("removed-document");
 }
 
 /** What the by-id text read answers a removed document with, which tells a tab of a build before
