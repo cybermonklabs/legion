@@ -667,9 +667,8 @@ func logItems(t *testing.T, body string) []string {
 // a late offset's page starts too early; move a descending read's after rather than its before,
 // and its pages repeat the newest events; read the cut's pages at the present, and they list the
 // events written after the cut. The comparison names each.
-//
-// It does not run in parallel: it sets eventLogPassRows, which every held read of the log reads.
 func TestAHeldEventLogPageIsWhatTheWholeLogStartsWith(t *testing.T) {
+	// Not parallel: it sets eventLogPassRows, which every held read of the log reads.
 	passRows := eventLogPassRows
 	eventLogPassRows = 2
 	t.Cleanup(func() { eventLogPassRows = passRows })
