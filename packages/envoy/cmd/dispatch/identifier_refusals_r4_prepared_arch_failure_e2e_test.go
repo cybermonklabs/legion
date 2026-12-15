@@ -240,7 +240,7 @@ func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 		}
 	}
 	if len(dropped) != 1 {
-		t.Fatalf("B appended %d sync_failed events for source A, want 1", len(dropped))
+		t.Fatalf("%s appended %d sync_failed events for source A, want 1", base.Role, len(dropped))
 	}
 	for table, rows := range base.Tables {
 		for _, row := range rows {
@@ -638,9 +638,9 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	}
 
 	var wObs, bObs *r4Observation
-	var bLastError string
+	var wLastError, bLastError string
 	if roles.Warning != nil {
-		wObs, _ = run(*roles.Warning)
+		wObs, wLastError = run(*roles.Warning)
 	}
 	if roles.Base != nil {
 		bObs, bLastError = run(*roles.Base)
@@ -661,22 +661,43 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			t.Fatalf("architecture-failure/shown-cut: the fixture's CRLF does not straddle ShownBody's cut on B (%s)", r4PreparedShape(bLastError))
 		}
 	}
-	if bObs == nil {
-		if r4PreparedHoldsLoneCR(hLastError) {
-			t.Errorf("architecture-failure/%s: P last_error holds a raw lone CR", name)
-		}
-		return
+	if bObs == nil && r4PreparedHoldsLoneCR(hLastError) {
+		t.Errorf("architecture-failure/%s: P last_error holds a raw lone CR", name)
 	}
 
-	baseline := bObs
-	if r4PreparedArchFailSuppressed(name) {
-		baseline = r4PreparedArchFailView(t, bObs)
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left, leftLastError := bObs, bLastError
+	if left == nil {
+		left, leftLastError = wObs, wLastError
 	}
-	bToH := r4ComparisonConfig{Permitted: r4PreparedPermitCopies("P12-last-error", baseline, bLastError)}
+	baseline := left
+	if r4PreparedArchFailSuppressed(name) {
+		baseline = r4PreparedArchFailView(t, left)
+	}
+	bToH := r4ComparisonConfig{Permitted: r4PreparedPermitCopies("P12-last-error", baseline, leftLastError)}
 	if name == "leased-loop" {
-		if cause, _ := baseline.Tables["github_read_attempts"][0].Columns["cause"].(string); cause != bLastError {
+		if cause, _ := baseline.Tables["github_read_attempts"][0].Columns["cause"].(string); cause != leftLastError {
 			bToH.Permitted = append(bToH.Permitted, r4PreparedPermitCopies("P09-cause", baseline, cause)...)
 		}
+	}
+	if bObs == nil {
+		// W's comparison with P is W-to-B's (below) with P on the right: list v1's rules built for
+		// P's events, without the interests reads that resolve the write_recipients W never writes.
+		wToH := r4PreparedArchFailWToB(name, hObs)
+		hCmp := r4PreparedWithoutProbes(hObs, r4PreparedInterestReads)
+		baseline = r4PreparedWithoutProbes(baseline, r4PreparedInterestReads)
+		if name == "plural-preferred" {
+			_, wErr := decodeStrictJSON(baseline.Answers["sync"].Body)
+			hValue := r4PreparedDecodeMember(hCmp.Answers["sync"].Body, "value")
+			if wErr != nil || hValue == nil {
+				t.Fatalf("architecture-failure/plural-preferred: W array or %s value undecodable (err=%v)", hCmp.Role, wErr)
+			}
+			if err := r4PreparedBindProjectedAnswer(&wToH, baseline, hCmp, "sync", "$.value", hValue); err != nil {
+				t.Errorf("architecture-failure/plural-preferred: W-to-%s source values do not pair: %v", hCmp.Role, err)
+			}
+		}
+		r4PreparedCompare(t, "architecture-failure/"+name, baseline, nil, nil, hCmp, wToH, bToH)
+		return
 	}
 	var wToB r4ComparisonConfig
 	var wBase *r4Observation

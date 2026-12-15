@@ -570,7 +570,6 @@ type identifierRefusalsInputs struct {
 	HistoricalBaseSeed    identifierRoleInput
 	HistoricalWarningSeed identifierRoleInput
 	PreStageSeed          identifierSeedBuildInput
-	WarningSeedAPIHost    identifierSeedBuildInput
 	IssuerBin             string
 	EvidenceDir           string
 	Manifest              string
@@ -654,7 +653,6 @@ func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
 		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv, idRefWarningTreeEnv)
 		in.Head = loadRole("P", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv, idRefHeadTreeEnv)
 		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv, idRefPreStageSeedTreeEnv)
-		in.WarningSeedAPIHost = loadSeedBuild("warning-stage fixture seeder", idRefWAPIHostBinEnv, idRefWarningCommitEnv, idRefWarningTreeEnv)
 		in.HistoricalBaseSeed = loadRole("HISTORICAL-BASE-SEED", idRefHistoricalBaseSeedBinEnv, idRefHistoricalBaseSeedCommitEnv, idRefHistoricalBaseSeedCLIEnv, idRefHistoricalBaseSeedListenerBinEnv, "", idRefHistoricalBaseSeedTreeEnv)
 		in.HistoricalWarningSeed = loadRole("HISTORICAL-WARNING-SEED", idRefHistoricalWarningSeedBinEnv, idRefHistoricalWarningSeedCommitEnv, idRefHistoricalWarningSeedCLIEnv, idRefHistoricalWarningSeedListenerEnv, "", idRefHistoricalWarningSeedTreeEnv)
 	case idRefModeComplete:
@@ -662,7 +660,6 @@ func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
 		in.Base = loadRole("B", idRefBaseBinEnv, idRefBaseCommitEnv, idRefBaseCLIEnv, idRefBaseListenerBinEnv, idRefBAPIHostBinEnv, idRefBaseTreeEnv)
 		in.Head = loadRole("H", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv, idRefHeadTreeEnv)
 		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv, idRefPreStageSeedTreeEnv)
-		in.WarningSeedAPIHost = identifierSeedBuildInput{Bin: in.Warning.APIHostBin, Commit: in.Warning.DispatchCommit, SourceTree: in.Warning.SourceTree}
 		in.HistoricalBaseSeed = in.Base
 		in.HistoricalWarningSeed = in.Warning
 	}
