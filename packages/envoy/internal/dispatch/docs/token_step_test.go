@@ -2,6 +2,8 @@ package docs
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -183,6 +186,136 @@ func requireAnsweredWritable(t *testing.T, connection *gws.Conn, artifactID, whe
 	}
 }
 
+// otherClientsRow is a saved row another client left in a page's browser store, as the page holds
+// it before its socket's token is answered: one update that inserts a paragraph into the
+// document's fragment and deletes it in the same transaction, so it adds that client's items to the
+// document and changes nothing a reader sees. Each case below seeds one.
+//
+// A page of legion-envoy-v36.7.0 decides such a row's fate from the answer to its token alone
+// (packages/proof-editor/src/pending-sync.ts at that tag, admit, :550-604):
+//   - answered read-only, it prunes every row of another client that changes nothing visible
+//     (dropRedundantRows, :391-432; changesNothing, :226-234), so this row is deleted;
+//   - answered read-write, it applies the row through the live document, which records it again
+//     and sends it to the room (:566-599);
+//   - closed before any answer, it neither applies nor prunes, and keeps the row for the next
+//     socket it opens.
+type otherClientsRow struct {
+	update []byte
+	client crdt.ClientID
+}
+
+func seedOtherClientsRow(t *testing.T) otherClientsRow {
+	t.Helper()
+	tree, err := pmdoc.Parse("Typed in another tab, then deleted there.\n")
+	if err != nil {
+		t.Fatalf("parse the other client's paragraph: %v", err)
+	}
+	doc := crdt.New()
+	fragment := doc.GetXmlFragment(fragmentName)
+	var update []byte
+	doc.OnUpdate(func(u []byte, _ any) { update = append([]byte(nil), u...) })
+	if err := doc.TransactE(func(txn *crdt.Transaction) error {
+		if err := pmdoc.Update(txn, fragment, tree); err != nil {
+			return err
+		}
+		fragment.Delete(txn, 0, fragment.Len())
+		return nil
+	}); err != nil {
+		t.Fatalf("make the other client's row: %v", err)
+	}
+	if len(update) == 0 {
+		t.Fatal("the other client's row is empty, so it adds no item for a store to hold")
+	}
+	return otherClientsRow{update: update, client: doc.ClientID()}
+}
+
+// tokenAnswer is the answer to a socket's token as the page reads it: Authenticated with its scope
+// ("read-write" or "readonly"), or a close before any answer, with the close's code.
+type tokenAnswer struct {
+	scope     string
+	closeCode int
+}
+
+func (a tokenAnswer) String() string {
+	if a.scope == "" {
+		return fmt.Sprintf("closed %d before any answer", a.closeCode)
+	}
+	return "Authenticated " + a.scope
+}
+
+// prunesTheRow is whether a page of legion-envoy-v36.7.0 deletes an otherClientsRow on this
+// answer: only a read-only answer does.
+func (a tokenAnswer) prunesTheRow() bool { return a.scope == "readonly" }
+
+// readTokenAnswer reads the room's frames on connection, until rowDeadline, until the answer to
+// the token the page has sent, or the socket's close before it.
+func readTokenAnswer(t *testing.T, connection *gws.Conn) tokenAnswer {
+	t.Helper()
+	_ = connection.SetReadDeadline(rowDeadline(t))
+	defer func() { _ = connection.SetReadDeadline(time.Time{}) }()
+	for {
+		_, message, err := connection.ReadMessage()
+		var closed *gws.CloseError
+		if errors.As(err, &closed) {
+			return tokenAnswer{closeCode: closed.Code}
+		}
+		if err != nil {
+			t.Fatalf("read the room's frames for the answer to the token: %v", err)
+		}
+		decoder := encoding.NewDecoder(message)
+		if _, err := decoder.ReadVarString(); err != nil {
+			t.Fatalf("read the Hocuspocus document name: %v", err)
+		}
+		if kind, err := decoder.ReadVarUint(); err != nil {
+			t.Fatalf("read the Hocuspocus message type: %v", err)
+		} else if kind != 2 { // Hocuspocus authentication.
+			continue
+		}
+		subtype, err := decoder.ReadVarUint()
+		if err != nil {
+			t.Fatalf("read the authentication subtype: %v", err)
+		}
+		scope, err := decoder.ReadVarString()
+		if err != nil || subtype != 2 {
+			t.Fatalf("the token was answered subtype %d %q (%v), want Authenticated", subtype, scope, err)
+		}
+		return tokenAnswer{scope: scope}
+	}
+}
+
+// requireAdmissionsAnswerKeepingTheRow fails the test unless the socket its admission found
+// writable was answered read-write: the admission's answer, on which a page of
+// legion-envoy-v36.7.0 keeps row and sends it (otherClientsRow). A read-only answer is reported
+// as the prune of row it makes; a close before any answer, as what it is.
+func requireAdmissionsAnswerKeepingTheRow(t *testing.T, answer tokenAnswer, row otherClientsRow, when string) {
+	t.Helper()
+	if answer.prunesTheRow() {
+		t.Fatalf("the token of a socket its admission found writable was answered %s %s: a page of legion-envoy-v36.7.0 prunes the seeded row of client %d, which changes nothing a reader sees, from its browser store", answer, when, row.client)
+	}
+	if answer.scope != "read-write" {
+		t.Fatalf("the token of a socket its admission found writable was %s %s, want Authenticated read-write, the admission's answer, on which the page sends the seeded row of client %d", answer, when, row.client)
+	}
+}
+
+// rowStored is whether a stored update of artifactID holds an item of row's client.
+func rowStored(t *testing.T, database *store.Store, artifactID string, row otherClientsRow) bool {
+	t.Helper()
+	for _, stored := range storedHistory(t, database, artifactID) {
+		encoded, err := crdt.EncodeStateVectorFromUpdate(stored.update)
+		if err != nil {
+			t.Fatalf("read the state vector of stored version %d: %v", stored.version, err)
+		}
+		vector, err := crdt.DecodeStateVectorV1(encoded)
+		if err != nil {
+			t.Fatalf("decode the state vector of stored version %d: %v", stored.version, err)
+		}
+		if vector.Clock(row.client) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // lockHeldPast is how long the row below holds the document's lock once the socket's token is
 // answered: a token answer that waited for the lock with a bound of a few seconds, and closed the
 // socket when it gave up, would have closed it by then.
@@ -192,11 +325,12 @@ const lockHeldPast = 6 * time.Second
 // deletes answers it, for a page that carries a count and for one that carries none: the answer
 // takes no lock and reads no row. A writer that holds the document's advisory lock - a settlement
 // rendering the document, the transaction of a write - delays no page's authentication: a page the
-// admission found writable is answered read-write while the lock is held, its socket stays open
-// while the writer holds the lock past five seconds, and what it typed meanwhile is stored once
-// the writer gives the lock back. The control, in the same run: a page the live fleet does not
-// admit, which the release before admits read-only too, is answered read-only while the lock is
-// held.
+// admission found writable is answered read-write while the lock is held, so it keeps the saved
+// row of another client it holds (otherClientsRow) and sends it, its socket stays open while the
+// writer holds the lock past five seconds, and the row is stored once the writer gives the lock
+// back. The control, in the same run: a page the live fleet does not admit, which the release
+// before admits read-only too, is answered read-only while the lock is held, the answer on which a
+// page prunes that row.
 func TestATokenIsAnsweredFromItsAdmissionWhileAWriterHoldsTheDocumentsLock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -227,25 +361,30 @@ func TestATokenIsAnsweredFromItsAdmissionWhileAWriterHoldsTheDocumentsLock(t *te
 				t.Fatalf("take the document's lock: %v", err)
 			}
 
+			seeded := seedOtherClientsRow(t)
 			control := mustDialPage(t, server.URL, artifactID, page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()+1))
-			if tokenWritable(t, control, artifactID, strconv.Itoa(pmdoc.SchemaVersion())) {
-				t.Fatal("the control: a page that creates more than the fleet creates was answered read-write, want read-only as its admission decided")
+			sendToken(t, control, artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
+			if answer := readTokenAnswer(t, control); !answer.prunesTheRow() {
+				t.Fatalf("the control: a page that creates more than the fleet creates was %s, want Authenticated readonly as its admission decided, the answer on which a page prunes the seeded row", answer)
 			}
 
 			socket := mustDialPage(t, server.URL, artifactID, row.query())
-			requireTokenWritable(t, socket, artifactID, "while a writer holds the document's lock")
-			const typed = "Typed while a writer held the document's lock."
-			sendUpdate(t, socket, artifactID, typedParagraph(t, typed))
+			sendToken(t, socket, artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
+			requireAdmissionsAnswerKeepingTheRow(t, readTokenAnswer(t, socket), seeded, "while a writer holds the document's lock")
+			if rowStored(t, database, artifactID, seeded) {
+				t.Fatalf("the seeded row's client %d is stored before the page sent its row, so the check below tests nothing", seeded.client)
+			}
+			sendUpdate(t, socket, artifactID, seeded.update)
 			// Not a bound the product races: the lock's hold, which the socket must outlast.
 			time.Sleep(lockHeldPast)
 			if err := tx.Rollback(ctx); err != nil {
 				t.Fatalf("give the document's lock back: %v", err)
 			}
 			if flag, err := readUntil(t, socket, 8).ReadVarUint(); err != nil || flag != 1 { // Hocuspocus SyncStatus.
-				t.Fatalf("the room answered the edit with SyncStatus %d (%v), want 1: stored once the lock was given back", flag, err)
+				t.Fatalf("the room answered the seeded row with SyncStatus %d (%v), want 1: stored once the lock was given back", flag, err)
 			}
-			if !historyCarries(storedHistory(t, database, artifactID), typed) {
-				t.Fatalf("no stored update carries %q, which the room answered stored", typed)
+			if !rowStored(t, database, artifactID, seeded) {
+				t.Fatalf("no stored update holds an item of the seeded row's client %d, which the room answered stored", seeded.client)
 			}
 		})
 	}
@@ -287,10 +426,12 @@ func removingDocument(t *testing.T, database *store.Store, artifactID string) pg
 // token comes and commit while the token is being answered, so that a token answer that read the
 // document under its lock would find it gone. The token is answered from the admission either way,
 // as the release before the count of deletes answers it, for a page that carries a count and for
-// one that carries none: read-write, not read-only and closed. The socket ends with its room, when
-// the removal's announcement closes that room (documentRemoved). The control, in the same run: a
-// page that opens the document after the removal is refused at its admission, 404, as both builds
-// refuse it.
+// one that carries none: read-write, not read-only and closed, so the page keeps the saved row of
+// another client it holds (otherClientsRow) rather than prune it. No store takes the row of a
+// removed document; what the page does with it after the removal's 404 is outside the token step.
+// The socket ends with its room, when the removal's announcement closes that room
+// (documentRemoved). The control, in the same run: a page that opens the document after the
+// removal is refused at its admission, 404, as both builds refuse it.
 func TestATokenIsAnsweredFromItsAdmissionAfterTheDocumentIsRemoved(t *testing.T) {
 	t.Parallel()
 	for _, side := range []struct {
@@ -314,6 +455,7 @@ func TestATokenIsAnsweredFromItsAdmissionAfterTheDocumentIsRemoved(t *testing.T)
 				ctx := context.Background()
 				database, service, serverURL, artifactID := tokenStepDocument(t)
 				socket := mustDialPage(t, serverURL, artifactID, side.query())
+				seeded := seedOtherClientsRow(t)
 
 				removal := removingDocument(t, database, artifactID)
 				if race.committed {
@@ -327,7 +469,7 @@ func TestATokenIsAnsweredFromItsAdmissionAfterTheDocumentIsRemoved(t *testing.T)
 						t.Fatalf("commit the removal: %v", err)
 					}
 				}
-				requireAnsweredWritable(t, socket, artifactID, "beside the document's removal")
+				requireAdmissionsAnswerKeepingTheRow(t, readTokenAnswer(t, socket), seeded, "beside the document's removal")
 
 				refused, response, err := dialPage(t, serverURL, artifactID, side.query())
 				if err == nil {
@@ -346,10 +488,13 @@ func TestATokenIsAnsweredFromItsAdmissionAfterTheDocumentIsRemoved(t *testing.T)
 // A socket whose room has left this process's room table by the time its token comes - a close
 // takes the room out of ygo's table before it closes the sockets that joined it late - is answered
 // from its admission all the same, as the release before the count of deletes answers it: the
-// answer looks for no room instance, and the room's close ends the socket. ygo gives no seam
+// answer looks for no room instance, so the page keeps the saved row of another client it holds
+// (otherClientsRow) rather than prune it, and the room's close ends the socket. ygo gives no seam
 // between the two steps of its close, so the hook is asked directly, as ygo asks it, for a socket
-// registered with the service whose room no table holds. The control, in the same run: a socket
-// admitted read-only is answered read-only.
+// registered with the service whose room no table holds. A direct call carries no page count: the
+// count reaches a socket only through its admission over HTTP, so this case runs for one page. The
+// control, in the same run: a socket admitted read-only is answered read-only, the answer on which
+// a page prunes that row.
 func TestATokenIsAnsweredFromItsAdmissionWhenItsRoomHasLeftTheRoomTable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -363,16 +508,30 @@ func TestATokenIsAnsweredFromItsAdmissionWhenItsRoomHasLeftTheRoomTable(t *testi
 		name     string
 		writable bool
 	}{
-		{"admitted writable", true},
-		{"admitted read-only (the control)", false},
+		{"count-free-admitted-writable", true},
+		{"control-count-free-admitted-read-only", false},
 	} {
-		ctx, _ := admitSchemaSocket(t, service, artifactID, token, schemaPageOf(countFreePage()), row.writable)
-		connection := ctx.Value(connectionContextKey{}).(*connectionState)
-		connection.room, connection.added = artifactID, true
-		config, err := service.authorizeSchemaVersion(ctx, artifactID, token)
-		if err != nil || config.ReadOnly == row.writable {
-			t.Errorf("the token of a socket %s whose room has left the room table = %#v, %v; want read-write=%t", row.name, config, err, row.writable)
-		}
+		t.Run(row.name, func(t *testing.T) {
+			seeded := seedOtherClientsRow(t)
+			ctx, _ := admitSchemaSocket(t, service, artifactID, token, schemaPageOf(countFreePage()), row.writable)
+			connection := ctx.Value(connectionContextKey{}).(*connectionState)
+			connection.room, connection.added = artifactID, true
+			config, err := service.authorizeSchemaVersion(ctx, artifactID, token)
+			if err != nil {
+				t.Fatalf("the token of a socket whose room has left the room table was refused: %v", err)
+			}
+			answer := tokenAnswer{scope: "read-write"}
+			if config.ReadOnly {
+				answer.scope = "readonly"
+			}
+			if !row.writable {
+				if !answer.prunesTheRow() {
+					t.Fatalf("the control: a socket admitted read-only was %s, want Authenticated readonly as its admission decided, the answer on which a page prunes the seeded row", answer)
+				}
+				return
+			}
+			requireAdmissionsAnswerKeepingTheRow(t, answer, seeded, "whose room has left the room table")
+		})
 	}
 }
 
@@ -380,13 +539,14 @@ func TestATokenIsAnsweredFromItsAdmissionWhenItsRoomHasLeftTheRoomTable(t *testi
 // issue that closed before the room heard of it - holds that keystroke, which the store never
 // will, until the close the refusal started ends it. A socket admitted writable before the
 // refusal, whose token comes after it, is answered from its admission, as the release before the
-// mark answers it: read-write, not read-only and closed. What it sends then is refused by the gate,
-// which stores nothing of a marked instance, and the room's close ends it. The rows: a page that
-// carries no count and joins the room while it is resident, so its admission read the document's
-// count; a page that carries a count; and a page that carries none whose own join loaded the room,
-// so its admission read no count. The control, in the same run: a page that opens the document
-// while the marked instance is resident is refused at its admission, before any of the room
-// reaches it, with the code on which its provider reconnects.
+// mark answers it: read-write, not read-only and closed, so the page keeps the saved row of another
+// client it holds (otherClientsRow) rather than prune it and sends it. The gate refuses it, as it
+// stores nothing of a marked instance, and the room's close ends the socket; the issue is closed,
+// so what the page does with the row after that is outside the token step. The rows, each for a
+// page that carries no count and one that carries a count: the page joins the room while it is
+// resident, or its own join loaded the room before the writer's. The control, in the same run: a
+// page that opens the document while the marked instance is resident is refused at its admission,
+// before any of the room reaches it, with the code on which its provider reconnects.
 func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -396,8 +556,9 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 		loads bool
 	}{
 		{"count-free-joining-a-resident-room", countFreePage, false},
-		{"counted", countedPage, false},
+		{"counted-joining-a-resident-room", countedPage, false},
 		{"count-free-loading-the-room", countFreePage, true},
+		{"counted-loading-the-room", countedPage, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -445,14 +606,15 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 				t.Fatal("the resident room instance has dropped no refused update, so this row tests nothing")
 			}
 
-			requireTokenWritable(t, socket, artifactID, "in a room that dropped a refused update")
-			const typed = "Typed into the room that dropped a refused update."
-			sendUpdate(t, socket, artifactID, typedParagraph(t, typed))
+			seeded := seedOtherClientsRow(t)
+			sendToken(t, socket, artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
+			requireAdmissionsAnswerKeepingTheRow(t, readTokenAnswer(t, socket), seeded, "in a room that dropped a refused update")
+			sendUpdate(t, socket, artifactID, seeded.update)
 			if flag, err := readUntil(t, socket, 8).ReadVarUint(); err != nil || flag != 0 { // Hocuspocus SyncStatus.
-				t.Fatalf("the room answered the edit of the marked instance with SyncStatus %d (%v), want 0: the gate stores nothing of it", flag, err)
+				t.Fatalf("the room answered the seeded row in the marked instance with SyncStatus %d (%v), want 0: the gate stores nothing of it", flag, err)
 			}
-			if historyCarries(storedHistory(t, database, artifactID), typed) {
-				t.Fatalf("a stored update carries %q, an edit of an instance that dropped a refused update", typed)
+			if rowStored(t, database, artifactID, seeded) {
+				t.Fatalf("a stored update holds an item of the seeded row's client %d, sent to an instance that dropped a refused update", seeded.client)
 			}
 
 			stale, response, err := dialPage(t, server.URL, artifactID, row.query())
