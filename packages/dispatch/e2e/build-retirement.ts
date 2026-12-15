@@ -1,4 +1,10 @@
-/** The table where retirement fixtures keep the builds a reset restores. */
+/** The table `retireTheServedBuild` and `retireTheStoppedBuild` keep the dashboard_builds values
+ *  they change in until a reset puts them back (`restoreRetiredBuildsBlock`): each kept build's
+ *  entry chunk, first start, last start and last time live. A table in the stack's database rather
+ *  than values in the row's memory, so a row that times out, or whose worker dies, before its
+ *  `finally` still leaves them where the next row's reset reads them, in whichever worker it runs;
+ *  and a build is written into it only when it is not there yet, so a retry that retires the build
+ *  again keeps the values the build had before the first retire, not the retired ones. */
 export const retiredBuildsTable = "e2e_retired_builds";
 
 /** PL/pgSQL that puts back every dashboard_builds value a retire changed and drops the table that

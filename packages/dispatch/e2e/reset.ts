@@ -263,7 +263,8 @@ const tablesIfPresent = [
 // `tables` and `kept` also cover older server builds. A version in public.schema_migrations
 // promises its table; a later version alone does not, since migrations can merge out of order.
 // Without a unique creator, a missing table remains mandatory rather than hiding a scan's gap.
-// Discovery and stub rows import seed helpers too, so only a reset or schema census scans files.
+// test.ts loads this module at discovery; stub rows import it only in record mode. Scan files
+// only when a reset or schema census needs them.
 let migrationCreators: ReadonlyMap<string, bigint> | undefined;
 
 function recordedTables(names: readonly string[]): string {

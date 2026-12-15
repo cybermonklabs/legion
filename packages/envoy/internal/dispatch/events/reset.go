@@ -15,12 +15,13 @@ import (
 // the keyword fill (textversions) and the block-index tick (docs'
 // startAgainIfTheEventLogWasReset), each with its own cursor.
 //
-// Both come from one statement, so they describe one log. A `truncate events restart identity`
-// (e2e/reset.ts) takes an ACCESS EXCLUSIVE lock. This read holds ACCESS SHARE on events until its
-// transaction ends (the statement's end for an implicit transaction), so the reset lands wholly
-// before or after the read. The block-index tick uses an explicit transaction to retain that lock
-// through horizon validation, timestamp capture and its queued writes. Read as two statements,
-// a reset between them could pair the old log's newest id with no event at the cursor.
+// Both come from one statement, so they describe one log. The E2E reset (e2e/reset.ts) takes
+// ACCESS EXCLUSIVE locks and deletes the events; a `truncate events restart identity` takes the
+// same lock. This read holds ACCESS SHARE on events until its transaction ends (the statement's
+// end for an implicit transaction), so the reset lands wholly before or after the read. The
+// block-index tick uses an explicit transaction to retain that lock through horizon validation,
+// timestamp capture and its queued writes. Read as two statements, a reset between them could pair
+// the old log's newest id with no event at the cursor.
 func EventCursorCheck(ctx context.Context, q store.Queryer, cursor int64) (maxID int64, cursorAt *time.Time, err error) {
 	if err := q.QueryRow(ctx, `
 		select coalesce((select max(id) from events), 0), (select created_at from events where id = $1)
