@@ -143,6 +143,7 @@ func TestPanePairs(t *testing.T) {
 		"-e", "LEGION_DAEMON_URL=http://127.0.0.1:13370",
 		"-e", "LEGION_STATE_DIR=/state",
 		"-e", "LEGION_WORKSPACE=/state/workspaces/LEGION-43",
+		"-e", "LEGION_AGENT=tester",
 		"-e", "ENVOY_NATS_URL=nats://a:4222,nats://b:4222",
 		"-e", "ENVOY_URL=http://127.0.0.1:9020",
 		"-e", "GH_CONFIG_DIR=/state/secrets/legion-omp-legion-43-tester-gh/acme",
