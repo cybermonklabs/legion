@@ -10,6 +10,7 @@ import {
 } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord, renderReport } from "../../scripts/expert-path/expert-path-record";
 import { OVER_BOUND } from "../../scripts/expert-path/expert-path-schema";
+import type { InboxOpenMissedPaint } from "../../web/src/lib/timing-contract";
 import {
   allSteps,
   build,
@@ -428,6 +429,55 @@ test("request-start and frame-estimate diagnostics never replace native latency 
   expect(
     summary.rows.some((row) => row.step === "inbox-open" && row.part === "Draw estimate width")
   ).toBeFalse();
+});
+
+const missedPaint: InboxOpenMissedPaint = {
+  changes: [{ at_ms: 12, change: "added", id: "body" }],
+  checked_ms: 140,
+  checks: { not_visible: 1 },
+  commit_ms: 9,
+  entries: [{ check: "not_visible", id: "body", render_ms: 30.5 }],
+  incomplete: "target_unpainted",
+  layout_changes: 3,
+  recover: { bodies: 0, clipped: 2 },
+  renewals: [{ at_ms: 10, id: "body", outcome: "moved", reason: "complete" }],
+  targets: 1,
+  unpainted: ["body"],
+};
+
+test("a missing observation keeps its page's missed-paint record as event evidence that decides nothing", () => {
+  const estimate = { render_source: "frame_bound", render_bound_ms: 16 };
+  const marks = [
+    ...fast(),
+    open("missed", { ...estimate, missed_paint: missedPaint }),
+    open("garbled", { ...estimate, missed_paint: { ...missedPaint, incomplete: "elsewhere" } }),
+    open("native", { missed_paint: missedPaint }),
+    open("unsupported", { ...estimate, element_timing: "unsupported", missed_paint: missedPaint }),
+  ];
+  const summary = makeReport(input(marks));
+  const result = required(summary.inboxOpen);
+  const kept = new Map(result.events.map((event) => [event.id, event.missedPaint]));
+  expect(kept.get("missed")).toEqual(missedPaint);
+  expect([kept.get("garbled"), kept.get("native"), kept.get("unsupported")]).toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  expect(result.cohorts.configured).toMatchObject({ missing: 2, native: 21, unsupported: 1 });
+  const markdown = renderReport(summary, [], []);
+  const line = required(
+    markdown.split("\n").find((each) => each.startsWith("Inbox missing observation missed:"))
+  );
+  for (const named of ["target_unpainted", "not_visible 1", "complete moved", "2 clipped"]) {
+    expect(line).toContain(named);
+  }
+  expect(
+    markdown.split("\n").some((each) => each.startsWith("Inbox missing observation garbled"))
+  ).toBeFalse();
+  checkRecord(markdown);
+  expect(() =>
+    checkRecord(markdown.replace('"incomplete":"target_unpainted"', '"incomplete":"elsewhere"'))
+  ).toThrow(/missed-paint record/);
 });
 
 test("one cohort's external cause cannot excuse another cohort and measurement gaps never qualify", () => {
