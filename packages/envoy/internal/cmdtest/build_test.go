@@ -138,6 +138,74 @@ func TestPrebuiltCommandDoesNotLogEnvironmentValues(t *testing.T) {
 	}
 }
 
+const prebuiltRefusalChildEnv = "CMDTEST_PREBUILT_REFUSAL_CHILD"
+
+func TestPrebuiltRefusalChild(t *testing.T) {
+	t.Parallel()
+	if os.Getenv(prebuiltRefusalChildEnv) == "" {
+		t.Skip("subprocess of the prebuilt refusal control")
+	}
+	c := Command{Name: "example", Flags: []string{"-unsupported"}}
+	StartBuild(c)()
+	BuildCommand(t, c)
+	t.Fatal("the undeclared build unexpectedly succeeded")
+}
+
+func TestPrebuiltRefusalsDoNotRunHostGo(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	goPath := filepath.Join(dir, "go")
+	if err := testexec.WriteFile(goPath, []byte("#!/bin/sh\nprintf 'called\\n' > \"$CMDTEST_PREBUILT_MARKER\"\nexit 97\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, manifest, errorText string
+		configured, wantGo        bool
+	}{
+		{name: "unconfigured control", wantGo: true},
+		{name: "empty manifest", configured: true, errorText: "parse ENVOY_TEST_BINARIES"},
+		{name: "unknown flags", configured: true, manifest: `{"command":"example","binaries":[{"flags":[],"path":"_main/example"}]}`, errorText: "no declared binary"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "go-called")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestPrebuiltRefusalChild$", "-test.v", "-test.count=1")
+			for _, entry := range os.Environ() {
+				key, _, _ := strings.Cut(entry, "=")
+				switch key {
+				case "PATH", "ENVOY_TEST_BINARIES", "ENVOY_TEST_GO_OVERLAY", "TEST_SRCDIR", "TEST_WORKSPACE", "TEST_TARGET", buildChildEnv, prebuiltRefusalChildEnv, "CMDTEST_PREBUILT_MARKER":
+					continue
+				}
+				cmd.Env = append(cmd.Env, entry)
+			}
+			cmd.Env = append(cmd.Env,
+				"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				buildChildEnv+"=main",
+				prebuiltRefusalChildEnv+"=1",
+				"CMDTEST_PREBUILT_MARKER="+marker,
+			)
+			if row.configured {
+				cmd.Env = append(cmd.Env, "ENVOY_TEST_BINARIES="+row.manifest)
+			}
+			out, err := cmd.CombinedOutput()
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("child error %v; want test failure:\n%s", err, out)
+			}
+			got, readErr := os.ReadFile(marker)
+			if row.wantGo {
+				if readErr != nil || string(got) != "called\n" {
+					t.Fatalf("host-go control: marker %q, error %v; want called:\n%s", got, readErr, out)
+				}
+			} else if !errors.Is(readErr, os.ErrNotExist) {
+				t.Fatalf("configured refusal ran host go or could not read marker: %q, %v\n%s", got, readErr, out)
+			}
+			if row.errorText != "" && !strings.Contains(string(out), row.errorText) {
+				t.Fatalf("child did not report %q:\n%s", row.errorText, out)
+			}
+		})
+	}
+}
+
 // TestBuildChild is the test the build rows' processes run: two subtests, each a test of its own,
 // each asking BuildCommand for hello, running it, and appending the path it was handed to
 // buildPathsEnv's file. It is skipped where buildChildEnv is unset.
