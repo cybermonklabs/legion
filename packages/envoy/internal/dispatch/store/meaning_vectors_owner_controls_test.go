@@ -38,7 +38,7 @@ func TestMeaningVectorEachOwnerProjectTrigger(t *testing.T) {
 			exec(`insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 				values($1,$2,'test','h','h',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'model',now())`, tc.kind, tc.id)
 			exec(`update ` + tc.table + ` set ` + tc.move + ` where ` + tc.where)
-			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 				t.Fatal(err)
 			}
 			var project string
@@ -48,7 +48,7 @@ func TestMeaningVectorEachOwnerProjectTrigger(t *testing.T) {
 			// Control: disabling the trigger leaves the vector in the old partition.
 			exec(`alter table ` + tc.table + ` disable trigger ` + tc.trigger)
 			exec(`update ` + tc.table + ` set ` + tc.restore + ` where ` + tc.where)
-			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Pool.QueryRow(ctx, `select project_key from meaning_vectors where kind=$1 and id=$2`, tc.kind, tc.id).Scan(&project); err != nil || project != "MVTO" {

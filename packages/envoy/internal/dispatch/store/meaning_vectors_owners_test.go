@@ -48,21 +48,21 @@ func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 			values ($1, $2, 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now())
 			on conflict (kind, id) do update set embedding = excluded.embedding, model = excluded.model, embedded_at = excluded.embedded_at`, row.kind, row.id)
 	}
-	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(`select count(*) from meaning_vectors where project_key = 'LABL' and author_kind = 'user' and model = 'first'`); n != 5 {
 		t.Fatalf("project contains %d user windows, want 5", n)
 	}
 	exec(`update comments set artifact_id = $2::uuid, author = '{"kind":"session","id":"session-1"}' where id = $1::uuid`, comment, destinationArtifact)
-	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(`select count(*) from meaning_vectors where kind = 'comment_block' and owner_id = $1 and author_kind = 'session'`, comment); n != 1 {
 		t.Fatalf("comment author change produced %d session rows", n)
 	}
 	exec(`update artifacts set project_key = 'MVTO' where id = $1::uuid`, artifact)
-	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(`select count(*) from meaning_vectors where project_key = 'MVTO' and kind in ('document_block', 'comment_block', 'ask_part')`); n != 3 {
@@ -91,7 +91,7 @@ func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 	// The control catches a missing owner trigger, rather than repeating its derivation.
 	exec(`alter table comments disable trigger meaning_vectors_comment_changed`)
 	exec(`update comments set issue_key = 'LABL-1', artifact_id = null, author = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment)
-	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(`select count(*) from meaning_vectors where kind = 'comment_block' and owner_id = $1 and author_kind = 'session'`, comment); n != 1 {
@@ -116,14 +116,14 @@ func TestMeaningVectorOwnerDeleteRemovesWindows(t *testing.T) {
 			exec(`insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, id)
 			exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
 				values ('comment_block', $1, 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`, "comment/"+id+"#b1")
-			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 				t.Fatal(err)
 			}
 			if control {
 				exec(`alter table comments disable trigger meaning_vectors_comment_deleted`)
 			}
 			exec(`delete from comments where id = $1::uuid`, id)
-			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 				t.Fatal(err)
 			}
 			var n int

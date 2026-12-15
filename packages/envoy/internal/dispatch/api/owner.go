@@ -437,9 +437,19 @@ func (s *server) beginOwnerReadHolding(ctx context.Context, statement, id string
 			return nil, err
 		}
 		for _, kind := range windowed {
-			steps = append(steps, refs.OwnerWindowsHold(kind.WindowKind(), kind.WindowOwnerKey(parsed.String())))
+			owner := kind.WindowOwnerKey(parsed.String())
+			partitioned, err := store.MeaningVectorPartitionAttached(ctx, pool, kind.WindowKind(), owner)
+			if err != nil {
+				return nil, err
+			}
+			steps = append(steps, refs.OwnerWindowsHold(kind.WindowKind(), owner, partitioned))
 		}
 	}
 	steps[0] = own.hold()
 	return s.beginHolding(ctx, steps...)
 }
+
+// rowsHeldRewrite is the line a request write logs at INFO each time its write found a row its hold
+// waited for taken again and it writes again (writeIssueAgainOnStale, deleteCommentAs,
+// deleteMessageAs), with writer naming the write, owner the issue key or the post's id, and error.
+const rowsHeldRewrite = "dispatch: a write found its rows held; writing it again"

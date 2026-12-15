@@ -1225,10 +1225,16 @@ func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending 
 	}, claimStatement, limit, claimWindow, deps.Embedder.Identity(), statementInserts, ownIndexKinds,
 		end.pendingAt, end.pendingKind, end.pendingID, passes.kinds, passes.ids)
 	if err != nil {
-		if errors.Is(err, errPassedBound) {
+		switch {
+		case errors.Is(err, errPassedBound):
 			// The statement picks its rows itself, so the queue knows none of them to name; it
 			// claimed none, and the next scan takes them.
 			warnRolledBack("claim", "", "")
+		case errors.Is(err, errLockRefused) && ctx.Err() == nil:
+			// It claimed none of the rows it picked, which the next scan picks again; this scan
+			// ends with the rows it claimed before.
+			slog.Info(store.MeaningVectorOwnerBusy, "site", "claim", "owner", "", "error", err)
+			return pending, 0, false, nil
 		}
 		return pending, 0, false, err
 	}
@@ -1781,6 +1787,9 @@ func retryPending(ctx context.Context, deps Deps, rows []pendingRow, permanent b
 		logHeldRows("retry", heldKinds, heldIDs)
 		if err != nil {
 			warnRolledBackRows(err, "retry", rows[start:end])
+			if errors.Is(err, errLockRefused) && ctx.Err() == nil {
+				continue
+			}
 			slog.Error("dispatch embedqueue: schedule retry", "rows", len(rows)-start, "error", err)
 			return true
 		}
@@ -1823,6 +1832,9 @@ func retryOwed(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		logOwedRefusals("owed-retry", refused)
 		if err != nil {
 			warnRolledBackRows(err, "retry", batch)
+			if errors.Is(err, errLockRefused) && ctx.Err() == nil {
+				continue
+			}
 		} else {
 			err = clearOwed(ctx, deps, rowsWritten(batch, wrote))
 		}

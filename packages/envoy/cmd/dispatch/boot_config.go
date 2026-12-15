@@ -404,6 +404,9 @@ type bootConfig struct {
 	// DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND and DISPATCH_MEANING_FILL_BATCH for the
 	// background meaning vector fill.
 	MeaningVectorsFillPacing api.MeaningVectorsPacing
+	// MeaningVectorOwnerRepairCopies holds DISPATCH_MEANING_REPAIR_BATCH, how many copies each batch
+	// of a meaning vector owner repair walks (store.RepairMeaningVectorOwners).
+	MeaningVectorOwnerRepairCopies int
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig

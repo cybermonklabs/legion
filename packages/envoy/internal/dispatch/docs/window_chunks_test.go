@@ -1201,3 +1201,135 @@ func TestAWindowPassBesideAnEarlierBuildsOwnerRowWaitsOutsideBeforeItTriesTheWin
 		})
 	}
 }
+
+// heldDefaultPartitionFor is how long the test's attach holds the meaning vectors' default
+// partition: past the five seconds no transaction of a window pass may stay open.
+const heldDefaultPartitionFor = 6 * time.Second
+
+// A window pass for an owner whose project has no meaning vector partition of its own rewrites the
+// owner's copies in the default partition, which a partition attach holds ACCESS EXCLUSIVE while it
+// moves a project's copies out. Beside a session holding it 6 s, the pass waits for it outside its
+// transactions (store.HoldStep.AwaitingMeaningVectorsDefault): it queues behind the holder, no
+// backend of the pass waits for a lock in a transaction that already holds an xid, no transaction
+// of the pass stays open 5 s or more, and the owner's windows land once the hold ends, in that pass
+// or the next.
+func TestAWindowPassBesideAHeldDefaultMeaningPartitionWaitsForItOutsideItsTransactions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	row := heldDocumentWindowRow(t, "%")
+	service, _ := heldWindowRowService(t, row.database)
+	if before := row.result(t); !before.owed || len(before.rows) == 0 {
+		t.Fatalf("before the pass the owner is owed %t with %d rows, want owed with rows, or this test proves nothing", before.owed, len(before.rows))
+	}
+	if attached, err := store.MeaningVectorPartitionAttached(ctx, row.database.Pool, row.kind, row.owner); err != nil || attached {
+		t.Fatalf("the owner's project has a meaning vector partition attached %t (%v), want none, or this test proves nothing", attached, err)
+	}
+	var copies int
+	if err := row.database.Pool.QueryRow(ctx, `select count(*) from only public.meaning_vectors_default where kind = $1 and owner_id = $2`,
+		row.kind, row.owner).Scan(&copies); err != nil {
+		t.Fatal(err)
+	}
+	if copies == 0 {
+		t.Fatal("the owner has no copy in the default partition, so its window write locks nothing there and this test proves nothing")
+	}
+	holder, err := row.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(ctx, `lock table public.meaning_vectors_default in access exclusive mode`); err != nil {
+		t.Fatalf("hold the default partition: %v", err)
+	}
+	stop := watchWindowPassTransactions(row.database, heldWindowRowApplication)
+	passed := make(chan error, 1)
+	var busy BlockIndexTick
+	go func() {
+		_, err := service.windowDrift(ctx, nil, &busy)
+		passed <- err
+	}()
+	time.Sleep(heldDefaultPartitionFor)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the pass beside the held default partition", passed); err != nil {
+		t.Fatalf("the pass beside the held default partition: %v", err)
+	}
+	oldest, waited, inside := stop()
+	t.Logf("the pass windowed %d owners; its oldest transaction stayed open %s while the default partition was held %s; its lock waits: %v",
+		busy.Windows, oldest.Round(time.Millisecond), heldDefaultPartitionFor, waited)
+	if len(waited) == 0 {
+		t.Error("no backend of the pass queued behind the held default partition, so this test proves nothing")
+	}
+	if len(inside) > 0 {
+		t.Errorf("backends of the pass waited for a lock in a transaction holding an xid while the default partition was held: %v", inside)
+	}
+	if oldest >= 5*time.Second {
+		t.Errorf("a transaction of the pass stayed open %s while the default partition was held %s, want under 5 s", oldest, heldDefaultPartitionFor)
+	}
+	if busy.Windows == 0 {
+		var later BlockIndexTick
+		if _, err := service.windowDrift(ctx, nil, &later); err != nil {
+			t.Fatalf("the tick after the release: %v", err)
+		}
+		if later.Windows != 1 {
+			t.Errorf("the tick after the release windowed %d owners, want the one", later.Windows)
+		}
+	}
+	if got := row.result(t); !reflect.DeepEqual(got, row.want) {
+		t.Errorf("after the release the owner's windows are %+v, want them as one statement writes them, %+v", got, row.want)
+	}
+}
+
+// watchWindowPassTransactions samples, every 10 ms until stop, the backends of database named
+// application, and stop answers the longest any of them had a transaction open, every lock wait of
+// theirs, and those of a transaction holding an xid: a wait inside a transaction that has locked or
+// written a row. A hold's own waits run in implicit transactions that lock and write no row.
+func watchWindowPassTransactions(database *store.Store, application string) (stop func() (oldest time.Duration, waited, inside []string)) {
+	done := make(chan struct{})
+	type sample struct {
+		oldest         time.Duration
+		waited, inside []string
+	}
+	seen := make(chan sample, 1)
+	go func() {
+		var all sample
+		read := map[string]bool{}
+		for {
+			var seconds float64
+			var waited, inside []string
+			err := database.Pool.QueryRow(context.Background(), `
+				select coalesce(max(extract(epoch from clock_timestamp() - xact_start)) filter (where state <> 'idle'), 0)::float8,
+				       coalesce(array_agg(pid::text || ': ' || query) filter (where `+lockwaittest.Waiting+`), '{}'),
+				       coalesce(array_agg(pid::text || ': ' || query) filter (where backend_xid is not null and `+lockwaittest.Waiting+`), '{}')
+				from pg_stat_activity
+				where datname = current_database() and application_name = $1 and xact_start is not null`, application).Scan(&seconds, &waited, &inside)
+			if err != nil {
+				inside = append(inside, "a read failed: "+err.Error())
+			}
+			all.oldest = max(all.oldest, time.Duration(seconds*float64(time.Second)))
+			for _, wait := range waited {
+				if !read["waited "+wait] {
+					read["waited "+wait] = true
+					all.waited = append(all.waited, wait)
+				}
+			}
+			for _, wait := range inside {
+				if !read["inside "+wait] {
+					read["inside "+wait] = true
+					all.inside = append(all.inside, wait)
+				}
+			}
+			select {
+			case <-done:
+				seen <- all
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}()
+	return func() (time.Duration, []string, []string) {
+		close(done)
+		all := <-seen
+		return all.oldest, all.waited, all.inside
+	}
+}

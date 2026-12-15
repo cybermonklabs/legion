@@ -21,7 +21,7 @@ func repairCount(t *testing.T, db *Store, sql string, args ...any) int {
 
 func repairRun(t *testing.T, db *Store, limit, want int) {
 	t.Helper()
-	n, err := RepairMeaningVectorOwners(context.Background(), db.Pool, limit)
+	n, err := RepairMeaningVectorOwners(context.Background(), db.Pool, limit, DefaultMeaningVectorOwnerRepairCopies)
 	if err != nil || n != want {
 		t.Fatalf("repair limit %d: got %d, %v; want %d", limit, n, err, want)
 	}
@@ -208,7 +208,7 @@ func TestMeaningVectorOwnerRepairRejectsUnknownActivity(t *testing.T) {
 	if _, err := tx.Exec(ctx, `select 1`); err != nil {
 		t.Fatal(err)
 	}
-	n, err := RepairMeaningVectorOwners(ctx, db.Pool, 10)
+	n, err := RepairMeaningVectorOwners(ctx, db.Pool, 10, DefaultMeaningVectorOwnerRepairCopies)
 	if n != 0 || !errors.Is(err, ErrMeaningVectorOwnerRepairStatisticsUnavailable) {
 		t.Fatalf("unknown activity: got %d, %v; want statistics sentinel", n, err)
 	}
@@ -281,7 +281,7 @@ func TestMeaningVectorRepairSkipsLockedSourceAndRetries(t *testing.T) {
 	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
 		t.Fatalf("control: source row is not locked: %v", err)
 	}
-	if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 0 {
+	if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil || n != 0 {
 		t.Fatalf("locked source: processed=%d error=%v; want a deferred entry", n, err)
 	}
 	if n := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-1'`); n != 1 {
@@ -290,7 +290,7 @@ func TestMeaningVectorRepairSkipsLockedSourceAndRetries(t *testing.T) {
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 1 {
+	if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil || n != 1 {
 		t.Fatalf("unlocked source: processed=%d error=%v; want one repair", n, err)
 	}
 	var matches bool
@@ -313,7 +313,7 @@ func TestMeaningVectorRepairRemovesMissingSource(t *testing.T) {
 	if n := repairCount(t, db, `select count(*) from meaning_vectors where kind='issue' and id='LABL-1'`); n != 1 {
 		t.Fatalf("control: missing source has %d vector rows before repair", n)
 	}
-	if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 1 {
+	if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil || n != 1 {
 		t.Fatalf("repair missing source: count=%d error=%v", n, err)
 	}
 	if n := repairCount(t, db, `select count(*) from meaning_vectors where kind='issue' and id='LABL-1'`); n != 0 {

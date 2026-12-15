@@ -1,6 +1,10 @@
 package store
 
-import "strings"
+import (
+	"context"
+	"fmt"
+	"strings"
+)
 
 // The advisory keys a hold can take besides the owner locks (HoldKeys), one constructor per lock,
 // each spelling the lock as its helper inside a transaction spells it: that helper runs the key's
@@ -82,6 +86,47 @@ func MeaningVectorOwnerTry(kind, id string) string {
 // the owner (kind/owner, or the project of a partition attach): the write is left for the site's
 // next pass.
 const MeaningVectorOwnerBusy = "dispatch: meaning vectors: a try was refused; the write is left for the next pass"
+
+// The wait and the take of AwaitingMeaningVectorsDefault: a delete that matches no row, which
+// takes the default partition's ROW EXCLUSIVE lock and writes nothing, and the same lock NOWAIT.
+// The delete runs in a DO block, so the lock is taken as the batch executes it, under the try's
+// bound (RowTryBound): pgx parses a statement new to its connection before it executes the batch,
+// and the parse of the delete itself would wait for the lock with no bound.
+const (
+	meaningVectorsDefaultWait = `do $$ begin delete from only public.meaning_vectors_default where false; end $$`
+	meaningVectorsDefaultTake = `lock table only public.meaning_vectors_default in row exclusive mode nowait`
+)
+
+// AwaitingMeaningVectorsDefault is s with the meaning vectors' default partition, which the vector
+// trigger of a write locks ROW EXCLUSIVE where the source's project has no partition of its own,
+// and which a partition attach holds ACCESS EXCLUSIVE while it moves that project's copies out
+// (AwaitingRows): the transaction takes it NOWAIT in its first round trip, so its write never waits
+// for an attach, and where an attach or a migration holds it the transaction rolls back and waits
+// for it outside. The wait's ROW EXCLUSIVE request conflicts with no writer's, so a waiting one
+// holds up no other writer; an attach, which asks NOWAIT, is refused while one waits or holds it,
+// and tries again at its next pass, so a caller adds it only where MeaningVectorPartitionAttached
+// answers false.
+func (s HoldStep) AwaitingMeaningVectorsDefault() HoldStep {
+	return s.AwaitingRows(meaningVectorsDefaultWait, meaningVectorsDefaultTake)
+}
+
+// MeaningVectorPartitionAttached answers whether the project of the meaning vector owner of the
+// source of kind and id has a partition of its own attached, from the catalog, taking no lock:
+// a write of that source then copies its vector into that partition, never into the default one,
+// and a partition once attached is never detached, so the answer read before a transaction still
+// holds at its write. An owner with no project answers false.
+func MeaningVectorPartitionAttached(ctx context.Context, q Queryer, kind, id string) (bool, error) {
+	var attached bool
+	err := q.QueryRow(ctx, `select exists (
+		select 1 from public.meaning_vectors_owner($1, $2) o
+		join pg_class c on c.relname = public.meaning_vectors_partition_name(o.project_key)
+		 and c.relnamespace = 'public'::regnamespace
+		join pg_inherits h on h.inhrelid = c.oid and h.inhparent = 'public.meaning_vectors'::regclass)`, kind, id).Scan(&attached)
+	if err != nil {
+		return false, fmt.Errorf("read whether the partition of meaning vector owner %s/%s is attached: %w", kind, id, err)
+	}
+	return attached, nil
+}
 
 // RoomKey is a document room's lock, the hashtext of the room's name, which is the document's id:
 // the lock every writer of the document's stored history takes (docs' lockDocumentRoom, and its

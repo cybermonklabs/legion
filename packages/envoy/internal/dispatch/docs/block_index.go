@@ -858,6 +858,13 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 	if err != nil {
 		return false, err
 	}
+	partitioned, err := store.MeaningVectorPartitionAttached(ctx, s.store.Pool, kind, owner)
+	if err != nil {
+		return false, err
+	}
+	if !partitioned {
+		hold = hold.AwaitingMeaningVectorsDefault()
+	}
 	ready := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		if stood, err := stand(ctx, tx); err != nil || !stood {
 			return false, err
@@ -914,8 +921,10 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 // client's deadline was live carries errWindowPassedBound. The owner's lock, the first lock write
 // takes, is waited for before the transaction begins and within windowWorkTimeout (hold,
 // store.Pool.BeginHolding), in tries that are each an implicit transaction of their own, so the
-// lock write takes is granted at once and the transaction waits for no writer of the owner. The
-// zero step, the hold of an owner gone before its read, begins as a plain transaction does.
+// lock write takes is granted at once and the transaction waits for no writer of the owner; so is
+// the meaning vectors' default partition, where the hold names it (writeWindowSet, for an owner
+// whose project has no partition of its own attached). The zero step, the hold of an owner gone
+// before its read, begins as a plain transaction does.
 // A false answer still commits: the settle step of writeWindowSet may have marked an unaligned item
 // owed (refs.MarkItemBlocksOwed) or settled a retired document's window marker
 // (refs.SettleUnindexedDocumentWindows).

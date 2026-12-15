@@ -120,6 +120,11 @@ type rowWait struct {
 // and where another transaction holds one it rolls back, waits for the rows keeping its keys, and
 // begins again. RunHolding waits for them before each attempt: a writer that takes a row between
 // the wait and the take answers ErrRowsBusy, and RunHolding waits again keeping its keys.
+//
+// An empty take leaves the take to the transaction's own write, in the round trip of the write
+// that needs the rows, since a row lock gives its transaction an xid: BeginHolding then waits for
+// the rows before it begins, and a write that finds one held answers ErrRowsBusy for its caller to
+// roll back and begin again.
 func (s HoldStep) AwaitingRows(wait, take string, args ...any) HoldStep {
 	s.rows = append(slices.Clone(s.rows), rowWait{wait: wait, take: take, args: args})
 	return s
@@ -313,8 +318,8 @@ func admitHeld(ctx context.Context, level *ownerLockLevel, owners []Owner) error
 // steps name is held once, at its first step, and an owner held shared that a later step asks for
 // exclusive is refused (ErrHoldIncomplete), since that later wait would wait on the hold's own
 // fellow holders. Then it begins on that connection, and in the transaction's first round trip
-// takes every key at transaction level, takes the steps' rows without waiting (AwaitingRows) and
-// gives back every session hold, each of whose unlocks must answer true.
+// takes every key at transaction level, takes the steps' rows without waiting where the step names
+// a take (AwaitingRows) and gives back every session hold, each of whose unlocks must answer true.
 //
 // Every failure before the transaction holds the keys gives every session hold back
 // (duty.FreeSessionLock of pg_advisory_unlock_all, which closes the connection out of the pool
@@ -562,6 +567,15 @@ waits:
 			}
 		}
 	}
+	for _, held := range rows {
+		if held.take != "" {
+			continue
+		}
+		if err := waitForHeldRows(ctx, r.conn, held); err != nil {
+			r.free()
+			return nil, err
+		}
+	}
 	for {
 		tx, err := r.conn.BeginTx(ctx, options)
 		if err != nil {
@@ -658,19 +672,21 @@ func (r *holdRun) resolve(ctx context.Context, steps []HoldStep) ([][]AdvisoryKe
 	return keys, ownersOf, nil
 }
 
-// takeOver takes every held key at transaction level in tx, then the rows of the hold's steps
-// NOWAIT (HoldStep.AwaitingRows), and gives back each key's session hold, in one round trip: the
-// transaction-level requests are granted at once, the session holding each key in the mode asked,
-// and an unlock leaves the transaction's own hold of that key in place. Each unlock must answer
-// true. A row another transaction holds ends the batch with 55P03 before any unlock, so the session
-// keeps every key. Owner rows remain at the transaction's own owner call.
+// takeOver takes every held key at transaction level in tx, then NOWAIT the rows of the hold's
+// steps that name a take (HoldStep.AwaitingRows), and gives back each key's session hold, in one
+// round trip: the transaction-level requests are granted at once, the session holding each key in
+// the mode asked, and an unlock leaves the transaction's own hold of that key in place. Each unlock
+// must answer true. A row another transaction holds ends the batch with 55P03 before any unlock, so
+// the session keeps every key. Owner rows remain at the transaction's own owner call.
 func (r *holdRun) takeOver(ctx context.Context, tx pgx.Tx, rows []rowWait) error {
 	batch := &pgx.Batch{}
 	for _, key := range r.held {
 		QueueExec(batch, "take over "+key.What, key.Xact, key.Args...)
 	}
 	for _, held := range rows {
-		batch.Queue(held.take, held.args...)
+		if held.take != "" {
+			batch.Queue(held.take, held.args...)
+		}
 	}
 	for _, key := range r.held {
 		batch.Queue(key.Unlock, key.Args...).QueryRow(func(row pgx.Row) error {

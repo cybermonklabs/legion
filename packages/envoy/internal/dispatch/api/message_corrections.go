@@ -13,6 +13,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -255,8 +257,24 @@ func (s *server) deleteMessage(w http.ResponseWriter, r *http.Request) {
 // the delete - keep the preview they froze. Each reply keeps its own text and its own place. The
 // delete's own message.deleted, of a message that is itself a reply, carries no text of the post
 // it answers (messageCorrectionEvent). It answers the message as the delete leaves it, or the
-// refusal.
+// refusal. An attempt whose write found one of the message's windows held (clearDeletedPostBody)
+// rolled back and answered nothing, and it deletes again, its hold waiting for the windows before
+// it begins (refs.OwnerWindowsHold); each such rewrite logs rowsHeldRewrite, with writer
+// message-delete and the message's id as owner.
 func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+	for {
+		err := s.deleteMessageAttempt(w, r, actor)
+		if !errors.Is(err, store.ErrRowsBusy) {
+			return
+		}
+		s.log().Info(rowsHeldRewrite, "writer", "message-delete", "owner", r.PathValue("id"), "error", err)
+	}
+}
+
+// deleteMessageAttempt is one attempt of deleteMessageAs. It answers store.ErrRowsBusy, having
+// written no answer, where its write found one of the message's windows held, and nil once it has
+// answered.
+func (s *server) deleteMessageAttempt(w http.ResponseWriter, r *http.Request, actor model.Actor) (busy error) {
 	tx, err := s.beginMessageDeleteHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -334,6 +352,9 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		graphstore.QueueCaused(b, messageNode, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
+		if store.IsLockNotAvailable(err) {
+			return fmt.Errorf("%w: %w", store.ErrRowsBusy, err)
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -343,6 +364,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	s.publish(r.Context(), appended...)
 	WriteJSON(w, http.StatusOK, message)
+	return nil
 }
 
 // messageCorrectionEvent is the event an edit or a delete of message owes, built in the

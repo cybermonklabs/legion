@@ -161,10 +161,15 @@ type inventoriedTransaction struct {
 // function. Each function must be in the server program, its way in transactionWays, and its bound
 // held where it names one.
 var transactions = map[string]inventoriedTransaction{
-	"internal/dispatch/store.repairOneMeaningVectorOwner": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
-		why: "statement_timeout 5 s per statement and lock_timeout 1 ms, so each lock is a try (meaningVectorOwnerRepairBounds), and the owner's key a try of the repair function; the 10 s client deadline of RepairMeaningVectorOwners spans up to 100 repairs; no whole-transaction timeout"}},
+	"internal/dispatch/store.nextMeaningVectorOwnerRepair": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
+		why: "statement_timeout 5 s per statement and lock_timeout 1 ms, so each lock is a try (meaningVectorOwnerRepairBounds); it reads, and picks the next entry FOR UPDATE SKIP LOCKED; the 10 s client deadline of RepairMeaningVectorOwners spans its pass"}},
+	"internal/dispatch/store.repairOneMeaningVectorOwner": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
+		why: "one try of the owner's key, pg_try_advisory_lock, which never waits, on the connection the repair holds for its batches"}},
+	"internal/dispatch/store.repairMeaningVectorOwnerBatch": {way: "Begin on a connection held from Pool.Acquire", bound: transactionBound{
+		function: "internal/dispatch/store.repairMeaningVectorOwnerBatch", text: "meaningVectorOwnerRepairBatchBounds",
+		why: "transaction_timeout 2.5 s ends the whole transaction on the server, statement_timeout 2.5 s each statement and lock_timeout 1 ms each lock; DISPATCH_MEANING_REPAIR_BATCH sets how many copies, each a graph insert pgvector does not interrupt, one batch writes"}},
 	"internal/dispatch/store.observeMeaningVectorOwnerRepairs": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
-		why: "the same per-statement bounds as the repair; one skip-locked update"}},
+		why: "the same per-statement bounds as the repair's pick (meaningVectorOwnerRepairBounds); one skip-locked update"}},
 	"internal/dispatch/store.(*Store).attachMeaningVectorPartition": {way: "Pool.Begin", bound: transactionBound{text: "none",
 		why: "its locks are tries (NOWAIT, then lock_timeout 1 ms), so it waits for no lock; no statement_timeout, so the move of the project's rows out of the default partition and ATTACH's scan of it have no bound"}},
 	"internal/dispatch/store.(*Store).FillMeaningVectorsBatch": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{

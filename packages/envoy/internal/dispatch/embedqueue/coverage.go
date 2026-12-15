@@ -702,10 +702,10 @@ func (s coverStatement) apply(ctx context.Context, q querier, own []any, kind st
 			}
 		}
 	} else if s.refusals {
-		bounded, cancel := context.WithTimeout(ctx, statementBound)
 		var refused []string
-		err = q.QueryRow(bounded, s.change, args...).Scan(&n, &refused)
-		cancel()
+		err = runBounded(ctx, q, func(results pgx.BatchResults) error {
+			return results.QueryRow().Scan(&n, &refused)
+		}, s.change, args...)
 		for _, id := range refused {
 			slog.Info(store.MeaningVectorOwnerBusy, "site", "coverage", "owner", meaningOwner(kind, id))
 		}
@@ -715,6 +715,11 @@ func (s coverStatement) apply(ctx context.Context, q querier, own []any, kind st
 		tag, err = q.Exec(bounded, s.change, args...)
 		cancel()
 		n = tag.RowsAffected()
+	}
+	if errors.Is(err, errLockRefused) {
+		for _, key := range window.keys[start:end] {
+			slog.Info(store.MeaningVectorOwnerBusy, "site", "coverage", "owner", meaningOwner(kind, key), "error", err)
+		}
 	}
 	if err != nil {
 		return 0, nil, fmt.Errorf("change %d keys from %q: %w", end-start, window.keys[start], err)

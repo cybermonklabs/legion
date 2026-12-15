@@ -8,25 +8,42 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // MeaningVectorOwnerRepairBatch bounds each maintenance pass.
 const MeaningVectorOwnerRepairBatch = 100
 
-// meaningVectorOwnerRepairBounds makes each lock a repair takes a try: the owner's key it tries
-// exclusively (20261215120225) keeps every Dispatch writer of the owner's sources off its rows, so
-// what is left to wait for is a relation an attach or a migration holds, or a row a writer outside
-// Dispatch wrote, and the owner stays queued for the next pass instead.
+// DefaultMeaningVectorOwnerRepairCopies is how many copies one batch of an owner repair walks,
+// unless DISPATCH_MEANING_REPAIR_BATCH sets it: one, as a statement of the embedding queue writes
+// one row holding a vector, since a written copy is an insert into its partition's HNSW graph,
+// which pgvector does not interrupt, and one into a cold graph was measured at up to 1.9 s.
+const DefaultMeaningVectorOwnerRepairCopies = 1
+
+// meaningVectorOwnerRepairBounds bounds the transactions that observe and pick the queued owners:
+// each lock is a try, and the owner stays queued for the next pass instead.
 const meaningVectorOwnerRepairBounds = `set local lock_timeout = '1ms'; set local statement_timeout = '5s'`
+
+// meaningVectorOwnerRepairBatchBounds bounds each batch of a repair, a transaction of its own:
+// transaction_timeout ends the whole transaction at 2.5 s, statement_timeout each statement at the
+// same mark, and each lock is a try, so a relation an attach or a migration holds, or a row a
+// writer outside Dispatch wrote, leaves the owner queued at the batch the repair reached.
+const meaningVectorOwnerRepairBatchBounds = `set local transaction_timeout = '2500ms'; set local statement_timeout = '2500ms'; set local lock_timeout = '1ms'`
+
+// meaningVectorOwnerRepairProgress is the line each committed batch of an owner repair writes, at
+// INFO, with the owner, the phase, the batch size, the ids it walked and what it changed.
+const meaningVectorOwnerRepairProgress = "dispatch: meaning vector owner repair batch committed"
 
 // ErrMeaningVectorOwnerRepairStatisticsUnavailable means an open transaction's
 // start cannot be read, so the worker must leave the observed repairs queued.
 var ErrMeaningVectorOwnerRepairStatisticsUnavailable = errors.New("meaning vector owner repair transaction statistics unavailable")
 
-// RepairMeaningVectorOwners observes committed entries, then repairs at most
-// limit entries after older transactions of this login and all prepared
-// transactions have drained. The caller holds the maintenance sweep lease.
-func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int, error) {
+// RepairMeaningVectorOwners observes committed entries, then repairs at most limit entries after
+// older transactions of this login and all prepared transactions have drained, each in batches of
+// copies copies (repairOneMeaningVectorOwner). The caller holds the maintenance sweep lease.
+func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit, copies int) (int, error) {
 	if limit <= 0 {
 		return 0, nil
 	}
@@ -40,7 +57,7 @@ func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int,
 	var skipped []int64
 	repaired := 0
 	for repaired+len(skipped) < limit {
-		done, blockedID, err := repairOneMeaningVectorOwner(ctx, pool, skipped)
+		done, blockedID, err := repairOneMeaningVectorOwner(ctx, pool, skipped, copies)
 		if err != nil {
 			return repaired, err
 		}
@@ -56,26 +73,154 @@ func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int,
 	return repaired, nil
 }
 
-// Each owner has its own short transaction, so its source locks are released
-// before the next owner is attempted. A busy owner stays queued for a later pass.
-func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int64) (done bool, blockedID int64, err error) {
+// meaningVectorOwnerRepair is a queued owner repair, with the phase and the last id its last
+// committed batch reached, empty before its first.
+type meaningVectorOwnerRepair struct {
+	id                        int64
+	kind, owner, phase, after string
+}
+
+// repairOneMeaningVectorOwner repairs the next eligible owner (nextMeaningVectorOwnerRepair). On a
+// connection it holds, before any transaction, it tries the owner's key exclusively at session
+// level: a writer, the fill or another repair holds it, so it leaves the owner queued, logs
+// MeaningVectorOwnerBusy and answers its id as blocked. Holding the key it runs the repair's
+// batches on that connection (repairMeaningVectorOwnerBatches), and gives the key and the
+// connection back on every path (duty.FreeSessionLock).
+func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int64, copies int) (done bool, blockedID int64, err error) {
+	repair, found, err := nextMeaningVectorOwnerRepair(ctx, pool, skipped)
+	if err != nil || !found {
+		return false, 0, err
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return false, 0, fmt.Errorf("acquire a connection to repair meaning vector owner %s/%s: %w", repair.kind, repair.owner, err)
+	}
+	key := meaningVectorOwnerHash(`$1::text`, `$2::text`)
+	var held bool
+	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(`+key+`)`, repair.kind, repair.owner).Scan(&held); err != nil {
+		freeMeaningVectorOwnerKey(conn, key, repair)
+		return false, 0, fmt.Errorf("try meaning vector owner %s/%s: %w", repair.kind, repair.owner, err)
+	}
+	if !held {
+		conn.Release()
+		slog.Info(MeaningVectorOwnerBusy, "site", "repair", "owner", repair.kind+"/"+repair.owner)
+		return false, repair.id, nil
+	}
+	defer freeMeaningVectorOwnerKey(conn, key, repair)
+	busy, err := repairMeaningVectorOwnerBatches(ctx, conn, repair, copies)
+	if err != nil {
+		return false, 0, err
+	}
+	if busy {
+		return false, repair.id, nil
+	}
+	return true, 0, nil
+}
+
+// freeMeaningVectorOwnerKey gives back the repair's hold of its owner's key and conn: a hold the
+// unlock cannot account for closes conn, which ends the session and its locks.
+func freeMeaningVectorOwnerKey(conn *pgxpool.Conn, key string, repair meaningVectorOwnerRepair) {
+	if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(`+key+`)`, repair.kind, repair.owner); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+		slog.Warn("dispatch: give back a meaning vector owner repair's key", "owner", repair.kind+"/"+repair.owner, "error", err)
+	}
+}
+
+// repairMeaningVectorOwnerBatches runs the batches of repair on conn, whose session holds the
+// owner's key, from where its last committed batch left it: the 'delete' phase, then the 'insert'
+// phase (meaning_vectors_repair_owner_batch), each batch of copies ids a transaction of its own
+// under meaningVectorOwnerRepairBatchBounds that also records how far it reached in the queue
+// entry, or, the last, deletes the entry. Each committed batch logs
+// meaningVectorOwnerRepairProgress. A lock a batch was refused leaves the entry where its last
+// committed batch left it, logs MeaningVectorOwnerBusy and answers busy.
+func repairMeaningVectorOwnerBatches(ctx context.Context, conn *pgxpool.Conn, repair meaningVectorOwnerRepair, copies int) (busy bool, err error) {
+	phase, after := repair.phase, repair.after
+	if phase == "" {
+		phase = "delete"
+	}
+	for {
+		started := time.Now()
+		last, changed, err := repairMeaningVectorOwnerBatch(ctx, conn, repair.id, repair.kind, repair.owner, phase, after, copies)
+		if IsLockNotAvailable(err) {
+			slog.Info(MeaningVectorOwnerBusy, "site", "repair", "owner", repair.kind+"/"+repair.owner, "phase", phase, "error", err)
+			return true, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("repair meaning vector owner %s/%s, %s phase after %q: %w", repair.kind, repair.owner, phase, after, err)
+		}
+		slog.Info(meaningVectorOwnerRepairProgress, "owner", repair.kind+"/"+repair.owner, "phase", phase, "batch", copies,
+			"after", after, "through", last, "changed", changed, "duration", time.Since(started))
+		switch {
+		case last != "":
+			after = last
+		case phase == "delete":
+			phase, after = "insert", ""
+		default:
+			return false, nil
+		}
+	}
+}
+
+// repairMeaningVectorOwnerBatch runs one batch of the repair of queue entry id in a transaction of
+// its own on conn, and in it records the next batch's start in the entry: the phase and the last
+// id the batch walked, the 'insert' phase from its start once the 'delete' phase walked nothing,
+// or, once the 'insert' phase walked nothing, the entry deleted. It answers the last id walked,
+// empty for none, and how many copies it deleted or wrote.
+func repairMeaningVectorOwnerBatch(ctx context.Context, conn *pgxpool.Conn, id int64, kind, owner, phase, after string, copies int) (last string, changed int64, err error) {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return "", 0, err
+	}
+	defer func() {
+		rollback, cancel := duty.LeaseCall()
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
+	if _, err := tx.Exec(ctx, meaningVectorOwnerRepairBatchBounds); err != nil {
+		return "", 0, err
+	}
+	var walked *string
+	if err := tx.QueryRow(ctx, `select last_id, changed from public.meaning_vectors_repair_owner_batch($1, $2, $3, nullif($4, ''), $5)`,
+		kind, owner, phase, after, copies).Scan(&walked, &changed); err != nil {
+		return "", 0, err
+	}
+	switch {
+	case walked != nil:
+		last = *walked
+		_, err = tx.Exec(ctx, `update public.meaning_vectors_owner_repairs set repair_phase = $2, repair_after = $3 where id = $1`, id, phase, last)
+	case phase == "delete":
+		_, err = tx.Exec(ctx, `update public.meaning_vectors_owner_repairs set repair_phase = 'insert', repair_after = null where id = $1`, id)
+	default:
+		_, err = tx.Exec(ctx, `delete from public.meaning_vectors_owner_repairs where id = $1`, id)
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	return last, changed, tx.Commit(ctx)
+}
+
+// nextMeaningVectorOwnerRepair picks, in a transaction of its own that writes nothing, the oldest
+// observed entry not in skipped once every transaction of this login older than its observation
+// and every prepared transaction has ended, warning where one keeps it waiting
+// (warnStalledMeaningVectorRepair). It skips an entry another transaction holds: a repair of a
+// build before 20261215130306 holds its entry for its whole transaction.
+func nextMeaningVectorOwnerRepair(ctx context.Context, pool *Pool, skipped []int64) (repair meaningVectorOwnerRepair, found bool, err error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return false, 0, fmt.Errorf("begin meaning vector owner repair: %w", err)
+		return repair, false, fmt.Errorf("begin meaning vector owner repair: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, meaningVectorOwnerRepairBounds); err != nil {
-		return false, 0, fmt.Errorf("bound meaning vector owner repair: %w", err)
+		return repair, false, fmt.Errorf("bound meaning vector owner repair: %w", err)
 	}
 	var tracking bool
 	if err := tx.QueryRow(ctx, `select current_setting('track_activities') = 'on'`).Scan(&tracking); err != nil {
-		return false, 0, fmt.Errorf("read meaning vector repair statistics setting: %w", err)
+		return repair, false, fmt.Errorf("read meaning vector repair statistics setting: %w", err)
 	}
 	if !tracking {
-		return false, 0, ErrMeaningVectorOwnerRepairStatisticsUnavailable
+		return repair, false, ErrMeaningVectorOwnerRepairStatisticsUnavailable
 	}
 	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
-		return false, 0, fmt.Errorf("clear transaction statistics snapshot: %w", err)
+		return repair, false, fmt.Errorf("clear transaction statistics snapshot: %w", err)
 	}
 	// A same-login backend normally exposes xact_start. If it instead has no
 	// readable start but holds a virtual transaction lock, and was not observed
@@ -92,54 +237,41 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	from pg_stat_activity a left join in_transaction x on x.pid = a.pid
 	where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
 	  and a.usesysid = (select oid from pg_roles where rolname = session_user)`).Scan(&oldest, &unknown, &oldestPID); err != nil {
-		return false, 0, fmt.Errorf("read open transactions for meaning vector owner repair: %w", err)
+		return repair, false, fmt.Errorf("read open transactions for meaning vector owner repair: %w", err)
 	}
 	if unknown {
-		return false, 0, ErrMeaningVectorOwnerRepairStatisticsUnavailable
+		return repair, false, ErrMeaningVectorOwnerRepairStatisticsUnavailable
 	}
 	// Read this after activity: a transaction seen active above can prepare
 	// before this statement. Blocking every prepared transaction closes that gap.
 	var preparedGID *string
 	if err := tx.QueryRow(ctx, `select (select gid from pg_prepared_xacts where database = current_database() order by prepared, gid limit 1)`).Scan(&preparedGID); err != nil {
-		return false, 0, fmt.Errorf("read prepared transactions for meaning vector owner repair: %w", err)
+		return repair, false, fmt.Errorf("read prepared transactions for meaning vector owner repair: %w", err)
 	}
 	if preparedGID != nil {
-		if err := warnStalledMeaningVectorRepair(ctx, tx, nil, nil, preparedGID); err != nil {
-			return false, 0, err
-		}
-		return false, 0, nil
+		return repair, false, warnStalledMeaningVectorRepair(ctx, tx, nil, nil, preparedGID)
 	}
-	var id int64
-	var kind, owner string
-	err = tx.QueryRow(ctx, `select id, kind, owner_id from public.meaning_vectors_owner_repairs
+	var phase, after *string
+	err = tx.QueryRow(ctx, `select id, kind, owner_id, repair_phase, repair_after from public.meaning_vectors_owner_repairs
 		where seen_at is not null and ($1::timestamptz is null or seen_at < $1::timestamptz)
 		  and id <> all(coalesce($2::bigint[], '{}'::bigint[]))
-		order by seen_at, id limit 1 for update skip locked`, oldest, skipped).Scan(&id, &kind, &owner)
+		order by seen_at, id limit 1 for update skip locked`, oldest, skipped).Scan(&repair.id, &repair.kind, &repair.owner, &phase, &after)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if oldest != nil {
-			if err := warnStalledMeaningVectorRepair(ctx, tx, oldest, oldestPID, nil); err != nil {
-				return false, 0, err
-			}
+			return repair, false, warnStalledMeaningVectorRepair(ctx, tx, oldest, oldestPID, nil)
 		}
-		return false, 0, nil
+		return repair, false, nil
 	}
 	if err != nil {
-		return false, 0, fmt.Errorf("claim meaning vector owner repair: %w", err)
+		return repair, false, fmt.Errorf("claim meaning vector owner repair: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner); err != nil {
-		if IsLockNotAvailable(err) {
-			slog.Info(MeaningVectorOwnerBusy, "site", "repair", "owner", kind+"/"+owner, "error", err)
-			return false, id, nil
-		}
-		return false, 0, fmt.Errorf("repair meaning vector owner %s/%s: %w", kind, owner, err)
+	if phase != nil {
+		repair.phase = *phase
 	}
-	if _, err := tx.Exec(ctx, `delete from public.meaning_vectors_owner_repairs where id = $1`, id); err != nil {
-		return false, 0, fmt.Errorf("delete meaning vector owner repair %d: %w", id, err)
+	if after != nil {
+		repair.after = *after
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, 0, fmt.Errorf("commit meaning vector owner repair: %w", err)
-	}
-	return true, 0, nil
+	return repair, true, nil
 }
 
 func warnStalledMeaningVectorRepair(ctx context.Context, tx pgx.Tx, oldest *time.Time, pid *int32, preparedGID *string) error {

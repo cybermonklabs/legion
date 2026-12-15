@@ -125,7 +125,7 @@ func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *te
 				if atCommit != want || repairs != 1 {
 					t.Fatalf("at commit %d copies and %d queued repairs, want %d and 1", atCommit, repairs, want)
 				}
-				if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+				if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 					t.Fatal(err)
 				}
 				if n := copies(); n != 0 {

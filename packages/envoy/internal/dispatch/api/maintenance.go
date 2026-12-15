@@ -54,20 +54,20 @@ const maintenanceLease = "suggestion-outcomes"
 // ones after it are dropped. Each pass is maintenancePass. The sweeps fail apart: one's failure is
 // logged and the others still run.
 func RunMaintenanceSweep(
-	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
+	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases, repairCopies int,
 	resumeDeliveries func(context.Context) error,
 ) {
-	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, resumeDeliveries)
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, repairCopies, resumeDeliveries)
 }
 
 // runMaintenanceSweepOn is RunMaintenanceSweep with its ticks on c (duty.RunLeasedOn), so a test
 // moves a fake to the next tick rather than shortening the interval.
 func runMaintenanceSweepOn(
-	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases,
+	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases, repairCopies int,
 	resumeDeliveries func(context.Context) error,
 ) {
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
-		maintenancePass(ctx, pool, resumeDeliveries)
+		maintenancePass(ctx, pool, repairCopies, resumeDeliveries)
 	})
 }
 
@@ -76,8 +76,9 @@ func runMaintenanceSweepOn(
 // record sweep, in that order, then the owed deliveries' resume where resumeDeliveries is not nil.
 // Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
 // rather than running the loop on an interval shortened to bring a tick sooner.
-// The meaning-vector owner repair also runs between the answer run and search record sweeps.
-func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error) {
+// The meaning-vector owner repair also runs between the answer run and search record sweeps, in
+// batches of repairCopies copies (DISPATCH_MEANING_REPAIR_BATCH).
+func maintenancePass(ctx context.Context, pool *store.Pool, repairCopies int, resumeDeliveries func(context.Context) error) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
@@ -87,7 +88,7 @@ func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries fun
 	if err := sweepGoingRequests(ctx, pool, nil); err != nil {
 		slog.Warn("dispatch: going request sweep failed", "error", err)
 	}
-	count, err := store.RepairMeaningVectorOwners(ctx, pool, store.MeaningVectorOwnerRepairBatch)
+	count, err := store.RepairMeaningVectorOwners(ctx, pool, store.MeaningVectorOwnerRepairBatch, repairCopies)
 	if err != nil {
 		if ctx.Err() == nil {
 			if errors.Is(err, store.ErrMeaningVectorOwnerRepairStatisticsUnavailable) {

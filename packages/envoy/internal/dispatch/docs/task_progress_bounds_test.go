@@ -271,7 +271,8 @@ func (r *lifetimeRig) requireNoLockWait(t *testing.T) {
 }
 
 // requireLockTimeoutEndedThePublish fails unless the first publish of records ended with the lock
-// timeout's SQLSTATE: the publish's 1 ms try, not a later bound, ended its wait.
+// timeout's SQLSTATE within publishTryEnds of its begin: the publish's 1 ms try, not a later bound,
+// ended its wait.
 func requireLockTimeoutEndedThePublish(t *testing.T, records []*taskProgressTransaction) {
 	t.Helper()
 	for _, record := range records {
@@ -281,10 +282,20 @@ func requireLockTimeoutEndedThePublish(t *testing.T, records []*taskProgressTran
 		if code := pgErrorCode(record.err); code != "55P03" {
 			t.Errorf("the first publish ended with %v (SQLSTATE %q), want the lock timeout's 55P03", record.err, code)
 		}
+		if lasted := record.ended.Sub(record.began); lasted >= publishTryEnds {
+			t.Errorf("the first publish lasted %s from its begin to its end, want under %s: it waited for the lock rather than tried it", lasted, publishTryEnds)
+		} else {
+			t.Logf("the first publish lasted %s from its begin to its end", lasted)
+		}
 		return
 	}
 	t.Error("the pass ran no publish")
 }
+
+// publishTryEnds is how soon a publish refused a lock ends: its begin, its owner locks' try, the
+// write's 1 ms try and its rollback, with room for a loaded machine, and short of a wait bounded
+// by a lock_timeout of 200 ms or more.
+const publishTryEnds = 100 * time.Millisecond
 
 // requireEndedByTheServer answers the publish of backend pid among records, and fails unless it
 // ended with an error, which wraps want where it wraps the server's own error.
