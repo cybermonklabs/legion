@@ -4910,6 +4910,13 @@ The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:n
 If a failed build leaves an INVALID index of that name on `delivery_run_jobs`, the runner drops it with `DROP INDEX CONCURRENTLY` before it builds the index again on the next attempt or boot.
 This non-unique index refuses and rewrites no row.
 
+Migration `20261215184011_delivery_job_executions` creates `delivery_run_attempts`, when each attempt of a run started, and `delivery_job_executions`, each started job of a deploy run keyed by its start, with the lowest attempt whose listing named it.
+A re-run of the failed jobs alone lists each job it kept under its own attempt with the earlier attempt's times (`docs/solutions/github-api/a-re-run-attempt-lists-the-jobs-it-kept-under-new-ids-with-old-step-times-so-tell-them-by-run-started-at-INFRA-388.md`), so a kept job is the same execution, and the attempt that ran it follows from the attempts' starts.
+Neither table loses a row: an attempt's start only moves later, a finished execution's facts never change, and its listing attempt only goes down, so the order the writes land in changes no answer, and a later attempt's job, which replaces the run's job row, never hides an earlier attempt's pass.
+`delivery.UpsertRunJobs` and `delivery.UpsertRun` write them; the trigger `delivery_run_jobs_attempt_evidence` writes an execution, with no attempt, for every other write of a deploy run's job row, the previous release's included, and sorts before `delivery_run_jobs_changed`, so a jobs write still takes the change log's lock last.
+The migration backfills both from the stored runs and deploy runs' started jobs, skipping rows already present, so a second run writes nothing.
+Creating the trigger takes `SHARE ROW EXCLUSIVE` on `delivery_run_jobs` until the migration commits; the previous release neither reads nor writes either table.
+
 Migration `20261213152844_search_items_bm25_counts` creates `search_items_bm25_counts`, the BM25 word counts of each search item whose text exceeds 4096 bytes (`search_items_bm25_min_bytes()`), and the record of the fill that writes them, `search_items_bm25_fill`.
 It adds no column to `search_items` and rewrites none of its rows: pg_textsearch keeps an old row version in its bm25 indexes' statistics, so rewriting each long row would move the text scores and the ranks of search.
 The foreign key and the two triggers take `SHARE ROW EXCLUSIVE` on `search_items`, which waits for the table's open writers and holds new ones while the migration runs, under a 500 ms lock timeout after which the runner tries again.
@@ -5298,6 +5305,9 @@ The existing backfill progress keys do not restart for this column.
 An older row outside those reads can remain unknown indefinitely.
 A GitHub answer that omits the attempt also leaves it unknown.
 Dispatch never substitutes attempt 1.
+A delivery row's `run_attempt` is the attempt that ran the run's newest passing production job execution (`delivery_job_executions`), not the run's latest attempt (`delivery.RecordProductionDeploys`).
+A re-run that is requested, running, failed, skipping the production job or re-running only the failed jobs leaves the row naming the earlier attempt, its commit and its job's completion; only a re-run whose own production job passes moves it.
+A row whose job names no known attempt keeps the attempt it holds for the same completion, and a listing that later names the attempt renames the row with no new `deployed_at` and no `deploy.recorded` event.
 `deploys.run_completed_at` remembers the delivery completion already processed.
 A same-build delivery rerun advances this marker without moving `deployed_at`, so replay cannot replace a later build.
 `check_results.check_subject` and `check_program` default to `''` and retain the check attributes read during recording.

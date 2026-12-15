@@ -247,13 +247,18 @@ func (run DeliveryRun) Created() time.Time {
 }
 
 // DeliveryRunJob is one job of a DeliveryRun, identified within it by Name (GitHub does not
-// number jobs, and a run never repeats a job name within the attempt intake and reconcile keep).
+// number jobs, and a run never repeats a job name within one attempt). A re-run runs a job of the
+// same name again, and RunAttempt is the run_attempt GitHub names on the job in the listing
+// (RunJobs), nil where it names none. UpsertRunJobs records it on the job's execution, from which
+// the attempt that ran the job follows (productionDeployCandidatesQuery); the job row does not
+// hold it, and no read returns it, so it is nil on every job a read answers.
 // RunJobs records ApplyStep and ApplyStepConclusion only when the job is listed in a production
 // rule whose apply step is configured.
 type DeliveryRunJob struct {
 	Repo                string                 `json:"repo"`
 	RunID               int64                  `json:"run_id"`
 	Name                string                 `json:"name"`
+	RunAttempt          *int                   `json:"-"`
 	StartedAt           *time.Time             `json:"started_at"`
 	CompletedAt         *time.Time             `json:"completed_at"`
 	Conclusion          *DeliveryJobConclusion `json:"conclusion"`

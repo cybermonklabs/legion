@@ -1,12 +1,15 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.T) {
@@ -67,10 +70,9 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 	pass(1)
 	current(fmt.Sprintf("%040d", 300), base.Add(3*time.Hour))
 	countEvents(1)
-	seedDeployRun(t, ctx, pool, 100, base, base.Add(4*time.Hour), DeliveryJobConclusionSuccess)
-	if _, err := pool.Exec(ctx, `update delivery_runs set run_attempt = 2 where repo = 'acme/widgets' and run_id = 100`); err != nil {
-		t.Fatal(err)
-	}
+	rerun := base.Add(4 * time.Hour)
+	storeDeployRunAttempt(t, ctx, pool, 100, 2, base, rerun.Add(-time.Minute), &rerun, "success")
+	storeProductionJobListing(t, ctx, pool, settings, 100, 2, rerun.Add(-time.Minute), &rerun, "success")
 	pass(1)
 	current(fmt.Sprintf("%040d", 100), base.Add(4*time.Hour))
 	countEvents(2)
@@ -78,7 +80,9 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 	if err := pool.QueryRow(ctx, `select run_attempt from deploys where source = 'delivery_run' and run_id = 100`).Scan(&attempt); err != nil || attempt == nil || *attempt != 2 {
 		t.Fatalf("rerun attempt = %v, %v, want 2", attempt, err)
 	}
-	seedDeployRun(t, ctx, pool, 100, base, base.Add(5*time.Hour), DeliveryJobConclusionSuccess)
+	third := base.Add(5 * time.Hour)
+	storeDeployRunAttempt(t, ctx, pool, 100, 3, base, third.Add(-time.Minute), &third, "success")
+	storeProductionJobListing(t, ctx, pool, settings, 100, 3, third.Add(-time.Minute), &third, "success")
 	pass(1)
 	current(fmt.Sprintf("%040d", 100), base.Add(4*time.Hour))
 	countEvents(2)
@@ -99,19 +103,27 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 	countEvents(3)
 }
 
+// TestAWorkflowRunKeepsItsKnownOrUnknownAttempt: the run stores the attempt GitHub names for it, and
+// its deploy the attempt that ran the production job that passed, each unknown where GitHub names
+// none. A re-run of a run's failed jobs alone runs its passed production job no more: GitHub lists
+// that job under the re-run's attempt with the times of the attempt that ran it, which started
+// before the re-run did.
 func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name, attempt string
-		want          *int
+		name, runAttempt, jobAttempt string
+		wantRun, wantDeploy          *int
 	}{
-		{"absent", "", nil}, {"second attempt", `,"run_attempt":2`, new(2)},
+		{"absent", "", "", nil, nil},
+		{"second attempt", `,"run_attempt":2`, `,"run_attempt":2`, new(2), new(2)},
+		{"a second attempt that did not run the production job again", `,"run_attempt":2,"run_started_at":"2026-11-20T02:00:00Z"`,
+			`,"run_attempt":2`, new(2), new(1)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
 			settings := seedDeliverySettings(t, ctx, pool)
 			var item workflowRunItem
-			body := fmt.Sprintf(`{"id":700,"head_sha":%q,"head_branch":"main","created_at":"2026-11-20T00:00:00Z"%s}`, fmt.Sprintf("%040d", 700), test.attempt)
+			body := fmt.Sprintf(`{"id":700,"head_sha":%q,"head_branch":"main","created_at":"2026-11-20T00:00:00Z"%s}`, fmt.Sprintf("%040d", 700), test.runAttempt)
 			if err := json.Unmarshal([]byte(body), &item); err != nil {
 				t.Fatal(err)
 			}
@@ -123,13 +135,15 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if (stored.RunAttempt == nil) != (test.want == nil) || test.want != nil && *stored.RunAttempt != *test.want {
-				t.Fatalf("stored attempt = %v, want %v", stored.RunAttempt, test.want)
+			if !sameAttempt(stored.RunAttempt, test.wantRun) {
+				t.Fatalf("stored attempt = %s, want %s", deployAttemptText(stored.RunAttempt), deployAttemptText(test.wantRun))
 			}
-			completed := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
-			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, []DeliveryRunJob{{
-				Repo: "acme/widgets", RunID: 700, Name: settings.Production().JobNames[0], CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
-			}}, true); err != nil {
+			fetched, _, err := DecodeJobsPage(fmt.Appendf(nil, `{"total_count":1,"jobs":[{"name":%q%s,"status":"completed","conclusion":"success","started_at":"2026-11-20T00:30:00Z","completed_at":"2026-11-20T01:00:00Z"}]}`,
+				settings.Production().JobNames[0], test.jobAttempt))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, RunJobs("acme/widgets", 700, fetched, settings.Production()), true); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
@@ -139,9 +153,8 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 			if err != nil || len(deploys) != 1 {
 				t.Fatalf("deploy record = %+v, %v", deploys, err)
 			}
-			got := deploys[0].RunAttempt
-			if (got == nil) != (test.want == nil) || test.want != nil && *got != *test.want {
-				t.Fatalf("deploy attempt = %v, want %v", got, test.want)
+			if got := deploys[0].RunAttempt; !sameAttempt(got, test.wantDeploy) {
+				t.Fatalf("deploy attempt = %s, want %s", deployAttemptText(got), deployAttemptText(test.wantDeploy))
 			}
 			wire, err := json.Marshal(deploys[0])
 			if err != nil {
@@ -152,9 +165,293 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 				t.Fatal(err)
 			}
 			value, present := decoded["run_attempt"]
-			if !present || test.want == nil && value != nil || test.want != nil && value != float64(*test.want) {
-				t.Fatalf("daemon's run_attempt field = %s, want explicit null or attempt 2", wire)
+			if !present || test.wantDeploy == nil && value != nil || test.wantDeploy != nil && value != float64(*test.wantDeploy) {
+				t.Fatalf("daemon's run_attempt field = %s, want explicit null or attempt %v", wire, test.wantDeploy)
 			}
 		})
 	}
+}
+
+// TestADeployNamesTheAttemptWhoseProductionJobPassed: a run's deploy names the attempt whose
+// production job passed, with that job's commit and completion. A re-run's request, its running
+// production job, its failed one and a listing of an earlier attempt that lands late each record
+// nothing; the re-run's own passing production job alone moves the deploy to its attempt, and a
+// re-run of the failed jobs alone, which runs the production job no more, or a re-run that skips
+// it, moves nothing. A deploy recorded before its job named an attempt takes the attempt a later
+// listing names, and owes no deploy.recorded event for it.
+func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	firstDone, rerun, rerunDone := created.Add(10*time.Minute), created.Add(time.Hour), created.Add(70*time.Minute)
+	for _, test := range []struct {
+		name  string
+		steps func(r deployAttemptRig)
+	}{
+		{"a re-run whose production job fails", func(r deployAttemptRig) {
+			r.run(100, 1, created, &firstDone, "success")
+			r.job(100, 1, created, &firstDone, "success")
+			r.record(1)
+			r.deploy(100, 1, firstDone)
+			// Once another build is current, a write of run 100's deploy would owe its
+			// deploy.recorded events again (deploy checks it owes none).
+			otherDone := firstDone.Add(10 * time.Minute)
+			r.run(200, 1, created, &otherDone, "success")
+			r.job(200, 1, created, &otherDone, "success")
+			r.record(1)
+			r.run(100, 2, rerun, nil, "")
+			r.record(0)
+			r.deploy(100, 1, firstDone)
+			r.job(100, 2, rerun, nil, "")
+			r.record(0)
+			r.deploy(100, 1, firstDone)
+			r.job(100, 2, rerun, &rerunDone, "failure")
+			r.run(100, 2, rerun, &rerunDone, "failure")
+			r.record(0)
+			r.deploy(100, 1, firstDone)
+			r.job(100, 1, created, &firstDone, "success")
+			r.record(0)
+			r.deploy(100, 1, firstDone)
+		}},
+		{"a re-run whose production job passes", func(r deployAttemptRig) {
+			r.run(300, 1, created, &firstDone, "success")
+			r.job(300, 1, created, &firstDone, "success")
+			r.record(1)
+			r.run(300, 2, rerun, nil, "")
+			r.record(0)
+			r.deploy(300, 1, firstDone)
+			r.job(300, 2, rerun, &rerunDone, "success")
+			r.run(300, 2, rerun, &rerunDone, "success")
+			r.record(1)
+			r.deploy(300, 2, rerunDone)
+			r.job(300, 1, created, &firstDone, "success")
+			r.record(0)
+			r.deploy(300, 2, rerunDone)
+		}},
+		{"attempt 1's production job lands after attempt 2 was requested", func(r deployAttemptRig) {
+			r.run(400, 2, rerun, nil, "")
+			r.job(400, 1, created, &firstDone, "success")
+			r.record(1)
+			r.deploy(400, 1, firstDone)
+			r.job(400, 2, rerun, nil, "")
+			r.record(0)
+			r.deploy(400, 1, firstDone)
+			r.job(400, 2, rerun, &rerunDone, "failure")
+			r.record(0)
+			r.deploy(400, 1, firstDone)
+		}},
+		{"attempt 1's finished production job lands after attempt 2's running one", func(r deployAttemptRig) {
+			r.run(500, 2, rerun, nil, "")
+			r.job(500, 2, rerun, nil, "")
+			r.job(500, 1, created, &firstDone, "success")
+			r.record(1)
+			r.deploy(500, 1, firstDone)
+		}},
+		{"a deploy recorded before its production job named its attempt", func(r deployAttemptRig) {
+			seedDeployRun(r.t, r.ctx, r.pool, 600, created, firstDone, DeliveryJobConclusionSuccess)
+			otherDone := firstDone.Add(10 * time.Minute)
+			r.run(700, 1, created, &otherDone, "success")
+			r.job(700, 1, created, &otherDone, "success")
+			r.record(2)
+			r.job(600, 1, created, &firstDone, "success")
+			r.record(1)
+			r.deploy(600, 1, firstDone)
+		}},
+		// GitHub lists a job a re-run of the failed jobs alone kept under the re-run's attempt,
+		// with the times of the attempt that ran it.
+		{"a re-run of the failed jobs alone keeps attempt 1's production job", func(r deployAttemptRig) {
+			r.run(800, 1, created, &firstDone, "failure")
+			r.job(800, 1, created, &firstDone, "success")
+			r.record(1)
+			r.job(800, 2, created, &firstDone, "success")
+			r.record(0)
+			r.deploy(800, 1, firstDone)
+			r.run(800, 2, rerun, &rerunDone, "success")
+			r.job(800, 2, created, &firstDone, "success")
+			r.record(0)
+			r.deploy(800, 1, firstDone)
+		}},
+		{"the production job a re-run kept is the first listing of it stored", func(r deployAttemptRig) {
+			r.run(900, 2, rerun, nil, "")
+			r.job(900, 2, created, &firstDone, "success")
+			r.record(1)
+			r.deploy(900, 1, firstDone)
+		}},
+		// A re-run that skips the production job lists it with a conclusion and no times.
+		{"a re-run that skips the production job", func(r deployAttemptRig) {
+			r.run(1000, 1, created, &firstDone, "success")
+			r.job(1000, 1, created, &firstDone, "success")
+			r.record(1)
+			r.run(1000, 2, rerun, &rerunDone, "success")
+			r.skipped(1000, 2)
+			r.record(0)
+			r.deploy(1000, 1, firstDone)
+		}},
+		{"attempt 1's production job lands after a re-run that skipped it", func(r deployAttemptRig) {
+			r.run(1100, 2, rerun, &rerunDone, "success")
+			r.skipped(1100, 2)
+			r.job(1100, 1, created, &firstDone, "success")
+			r.record(1)
+			r.deploy(1100, 1, firstDone)
+		}},
+		{"a production job a re-run kept, first seen while the run still names attempt 1", func(r deployAttemptRig) {
+			r.run(1200, 1, created, &firstDone, "failure")
+			r.job(1200, 2, created, &firstDone, "success")
+			r.run(1200, 2, rerun, &rerunDone, "success")
+			r.record(1)
+			r.deploy(1200, 1, firstDone)
+		}},
+		{"a later attempt's failed job replaces the pass before the deploy is recorded", func(r deployAttemptRig) {
+			r.run(1300, 1, created, &firstDone, "success")
+			r.job(1300, 1, created, &firstDone, "success")
+			r.run(1300, 2, rerun, &rerunDone, "failure")
+			r.job(1300, 2, rerun, &rerunDone, "failure")
+			r.record(1)
+			r.deploy(1300, 1, firstDone)
+		}},
+		{"a listing of attempt 3 that lands after attempt 4 passed", func(r deployAttemptRig) {
+			third, fourth := rerun.Add(time.Hour), rerun.Add(2*time.Hour)
+			fourthDone := fourth.Add(10 * time.Minute)
+			r.run(1400, 1, created, &firstDone, "failure")
+			r.run(1400, 2, rerun, &rerunDone, "failure")
+			r.run(1400, 3, third, &fourth, "failure")
+			r.run(1400, 4, fourth, &fourthDone, "success")
+			r.job(1400, 4, fourth, &fourthDone, "success")
+			r.record(1)
+			r.deploy(1400, 4, fourthDone)
+			r.job(1400, 3, created, &firstDone, "success")
+			r.record(0)
+			r.deploy(1400, 4, fourthDone)
+		}},
+		{"a new URL keeps the attempt a deploy named when its job names none", func(r deployAttemptRig) {
+			seedDeployRun(r.t, r.ctx, r.pool, 1500, created, firstDone, DeliveryJobConclusionSuccess)
+			r.record(1)
+			if _, err := r.pool.Exec(r.ctx, `update deploys set run_attempt = 1 where source = 'delivery_run' and run_id = 1500`); err != nil {
+				r.t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(r.ctx, `update delivery_runs set url = 'https://github.com/acme/gadgets/actions/runs/1500' where run_id = 1500`); err != nil {
+				r.t.Fatal(err)
+			}
+			r.record(1)
+			r.deploy(1500, 1, firstDone)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			test.steps(deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: seedDeliverySettings(t, ctx, pool), created: created})
+		})
+	}
+}
+
+// deployAttemptRig writes the attempts of deploy runs of acme/widgets as the intake writes GitHub's
+// answers, and reads the deploys RecordProductionDeploys makes of them.
+type deployAttemptRig struct {
+	t        *testing.T
+	ctx      context.Context
+	pool     *store.Pool
+	settings DeliverySettings
+	created  time.Time
+}
+
+func (r deployAttemptRig) run(id int64, attempt int, started time.Time, done *time.Time, conclusion string) {
+	r.t.Helper()
+	storeDeployRunAttempt(r.t, r.ctx, r.pool, id, attempt, r.created, started, done, conclusion)
+}
+
+func (r deployAttemptRig) job(id int64, attempt int, started time.Time, done *time.Time, conclusion string) {
+	r.t.Helper()
+	storeProductionJobListing(r.t, r.ctx, r.pool, r.settings, id, attempt, started, done, conclusion)
+}
+
+func (r deployAttemptRig) skipped(id int64, attempt int) {
+	r.t.Helper()
+	fetched, _, err := DecodeJobsPage(fmt.Appendf(nil, `{"total_count":1,"jobs":[{"name":%q,"run_attempt":%d,"head_sha":"%040d","status":"completed",
+		"conclusion":"skipped","started_at":null,"completed_at":null,"steps":[]}]}`, r.settings.Production().JobNames[0], attempt, id))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	jobs := RunJobs("acme/widgets", id, fetched, r.settings.Production())
+	if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", id, jobs, JobsComplete(jobs)); err != nil {
+		r.t.Fatalf("store attempt %d's skipped production job of run %d: %v", attempt, id, err)
+	}
+}
+
+// record runs RecordProductionDeploys and requires it to write want deploys.
+func (r deployAttemptRig) record(want int) {
+	r.t.Helper()
+	if got, err := RecordProductionDeploys(r.ctx, r.pool, r.settings); err != nil || got != want {
+		r.t.Fatalf("record production deploys = %d, %v, want %d", got, err, want)
+	}
+}
+
+// deploy requires run id's deploy to name attempt, the run's commit and the production job's
+// completion at done, and to owe no deploy.recorded event: no step of these runs deploys a new
+// build once another build is current.
+func (r deployAttemptRig) deploy(id int64, attempt int, done time.Time) {
+	r.t.Helper()
+	var got *int
+	var commit string
+	var completed time.Time
+	var owes bool
+	if err := r.pool.QueryRow(r.ctx, `select run_attempt, commit_sha, run_completed_at, fanned_out_at is null from deploys
+		where source = 'delivery_run' and run_id = $1`, id).Scan(&got, &commit, &completed, &owes); err != nil {
+		r.t.Fatalf("read the deploy of run %d: %v", id, err)
+	}
+	if got == nil || *got != attempt || commit != fmt.Sprintf("%040d", id) || !completed.Equal(done) || owes {
+		r.t.Fatalf("deploy of run %d names attempt %s, commit %s, completion %s, owing events %v; want attempt %d, commit %040d, completion %s, owing none",
+			id, deployAttemptText(got), commit, completed, owes, attempt, id, done)
+	}
+}
+
+// storeDeployRunAttempt stores attempt of deploy run id of acme/widgets on main as the intake stores
+// GitHub's answer for the run (fetchedRunFromItem, StoredRun, UpsertRun): created at created, the
+// attempt started at started, and completed with conclusion at done, or running where done is nil.
+// A re-run runs at its run's commit, so every attempt of run id is at commit id.
+func storeDeployRunAttempt(t *testing.T, ctx context.Context, pool *store.Pool, id int64, attempt int, created, started time.Time, done *time.Time, conclusion string) {
+	t.Helper()
+	status, updated, concluded := "in_progress", started, "null"
+	if done != nil {
+		status, updated, concluded = "completed", *done, strconv.Quote(conclusion)
+	}
+	var item workflowRunItem
+	if err := json.Unmarshal(fmt.Appendf(nil, `{"id":%d,"run_attempt":%d,"head_sha":"%040d","head_branch":"main","event":"push",
+		"html_url":"https://github.com/acme/widgets/actions/runs/%d","status":%q,"conclusion":%s,"created_at":%q,"run_started_at":%q,"updated_at":%q}`,
+		id, attempt, id, id, status, concluded, created.Format(time.RFC3339), started.Format(time.RFC3339), updated.Format(time.RFC3339)), &item); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpsertRun(ctx, pool, StoredRun("acme/widgets", DeliveryRunKindDeploy, fetchedRunFromItem(item))); err != nil {
+		t.Fatalf("store attempt %d of run %d: %v", attempt, id, err)
+	}
+}
+
+// storeProductionJobListing stores a listing of run id that holds its production job as GitHub
+// lists it (DecodeJobsPage, RunJobs, UpsertRunJobs): run in attempt, started at started, and
+// finished with conclusion at done, or running where done is nil.
+func storeProductionJobListing(t *testing.T, ctx context.Context, pool *store.Pool, settings DeliverySettings, id int64, attempt int, started time.Time, done *time.Time, conclusion string) {
+	t.Helper()
+	status, completed, concluded := "in_progress", "null", "null"
+	if done != nil {
+		status, completed, concluded = "completed", strconv.Quote(done.Format(time.RFC3339)), strconv.Quote(conclusion)
+	}
+	fetched, _, err := DecodeJobsPage(fmt.Appendf(nil, `{"total_count":1,"jobs":[{"name":%q,"run_attempt":%d,"head_sha":"%040d","status":%q,
+		"conclusion":%s,"started_at":%q,"completed_at":%s,"steps":[]}]}`,
+		settings.Production().JobNames[0], attempt, id, status, concluded, started.Format(time.RFC3339), completed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs := RunJobs("acme/widgets", id, fetched, settings.Production())
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, jobs, JobsComplete(jobs)); err != nil {
+		t.Fatalf("store attempt %d's production job of run %d: %v", attempt, id, err)
+	}
+}
+
+func sameAttempt(got, want *int) bool {
+	return (got == nil) == (want == nil) && (want == nil || *got == *want)
+}
+
+func deployAttemptText(attempt *int) string {
+	if attempt == nil {
+		return "unknown"
+	}
+	return strconv.Itoa(*attempt)
 }

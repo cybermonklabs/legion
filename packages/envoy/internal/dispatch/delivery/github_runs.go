@@ -98,12 +98,15 @@ type ReferencedWorkflow struct {
 // (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not document that a job's
 // id is its check run's, so the check run is read from that URL alone. HeadSHA is the commit the
 // job ran at. Status is GitHub's status of the job (queued, in_progress, completed, ...), empty
-// where GitHub sent none.
+// where GitHub sent none. RunAttempt is GitHub's run_attempt of the job, nil where GitHub named
+// none: the attempt the listing is of, which for a job a re-run kept from an earlier attempt is the
+// re-run's, though the job keeps the earlier attempt's times (UpsertRunJobs).
 type FetchedJob struct {
 	CheckRunID  int64
 	Name        string
 	HeadSHA     string
 	Status      string
+	RunAttempt  *int
 	StartedAt   *time.Time
 	CompletedAt *time.Time
 	Conclusion  *string
@@ -397,6 +400,7 @@ type jobItem struct {
 	Name        string     `json:"name"`
 	HeadSHA     string     `json:"head_sha"`
 	Status      string     `json:"status"`
+	RunAttempt  *int       `json:"run_attempt"`
 	Conclusion  *string    `json:"conclusion"`
 	StartedAt   *time.Time `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
@@ -495,7 +499,7 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 			steps[n] = FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion}
 		}
 		jobs[i] = FetchedJob{
-			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status,
+			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status, RunAttempt: j.RunAttempt,
 			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
 		}
 	}
@@ -708,7 +712,7 @@ func RunJobs(repo string, runID int64, fetched []FetchedJob, production Producti
 	jobs := make([]DeliveryRunJob, len(fetched))
 	for i, job := range fetched {
 		jobs[i] = DeliveryRunJob{
-			Repo: repo, RunID: runID, Name: job.Name, StartedAt: job.StartedAt,
+			Repo: repo, RunID: runID, Name: job.Name, RunAttempt: job.RunAttempt, StartedAt: job.StartedAt,
 			CompletedAt: job.CompletedAt, Conclusion: mapJobConclusion(job.Conclusion),
 		}
 		if production.ApplyStep == nil || !slices.Contains(production.JobNames, job.Name) {

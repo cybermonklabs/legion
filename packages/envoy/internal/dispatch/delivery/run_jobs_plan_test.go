@@ -617,7 +617,8 @@ func TestTheShippingSQLUsesTheConclusionTable(t *testing.T) {
 			var head, url string
 			var attempt *int
 			var completed time.Time
-			err := row.Scan(&id, &head, &attempt, &url, &completed)
+			var renamed *time.Time
+			err := row.Scan(&id, &head, &attempt, &url, &completed, &renamed)
 			return id, err
 		})
 		if err != nil {
