@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T31-r1-path-session-backslash-lone-cr.body",
+    "sha256": "5532ff6e84d8b7b484e7304d3d2fd9c2e88c43541df9404a6f00dada7feb8272"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "INVALID_SESSION_ID",
+  "fixture": "replayed-refusal-T31-r1-path-session-backslash-lone-cr",
+  "form": "a literal backslash then a lone CR inside the value, which %q writes as \\\\\\r",
+  "headers": {
+    "file": "replayed-refusal-T31-r1-path-session-backslash-lone-cr.headers",
+    "sha256": "6844d223a8c74207ddb0e186d11326b885f8a6eae2e549818e73327367d755c3"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T31-r1-path-session-backslash-lone-cr",
+  "request": {
+    "bytes": 41,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T31-r1-path-session-backslash-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/agents/capture-agent%5C%0Dsession/artifacts",
+    "sha256": "79f6744933de4516d0b4726ae62ab571219f66622b3968d86841838faf89c3e6",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/agents/{session_id}/artifacts",
+  "seconds": 0.05787609,
+  "shape": {
+    "code": "INVALID_SESSION_ID",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%q (the request path's session_id)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t31-110-b7a811de4950"
+  },
+  "template": "T31",
+  "variant": "r1-path-session-backslash-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

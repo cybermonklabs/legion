@@ -1,0 +1,54 @@
+{
+  "body": {
+    "file": "replayed-refusal-T4-r1-session-crlf.body",
+    "sha256": "b54d3787a0938fec2297cafadb1edef3f612f0e86b4aeb1da6d215bd95771564"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "BROADCAST_EMPTY",
+  "fixture": "replayed-refusal-T4-r1-session-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "replayed-refusal-T4-r1-session-crlf.headers",
+    "sha256": "f4c5c4eed61d19c3354b7d87a7417a1c9c8c36a4d9a74c04847940a3761ec591"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "listener": "the in-test registry stand-in answers 404 for the session",
+  "pair": "stored-refusal-T4-r1-session-crlf",
+  "request": {
+    "bytes": 92,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T4-r1-session-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/broadcasts",
+    "sha256": "e4e597e5d667dd7e514ddc12702c8f89e010b74eef96236a82a076ed9910ed35",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/broadcasts",
+  "seconds": 0.052002209,
+  "shape": {
+    "code": "BROADCAST_EMPTY",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "an exclusion's name: the trimmed request session id, which no listener record names",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t4-16-69c6efbc7aef"
+  },
+  "template": "T4",
+  "variant": "r1-session-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

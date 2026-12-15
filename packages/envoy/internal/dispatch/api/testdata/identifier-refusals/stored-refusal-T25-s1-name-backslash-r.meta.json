@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T25-s1-name-backslash-r.body",
+    "sha256": "bd867c49b969679026f457697326642a3c6159a0ccc2098c10f4c6af25690634"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "NO_VERSION",
+  "fixture": "stored-refusal-T25-s1-name-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "stored-refusal-T25-s1-name-backslash-r.headers",
+    "sha256": "ba767652f32472cf12757c4cfa5ecfde8f19672411404e495f8bf7740e53c7b8"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T25-s1-name-backslash-r",
+  "request": {
+    "bytes": 89,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T25-s1-name-backslash-r.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/fd7825b5-38a7-499e-af23-b36278c3e4c6/approval-requests",
+    "sha256": "3a7688aba643f8020a965fc2671f30292aaad7512aa01acaac762f5def6bfa8d",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/artifacts/{id}/approval-requests",
+  "seconds": 0.07566971,
+  "seed": "a blank create through the warning build (which writes an empty version 1), then a direct delete of its versions and update of its slug and role to the Verification document's: no writer makes a Verification document with no version",
+  "shape": {
+    "code": "NO_VERSION",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "%s (the Verification document's stored name)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t25-100-a5e639f2516b"
+  },
+  "template": "T25",
+  "variant": "s1-name-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

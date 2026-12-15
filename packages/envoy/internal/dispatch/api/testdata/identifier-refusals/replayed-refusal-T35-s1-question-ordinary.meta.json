@@ -1,0 +1,54 @@
+{
+  "body": {
+    "file": "replayed-refusal-T35-s1-question-ordinary.body",
+    "sha256": "24928f1d9741dc365eaf934fe97a311d0e6785138e7a80dce825754fe6eb6c99"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "APPROVAL_WAITS_ON_HUMAN",
+  "fixture": "replayed-refusal-T35-s1-question-ordinary",
+  "form": "an ordinary question with no CR",
+  "headers": {
+    "file": "replayed-refusal-T35-s1-question-ordinary.headers",
+    "sha256": "43cbde8475b650846f7f6650b4914f2d62b2ea3421cf2f290d12fa8c619d98d5"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T35-s1-question-ordinary",
+  "request": {
+    "bytes": 94,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T35-s1-question-ordinary.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/752d22c4-49c4-4133-b16c-bd4b445b3fa1/approval-requests",
+    "sha256": "30817003b000d64663233c76f8dd6534d427bf262e904c9f43ece63ddcbd3669",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/artifacts/{id}/approval-requests",
+  "seconds": 0.047460129,
+  "seed": "opened through the warning build",
+  "shape": {
+    "code": "APPROVAL_WAITS_ON_HUMAN",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "%q (the open request's stored question)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t35-128-86f06de89419"
+  },
+  "template": "T35",
+  "variant": "s1-question-ordinary",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

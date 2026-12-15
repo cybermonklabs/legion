@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T9-r1-s3-name-backslash-r.body",
+    "sha256": "0b3111c0890e601d5f73a61842e5dc6145fe2d70ea204f6eb951f4b6dbb43cd3"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_INPUT",
+  "fixture": "replayed-refusal-T9-r1-s3-name-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "replayed-refusal-T9-r1-s3-name-backslash-r.headers",
+    "sha256": "f39d5ac14d7b87076c3aa4a624c0f31a66024fc95b4e4795b3c707c7eed4b9e8"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T9-r1-s3-name-backslash-r",
+  "request": {
+    "bytes": 91,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T9-r1-s3-name-backslash-r.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KABD-1/artifacts",
+    "sha256": "1e1c28e16b04a0dec1b6725981b6708a7ed15ea1c0a960ac43ffc1e3965e4906",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.05233562,
+  "shape": {
+    "code": "ARTIFACT_INPUT",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "slot 1 %q (request name) and slot 3 %s (the stored name it finds)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t9-29-88abb4925e19"
+  },
+  "template": "T9",
+  "variant": "r1-s3-name-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

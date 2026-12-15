@@ -1,0 +1,54 @@
+{
+  "body": {
+    "file": "replayed-refusal-T35-s1-question-summary-lone-cr.body",
+    "sha256": "d6202eb9354435831e53e728bc695c2475760ce423645f75bb7e33d1cc96fbac"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "APPROVAL_WAITS_ON_HUMAN",
+  "fixture": "replayed-refusal-T35-s1-question-summary-lone-cr",
+  "form": "a lone CR in the summary, seeded",
+  "headers": {
+    "file": "replayed-refusal-T35-s1-question-summary-lone-cr.headers",
+    "sha256": "3967be789d6bfda239982ff0ece96ad73d94938eb12cc7e7307088378ef74a18"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T35-s1-question-summary-lone-cr",
+  "request": {
+    "bytes": 94,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T35-s1-question-summary-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/f09d8afd-8bf1-4dea-bfc7-eafd312340b6/approval-requests",
+    "sha256": "30817003b000d64663233c76f8dd6534d427bf262e904c9f43ece63ddcbd3669",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/artifacts/{id}/approval-requests",
+  "seconds": 0.043936589,
+  "seed": "the question's summary updated directly in asks",
+  "shape": {
+    "code": "APPROVAL_WAITS_ON_HUMAN",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "%q (the open request's stored question)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t35-127-214e44d2ce74"
+  },
+  "template": "T35",
+  "variant": "s1-question-summary-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

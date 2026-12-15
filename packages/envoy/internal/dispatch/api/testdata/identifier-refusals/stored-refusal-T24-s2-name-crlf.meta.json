@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T24-s2-name-crlf.body",
+    "sha256": "91785939a3ae78e40e4ff9c2bd4771ad932941ba8926c7475c170d80b2e17906"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "REVIEW_VERSION_MOVED",
+  "fixture": "stored-refusal-T24-s2-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T24-s2-name-crlf.headers",
+    "sha256": "fd6941256bcd0111d124871604bc851f10546b151e6de3952e92848f878c9a7c"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T24-s2-name-crlf",
+  "request": {
+    "bytes": 20,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T24-s2-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/fe2d3663-9359-479c-8100-0a11e7da85e0/versions/1/reviews",
+    "sha256": "844191aae4f9875124fee38ea62d5bfcaf56a3cdb98de0e3b7f3aa3a7d30397d",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+  "seconds": 0.06826178,
+  "shape": {
+    "code": "REVIEW_VERSION_MOVED",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 2 %s (the stored name)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t24-96-b3109f96693f"
+  },
+  "template": "T24",
+  "variant": "s2-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

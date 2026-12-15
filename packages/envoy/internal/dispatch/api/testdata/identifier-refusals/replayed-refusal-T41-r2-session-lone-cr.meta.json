@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T41-r2-session-lone-cr.body",
+    "sha256": "158005576051157683478c66ae8ed684afc5b07f7ce48b1da3d1c42bcab2dba8"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "INVALID_QUERY",
+  "fixture": "replayed-refusal-T41-r2-session-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "replayed-refusal-T41-r2-session-lone-cr.headers",
+    "sha256": "1322e50b6ff7cdfb439eda9a0713dec9181fd17c3cd9e631511f97661842d97c"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T41-r2-session-lone-cr",
+  "request": {
+    "bytes": 129,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T41-r2-session-lone-cr.request",
+    "idempotency_key": true,
+    "method": "PATCH",
+    "path": "/api/v2/me/marks",
+    "sha256": "f38aef0cad43b922d0b99a5ab79cde812fa6976020f1a2d6c23b775052d58fba",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "PATCH /api/v2/me/marks",
+  "seconds": 0.056981409,
+  "shape": {
+    "code": "INVALID_QUERY",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "slot 2 %s (an agent item's session id, named twice)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t41-147-8055275a25e2"
+  },
+  "template": "T41",
+  "variant": "r2-session-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

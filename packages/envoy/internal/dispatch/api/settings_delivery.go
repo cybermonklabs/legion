@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // getDeliverySettings answers GET /api/v1/settings/delivery and GET /api/v2/settings/delivery with
@@ -70,7 +71,10 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	warnDeliverySettingsLoneCR(r, &input)
+	if err := loneCRDeliverySettingsRefusal(&input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	repoOwner, repoName, err := parseSourceRepo(input.DeployRepo)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -138,36 +142,6 @@ func optionalJobName(name *string) *string {
 	return &trimmed
 }
 
-// warnDeliverySettingsLoneCR checks the settings as sent, before their existing trims, and warns
-// of a lone carriage return in a workflow path, job or step name, author or repository.
-func warnDeliverySettingsLoneCR(r *http.Request, input *deliverySettingsInput) {
-	for _, text := range []struct {
-		name  string
-		value *string
-	}{
-		{"deploy_workflow_path", &input.DeployWorkflowPath},
-		{"production_apply_step_name", input.ProductionApplyStepName},
-		{"pr_checks_workflow_path", &input.PRChecksWorkflowPath},
-		{"staging_e2e_job_name", input.StagingE2EJobName},
-		{"staging_apply_job_name", input.StagingApplyJobName},
-		{"pr_checks_rollup_job_name", input.PRChecksRollupJobName},
-	} {
-		if text.value != nil {
-			warnOfALoneCR(r, text.name, *text.value)
-		}
-	}
-	for _, list := range []struct {
-		name   string
-		values []string
-	}{
-		{"production_job_names", input.ProductionJobNames},
-		{"population_authors", input.PopulationAuthors},
-		{"excluded_repos", input.ExcludedRepos},
-	} {
-		warnOfALoneCR(r, list.name, list.values...)
-	}
-}
-
 // trimmedProductionJobNames is production_job_names as delivery_settings stores it: each name
 // trimmed, in order. It refuses an empty list, a blank name and a name given twice once trimmed,
 // since every reader matches a job by its exact name.
@@ -182,7 +156,7 @@ func trimmedProductionJobNames(raw []string) ([]string, string) {
 			return nil, fmt.Sprintf("production_job_names[%d] is blank", i)
 		}
 		if slices.Contains(names[:i], names[i]) {
-			return nil, fmt.Sprintf("production_job_names names %q twice", names[i])
+			return nil, fmt.Sprintf("production_job_names names %q twice", lonecr.Diagnostic(names[i]))
 		}
 	}
 	return names, ""

@@ -63,7 +63,7 @@ type sendVerdict struct {
 // never acknowledged is unanswered; every other failure is failed, save an answer a stopping
 // process stopped waiting for, which says nothing of NATS and counts nothing. A send the hold's
 // deadline refused counts nothing and logs nothing.
-func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, what string, attrs ...any) sendVerdict {
+func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, subject, what string, attrs ...any) sendVerdict {
 	switch {
 	case err == nil:
 		return sendVerdict{outcome: sendReached}
@@ -73,7 +73,7 @@ func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, 
 		deps.countPublishFailure("denied")
 	case errors.Is(err, bus.ErrRefused):
 		deps.countPublishFailure("refused")
-		slog.Error("dispatch outbox: "+what+" refused", append(attrs, "error", err)...)
+		slog.Error("dispatch outbox: "+what+" refused", append(attrs, "error", loggedSubjectError(subject, err))...)
 		return sendVerdict{outcome: sendRefused}
 	case forward != nil && forward.err != nil:
 		deps.countPublishFailure("holder")

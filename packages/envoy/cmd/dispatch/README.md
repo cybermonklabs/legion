@@ -7333,28 +7333,34 @@ The model group takes no effort setting.
 The test models serve Rewrite and Define's calls, so each kind's `_TOKENS_PER_MINUTE`, and the quota that paces a test model's deployment, is held to the least charge of those calls as the group's is.
 A request that names a model the list does not hold is refused `400 TEST_MODEL_REFUSED`, and so is any request with the header on a server without the test hooks, so a deployment's own model never answers a request that asked for another.
 
-## Identifier warnings
+## Identifier refusals
 
-The identifier fields covered by the line-ending change keep their existing status, stored bytes,
-trims and comparisons when a write sends a lone carriage return (a CR that no line feed follows).
-They are the body's `actor.id`, an acting session in `?session=` or the body, follower path
-`session_id`, artifact names, labels and the label filter, external link URLs, `fix_check`,
-session-group names and members, broadcast `session_ids`, delivery-setting paths, job names,
-authors and excluded repositories, deploy `url` and `config_fingerprint`, dismissed and pinned
-items, interrupt `turn_id`, design-gate `artifact_id`, project-controller `session`, and result
-`screenshots`.
-Stored identities are not rewritten, and existing validation still applies.
-The server logs a warning naming the mounted route (method and pattern) and field, never the
-value or an escaped spelling, request path, address or User-Agent.
-Its message says a later release will refuse the lone CR and tells the caller to remove it.
-One server logs at most one such line per caller (forwarded address and User-Agent) every 10
-minutes across all routes and fields, on the server's clock; holding a warning back changes
-nothing else in the request.
-The caller map holds at most 10,000 callers and sweeps expired entries once a window; a caller
-it cannot remember gets no line until a sweep makes room.
-The same bounded limiter serves the previous-shared-token line, whose existing behavior stays
-unchanged, including logging an unremembered caller on each request while its map is full.
-A CR LF or a line feed causes no identifier warning.
+Write routes that take one of the identifier fields below refuse a lone carriage return (a CR that no line feed follows) with 400 before storing any row, event, attachment or request effect, using the field's existing invalid-input code or `400 ACT_SESSION_INPUT` for an acting session (`?session=` or body `actor.id` on a person-scoped write).
+The covered fields are the body's `actor.id`, an acting session in `?session=` or the body, follower path `session_id`, artifact names, labels, external link URLs, `fix_check`, session-group names and members, broadcast `session_ids`, delivery-setting paths, job names, authors and excluded repositories, deploy `url` and `config_fingerprint`, dismissed and pinned items, interrupt `turn_id`, design-gate `artifact_id`, project-controller `session`, and result `screenshots`.
+The check runs on the raw value as sent, before any trim could remove a carriage return, and the refusal names the field and tells the caller to remove the lone CR without printing the value or an escaped spelling.
+A form that existing field validation, credential binding or daemon/role-holder checks already refuse keeps its existing refusal.
+A CR LF or a line feed causes no lone-CR identifier refusal, and free-text and markdown fields keep the first stage's line-feed normalization and stored-text reader repairs (`pmdoc.LineFeeds`, `lonecr.LoneCRLineFeeds`).
+
+Stored historical identities are never rewritten, normalized or aliased, and reads (including the `label` filter and `GET`/`HEAD` `?session=`) keep exact lookup behavior.
+Removals of legacy lone-CR values are refused too, including an unfollow or a session-group `remove` that names a legacy value, and any whole-set write (such as `labels`, `external_links`, `dismissed`, `pinned_items`, `design_gates` or delivery settings) that repeats one.
+A refused write leaves stored state unchanged; the remedy for a whole-set write is to send the set again without the legacy value.
+A new write takes an identifier with no lone CR, which is a distinct identifier and keeps no ownership of the old one: a post written under the old spelling can no longer be edited under it, and a follower row stored with an interior CR stays because no route can name it without its CR.
+
+A refusal, a log line or a recorded diagnostic that prints an identifier shows one that holds a lone carriage return as the words `a value that holds a lone carriage return` (`lonecr.Diagnostic`, `internal/lonecr`), and a request path or a workflow path that holds one as `a path that holds a lone carriage return`; the access log names the route's pattern in such a path's place (Access log, `path`).
+An `APPROVAL_WAITS_ON_HUMAN` refusal whose question holds a lone carriage return shows the whole question as `a question that holds a lone carriage return`.
+A `SPEC_FORM` finding's `document`, `node`, `where` and `detail` show a lone-CR document name as the same words, and its excerpt and other free text stay as they are.
+A refusal that an `Idempotency-Key` stored under an earlier build, which printed such an identifier raw, is delivered again with the same substitution where its route, code and text are one of the refusal templates that print an identifier (`replayedRefusal`, `internal/dispatch/api/lone_cr_replay.go`): its status, code, headers and every other member stay as stored, and the stored answer is not rewritten.
+The members that return a record the caller can read (`claim`, `state`, `changed[].issue`, and a `deleted_by` the caller can read) stay exactly as stored.
+Delivery reconciliation shows a failed request on a workflow path that holds a lone carriage return as `GET` and the path words with only its status or response limit, and GitHub's text in its other failures, the jobs-unfetchable reason included, with each lone carriage return shown as a line feed; every other caller of the GitHub client keeps the client's own error text.
+
+New GitHub read causes and reconciliation failures convert lone CR to LF after their existing length bound and marker.
+`RecordReconcileError` preserves a legacy byte cut when it is storable; otherwise it repairs the original source and cuts at a whole character before the final conversion.
+Architecture import failures and component titles, CI refusal reasons, broadcast exclusion titles, the four fresh-roster display fields (`title`, `dir`, `tmux_place.window_name`, `tmux_place.layout`) and newly formatted claim-holder titles are prepared before their new stored or returned copies.
+Old rows, snapshots, successful keyed answers and broadcast recovery points are not rewritten.
+The SQL and live hub's transient 1,000-character freshness cuts stay unchanged, even when a cut leaves the CR of a CR LF pair at its end.
+
+Recovery from the enforcement release uses the input-pinned and actually exercised signed warning-stage release `R`, or a migration-preserving forward build at `T`, never an unconditional downgrade to an earlier build whose schema misses later migrations.
+The bounded `auth.CallerLog` limiter (at most 10,000 callers, sweeping expired entries once a window and logging an unremembered caller on each request while full) still serves the previous-shared-token warning line unchanged.
 
 ## Keyed writes
 
@@ -7518,6 +7524,9 @@ A body-read failure is answered before the handler runs; [`request_keys.go`](../
 A body Dispatch cannot spool to its temporary directory is Dispatch's own failure, a 5xx with the key echoed, which the client asks again.
 
 Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`) - not the `400 KEY_INVALID`, the refusal of a caller it could not resolve, or the `413` of a body past its route's limit, each of which it answers before it judges the key and none of which runs the handler - and `/healthz` answers `idempotency_keys: true` on every build that judges the header - a fact of the binary, so it is true whatever the database or NATS answer, on a `503` too.
+A new lone-CR identifier refusal also answers before the key is claimed and echoes no `Idempotency-Key` header: it runs after the existing pre-spool in-flight liveness read and body-size check, claims no `request_keys` row, and performs no stored-answer or recovery lookup.
+On a first attempt, the client ends and reports the field refusal; after an earlier attempt whose answer was lost (including while rolling beside a migration-compatible warning-stage build that accepted and stored that attempt), the client sees an unjudged answer with no echo and ends unsettled (`DispatchWriteUnsettledError` naming the key), and any partial effects already committed under an abandoned key stay as stored.
+While a warning-stage process still serves, a retry after an enforcement refusal can still reach that process and be accepted, so no refusal is final until every process serves enforcement.
 A check tells a Dispatch that runs this layer from one that ignores the header, and would run a retried write a second time, by one or the other: the deploy check reads `/healthz` (`scripts/e2e/lib/dispatch-keyed-comment.ts`).
 The agents' client reads no `/healthz`: every Dispatch that carries `b1c42d1d7d` runs this layer on keyed routes, so it sends a failed keyed write again under its key and asks nothing first, whatever the echo says.
 It reads the echo to settle a refusal: a fresh 4xx, or a `422 KEY_REUSED`, that echoes exactly its key is final (`answerEvent`, `packages/envoy-client/README.md`), so a change that drops or moves the echo turns such a refusal back into an unsettled write.
@@ -7534,7 +7543,7 @@ time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST rou
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line, so the fault shows under its own route as when that read is sent alone (`accesslog.Member`).
 Its `route` is the single read's pattern and its `path` the read's path without its query, its `status`, `elapsed_ms` and `bytes` are the member's, and `member_of` names the read of several's route.
-Its caller, host and addresses are the request's.
+Its caller, host and addresses are the request's, and a path or caller that holds a lone carriage return shows as on the request's line.
 It carries no `db_ms`, `db_calls`, `db_wait_ms` or `roster_wait_ms`: the request's own line counts the member's store time.
 A member answered below `500` writes no line, and nor does a member of a request its client closed.
 A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.
@@ -7567,6 +7576,7 @@ Each item below names a field of the line, then what it holds.
 - `path`
 
   The request path as it was sent, still escaped (`a%2Fb` stays `a%2Fb`), without its query string.
+  A path that holds a lone carriage return once decoded shows the route's pattern in its place, or `-` where the route is not a pattern.
 
 - `caller_kind`
 
@@ -7576,6 +7586,7 @@ Each item below names a field of the line, then what it holds.
 
   Who that is: the person's lowercase email, the session id, the personal token's owner, the service-account subject, or the person a broker-issued token acts for.
   `shared-token` and `anonymous` name nobody.
+  A caller that holds a lone carriage return shows as `a value that holds a lone carriage return`.
 
 - `host`
 
@@ -8231,6 +8242,12 @@ Each item below names a status and code, then its meaning.
 - `400 INVALID_SESSION_ID`
 
   An agent artifact route's `session_id` is empty or holds `/`, `?`, `#`, whitespace, a control character or a character that ends a reference in text, so no reference could name what it owns; nothing is written.
+
+- `400 ACT_SESSION_INPUT`
+
+  A write's acting session (`?session=` or a body `actor.id` on a person-scoped write) holds a lone carriage return (a CR that no line feed follows).
+  The refusal names the field and never prints the value; nothing is written and no `Idempotency-Key` is claimed or echoed.
+  `GET` and `HEAD` reads keep exact lookup behavior for `?session=`.
 
 - `400 QUERY_KEY_UNKNOWN`
 

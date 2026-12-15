@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T16-r1-group-name-crlf.body",
+    "sha256": "62f1f919e3e4f1d1a6a2fee1a280fb6dfc4dee63a0f9d25c437c1b7ccb891399"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "SESSION_GROUP_NAME_IS_SESSION_TITLE",
+  "fixture": "stored-refusal-T16-r1-group-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T16-r1-group-name-crlf.headers",
+    "sha256": "90a5ad984d63a182cb4f45e0a82a482c8f6967fca74090d6d8212aede0b1cf3e"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T16-r1-group-name-crlf",
+  "request": {
+    "bytes": 135,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T16-r1-group-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/delivery/session-groups",
+    "sha256": "fa2b0c2e78fe634d18eaa631d4b1d2826f0c892b74dd36aabc522367acb1f9cd",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/delivery/session-groups",
+  "seconds": 0.05990785,
+  "seed": "direct insert into delivery_pull_requests and session_titles",
+  "shape": {
+    "code": "SESSION_GROUP_NAME_IS_SESSION_TITLE",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 1 %q (the request group name, equal to a population session's stored title)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t16-80-973964d9971f"
+  },
+  "template": "T16",
+  "variant": "r1-group-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

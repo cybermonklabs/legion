@@ -1,0 +1,1 @@
+{"session_id":"cap-reg-top-dgt","machine_id":"cap-w-full","dir":"/work/clean","topics":["notifications.agent.cap-reg-top-dgt","notifications.dispatch.\u003e.TOPAA\rTOPBB"],"updated_at":1797182869918,"delivery":{"mode":"consumer","subject":"notifications.envoy.deliver.cap-reg-top-dgt","stream_id":"e619c7b1d387ecfe48e8cc8f522b92cf","gap":false,"consumer_start":6}}

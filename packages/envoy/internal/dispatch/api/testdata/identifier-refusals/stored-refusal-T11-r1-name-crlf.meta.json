@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T11-r1-name-crlf.body",
+    "sha256": "a7984908d25e194fc28d76d5e0ea45f708f22f6404c4293e98d9eb2773edc58e"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_ROLE_NAME",
+  "fixture": "stored-refusal-T11-r1-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T11-r1-name-crlf.headers",
+    "sha256": "f3564dbf6e95059a2f3462ab6bbb4d0609ebeef30e2f6393c1eb31dfcdfcaeac"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T11-r1-name-crlf",
+  "request": {
+    "bytes": 540,
+    "content_type": "multipart/form-data; boundary=b4940bb22db7e0c81c323396b9550a3c593da2b7b0aec32ba0a87f2c29e3",
+    "credential": "person",
+    "file": "requests/stored-refusal-T11-r1-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KABW-1/artifacts",
+    "sha256": "c3f8fae11b9b9f6d6552c5c67c3b4324bb2976b0c3fe83e9dff87d6d92b6c3c6",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/artifacts (multipart)",
+  "seconds": 0.054184049,
+  "shape": {
+    "code": "ARTIFACT_ROLE_NAME",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%q (request name of a picture whose slug is plan-md)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t11-48-f8c93d076bd3"
+  },
+  "template": "T11",
+  "variant": "r1-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

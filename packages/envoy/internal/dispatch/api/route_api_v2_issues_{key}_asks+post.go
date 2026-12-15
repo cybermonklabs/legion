@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -26,6 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 			OtherAdvice: []any{suggestionsOnlyAdvice{}}, Refusals: anchorRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
+		LoneCRs:  loneCRV2BodyActorRule(func(in createAskInput) *model.Actor { return in.Actor }),
 		Refusals: askOpenRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal),
 	}
 })

@@ -48,6 +48,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // Prefix begins the key of every chunk, and no record's key: a write of a record under a key with
@@ -251,7 +252,8 @@ func ReadLayout(value []byte) (Layout, error) {
 	}
 	layout := *manifest.Chunked
 	if !validGeneration(layout.Generation) || layout.Bytes < 1 || layout.Chunks < 1 || layout.Chunks > layout.Bytes || !lowerHex(layout.SHA256, sha256.Size) {
-		return Layout{}, fmt.Errorf("%w: its manifest is no write's: %+v", ErrDamaged, layout)
+		return Layout{}, fmt.Errorf("%w: its manifest is no write's: {Generation:%s Chunks:%d Bytes:%d SHA256:%s}",
+			ErrDamaged, lonecr.Diagnostic(layout.Generation), layout.Chunks, layout.Bytes, lonecr.LoneCRLineFeeds(layout.SHA256))
 	}
 	return layout, nil
 }

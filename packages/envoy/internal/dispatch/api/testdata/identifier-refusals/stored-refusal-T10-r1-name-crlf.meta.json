@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T10-r1-name-crlf.body",
+    "sha256": "9d0eacea75b1aafbaad20522dad06138c3f082b4b779451c998fe425b0e89517"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_ROLE_NAME",
+  "fixture": "stored-refusal-T10-r1-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T10-r1-name-crlf.headers",
+    "sha256": "a24e7586e34ace1248f45f183d471a8fd2996f94706efaf70c11cb8378b0db81"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T10-r1-name-crlf",
+  "request": {
+    "bytes": 81,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T10-r1-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KABV-1/artifacts",
+    "sha256": "175a4d7744263b410a3f78595d85f678b9668216101ad57099dafbfac2ae5c89",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.055831059,
+  "shape": {
+    "code": "ARTIFACT_ROLE_NAME",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%q (request name of a blank create whose slug is plan-md)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t10-47-54655d250249"
+  },
+  "template": "T10",
+  "variant": "r1-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

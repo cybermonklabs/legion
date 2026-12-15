@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T31-r1-path-session-crlf.body",
+    "sha256": "19d884c6c2e4f328106c562451ecc29f6f0b6baa48076df365c0a79d762819bc"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "INVALID_SESSION_ID",
+  "fixture": "stored-refusal-T31-r1-path-session-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T31-r1-path-session-crlf.headers",
+    "sha256": "7eac5b03cb092a473765891cad6825f7b3ac7bc6f9b87d1d87957c8932137848"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T31-r1-path-session-crlf",
+  "request": {
+    "bytes": 41,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T31-r1-path-session-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/agents/capture-agent%0D%0Asession/artifacts",
+    "sha256": "79f6744933de4516d0b4726ae62ab571219f66622b3968d86841838faf89c3e6",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/agents/{session_id}/artifacts",
+  "seconds": 0.05819809,
+  "shape": {
+    "code": "INVALID_SESSION_ID",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%q (the request path's session_id)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t31-109-6e4840535677"
+  },
+  "template": "T31",
+  "variant": "r1-path-session-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

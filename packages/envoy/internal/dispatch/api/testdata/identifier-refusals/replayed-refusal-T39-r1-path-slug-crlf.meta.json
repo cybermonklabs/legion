@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T39-r1-path-slug-crlf.body",
+    "sha256": "b2c1130d417b8032533394dd35e6972ec0b13060244fc0b959ed7848a0cf752a"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_NOT_FOUND",
+  "fixture": "replayed-refusal-T39-r1-path-slug-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "replayed-refusal-T39-r1-path-slug-crlf.headers",
+    "sha256": "a7444f5dffef5cf00bac8a3b31d3b80adbcf1409b1ece082c18b68d6dcbe0117"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T39-r1-path-slug-crlf",
+  "request": {
+    "bytes": 79,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T39-r1-path-slug-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KADN-1/artifacts/capture-missing%0D%0Apremortem/premortem-convert",
+    "sha256": "44741c344eb0c69174dc9834d32a465e4b5b8749c55a3ee2e61698d0ef1dcdf6",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+  "seconds": 0.036087849,
+  "shape": {
+    "code": "ARTIFACT_NOT_FOUND",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 404
+  },
+  "slot": "%q (the request path's slug)",
+  "status": 404,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t39-116-88edea4b9d8e"
+  },
+  "template": "T39",
+  "variant": "r1-path-slug-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

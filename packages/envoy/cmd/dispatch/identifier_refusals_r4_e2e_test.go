@@ -1,0 +1,1202 @@
+//go:build e2e
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+const (
+	r4NativeLoneCRWords     = "a value that holds a lone carriage return"
+	r4NativeLoneCRPathWords = "a path that holds a lone carriage return"
+	r4NativePreferRecip     = `return=representation; include="dispatch-recipients"`
+)
+
+type r4Case struct {
+	Name  string
+	PRow  string
+	DRows []string
+	Run   func(t *testing.T, h *identifierRefusalsHarness)
+}
+
+var (
+	r4NativeCasesMu    sync.Mutex
+	r4NativeCasesByKey = map[string]r4Case{}
+	r4NativeCaseOrder  []string
+
+	r4NativeWMu    sync.Mutex
+	r4NativeWStack *identifierRoleStack
+)
+
+func registerR4Case(c r4Case) {
+	name := strings.TrimPrefix(strings.TrimSpace(c.Name), "r4/")
+	if name == "" || c.Run == nil {
+		panic("registerR4Case requires non-empty Name and non-nil Run")
+	}
+	c.Name = name
+	c.DRows = slices.Clone(c.DRows)
+
+	r4NativeCasesMu.Lock()
+	defer r4NativeCasesMu.Unlock()
+	if _, dup := r4NativeCasesByKey[name]; dup {
+		panic("duplicate r4Case name: " + name)
+	}
+	r4NativeCasesByKey[name] = c
+	r4NativeCaseOrder = append(r4NativeCaseOrder, name)
+}
+
+// r4RegisteredCases is every registered R4 case, sorted by name.
+func r4RegisteredCases() []r4Case {
+	r4NativeCasesMu.Lock()
+	defer r4NativeCasesMu.Unlock()
+	cases := make([]r4Case, 0, len(r4NativeCasesByKey))
+	for _, name := range r4NativeCaseOrder {
+		cases = append(cases, r4NativeCasesByKey[name])
+	}
+	slices.SortFunc(cases, func(a, b r4Case) int { return strings.Compare(a.Name, b.Name) })
+	return cases
+}
+
+func init() {
+	registerIdentifierFamily(identifierFamilyHook{
+		Name:        "r4",
+		Modes:       []string{idRefModeComplete, idRefModeProduction},
+		Implemented: true,
+		Run:         r4NativeRunR4Family,
+	})
+	registerIdentifierFamily(identifierFamilyHook{
+		Name:        "main-control",
+		Modes:       []string{idRefModeComplete},
+		Implemented: true,
+		Run:         r4NativeRunMainControlFamily,
+	})
+}
+
+func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
+	t.Cleanup(func() {
+		r4NativeWMu.Lock()
+		w := r4NativeWStack
+		r4NativeWStack = nil
+		r4NativeWMu.Unlock()
+		if w != nil {
+			w.stop(t)
+		}
+	})
+
+	cases := r4RegisteredCases()
+
+	t.Run("coverage", func(t *testing.T) {
+		refs := make([]r4CaseRef, 0, len(cases))
+		for _, tc := range cases {
+			refs = append(refs, r4CaseRef{Name: tc.Name, PRow: tc.PRow, DRows: tc.DRows})
+		}
+		for _, problem := range r4NativeCheckCoverage(refs) {
+			t.Error(problem)
+		}
+	})
+
+	for _, tc := range cases {
+		if !h.Inputs.holds(identifierShardUnit{Kind: identifierUnitR4, Name: tc.Name}) {
+			continue
+		}
+		t.Run(tc.Name, func(t *testing.T) {
+			identifierMemCase(t)
+			start := time.Now()
+			tc.Run(t, h)
+			h.Coverage.recordR4Case(tc.Name)
+			t.Logf("r4/%s p_row=%s d_rows=%s elapsed=%s",
+				tc.Name, tc.PRow, strings.Join(tc.DRows, ","), time.Since(start).Round(time.Millisecond))
+		})
+	}
+}
+
+// r4MainControlMayChange is the set of tables a main-control form's request may change on B
+// (identifierMayChange). B refuses no form for a lone CR, so a form B refuses was refused before
+// this release, and its 4xx is stored where the existing rule stores it: a compat form's
+// keyStoresAnswer, and for any other form a keyed route (inventory keyed; the keyed layer stores a
+// 4xx as it stores a 2xx, api/request_keys.go:75 at B, :76 at H).
+func r4MainControlMayChange(req identifierBuiltRequest, entry identifierInventoryEntry, spec identifierFormSpec, ans httpAnswer) []string {
+	storesRefusal := entry.Keyed
+	if spec.Class == formClassCompat {
+		storesRefusal = spec.Compat.KeyStoresAnswer
+	}
+	return identifierMayChange(req, ans, storesRefusal)
+}
+
+// r4CredentialIdentities is each identity a credential carries into what the server writes: the
+// person's login, and the session a broker or shared agent token acts as.
+func r4CredentialIdentities(kind identifierCredentialKind) []string {
+	switch kind {
+	case credPersonCookie, credPersonalPerson, credPersonalRead:
+		return []string{idRefPersonEmail}
+	case credBrokerPerson:
+		return []string{idRefPersonEmail, idRefBrokerSession}
+	case credSharedAgent:
+		return []string{idRefSharedAgentSess}
+	}
+	return nil
+}
+
+func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
+	base := h.ensureBaseStack(t)
+
+	idRefRegistryMu.Lock()
+	builders := make(map[string]registeredEntryBuilder, len(idRefEntryBuilders))
+	for id, b := range idRefEntryBuilders {
+		builders[id] = b
+	}
+	githubEntries := maps.Clone(idRefGitHubEntries)
+	idRefRegistryMu.Unlock()
+
+	ids := make([]string, 0, len(builders))
+	for id := range builders {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+
+	for _, id := range ids {
+		reg := builders[id]
+		entry, ok := h.ByID[id]
+		if !ok {
+			continue
+		}
+		t.Run(id, func(t *testing.T) {
+			// B is served as refusal-build serves it: an App entry stack for a route that reads the
+			// repository through the GitHub App (base serves none and answers 409 SOURCE_ACCESS), and
+			// the hook stack for a test hook whose answer needs the in-memory agent relay (base is
+			// NATS-backed and answers 503 STREAM_UNAVAILABLE).
+			stack := base
+			switch {
+			case githubEntries[id]:
+				stack = h.startGitHubEntryStack(t, id, h.Inputs.Base, entry.TestHook)
+			case entry.TestHook:
+				stack = h.ensureHookStack(t, "B")
+			}
+			for _, form := range reg.Forms {
+				spec, err := classifyIdentifierForm(entry, h.ByID, form)
+				if err != nil {
+					t.Fatalf("classify form %s/%s: %v", id, form, err)
+				}
+				t.Run(form, func(t *testing.T) {
+					caseStart := time.Now()
+					env := &identifierCaseEnv{
+						Stack:   stack,
+						Project: idRefProjectKey,
+						Form:    form,
+						Seq:     h.caseCounter.Add(1),
+					}
+					req := reg.Builder(t, env, entry, form)
+					if req.UserAgent == "" {
+						req.UserAgent = h.nextUserAgent("b-ctrl-" + id + "-" + form)
+					}
+					// Every table is snapshotted around B's request, which has no other side here: each
+					// changed row is judged on its own for its table and for being the request's own
+					// (identifierOwnRowProblems); refusal-build compares its values with W's, so the
+					// window leaves a token table of that comparison to it but for a token's use.
+					stack.openWindow(t, "B before "+id+"/"+form)
+					var before identifierEffectSnapshot
+					if spec.Class == formClassCompat {
+						before = captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)
+					}
+					window := beginR4Window(t, stack.Pool, "B main-control "+id+"/"+form)
+					window.caseTables = identifierDeclaredTables(req)
+					ans, _, logLines := stack.sendBuilt(t, req)
+					delta := window.end(t)
+					for _, problem := range identifierOwnRowProblems(req, ans, delta, r4MainControlMayChange(req, entry, spec, ans)) {
+						t.Errorf("B main-control %s/%s: %s", id, form, problem)
+					}
+					logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
+					if err != nil {
+						t.Fatalf("parse B main-control logs: %v", err)
+					}
+
+					switch spec.Class {
+					case formClassControl, formClassAnsweredBy:
+						if ans.status != spec.WarningStatus {
+							t.Fatalf("B main-control %s %s (%s, class=%s): status=%d, want %d (body_sha256=%s)",
+								req.Method, req.Path, form, spec.Class, ans.status, spec.WarningStatus, sha256HexString(string(ans.body))[:12])
+						}
+						assertWarningLogCount(t, "B", id, form, logs, req)
+					case formClassCompat:
+						if ans.status != spec.Compat.Status {
+							t.Fatalf("B main-control %s %s (%s, compat): status=%d, want %d (body_sha256=%s)",
+								req.Method, req.Path, form, ans.status, spec.Compat.Status, sha256HexString(string(ans.body))[:12])
+						}
+						if strings.EqualFold(req.Method, http.MethodHead) {
+							if len(ans.body) != 0 {
+								t.Fatalf("B main-control %s (%s, compat): HEAD response carried %d body bytes, want 0", id, form, len(ans.body))
+							}
+						} else if spec.Compat.Code != "" {
+							rb, err := parseRefusalBody(ans.body)
+							if err != nil {
+								t.Fatalf("B main-control %s (%s): compat refusal body invalid: %v", id, form, err)
+							}
+							if rb.Code != spec.Compat.Code {
+								t.Fatalf("B main-control %s (%s): compat code=%q, want %q", id, form, rb.Code, spec.Compat.Code)
+							}
+						}
+						after := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)
+						assertCompatEffectSnapshot(t, "B "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
+					case formClassOrdinary:
+						if ans.status != spec.WarningStatus {
+							t.Fatalf("B main-control %s %s (%s): status=%d, want %d (body_sha256=%s)",
+								req.Method, req.Path, form, ans.status, spec.WarningStatus, sha256HexString(string(ans.body))[:12])
+						}
+						if len(logs.Warnings) != 0 {
+							t.Errorf("B main-control %s (%s): ordinary form must emit 0 identifier warnings, got %d", id, form, len(logs.Warnings))
+						}
+					case formClassLineEndings:
+						if len(logs.Warnings) != 0 {
+							t.Errorf("B main-control %s (%s): %s form must emit 0 identifier warnings, got %d", id, form, form, len(logs.Warnings))
+						}
+					}
+					t.Logf("case main-control/%s/%s finished in %s (class=%s status=%d warnings=%d)",
+						id, form, time.Since(caseStart).Round(time.Millisecond), spec.Class, ans.status, len(logs.Warnings))
+				})
+			}
+		})
+	}
+}
+
+// r4NativeEnsureWarningStack returns a shared isolated W stack for read/native observations
+// inside r4 without touching h.WarningDB, which stays dedicated to W->H upgrade seeding. Every
+// mode has one: production mode's W is the historical warning seed build, compared with P.
+func r4NativeEnsureWarningStack(t *testing.T, h *identifierRefusalsHarness) *identifierRoleStack {
+	t.Helper()
+	r4NativeWMu.Lock()
+	defer r4NativeWMu.Unlock()
+	if r4NativeWStack != nil && !r4NativeWStack.stopped {
+		return r4NativeWStack
+	}
+	r4NativeWStack = startIdentifierRoleStack(h.ownerT(t), "W-r4", h.Inputs.Warning, h.Rig, "")
+	return r4NativeWStack
+}
+
+func r4NativeLoneCRLineFeeds(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	changed := false
+	for i := range len(s) {
+		if s[i] == '\r' && (i+1 >= len(s) || s[i+1] != '\n') {
+			b.WriteByte('\n')
+			changed = true
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
+func r4NativeHoldsLoneCR(s string) bool {
+	for i := range len(s) {
+		if s[i] == '\r' && (i+1 >= len(s) || s[i+1] != '\n') {
+			return true
+		}
+	}
+	return false
+}
+
+func r4NativeDispatchBearer(t *testing.T, rig *identifierSharedRig) string {
+	t.Helper()
+	raw, err := os.ReadFile(rig.listenerTokenFile)
+	if err != nil {
+		t.Fatalf("read listener dispatch identity token: %v", err)
+	}
+	tok := strings.TrimSpace(string(raw))
+	if tok == "" {
+		t.Fatalf("listener dispatch identity token file %s is empty", rig.listenerTokenFile)
+	}
+	return tok
+}
+
+func r4NativeListenerCall(t *testing.T, client *http.Client, method, targetURL, bearer string, body any) httpAnswer {
+	t.Helper()
+	var payload string
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal listener request %s %s: %v", method, targetURL, err)
+		}
+		payload = string(raw)
+	}
+	hdr := http.Header{}
+	if bearer != "" {
+		hdr.Set("Authorization", "Bearer "+bearer)
+	}
+	return doHTTPRequest(t, client, method, targetURL, "", hdr, payload)
+}
+
+func r4NativeObservedFromAnswer(method string, ans httpAnswer, te []string, win identifierTimeWindow, buildCommit string) identifierObservedAnswer {
+	return identifierObservedAnswer{
+		Method:           method,
+		Status:           ans.status,
+		Header:           ans.header,
+		TransferEncoding: te,
+		Body:             ans.body,
+		Window:           win,
+		BuildCommit:      buildCommit,
+	}
+}
+
+// r4NativeListenerCallObserved calls a listener inside an R4 request window on the Dispatch
+// database at pool, so the observed answer carries every row the call made Dispatch write.
+func r4NativeListenerCallObserved(t *testing.T, pool *pgxpool.Pool, client *http.Client, method, targetURL, bearer string, body any) (httpAnswer, identifierObservedAnswer) {
+	t.Helper()
+	window := beginR4Window(t, pool, "listener "+method)
+	start := time.Now().UTC()
+	ans := r4NativeListenerCall(t, client, method, targetURL, bearer, body)
+	end := time.Now().UTC()
+	observed := r4NativeObservedFromAnswer(method, ans, nil, identifierTimeWindow{Start: start, End: end}, "")
+	observed.RequestEffects = window.end(t)
+	return ans, observed
+}
+
+func r4NativeSendObserved(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer, []string) {
+	t.Helper()
+	window := beginR4Window(t, s.Pool, s.Role+" "+req.Method)
+	ans, te, win, logs, clocks := s.sendBuiltWitnessed(t, req)
+	observed := r4NativeObservedFromAnswer(req.Method, ans, te, win, s.Health.Commit)
+	observed.Clocks = clocks
+	observed.RequestEffects = window.end(t)
+	return ans, observed, logs
+}
+
+// r4NativeAssertCompareTriple fails the case on each failure of the comparisons of its head
+// observation h (r4CompareWithHead): b is B's observation in complete mode and nil in production
+// mode, which runs no B and compares W's with h's.
+func r4NativeAssertCompareTriple(t *testing.T, caseID string, w, b *r4Observation, h r4Observation, wToBCfg, bToHCfg r4ComparisonConfig) {
+	t.Helper()
+	restore := identifierMarkCompare()
+	c := r4CompareWithHead(w, b, h, wToBCfg, bToHCfg)
+	restore()
+	c.log(t, caseID)
+	for _, failure := range c.failures(caseID) {
+		t.Error(failure)
+	}
+}
+
+// r4WToHeadConfig is how production mode, which runs no B, compares W's R4 observation with the
+// head's: wToB's compatibility list v1 rules and bToH's R4 permissions at once, each built for W
+// and the head, as complete mode lets W differ from H only as the list and R4 allow
+// (compareWToH). An answer's list rules join that answer's R4 permissions, and a path wToB binds
+// that bToH leaves unbound keeps wToB's binding.
+func r4WToHeadConfig(wToB, bToH r4ComparisonConfig) r4ComparisonConfig {
+	cfg := bToH
+	cfg.Mode = compareWToH
+	cfg.CompatRules = slices.Concat(bToH.CompatRules, wToB.CompatRules)
+	cfg.TableCompatRules = slices.Concat(bToH.TableCompatRules, wToB.TableCompatRules)
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = wToB.IDBinder
+	}
+	if cfg.effect == nil {
+		cfg.effect = wToB.effect
+	}
+	cfg.TableIDPaths = r4MergeMissing(bToH.TableIDPaths, wToB.TableIDPaths)
+	cfg.TableTimestamps = r4MergeMissing(bToH.TableTimestamps, wToB.TableTimestamps)
+	cfg.LogIDAttrs = r4MergeMissing(bToH.LogIDAttrs, wToB.LogIDAttrs)
+	cfg.LogTimestampAttrs = r4MergeMissing(bToH.LogTimestampAttrs, wToB.LogTimestampAttrs)
+	cfg.LogRunScopedAttrs = r4MergeMissing(bToH.LogRunScopedAttrs, wToB.LogRunScopedAttrs)
+	if len(wToB.AnswerConfigs) == 0 {
+		return cfg
+	}
+	cfg.AnswerConfigs = maps.Clone(bToH.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	for name, w := range wToB.AnswerConfigs {
+		a := cfg.AnswerConfigs[name]
+		a.CompatRules = slices.Concat(a.CompatRules, w.CompatRules)
+		a.IDPaths = r4MergeMissing(a.IDPaths, w.IDPaths)
+		a.TimestampPaths = r4MergeMissing(a.TimestampPaths, w.TimestampPaths)
+		if a.IDBinder == nil {
+			a.IDBinder = w.IDBinder
+		}
+		if a.DeriveETag == nil {
+			a.DeriveETag = w.DeriveETag
+		}
+		cfg.AnswerConfigs[name] = a
+	}
+	return cfg
+}
+
+// r4MergeMissing is own with each entry of other whose key own lacks.
+func r4MergeMissing[V any](own, other map[string]V) map[string]V {
+	if len(other) == 0 {
+		return own
+	}
+	out := maps.Clone(own)
+	if out == nil {
+		out = map[string]V{}
+	}
+	for key, value := range other {
+		if _, ok := out[key]; !ok {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// r4HeadComparison is each comparison an R4 case makes of its head observation: in complete mode B's
+// with the head's and, where W was observed, W's with B's (Triple); in production mode, which runs
+// no B, W's with the head's under list v1 and R4 at once (WToHead, r4WToHeadConfig).
+type r4HeadComparison struct {
+	Triple  *r4TripleComparisonResult
+	WToHead *identifierComparisonResult
+	head    string
+}
+
+// r4CompareWithHead compares h with b where b was observed, and otherwise with w.
+func r4CompareWithHead(w, b *r4Observation, h r4Observation, wToB, bToH r4ComparisonConfig) r4HeadComparison {
+	if b != nil {
+		res := compareR4Triple(w, *b, h, wToB, bToH)
+		return r4HeadComparison{Triple: &res, head: h.Role}
+	}
+	if w == nil {
+		return r4HeadComparison{head: h.Role}
+	}
+	res := compareR4Observations(*w, h, r4WToHeadConfig(wToB, bToH))
+	return r4HeadComparison{WToHead: &res, head: h.Role}
+}
+
+// r4NativeHeadUncompared logs a part of an R4 case whose head observation is compared with nothing
+// in production mode, which runs no B, because W predates what the part drives (why).
+func r4NativeHeadUncompared(t *testing.T, caseID, why string) {
+	t.Helper()
+	t.Logf("head-uncompared: %s: %s", caseID, why)
+}
+
+// failures is what the case fails with: each difference no rule of a comparison names, and a head
+// that neither B nor W was observed beside.
+func (c r4HeadComparison) failures(caseID string) []string {
+	switch {
+	case c.Triple != nil:
+		var out []string
+		if !c.Triple.BToH.Equal {
+			out = append(out, fmt.Sprintf("%s B-to-H complete comparison failed: %s", caseID, strings.Join(c.Triple.BToH.Differences, "; ")))
+		}
+		if c.Triple.WToB != nil && !c.Triple.WToB.Equal {
+			out = append(out, fmt.Sprintf("%s W-to-B complete comparison failed: %s", caseID, strings.Join(c.Triple.WToB.Differences, "; ")))
+		}
+		return out
+	case c.WToHead != nil:
+		if c.WToHead.Equal {
+			return nil
+		}
+		return []string{fmt.Sprintf("%s W-to-%s comparison failed, and neither compatibility list %s nor the case's R4 permissions name these differences: %s",
+			caseID, c.head, c.WToHead.CompatList, strings.Join(c.WToHead.Differences, "; "))}
+	}
+	return []string{fmt.Sprintf("%s: the head was observed with neither B nor W beside it, so nothing compared it", caseID)}
+}
+
+func (c r4HeadComparison) log(t *testing.T, caseID string) {
+	t.Helper()
+	switch {
+	case c.Triple != nil:
+		logR4ComparisonSummary(t, caseID, *c.Triple)
+	case c.WToHead != nil:
+		identifierInventoryLabel(t, caseID)
+		t.Logf("r4-compare case=%s w_to_%s(equal=%t bindings=%d diffs=%d compat=%s)",
+			caseID, c.head, c.WToHead.Equal, len(c.WToHead.Bindings), len(c.WToHead.Differences), c.WToHead.CompatList)
+	}
+}
+
+// TestIdentifierR4ProductionComparesWWithP holds an R4 case's comparison of its head observation in
+// production mode, which runs no B, to W's observation: a difference no list v1 entry or R4
+// permission names fails it, the same difference an R4 permission names passes, an answer's list
+// rule reaches that answer beside its R4 permissions, and a head observed beside neither B nor W
+// fails.
+func TestIdentifierR4ProductionComparesWWithP(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	observe := func(role string, at time.Duration, title string) r4Observation {
+		win := identifierTimeWindow{Start: start.Add(at), End: start.Add(at + 2*time.Second)}
+		return r4Observation{Role: role, Window: win, Answers: map[string]identifierObservedAnswer{"read": {
+			Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: []byte(`{"title":` + title + `}`), Window: win,
+		}}}
+	}
+	w, p := observe("W", 0, `"a\rb"`), observe("P", time.Minute, `"a\nb"`)
+	if failures := r4CompareWithHead(&w, nil, p, r4ComparisonConfig{}, r4ComparisonConfig{}).failures("control"); len(failures) == 0 {
+		t.Fatal("a W-to-P difference no list v1 entry or R4 permission names must fail")
+	}
+	permitted := r4ComparisonConfig{Permitted: []r4PermittedTransform{{
+		RuleID: "R4-control", Location: r4JSONLocation("read", "$.title"), Kind: r4TransformLoneCRToLF, Slot: "a\rb",
+	}}}
+	if failures := r4CompareWithHead(&w, nil, p, r4ComparisonConfig{}, permitted).failures("control"); len(failures) != 0 {
+		t.Fatalf("the same difference an R4 permission names must pass: %v", failures)
+	}
+	listRule := identifierCompatibilityRule{ID: "WB-control", Version: wToBCompatibilityListV1Version}
+	merged := r4WToHeadConfig(
+		r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{"read": {CompatRules: []identifierCompatibilityRule{listRule}}}},
+		r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{"read": {R4Permissions: []identifierR4Permission{{RuleID: "R4-control", Path: "$.title"}}}}},
+	)
+	if got := merged.AnswerConfigs["read"]; merged.Mode != compareWToH || len(got.CompatRules) != 1 || len(got.R4Permissions) != 1 {
+		t.Fatalf("an answer's list rule and R4 permission must both reach a W-to-H comparison: mode=%s answer=%+v", merged.Mode, got)
+	}
+	if failures := r4CompareWithHead(nil, nil, p, r4ComparisonConfig{}, r4ComparisonConfig{}).failures("control"); len(failures) == 0 {
+		t.Fatal("a head observed beside neither B nor W must fail")
+	}
+}
+
+func r4NativeRegisterSession(t *testing.T, stack *identifierRoleStack, sid string, overrides map[string]any) httpAnswer {
+	t.Helper()
+	body := map[string]any{
+		"session_id":   sid,
+		"dir":          "/work/r4-" + sid,
+		"title":        "clean session " + sid,
+		"host":         "r4-host-clean",
+		"topics":       []string{"notifications.team.r4"},
+		"capabilities": []string{"aside", "btw"},
+		"delivery":     map[string]any{"consumer": true, "epoch": "ep-" + sid},
+	}
+	for k, v := range overrides {
+		body[k] = v
+	}
+	return r4NativeListenerCall(t, stack.DirectHTTP, http.MethodPost, stack.Listener.url("/v1/interests/subscribe"), idRefListenerAPIToken, body)
+}
+
+func r4NativeOpenKV(t *testing.T, js natsgo.JetStreamContext, bucket string) natsgo.KeyValue {
+	t.Helper()
+	kv, err := js.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open KV bucket %s: %v", bucket, err)
+	}
+	return kv
+}
+
+func r4NativePutKVJSON(t *testing.T, js natsgo.JetStreamContext, bucket, key string, value any) {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("marshal KV %s/%s: %v", bucket, key, err)
+	}
+	kv := r4NativeOpenKV(t, js, bucket)
+	if _, err := kv.Put(key, raw); err != nil {
+		t.Fatalf("put KV %s/%s: %v", bucket, key, err)
+	}
+}
+
+func r4NativeGetKVBytes(t *testing.T, js natsgo.JetStreamContext, bucket, key string) []byte {
+	t.Helper()
+	kv := r4NativeOpenKV(t, js, bucket)
+	entry, err := kv.Get(key)
+	if err != nil {
+		t.Fatalf("get KV %s/%s: %v", bucket, key, err)
+	}
+	return bytes.Clone(entry.Value())
+}
+
+func r4NativeSeedLiveSessionKV(t *testing.T, js natsgo.JetStreamContext, sid, title string, caps []string) {
+	t.Helper()
+	if caps == nil {
+		caps = []string{"aside"}
+	}
+	r4NativePutKVJSON(t, js, "envoy_sessions", sid, map[string]any{
+		"session_id":   sid,
+		"port":         0,
+		"machine_id":   "r4-seed-machine",
+		"dir":          "/work/seeded",
+		"title":        title,
+		"capabilities": caps,
+		"updated_at":   time.Now().UnixMilli(),
+		"projects":     []string{},
+	})
+}
+
+func r4NativeCreateIssue(t *testing.T, stack *identifierRoleStack, title string) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"project": idRefProjectKey,
+		"title":   title,
+		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	})
+	ans, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
+		Method:     http.MethodPost,
+		Path:       "/api/v1/issues",
+		Body:       string(body),
+		Credential: credPersonalPerson,
+		UserAgent:  stack.nextUserAgent("r4-create-issue-" + stack.Role),
+	})
+	if ans.status != http.StatusCreated {
+		t.Fatalf("%s create issue: status=%d body_sha256=%s", stack.Role, ans.status, sha256HexString(string(ans.body))[:12])
+	}
+	var out struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(ans.body, &out); err != nil || out.Key == "" {
+		t.Fatalf("%s decode created issue: err=%v", stack.Role, err)
+	}
+	return out.Key
+}
+
+func r4NativeCreateProjectDoc(t *testing.T, stack *identifierRoleStack, name, content string) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"name":    name,
+		"content": content,
+		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	})
+	ans, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
+		Method:     http.MethodPost,
+		Path:       "/api/v1/projects/" + idRefProjectKey + "/artifacts",
+		Body:       string(body),
+		Credential: credPersonalPerson,
+		UserAgent:  stack.nextUserAgent("r4-create-doc-" + stack.Role),
+	})
+	if ans.status != http.StatusCreated {
+		t.Fatalf("%s create project doc: status=%d body=%s", stack.Role, ans.status, string(ans.body))
+	}
+	var out struct {
+		ID       string `json:"id"`
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(ans.body, &out); err != nil {
+		t.Fatalf("%s decode project doc: %v", stack.Role, err)
+	}
+	id := out.ID
+	if id == "" {
+		id = out.Artifact.ID
+	}
+	if id == "" {
+		t.Fatalf("%s create project doc returned empty id", stack.Role)
+	}
+	return id
+}
+
+func r4NativeJSONErrorField(t *testing.T, body []byte) (code, errMsg string) {
+	t.Helper()
+	var parsed struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &parsed)
+	return parsed.Code, parsed.Error
+}
+
+func r4NativeAssertNoLeakOnH(t *testing.T, caseID string, body []byte, hdr http.Header, logLines []string, tokens []identifierSideTokenPair, exceptions []identifierStructuredException) {
+	t.Helper()
+	findings := scanIdentifierLeaks(body, hdr, logLines, identifierLeakScanConfig{
+		CaseID:               caseID,
+		Tokens:               tokens,
+		StructuredExceptions: exceptions,
+	})
+	if len(findings) != 0 {
+		t.Errorf("%s: layered R4 leak scan failed: %s", caseID, formatLeakFindingsSummary(findings))
+	}
+}
+
+func r4NativeWaitUntil(t *testing.T, within time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("timed out after %s waiting for %s", within, what)
+}
+
+type r4NativeEphemeralOpts struct {
+	Role              string
+	Input             identifierRoleInput
+	Rig               *identifierSharedRig
+	DatabaseURL       string
+	NATSURL           string
+	ListenerNATSURL   string
+	DispatchNATSURL   string
+	NoListener        bool
+	CustomEnvoyURL    string
+	CustomGitHubURL   string
+	ExtraEnv          map[string]string
+	WithoutEnv        []string
+	SkipSeedProject   bool
+	StartListenerOnly bool
+	// Background names the idle duties (identifierIdleDuties) whose passes the case drives itself,
+	// whose leases the stack leaves free; ExtraEnv sets their schedule.
+	Background []string
+}
+
+type r4NativeEphemeralStack struct {
+	Stack         *identifierRoleStack
+	NATSServer    *testnats.Server
+	DirectNATSURL string
+	ListenerProxy *r4NativeFaultProxy
+	// What launch starts the stack's Dispatch process with.
+	env          map[string]string
+	dispatchNATS string
+	without      []string
+}
+
+func (e *r4NativeEphemeralStack) stop(t *testing.T) {
+	t.Helper()
+	if e == nil {
+		return
+	}
+	if s := e.Stack; s != nil {
+		s.stop(t)
+	}
+	if e.ListenerProxy != nil {
+		e.ListenerProxy.Close()
+	}
+}
+
+// r4NativeFaultProxy sits between Dispatch and a native listener so a subcase can
+// inject deterministic outage statuses, opaque reasons, or gate/hold specific reads.
+// While an intercept is set, the stack's delivery attempts are held as the case shapes them
+// (r4HoldEffects).
+type r4NativeFaultProxy struct {
+	server    *httptest.Server
+	target    *url.URL
+	mu        sync.Mutex
+	intercept func(w http.ResponseWriter, r *http.Request) (handled bool)
+	calls     []listenerProxyCall
+	pool      *pgxpool.Pool
+	release   func()
+}
+
+func r4NativeNewFaultProxy(t *testing.T, targetURL string) *r4NativeFaultProxy {
+	t.Helper()
+	var parsed *url.URL
+	var rp *httputil.ReverseProxy
+	if targetURL != "" {
+		var err error
+		parsed, err = url.Parse(targetURL)
+		if err != nil {
+			t.Fatalf("parse fault proxy target %s: %v", targetURL, err)
+		}
+		rp = httputil.NewSingleHostReverseProxy(parsed)
+	}
+	fp := &r4NativeFaultProxy{target: parsed}
+	fp.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fp.mu.Lock()
+		fn := fp.intercept
+		fp.mu.Unlock()
+		if fn != nil {
+			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+			if fn(rec, r) {
+				fp.mu.Lock()
+				fp.calls = append(fp.calls, listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status})
+				fp.mu.Unlock()
+				return
+			}
+		}
+		if rp == nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		rp.ServeHTTP(rec, r)
+		fp.mu.Lock()
+		fp.calls = append(fp.calls, listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status})
+		fp.mu.Unlock()
+	}))
+	t.Cleanup(fp.server.Close)
+	return fp
+}
+
+func (fp *r4NativeFaultProxy) URL() string { return fp.server.URL }
+func (fp *r4NativeFaultProxy) Close()      { fp.server.Close() }
+
+func (fp *r4NativeFaultProxy) SetIntercept(fn func(w http.ResponseWriter, r *http.Request) bool) {
+	fp.mu.Lock()
+	defer fp.mu.Unlock()
+	fp.intercept = fn
+	switch {
+	case fn != nil && fp.release == nil && fp.pool != nil:
+		fp.release = r4HoldEffects(fp.pool, r4HeldDeliveries)
+	case fn == nil && fp.release != nil:
+		fp.release()
+		fp.release = nil
+	}
+}
+
+func (fp *r4NativeFaultProxy) Calls() []listenerProxyCall {
+	fp.mu.Lock()
+	defer fp.mu.Unlock()
+	return slices.Clone(fp.calls)
+}
+
+// r4StartGitHubFront is the GitHub an R4 stack's process calls: a proxy in front of standIn, the
+// stand-in that answers, which logs each call on probes as the role stack's stand-in logs its own
+// (startIdentifierGitHubStandIn), counted on GitHubRequests as it arrives and logged once answered,
+// and whose host is the stack's GitHub endpoint (effectEndpoints, GitHubURL). Each logged call keeps
+// the time the front received it, which witnesses the clock values the call carries.
+// The stand-in receives each call as the process sent it, its Host the front's, so a URL it builds
+// from the request's Host leads back through the front, and each over a connection of its own,
+// which no transport retries. A call whose connection the stand-in drops has the process's dropped
+// too, logged with status 0 as the listener proxy logs a cut.
+func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn string) string {
+	t.Helper()
+	probes.GitHubRequests = new(atomic.Int64)
+	probes.GitHubURL = r4ServeGitHubFront(t, standIn, func() *identifierExternalProbes { return probes })
+	return probes.GitHubURL
+}
+
+// r4ServeGitHubFront serves the front r4StartGitHubFront describes in front of standIn, logging
+// each call on the probes probesOf answers as the call arrives, a token mint's with the token its
+// answer carried (githubProxyCall.Answered), which the call log holds no other way. A call that
+// arrives while it answers none is refused with 502, so no process's call goes unlogged.
+func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifierExternalProbes) string {
+	t.Helper()
+	target, err := url.Parse(standIn)
+	if err != nil {
+		t.Fatalf("parse GitHub stand-in %s: %v", standIn, err)
+	}
+	forward := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			r.Out.Host = r.In.Host
+		},
+		Transport: identifierOneConnectionEach{},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			if rec, ok := w.(*statusRecorder); ok {
+				if conn, _, err := http.NewResponseController(rec).Hijack(); err == nil {
+					rec.status = 0
+					_ = conn.Close()
+					return
+				}
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received := time.Now()
+		probes := probesOf()
+		if probes == nil {
+			http.Error(w, "no stack of the case runs on this GitHub front", http.StatusBadGateway)
+			return
+		}
+		request := captureIdentifierHTTPRequest(r)
+		request.ReceivedAt = received
+		probes.GitHubRequests.Add(1)
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		mint := identifierInstallationMint.matches(map[string]any{"method": r.Method, "escaped_path": r.URL.EscapedPath(), "raw_query": []byte(r.URL.RawQuery)})
+		if mint {
+			rec.body = &bytes.Buffer{}
+		}
+		defer func() {
+			call := githubProxyCall{
+				Method: r.Method, Path: r.URL.Path, BodySHA256: request.BodySHA256, Status: rec.status, Request: identifierEffectRequest(request),
+			}
+			var minted struct {
+				Token string `json:"token"`
+			}
+			if mint && json.Unmarshal(rec.body.Bytes(), &minted) == nil {
+				call.Answered = minted.Token
+			}
+			probes.recordGitHubCall(call)
+		}()
+		forward.ServeHTTP(rec, r)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// r4CaseGitHubFront is the one GitHub front every prepared stack of a case that calls one stand-in
+// reaches: Dispatch writes the base it calls into texts it stores (a failed read's error), so each
+// side, and a probe stack whose text seeds a prior, calls one address. A case runs its stacks of one
+// stand-in one at a time, so the front logs each call on the probes of the newest of them still
+// running (enter).
+type r4CaseGitHubFront struct {
+	url     string
+	mu      sync.Mutex
+	running []*identifierExternalProbes
+}
+
+var (
+	r4CaseGitHubFrontsMu sync.Mutex
+	r4CaseGitHubFronts   = map[string]*r4CaseGitHubFront{}
+)
+
+// r4CaseGitHubFrontOf is the case front of standIn, started under t, the case whose first stack of
+// that stand-in asks for it, and gone with t.
+func r4CaseGitHubFrontOf(t *testing.T, standIn string) *r4CaseGitHubFront {
+	t.Helper()
+	r4CaseGitHubFrontsMu.Lock()
+	defer r4CaseGitHubFrontsMu.Unlock()
+	if front, ok := r4CaseGitHubFronts[standIn]; ok {
+		return front
+	}
+	front := &r4CaseGitHubFront{}
+	front.url = r4ServeGitHubFront(t, standIn, front.current)
+	r4CaseGitHubFronts[standIn] = front
+	t.Cleanup(func() {
+		r4CaseGitHubFrontsMu.Lock()
+		defer r4CaseGitHubFrontsMu.Unlock()
+		delete(r4CaseGitHubFronts, standIn)
+	})
+	return front
+}
+
+func (f *r4CaseGitHubFront) current() *identifierExternalProbes {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.running) == 0 {
+		return nil
+	}
+	return f.running[len(f.running)-1]
+}
+
+// enter makes probes, a stack's, the front's GitHub endpoint and the probes it logs each later
+// call on until leave, unless a stack that entered later still runs.
+func (f *r4CaseGitHubFront) enter(probes *identifierExternalProbes) (leave func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	probes.GitHubRequests, probes.GitHubURL = new(atomic.Int64), f.url
+	f.running = append(f.running, probes)
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.running = slices.DeleteFunc(f.running, func(p *identifierExternalProbes) bool { return p == probes })
+	}
+}
+
+// r4StackEnv is the settings an R4 stack's process starts with: base, the role stacks' background
+// schedule over it (identifierQuietBackground), so that no loop a setting stops runs inside a
+// case's window, and each of own over both in turn, the case's own settings among them, which give
+// each pass the case drives its schedule.
+func r4StackEnv(base map[string]string, own ...map[string]string) map[string]string {
+	env := maps.Clone(base)
+	maps.Copy(env, identifierQuietBackground())
+	for _, settings := range own {
+		maps.Copy(env, settings)
+	}
+	return env
+}
+
+// r4AwaitRateReading waits, as a role stack's start waits for its App's (awaitGitHubStartReading),
+// until proc, just started with a GitHub App, has logged the App's first rate reading, which reads
+// GitHub at once as the process starts (runRateReading), takes no lease and no setting stops. A
+// reading a case's stand-in answers with an App hold is that case's own, so no hold is refused here
+// as a role stack's start refuses one.
+func r4AwaitRateReading(t *testing.T, role string, proc *dispatchProcess) {
+	t.Helper()
+	r4PreparedPoll(t, role+" App's first rate reading", 30*time.Second, func() (string, bool) {
+		lines := strings.Count(proc.Output.String(), `"msg":"`+githubrate.Msg+`"`)
+		return fmt.Sprintf("rate reading lines=%d", lines), lines > 0
+	})
+}
+
+func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4NativeEphemeralStack {
+	t.Helper()
+	dbURL := opts.DatabaseURL
+	if dbURL == "" {
+		dbURL = storetest.Empty(t)
+	}
+	var natsSrv *testnats.Server
+	directNATS := opts.NATSURL
+	if directNATS == "" {
+		natsSrv, directNATS = testnats.Start(t)
+		bustest.ProvisionStream(t, []string{directNATS}, testnatsstream.Settings{})
+	}
+	nc, err := natsgo.Connect(directNATS)
+	if err != nil {
+		t.Fatalf("%s connect NATS: %v", opts.Role, err)
+	}
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatalf("%s jetstream: %v", opts.Role, err)
+	}
+
+	var listenerNATSProxy *identifierNATSProxy
+	listenerNATS := opts.ListenerNATSURL
+	if listenerNATS == "" {
+		listenerNATSProxy = newIdentifierNATSProxy(t, directNATS)
+		listenerNATS = listenerNATSProxy.URL()
+	}
+	dispatchNATS := opts.DispatchNATSURL
+	if dispatchNATS == "" {
+		dispatchNATS = directNATS
+	}
+
+	var listener *nativeListenerProcess
+	var faultProxy *r4NativeFaultProxy
+	var listenerProxy *identifierListenerProxy
+	envoyURL := opts.CustomEnvoyURL
+	if !opts.NoListener && envoyURL == "" {
+		listener = startNativeListenerProcess(t, opts.Role, opts.Input.ListenerBin, listenerNATS, opts.Rig.issuerURL)
+		faultProxy = r4NativeNewFaultProxy(t, listener.url(""))
+		listenerProxy = startIdentifierListenerProxy(t, faultProxy.URL())
+		envoyURL = listenerProxy.URL()
+	}
+
+	probes := &identifierExternalProbes{
+		ListenerProxy:    listenerProxy,
+		ListenerNATS:     listenerNATSProxy,
+		Broker:           opts.Rig.broker,
+		BrokerFront:      startIdentifierBrokerFront(t, opts.Rig.broker),
+		AgentStreamStops: new(atomic.Int64),
+		NATSConn:         nc,
+		NATSJetStream:    js,
+	}
+	standIn := opts.CustomGitHubURL
+	if standIn == "" {
+		standIn = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		}})
+	}
+	r4StartGitHubFront(t, probes, standIn)
+
+	// Every stack has a blob store of its own, so one bucket name serves them all, and the blob
+	// calls of two stacks name one bucket in their paths.
+	blobStore := filestest.NewS3Server(t, idRefBlobBucket)
+	probes.BlobStore, probes.BlobBucket = blobStore, idRefBlobBucket
+	probes.BlobProxy = startIdentifierBlobProxy(t, *blobStore.Config().BaseEndpoint)
+	noneAWS := filepath.Join(t.TempDir(), "aws-none")
+
+	env := r4StackEnv(map[string]string{
+		"DISPATCH_IDENTITY":                         "cookie",
+		"DISPATCH_SERVER_URL":                       idRefCanonicalOrigin,
+		"DISPATCH_SIGNIN_ISSUER":                    opts.Rig.issuerURL,
+		"DISPATCH_SIGNIN_CLIENT_ID":                 opts.Rig.clientID,
+		"DISPATCH_SIGNIN_CLIENT_SECRET":             opts.Rig.clientSecret,
+		"DISPATCH_SIGNIN_GROUP":                     idRefPersonGroup,
+		"DISPATCH_AGENT_SECRETS_URL":                probes.BrokerFront.URL(),
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": opts.Rig.brokerAccountFile,
+		"DISPATCH_APP_CLIENT_ID":                    idRefGitHubAppClientID,
+		"DISPATCH_APP_PEM_B64":                      opts.Rig.githubPEM,
+		"DISPATCH_GITHUB_API_BASE":                  probes.GitHubURL,
+		"DISPATCH_FILE_STORE_BUCKET":                idRefBlobBucket,
+		"DISPATCH_TEST_EMBEDDER_OFF":                "1",
+		"AWS_ENDPOINT_URL_S3":                       probes.BlobProxy.URL(),
+		"AWS_REGION":                                "us-east-1",
+		"AWS_ACCESS_KEY_ID":                         "test",
+		"AWS_SECRET_ACCESS_KEY":                     idRefS3Secret,
+		"AWS_CONFIG_FILE":                           noneAWS,
+		"AWS_SHARED_CREDENTIALS_FILE":               noneAWS,
+		"AWS_EC2_METADATA_DISABLED":                 "true",
+	})
+	if envoyURL != "" {
+		env["ENVOY_URL"] = envoyURL
+		env["ENVOY_ACCOUNT_TOKEN_FILE"] = opts.Rig.listenerTokenFile
+	}
+	maps.Copy(env, opts.ExtraEnv)
+
+	eph := &r4NativeEphemeralStack{
+		Stack: &identifierRoleStack{
+			Role:        opts.Role,
+			Input:       opts.Input,
+			Rig:         opts.Rig,
+			DatabaseURL: dbURL,
+			NATSServer:  natsSrv,
+			NATSURL:     directNATS,
+			Listener:    listener,
+			Probes:      probes,
+		},
+		NATSServer:    natsSrv,
+		DirectNATSURL: directNATS,
+		ListenerProxy: faultProxy,
+		env:           env,
+		dispatchNATS:  dispatchNATS,
+		without:       append([]string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}, opts.WithoutEnv...),
+	}
+	stack := eph.Stack
+	eph.launch(t)
+
+	pool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		t.Fatalf("%s open pgxpool: %v", opts.Role, err)
+	}
+	t.Cleanup(pool.Close)
+	stack.Pool = pool
+	registerR4WindowStack(t, stack)
+	stack.holdIdleDuties(t, opts.Background...)
+	if faultProxy != nil {
+		faultProxy.pool = pool
+	} else {
+		// No listener of the stack's own answers its delivery attempts.
+		t.Cleanup(r4HoldEffects(pool, r4HeldDeliveries))
+	}
+	stack.DirectHTTP = identifierDirectClient()
+	stack.Creds = stack.signInAndMintTokens(t)
+	if !opts.SkipSeedProject {
+		stack.ensureSeedProject(t, idRefProjectKey)
+	}
+	t.Cleanup(func() { eph.stop(t) })
+	return eph
+}
+
+// launch starts the stack's Dispatch process with its settings and binds it to its build, with an
+// alignment record of its own, once the process's App has read its rate counters as it starts
+// (r4AwaitRateReading).
+func (e *r4NativeEphemeralStack) launch(t *testing.T) {
+	t.Helper()
+	s := e.Stack
+	s.githubWindowStart = time.Now()
+	proc := startDispatchProcessWith(t, s.DatabaseURL, dispatchOptions{
+		Binary:        s.Input.DispatchBin,
+		NATSURL:       e.dispatchNATS,
+		SkipProvision: true,
+		SigningKey:    s.Rig.signingKey,
+		Env:           e.env,
+		Without:       e.without,
+	})
+	identifierObserveOutput(proc)
+	proc.waitHealthy(t)
+	identifierServesDatabase(proc.url(""), s.DatabaseURL)
+	identifierRecordLaunch(s.DatabaseURL, proc.Output.String)
+	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
+	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
+	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
+	r4AwaitRateReading(t, s.Role, proc)
+	backendURL, err := url.Parse(proc.url(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Process != nil {
+		s.relaunched = append(s.relaunched, s.Process)
+	}
+	s.Process = proc
+	s.FrontDoor = startTLSFrontDoor(t, s.Rig.serving, backendURL)
+	s.HTTPClient = newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, nil)
+}
+
+// restart stops the stack's Dispatch process, calls beforeLaunch while no process serves its
+// database, and starts the same build again on the same database, NATS and listener.
+func (e *r4NativeEphemeralStack) restart(t *testing.T, beforeLaunch func()) {
+	t.Helper()
+	s := e.Stack
+	select {
+	case <-s.Process.Exited:
+	default:
+		s.Process.Terminate(t)
+		s.Process.WaitExit(t, "restart "+s.Role)
+	}
+	beforeLaunch()
+	e.launch(t)
+}

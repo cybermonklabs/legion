@@ -1,0 +1,50 @@
+{
+  "body": {
+    "file": "unstored-repeat-T14-r1-job-name-crlf.body",
+    "sha256": "677d63862305e9985075e3d201898b4f4c72c06610ad9f71e60aabd8be51f274"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "DELIVERY_SETTINGS_INPUT",
+  "fixture": "unstored-repeat-T14-r1-job-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "unstored-repeat-T14-r1-job-name-crlf.headers",
+    "sha256": "1b4f3db50ae939ad3da637e2191fe1a606711c565bdd2e5419709b33686f2530"
+  },
+  "request": {
+    "bytes": 304,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/unstored-refusal-T14-r1-job-name-crlf.request",
+    "idempotency_key": true,
+    "method": "PUT",
+    "path": "/api/v2/settings/delivery",
+    "sha256": "bf5829524a3bcf6ff840dbbc1c7881ed63ced24d581e0b49434c2783f33e2290",
+    "user_agent": false
+  },
+  "route": "PUT /api/v2/settings/delivery",
+  "seconds": 0.05067328,
+  "shape": {
+    "code": "DELIVERY_SETTINGS_INPUT",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%q (request production job name, trimmed)",
+  "status": 400,
+  "stored_under_key": false,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t14-66-c2563e541818"
+  },
+  "template": "T14",
+  "variant": "r1-job-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

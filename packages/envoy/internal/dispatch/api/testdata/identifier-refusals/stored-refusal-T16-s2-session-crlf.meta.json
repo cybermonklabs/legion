@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T16-s2-session-crlf.body",
+    "sha256": "ad34c54400cf294f3e3c11baddc9f19ec79ead6a8704a142e164d1cedded6fca"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "SESSION_GROUP_NAME_IS_SESSION_TITLE",
+  "fixture": "stored-refusal-T16-s2-session-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T16-s2-session-crlf.headers",
+    "sha256": "66d3022a6956ee61d043915562ad60afd15c1f1d776ab36ea33cd247974d6175"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T16-s2-session-crlf",
+  "request": {
+    "bytes": 132,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T16-s2-session-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/delivery/session-groups",
+    "sha256": "85827dc08d485e60bd3ed31495eb0707cccdb1744c1e68fa1b5e51c7edbd3d26",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/delivery/session-groups",
+  "seconds": 0.076799028,
+  "seed": "direct insert into delivery_pull_requests and session_titles: the population comes from GitHub's pull requests",
+  "shape": {
+    "code": "SESSION_GROUP_NAME_IS_SESSION_TITLE",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 2 %s (the population's session whose stored title is the group name)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t16-72-ea04f4471ab7"
+  },
+  "template": "T16",
+  "variant": "s2-session-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

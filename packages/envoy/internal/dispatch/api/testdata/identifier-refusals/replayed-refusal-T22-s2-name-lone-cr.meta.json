@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T22-s2-name-lone-cr.body",
+    "sha256": "eac04d44e74ec970c5de438b2d4ae211f8bdcb00f00260c946310a8c2361b3a4"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_NOT_UNTOUCHED",
+  "fixture": "replayed-refusal-T22-s2-name-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "replayed-refusal-T22-s2-name-lone-cr.headers",
+    "sha256": "720aeb836b2bcdd8fe21d8443a30c95f983d29fc2408b3951a885e02a4f1eb2e"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T22-s2-name-lone-cr",
+  "request": {
+    "bytes": 59,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T22-s2-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "DELETE",
+    "path": "/api/v2/artifacts/fbeb9f2c-0587-4572-8730-1802a00545b3",
+    "sha256": "26ad85bfb53ef2081dfc36f9a9fd49b1eacfcb924e08526afa474b719a4020c5",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "DELETE /api/v2/artifacts/{id}",
+  "seconds": 0.051729939,
+  "shape": {
+    "code": "ARTIFACT_NOT_UNTOUCHED",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 2 %s (the stored name)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t22-87-346e8fe35fcc"
+  },
+  "template": "T22",
+  "variant": "s2-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

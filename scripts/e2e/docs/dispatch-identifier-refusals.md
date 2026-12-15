@@ -1,0 +1,684 @@
+# dispatch-identifier-refusals.sh and dispatch-identifier-refusals-recovery.sh
+
+- `dispatch-identifier-refusals.sh`
+
+  Drives `TestIdentifierRefusalsLive` (`packages/envoy/cmd/dispatch/identifier_refusals_e2e_test.go`, build tag `e2e`) over real `envoy-dispatch` and native `envoy-listener` processes for the warning release `W`, the exact incorporated main control `B`, and the candidate head `H` (or unmodified production `P`).
+  Each role runs on an isolated PostgreSQL database (`storetest.Empty`), a real `nats-server` (`testnats.Start`) with provisioned buckets and stream, `dev-oidc-issuer` code-flow sign-in and verified Dispatch listener identity (`ENVOY_DISPATCH_PRINCIPAL`), a local TLS front door, a counting/fault-injecting listener HTTP proxy, a frame-safe NATS proxy between the listener and `nats-server`, a stub broker behind a front that counts token introspections apart from credential relays, a GitHub stand-in, and an isolated S3 stand-in.
+  Entries that call a test-hook route run on a separate NATS-less stack of the same role with `DISPATCH_TEST_HOOKS=1`.
+  That stack holds a signed-in page's agent view of the session the test-hook builders publish to, opened before its first case, since the in-memory agent relay hands a frame only to the views attached when it is published.
+  The view stays open until the stack stops; where Dispatch closes its socket at its age, the harness opens it again at once, as a page does.
+  Shared row stacks have no GitHub App key.
+  Builders that need the GitHub stand-in call `registerIdentifierGitHubEntries(ids ...string)` from `init()`.
+  Each declared entry gets fresh App-enabled stacks; the harness waits for the rate reading at startup, then fails any group that reaches its next 10-minute reading.
+
+  - The legacy `W` seeding (`seedWarningOnce`), whose database `H` (or `P`) then migrates, runs every registered `W` seeder in registration order on one `W` stack whose Dispatch process serves the GitHub App only while a run of seeders registered as needing it (`identifierWarningSeedHook.App`) runs.
+    At each change of need the process stops by its own shutdown, its log must show it deregistered before the next process's log shows that one registered, and `W` starts again, with the App or without it, on the same database, NATS and listener.
+    Each process with the App has a window of its own and logs its elapsed time against it, and each process logs the seeders it ran (`legacy-warning-seed ... process=<n>/<m> seeders=<names>`).
+    A seeder registered without the App whose requests reached the route of a registered GitHub entry, as its process's access lines show, fails the seeding, named.
+    The read baselines need no App, so they run on a `W` process without it, as `B` and `H` read without one.
+
+  Before the first case, the harness holds each stack's real `architecture-import`, `delivery-reconcile`, `ci-reconcile`, `webhook-redelivery`, `settlement-resumption`, `block-index` and `search-term-stats` lease (`identifierIdleDuties`).
+  Quiesce waits for unsettled live documents, outbox work, in-flight GitHub stand-in calls and the native listener durable to drain, and first gives each project its meaning vector partition.
+  Probe diffs retain each new stored notification's subject, headers and exact data, each observed HTTP request's query, headers and exact payload beside its method, path and status, each stop frame a stack's interrupt responders took (subject, headers and exact data), and each frame a hook stack's agent view received (session, event and exact data).
+  Never boots `W` on a database migrated beyond `W`.
+  For `fetchHolderLiveness`'s nil-Envoy claim 503 branch where normal `cmd/dispatch` startup defaults an empty `ENVOY_URL` to `defaultEnvoyURL`, the wrapper also builds one separately labelled API-host harness executable per revision (from `packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt` against that revision's own `routes.BuildAppContext`/`routes.New` production code with `EnvoyURL` empty); it is always labelled as an API-host harness against the named revision, never `cmd/dispatch` or a serving image.
+  Because first-stage `actorWithOriginLineFeeds` (`W` `internal/dispatch/api/server.go:1822,1886-1901`) already normalizes CRs in `actor.origin.session_title` to LF, complete and production modes also build a separately identified pre-first-stage seeding build (normal `cmd/dispatch` at `02efb736c39624d5fc8333c724dfe20a36082655`, where `bearerSessionActor` at `server.go:1745-1803` stored raw origin titles verbatim) to write historical CR-bearing origin-title claims through the real claim routes before `W` upgrades and writes the lone-CR holder-ID claims; in production mode, both seeders write only the isolated fixture database and are never compared roles.
+  Its proof runs as a fixed list of shards, each in a Job of its own, and a union check over their records ([Shards and the union](#shards-and-the-union)).
+
+- `dispatch-identifier-refusals-recovery.sh`
+
+  Submits one reviewed `builds-linux` Job that runs `TestIdentifierRefusalsRecoveryLive` (`packages/envoy/cmd/dispatch/identifier_refusals_recovery_e2e_test.go`, build tag `e2e`) from the head checkout against the exact signed recovery image `R`, or an explicitly labelled recovery-route rehearsal image, which runs unmodified as a co-located container executing `/usr/local/bin/envoy-dispatch`.
+  [Recovery exercise](#recovery-exercise) says what it seeds, drives, asserts and uploads.
+
+## Invocation
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [DISPATCH_BIN=<envoy-dispatch>] [DISPATCH_COMMIT=<40-hex>] [DISPATCH_CLI=<bin/dispatch.ts>] \
+  [BASE_BIN=<envoy-dispatch>] [BASE_COMMIT=<40-hex>] [BASE_CLI=<bin/dispatch.ts>] \
+  [WARNING_BIN=<envoy-dispatch>] [WARNING_COMMIT=<40-hex>] [WARNING_CLI=<bin/dispatch.ts>] \
+  [LISTENER_BIN=<envoy-listener>] [BASE_LISTENER_BIN=<envoy-listener>] [WARNING_LISTENER_BIN=<envoy-listener>] \
+  [APIHOST_BIN=<apihost-harness>] [BASE_APIHOST_BIN=<apihost-harness>] [WARNING_APIHOST_BIN=<apihost-harness>] \
+  [PRESTAGE_SEED_BIN=<prestage-envoy-dispatch>] \
+  [ISSUER_BIN=<dev-oidc-issuer>] \
+  [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
+  [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
+  [IDENTIFIER_REFUSALS_SHARD=<proof shard>] \
+  [RECOVERY_IMAGE=<repository>@sha256:<64 hex>] [RECOVERY_INDEX_DIGEST=sha256:<64 hex>] \
+  [EXPECTED_TESTED_MAIN=<40-hex>] \
+  [IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT=<positive Go duration>] \
+  [IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir>] \
+  [IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=<absolute empty dir>] \
+  bash scripts/e2e/dispatch-identifier-refusals.sh
+```
+
+```sh
+IDENTIFIER_REFUSALS_UNION=<dir holding every shard's evidence directory, record or artifacts.tar.gz> \
+  bash scripts/e2e/dispatch-identifier-refusals.sh
+```
+
+```sh
+bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
+  --recovery-image <repository>@sha256:<platform manifest digest> \
+  --recovery-commit <40-hex> \
+  --image-evidence <signature and provenance record> \
+  [--recovery-index-digest sha256:<64 hex> --index-manifest <signed index bytes>] \
+  --head-commit <40-hex> [--role recovery|rehearsal] \
+  --namespace <namespace> --node-selector <key=value>[,<key=value>...] \
+  [--label <key=value>]... [--annotation <key=value>]... \
+  --out gs://<bucket>/<prefix> \
+  [--kubeconfig <manager kubeconfig>] [--worker-kubeconfig <worker kubeconfig>] \
+  [--deadline <seconds>] [--dry-run]
+```
+
+## Remote commands
+
+Focused one-entry development loop (explicitly non-proof; builds `W` from `--second-ref` and `B`/`H` from the checkout):
+
+```sh
+bash "$REMOTE" --ref <sha> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
+  --namespace builds-linux --project linux --artifacts /work/evidence \
+  --sh 'bun install --frozen-lockfile && IDENTIFIER_REFUSALS_GO_TEST_RUN="^TestIdentifierRefusalsLive$/(warning-build|refusal-build)/issue-labels-create-v1/" IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/live-labels.log"
+```
+
+No-build-tag comparator, layered scanner, fixture-parser and table guard tests (CI runs these on every pull request; the table guard's needs `DISPATCH_TEST_DATABASE_URL`):
+
+```sh
+bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
+  --go packages/envoy ./cmd/dispatch \
+  --run '^(TestIdentifierComparisonsRejectUnexplainedValues|TestIdentifierRefusalParsersReadCapturedOutput|TestIdentifierTableGuardNamesEachUnlistedTableThatChanged)$' \
+  --count 1 -v --out "$TMPDIR/process/unit-parsers-compare.log"
+```
+
+Warning-release prerequisite mode (`WARNING_ONLY=1`; default `go test -timeout 2h`, `--one-shot` on-demand with `--deadline 9000` for test plus build/setup):
+
+```sh
+bash "$REMOTE" --ref <tests-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
+  --namespace builds-linux --project linux --one-shot --deadline 9000 \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" WARNING_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d WARNING_ONLY=1 bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/warning-only.log"
+```
+
+Complete before-merge proof: every shard of [Shards and the union](#shards-and-the-union), then its union command.
+A run with no shard and no development selector runs every case in one process, which takes longer than a build Job's 12-hour limit.
+
+Production check against unmodified serving commit `P` (no `--pr-base`; default `go test -timeout 4h`, `--one-shot` on-demand with `--deadline 16200`):
+
+```sh
+bash "$REMOTE" --ref <P> --namespace builds-linux --project linux --one-shot --deadline 16200 \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" PRODUCTION_MODE=1 HISTORICAL_BASE_SEED_COMMIT=b5d250267c3126086841c5cf2901874bfeb7a212 HISTORICAL_WARNING_SEED_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/production.log"
+```
+
+Adding `IDENTIFIER_REFUSALS_SHARD=<shard>`, `IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence`, `RECOVERY_IMAGE` and `RECOVERY_INDEX_DIGEST`, with `--artifacts /work/evidence`, runs the production check as shards, and its union runs at `--ref <P>`; production mode has no tested main, so it takes no `EXPECTED_TESTED_MAIN`.
+
+In production mode `W` is the historical warning seed build (`HISTORICAL_WARNING_SEED_*`, recorded as `roles.W`), and `P` is compared with it as complete mode compares `H` with `W`.
+`warning-build` runs every form on `W` with request-effect capture, and `refusal-build` compares `W`'s stored answer and request effects for an ordinary, LF, CRLF or compatibility form with `P`'s, under compatibility list v1, the builder's `WToHCompatRules` and the case's R4 permissions (`identifierRefusalBuildComparesWToHead`, `compareWToH`); a difference none of them names fails the case.
+`P`'s refusal of a control or answered-by form is held to the approved refusal, with no effect.
+The families read the fixtures `W` seeds on a database that `P` then migrates (`ensureUpgradedFromWarning`), as `H` does in complete mode, and compare `W`'s answers with `P`'s where they compare them with `H`'s.
+What needs `B` keeps its complete-mode evidence and does not run at `P`:
+
+- the families `main-control` and `mixed-build`, which send each form to `B`, and `reply-controls`, `delivery-acceptance-controls` and `own-session-subscriber-controls`, whose one cross-build comparison is `B`-to-`H`;
+
+- in `keyed`, the in-flight cases, the SDK refused run and the `warning-key-finished` case of each entry `W` predates or ignores, which `B` seeds; in `keyed/legacy-refusal-replay`, the in-flight barrier `T2`; and the `B` side of each refused run;
+
+- in `client` and `upload-clients`, the steps that run `B`; in `free-text`, its `B` stack; and in `reads`, the `B`-to-`H` comparisons of the read forms and of the legacy readers.
+
+R4 cases run `W` beside `P` and compare `W`'s observation with `P`'s where complete mode compares `B`'s with `H`'s, under the case's compatibility list v1 rules and R4 permissions at once (`r4CompareWithHead`, `r4WToHeadConfig`); a difference neither names fails the case.
+`W` writes the stored replays, the API-host claims and the ambiguous comment ids that `P` then reads, and the historical base seed build writes the historical CI refusal row.
+Each R4 part that drives code `W` predates compares `P` with nothing at `P`, logs `head-uncompared` with its reason, and keeps its complete-mode `B`-to-`H` evidence:
+
+- `r4/native/slot-d/publish/dispatch-unheld-role-publish`, since `W` has no `PublishToRole` route;
+
+- `r4/target-read/reply-role-holder` and `r4/native/slot-d/role-publish-attempt` where `W` keeps no attempt for the role, since `W` predates `publishForRole` and `keptRoleHolder`;
+
+- `r4/github/unlisted-merge-bot-workflow`, since `W` has no merge-bot shadow route;
+
+- in `r4/client-refusal-log/named-consumers`, each read `W` answers without reaching the listener: the successor read of a direct conversation, the comment-handover predecessor read and `read_pending`.
+
+Collect-all `W`-to-`B` difference inventory (non-proof evidence for amending the compatibility list): the complete before-merge case set with no development selector, `B` built from `H`'s exact incorporated main, and `--artifacts` storing the evidence directory, which holds the copied records.
+This collect mode records the refusal-build `W`-to-`B` and `W`-to-`H` differences in place of failing on them ([Difference inventory records](#difference-inventory-records)); a run without the inventory asserts both.
+Adding `IDENTIFIER_REFUSALS_SHARD=<shard>` collects it one shard at a time:
+
+```sh
+bash "$REMOTE" --ref <tests-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
+  --namespace builds-linux --project linux --pr-base main --one-shot --deadline 36000 \
+  --artifacts /work/evidence \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=/work/difference-inventory bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/difference-inventory.log"
+```
+
+Shard rules and the union check's own faults (build tag `e2e`, no stack and no input):
+
+```sh
+bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
+  --go packages/envoy ./cmd/dispatch --tags e2e \
+  --run '^(TestIdentifierRefusalsShardAssignment|TestIdentifierRefusalsShardUnionNamesEachFault)$' \
+  --count 1 -v --out "$TMPDIR/process/shard-rules.log"
+```
+
+## Shards and the union
+
+One process cannot run every case of `TestIdentifierRefusalsLive` inside a build Job's 12-hour limit, so the proof runs it as a fixed list of disjoint shards, each in a Job of its own, and then checks the shards' records together.
+A shard is not a development selector: it is a proof run of every unit the shard holds, and the proof passes only when every shard passes and the union check passes.
+`IDENTIFIER_REFUSALS_SHARD=<shard>` selects one shard in any mode.
+The wrapper refuses a name that is not in the list, refuses it together with `IDENTIFIER_REFUSALS_GO_TEST_RUN`, and prints no NON-PROOF note for it.
+
+A unit is one form of an inventory entry in one phase, one registered family other than `r4`, or one R4 case.
+`identifierShardRules` in `packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go` gives each unit to the first rule that names it, or to `main-control` when none does, so a new entry, family or R4 case always lands in exactly one shard.
+Every phase of an entry (`warning-build`, `warning-build/not-applicable` and `refusal-build`) follows its entry ID, because `refusal-build` compares each form with the answer `warning-build` recorded in the same process.
+An R4 case follows its group, the first segment of its name.
+`TestIdentifierRefusalsLive` leaves out each unit outside its shard by that assignment, never by a `-run` pattern, so the unit has no subtest and no SKIP line.
+The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefusalsShardAssignment` holds the two lists equal, every rule to registered units, no unit to two rules and no shard empty.
+
+- `r01-post`: the entries whose IDs start `r01-post-`, and the R4 group `github`.
+
+- `r01-other`: the entries `r01-delete-`, `r01-patch-` and `r01-put-`, and the R4 groups `outputs`, `client-target` and `client-refusal-log`.
+
+- `r02-head`: the entries `r02-head-`, and the R4 groups `architecture-title`, `architecture-failure`, `broadcast-title`, `delivery-title`, `roster` and `ci-refusal`.
+
+- `r02-get`: the entries `r02-get-`, and the families `reads`, `client`, `upload-clients`, `reply-controls`, `delivery-acceptance-controls` and `own-session-subscriber-controls`.
+
+- `r02-post`: the entries `r02-post-`.
+
+- `r02-put`: the entries `r02-put-`, and the R4 groups `copies`, `last-error` and `cause`.
+
+- `r02-delete-patch`: the entries `r02-delete-` and `r02-patch-`.
+
+- `r03-on`: the entries `r03-` to `r99-`, and the families `mixed-build`, `keyed`, `keyed/legacy-refusal-replay`, `legacy`, `whole-set`, `structured-member`, `stored-identifier`, `free-text` and `logs`.
+  `logs` protects the values `keyed`, `structured-member` and `stored-identifier` seed, which each enforcement build's stop scans its stderr for ([Synthetic evidence output format](#synthetic-evidence-output-format)), so the four share a shard.
+
+- `r4-native`: the R4 groups `native`, `target-read`, `scalars`, `listener-reason`, `refusal` and `claim-title`.
+
+- `main-control`: the family `main-control`, the R4 group `historical`, and every unit no rule above names, such as an entry whose ID has no `rNN-` prefix.
+  The family `main-control` sends every registered entry's forms to `B` alone inside a whole-schema window and holds each to the tables its request may change and to rows of the request's own, a row that carries an identifier of the request or its answer, or one whose whole primary key, as `B`'s own catalog gives it, a row of the request's own holds as resource names, while `refusal-build` compares the values of those rows with `W`'s, column by column (`TestIdentifierMainControlFormsAreComparedInRefusalBuild` holds that every such form is compared).
+  A resource name holding whitespace joins only where it is byte for byte a value the request sent in one of its route's identifier slots, its line ending included (`identifierSlotValues`).
+  An `embedding_window_states` key joins by a kind its build's insert writes and an owner an own row holds or its build forms as `<kind>/<uuid>` from an own row's id (`identifierKeyHeld`).
+  A `meaning_vectors_owner_repairs` row the request added, whose key is an identity of its own, joins where its `kind` and `owner_id` name an own row's post as the trigger names it, the same kind and `<kind>/<uuid>` owner an `embedding_window_states` key takes (`identifierOwnOwnerRepair`).
+  A `text_trees` row the request added joins where its key and tree are the ones its build computes for a text an own row holds (`identifierOwnTextTree`).
+  A `delivery_changes` row names no row, so it is judged on its own table: one insert for each change the session-group triggers log for the request's own rows, past the highest seq before the window (`identifierDeliveryChangesOwn`, `TestIdentifierOwnRowsJoinAsTheirWritersFormThem`).
+
+Before the first shard starts, choose the tested main every shard will use, `main`'s tip at that moment (`git ls-remote https://github.com/cybermonklabs/legion refs/heads/main`), and the recovery image `R` that the recovery exercise runs (`--recovery-image` and `--recovery-index-digest` of `dispatch-identifier-refusals-recovery.sh`).
+The proof command for one shard (complete mode with no development selector; `--pr-base main` supplies `H`'s exact incorporated main as `B`; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling) names the shard, the chosen main and `R`, and stores its evidence directory; run it once for each shard at the same pushed head:
+
+```sh
+bash "$REMOTE" --ref <pushed-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
+  --namespace builds-linux --project linux --pr-base main --one-shot --deadline 36000 \
+  --artifacts /work/evidence \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" IDENTIFIER_REFUSALS_SHARD=<shard> IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence EXPECTED_TESTED_MAIN=<chosen main> RECOVERY_IMAGE=<repository>@sha256:<platform digest> RECOVERY_INDEX_DIGEST=sha256:<index digest> bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/shard-<shard>.log"
+```
+
+`--pr-base main` merges the head into `main`'s tip when each Job starts, and the wrapper fails before any build when that tip, the merge's first parent, is not `EXPECTED_TESTED_MAIN`: a shard started after `main` moved builds and runs nothing, and the proof then needs every shard again, at a main chosen anew.
+A shard needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, so its record outlives the run, and `RECOVERY_IMAGE` and `RECOVERY_INDEX_DIGEST`, which the wrapper checks for form and records in the manifest; in complete mode it needs `EXPECTED_TESTED_MAIN` too.
+
+Each run, with a shard or without, writes `identifier-refusals-shard-record.json` to its evidence directory:
+
+- `shard`, `mode`, `head_commit` (the pushed head: the second parent of a `--pr-base` merge whose first parent is the tested main, otherwise `HEAD`), `tested_main` (`B`'s commit) and `warning_commit`.
+
+- `inventory_sha256`: the SHA-256 of `packages/envoy/internal/dispatch/api/testdata/identifier-inventory.json` as the run read it; `required_sha256`: the SHA-256 of the sorted `required` list.
+
+- `manifest`: every field of the run's `manifest.json`, one value per dotted path; `manifest_sha256`: the digest of the manifest file.
+
+- `required`: every unit `inventory/every-entry-ran` requires in the mode, from the code that check runs; `static_failures`: that check's findings no run changes; `routes`: each entry's method, pattern, field and branch.
+
+- `ran`: each unit the run ran, each R4 case with its P row.
+
+- `test_passed`, and `wrapper_verdict`, which the wrapper writes after its own checks of the run's log and which is `pass` only when they passed.
+
+A record names entry IDs, forms, families, cases, commits and digests, and no protected value.
+
+`--artifacts /work/evidence` stores each shard's evidence directory as `gs://<bucket>/out/legion/<run>/artifacts.tar.gz`, and the shard's log names that archive's SHA-256.
+REMOTE's `--input` reads only objects under `in/`, so copy each shard's archive to `gs://<bucket>/in/<prefix>/<shard>.tar.gz` and read each copy's generation with `gcloud storage objects describe`.
+
+The union builds nothing and needs no database.
+`IDENTIFIER_REFUSALS_UNION=<dir>` reads every record under `<dir>` and inside each `*.tar.gz` there, and runs `TestIdentifierRefusalsShardUnion`, `TestIdentifierRefusalsShardAssignment` and `TestIdentifierRefusalsShardUnionNamesEachFault`.
+It runs at the pushed head itself, without `--pr-base`:
+
+```sh
+bash "$REMOTE" --ref <pushed-head> --namespace builds-linux --project linux \
+  --input r01-post.tar.gz=<prefix>/r01-post.tar.gz#<generation>@<sha256> \
+  --input r01-other.tar.gz=<prefix>/r01-other.tar.gz#<generation>@<sha256> \
+  --input r02-head.tar.gz=<prefix>/r02-head.tar.gz#<generation>@<sha256> \
+  --input r02-get.tar.gz=<prefix>/r02-get.tar.gz#<generation>@<sha256> \
+  --input r02-post.tar.gz=<prefix>/r02-post.tar.gz#<generation>@<sha256> \
+  --input r02-put.tar.gz=<prefix>/r02-put.tar.gz#<generation>@<sha256> \
+  --input r02-delete-patch.tar.gz=<prefix>/r02-delete-patch.tar.gz#<generation>@<sha256> \
+  --input r03-on.tar.gz=<prefix>/r03-on.tar.gz#<generation>@<sha256> \
+  --input r4-native.tar.gz=<prefix>/r4-native.tar.gz#<generation>@<sha256> \
+  --input main-control.tar.gz=<prefix>/main-control.tar.gz#<generation>@<sha256> \
+  --sh 'IDENTIFIER_REFUSALS_UNION="$RT_INPUTS" bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/union.log"
+```
+
+The union check fails unless:
+
+- each shard of the list has exactly one record, and no other record is there, neither a run with no shard nor a name not in the list;
+
+- every record names the same mode, head, tested main, `W` commit, `inventory_sha256` and `required_sha256`, and that head is the commit the union runs at;
+
+- every record names a recovery image `R` (`recovery.image` and `recovery.index_digest`), and in complete mode its tested main is its manifest's `expected_tested_main`;
+
+- every manifest field has one value in every shard, once each value has `<work_dir>` and `<checkout_head>` in place of its own Job's work directory and merge commit (the stamps a build path, `H`'s commit, archive source and harness label, and a `go version -m` line carry);
+  only the stamps themselves may differ: `checkout_head`, `work_dir`, each executable digest (`dispatch_sha256`, `listener_sha256`, `executable_sha256`, `issuer_sha256`), the shard's own `shard`, its `build_seconds`, and the record's `manifest_sha256`;
+
+- every record passed, with `test_passed` and `wrapper_verdict=pass`, and no record holds a static finding of `inventory/every-entry-ran`;
+
+- each required unit ran in exactly one shard, and no shard ran a unit no record requires;
+
+- every record's directory keeps its `private-protected-tokens.json`, and no file of any shard's evidence directory but its `private-` files holds a token pair any shard protected ([Synthetic evidence output format](#synthetic-evidence-output-format)).
+
+The union prints every compared field with its one value (`same in every shard: <field> = <value>`), and every stamped field with each shard's value (`stamped by each Job (<why>): <field>: <shard>=<value> ...`).
+
+A failure names each missing or duplicated entry unit by its phase, ID, form, method, pattern, field and branch, each family by name and each R4 case by name and P row.
+For the removed-builder control, run every shard and the union: each record holds the finding `<n> inventory entries lack a registered builder (first 20): <id> (<method> <pattern> field=<field> branch=<branch>)`, and the union fails naming it and the shards that report it.
+
+## Inputs and verdict contract
+
+- `LEGION_TEST_PG_DSN` — required loopback PostgreSQL server checked through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh).
+
+- `DISPATCH_BIN`, `DISPATCH_COMMIT`, `DISPATCH_CLI`, `LISTENER_BIN`, `APIHOST_BIN` — head `H` (or production `P`) binaries, CLI, and separately labelled nil-Envoy API-host harness executable.
+  When omitted, the wrapper builds `envoy-dispatch`, `envoy-listener`, and the per-revision API-host harness from the checkout stamped with `main.buildCommit` and `internal/buildversion.commit`.
+  The API-host harness is labelled as an API-host harness against the named revision, never `cmd/dispatch` or a serving image.
+
+- `BASE_BIN`, `BASE_COMMIT`, `BASE_CLI`, `BASE_LISTENER_BIN`, `BASE_APIHOST_BIN` — exact incorporated main control `B` (including its per-revision API-host harness).
+  Never defaults to `W`; missing inputs fail before any test starts.
+
+- `WARNING_BIN`, `WARNING_COMMIT`, `WARNING_CLI`, `WARNING_LISTENER_BIN`, `WARNING_APIHOST_BIN` — historical warning release `W` (default `WARNING_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d`, including its per-revision API-host harness).
+  Built from `RT_SECOND_ROOT` when its `HEAD` matches or from `git archive`.
+  In production mode `W`'s `envoy-dispatch`, listener and CLI are the historical warning seed build's, and the wrapper refuses `WARNING_BIN`, `WARNING_LISTENER_BIN` and `WARNING_CLI` there.
+
+- `PRESTAGE_SEED_BIN` — optional prebuilt pre-first-stage `envoy-dispatch` seeding binary at `02efb736c39624d5fc8333c724dfe20a36082655` (`4dd31079^1`).
+  When omitted in complete and production modes, the wrapper fetches that exact commit by SHA if not already local, builds `./cmd/dispatch`, and records it separately under `seeding_builds.pre_first_stage_dispatch` (never as W/B/H/P or a serving proof).
+  In production mode, the wrapper also builds `WARNING_APIHOST_BIN` at `WARNING_COMMIT`, recorded as `roles.W`'s API-host harness, which the R4 API-host cases compare with `P`'s.
+
+- `HISTORICAL_BASE_SEED_COMMIT`, `HISTORICAL_WARNING_SEED_COMMIT` — explicit historical native fixture-writer pins required in production mode.
+  The fixed base is `b5d250267c3126086841c5cf2901874bfeb7a212`; the warning build is `6cece6d2631cdcae657df24b08c873a9acc6e08d`.
+  Each also accepts optional prebuilt `_BIN`, `_LISTENER_BIN` and `_CLI` inputs.
+  Complete mode reuses its existing `B` and `W` inputs.
+  In production mode the historical warning seed build is `W`, the role `P` is compared with, so `HISTORICAL_WARNING_SEED_COMMIT` must be `WARNING_COMMIT`; the historical base seeder never populates a compared role or proves serving identity.
+  Stop each historical process before advancing its database schema; never restart `B` on a database that `P` has migrated.
+  Current unmodified `P` separately performs the historical reads, replays, copies and pass-through writes.
+
+- `IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT` — positive Go duration passed to `go test -timeout`, printed in the run header and recorded in `manifest.json`.
+  Defaults by mode: `2h` (`warning-only`), `9h` (`complete`), `4h` (`production`); runs with `IDENTIFIER_REFUSALS_GO_TEST_RUN` follow the same per-mode defaults unless explicitly overridden.
+
+- `IDENTIFIER_REFUSALS_SHARD` — one name of the fixed shard list, a proof run of that shard alone ([Shards and the union](#shards-and-the-union)).
+  It needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, `RECOVERY_IMAGE` and `RECOVERY_INDEX_DIGEST`, and in complete mode `EXPECTED_TESTED_MAIN`; it refuses `IDENTIFIER_REFUSALS_GO_TEST_RUN`.
+
+- `RECOVERY_IMAGE`, `RECOVERY_INDEX_DIGEST` — the recovery image `R` of the proof, as `<repository>@sha256:<64 hex>` and `sha256:<64 hex>` (the recovery exercise's `--recovery-image` and `--recovery-index-digest`).
+  Optional outside a shard; the wrapper refuses any other form and records both in `manifest.json` as `recovery.image` and `recovery.index_digest`.
+
+- `EXPECTED_TESTED_MAIN` — complete mode only: the 40-hex tested main the proof chose before its first shard.
+  The wrapper fails before any build unless the tested main (`BASE_COMMIT`, or the first parent of a `--pr-base` merge) is that commit, and records it in `manifest.json` as `expected_tested_main`.
+
+- `IDENTIFIER_REFUSALS_EVIDENCE_DIR` — the directory that keeps the run's record: `manifest.json`, `go-test.log`, the shard record, the copied difference inventory, the private answers ([Private answers](#private-answers)) and the private `private-protected-tokens.json` the union's evidence scan reads ([Synthetic evidence output format](#synthetic-evidence-output-format)).
+  Complete mode and a shard require it; the wrapper sets `IDENTIFIER_REFUSALS_PRIVATE_ANSWERS` to `<evidence>/private-answers` whenever it is set, and refuses that directory where it already holds files.
+
+- `IDENTIFIER_REFUSALS_PRIVATE_ANSWERS` — the private answer store's directory, which only the wrapper sets; it refuses a value its caller sets.
+
+- `IDENTIFIER_REFUSALS_E2E_<ROLE>_TREE` and `IDENTIFIER_REFUSALS_E2E_<ROLE>_TREE_ID` — set by the wrapper for `HEAD`, `BASE`, `WARNING`, `PRESTAGE_SEED`, `HISTORICAL_BASE_SEED` and `HISTORICAL_WARNING_SEED`: the directory of the role's source tree and the git tree id of the role's commit.
+  A tree that `resolve_tree` extracted from an archive is exported as it is; for a checkout, which also holds files no commit names (its `.git`, the packages `bun install` wrote), the wrapper extracts the commit's archive into `<work_dir>/trees/source-<commit>` and exports that.
+  The manifest records each exported directory as `source_tree_dir` beside the role's `source_tree`.
+  Before the test reads a build's source it computes the directory's git tree id from its files and refuses a directory whose id is not the role's, so neither the column-default scan nor the comment-list ETag derivation can read another build's source.
+  A missing tree or a malformed tree id fails the test before any case runs.
+
+- `IDENTIFIER_REFUSALS_UNION` — a directory holding every shard's evidence directory, record or `artifacts.tar.gz`; the wrapper then builds nothing, needs no `LEGION_TEST_PG_DSN`, and runs the union check (default `go test -timeout 30m`).
+
+- `IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` — an absolute directory that is absent or empty, where every `W`-to-`B` comparison records each unexplained difference and every case records whether it was compared.
+  The mode adds records, and the capture windows they come from, whose table guard fails its case as every other window's does ([Storage a case compares](#storage-a-case-compares)); every other comparison result, assertion, failure and verdict stays as it is, and `B`-to-`H` comparisons are neither recorded nor filtered.
+  The wrapper refuses a directory that already holds files, records the path in `manifest.json` as `difference_inventory`, prints the summary's counts and largest difference groups, and copies the records into `<evidence>/difference-inventory/` (`IDENTIFIER_REFUSALS_EVIDENCE_DIR`, or the kept work directory's `evidence/`).
+
+- Verdict — [`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh) and [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh) enforce that `TestIdentifierRefusalsLive` (in union mode, `TestIdentifierRefusalsShardUnion`, `TestIdentifierRefusalsShardAssignment` and `TestIdentifierRefusalsShardUnionNamesEachFault`) prints `--- PASS` and that zero `FAIL` or `SKIP` lines appear.
+
+Each HEAD is paired with a GET on the same stack.
+The HEAD body must be empty, its status must match the paired GET's status, and its `Content-Length` presence must equal the paired GET's `Content-Length` presence.
+When both carry `Content-Length`, the HEAD length must match the paired GET body length; a builder may declare `HeadVolatileTimestamps` for JSON paths whose server-time values the request cannot fix, each bound to a request-window timestamp inside the paired GET's operation window, recording `derived-head-content-length` with the declared paths and window.
+When both omit `Content-Length` (for responses that overflow Go's 2048-byte `bufferBeforeChunkingSize` before handler return, so the paired GET is chunked), the check records `head-content-length-absent` with the paired GET's body length and `Transfer-Encoding`.
+HEAD absent while GET carries `Content-Length`, or the reverse, fails, and cross-build comparison checks `Content-Length` presence.
+
+## Storage a case compares
+
+A case that snapshots storage before and after its request (`captureEffectSnapshot`, and the capture of `W`'s, `B`'s and `H`'s request in every complete-mode run) reads its compared set row by row: the default tables (`issues`, `near_copy_checks`, `events`, `graph_tuples`, `graph_nodes`, `request_keys`, `request_key_steps` and `message_send_request_keys`) and the tables its builder names (`ExtraTables`: an act-row or actor-row entry's inventory `effects` that name a table, and for every builder the tables its route's handler, triggers and started workers write, by route in `identifierRouteWriteTables`, which `registerIdentifierWritingBuilder` adds).
+Each request the harness sends to a Dispatch process for a case to compare, a CLI's through the harness's proxy among them, goes over a connection of its own with no `Connection` header added (`identifierOneConnectionEach`), since Dispatch answers a request on a connection past a set age with `Connection: close` and a keyed write stores that header with the answer it keeps in `request_keys`, so on a reused connection a stored answer would depend on how long the harness waited before sending it.
+A Define entry's `effects` name `word_questions`, the row `store.RecordDefineUse` writes in the request's own transaction, so `H`'s no-effect assertion, the request captures and the `W`-to-`B`, `W`-to-`H` and `B`-to-`H` comparisons each read the word row.
+In each of those comparisons the word row binds as every row a request writes binds: its `id` as the row's own identity, its `text_key` through the `definitions.id` pair the case binds, and its `written_at` to each side's capture window by the clock rule.
+Its `day`, which `store.RecordDefineUse` writes as the UTC date of `written_at`, must be the UTC date of the same row's `written_at` on each side, whether or not the two days are equal.
+Row pairing reads a `day` that is its own row's date as that rule and any other `day` as written, so a word row whose `day` is one off its `written_at` pairs with no row, while two rows written on either side of a UTC midnight still pair.
+A comment's or a message's delete entry's `effects`, and its route's writes (`identifierRouteWriteTables`), name `meaning_vectors_owner_repairs`, the row the trigger `meaning_vectors_owner_changed` of `B` and `H` inserts in the delete's own transaction as it takes the post out of its project, so `H`'s no-effect assertion holds a refused delete to no such row and the `B`-to-`H` comparison reads an accepted one's; `W` has no such table, so the `W`-to-`B` comparison finds the row on `B` alone.
+Each snapshot also fingerprints every other table of schema `public` (the table guard, `identifierTableGuard`): the rows it holds and the MD5 of each row version's `ctid` and `xmin` in `ctid` order, in one statement that scans each table once, after one read of the catalog.
+An insert, a delete and an update each change a fingerprint, an update that writes every value as it was among them; VACUUM and freezing change none.
+Every assertion that diffs two snapshots (`identifierSnapshotTableDiffs`, `r4PreparedClaimEffects`) and every request capture fail the case naming each table outside the compared set that changed, was created or was dropped between them, but for the partition of a project the window itself created, and a table an assertion allows to change is still guarded where it is outside the compared set.
+That partition is the one table a window may create: `B`'s and `H`'s index build loop creates `meaning_vectors_p_<lower(key)>` for a project that has none and attaches it in one transaction at its next pass, which can fall inside the window whose request created the project, so the guard passes it where the window created exactly one project on its side and that project's attached partition, named as the database's own `meaning_vectors_partition_name` names it, is the only table the window created (`identifierProjectWindowPartition`).
+Another key's partition, the partition of a project that stood before the window, an unattached table of that name, a second new table beside the partition, and the partitions of a window that created two projects each fail naming every table the window created; the index builds that follow the attach create no table, and the settle before each window leaves no other project without its partition.
+That settle (`settlePartitions`, run by `quiesce`, by a request capture's settle and by `r4AwaitDuePasses`) reads the catalog, and where a project of a database that has `meaning_vectors` (`W`'s has none) lacks its attached partition it runs the product's own partition step once, `store.EnsureMeaningVectorPartitions`, the step every `B` and `H` process's index build loop runs each minute at the start of a pass with no lease and no setting, and then reads the catalog again until every project has its partition (`identifierAwaitPartitions`); the wait is bounded at two of the loop's passes (`identifierPartitionBound`), for an attach that times out on a lock, and fails naming each project still without its partition.
+For each such project the step creates the table, adds its check constraint, moves the project's rows out of `meaning_vectors_default`, queuing their owners' repairs, and attaches the table, in one transaction, and builds no index, which the loop's next step does; the settle refuses a project whose rows `meaning_vectors_default` holds before the step runs, since the harness runs every build without vectors and a move between windows would reach no guard.
+`H` carries the step of the main it incorporates, `B`, unchanged, so the harness's own build of it is the one `B`'s process runs, and a settle inside an open window finds every partition attached by the settle before it, since nothing in such a window creates a project before its settle, so it runs no step there.
+Each settle logs one line, `partition settle role=<role> case=<case> label=<label> missing=<n> step_ran=<bool> waited=<duration>`, so each case's wait for its partitions is measured.
+Each `quiesce` logs one line, `quiesce-phases: role=<role> case=<case> label=<label>`, with the time of each of its phases (`partitions`, `renewal`, `settle`, `reaps` with the sessions it held for the reaper, and `resettle`) and, beside each settle, the time it waited on each kind of busy work; each request `sendBuiltWitnessed` sends logs `send-phases:` with its waits before its window, its exchange and its access line, and `reply-controls` logs `reply-seed-phases:` for each seed and `reply-probe-phases:` for each lone-CR probe, so a case's long wait is named by its phase.
+Every 30 s, and at the end of each case (an entry's form in one phase, a family or an R4 case), the run prints one line to standard output rather than to a test's log, `mem: at=<case-end|tick> case=<case> phase=<phase> go_heap=<B> go_goal=<B> go_total=<B> goroutines=<n> rss=<B> children=<n> children_rss=<B> sandbox=<B> pgdata=<B>` (`identifierMemLine`): the test process's Go heap, heap goal and Go total, its goroutines and VmRSS, the count and VmRSS of the processes that descend from it, its cgroup's memory as the remote test launcher's sampler reads it (under gVisor, the whole sandbox's) and the size of `/pgdata`, each `unread` where the process cannot read it.
+Its case and phase are the ones the case's helpers last named (`identifierInventoryPhase`), or `compare` while a comparison runs, so a case that never ends shows as a run of `tick` lines naming it, and a comparison that never ends as those lines at `phase=compare` with a rising `go_heap`.
+On a `B` or `H` database cloned from `W`'s, `quiesce` also waits for the BM25 count fill to record itself done (`search_items_bm25_fill.done`, `identifierBM25FillBusy`), for at most a minute, and fails naming that table past it.
+Every window, a probe's (`openWindow`), a request capture's and an R4 window, opens through one drain (`identifierWindowReadiness`) and keeps a span bound: 20 s (`identifierWindowSpanBound`), or a longer one its case names on the opener (`openWindowWithin`, `beginR4WindowWithin`, `identifierBuiltRequest.WindowBound`); no case names one yet.
+The drain settles the stack, waits up to 125 s (`identifierSuggestionDrainBound`) until the suggestion outcome cursor is set, so the first pass on the database, which sets it whatever the rows' ages, has run, and no event past the cursor and no suggestion not swept is older than the settle (60 s) less the window's bound (`identifierSuggestionOwedAge`), settles again where it found work, and fails before the window's request naming what is still owed, the bound and that age: a pass that finds no row the settle old writes nothing, so no younger row comes due inside a window that keeps its bound.
+A window's span runs from the start of the drain's last read to the start of its closing snapshot; a span past its bound fails the window naming it, its span and its bound, and every window logs `window-span: role=<role> case=<case> label=<label> span=<duration> bound=<duration>`.
+A window opened inside another window open on its database (a request capture or an R4 window within a probe's) only settles, under that window's drain and bound.
+Each drain logs `suggestion-drain: role=<role> case=<case> label=<label> waited=<duration> owed=<work>`; `quiesce` itself waits for no pass of the sweep, so the settle that closes a window lets none in.
+A snapshot (`captureEffectSnapshot`) that would open a window no drain readied after a write-bearing request, sent by its stack or by another stack serving its database, fails naming that request, and a probe's window its test leaves open is abandoned, so no later window takes itself to be inside it (`TestIdentifierWindowsOpenOnADrainedSweep`).
+Each request a stack sends meets its fixture sessions freshly registered on its listener, and `reply-controls` registers each ordinary reply's replier again just after them, with the body its seed registered it with and for no session the case did not register (`TestActorReplyRenewalRepostsOnlyTheRegisteredReplier`), so each reads live at the request on every build; both renewals end before the request's window opens, and a role's earlier holder and a session its successor replaced are never registered again.
+A write that background work makes inside the window is judged on its own side: in `duty_holds`, `duty_passes` and `server_processes` only a renewal of the stack's own hold, a pass of its own timer (a timer's first pass inserting its row pair) or its own heartbeat passes (`identifierOwnRowChanges`), and `event_horizon` passes only as its own log bounds it (`identifierEventHorizonViolations`).
+A write any other background work makes inside the window fails the case as the request's own would.
+An R4 window takes those tables out of its cross-side comparison only once that judgment passes, and a table whose rows fail it stays in the comparison and fails the case (`identifierJudgeR4Window`).
+A write a request's own credential makes outside the compared set is judged on its own side too: a session cookie's request whose person's sign-in confirmation has lapsed refreshes it, and may write only `refresh_token` and a `confirmed_at` inside the window, on the `people` row of the person its own access line names as its user (`identifierSignInRefreshProblems`).
+Where a case's compared set holds `agent_tokens` or `agent_read_tokens`, only a presented token's use, its `last_used_at`, is judged there, and the comparison judges every other column and every row the request added or deleted (`identifierOwnRequestRowChanges`).
+Inside an R4 window, every Dispatch process the stack itself stopped or launched is its own, named from the process's own log: the instance it registered and deregistered and the holders it took its holds under (`identifierStackProcessOf`), with its registration or deregistration inside the window (`identifierWindowProcesses`).
+A stopped process's registry row may be deleted and its holds released or lapsed as its shutdown does, and a launched process's registry row and holds may be inserted or taken over as its start does, the keyword fill's hold and cursor holder moving only from the stopped process's fill holder to the launched one's; any other such row fails the case (`identifierProcessRowChange`).
+The keyword fill's cursor row, judged on each side alone, may name the holder of the fill hold live at the window's start or end, or the fill holder a process the window launched logged, so a launched process that wrote the row and released its hold before the window closed passes, while a holder only a stopped process logged fails (`identifierFillHolders`, `identifierCursorViolations`).
+A delivery intake logs its take without the holder it writes, so an intake hold inserted or taken over inside the window is the launched process's only where every registry row live at the window's end is named by one of the stack's processes, exactly one of them logged taking that hold inside the window and it is the launched process, the row's holder differs from the one it had before, and its expiry follows the clock rule (`identifierIntakeTakeExplained`).
+The set of what those processes did, each named only as stopped or launched, is carried in the window's delta (`own_process_changes`) and compared `W`-to-`B` and `B`-to-`H`, so a hold one build leaves held fails even where that build's own shutdown explains it (`identifierProcessChanges`, `TestIdentifierRestartWindowJudgesTheStacksOwnProcesses`).
+With `IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` set, each finding is also recorded in `differences.jsonl` ([Difference inventory records](#difference-inventory-records)).
+An R4 case that reads only the rows it names after its request takes no snapshot before it, so the guard does not hold its window.
+An R4 case's answer that carries the rows its request window changed compares them under the case's own R4 table permissions, as the case's tables are compared, so a permitted R4 change in a window row passes only where a permission of that table names it; a permission that names an answer covers that answer's window rows alone.
+A case that permits `H`'s change to a value its request wrote permits each copy of that value in the rows a window of the same answer changed on both sides, at that window's rows alone (`r4WindowCopies`).
+No such permission names a window's image from before it of a row a seeder or `B` stored and `H` reads as stored, where `H`'s image is `B`'s own value (`r4PreparedWithoutStoredImages`).
+A keyed write's stored answer whose error a case permits takes the same change at its decoded error and, by a permission of its `error` member, at its bytes (`r4PermitStoredErrors`).
+A stored answer that holds a prepared value below its top level, a broadcast's exclusion title or an architecture sync's `items[0].last_error`, takes a permission of that member too (`r4TablePermission.Member`, `r4PermitStoredAnswerBytes`).
+Under a permission of a member, `H`'s string there must be the rule's change of `B`'s, `B`'s answer must hold that string nowhere else, at a member whose name it repeats included, and the rest of the answer, its bytes or a JSON text a string holds, compares token by token under the comparison's bound ids and times, with that one pair of strings taken as one more substitution in the spelling Go's encoder gives by default (`compareR4StoredMember`).
+A window's delta also keeps each time its last snapshot read that a search item the window wrote copies into `written_at`: its issue's `created_at`, its document search row's, or its message's `edited_at`, or `created_at` where the message was never edited (`r4WindowSourceTimes`).
+A native case and a broadcast case bind the two sides' times of one such source by the clock rule as found before the window, a source named by an id each side drew, as a message is, found on the right under the id the binder pairs with the left's (`r4BoundSource`), and bind the ids each side drew on its own inside a window: each wake report's `dedupe_key`, which its `Nats-Msg-Id` repeats, and its envelope's ids, paired in their order on one subject, and the `envelope_id` of a delivery attempt both windows wrote once (`r4BindWindows`).
+A `W`-to-`B` comparison of a window answer takes compatibility list v1's `WB-1`, so each listener interests read `B` makes for a subject it stored the window's events on leaves `B`'s listener log (`r4WindowInterestReads`).
+`W`'s role stack numbers its events apart from the other build's, so a comparison of `W`'s attempt sets first binds each window's `events` rows of one type that name one message or comment, or carry one created item, the left's item as the binder pairs it, in id order where both windows hold as many (`r4BindWindowEvents`).
+An R4 window's snapshots read each `artifact_versions` row's render stamp beside it, as a request capture's do, and its answer carries its stack's `/healthz` commit and the commit the harness built it from, so a window row's `doc_update_row` and `near_copy_checks.build_commit` bind as a request capture's do (`captureSchemaRows`, `r4ObserveWindow`).
+An R4 case's request log compares each access line's `db_calls` exactly from `B` to `H`, and from `W` to `B` as any count, since the two releases run different numbers of statements for one request (`r4OutputsRequestLogConfig`).
+A permission may also name a value inside the JSON text one of an answer's calls carries, a notification's `data.json.payload` or a listener call's `payload.json.payload`, by the call's log, its left index, the text's member and the value's JSON path (`r4EffectCallLocation`), only as a copy of a stored text another permission of the case covers (`EffectCopies`, `r4EffectCopyPermission.Copies`): on each side the value must equal that side's stored value, and H's value must be what the case's own rule, its kind and slot or its projection, makes of B's, so the text, and the raw bytes that carry it, differ exactly as the stored text does and in no other way (`identifierEffectContext.r4Copies`).
+A case takes these permissions from `r4EffectCopiesOf`, given the answer, the stored texts it permits with their rules and the values' JSON paths (`r4AddEffectCopies` for the window copies a case permits): a notification's text is the event the outbox publishes, whose `$.payload.error` is the event's stored `events.payload.error` (`outbox/publisher.go` `envelope`), as a delivery receipt's is and as `architecture-failure`'s `architecture.sync_failed` carries the text source A's row stores (`r4EventPayloadError`), and it permits each call of the answer that holds the left side's stored value there, once, and fails unless the right side holds as many calls with the value the rule makes of it.
+A `cause/` case permits, in each window, every copy of the cause one mode's failed pass stored, as the mode's observed attempt row holds it once the stand-in's prepared body matched it: the pass's own rows (the attempt's `cause`, a source's or the delivery settings' `last_error`, the `architecture.sync_failed` event's error and its notification's `$.payload.error`) and the images the next window found of them before it; at each, B's value must be B's stored cause and H's value H's own, which must be B's with its lone CRs written as LF, and any other value fails (`r4PreparedCauseCopies`).
+A window a case names a witnessed reconcile pass for on each side (`identifierObservePassWindow`, `identifierComparisonConfig.EffectPasses`) binds every time it prints through that side's own pass by the derivation the observed rows use, whether or not the two sides' values are equal: a stored diagnostic's window fragments in a row's image after the window (`identifierFragmentBinding`), a runs listing's created window and the merged search's `merged:` window in each member of the call that carries them (`bindPassCall`), and a runs backfill's progress `through` after the window as the row its pass left (`identifierBackfillThroughBinding`), so a time of another pass, or one shifted, fails; a window the case names no pass for, though a pass's prefix covers its name, binds none of them.
+The case also names, on each side, the earlier pass whose writes the window's rows held before it (`EffectPriorPasses`), by table where a pass's write of one table was refused, so its rows still hold an earlier pass's text (a `last-error/` sub-case whose text `W` and `B` cannot store, which leaves `delivery_settings` the calibration pass's); a diagnostic in a row's image before the window binds through that pass alone, so the window's own pass's time there, or one shifted, fails.
+A windowed reconcile pass (`r4PreparedRestartReconcileWindowed`) observes its runs backfills (`r4PreparedBackfillPassScopes`), and its witness is read as soon as its process exits, before another process runs a pass on the database (`r4PreparedForgetReconcile`); `cause/delivery_reconcile`'s retry cases, `copies/` and `last-error/` name each such window's own pass and the one before it, a sub-case's calibration window and its pass's window each their own, and `sql-failure`'s prior and failing windows each their own.
+Held-last-try's window copies of its stored cause and `last_error` take P09's and P10's permission only where B's copy is B's stored text with H's times put in and H's is H's stored text, H's being B's with its lone CRs written as LF (`r4PreparedPassCopies`).
+Where `B`'s database refuses a failed pass's `last_error` and `H` stores its P10 preparation (`cause/delivery_reconcile/short`'s NUL modes, and `last-error/`'s `split`, `cut-retained-nul`, `cut-retained-invalid-utf8`, `uncut-nul`, `uncut-invalid-utf8`, `repair-expands` and `repair-shrinks`), that pass's window holds `H`'s `delivery_settings` row alone; the spec's newly storable write takes it out of the window's comparison, with its evidence logged, only where `B` logged the refused write and `H` did not, `H`'s row moved `last_error` alone, from the value stored before the pass to `H`'s stored value, and that value is P10's preparation of the pass's text, so any other one-sided row still fails (`r4PreparedNewlyStoredDiagnostic`, `r4PreparedWithoutNewlyStoredDiagnostics`).
+A message send's listener text is its delivery frame, the `message.created` event of the message with its attempt (`api/message_delivery.go` `finishPendingMessageDelivery`), whose only error member is its message's `deliveries[].error`; the message the send carries is read with no attempts (`api/messages.go` `loadMessage`, whose `scanMessage` leaves `deliveries` empty), so a listener send copies no stored error and takes no such permission.
+A request's window opens once the keyword fill and the Legion facts loop have passed every event committed before it, and ends once each has passed every event the window wrote, on a stack where that worker runs.
+The API host runs neither worker, though the database a `cmd/dispatch` build seeded holds both cursors, and no output its cases compare depends on either, so its window opens without that wait (`beginR4WindowOnAPIHost`).
+A window on a stack also opens only once the background passes the core's settle waits out have come (`r4AwaitDuePasses`, as `quiesceResult` waits for them): the search coverage fold has moved every delta row, the search index has drained its queue, no live document's settlement timer may still be armed, the BM25 count fill has recorded itself done, and every project of the database has its meaning vector partition attached; the suggestion outcome sweep is then drained for the window's bound as a probe's window drains it.
+An R4 window compares only the rows its window changed, so a partition the index build loop creates inside it, which holds no row, is no difference; the API host's window, on a database no loop of its own serves, waits for no partition.
+An R4 window also reads the call logs of its stack's fronts as a request capture reads them (`captureEffectSnapshotResult` with its calls), as it opens and once its rows have settled and the listener's wakes have stood still, so its answer carries every listener, broker, broker introspection, GitHub and blob call and every new notification its stack sent inside it, compared `W`-to-`B` and `B`-to-`H` under the same pairing and bindings as a request capture's (`TestIdentifierR4WindowComparesItsCalls`).
+Each call is kept whole from the first reading of it, so a window opened inside another leaves the outer window's calls whole.
+An ephemeral native stack (`r4NativeStartEphemeralStack`) and a prepared stack (`r4PreparedStart`) each run a broker front of their own, and the ephemeral stack a blob proxy and a GitHub front that logs every call in front of the case's stand-in, or of one that answers 404; each registers its process at every launch, so the credentials a request presents to it are counted against its database (`TestIdentifierR4WindowJudgesTheTokensTheRigPresents`).
+The prepared stacks of a case that call one stand-in reach one GitHub front, since Dispatch writes the address it calls into the failure texts it stores, so every side, and a probe stack whose text seeds a prior, writes one address; the case runs those stacks one at a time, and the front logs each call on the newest of them still running (`r4CaseGitHubFront`).
+A front a stack lacks leaves its log out of the window, named not collected rather than read as an empty log: the API host has none, a prepared stack has no blob store, and a stack without a listener or a GitHub App has no listener or GitHub log.
+Before a window opens it waits, as a request capture does, for a listener_ready report due within 20 s and until no Dispatch process holds a broker answer, and a listener_ready report inside the window leaves its effects unexamined.
+A window whose own length, which its case tests, can reach the listener's next report, `listener-reason`'s `d27-rnk-pref` take-over, opens only once the listener has logged that report, however far off it is due, and the wait ends on the report's own line, never on a fixed sleep (`beginR4WindowAfterListenerReady`).
+A window's delta carries the keys and the blob secret its stack signs with, and, for a broadcast, the registry reads its request makes at once, by which a comparison whose own configuration names none binds each side's calls, where both sides carry the same.
+An ephemeral native stack and a prepared stack run their background work as a role stack does: the role stacks' settings stop every loop a setting stops (`identifierQuietBackground`), and the stack holds the lease of each idle duty (`identifierIdleDuties`), so a pass whose lease it holds is skipped; a case that drives a pass itself names that duty (`Background`) and sets its schedule, and the stacks of one database hold the same leases (`TestIdentifierR4StackRunsNoBackgroundPassInAWindow`).
+`listener-reason`'s `prclose` window holds exactly one pass of the delivery reconcile, the product's own loop ticking every second (`DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s`, the same option at `W`, `B` and `H`): its stack holds the reconcile's lease, so every tick is skipped, until the window gives the lease back; the pass that takes it queues the stack's take of the lease again from the listener read it makes, so the lease returns to the stack as that pass ends (`r4OnePass`), and the window fails unless the process's own lines record exactly one pass (`r4OnePassIn`, `TestIdentifierOnePassWindowCountsTheProcessesPasses`).
+`ci-refusal/leased`'s windows hold exactly one pass of the CI reconcile the same way: its stack holds the reconcile's lease, so every tick, one as the loop starts and then one each second (`DISPATCH_TEST_CI_RECONCILE_AT_START`, `DISPATCH_TEST_CI_RECONCILE_INTERVAL=1s`), is skipped, the pass that takes the lease queues the stack's take again from its listing of the runs, and the drive fails unless the process's own lines since before its window opened record exactly one pass (`r4PreparedCIPass`).
+The process starts again before the case's first drive, and before `historical-row`'s repeat, whose pass is then the first of its process as `H`'s read on `B`'s database is; the restart only sets the pass up, so no window holds it, and each window opens once the process's own line shows its loop's first tick skipped (`r4PreparedAwaitCIStart`).
+Each pass records its counts under the instance its process registered, which that process's own registration line names, so each comparison binds the two sides' instances drive by drive (`r4PreparedCIBindInstances`).
+Each start of such a stack's process with a GitHub App waits, as a role stack's start does, for the App's first rate reading, which no lease or setting stops, and a window that reaches the next reading of a process serving its stack, 10 minutes after that process started, fails the case, a process a restart inside the window stopped included (`r4WindowReachesRateReading`).
+`refusal/id-ambiguous-deleted-by`'s `W` writer splits its App entry group as `W`'s seeding does: before a comment batch that could reach its process's next rate reading, and before the compared read, its process stops by its own shutdown and `W` starts again on the same database, NATS and listener, the handover read from both processes' logs (`identifierWarningHandover`), and each process's App group time is logged against its 10-minute window; no window is lengthened.
+`roster/lifetime` stops its process while the agents read's shared fetch is held at the listener hook: the case waits until the hook holds the read, stops the process, waits until the stop has ended the held read there, and only then lets later reads through, so each side's outcome, its status and call count, is what a stop makes of a held read and compares exactly; a read the hook does not hold before the stop, or a stop that does not end it, fails the case's setup by name.
+`delivery-title/resolve-error` writes one comment as the person on `W`, `B` and `H` before its first window, so every side's stack holds the person graph node a comment's author takes before any window, whatever earlier cases left there.
+`TestIdentifierTableGuardNamesEachUnlistedTableThatChanged` holds the guard to a real database; `TestIdentifierProjectWindowAdmitsOnlyItsOwnPartition` holds the partition a window's own project gets to that one table, and `TestIdentifierPartitionSettleNamesEachProjectWithoutItsPartition` and `TestIdentifierPartitionSettleRunsTheProductsStepOnce` hold the settle before a window to every project's partition.
+
+## Synthetic evidence output format
+
+Public logs and manifests print only synthetic case/field identifiers, statuses, counts, timings, approved compatibility-list version (`w-to-b-compatibility-list-md@v1`), and SHA-256 digests.
+Protected lone-CR identifier side tokens never appear in public output or leak summaries.
+
+Every Dispatch process and API-host harness of an enforcement build (`H`, or `P` in production mode) has its whole stderr scanned once it has exited at its stack's stop, a process a relaunch replaced included, for the side tokens of every lone-CR identifier the run sent or seeded; `W` and `B` are unprotected baselines and are not scanned.
+Each request `sendBuiltWitnessed` sends with a lone CR in its percent-decoded target, raw in its body or as a `\r` escape in a JSON body records its `SideTokens`, and a case records what it seeds another way, a stored row, listener state or a request it sends itself (`identifierSharedRig.protectTokens`).
+An ordinary, LF or CRLF request records none: its tokens are its own, and `H` logs that accepted value as it logs any other.
+So the scan also reads every line logged after a request's own log slice ends, such as outbox, delivery and settlement work.
+The one access line of a lone-CR probe's own seeding write that names the probe's replier as its caller, the reply family's definition writer's ask, is set aside for that probe's tokens on the stack the write ran on, by its method, path and User-Agent and logged before the probe; any other line holding them, and a CR spelling of them in that line, raw or escaped, still fails (`identifierStderrLeaks`, `TestIdentifierStopScanSetsAsideOnlyTheSeedingWritesLine`).
+Each run keeps every pair it recorded in `private-protected-tokens.json` beside its record, mode `0600`, and the union scans every file of every shard's evidence directory but the `private-` ones for the pairs of every shard, since a shard's `go-test.log` and record are whole only after its run.
+
+Each run writes `manifest.json` holding:
+
+- `mode`, `non_proof_dev_selector`, `base_equals_head_dev_mode`, `w_to_b_compatibility_list`
+
+- `checkout_head`, `head_commit`, `checkout_tree`, `incorporated_main`, `expected_tested_main`, `shard`, `work_dir`, `build_seconds`, `go_test_timeout`, `issuer_sha256`, and `recovery` (`image`, `index_digest`)
+
+- `roles.W`, `roles.B`, `roles.H_or_P`: each with `commit`, `archive_source`, `source_tree` (the git tree of `commit`), `dispatch_sha256`, `listener_sha256`, `cli_sha256`, and `apihost_harness` (`label`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, `go_version_m_revision`)
+
+- `seeding_builds.pre_first_stage_dispatch`: a separately identified fixture seeder with `label`, `commit`, `archive_source`, `source_tree`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, and `go_version_m_revision`
+
+- `seeding_builds.historical_base_dispatch`, `seeding_builds.historical_warning_dispatch`: separate native fixture writers with source/archive/tree, package, executable and `go version -m` identities, plus their native listener and CLI identities.
+
+Each leak finding summary prints only `[case=<id> field=<field> surface=<surface> loc=<path> layer=<layer> side=<left|right> sha256=<digest>]`.
+
+## Difference inventory records
+
+Every `W`-to-`B` comparison is recorded where it runs, whether a core entry or a family calls `compareIdentifierAnswers`, `compareR4WToB` or `compareR4Triple`, and the case it belongs to is the test whose goroutine called a core helper last.
+A comparison on a goroutine no case touched is kept under `unattributed/goroutine-<n>`, never dropped.
+
+Each complete-mode `refusal-build/<id>/<form>` case compares the `W` answer `warning-build` stored for that form (with its paired GET for a `HEAD`) to the `B` answer the case observed (`W`-to-`B`), and, for an ordinary, LF, CRLF or compatibility form, to the `H` answer (`W`-to-`H`), each with both sides' request effects: `H` incorporates `B`'s main, so `W` may differ from either only as the compatibility list and R4 allow.
+Outside collect mode either comparison fails the case on any difference, naming each, and so does a form `warning-build` stored no `W` answer for.
+In collect mode (`IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` set) neither fails the case: the `W`-to-`B` differences are recorded here, and the `W`-to-`H` comparison is kept with every other comparison in the [private answers](#private-answers).
+A declared ID path (the builder's, plus the paths its B-to-H binding declared) binds `W`'s value to the other side's only where each side's database stores the value in the path's source column, a declared timestamp takes a side's value as expected only where its binding set it or that side's database stores it, and a value the reads cannot verify stays a difference.
+The builder's binder runs on `W`'s stack and the other side's, `W` on the left, under a soft handle, and for `W`-to-`H` its `AfterWToHComparison` runs in its place where it has one.
+A value of a row that every case of a stack rewrites, such as the person's `user_agent_pin` or the `delivery_settings` singleton, binds only as the builder's exchange hook read that row on each side's own stack right after that side's own request (the paired GET's, for a `HEAD`): a read when the comparison runs would find a later case's write.
+Compatibility list v1's entries chosen for the case (`identifierRefusalBuildWToBRules`, given `W` and `H` for `W`-to-`H`, since `H` incorporates `B`'s main) apply to both comparisons; `W`-to-`H` also applies the builder's `WToHCompatRules` and the case's R4 permissions, and `W`-to-`B` applies no R4 permission.
+The same case compares the `B` answer to an ordinary, LF, CRLF or compatibility form with the `H` answer (`B`-to-`H`, `identifierRefusalBuildBToH`), each with its own request's effects, under the case's R4 permissions and no compatibility rule, and any difference fails the case in every mode.
+Its binder is the builder's, run on `B`'s stack and `H`'s, `B` on the left, after which each side's own `write_recipients` rows and fixture tokens bind as they do for `W`-to-`B`; a value nothing binds stays a difference.
+In complete mode, each builder finishes its fixture writes before the core quiesces and captures `W`'s, `B`'s or `H`'s actual request; each capture adds a settle and two snapshots of the compared set and the table guard's fingerprints around the request.
+The collection keeps whole added, deleted and changed table rows (both old and new columns), probe-counter deltas, and the newly observed listener, broker, GitHub, blob and NATS calls, agent-stream stop frames and agent-relay frames.
+HTTP records retain method, decoded and escaped path, request URI, raw and decoded query, Host, parsed headers, exact payload and response status.
+NATS records retain the stored message's stream, sequence, time, subject, parsed headers and exact Data.
+Headers are parsed boundary values, not original wire framing.
+An `agent-stream` record retains the subject, parsed headers and exact Data of a frame Dispatch sent on an agent's control subject that the stack's interrupt responders took, before they answered it; an `agent-relay` record retains the session, the event and the exact data of a frame the hook stack's agent view received.
+Nothing Dispatch writes marks a relay frame's delivery: the publish hook answers, and writes its access line, once each process serving the database has handed the frame to every attached view's queue, and the view writes its queue to its socket on a goroutine of its own.
+So each snapshot of a hook stack waits until no frame has reached its agent view for 300 ms, and fails where the view ended without opening again; a window across which the view opened again reads as a changed `agent_relay_views` counter.
+Each such snapshot is also a mark: where more session frames reach the view after it than the processes serving the database logged answered publishes (status 200) since, a frame published before the snapshot arrived after it was read, and the case that took the snapshot fails, naming it, or, once that case has ended, the test that started the stack fails naming the case.
+The settle before a window waits from the lead before the viewer's person's sign-in confirmation lapses until the view's heartbeat has refreshed it, so the refresh's write falls outside the window.
+Each call log's calls pair one to one before they are compared: a notification or an agent-stream frame with the other side's of the same subject, its tokens written through the bound pairs, in order within the subject, and any other call with the call at its place in its log.
+A call the other side's log has no partner for, a call past the other side's last call among them, is a difference of its own, at `effect:<log>-calls-left[<i>]` or `effect:<log>-calls-right[<i>]`.
+Before they pair, the reads a request makes at once are put in an order its producer does not choose (`identifierRouteConcurrentCalls`): a broadcast's registry reads as a set; and an issue comment's write-recipient interests reads, which its answer makes one after another while the mention sender's goroutine reads the mention's target (`GET /v1/roles/` or `/v1/registry/`) and sends to it (`POST /v1/messages/send` or `/v1/messages/publish`), after that goroutine's calls, each sequence in its own order, so only their interleaving is set aside and an extra call or a pair out of the order its code fixes still fails, as does a call of neither goroutine's kinds (`identifierCommentSendsApart`, the same code at `B` and `H`; `W` makes no such read); a message's write sends before it answers, so its reads keep their one order.
+In an R4 window that launched exactly one Dispatch process, counted from the processes' own registration lines (`identifierWindowProcesses`), that process's start rate reading, which it starts on a goroutine of its own as it starts (`startup_github_loops.go`, `runRateReading`), sends its first pass while the pass the window holds makes its GitHub calls: the reading's own calls, each by its method, escaped path and raw query exactly as its start path sends them (`GET /installation/repositories?per_page=1`, `GET /repos/<owner>/<repo>/actions/workflows?per_page=1`, `GET /rate_limit`), form one sequence, which takes each call after those before it, once, and after a call of each shared identity; every other GitHub call but a shared call or a token mint is the pass's; and each sequence compares in its own order, so only their interleaving is set aside and an extra call of either, a call out of its sequence's order, or a call on one of the named paths with another method or query still fails (`identifierStartReadingApart`, the same code at `B` and `H`).
+The reading's installation list and App read (`GET /app/installations?per_page=100&page=1`, `GET /app`) are shared: a pass sends the same calls, its own cold-cache installation list (`delivery/github_prs.go:431`, `cireconcile/apps.go:49`) or App read (`prclose/records.go:214`), which no front tells from the reading's, so those calls leave both sequences and compare as a group of their own, by count and content in their order; the installation's repository list those passes read next (`GET /installation/repositories?per_page=100&page=1`, `delivery/github_prs.go:477`, `cireconcile/apps.go:57`) is the pass's.
+The token mints (`POST /app/installations/<id>/access_tokens`), which either sequence may send, form a group of their own: token minting collapses no concurrent callers, so a side holds at least one mint and at most one for each of its two goroutines that carried an installation token, and none where neither did; mints past the fewer side's count must each be their side's first mint again but for their receipt time and their App JSON Web Token, which must verify under the key of the issuer and key id the side's first mint names and be live across the side's window (`identifierSameMint`), and leave the pairing and the side's request count, and the rest compare by content in their order; the front logs the token each mint's answer carried (`r4ServeGitHubFront`), each call carrying an installation token must carry one a mint of its side answered before it, and the two sides' tokens pair one to one through the calls that carry them (`identifierPairMints`), so a call carrying the other side's token or one no mint answered fails.
+A window that launched no process, or more than one, keeps its GitHub calls in one order, so a periodic reading inside it still fails, beside `r4WindowReachesRateReading`.
+A value binds only through the answer comparison's already verified ID and timestamp bindings, the clock rule, or a recomputation from its own side's inputs, each held to its own side whether or not the two values differ: a keyed write's `request_digest` from the request its side sent, where the two requests differ only by bound pairs; its stored `ETag` from the answer it stored, by the case's `DeriveETag`; a call's `Content-Length` from its own body; `artifact_versions.doc_update_row` from the `xmin` of its side's head `doc_updates` row, read beside the row; `near_copy_checks.build_commit` from its stack's build; `near_copy_checks.read_ms` and `related_checks.keyword_ms`, `meaning_ms` and `total_ms` as whole milliseconds from zero to the length of its own request's operation window, the harness's readings of the clock the Dispatch process reads just before the request and just after its answer, with a null stage time compared exactly; a time inside a Yjs update by the clock rule, as inside a nested JSON text, and an element's `blockId` inside one, a version 4 UUID that pmdoc mints, bound one to one as each side's generated id.
+A notification's `source_event_id` and `trace_id` bind as draws of its envelope only where its `event_id` binds from a delivery row, each has `id.New`'s form and no other call or row of its side holds it, and a blob call's `Amz-Sdk-Invocation-Id` binds one to one per paired operation where it is a UUID under the call's valid signature and only one operation's attempts carry it.
+What a request's own credential writes binds to that side's own credential.
+The one `dpop_proofs` row each side's request inserted pairs with the other side's where their `htu` values are equal once every pair the binder already holds is put for its counterpart, as the raw comparison reads a string carrying bound ids, since an `htu` holds the request's path and the path can carry a generated id of each side's own; an `htu` that differs anywhere outside a bound pair names another request, and no signature pairs a proof.
+The pair's `jti` values, with its `htu` values where they differ, are the row's identity, and its `expires_at` binds as the expiry of that own proof, which the capture holds it to.
+The `agent_tokens` and `agent_read_tokens` rows both sides' requests changed pair by owner and name, as the fixture tokens bind, with their `id`, `prefix` and `token_hash` bound together.
+A token's `last_used_at` binds as each side's own use, unchanged or moved into its own capture window, and a token row whose only change is a `last_used_at` that moved on one side alone leaves the comparison with a binding recorded: Dispatch stamps a use only where the token's earlier last use is null or more than a minute old, so each side's own earlier value decides whether its use must move it, and the capture holds each side to that rule.
+That rule holds only for a request the build authenticated: each request the harness sends that presents a personal or read token carries a User-Agent that no other request to its database carries (named by `nextUserAgent`, or a fixed name sent once to that database), which ties it to exactly one access line that a Dispatch process the harness launched on its database wrote (every launch is recorded, `identifierRecordLaunch`); a line not yet in its process's log is waited for up to the bound within which a sent request's own line is awaited (`identifierAccessLineBound`), and a line still missing then, or a second line, fails the case naming the request; where no tied line names the token's owner, as `caller_kind` `token` with the owner as `caller` or as the `credential` `token:<owner>` a named session kept, the build never resolved the token (an anonymous line, a route it does not mount) and its `last_used_at` must not move (`identifierTokenAuthenticated`, `identifierAccessOf`, `identifierAwaitAccessLines`).
+A token table the token-use rule leaves with no row leaves the comparison too, as a window's end leaves out a table with no changed row, so the other side's window, which changed no row of that table, holds no such table to compare.
+An `events.next_attempt_at` the window wrote as it backed off the event, raising its `attempt_count`, binds on each side as its own write time, which the clock rule holds inside that side's window, plus its build's back-off of the row's own attempt, `retry.Delay`, one second doubled per attempt up to five minutes with no jitter, the same at `W`, `B` and `H` (`identifierOutboxBackoff`).
+A `route_roster.expires_at` the window wrote binds on each side as its own write time plus the TTL its side's settings give (`bindRosterExpiry`): an answered row's own `sent_at`, which must lie in the window, plus `DISPATCH_TEST_ROUTE_ROSTER_TTL`, or the build's 5 s where the settings name none, exactly; a silence's write time, which the row does not keep and which must lie in the window, plus the fixed 5 s silence TTL.
+A listing of a workflow's runs binds the `created=<since>..<until>` range its query, raw query and request URI carry to each side's own code (`bindRunsListing`): `until` is the clock, cut to the second, in the window and no later than the time the side's GitHub front received the call (`received_at`, which the front keeps and the clock rule binds), and `since` is `until` less 72 days for a sweep, `until` less 7 days for the watermark's floor, or, for a process's first recent listing, the pass's start less the period and an hour, that start in the window and no later than `until`; both sides' ranges must be of one form, and every other byte compares exactly.
+Each rule reads the settings each side's stack ran with, which its case records on the window (`Settings`, `r4PreparedWindowSettings`), and binds only where both windows carry them.
+A `people` row whose change on its side holds a sign-in refresh that passed that side's check (`identifierSignInRefreshesOf`, carried on the delta) is compared without its `refresh_token` and `confirmed_at`, and so is the other side's row of the same person where it leaves the two unchanged: Dispatch refreshes a person's confirmation on a cookie request once that side's own `confirmed_at`, set by its own stack's sign-in and refreshes, is an hour old on its own database's clock (`identity.Membership.Confirm`), so each side refreshes at times of its own.
+Every other column of such a row stays compared, and a row whose change is then nothing leaves the comparison with a binding recorded (`leaveOutSignInRefreshes`).
+An `events.owed_seq` a window wrote is judged on its own side and then left out of the cross-side comparison (`judgeOwedSeqs`): the outbox's batch record writes the owner's `last_seq` that the batch read, only while the event is unpublished and under the outbox's hold (`outbox/publisher.go`, the same statement at `W`, `B` and `H`), so the value follows when the batch ran; on each side it must be null, or lie between the event's own `seq`, which its append writes as its owner's `last_seq` (`events/broker.go`), and its owner's `last_seq` after the window (`OwnerSeqs`, carried on the delta), and a value outside them fails though the sides agree.
+The owner's `last_seq` after the window is the after snapshot's row of the owner, or, for an artifact or a project whose table the snapshot reads no rows of, the `artifacts.last_seq` or `projects.last_seq` the capture reads by the owner's key beside its rows (`identifierReadOwnerSeqs`); a value whose owner's `last_seq` the capture does not hold fails.
+Every other column of such a row stays compared, a row whose change is then nothing leaves the comparison with a binding recorded, and only an event that names no owner, which has no bounds, is compared whole.
+It adds no R4 permission to the request effects and no effect exemption, and every other value difference stays a difference.
+A counter column, which its writer moves by an amount from the value it finds (`identifierCounterColumns`: `search_coverage_counts.items`, `search_term_totals.items`, `search_term_stats.ndoc`, `projects.next_number`, `comment_watermarks.seq`, `user_threads.version`, and `embeddings.attempt_count` and `confirmed_failures`), compares by its change in the window, an added row counting from zero; the row's other columns compare by value after the window, and its image before the window, each side's own history, is not compared.
+A transaction id or snapshot (`identifierXidColumns`: the `xid` of `question_document_revisions`, `question_owner_revisions`, `question_project_revisions`, `question_version_revisions` and `search_term_queue`, and `search_term_totals.snapshot`) is not compared across sides: each capture reads `pg_current_snapshot()` as its snapshot begins and as it ends, and a value the window wrote must be a transaction that started after its side's before snapshot and committed by its after snapshot, a value the request found one committed before the window.
+`search_coverage_issues.inputs` binds by its parts: the issue's `created_at`, written as seconds since the epoch, is a time and binds by the clock rule; the embedding's and the spec version's `xmin` bind by that transaction rule; their ids are equal or bound; the content hash and the title are equal.
+A row of a table with no primary key is keyed by the SHA-256 of its decoded columns, which the comparison recomputes from each side's row, failing a key that is not its row's; such rows pair one to one by their columns once each side's own transaction values are set aside, so two rows of one side that differ only by such a value tie, and a tie or a row that matches none fails; each sequence or id number such a row holds, as `comment_list_marks.seq`, binds pairwise as a keyed row's key does.
+A column holding the build that wrote its row (`near_copy_checks.build_commit`, `issue_facts_computed.computed_build`) is never compared across sides: on each side it must be the commit that side's `/healthz` reports, and that commit must be the one the harness built for the side (`BuiltCommit`).
+A `search_text_versions_spec` row's `fill_token` must be its own side's `search_text_versions_fill.token`, read by the snapshot that read the row; it is not compared across sides, and spec rows pair by their other columns.
+A `legion_event_cursors.read_holder` and its `read_holds` are each side's own: no holder with 0, or a hand-back the side's own Dispatch log names for the row's project as the intake's held line (`streamSeq` and `handBack`), before the window for the image before it and inside the window for a holder the window wrote; a row holds a read on both sides or on neither.
+Table storage is compared through row columns, not digest equality.
+Stored `request_keys.response` and JSON payloads retain exact raw bytes beside their semantic JSON view.
+The raw comparison permits only canonical scalar substitutions explained by already verified ID and timestamp bindings; whitespace, escape spelling, object ordering and trailing bytes otherwise remain exact.
+A JSON text a string carries at a location an R4 permission names is held to that permission alone, as every other permitted value is (`nestedJSON`).
+Private `private-request-effects-<case-hash>-<comparison>.json` files retain the paired compact effects and binding audit with mode `0600`.
+They can contain synthetic credentials and fixture values; only protected digests and classes appear in public records.
+Logs and uncollected dimensions remain in `uncompared_areas`.
+Missing probes, partial body reads, query decoding failures and notification-read failures remain explicitly unexamined.
+If collection cannot quiesce, read a snapshot or derive a delta, effects stay unexamined rather than equal: the case lists the side (the comparison's role, `W`, `B` or `H`), stage and error SHA-256 in `unexamined_areas`.
+A failed collection (a capture stage, an outbound body or query read, or the private effects write) is also a difference of its own, `kind=unexamined-effect` at `effect:<area>`, naming its side and stage, so it fails the case outside collect mode and is recorded in collect mode; a dimension the harness never collects (`not-collected`) stays an uncompared area alone.
+Full snapshots and their probe closures live for one request only; `W` retains only its compact request delta until the form's `refusal-build` case has made its `W`-to-`B` and `W`-to-`H` comparisons, then releases it.
+The process holds the real `block-index` duty lease with its other idle-duty leases, waiting out any active pass before fixture writes: the periodic object-node fill must not materialize older fixtures' graph nodes and tuples inside a later request's effect window.
+No table, row or column is excluded.
+The table guard holds each capture window as it holds every other ([Storage a case compares](#storage-a-case-compares)): a table outside the compared set that changed in the window fails the case, and is recorded with the comparator `table-guard`.
+An uncompared area is never evidence of no difference, even when the answers compare equal and the case has no difference records.
+`warning-build` runs `W` alone, so its cases are listed as not compared and point at the `refusal-build` case of the same form.
+
+- `differences.jsonl` holds one record per unexplained difference: `case_id`, `mode`, `compat_list`, `comparison` (its number within the case), `comparator` (`answers`, `r4-observations` or `table-guard`), `area` (`status`, `header`, `body`, `table`, `log`, `storage`, `effect`, `answer`, `paired-get`), `kind`, `location` and `location_group`, a fixed `detail`, `left` (`W`) and `right` (`B`), and `message_sha256`.
+  Each side gives `observed`, `present`, `type` and a `class`: `absent`, `literal` (an exact value such as `[]`, `null`, a count, an error code, an enum word, an event name, or a header token list, printed in `literal`), `generated` (a bound ID, timestamp, digest or ETag), `fixture-bound` (a lone-CR slot or a registered fixture value), `text`, or `structure`.
+  A side that is not `literal` prints only its `length`, a 16-hex `sha256` and, for an object with plain member names, its `keys`.
+  A location keeps schema words, replaces each row key and each segment that is not a plain schema word by `#<sha256 prefix>`, and its `location_group` also folds array indexes, so records of many cases group.
+  A compatibility-list rule that did not hold is recorded as `kind=compat-rule` naming its entry (such as `WB-4`), and any other difference no check describes structurally as `kind=unclassified`, each with its location and message digest only.
+  A table guard finding has `mode` `before-after`, `comparison` 0, `area` `storage`, `kind` `unlisted-table` and `location` `storage:<table>`, and its `left` and `right` are the table's rows before and after the window (roles `before` and `after`, `absent` for a table created or dropped in it); it counts among its case's and the summary's `unexplained_differences`.
+
+- `cases.jsonl` holds one record per case: `compared` (with `w_to_b_comparisons` and `unexplained_differences`) or `not-compared` with a `reason`: `not-built-at-head`, `unreachable-entry`, `did-not-run`, `ran-only-in-warning-build` (a `warning-build` form no `refusal-build` case ran), `w-answer-not-observed` (a `refusal-build` case whose form `warning-build` stored no answer for), `no-b-in-mode` (production, which compares `W` with `P` and runs no `B`), `ended-by-start-failure`, `ended-by-migration-failure`, `ended-by-sign-in-failure`, `ended-by-harness-failure` (with the last step), `skipped`, or `no-w-to-b-comparison-in-case` (with why, such as `warning-build` cases that run `W` alone).
+  A test whose subtests are cases is not listed itself.
+  A `compared` case also lists its sorted `uncompared_areas`: the union of the areas skipped by any of its W-to-B comparisons.
+  Areas include `status`, `headers`, `body`, `storage`, `tables`, `logs`, `probes`, `effects` and explicit missing dimensions such as `listener.payload`, `nats.data` or `agent-stream.data`.
+  An answer comparator without request-effect observations cannot compare tables, logs, or probes; an R4 comparator can, but reports each area missing observations on either side.
+  A nil storage/effect snapshot or table/log/probe map means unobserved; an explicitly supplied empty map means an observed empty set.
+  A later complete comparison does not erase an earlier comparison's skipped areas, and a case that compared every area has no `uncompared_areas` field.
+
+- `summary.json`, written after every subtest and cleanup ends, holds the run's mode and commits, the comparison, difference and case counts, the not-compared counts by reason, every difference group with its count, case count and first 50 case IDs, and the SHA-256 of both JSONL files.
+  It also counts `cases_with_uncompared_areas`, `cases_by_uncompared_area` (each case once per area), and `comparisons_by_uncompared_area` (each comparison once per area); the wrapper prints these counts.
+  A run stopped before its last cleanup has no summary; both JSONL files keep every record written before the stop.
+
+No record prints a compared value other than an exact literal, and the comparator self-test (`TestIdentifierComparisonsRejectUnexplainedValues/difference-inventory-records-without-protected-values`) runs the layered scanner over every record file.
+
+## Private answers
+
+`IDENTIFIER_REFUSALS_PRIVATE_ANSWERS=<absolute dir>` keeps every comparison's answers byte for byte, in every mode, apart from the difference inventory, whose records keep digests alone and whose switch turns on collection.
+The wrapper sets it to `<IDENTIFIER_REFUSALS_EVIDENCE_DIR>/private-answers` whenever the evidence directory is set, and complete mode refuses to run without one.
+Each comparison `compareIdentifierAnswers`, `compareR4WToB`, `compareR4BToH` or `compareR4Triple` makes writes `private-answers-<sha256(case id)[:16]>-<mode>-<n>.json`, mode `0600`, where `<mode>` is `w-to-b`, `b-to-h` or `w-to-h` and `<n>` counts the case's comparisons of that mode.
+The case is the one the difference inventory attributes the comparison to, so a `w-to-b` file's `case_id` and `comparison` are those of its `differences.jsonl` records and of its `private-request-effects-<case-hash>-<n>.json` file.
+A file holds `case_id`, `mode`, `comparison`, `comparator` (`answers` or `r4-observations`), and for `left` and `right` the side's `role` and its `answers` by name (`answer`, or each R4 answer's own name): `method`, `status`, every header with each name's values in order, `transfer_encoding`, the `body` bytes in base64, so a lone CR, a line feed and a byte that is not UTF-8 survive, `window`, `build_commit`, the request the side sent (`sent`) where the harness kept it, a `HEAD`'s `paired_get` in the same form, and where the answer carries request effects (an R4 window's included), its `calls` by call log as captured, each byte member (a payload's `raw`, `raw_query`, `request_uri`) in base64.
+A comparison whose answers the store cannot write differs (`kind=private-answers`), so a run never lacks the record of a comparison it made.
+The files hold fixture values and synthetic credentials, and stay in the evidence directory, never in a public record.
+Each `W` stack's stop keeps the whole stderr of each of its processes, a relaunch's replaced ones and the legacy `W` seeding's among them, in `private-stderr-<role>-<n>.log`, mode `0600`, so a registry row a later window prunes names the process that registered it.
+`TestIdentifierComparisonsRejectUnexplainedValues/difference-inventory-records-without-protected-values/private-answers-keep-every-comparison's-answers-byte-for-byte` and `.../private-store-keeps-each-w-process's-whole-stderr` read them back.
+
+## Recovery exercise
+
+`dispatch-identifier-refusals-recovery.sh` runs from a checkout of the reviewed head `H` once `H` is pushed.
+Its harness fetches `H` and the warning release `W` (`6cece6d2631cdcae657df24b08c873a9acc6e08d`) by commit from GitHub, builds each one's `cmd/dispatch`, and records each binary's `go version -m` and SHA-256.
+It never builds, copies or extracts the recovery image's executable.
+
+The Job's one pod holds four containers on one loopback network:
+
+- `postgres`: the pinned `pgvector-textsearch` image, started with the command line that `.github/scripts/postgres-service-settings.sh --command` prints, as every CI Postgres service is.
+
+- `recovery-dispatch`: the recovery image with its own user and environment.
+  Its command waits for the harness, then runs `envoy-dispatch versions` and `envoy-dispatch` against the isolated database, with header identity, NATS disabled and no `DISPATCH_TEST_*` setting.
+
+- `harness`: the pinned Bun image with the Go toolchain, which runs the test.
+
+- `go-toolchain`: copies the pinned Go toolchain for the harness.
+
+The test seeds one isolated database (`storetest.Empty`), which it drops at its end:
+
+- `W` writes legacy keys: an object answer (an issue create whose label holds a lone CR, which `W` accepts and stores), a 204, an array, two recovery keys (an upload whose name holds a lone CR, and a comment), a re-read and an abandoned status change.
+
+- `H` migrates the same database, and the test asserts that every `W` request key row and stored identifier is unchanged.
+  `H` then writes object, 204 and array keys under each `Prefer` setting, recovery, re-read and finished status-change keys, and an abandoned status change.
+  Current `H` stores bare 204 and array answers, with recipient metadata in the private space-bearing stored-successor header, rather than a canonical public envelope.
+  Preferred responses are negotiated from that stored value.
+  The wire-answer migration repairs older canonical rows; that independent migration is not an identifier or R4 exception.
+  Each first object answer of `H`, and of the image, holds exactly the members its stored rows give it: an issue create's answer also holds `needs` and `rank_revision` (the issue's delivery-rank revision, 0 for an issue with no revision row), which `W`'s does not.
+  The finished status change's table guard spans the request and the settle after it, and leaves out, beside the tables the case compares, those an accepted status change writes (`recoveryStatusChangeWrites`): its route's, and those of the system comments it leaves, their references, nodes and tuples included.
+
+- Before `H` stops, and before every window of `H` and of the image opens (`recoveryOpenWindow`), the test waits, up to 155 s, until no loop that runs under no lease the test holds owes work a later pass of it would take up (`recoveryOwedWork`): no document edit notice due, no event past the suggestion outcome cursor and no suggestion not swept, no registry row that the prune would delete within a minute, no meaning-vector owner repair queued, no comment or message delivery attempt still pending, no event, observation or delivery change past the Legion facts cursors, no BM25 counts fill still to finish (`search_items_bm25_fill.done`), and no row of `doc_compaction_owed`, `reference_excerpt_owed`, `reference_excerpt_backoff`, the `refs_*_forms_owed` queues or `delivery_changes_pending`.
+  The bound covers an edit notice's 30 s quiet and the suggestion outcome sweep, which judges an event or a suggestion only once it is a minute old, in passes at least a minute apart; a timeout names each work and how many rows it still owes, and fails the window before its request.
+  So no such pass can write inside a window, or at the image's startup, for work an earlier request left.
+  Before `H` stops, its background passes then settle.
+  Once `H` has stopped, the test waits, up to 20 s, until no registry row is live (a heartbeat within 15 s, `processes.LiveWindow`), naming each row still live on a timeout: the rows of the processes the seeds kill stay, and a live row of another build would make the image's Legion facts pass stamp a roll.
+  It then reads every table of schema `public` in one read-only repeatable-read transaction: every row, in primary key order, with a value over 4096 bytes kept as its digest, and the schema (each column's type, not null, default, identity and generation, and each constraint, index and trigger), with the database's `now()`.
+
+- The recovery container runs `versions` once against that database; it reads `schema_migrations` and migrates nothing.
+  A nonzero exit, or a `/healthz` commit other than `--recovery-commit`, fails the run.
+  The migrations of `9c05e99992787fef07b1fbe4fa7ebc3bdd2ec948` are `H`'s, file for file, so that image's server finds each one applied at boot and applies none.
+
+- Once the image serves and its first background passes have settled, before the first recovery request, the test reads every table again (`recoveryJudgeStartup`).
+  Every table must keep its schema exactly: no column, constraint, index or trigger added, removed or redefined.
+  Every table must keep its rows but for what the image's boot code writes whatever the database holds (`recoveryStartupAllowances`): its `schema_migrations` rows, its own registry rows and the prune of registry rows whose heartbeat is over ten minutes old, the keyword fill's hold, passes of leases the test does not hold, its display tree build, dashboard build and build announcement, the stamps of its Legion facts pass, and the keyword fill's cursor row.
+  Of `issue_facts_cursor`, only each row's `updated_at` and the `at` of `legion_observations_ahead` may move, forward and to a time between the two readings; no position and no other `at` may.
+  Of `search_text_versions_fill`, only `holder` may change, to the holder of the keyword fill's hold, `reach` may move forward to no later than a second before the second reading, and `updated_at` forward to a time between the readings; `event_id`, `event_at`, `rules` and `token` may not.
+  Each other table, each table the exercise compares among them, must keep every row.
+  `schema_migrations` must gain exactly the migrations the reviewed expectation of `--recovery-commit` names (`recoveryStartupExpectations`), none for `9c05e99992787fef07b1fbe4fa7ebc3bdd2ec948`, and a commit that no expectation names fails.
+  A difference fails the run, naming the table and the first refused row by its key's values, hashed where they are text, and the columns that changed.
+  A table the image's startup creates fails it but for the tables its expectation's migrations create, none for that commit, and a meaning vector partition that the image makes for a project that lacks one, which are recorded and not compared.
+
+The `W` and `H` processes whose answers the image replays run without `DISPATCH_TEST_HOOKS`.
+Only the second process that each abandoned status change starts, and kills after its first step, runs with it, because only then does `writeIssue` name the transaction that the seed waits to see queued behind its row lock.
+
+Against the recovery image the test asserts:
+
+- Each replay of each `W` and `H` key, with no `Prefer`, with `return=minimal` and with the recipients preference, so with a preference change on retry: exact status, headers and body bytes, trailing newline included.
+  It compares against the stored answer, or against `H`'s own replay for the routes that rebuild their answer from the resource (the comment, the re-read and the finished status change).
+  Date presence and buffered HTTP/1.1 Content-Length or chunked transfer encoding are checked independently from the expected body, not copied from the observed answer.
+
+- Each replay writes nothing: the `captureEffectSnapshot` row digests of its default tables and of `artifacts`, `artifact_versions`, `comments`, `asks`, `ask_followers` and `architecture_sources` are equal before and after it, and no other table of schema `public` changes (the table guard, [Storage a case compares](#storage-a-case-compares)).
+
+- Fresh object, 204 and array writes are each written once and replayed under every preference.
+
+- Each abandoned status change resumes once, preserving existing step rows and key identity while adding exactly one attempt and one step.
+  The full ordered changed entries, issue snapshots, moved values and recipient event values follow the pre-call sequence and independently read source events.
+  Exactly two linked system comments and the expected ordered events are added, and later replays add none.
+  Its table guard is the finished status change's.
+
+- A fresh lone-CR label write is accepted and stored byte for byte, with one warning in the recovery log that does not hold the value.
+
+- Historical identity: each request key row that the exercise does not resume, and each stored lone-CR identifier, is byte for byte what it was after `H`, and reads return the exact spellings.
+
+- Negative controls reject changed or missing Date, length and transfer encoding, dropped bytes, leaked private headers, absent or non-null envelope values, unknown members, changed recipient and status-entry values, missing evidence, duplicate effects and a nonzero versions exit.
+  The startup check's controls reject a changed, added or deleted row, an added or redefined column, an added trigger, a dropped table, the BM25 count trigger, the referential trigger of `search_items_bm25_counts` or the nullable `success_held_until` column added at the startup, and a migration more than the expectation's or one recorded before gone.
+  They reject a moved Legion facts position, roll moment or events `at`, an observations-ahead `at` moved backward or past the second reading, a stamp before the first reading, a keyword fill `event_id`, `event_at`, `rules` or `token` changed, a `reach` within a second of the second reading or moved backward, a `holder` other than the fill hold's, and any change to `suggestion_outcome_cursor` or `write_suggestions`.
+  The waits' controls name each work that still owes rows, with how many, and each registry row still live, and name nothing for a drained database or for a row that last beat 15 s ago.
+  A window opened with a suggestion still owed is refused naming it, before its capture and its request, and opens once the suggestion is swept.
+
+- After the exercise, `search_items_bm25_counts` holds no row, so the count triggers wrote nothing; the report keeps the longest `search_items` text, in bytes, before the image starts and after the exercise.
+
+The test holds the idle-duty leases (`identifierIdleDuties`, through `holdIdleDuties`) for the whole run, so `W`, `H` and the recovery image skip those background passes.
+Before each effect snapshot it gives every project its meaning vector partition, where the database has `meaning_vectors`, and waits for live-document settlements to finish (`quiesce`).
+Other background writers are not held: the leased fills, the parent-status fix, window reconcile, the merge window, the request key sweep, and any duty a later recovery image adds.
+A write by one of them inside a snapshot window fails the run; it cannot pass one.
+
+### Image identity
+
+`--recovery-image` names the platform manifest that the pod pulls by digest.
+`--image-evidence` is the signature and provenance record of the selected image: a JSON object whose `image`, `platform_digest`, `index_digest` (`""` without an index), `source_commit` and `role` equal the run's inputs.
+For `--role recovery` it holds non-empty `signature` and `provenance` records, and for `--role rehearsal` a non-empty `rehearsal_source` record.
+The launcher binds that record to the run and uploads it; it does not verify the signature itself.
+With `--recovery-index-digest`, `--index-manifest` names the signed index's bytes: the launcher refuses bytes whose SHA-256 is not that digest, and an index whose one `linux/amd64` member is not the platform digest.
+Once the recovery container runs, the launcher reads its `imageID` on the worker and refuses the run unless that digest is the platform digest or the verified index digest.
+
+### Evidence and verdict
+
+The harness uploads `<--out>/<run>/evidence.tar.gz`.
+It holds the inputs, image record and index membership, source archive digests, both builds' `go version -m`, versions output, process logs and `go test -v` output.
+`recovery-raw-exchanges.json` retains original `W`/`H` requests and responses, dynamic `H` references, recovery answers and final historical GETs, with exact body bytes, transfer encoding and operation windows.
+`recovery-request-keys.json` includes complete key rows, digests, leases and step rows.
+`recovery-state-index.jsonl` binds each full before/after row snapshot to its file digest; `recovery-exercise-report.json` binds the asserted records to the raw exchanges.
+`recovery-startup-state.json` keeps both readings around the image's startup, its expectation, the migrations it applied, the tables only its schema holds and each change found; the report binds its digest.
+The launcher uploads `<--out>/<run>/submitter.tar.gz`: the Job, the pod status with the running `imageID`, the followed harness log and the Job's final conditions.
+It follows the harness log again from the last line's timestamp when the stream ends while the harness still runs, and keeps its record in its scratch directory, naming that directory, when the upload fails.
+Neither upload replaces an object.
+The run passes only when both `TestIdentifierRefusalsRecoveryLive` and the no-live-input `TestIdentifierRecoveryOraclesRejectCorruption` print `--- PASS` with no `FAIL` or `SKIP`, all 79 original recovery-record bindings, full state evidence and the startup state validate, the Job completes, the running image is bound, and both uploads succeed.
+Its last line comes from [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
+With `--role rehearsal`, every line and both archives carry `recovery route rehearsed, not actual future image proved`, and the test labels its target `rehearsal`, never `W`, `R` or `T`.
+
+### Running it
+
+In a Legion issue pod, pass neither kubeconfig: the pod's `kubectl` sends the Job calls to the MultiKueue manager and the pod calls to the worker that runs the Job.
+Elsewhere, `--kubeconfig` names the manager and `--worker-kubeconfig` the worker.
+
+```sh
+bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
+  --recovery-image <repository>@sha256:<platform digest> --recovery-commit <R commit> \
+  --image-evidence <image-evidence.json> \
+  --recovery-index-digest sha256:<index digest> --index-manifest <index.json> \
+  --head-commit <pushed head> --namespace builds-linux \
+  --node-selector <class key>=<build class> \
+  --label <session label>=<session id> --annotation <session title annotation>=<title> \
+  --out gs://<bucket>/<output prefix> --dry-run
+```
+
+The same command without `--dry-run` submits the run.

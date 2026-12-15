@@ -71,6 +71,9 @@ The three share one module, which pins their dependency versions, and one image;
   CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
+- A lone carriage return (one no line feed follows) has one rule, in `internal/lonecr`, which the listener and Dispatch share and which imports only the standard library: a refusal, a diagnostic or a log shows an identifier that holds one as fixed words, display text turns it into a line feed and leaves CRLF pairs, and typed values, lookup keys and stored rows stay exact.
+  Dispatch refuses one in an exact lookup identifier that a write names; a read keeps its answer.
+
 ## Decisions
 
 - Envoy holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.
@@ -96,6 +99,6 @@ The three share one module, which pins their dependency versions, and one image;
 
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
-- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the MCP bridge and the contracts.
+- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `mcp-bridge.md`, `contracts.md` and `lone-cr-diagnostics.md` describe the listener, the MCP bridge, the contracts and the lone-carriage-return display rule.
 
 - `dispatch-server.md`: the Dispatch server; each note whose `parent` chain leads to it describes one part of the server.

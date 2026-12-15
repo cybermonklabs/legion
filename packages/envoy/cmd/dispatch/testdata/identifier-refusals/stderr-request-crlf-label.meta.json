@@ -1,0 +1,70 @@
+{
+  "body": {
+    "file": "stderr-request-crlf-label.body",
+    "sha256": "e957b19b2ddfe854cf0d27e6b10be74be3a723c071160ab0bcf87b974082ceb7"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
+  "fixture": "stderr-request-crlf-label",
+  "headers": {
+    "file": "stderr-request-crlf-label.headers",
+    "sha256": "20ca613f3996ebd6bce7bb3d22d6c095b09e570176106476d58d761387b3e0bc"
+  },
+  "purpose": "the request whose stderr lines crlf-label.stderr holds",
+  "request": {
+    "bytes": 144,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stderr-request-crlf-label.request",
+    "idempotency_key": false,
+    "method": "POST",
+    "path": "/api/v1/issues",
+    "sha256": "6b5bc9e17c1e6e99caaeeddf01e07823de2d25580b9c7ffe0e4370a38354de28",
+    "user_agent": true
+  },
+  "seconds": 0.272368887,
+  "shape": {
+    "members": {
+      "advances": "array",
+      "advances_revision": "number",
+      "advice": "object",
+      "assignee": "string",
+      "blocked_by": "array",
+      "claim": "null",
+      "closed_at": "null",
+      "components": "object",
+      "created_at": "string",
+      "created_by": "object",
+      "decisions_artifact_id": "string",
+      "due_date": "null",
+      "external_links": "array",
+      "key": "string",
+      "labels": "array",
+      "last_seq": "number",
+      "number": "number",
+      "parent": "null",
+      "plan_artifact_id": "string",
+      "primary_artifact_id": "string",
+      "priority": "null",
+      "priority_from": "null",
+      "project": "string",
+      "rank": "string",
+      "repo": "null",
+      "resolved_priority": "null",
+      "resolved_repo": "null",
+      "route": "null",
+      "status": "string",
+      "title": "string",
+      "updated_at": "string",
+      "verification_artifact_id": "string"
+    },
+    "status": 201
+  },
+  "status": 201,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_USER_AGENT": "l3242-capture-crlf-label-ec7598a1636c"
+  },
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

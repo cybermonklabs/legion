@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T11-r1-name-backslash-lone-cr.body",
+    "sha256": "886d071945eea04df28274fa0c3b1049cded70ae1846b2e7a9519accfcfccf9d"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_ROLE_NAME",
+  "fixture": "replayed-refusal-T11-r1-name-backslash-lone-cr",
+  "form": "a literal backslash then a lone CR inside the value, which %q writes as \\\\\\r",
+  "headers": {
+    "file": "replayed-refusal-T11-r1-name-backslash-lone-cr.headers",
+    "sha256": "c33ef11982b0f6c24c846bc546e85485117d4a362be637a3bb0ece50484ee35a"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T11-r1-name-backslash-lone-cr",
+  "request": {
+    "bytes": 540,
+    "content_type": "multipart/form-data; boundary=dd0874d08afa2f3a9b206851531023b31a7b341043dae586adf895101d59",
+    "credential": "person",
+    "file": "requests/stored-refusal-T11-r1-name-backslash-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KABZ-1/artifacts",
+    "sha256": "7d8661399564a2f7076b3bb54aff2742b9684ae1a4b55a664c1a98e0e2be088c",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/artifacts (multipart)",
+  "seconds": 0.05279162,
+  "shape": {
+    "code": "ARTIFACT_ROLE_NAME",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%q (request name of a picture whose slug is plan-md)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t11-51-245768384efb"
+  },
+  "template": "T11",
+  "variant": "r1-name-backslash-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

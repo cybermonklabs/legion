@@ -1,0 +1,33 @@
+{
+  "body": {
+    "file": "stderr-request-lone-cr-follower-path.body",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "content_type": "",
+  "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
+  "fixture": "stderr-request-lone-cr-follower-path",
+  "headers": {
+    "file": "stderr-request-lone-cr-follower-path.headers",
+    "sha256": "11bd7efdfe60a6bc8544471d29667d02dc5b2cf6d027a93cf4c3306e3415bd19"
+  },
+  "purpose": "the request whose stderr lines lone-cr-follower-path.stderr holds",
+  "request": {
+    "content_type": "",
+    "credential": "person",
+    "idempotency_key": false,
+    "method": "PUT",
+    "path": "/api/v1/asks/12d0568f-b79f-44f3-a081-7bad2289c53e/followers/session%0Dfollower",
+    "user_agent": true
+  },
+  "seconds": 0.045785053,
+  "shape": {
+    "status": 204
+  },
+  "status": 204,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_USER_AGENT": "l3242-capture-lone-cr-follower-path-67e1a9124696"
+  },
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

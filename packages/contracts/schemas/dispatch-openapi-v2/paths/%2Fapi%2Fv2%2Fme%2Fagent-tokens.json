@@ -179,6 +179,7 @@
     ],
     "x-refusal-codes": {
       "ACTOR_SESSION_MISMATCH": 403,
+      "ACT_SESSION_INPUT": 400,
       "AGENT_TOKEN_INPUT": 400,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,

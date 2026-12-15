@@ -1,0 +1,45 @@
+{
+  "body": {
+    "file": "refusal-v1-interior-lone-cr.body",
+    "sha256": "9847cc3e5832cea704a44512f47a8e7688e50e8fe88ad3aa335e9d2f4fa2f6ab"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
+  "expected_code": "RESULT_INPUT",
+  "fixture": "refusal-v1-interior-lone-cr",
+  "form": "a lone CR inside the reference",
+  "headers": {
+    "file": "refusal-v1-interior-lone-cr.headers",
+    "sha256": "ef97b73f3562281ac3a1a00b3429e5265a2c3cd19212cb17adf1ca57cd1c2051"
+  },
+  "request": {
+    "bytes": 267,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/refusal-v1-interior-lone-cr.request",
+    "idempotency_key": false,
+    "method": "POST",
+    "path": "/api/v1/issues/KAAB-1/results",
+    "sha256": "e4dc759a4f5072f34c7374c15d32ee4517c5ab0f82c7f416d61ae86a2b62062a",
+    "user_agent": false
+  },
+  "route": "POST /api/v1/issues/{key}/results",
+  "seconds": 0.042984417,
+  "shape": {
+    "code": "RESULT_INPUT",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)"
+  },
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

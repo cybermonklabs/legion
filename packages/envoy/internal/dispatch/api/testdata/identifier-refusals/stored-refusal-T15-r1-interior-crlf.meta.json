@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T15-r1-interior-crlf.body",
+    "sha256": "29d5da7be445df08ff5d1a23f2fc79311b40ce63319d65b802e9fc5d07de5298"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "RESULT_INPUT",
+  "fixture": "stored-refusal-T15-r1-interior-crlf",
+  "form": "a CR LF inside the reference",
+  "headers": {
+    "file": "stored-refusal-T15-r1-interior-crlf.headers",
+    "sha256": "f35b4abd8ff6c0f0adda71bb6672cd9b1374c508be953352643ae65a332517c9"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T15-r1-interior-crlf",
+  "request": {
+    "bytes": 269,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T15-r1-interior-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/CAPA-1/results",
+    "sha256": "26a7686b1e018342f1b37130435f4b7f5b05bd508e31e12f2593138df7e63a5d",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/results",
+  "seconds": 0.04196438,
+  "shape": {
+    "code": "RESULT_INPUT",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "screenshot %q (slot 1, request)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t15-3-0aef3d662b4b"
+  },
+  "template": "T15",
+  "variant": "r1-interior-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

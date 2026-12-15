@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T7-r1-name-backslash-lone-cr.body",
+    "sha256": "4bc17002fe7ef864879013bc5049aa9704d9d884c0cb80614302ef81fa1a46ff"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "DECISIONS_ARE_NODES",
+  "fixture": "stored-refusal-T7-r1-name-backslash-lone-cr",
+  "form": "a literal backslash then a lone CR inside the value, which %q writes as \\\\\\r",
+  "headers": {
+    "file": "stored-refusal-T7-r1-name-backslash-lone-cr.headers",
+    "sha256": "0e0c644331abe0619b636e5e5180359c0635dc2fd4f51f9d11cb8bf1edd17c30"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T7-r1-name-backslash-lone-cr",
+  "request": {
+    "bytes": 112,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T7-r1-name-backslash-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KABX-1/artifacts",
+    "sha256": "62464d5cbde540e95c36c9052ff6e35f5d3ffdcf7783ef36844e74e306ca35a1",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.059353219,
+  "shape": {
+    "code": "DECISIONS_ARE_NODES",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 1 %q (request name whose slug is decisions-md)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t7-49-a09ed8fec2bb"
+  },
+  "template": "T7",
+  "variant": "r1-name-backslash-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

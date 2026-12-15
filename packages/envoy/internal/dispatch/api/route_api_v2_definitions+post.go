@@ -59,7 +59,8 @@ var _ = declareRow(func(s *server) routeRow {
 		// committed and the key kept no success - its answer lost, or a 5xx after the commit -
 		// when it is answered the definition the key's recovery point names, read now
 		// (replayDefinition), at both /api/v1 and /api/v2.
-		Replay: replayKeptOrRecovered(s, s.replayDefinition),
+		Replay:  replayKeptOrRecovered(s, s.replayDefinition),
+		LoneCRs: loneCRActQueryRule,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, defineModelRefusal,
 			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal, documentDeletedRefusal,

@@ -1,0 +1,7247 @@
+//go:build e2e
+
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+const (
+	idRefModeEnv               = "IDENTIFIER_REFUSALS_E2E_MODE"
+	idRefDispatchBinEnv        = "IDENTIFIER_REFUSALS_E2E_DISPATCH_BIN"
+	idRefDispatchCommitEnv     = "IDENTIFIER_REFUSALS_E2E_DISPATCH_COMMIT"
+	idRefDispatchCLIEnv        = "IDENTIFIER_REFUSALS_E2E_DISPATCH_CLI"
+	idRefBaseBinEnv            = "IDENTIFIER_REFUSALS_E2E_BASE_BIN"
+	idRefBaseCommitEnv         = "IDENTIFIER_REFUSALS_E2E_BASE_COMMIT"
+	idRefBaseCLIEnv            = "IDENTIFIER_REFUSALS_E2E_BASE_CLI"
+	idRefWarningBinEnv         = "IDENTIFIER_REFUSALS_E2E_WARNING_BIN"
+	idRefWarningCommitEnv      = "IDENTIFIER_REFUSALS_E2E_WARNING_COMMIT"
+	idRefWarningCLIEnv         = "IDENTIFIER_REFUSALS_E2E_WARNING_CLI"
+	idRefListenerBinEnv        = "IDENTIFIER_REFUSALS_E2E_LISTENER_BIN"
+	idRefBaseListenerBinEnv    = "IDENTIFIER_REFUSALS_E2E_BASE_LISTENER_BIN"
+	idRefWarningListenerBinEnv = "IDENTIFIER_REFUSALS_E2E_WARNING_LISTENER_BIN"
+	idRefWAPIHostBinEnv        = "IDENTIFIER_REFUSALS_E2E_W_APIHOST_BIN"
+	idRefBAPIHostBinEnv        = "IDENTIFIER_REFUSALS_E2E_B_APIHOST_BIN"
+	idRefHAPIHostBinEnv        = "IDENTIFIER_REFUSALS_E2E_H_APIHOST_BIN"
+	idRefPreStageSeedBinEnv    = "IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_BIN"
+	idRefPreStageSeedCommitEnv = "IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_COMMIT"
+	idRefHeadTreeEnv           = "IDENTIFIER_REFUSALS_E2E_HEAD_TREE"
+	idRefBaseTreeEnv           = "IDENTIFIER_REFUSALS_E2E_BASE_TREE"
+	idRefWarningTreeEnv        = "IDENTIFIER_REFUSALS_E2E_WARNING_TREE"
+	idRefPreStageSeedTreeEnv   = "IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_TREE"
+	idRefIssuerBinEnv          = "IDENTIFIER_REFUSALS_E2E_ISSUER_BIN"
+	idRefEvidenceDirEnv        = "IDENTIFIER_REFUSALS_E2E_EVIDENCE_DIR"
+	idRefManifestEnv           = "IDENTIFIER_REFUSALS_E2E_MANIFEST"
+	idRefDevSelectorEnv        = "IDENTIFIER_REFUSALS_E2E_DEV_SELECTOR"
+	idRefShardEnv              = "IDENTIFIER_REFUSALS_E2E_SHARD"
+)
+
+const (
+	idRefHistoricalBaseSeedBinEnv         = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_BIN"
+	idRefHistoricalBaseSeedCommitEnv      = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_COMMIT"
+	idRefHistoricalBaseSeedTreeEnv        = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_TREE"
+	idRefHistoricalBaseSeedCLIEnv         = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_CLI"
+	idRefHistoricalBaseSeedListenerBinEnv = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_LISTENER_BIN"
+	idRefHistoricalWarningSeedBinEnv      = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_BIN"
+	idRefHistoricalWarningSeedCommitEnv   = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_COMMIT"
+	idRefHistoricalWarningSeedTreeEnv     = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_TREE"
+	idRefHistoricalWarningSeedCLIEnv      = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_CLI"
+	idRefHistoricalWarningSeedListenerEnv = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_LISTENER_BIN"
+)
+
+const (
+	idRefModeComplete    = "complete"
+	idRefModeWarningOnly = "warning-only"
+	idRefModeProduction  = "production"
+
+	idRefCanonicalOrigin      = "https://a.example.test"
+	idRefCanonicalHost        = "a.example.test"
+	idRefPersonEmail          = "ada@example.test"
+	idRefPersonGroup          = "identifier-refusals-e2e-people"
+	idRefListenerAudience     = "envoy-listener-e2e"
+	idRefDispatchPrincipal    = "system:serviceaccount:e2e:dispatch"
+	idRefListenerAPIToken     = "identifier-refusals-listener-api-token"
+	idRefSharedAgentSess      = "0195d1a0-3242-7000-8000-00000000e2e1"
+	idRefBrokerSession        = "0195d1a0-3242-7000-8000-00000000e2e2"
+	idRefProjectKey           = "IDRF"
+	idRefGitHubOwner          = "acme"
+	idRefGitHubRepo           = "widgets"
+	idRefGitHubFullRepo       = "acme/widgets"
+	idRefGitHubInstallationID = int64(1)
+	idRefGitHubBranch         = "main"
+	idRefGitHubCommit         = "1111111111111111111111111111111111111111"
+	idRefGitHubRollbackCommit = "2222222222222222222222222222222222222222"
+	idRefGitHubAppClientID    = "Iv1.idrefe2e"
+	idRefBlobBucket           = "idref-blobs"
+	idRefS3Secret             = "test"
+)
+
+var idRefFullCommitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func loadIdentifierInventory(t *testing.T) identifierInventoryFile {
+	t.Helper()
+	inv, _ := readIdentifierInventory(t)
+	return inv
+}
+
+// readIdentifierInventory is loadIdentifierInventory with the SHA-256 of the bytes it decoded,
+// which a run's shard record carries so the union can require one inventory of every shard.
+func readIdentifierInventory(t *testing.T) (identifierInventoryFile, string) {
+	t.Helper()
+	path := filepath.Join("..", "..", "internal", "dispatch", "api", "testdata", "identifier-inventory.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read identifier inventory %s: %v", path, err)
+	}
+	var inv identifierInventoryFile
+	if err := json.Unmarshal(data, &inv); err != nil {
+		t.Fatalf("decode identifier inventory %s: %v", path, err)
+	}
+	if len(inv.Entries) == 0 {
+		t.Fatalf("identifier inventory %s holds no entries", path)
+	}
+	sum := sha256.Sum256(data)
+	return inv, hex.EncodeToString(sum[:])
+}
+
+// Entry builders and subtest families are registered from the other
+// identifier_refusals_*_e2e_test.go files through init(), so one file per inventory row or family
+// owns its requests.
+
+type identifierEntryKey struct {
+	Method  string
+	Pattern string
+	Field   string
+	Branch  string
+}
+
+func (e identifierInventoryEntry) key() identifierEntryKey {
+	return identifierEntryKey{
+		Method:  e.Method,
+		Pattern: e.Pattern,
+		Field:   e.Field,
+		Branch:  e.Branch,
+	}
+}
+
+type identifierCredentialKind string
+
+const (
+	credPersonCookie    identifierCredentialKind = "person-cookie"
+	credPersonalPerson  identifierCredentialKind = "personal-person"
+	credPersonalRead    identifierCredentialKind = "personal-read"
+	credBrokerPerson    identifierCredentialKind = "broker-person"
+	credSharedAgent     identifierCredentialKind = "shared-agent"
+	credUnauthenticated identifierCredentialKind = "unauthenticated"
+)
+
+type identifierBuiltRequest struct {
+	Method                 string
+	Path                   string
+	Body                   string
+	Headers                http.Header
+	Credential             identifierCredentialKind
+	UserAgent              string
+	IdempotencyKey         string
+	SideTokens             []identifierSideTokenPair
+	StructuredExceptions   []identifierStructuredException
+	ExtraTables            []string
+	ExpectWarning          bool
+	ExpectedWarningRoute   string
+	ExpectedWarningField   string
+	IDPaths                map[string]string
+	TimestampPaths         map[string]identifierTimestampBinding
+	HeadVolatileTimestamps []string
+	R4Permissions          []identifierR4Permission
+	WToHCompatRules        []identifierCompatibilityRule
+	DeriveETag             func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
+	AfterWarningWrite      func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
+	// AfterBaseWrite runs on B's answer to a control or answered-by form in refusal-build, as
+	// AfterWarningWrite runs on W's answer in warning-build.
+	AfterBaseWrite func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
+	// AfterComparison binds the generated values of one comparison's two answers to each side's own
+	// rows. It runs on B and H, and under a soft handle (identifierRunSoftly) on W and B, and on W
+	// and H where AfterWToHComparison is nil, so a check that fails leaves values unbound rather than
+	// failing the case.
+	AfterComparison     func(t testing.TB, req *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder)
+	AfterWToHComparison func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
+	// Renew registers again, on the stack that serves the request, a session of the case's own that
+	// the request acts as, once the stack has renewed its fixture sessions and before the request's
+	// window opens (sendBuiltWitnessed), so that session reads live at the request on every build. A
+	// caller that opens a window of its own before the send gives none: it would write inside it.
+	Renew func(t *testing.T)
+	// ExchangeHook reads a source of the case's answer on the stack that serves each request of the
+	// case, at that request (identifierExchangeHook).
+	ExchangeHook identifierExchangeHook
+	// WindowBound is the span bound the case names for the window of the request's capture, where
+	// it needs longer than identifierWindowSpanBound (identifierWindowSpan); zero names none.
+	WindowBound      time.Duration
+	inventoryEffects *identifierRequestEffectDelta
+}
+
+// identifierExchangeMoment is when sendBuiltWitnessed calls a request's exchange hook.
+type identifierExchangeMoment string
+
+const (
+	// identifierBeforeExchange is just before the request is written.
+	identifierBeforeExchange identifierExchangeMoment = "before"
+	// identifierAfterExchange is right after the request's whole answer is read.
+	identifierAfterExchange identifierExchangeMoment = "after"
+)
+
+// identifierExchangePoint is one call of a request's exchange hook: the stack that serves the
+// request, the method it is sent with (GET for a HEAD's paired GET) and the moment.
+type identifierExchangePoint struct {
+	Stack  *identifierRoleStack
+	Method string
+	Moment identifierExchangeMoment
+}
+
+// identifierExchangeHook reads, on the stack that serves a request, a source the case binds a
+// value of the answer to, at the request itself: a read when the comparison runs finds what the
+// stack's later requests wrote there (a pin, a singleton's updated_at, a token's last_used_at).
+// sendBuiltWitnessed calls Read on that stack before and after every request it sends, warning-build's
+// W, refusal-build's B and H and each HEAD's paired GET, and keeps what it answers on that stack
+// under Key (identifierRoleStack.exchangeReads), where the case's binder reads each side's from its
+// own stack in AfterComparison. A Read only reads: it runs inside the request's capture window.
+type identifierExchangeHook struct {
+	// Key names the case's reads on each stack. Every build of a case shares it (the case's Seq),
+	// so the W-to-B binder, which runs with B's request, finds W's reads under it on W's stack.
+	Key  string
+	Read func(ctx context.Context, at identifierExchangePoint) (any, error)
+}
+
+// identifierExchangeRead is what one call of a request's exchange hook answered.
+type identifierExchangeRead struct {
+	Method string
+	Moment identifierExchangeMoment
+	Value  any
+	Err    error
+}
+
+// identifierExchangeReads is each read one key's exchange hook made on one stack, in the order made.
+type identifierExchangeReads []identifierExchangeRead
+
+// value is what the last read at moment of an exchange sent with method answered, and whether it
+// answered one: a binder that finds none leaves its value unbound. A binder that binds a HEAD's
+// paired GET reads method GET.
+func (r identifierExchangeReads) value(method string, moment identifierExchangeMoment) (any, bool) {
+	for i := len(r) - 1; i >= 0; i-- {
+		if read := r[i]; strings.EqualFold(read.Method, method) && read.Moment == moment {
+			return read.Value, read.Err == nil
+		}
+	}
+	return nil, false
+}
+
+type identifierCaseEnv struct {
+	Stack   *identifierRoleStack
+	Project string
+	Form    string
+	Seq     int64
+}
+
+type identifierEntryBuilder func(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest
+
+type registeredEntryBuilder struct {
+	ID      string
+	Key     identifierEntryKey
+	Forms   []string
+	Builder identifierEntryBuilder
+}
+
+type identifierFamilyHook struct {
+	Name            string
+	Modes           []string
+	Implemented     bool
+	NeedsUpgradedDB bool
+	Run             func(t *testing.T, h *identifierRefusalsHarness)
+}
+
+type identifierWarningSeedHook struct {
+	Name string
+	// App is whether a request of the seeder reaches a route that reads GitHub through the GitHub
+	// App: the legacy seeding runs it on a W process with the App, inside that process's
+	// rate-reading window, and every other seeder on a W process without it, as B and H read the
+	// migrated database (seedWarningOnce).
+	App  bool
+	Seed func(t *testing.T, w *identifierRoleStack)
+}
+
+type identifierStackEnvContributor func(t *testing.T, role string, env map[string]string)
+
+type identifierStackOptions struct {
+	DatabaseURL string
+	GitHub      bool
+	DisableNATS bool
+	// inventoryPhase names the boot in the difference inventory when it is not a fresh start
+	// (a newer build migrating an older build's database).
+	inventoryPhase string
+}
+
+var (
+	idRefRegistryMu       sync.Mutex
+	idRefEntryBuilders    map[string]registeredEntryBuilder
+	idRefEntryBuildersByK map[identifierEntryKey]string
+	idRefFamilyOrder      []string
+	idRefFamilies         map[string]identifierFamilyHook
+	idRefWarningSeedHooks []identifierWarningSeedHook
+	idRefStackEnvHooks    []identifierStackEnvContributor
+	idRefGitHubEntries    map[string]bool
+)
+
+func registerIdentifierEntryBuilder(id string, key identifierEntryKey, forms []string, builder identifierEntryBuilder) {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	if id == "" || builder == nil {
+		panic("registerIdentifierEntryBuilder requires non-empty id and non-nil builder")
+	}
+	if idRefEntryBuilders == nil {
+		idRefEntryBuilders = map[string]registeredEntryBuilder{}
+	}
+	if idRefEntryBuildersByK == nil {
+		idRefEntryBuildersByK = map[identifierEntryKey]string{}
+	}
+	if _, dup := idRefEntryBuilders[id]; dup {
+		panic("duplicate identifier entry builder id: " + id)
+	}
+	if prev, dup := idRefEntryBuildersByK[key]; dup {
+		panic(fmt.Sprintf("duplicate identifier entry builder key %+v: %s and %s", key, prev, id))
+	}
+	if len(forms) == 0 {
+		panic(fmt.Sprintf("registerIdentifierEntryBuilder(%s): must register at least one inventory form name", id))
+	}
+	seen := map[string]bool{}
+	for _, f := range forms {
+		if !isKnownIdentifierForm(f) {
+			panic(fmt.Sprintf("registerIdentifierEntryBuilder(%s): unknown form %q (allowed vocabulary: %v)", id, f, knownIdentifierForms))
+		}
+		if seen[f] {
+			panic(fmt.Sprintf("registerIdentifierEntryBuilder(%s): duplicate form %q", id, f))
+		}
+		seen[f] = true
+	}
+	idRefEntryBuilders[id] = registeredEntryBuilder{
+		ID:      id,
+		Key:     key,
+		Forms:   slices.Clone(forms),
+		Builder: builder,
+	}
+	idRefEntryBuildersByK[key] = id
+}
+
+func registerIdentifierGitHubEntries(ids ...string) {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	if idRefGitHubEntries == nil {
+		idRefGitHubEntries = map[string]bool{}
+	}
+	for _, id := range ids {
+		if id == "" {
+			panic("registerIdentifierGitHubEntries requires non-empty entry IDs")
+		}
+		idRefGitHubEntries[id] = true
+	}
+}
+
+func registerIdentifierFamily(hook identifierFamilyHook) {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	if idRefFamilies == nil {
+		idRefFamilies = map[string]identifierFamilyHook{}
+	}
+	idRefFamilyOrder = registerIdentifierByName(idRefFamilies, idRefFamilyOrder, hook.Name, hook,
+		func(h identifierFamilyHook) bool { return h.Implemented })
+}
+
+func registerIdentifierWarningSeeder(hook identifierWarningSeedHook) {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	if hook.Seed == nil {
+		panic("registerIdentifierWarningSeeder requires a non-nil seed")
+	}
+	idRefWarningSeedHooks = append(idRefWarningSeedHooks, hook)
+}
+
+func registerIdentifierStackEnv(fn identifierStackEnvContributor) {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	if fn == nil {
+		panic("registerIdentifierStackEnv requires a non-nil contributor")
+	}
+	idRefStackEnvHooks = append(idRefStackEnvHooks, fn)
+}
+
+func init() {
+	// Every family the check requires starts unimplemented, so inventory/every-entry-ran names
+	// a family whose file is missing instead of the run passing without it.
+	allModes := []string{idRefModeComplete, idRefModeProduction}
+	completeOnly := []string{idRefModeComplete}
+	for _, spec := range []struct {
+		name  string
+		modes []string
+	}{
+		{"legacy", allModes},
+		{"whole-set", allModes},
+		{"reads", allModes},
+		{"upload-clients", allModes},
+		{"keyed", allModes},
+		{"keyed/legacy-refusal-replay", allModes},
+		{"structured-member", allModes},
+		{"stored-identifier", allModes},
+		{"client", allModes},
+		{"mixed-build", completeOnly},
+		{"free-text", allModes},
+		{"logs", allModes},
+		{"main-control", completeOnly},
+		{"r4", allModes},
+	} {
+		registerIdentifierFamily(identifierFamilyHook{
+			Name:        spec.name,
+			Modes:       spec.modes,
+			Implemented: false,
+		})
+	}
+}
+
+type identifierCoverageTracker struct {
+	mu                   sync.Mutex
+	warningRan           map[string]map[string]bool
+	warningNotApplicable map[string]map[string]bool
+	refusalRan           map[string]map[string]bool
+	familiesRan          map[string]bool
+	r4Ran                map[string]bool
+}
+
+func newIdentifierCoverageTracker() *identifierCoverageTracker {
+	return &identifierCoverageTracker{
+		warningRan:           map[string]map[string]bool{},
+		warningNotApplicable: map[string]map[string]bool{},
+		refusalRan:           map[string]map[string]bool{},
+		familiesRan:          map[string]bool{},
+		r4Ran:                map[string]bool{},
+	}
+}
+
+func (c *identifierCoverageTracker) recordWarning(id, form string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.warningRan[id] == nil {
+		c.warningRan[id] = map[string]bool{}
+	}
+	c.warningRan[id][form] = true
+}
+
+func (c *identifierCoverageTracker) recordWarningNotApplicable(id, form string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.warningNotApplicable[id] == nil {
+		c.warningNotApplicable[id] = map[string]bool{}
+	}
+	c.warningNotApplicable[id][form] = true
+}
+func (c *identifierCoverageTracker) recordRefusal(id, form string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.refusalRan[id] == nil {
+		c.refusalRan[id] = map[string]bool{}
+	}
+	c.refusalRan[id][form] = true
+}
+
+func (c *identifierCoverageTracker) recordFamily(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.familiesRan[name] = true
+}
+
+func (c *identifierCoverageTracker) recordR4Case(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.r4Ran[name] = true
+}
+
+func (c *identifierCoverageTracker) ran(u identifierShardUnit) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch u.Kind {
+	case identifierUnitEntry:
+		switch u.Phase {
+		case identifierPhaseWarning:
+			return c.warningRan[u.Name][u.Form]
+		case identifierPhaseNotApplicable:
+			return c.warningNotApplicable[u.Name][u.Form]
+		case identifierPhaseRefusal:
+			return c.refusalRan[u.Name][u.Form]
+		}
+	case identifierUnitFamily:
+		return c.familiesRan[u.Name]
+	case identifierUnitR4:
+		return c.r4Ran[u.Name]
+	}
+	return false
+}
+
+// units lists every unit the run ran, sorted. The r4 family is listed by its cases.
+func (c *identifierCoverageTracker) units() []identifierShardUnit {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []identifierShardUnit
+	for phase, ran := range map[string]map[string]map[string]bool{
+		identifierPhaseWarning:       c.warningRan,
+		identifierPhaseNotApplicable: c.warningNotApplicable,
+		identifierPhaseRefusal:       c.refusalRan,
+	} {
+		for id, forms := range ran {
+			for form, ok := range forms {
+				if ok {
+					out = append(out, identifierShardUnit{Kind: identifierUnitEntry, Phase: phase, Name: id, Form: form})
+				}
+			}
+		}
+	}
+	for name := range c.familiesRan {
+		if name != identifierR4Family {
+			out = append(out, identifierShardUnit{Kind: identifierUnitFamily, Name: name})
+		}
+	}
+	for name := range c.r4Ran {
+		out = append(out, identifierShardUnit{Kind: identifierUnitR4, Name: name})
+	}
+	sortIdentifierShardUnits(out)
+	return out
+}
+
+type identifierRoleInput struct {
+	Role           string
+	DispatchBin    string
+	DispatchCommit string
+	DispatchCLI    string
+	ListenerBin    string
+	APIHostBin     string
+	SourceTree     identifierSourceTree
+}
+
+type identifierSeedBuildInput struct {
+	Bin        string
+	Commit     string
+	SourceTree identifierSourceTree
+}
+
+type identifierRefusalsInputs struct {
+	Mode                  string
+	Warning               identifierRoleInput
+	Base                  identifierRoleInput
+	Head                  identifierRoleInput
+	HistoricalBaseSeed    identifierRoleInput
+	HistoricalWarningSeed identifierRoleInput
+	PreStageSeed          identifierSeedBuildInput
+	IssuerBin             string
+	EvidenceDir           string
+	Manifest              string
+	DevSelector           string
+	Shard                 string
+}
+
+func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
+	t.Helper()
+	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
+		t.Fatalf("%s is required (missing inputs fail before any pass)", storetest.DatabaseURLEnv)
+	}
+	mode := strings.TrimSpace(os.Getenv(idRefModeEnv))
+	if mode == "" {
+		mode = idRefModeComplete
+	}
+	switch mode {
+	case idRefModeComplete, idRefModeWarningOnly, idRefModeProduction:
+	default:
+		t.Fatalf("%s=%q is invalid; want %q, %q or %q", idRefModeEnv, mode, idRefModeComplete, idRefModeWarningOnly, idRefModeProduction)
+	}
+
+	in := identifierRefusalsInputs{
+		Mode:        mode,
+		IssuerBin:   strings.TrimSpace(os.Getenv(idRefIssuerBinEnv)),
+		EvidenceDir: strings.TrimSpace(os.Getenv(idRefEvidenceDirEnv)),
+		Manifest:    strings.TrimSpace(os.Getenv(idRefManifestEnv)),
+		DevSelector: strings.TrimSpace(os.Getenv(idRefDevSelectorEnv)),
+		Shard:       strings.TrimSpace(os.Getenv(idRefShardEnv)),
+	}
+	if in.Shard != "" {
+		if !slices.Contains(identifierShards, in.Shard) {
+			t.Fatalf("%s=%q is not a shard; the shards are %s", idRefShardEnv, in.Shard, strings.Join(identifierShards, ", "))
+		}
+		if in.DevSelector != "" {
+			t.Fatalf("%s=%q runs a proof shard, and the development selector %s=%q would make it no proof", idRefShardEnv, in.Shard, idRefDevSelectorEnv, in.DevSelector)
+		}
+	}
+	if in.EvidenceDir == "" {
+		in.EvidenceDir = t.TempDir()
+	}
+	if in.IssuerBin != "" {
+		in.IssuerBin = requireExecutableFile(t, idRefIssuerBinEnv, in.IssuerBin)
+	}
+
+	loadRole := func(role, binEnv, commitEnv, cliEnv, listenerEnv, apihostEnv, treeEnv string) identifierRoleInput {
+		commit := strings.TrimSpace(os.Getenv(commitEnv))
+		if !idRefFullCommitRe.MatchString(commit) {
+			t.Fatalf("%s=%q must be a full 40-char lowercase hex commit SHA for role %s", commitEnv, commit, role)
+		}
+		apiHostBin := ""
+		if apihostEnv != "" {
+			apiHostBin = requireExecutableFile(t, apihostEnv, strings.TrimSpace(os.Getenv(apihostEnv)))
+		}
+		return identifierRoleInput{
+			Role:           role,
+			DispatchBin:    requireExecutableFile(t, binEnv, strings.TrimSpace(os.Getenv(binEnv))),
+			DispatchCommit: commit,
+			DispatchCLI:    requireReadableFile(t, cliEnv, strings.TrimSpace(os.Getenv(cliEnv))),
+			ListenerBin:    requireExecutableFile(t, listenerEnv, strings.TrimSpace(os.Getenv(listenerEnv))),
+			APIHostBin:     apiHostBin,
+			SourceTree:     requireSourceTree(t, treeEnv, "role "+role),
+		}
+	}
+	loadSeedBuild := func(label, binEnv, commitEnv, treeEnv string) identifierSeedBuildInput {
+		commit := strings.TrimSpace(os.Getenv(commitEnv))
+		if !idRefFullCommitRe.MatchString(commit) {
+			t.Fatalf("%s=%q must be a full 40-char lowercase hex commit SHA for %s", commitEnv, commit, label)
+		}
+		return identifierSeedBuildInput{
+			Bin:        requireExecutableFile(t, binEnv, strings.TrimSpace(os.Getenv(binEnv))),
+			Commit:     commit,
+			SourceTree: requireSourceTree(t, treeEnv, label),
+		}
+	}
+
+	switch mode {
+	case idRefModeWarningOnly:
+		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv, idRefWarningTreeEnv)
+	case idRefModeProduction:
+		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv, idRefWarningTreeEnv)
+		in.Head = loadRole("P", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv, idRefHeadTreeEnv)
+		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv, idRefPreStageSeedTreeEnv)
+		in.HistoricalBaseSeed = loadRole("HISTORICAL-BASE-SEED", idRefHistoricalBaseSeedBinEnv, idRefHistoricalBaseSeedCommitEnv, idRefHistoricalBaseSeedCLIEnv, idRefHistoricalBaseSeedListenerBinEnv, "", idRefHistoricalBaseSeedTreeEnv)
+		in.HistoricalWarningSeed = loadRole("HISTORICAL-WARNING-SEED", idRefHistoricalWarningSeedBinEnv, idRefHistoricalWarningSeedCommitEnv, idRefHistoricalWarningSeedCLIEnv, idRefHistoricalWarningSeedListenerEnv, "", idRefHistoricalWarningSeedTreeEnv)
+	case idRefModeComplete:
+		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv, idRefWarningTreeEnv)
+		in.Base = loadRole("B", idRefBaseBinEnv, idRefBaseCommitEnv, idRefBaseCLIEnv, idRefBaseListenerBinEnv, idRefBAPIHostBinEnv, idRefBaseTreeEnv)
+		in.Head = loadRole("H", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv, idRefHeadTreeEnv)
+		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv, idRefPreStageSeedTreeEnv)
+		in.HistoricalBaseSeed = in.Base
+		in.HistoricalWarningSeed = in.Warning
+	}
+	return in
+}
+
+func requireExecutableFile(t *testing.T, envName, raw string) string {
+	t.Helper()
+	if raw == "" {
+		t.Fatalf("%s is required and must name an executable file", envName)
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		t.Fatalf("%s: %v", envName, err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		t.Fatalf("%s=%s: %v", envName, abs, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("%s=%s is not an executable regular file", envName, abs)
+	}
+	return abs
+}
+
+func requireReadableFile(t *testing.T, envName, raw string) string {
+	t.Helper()
+	if raw == "" {
+		t.Fatalf("%s is required and must name a readable file", envName)
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		t.Fatalf("%s: %v", envName, err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		t.Fatalf("%s=%s: %v", envName, abs, err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("%s=%s is not a regular file", envName, abs)
+	}
+	return abs
+}
+
+func hashFileSHA256(t *testing.T, path string) string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open %s for sha256: %v", path, err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		t.Fatalf("hash %s: %v", path, err)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func verifyRunningProcessExecutable(t *testing.T, label string, pid int, binaryPath string) string {
+	t.Helper()
+	wantSHA := hashFileSHA256(t, binaryPath)
+	if runtime.GOOS == "linux" {
+		procExe := fmt.Sprintf("/proc/%d/exe", pid)
+		gotSHA := hashFileSHA256(t, procExe)
+		if gotSHA != wantSHA {
+			t.Fatalf("%s pid=%d /proc/%d/exe sha256=%s differs from binary %s sha256=%s", label, pid, pid, gotSHA, binaryPath, wantSHA)
+		}
+	}
+	return wantSHA
+}
+
+type listenerProxyCall struct {
+	Method string
+	Path   string
+	Status int
+
+	Request *identifierCapturedRequest `json:"-"`
+}
+
+type listenerCutRule struct {
+	method     string
+	pathPrefix string
+	afterCount int
+	seen       int
+	fired      chan struct{}
+}
+
+// identifierListenerProxy fronts a real native envoy-listener so tests count every
+// request/send and can arm a deterministic count/barrier-triggered cut after N reads.
+type identifierListenerProxy struct {
+	server         *httptest.Server
+	inventoryCalls []listenerProxyCall
+	mu             sync.Mutex
+	calls          []listenerProxyCall
+	totalRequests  atomic.Int64
+	sendRequests   atomic.Int64
+	cutRule        *listenerCutRule
+}
+
+func startIdentifierListenerProxy(t *testing.T, targetURL string) *identifierListenerProxy {
+	t.Helper()
+	return startIdentifierProxy(t, targetURL, false)
+}
+
+// startIdentifierBlobProxy is the proxy in front of a stack's blob stand-in. Its answers carry no
+// Date: the AWS SDK signs each call at its own clock plus the skew it measured from the Date of an
+// earlier answer (aws/middleware RecordResponseTiming), and the stand-in's Date has one-second
+// resolution, so a measured skew could date a call's X-Amz-Date up to a second before its capture
+// window. With no Date the SDK measures none, and each call is signed at Dispatch's own clock.
+func startIdentifierBlobProxy(t *testing.T, targetURL string) *identifierListenerProxy {
+	t.Helper()
+	return startIdentifierProxy(t, targetURL, true)
+}
+
+func startIdentifierProxy(t *testing.T, targetURL string, dateless bool) *identifierListenerProxy {
+	t.Helper()
+	parsed, err := url.Parse(targetURL)
+	if err != nil {
+		t.Fatalf("parse listener target %s: %v", targetURL, err)
+	}
+	lp := &identifierListenerProxy{}
+	rp := httputil.NewSingleHostReverseProxy(parsed)
+	if dateless {
+		rp.ModifyResponse = func(resp *http.Response) error {
+			resp.Header.Del("Date")
+			return nil
+		}
+	}
+	lp.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if dateless {
+			// A nil value keeps net/http from adding a Date of its own.
+			w.Header()["Date"] = nil
+		}
+		var request *identifierCapturedRequest
+		if idRefEffectCapture.Load() {
+			request = captureIdentifierHTTPRequest(r)
+		}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			if request == nil {
+				return
+			}
+			lp.mu.Lock()
+			lp.inventoryCalls = append(lp.inventoryCalls, listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status, Request: request})
+			lp.mu.Unlock()
+		}()
+		lp.totalRequests.Add(1)
+		if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/messages") {
+			lp.sendRequests.Add(1)
+		}
+		if lp.shouldCut(r) {
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					rec.status = 0
+					_ = conn.Close()
+					return
+				}
+			}
+			rec.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		rp.ServeHTTP(rec, r)
+		lp.mu.Lock()
+		lp.calls = append(lp.calls, listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status})
+		lp.mu.Unlock()
+	}))
+	t.Cleanup(lp.server.Close)
+	return lp
+}
+
+// TestIdentifierBlobProxyAnswersWithoutDate holds the blob stand-in's proxy to answers that carry
+// no Date, from which the AWS SDK measures no clock skew, while the listener's proxy passes its
+// upstream's Date on.
+func TestIdentifierBlobProxyAnswersWithoutDate(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "stored")
+	}))
+	t.Cleanup(upstream.Close)
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	for _, c := range []struct {
+		name  string
+		proxy *identifierListenerProxy
+		date  bool
+	}{
+		{"blob", startIdentifierBlobProxy(t, upstream.URL), false},
+		{"listener", startIdentifierListenerProxy(t, upstream.URL), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			resp, err := client.Get(c.proxy.URL() + "/" + idRefBlobBucket + "/object")
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusOK || string(body) != "stored" {
+				t.Fatalf("status=%d body=%q err=%v, want the upstream's 200 stored", resp.StatusCode, body, err)
+			}
+			if _, has := resp.Header["Date"]; has != c.date {
+				t.Errorf("answer carries Date=%v (%q), want %v", has, resp.Header.Get("Date"), c.date)
+			}
+		})
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+	// body, where set, keeps a copy of what the answer writes.
+	body *bytes.Buffer
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Write(p []byte) (int, error) {
+	if s.body != nil {
+		s.body.Write(p)
+	}
+	return s.ResponseWriter.Write(p)
+}
+
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// ArmCutAfter drops the connection deterministically once afterCount matching requests
+// have already passed; callers wait on the returned channel instead of sleeping.
+func (lp *identifierListenerProxy) ArmCutAfter(method, pathPrefix string, afterCount int) <-chan struct{} {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	fired := make(chan struct{})
+	lp.cutRule = &listenerCutRule{
+		method:     method,
+		pathPrefix: pathPrefix,
+		afterCount: afterCount,
+		fired:      fired,
+	}
+	return fired
+}
+
+func (lp *identifierListenerProxy) ClearCut() {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	lp.cutRule = nil
+}
+
+func (lp *identifierListenerProxy) shouldCut(r *http.Request) bool {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	rule := lp.cutRule
+	if rule == nil {
+		return false
+	}
+	if (rule.method == "" || rule.method == r.Method) && strings.HasPrefix(r.URL.Path, rule.pathPrefix) {
+		rule.seen++
+		if rule.seen > rule.afterCount {
+			select {
+			case <-rule.fired:
+			default:
+				close(rule.fired)
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func (lp *identifierListenerProxy) URL() string { return lp.server.URL }
+
+type nativeListenerProcess struct {
+	*cmdtest.Process
+	port      int
+	binarySHA string
+}
+
+func (l *nativeListenerProcess) url(path string) string {
+	return "http://127.0.0.1:" + strconv.Itoa(l.port) + path
+}
+
+func startNativeListenerProcess(t *testing.T, role, binary, natsURL, issuerURL string) *nativeListenerProcess {
+	t.Helper()
+	bustest.ProvisionURL(t, natsURL, 1)
+	held := cmdtest.HoldPort(t)
+	cmd := exec.Command(binary)
+	home := t.TempDir()
+	cmd.Dir = home
+	cmd.Env = []string{
+		"HOME=" + home,
+		"PORT=" + strconv.Itoa(held.Port),
+		"ENVOY_LISTEN_HOST=127.0.0.1",
+		"ENVOY_MACHINE_ID=idref-" + strings.ToLower(role),
+		"NATS_URLS=" + natsURL,
+		"ENVOY_API_TOKEN=" + idRefListenerAPIToken,
+		"ENVOY_OIDC_ISSUER=" + issuerURL,
+		"ENVOY_OIDC_AUDIENCE=" + idRefListenerAudience,
+		"ENVOY_DISPATCH_PRINCIPAL=" + idRefDispatchPrincipal,
+		// The listener stores an absent agent's wake before acknowledging its delivery,
+		// rather than leaving that write for the production 60s retry window.
+		"ENVOY_UNPLACEABLE_RETRY_WINDOW=0s",
+		"ENVOY_CONSUMER_NAMES=fixed",
+	}
+	held.Pass(cmd, "ENVOY_LISTEN_FD")
+	proc := &nativeListenerProcess{
+		Process: cmdtest.Start(t, "envoy-listener-"+role, cmd),
+		port:    held.Port,
+	}
+	waitNativeListenerHealthy(t, role, proc, binary)
+	return proc
+}
+
+func waitNativeListenerHealthy(t *testing.T, role string, proc *nativeListenerProcess, binary string) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	client := &http.Client{Timeout: 2 * time.Second}
+	var lastErr error
+	for time.Now().Before(deadline) {
+		select {
+		case <-proc.Exited:
+			t.Fatalf("native listener %s exited before healthy:\n%s", role, proc.Output.String())
+		default:
+		}
+		resp, err := client.Get(proc.url("/healthz"))
+		if err != nil {
+			lastErr = err
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			hz, parseErr := parseNativeListenerHealthz(body)
+			if parseErr == nil && hz.Status == "healthy" && hz.OIDC && hz.SessionCacheReady {
+				proc.binarySHA = verifyRunningProcessExecutable(t, "envoy-listener-"+role, proc.Cmd.Process.Pid, binary)
+				return
+			}
+			lastErr = fmt.Errorf("healthz not ready: status=%d err=%v body=%s", resp.StatusCode, parseErr, string(body))
+		} else {
+			lastErr = fmt.Errorf("healthz HTTP %d: %s", resp.StatusCode, string(body))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("native listener %s never became healthy (%v):\n%s", role, lastErr, proc.Output.String())
+}
+
+type githubProxyCall struct {
+	Method     string `json:"method"`
+	Path       string `json:"path"`
+	BodySHA256 string `json:"body_sha256"`
+	Status     int    `json:"status"`
+
+	Request *identifierCapturedRequest `json:"-"`
+	// Answered is the token a mint's answer carried (identifierInstallationMint), which a
+	// comparison holds each call carrying a token to (identifierOrderConcurrent).
+	Answered string `json:"-"`
+}
+
+type brokerRelayCall struct {
+	Method     string `json:"method"`
+	Path       string `json:"path"`
+	BodySHA256 string `json:"body_sha256"`
+	Status     int    `json:"status"`
+
+	Request *identifierCapturedRequest `json:"-"`
+}
+
+type identifierBrokerFront struct {
+	server         *httptest.Server
+	stub           *ciphertokentest.StubBroker
+	introspections atomic.Int64
+	relays         atomic.Int64
+	mu             sync.Mutex
+	handlers       map[string]http.HandlerFunc
+	calls          []brokerRelayCall
+
+	introspectionCalls []brokerRelayCall
+	// lastIntrospection is when the front last answered an introspection: every Dispatch process
+	// remembers a broker's answer for ciphertoken.AffirmativeCacheTTL from its answer.
+	lastIntrospection time.Time
+	// lastMetadata is when the front last relayed the broker's metadata document with 200, which
+	// every Dispatch process answers from for identifierBrokerMetadataTTL from its read.
+	lastMetadata time.Time
+}
+
+// identifierBrokerMetadataPath is the broker's RFC 8414 metadata document, which Dispatch reads to
+// learn what the broker serves (internal/dispatch/cipher's metadataPath).
+const identifierBrokerMetadataPath = "/.well-known/oauth-authorization-server"
+
+// identifierBrokerMetadataTTL is how long a Dispatch process answers from one read of the broker's
+// metadata (internal/dispatch/cipher's metadataTTL, the same five seconds in W's build).
+const identifierBrokerMetadataTTL = 5 * time.Second
+
+// identifierBrokerCacheWait is how long a capture opening at now waits for every Dispatch process
+// to have let go of each broker answer it can still hold, so each stack asks the broker itself
+// inside its own window wherever its request reads one: the introspection the front last answered,
+// for a request that presents a broker token (identifierPresentsBrokerToken), and for every request
+// the metadata document it last relayed. Each cache counts from Dispatch's own clock reading once
+// the answer arrives, a moment after the front wrote it.
+func identifierBrokerCacheWait(now, lastIntrospection, lastMetadata time.Time, introspects bool) time.Duration {
+	const margin = 250 * time.Millisecond
+	until := lastMetadata.Add(identifierBrokerMetadataTTL + margin)
+	if introspected := lastIntrospection.Add(ciphertoken.AffirmativeCacheTTL + margin); introspects && introspected.After(until) {
+		until = introspected
+	}
+	return max(until.Sub(now), 0)
+}
+
+// awaitAnswerCaches waits out identifierBrokerCacheWait for a request that introspects or not.
+func (bf *identifierBrokerFront) awaitAnswerCaches(introspects bool) {
+	bf.mu.Lock()
+	lastIntrospection, lastMetadata := bf.lastIntrospection, bf.lastMetadata
+	bf.mu.Unlock()
+	if wait := identifierBrokerCacheWait(time.Now(), lastIntrospection, lastMetadata, introspects); wait > 0 {
+		time.Sleep(wait)
+	}
+}
+
+// identifierPresentsBrokerToken reports whether req presents a broker token, which Dispatch
+// introspects unless it holds the broker's answer: by its credential, or by the DPoP proof of a
+// token of its own (an approval form's), which sendBuiltWitnessed signs again.
+func identifierPresentsBrokerToken(req identifierBuiltRequest) bool {
+	return req.Credential == credBrokerPerson || req.Headers.Get("DPoP") != ""
+}
+
+// identifierOwnRequestTablesOf is each table of identifierOwnRequestTables that req's own credential
+// writes: the proof a broker token presents spends a dpop_proofs row, and a personal token stamps
+// its last use on its own row (agent_tokens, or agent_read_tokens for a read token). A cookie's
+// sign-in refresh of people is left out: it happens where each side's own confirmation has lapsed,
+// so the guard judges it on each side alone (identifierJudgedViolations).
+func identifierOwnRequestTablesOf(req identifierBuiltRequest) []string {
+	var tables []string
+	if identifierPresentsBrokerToken(req) {
+		tables = append(tables, "dpop_proofs")
+	}
+	switch req.Credential {
+	case credPersonalPerson:
+		tables = append(tables, "agent_tokens")
+	case credPersonalRead:
+		tables = append(tables, "agent_read_tokens")
+	}
+	return tables
+}
+
+// TestIdentifierCaptureWaitsOutEachBrokerToken holds the capture start's broker settle: a request
+// that presents a broker token, by its credential or by a DPoP proof of its own, waits until no
+// Dispatch process holds the introspection the front last answered, a request that presents none
+// does not, and every request waits until no process holds the metadata document the front last
+// relayed.
+func TestIdentifierCaptureWaitsOutEachBrokerToken(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	proof := http.Header{}
+	proof.Set("Authorization", "DPoP idref-approve-token")
+	proof.Set("DPoP", "idref-approve-proof")
+	personal := http.Header{}
+	personal.Set("Authorization", "Bearer dsp_idref-approve")
+	for _, c := range []struct {
+		name        string
+		req         identifierBuiltRequest
+		introspects bool
+	}{
+		{"broker credential", identifierBuiltRequest{Credential: credBrokerPerson}, true},
+		{"unauthenticated with its own DPoP proof", identifierBuiltRequest{Credential: credUnauthenticated, Headers: proof}, true},
+		{"unauthenticated with a personal token", identifierBuiltRequest{Credential: credUnauthenticated, Headers: personal}, false},
+		{"personal credential", identifierBuiltRequest{Credential: credPersonalPerson}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := identifierPresentsBrokerToken(c.req); got != c.introspects {
+				t.Fatalf("presents a broker token=%v, want %v", got, c.introspects)
+			}
+			want := time.Duration(0)
+			if c.introspects {
+				want = ciphertoken.AffirmativeCacheTTL + 250*time.Millisecond - time.Second
+			}
+			if got := identifierBrokerCacheWait(now, now.Add(-time.Second), time.Time{}, identifierPresentsBrokerToken(c.req)); got != want {
+				t.Errorf("wait after an introspection a second ago=%s, want %s", got, want)
+			}
+		})
+	}
+	t.Run("metadata relayed a second ago", func(t *testing.T) {
+		if got, want := identifierBrokerCacheWait(now, time.Time{}, now.Add(-time.Second), false), identifierBrokerMetadataTTL+250*time.Millisecond-time.Second; got != want {
+			t.Errorf("wait=%s, want %s", got, want)
+		}
+	})
+	t.Run("metadata relayed 34 seconds ago", func(t *testing.T) {
+		if got := identifierBrokerCacheWait(now, time.Time{}, now.Add(-34*time.Second), true); got != 0 {
+			t.Errorf("wait=%s, want none", got)
+		}
+	})
+}
+
+func startIdentifierBrokerFront(t *testing.T, stub *ciphertokentest.StubBroker) *identifierBrokerFront {
+	t.Helper()
+	target, err := url.Parse(stub.Server.URL)
+	if err != nil {
+		t.Fatalf("parse stub broker URL: %v", err)
+	}
+	rp := httputil.NewSingleHostReverseProxy(target)
+	bf := &identifierBrokerFront{
+		stub:     stub,
+		handlers: map[string]http.HandlerFunc{},
+	}
+	bf.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request := captureIdentifierHTTPRequest(r)
+		if r.URL.Path == ciphertoken.IntrospectPath {
+			bf.introspections.Add(1)
+			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+			rp.ServeHTTP(rec, r)
+			bf.mu.Lock()
+			bf.lastIntrospection = time.Now()
+			bf.introspectionCalls = append(bf.introspectionCalls, brokerRelayCall{
+				Method: r.Method, Path: r.URL.Path, BodySHA256: request.BodySHA256, Status: rec.status, Request: identifierEffectRequest(request),
+			})
+			bf.mu.Unlock()
+			return
+		}
+		bf.relays.Add(1)
+		bf.mu.Lock()
+		handler := bf.handlers[r.Method+" "+r.URL.Path]
+		bf.mu.Unlock()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		if handler != nil {
+			handler(rec, r)
+		} else {
+			rec.Header().Set("Content-Type", "application/json")
+			rec.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(rec, `{"code":"NOT_FOUND","error":"no broker relay fixture registered"}`)
+		}
+		bf.mu.Lock()
+		if r.Method == http.MethodGet && r.URL.Path == identifierBrokerMetadataPath && rec.status == http.StatusOK {
+			bf.lastMetadata = time.Now()
+		}
+		bf.calls = append(bf.calls, brokerRelayCall{
+			Method:     r.Method,
+			Path:       r.URL.Path,
+			BodySHA256: request.BodySHA256,
+			Status:     rec.status,
+			Request:    identifierEffectRequest(request),
+		})
+		bf.mu.Unlock()
+	}))
+	t.Cleanup(bf.server.Close)
+	return bf
+}
+
+func (bf *identifierBrokerFront) URL() string { return bf.server.URL }
+
+func (bf *identifierBrokerFront) RegisterRelay(method, path string, handler http.HandlerFunc) {
+	bf.mu.Lock()
+	defer bf.mu.Unlock()
+	key := strings.ToUpper(method) + " " + path
+	if handler == nil {
+		delete(bf.handlers, key)
+		return
+	}
+	bf.handlers[key] = handler
+}
+
+func (bf *identifierBrokerFront) RelayCount() int64 { return bf.relays.Load() }
+
+func (bf *identifierBrokerFront) IntrospectionCount() int64 { return bf.introspections.Load() }
+
+func (bf *identifierBrokerFront) RelayCalls() []brokerRelayCall {
+	bf.mu.Lock()
+	defer bf.mu.Unlock()
+	return slices.Clone(bf.calls)
+}
+
+type identifierExternalProbes struct {
+	ListenerProxy *identifierListenerProxy
+	// ListenerURL is where Dispatch calls its listener when a front stands before ListenerProxy (a
+	// prepared stack's hook, r4PreparedStartHookProxy); the front forwards each call with the Host
+	// Dispatch sent, so the proxy logs the front's host. Empty where Dispatch calls the proxy itself.
+	ListenerURL      string
+	ListenerNATS     *identifierNATSProxy
+	Broker           *ciphertokentest.StubBroker
+	BrokerFront      *identifierBrokerFront
+	GitHubURL        string
+	GitHubRequests   *atomic.Int64
+	githubMu         sync.Mutex
+	githubCalls      []githubProxyCall
+	AgentStreamStops *atomic.Int64
+	BlobStore        *filestest.S3
+	BlobProxy        *identifierListenerProxy
+	BlobBucket       string
+	NATSConn         *natsgo.Conn
+	NATSJetStream    natsgo.JetStreamContext
+	ListenerDurable  string
+
+	agentStreamMu     sync.Mutex
+	agentStreamFrames []map[string]any
+	AgentRelay        *identifierAgentRelay
+}
+
+func (p *identifierExternalProbes) GitHubCalls() []githubProxyCall {
+	p.githubMu.Lock()
+	defer p.githubMu.Unlock()
+	return slices.Clone(p.githubCalls)
+}
+
+func (p *identifierExternalProbes) recordGitHubCall(c githubProxyCall) {
+	p.githubMu.Lock()
+	defer p.githubMu.Unlock()
+	p.githubCalls = append(p.githubCalls, c)
+}
+
+// recordAgentStreamFrame keeps msg, a frame Dispatch sent on an agent's control subject that one
+// of the stack's responders took, in the agent-stream call log, and counts it among the stack's
+// stops. A responder records the frame before it answers, so the frame is kept by the time
+// Dispatch's answer to the request that sent it comes.
+func (p *identifierExternalProbes) recordAgentStreamFrame(msg *natsgo.Msg) {
+	p.agentStreamMu.Lock()
+	defer p.agentStreamMu.Unlock()
+	p.agentStreamFrames = append(p.agentStreamFrames, map[string]any{
+		"subject": msg.Subject, "headers": identifierEffectHeaders(msg.Header), "data": identifierEffectPayload(msg.Data),
+	})
+	p.AgentStreamStops.Add(1)
+}
+
+// captureEffectSnapshot reads a snapshot of the compared set on pool, and moves the stack serving
+// pool among its windows (identifierWindowState): the snapshot after a drain (openWindow) opens a
+// window, the next one closes it and checks its span (checkWindowSpan), and a snapshot no drain
+// readied fails t where a write-bearing request came after the stack's last drain. A window still
+// open as t ends is abandoned, so no later window takes it for one it opens inside.
+func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string) identifierEffectSnapshot {
+	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
+	snap, err := captureEffectSnapshotResult(identifierAgentRelayCaseContext(ctx, t), pool, probes, extraTables, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := identifierStackOfPool(pool); s != nil {
+		s.windowMu.Lock()
+		span, err := s.window.snapshot(snap.At)
+		opened, openedAt := s.window.open(), s.window.openedAt
+		s.windowMu.Unlock()
+		if err != nil {
+			t.Fatalf("%s %s: %v", s.Role, t.Name(), err)
+		}
+		if span != nil {
+			s.checkWindowSpan(t, *span)
+		}
+		if opened {
+			t.Cleanup(func() {
+				s.windowMu.Lock()
+				defer s.windowMu.Unlock()
+				if s.window.open() && s.window.openedAt.Equal(openedAt) {
+					s.window.abandon()
+				}
+			})
+		}
+	}
+	return snap
+}
+
+// captureEffectSnapshotResult is captureEffectTables with the probes' counters and, where calls,
+// their call logs and the notification stream's messages. Inventory collection returns errors
+// instead of changing the caller's test verdict.
+func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string, calls bool) (identifierEffectSnapshot, error) {
+	snap, err := captureEffectTables(ctx, pool, extraTables)
+	if err != nil {
+		return identifierEffectSnapshot{}, err
+	}
+	if probes != nil {
+		if probes.ListenerProxy != nil {
+			snap.Probes["listener_requests"] = probes.ListenerProxy.totalRequests.Load()
+			snap.Probes["listener_sends"] = probes.ListenerProxy.sendRequests.Load()
+		}
+		if probes.BrokerFront != nil {
+			snap.Probes["broker_relays"] = probes.BrokerFront.RelayCount()
+		}
+		if probes.GitHubRequests != nil {
+			calls := probes.GitHubCalls()
+			snap.Probes["github_requests"] = probes.GitHubRequests.Load()
+			for _, call := range calls {
+				snap.GitHubCalls = append(snap.GitHubCalls, identifierSnapshotGitHubCall{Method: call.Method, Path: call.Path, Status: call.Status})
+			}
+		}
+		if probes.AgentStreamStops != nil {
+			snap.Probes["agent_stream_stops"] = probes.AgentStreamStops.Load()
+		}
+		if probes.AgentRelay != nil {
+			if err := probes.AgentRelay.probe(ctx, snap.Probes); err != nil {
+				return identifierEffectSnapshot{}, err
+			}
+		}
+		if probes.BlobStore != nil {
+			snap.Probes["blob_writes"] = int64(len(probes.BlobStore.Requests()))
+		}
+		if probes.NATSJetStream != nil {
+			info, err := probes.NATSJetStream.StreamInfo(bus.Stream, natsgo.Context(ctx))
+			if err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
+				return identifierEffectSnapshot{}, fmt.Errorf("read the notification stream: %w", err)
+			}
+			if info != nil {
+				snap.Probes["nats_stream_head"] = int64(info.State.LastSeq)
+			} else {
+				snap.Probes["nats_stream_head"] = 0
+			}
+			snap.StreamName = bus.Stream
+			snap.StreamSubjectAt = func(seq uint64) (string, error) {
+				msg, err := probes.NATSJetStream.GetMsg(bus.Stream, seq)
+				if err != nil {
+					return "", err
+				}
+				return msg.Subject, nil
+			}
+			if calls {
+				snap.StreamMessageAt = func(seq uint64) (map[string]any, error) {
+					msg, err := probes.NATSJetStream.GetMsg(bus.Stream, seq, natsgo.Context(ctx))
+					if err != nil {
+						return nil, err
+					}
+					return map[string]any{
+						"stream": bus.Stream, "sequence": json.Number(strconv.FormatUint(msg.Sequence, 10)),
+						"stored_at": msg.Time.UTC().Format(time.RFC3339Nano), "subject": msg.Subject,
+						"headers": identifierEffectHeaders(msg.Header), "data": identifierEffectPayload(msg.Data),
+					}, nil
+				}
+			}
+		}
+	}
+	if calls {
+		snap.Calls = captureIdentifierProbeCalls(probes)
+	}
+	return snap, nil
+}
+
+func assertEffectSnapshotEqual(t *testing.T, label string, before, after identifierEffectSnapshot) {
+	t.Helper()
+	diffs := identifierSnapshotTableDiffs(before, after, nil)
+	diffs = append(diffs, identifierSnapshotProbeDiffs(before, after, nil)...)
+	diffs = append(diffs, identifierEventHorizonRefusal(before, after)...)
+	if len(diffs) > 0 {
+		t.Errorf("%s: refusal caused unexpected side effects:\n  %s", label, strings.Join(diffs, "\n  "))
+	}
+}
+
+type identifierSharedRig struct {
+	pool              *x509.CertPool
+	caPEM             []byte
+	serving           tls.Certificate
+	broker            *ciphertokentest.StubBroker
+	brokerFront       *identifierBrokerFront
+	brokerAccountFile string
+	agentCaller       *ciphertokentest.Caller
+	brokerPersonToken string
+	issuerURL         string
+	clientID          string
+	clientSecret      string
+	listenerTokenFile string
+	signingKey        string
+	githubPEM         string
+	githubKey         *rsa.PrivateKey
+	dutyMu            sync.Mutex
+	dutyHolders       map[string]*identifierDutyHolder
+	// protected is the side tokens of every lone-CR identifier the run sent or seeded
+	// (protectTokens), which each enforcement build's stop scans its whole stderr for.
+	protectedMu   sync.Mutex
+	protected     []identifierSideTokenPair
+	protectedSeen map[[2]string]bool
+	// seedLines is each seeding write's access line the stop scan of the stack it ran on sets aside
+	// for the tokens of the id it seeded (setAsideSeedLine).
+	seedLines []identifierSeedLine
+	// nextUserAgent is the harness's identifierRefusalsHarness.nextUserAgent, for a sender that
+	// holds a stack and not the harness (identifierRoleStack.nextUserAgent).
+	nextUserAgent func(prefix string) string
+}
+
+type identifierDutyHolder struct {
+	conn  *pgx.Conn
+	users int
+	// held is the idle duties the holder holds: identifierIdleDuties but those the stacks of its
+	// database drive.
+	held []string
+}
+
+// identifierIdleDuties are the leases of the background passes no window of a stack may meet: a
+// stack holds each (holdIdleDuties), but those of the passes its case drives itself. duty.Exclusive
+// takes a lease with pg_try_advisory_lock, so a pass whose lease the stack holds is skipped.
+var identifierIdleDuties = []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "search-term-stats"}
+
+// identifierIdleDutiesBut is identifierIdleDuties less driven, the leases of the passes a stack's
+// case drives. A driven name that is no idle duty is refused: the stack would then hold the lease of
+// the pass its case means to run.
+func identifierIdleDutiesBut(driven []string) ([]string, error) {
+	for _, duty := range driven {
+		if !slices.Contains(identifierIdleDuties, duty) {
+			return nil, fmt.Errorf("%q is no idle duty", duty)
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(identifierIdleDuties), func(duty string) bool { return slices.Contains(driven, duty) }), nil
+}
+
+// identifierQuietBackground is the schedule a stack whose windows a case compares runs its
+// background work on: no timed pass comes due within a case and none runs at start, a process
+// stamps its heartbeat rarely (identifierProcessHeartbeat), and a document's edit notice waits a
+// day. A case that drives a pass sets that pass's own schedule over it.
+func identifierQuietBackground() map[string]string {
+	return map[string]string{
+		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        "24h",
+		"DISPATCH_TEST_CI_RECONCILE_AT_START":        "0",
+		"DISPATCH_TEST_REDELIVERY_INTERVAL":          "24h",
+		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":  "24h",
+		"DISPATCH_TEST_RECONCILE_AT_START":           "0",
+		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "0",
+		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   "24h",
+		"DISPATCH_TEST_EDIT_NOTICE_QUIET":            "24h",
+		"DISPATCH_TEST_PROCESS_HEARTBEAT":            identifierProcessHeartbeat.String(),
+	}
+}
+
+func newIdentifierSharedRig(t *testing.T, issuerBin string) *identifierSharedRig {
+	t.Helper()
+	authority, err := proxyrulestest.NewAuthority("identifier-refusals e2e CA")
+	if err != nil {
+		t.Fatalf("create CA: %v", err)
+	}
+	leaf, _, err := authority.Leaf([]string{idRefCanonicalHost})
+	if err != nil {
+		t.Fatalf("create leaf cert: %v", err)
+	}
+	secretBytes := make([]byte, 16)
+	if _, err := rand.Read(secretBytes); err != nil {
+		t.Fatal(err)
+	}
+	clientID := "dispatch-idref-canonical"
+	clientSecret := hex.EncodeToString(secretBytes)
+
+	dir := t.TempDir()
+	secretFile := filepath.Join(dir, "client.secret")
+	if err := os.WriteFile(secretFile, []byte(clientSecret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listenerTokenFile := filepath.Join(dir, "dispatch-listener.token")
+
+	if issuerBin == "" {
+		issuerBin = cmdtest.BuildCommand(t, cmdtest.Command{Name: "dev-oidc-issuer", Dir: "../dev-oidc-issuer"})
+	}
+	cmd := exec.Command(issuerBin,
+		"--code-flow", clientID+"="+secretFile+"="+idRefCanonicalOrigin+"/auth/callback",
+		"--sign-in-as", idRefPersonEmail,
+		"--sign-in-group", idRefPersonGroup,
+		"--token", idRefListenerAudience+"="+idRefDispatchPrincipal+"="+listenerTokenFile,
+	)
+	cmd.Dir = dir
+	cmd.Env = []string{"HOME=" + dir, "PATH=" + os.Getenv("PATH")}
+	issuerProc := cmdtest.Start(t, "dev-oidc-issuer", cmd)
+	issuerProc.WaitForOutput(t, "issuer listening url=")
+	m := e2eIssuerListening.FindStringSubmatch(issuerProc.Output.String())
+	if m == nil {
+		t.Fatalf("dev-oidc-issuer printed no listening URL:\n%s", issuerProc.Output.String())
+	}
+	// Wait until dev-oidc-issuer has written Dispatch's listener identity token file.
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if info, err := os.Stat(listenerTokenFile); err == nil && info.Size() > 0 {
+			break
+		}
+	}
+	if info, err := os.Stat(listenerTokenFile); err != nil || info.Size() == 0 {
+		t.Fatalf("dev-oidc-issuer did not populate listener token file %s", listenerTokenFile)
+	}
+
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	brokerToken := "idref-broker-person-token"
+	broker.Says(brokerToken, ciphertoken.Introspection{
+		Active:       true,
+		Session:      idRefBrokerSession,
+		Person:       idRefPersonEmail,
+		ProjectScope: ciphertoken.ProjectScopePerson,
+		Scope:        "dispatch.write",
+		ExpiresAt:    time.Now().Add(2 * time.Hour).Unix(),
+		ClientID:     ciphertoken.ExchangeClientID,
+		Thumbprint:   caller.JKT(),
+	})
+	githubKey, githubPEM := githubapptest.Key(t)
+
+	return &identifierSharedRig{
+		pool:              authority.Pool(),
+		caPEM:             authority.CertificatePEM(),
+		serving:           *leaf,
+		broker:            broker,
+		brokerFront:       startIdentifierBrokerFront(t, broker),
+		brokerAccountFile: writeFile(t, "idref-broker-account-token", "idref-dispatch-broker-account\n"),
+		agentCaller:       caller,
+		brokerPersonToken: brokerToken,
+		issuerURL:         m[1],
+		clientID:          clientID,
+		clientSecret:      clientSecret,
+		listenerTokenFile: listenerTokenFile,
+		signingKey:        multiprocessSigningKey,
+		githubPEM:         githubPEM,
+		githubKey:         githubKey,
+	}
+}
+
+type identifierCredentials struct {
+	PersonCookie        *http.Cookie
+	PersonalPersonToken string
+	PersonalReadToken   string
+}
+
+type identifierRoleStack struct {
+	Role               string
+	Input              identifierRoleInput
+	Rig                *identifierSharedRig
+	DatabaseURL        string
+	Pool               *pgxpool.Pool
+	NATSServer         *testnats.Server
+	NATSURL            string
+	Listener           *nativeListenerProcess
+	Probes             *identifierExternalProbes
+	Process            *dispatchProcess
+	BinarySHA          string
+	Health             dispatchHealthzSnapshot
+	ClockAlignment     *identifierProcessAlignment
+	FrontDoor          string
+	HTTPClient         *http.Client
+	DirectHTTP         *http.Client
+	Creds              identifierCredentials
+	natsDisabled       bool
+	listenerSessionsMu sync.Mutex
+	listenerSessions   identifierListenerRegistrations
+	// fixtureRenewedAt is when renewFixtureSessions last finished and lastSentAt when
+	// sendBuiltWitnessed last sent a request; listenerSessionsMu guards both.
+	fixtureRenewedAt   time.Time
+	lastSentAt         time.Time
+	stopped            bool
+	startupDur         time.Duration
+	dutyLeaseConn      *pgx.Conn
+	githubWindowStart  time.Time
+	listenerReadyMu    sync.Mutex
+	listenerReadyCount int
+	listenerReadyAt    time.Time
+	// passes are the witnessed reconcile passes launched on the stack, settled at stop while its
+	// pool is open (identifierPassRecord.settle).
+	passes []*identifierPassRecord
+	// The gone horizon and reaper interval the stack's listener logged at its start, zero until
+	// awaitSessionReaps first reads them.
+	sessionWindowsMu sync.Mutex
+	sessionWindows   identifierSessionWindows
+	// exchanges are the reads each request's exchange hook made on the stack, by the hook's key
+	// (exchangeReads).
+	exchangeMu sync.Mutex
+	exchanges  map[string]identifierExchangeReads
+	// relaunched are the stack's earlier Dispatch processes that a relaunch replaced (an R4 stack's
+	// restart, the legacy W seeding's change of App), whose stderr its stop scans beside the
+	// current process's.
+	relaunched []*dispatchProcess
+	// dispatchEnv and dispatchNATS are the settings each Dispatch process of the stack starts with
+	// (launch), the GitHub App's apart.
+	dispatchEnv  map[string]string
+	dispatchNATS string
+	// window is where the stack stands among its probes' windows (identifierWindowState), which
+	// windowMu guards.
+	windowMu sync.Mutex
+	window   identifierWindowState
+}
+
+func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
+	t.Helper()
+	return startIdentifierRoleStackWith(t, role, input, rig, identifierStackOptions{DatabaseURL: databaseURL})
+}
+
+// identifierProcessHeartbeat is how often each stack's Dispatch process stamps its row in the
+// registry of live server processes (server_processes.heartbeat_at), 5 s by default
+// (processes.HeartbeatInterval), so that few case windows hold a beat; a beat that still lands in
+// one is judged by the own-row rule (identifierOwnRowChanges). It stays well below
+// processes.PruneAge, 10 minutes at W, B and H, past which the prune deletes a process's own row.
+// identifierProcessHeartbeatSource is where each build reads the setting.
+const (
+	identifierProcessHeartbeat       = 5 * time.Minute
+	identifierProcessHeartbeatSource = "DISPATCH_TEST_PROCESS_HEARTBEAT read at cmd/dispatch/boot_config_testing.go:36 at W 6cece6d2, :40 at B 8a83649a and at H, applied at startup_preflight.go:42-44 in each"
+)
+
+func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, opts identifierStackOptions) *identifierRoleStack {
+	t.Helper()
+	startPhase := opts.inventoryPhase
+	if startPhase == "" {
+		startPhase = "start"
+	}
+	identifierInventoryPhase(t, startPhase)
+	t0 := time.Now()
+	databaseURL := opts.DatabaseURL
+	if databaseURL == "" {
+		databaseURL = storetest.Empty(t)
+	}
+	natsSrv, natsURL := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	nc, err := natsgo.Connect(natsURL)
+	if err != nil {
+		t.Fatalf("%s connect NATS: %v", role, err)
+	}
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatalf("%s jetstream: %v", role, err)
+	}
+
+	listenerNATS := newIdentifierNATSProxy(t, natsURL)
+	listener := startNativeListenerProcess(t, role, input.ListenerBin, listenerNATS.URL(), rig.issuerURL)
+	listenerProxy := startIdentifierListenerProxy(t, listener.url(""))
+
+	probes := &identifierExternalProbes{
+		ListenerProxy:    listenerProxy,
+		ListenerNATS:     listenerNATS,
+		Broker:           rig.broker,
+		BrokerFront:      rig.brokerFront,
+		GitHubRequests:   new(atomic.Int64),
+		AgentStreamStops: new(atomic.Int64),
+		NATSConn:         nc,
+		NATSJetStream:    js,
+		ListenerDurable:  bus.ListenerDurable("idref-" + strings.ToLower(role)),
+	}
+	ghURL := startIdentifierGitHubStandIn(t, probes)
+	probes.GitHubURL = ghURL
+	// Every stack has a blob store of its own, so one bucket name serves them all, and the blob
+	// calls of two stacks name one bucket in their paths.
+	blobBucket := idRefBlobBucket
+	blobStore := filestest.NewS3Server(t, blobBucket)
+	probes.BlobStore = blobStore
+	probes.BlobBucket = blobBucket
+	s3Endpoint := *blobStore.Config().BaseEndpoint
+	probes.BlobProxy = startIdentifierBlobProxy(t, s3Endpoint)
+	noneAWS := filepath.Join(t.TempDir(), "aws-none")
+
+	env := map[string]string{
+		"DISPATCH_IDENTITY":                         "cookie",
+		"DISPATCH_SERVER_URL":                       idRefCanonicalOrigin,
+		"DISPATCH_SIGNIN_ISSUER":                    rig.issuerURL,
+		"DISPATCH_SIGNIN_CLIENT_ID":                 rig.clientID,
+		"DISPATCH_SIGNIN_CLIENT_SECRET":             rig.clientSecret,
+		"DISPATCH_SIGNIN_GROUP":                     idRefPersonGroup,
+		"DISPATCH_AGENT_SECRETS_URL":                rig.brokerFront.URL(),
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": rig.brokerAccountFile,
+		"ENVOY_URL":                                 listenerProxy.URL(),
+		"ENVOY_ACCOUNT_TOKEN_FILE":                  rig.listenerTokenFile,
+		"DISPATCH_GITHUB_API_BASE":                  ghURL,
+		"DISPATCH_FILE_STORE_BUCKET":                blobBucket,
+		"DISPATCH_TEST_EMBEDDER_OFF":                "1",
+		"AWS_ENDPOINT_URL_S3":                       probes.BlobProxy.URL(),
+		"AWS_REGION":                                "us-east-1",
+		"AWS_ACCESS_KEY_ID":                         "test",
+		"AWS_SECRET_ACCESS_KEY":                     idRefS3Secret,
+		"AWS_CONFIG_FILE":                           noneAWS,
+		"AWS_SHARED_CREDENTIALS_FILE":               noneAWS,
+		"AWS_EC2_METADATA_DISABLED":                 "true",
+	}
+	maps.Copy(env, identifierQuietBackground())
+	idRefRegistryMu.Lock()
+	envHooks := slices.Clone(idRefStackEnvHooks)
+	idRefRegistryMu.Unlock()
+	for _, contribute := range envHooks {
+		contribute(t, role, env)
+	}
+
+	dispatchNATSURL := natsURL
+	if opts.DisableNATS {
+		dispatchNATSURL = ""
+		env["DISPATCH_TEST_HOOKS"] = "1"
+	}
+	stack := &identifierRoleStack{
+		Role:             role,
+		Input:            input,
+		Rig:              rig,
+		DatabaseURL:      databaseURL,
+		NATSServer:       natsSrv,
+		NATSURL:          natsURL,
+		Listener:         listener,
+		Probes:           probes,
+		natsDisabled:     opts.DisableNATS,
+		listenerSessions: identifierListenerRegistrations{},
+		dispatchEnv:      env,
+		dispatchNATS:     dispatchNATSURL,
+	}
+	stack.launch(t, opts.GitHub)
+
+	pool, err := pgxpool.New(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatalf("%s open pgxpool: %v", role, err)
+	}
+	t.Cleanup(pool.Close)
+	stack.Pool = pool
+	stack.DirectHTTP = identifierDirectClient()
+	stack.startupDur = time.Since(t0)
+	registerR4WindowStack(t, stack)
+
+	stack.holdIdleDuties(t)
+	if opts.GitHub {
+		stack.awaitGitHubStartReading(t)
+	}
+	stack.awaitListenerReadyReport(t)
+	stack.Creds = stack.signInAndMintTokens(t)
+	identifierInventoryPhase(t, startPhase)
+	stack.ensureSeedProject(t, idRefProjectKey)
+	stack.ensureListenerSession(t, idRefSharedAgentSess)
+	stack.ensureListenerSession(t, idRefBrokerSession)
+	if opts.DisableNATS {
+		// Every test-hook entry's builder publishes to idRefBrokerSession (actRowBuildWrite).
+		probes.AgentRelay = stack.watchAgentRelay(t, idRefBrokerSession)
+	}
+
+	t.Logf("role %s ready in %s: dispatch_commit=%s dispatch_exe_sha256=%s listener_exe_sha256=%s schema_version=%d",
+		role, stack.startupDur.Round(time.Millisecond), stack.Health.Commit, stack.BinarySHA[:12], stack.Listener.binarySHA[:12], stack.Health.SchemaVersion)
+	t.Logf("role %s background settings: app=%t settle_delay=2s listener_agent_wait=0s ci_reconcile=%s ci_at_start=%s redelivery=%s delivery_reconcile=%s delivery_at_start=%s architecture_at_start=%s maintenance=%s edit_notice_quiet=%s process_heartbeat=%s (%s)",
+		role, opts.GitHub, env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"], env["DISPATCH_TEST_CI_RECONCILE_AT_START"], env["DISPATCH_TEST_REDELIVERY_INTERVAL"],
+		env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"], env["DISPATCH_TEST_RECONCILE_AT_START"], env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"],
+		env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"], env["DISPATCH_TEST_EDIT_NOTICE_QUIET"], env["DISPATCH_TEST_PROCESS_HEARTBEAT"], identifierProcessHeartbeatSource)
+
+	t.Cleanup(func() {
+		if t.Failed() {
+			for _, process := range append(slices.Clone(stack.relaunched), stack.Process) {
+				t.Logf("[%s] dispatch log tail:\n%s", role, tailLines(process.Output.String(), 40))
+			}
+		}
+	})
+	identifierInventoryPhase(t, "ready")
+	return stack
+}
+
+// launch starts the stack's Dispatch process on its database, NATS and listener, with the GitHub
+// App or without it, and binds the stack to that process: its executable, health, clock alignment
+// and front door. A process it replaces stays among the stack's processes (relaunched).
+func (s *identifierRoleStack) launch(t *testing.T, app bool) {
+	t.Helper()
+	env := s.dispatchEnv
+	if app {
+		env = maps.Clone(env)
+		env["DISPATCH_APP_CLIENT_ID"] = idRefGitHubAppClientID
+		env["DISPATCH_APP_PEM_B64"] = s.Rig.githubPEM
+	}
+	proc := startDispatchProcessWith(t, s.DatabaseURL, dispatchOptions{
+		Binary:        s.Input.DispatchBin,
+		NATSURL:       s.dispatchNATS,
+		SkipProvision: true,
+		SigningKey:    s.Rig.signingKey,
+		Env:           env,
+		Without:       []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+	})
+	proc.waitHealthy(t)
+	identifierServesDatabase(proc.url(""), s.DatabaseURL)
+	identifierRecordLaunch(s.DatabaseURL, proc.Output.String)
+	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
+	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
+	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
+	backendURL, err := url.Parse(proc.url(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Process != nil {
+		s.relaunched = append(s.relaunched, s.Process)
+	}
+	s.Process = proc
+	s.FrontDoor = startTLSFrontDoor(t, s.Rig.serving, backendURL)
+	s.HTTPClient = newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, nil)
+}
+
+// relaunch stops the stack's Dispatch process by its own shutdown, calls beforeLaunch with it once
+// it has exited, while no process serves the database, and starts the same build again on the same
+// database, NATS and listener, with the GitHub App or without it. The stack keeps its sign-in, its
+// fixture sessions, its fronts and its idle-duty leases, so a step after the relaunch meets the
+// stack the steps before it left. A process with the App opens a rate-reading window of its own
+// (githubWindowStart) and waits for its first reading, as a stack's start does; one without the
+// App has no window.
+func (s *identifierRoleStack) relaunch(t *testing.T, app bool, beforeLaunch func(stopped *dispatchProcess)) {
+	t.Helper()
+	stopped := s.Process
+	select {
+	case <-stopped.Exited:
+	default:
+		stopped.Terminate(t)
+		stopped.WaitExit(t, "relaunch role "+s.Role)
+	}
+	beforeLaunch(stopped)
+	s.githubWindowStart = time.Time{}
+	if app {
+		s.githubWindowStart = time.Now()
+	}
+	s.launch(t, app)
+	if app {
+		s.awaitGitHubStartReading(t)
+	}
+}
+
+func (s *identifierRoleStack) stop(t testing.TB) {
+	t.Helper()
+	if s == nil || s.stopped {
+		return
+	}
+	s.stopped = true
+	if s.Process != nil {
+		select {
+		case <-s.Process.Exited:
+		default:
+			s.Process.Terminate(t)
+			s.Process.WaitExit(t, "stop role "+s.Role)
+		}
+	}
+	if identifierEnforcingRole(s.Input.Role) {
+		tokens, seeds := s.Rig.protectedTokens(), s.Rig.seedLinesOf(s.Role)
+		for _, process := range append(slices.Clone(s.relaunched), s.Process) {
+			if process != nil {
+				identifierScanStoppedStderr(t, s.Role, process.Output.String(), tokens, seeds...)
+			}
+		}
+	}
+	if s.Input.Role == "W" {
+		identifierRetainWStderr(t, s.Role, append(slices.Clone(s.relaunched), s.Process))
+	}
+	for _, record := range s.passes {
+		record.settle()
+	}
+	if s.Listener != nil {
+		select {
+		case <-s.Listener.Exited:
+		default:
+			s.Listener.Terminate(t)
+			s.Listener.WaitExit(t, "stop listener "+s.Role)
+		}
+	}
+	s.releaseIdleDuties()
+	if s.Pool != nil {
+		s.Pool.Close()
+		s.Pool = nil
+	}
+}
+
+// identifierEnforcingRole reports whether role, a role input's (identifierRoleInput.Role), is the
+// enforcement build: H, or P in production mode. W and B are unprotected baselines, so no scan
+// holds their output to the protected identifiers.
+func identifierEnforcingRole(role string) bool {
+	return role == "H" || role == "P"
+}
+
+// identifierScanStoppedStderr scans raw, the whole stderr of an enforcement build's process that
+// has exited, for every protected token, so a line logged after a request's own log slice was read
+// is scanned too; the one line each of seeds names is scanned as identifierStderrLeaks says. label
+// names the process in the findings.
+func identifierScanStoppedStderr(t testing.TB, label, raw string, tokens []identifierSideTokenPair, seeds ...identifierSeedLine) {
+	t.Helper()
+	lines := strings.Split(raw, "\n")
+	var findings []identifierLeakFinding
+	if len(tokens) > 0 {
+		findings = identifierStderrLeaks(label, lines, tokens, seeds)
+	}
+	t.Logf("scanned %s stderr at its stop: %d lines sha256=%s protected_token_pairs=%d set_aside_seed_lines=%d findings=%d", label, len(lines), sha256HexString(raw), len(tokens), len(seeds), len(findings))
+	if len(findings) != 0 {
+		t.Errorf("%s stderr leaked a protected identifier: %s", label, formatLeakFindingsSummary(findings))
+	}
+}
+
+// identifierSeedLine is the access line of one seeding write that names, as its caller, the id a
+// lone-CR probe then spells: the reply family's definition writer, whose ask only that session can
+// write (reviewer.AskSubject's writerOf), so that session is the ask request's noted caller
+// (bearerSessionActor, accesslog.Note). The line is that request's, by its method, path and
+// User-Agent as the access line names them, logged before Before, the probe's window, on the stack
+// of Role; Tokens are the probe's side tokens.
+type identifierSeedLine struct {
+	Role, Method, Path, UserAgent string
+	Before                        time.Time
+	Tokens                        []identifierSideTokenPair
+}
+
+// names reports whether line is the seeding write's access line.
+func (seed identifierSeedLine) names(line string) bool {
+	fields := parseSlogTextLine(line)
+	at, err := time.Parse(time.RFC3339Nano, fields["time"])
+	return err == nil && at.Before(seed.Before) && fields["msg"] == "dispatch: request" &&
+		fields["method"] == seed.Method && fields["path"] == seed.Path && fields["user_agent"] == seed.UserAgent
+}
+
+// identifierStderrLeaks is each finding of tokens in lines, a stopped process's stderr, but in the
+// first line each of seeds names: that line alone is set aside for the seed's own tokens, and is
+// scanned for every other token and for each CR spelling of the seed's, raw or escaped (its left
+// token followed by a CR, a CR followed by its right one). A second line holding the seed's tokens,
+// the seed's own line among them, is scanned as any line is.
+func identifierStderrLeaks(label string, lines []string, tokens []identifierSideTokenPair, seeds []identifierSeedLine) []identifierLeakFinding {
+	cfg := identifierLeakScanConfig{CaseID: "stop/" + label, Tokens: tokens}
+	setAside := map[int]identifierSeedLine{}
+	for _, seed := range seeds {
+		for i, line := range lines {
+			if _, taken := setAside[i]; !taken && seed.names(line) {
+				setAside[i] = seed
+				break
+			}
+		}
+	}
+	scanned := slices.Clone(lines)
+	for i := range setAside {
+		scanned[i] = ""
+	}
+	findings := scanDispatchLogLines(scanned, cfg)
+	for _, i := range slices.Sorted(maps.Keys(setAside)) {
+		seed := setAside[i]
+		var kept []identifierSideTokenPair
+		for _, tok := range tokens {
+			if !slices.Contains(seed.Tokens, tok) {
+				kept = append(kept, tok)
+			}
+		}
+		for _, tok := range seed.Tokens {
+			if tok.Left != "" {
+				kept = append(kept, identifierSideTokenPair{FieldID: tok.FieldID, Left: tok.Left + "\r"})
+			}
+			if tok.Right != "" {
+				kept = append(kept, identifierSideTokenPair{FieldID: tok.FieldID, Right: "\r" + tok.Right})
+			}
+		}
+		for _, finding := range scanDispatchLogLines([]string{lines[i]}, identifierLeakScanConfig{CaseID: cfg.CaseID, Tokens: kept}) {
+			finding.Location = fmt.Sprintf("line[%d]", i) + strings.TrimPrefix(finding.Location, "line[0]")
+			findings = append(findings, finding)
+		}
+	}
+	return findings
+}
+
+// setAsideSeedLine records seed, whose line the stop scan of seed.Role's stack sets aside.
+func (r *identifierSharedRig) setAsideSeedLine(seed identifierSeedLine) {
+	r.protectedMu.Lock()
+	defer r.protectedMu.Unlock()
+	r.seedLines = append(r.seedLines, seed)
+}
+
+func (r *identifierSharedRig) seedLinesOf(role string) []identifierSeedLine {
+	r.protectedMu.Lock()
+	defer r.protectedMu.Unlock()
+	var out []identifierSeedLine
+	for _, seed := range r.seedLines {
+		if seed.Role == role {
+			out = append(out, seed)
+		}
+	}
+	return out
+}
+
+// identifierRetainWStderr keeps the whole stderr of each of a W stack's processes, a relaunch's
+// replaced ones among them, in the private store (identifierPrivateAnswerStore.retainStderr), where
+// the store is on: each process logs the server_processes row it registered and deregistered, so
+// a later window's prune of a row no stack stopped names the W process that left it.
+func identifierRetainWStderr(t testing.TB, label string, processes []*dispatchProcess) {
+	t.Helper()
+	store, err := identifierPrivateAnswersGlobal()
+	if store == nil || err != nil {
+		return
+	}
+	for _, process := range processes {
+		if process == nil {
+			continue
+		}
+		if err := store.retainStderr(label, process.Output.String()); err != nil {
+			t.Errorf("%s stderr not kept in the private store: %v", label, err)
+		}
+	}
+}
+
+// protectTokens records tokens as the side tokens of a lone-CR identifier the run sent or seeded,
+// so each enforcement build's stop scans its whole stderr for them. sendBuiltWitnessed records a
+// request's own (protectSent); a case records what it seeds another way: a stored row, listener
+// state, a request it sends itself.
+func (r *identifierSharedRig) protectTokens(tokens ...identifierSideTokenPair) {
+	r.protectedMu.Lock()
+	defer r.protectedMu.Unlock()
+	if r.protectedSeen == nil {
+		r.protectedSeen = map[[2]string]bool{}
+	}
+	for _, tok := range tokens {
+		key := [2]string{tok.Left, tok.Right}
+		if (tok.Left == "" && tok.Right == "") || r.protectedSeen[key] {
+			continue
+		}
+		r.protectedSeen[key] = true
+		r.protected = append(r.protected, tok)
+	}
+}
+
+// protectSent records req's side tokens where req sends a lone CR (identifierRequestHoldsLoneCR).
+func (r *identifierSharedRig) protectSent(req identifierBuiltRequest) {
+	if identifierRequestHoldsLoneCR(req) {
+		r.protectTokens(req.SideTokens...)
+	}
+}
+
+func (r *identifierSharedRig) protectedTokens() []identifierSideTokenPair {
+	r.protectedMu.Lock()
+	defer r.protectedMu.Unlock()
+	return slices.Clone(r.protected)
+}
+
+// identifierRequestHoldsLoneCR reports whether req sends a lone CR where Dispatch reads one: in its
+// target once percent-decoded, raw in its body (a multipart part), or as a \r escape in a JSON
+// body. Only such a request's side tokens are a protected identifier's: an ordinary, LF or CRLF
+// form carries side tokens of its own, and an enforcement build logs that accepted value as it
+// logs any other (the access log's caller, an interrupt's turn_id).
+func identifierRequestHoldsLoneCR(req identifierBuiltRequest) bool {
+	target := req.Path
+	if decoded, ok := percentDecodeAll(target); ok {
+		target = decoded
+	}
+	if r4StringHoldsLoneCR(target) || r4StringHoldsLoneCR(req.Body) {
+		return true
+	}
+	contentType := req.Headers.Get("Content-Type")
+	return (contentType == "" || strings.Contains(contentType, "json")) && famReplayHoldsEscapedLoneCR(req.Body)
+}
+
+// TestIdentifierEnforcementStopScansWholeStderr holds the stop scan to stacks it builds without a
+// process: an enforcement build's stop fails on a line logged after every request that holds a
+// token a lone-CR request recorded, in its current process or one a relaunch replaced; W's and
+// B's stops pass that line; and an ordinary, LF, CRLF or literal-backslash request records nothing.
+func TestIdentifierEnforcementStopScansWholeStderr(t *testing.T) {
+	jsonBody := func(label string) string {
+		raw, err := json.Marshal(map[string]any{"labels": []string{label}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	const multipart = "multipart/form-data; boundary=B"
+	formBody := func(name string) string {
+		return "--B\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n" + name + "\r\n--B--\r\n"
+	}
+	for _, c := range []struct {
+		name string
+		req  identifierBuiltRequest
+		want bool
+	}{
+		{"json lone CR", identifierBuiltRequest{Body: jsonBody("STOPA\rSTOPB")}, true},
+		{"json lone CR before a stray bracket", identifierBuiltRequest{Body: jsonBody("STOPA\rSTOPB") + "]"}, true},
+		{"path lone CR", identifierBuiltRequest{Path: "/api/v1/agents/STOPA%0DSTOPB/interrupts"}, true},
+		{"query lone CR", identifierBuiltRequest{Path: "/api/v1/agent-tokens?session=STOPA%0DSTOPB"}, true},
+		{"multipart lone CR", identifierBuiltRequest{Headers: http.Header{"Content-Type": {multipart}}, Body: formBody("STOPA\rSTOPB")}, true},
+		{"json ordinary", identifierBuiltRequest{Body: jsonBody("STOPA-clean-STOPB")}, false},
+		{"json LF", identifierBuiltRequest{Body: jsonBody("STOPA\nSTOPB")}, false},
+		{"json CRLF", identifierBuiltRequest{Body: jsonBody("STOPA\r\nSTOPB")}, false},
+		{"json literal backslash r", identifierBuiltRequest{Body: jsonBody(`STOPA\rSTOPB`)}, false},
+		{"query CRLF", identifierBuiltRequest{Path: "/api/v1/agent-tokens?session=STOPA%0D%0ASTOPB"}, false},
+		{"multipart literal backslash r", identifierBuiltRequest{Headers: http.Header{"Content-Type": {multipart}}, Body: formBody(`STOPA\rSTOPB`)}, false},
+	} {
+		if got := identifierRequestHoldsLoneCR(c.req); got != c.want {
+			t.Errorf("%s: identifierRequestHoldsLoneCR=%t, want %t", c.name, got, c.want)
+		}
+	}
+
+	rig := &identifierSharedRig{}
+	rig.protectSent(identifierBuiltRequest{Body: jsonBody("STOPSEEDA\rSTOPSEEDB"),
+		SideTokens: []identifierSideTokenPair{{FieldID: "labels[]", Left: "STOPSEEDA", Right: "STOPSEEDB"}}})
+	rig.protectSent(identifierBuiltRequest{Body: jsonBody("STOPOKA-clean-STOPOKB"),
+		SideTokens: []identifierSideTokenPair{{FieldID: "labels[]", Left: "STOPOKA", Right: "STOPOKB"}}})
+	if got := rig.protectedTokens(); len(got) != 1 || got[0].Left != "STOPSEEDA" || got[0].Right != "STOPSEEDB" {
+		t.Fatalf("protected tokens %+v, want the lone-CR request's pair alone", got)
+	}
+
+	const (
+		access   = `time=2026-12-15T10:00:00.000Z level=INFO msg="dispatch: request" method=POST route="POST /api/v1/issues" status=400`
+		late     = `time=2026-12-15T10:00:01.000Z level=WARN msg="dispatch outbox: sent batch" label="STOPSEEDA\rSTOPSEEDB"`
+		accepted = `time=2026-12-15T10:00:01.000Z level=INFO msg="dispatch: request" caller=STOPOKA-clean-STOPOKB status=201`
+	)
+	for _, c := range []struct {
+		name       string
+		role       string
+		current    *dispatchProcess
+		relaunched []*dispatchProcess
+		fails      bool
+	}{
+		{"H fails on a late line holding a seeded token", "H", identifierExitedProcess(access, late), nil, true},
+		{"P fails on a late line holding a seeded token", "P", identifierExitedProcess(access, late), nil, true},
+		{"H fails on a relaunched process's line", "H", identifierExitedProcess(access), []*dispatchProcess{identifierExitedProcess(late)}, true},
+		{"W passes a late line holding a seeded token", "W", identifierExitedProcess(access, late), nil, false},
+		{"B passes a late line holding a seeded token", "B", identifierExitedProcess(access, late), nil, false},
+		{"H passes an ordinary form's tokens", "H", identifierExitedProcess(access, accepted), nil, false},
+	} {
+		if failures := identifierStopFailures(t, c.role, rig, c.current, c.relaunched...); (failures > 0) != c.fails {
+			t.Errorf("%s: stop failed %d check(s), want failure=%t", c.name, failures, c.fails)
+		}
+	}
+}
+
+// TestIdentifierStopScanSetsAsideOnlyTheSeedingWritesLine holds the stop scan's one exception
+// (identifierStderrLeaks): the access line of a lone-CR probe's own seeding write, named by its
+// method, path and User-Agent and logged before the probe, passes holding the probe's token on the
+// stack the write ran on; and an enforcement build's stop still fails on a second line holding the
+// token, on that line logged twice or after the probe began, on a CR spelling of the token in that
+// line, raw or escaped, and on that line in another stack's stderr.
+func TestIdentifierStopScanSetsAsideOnlyTheSeedingWritesLine(t *testing.T) {
+	const writer = "rq0123456789abcdef"
+	tokens := []identifierSideTokenPair{{FieldID: "actor.id", Right: writer}}
+	rig := &identifierSharedRig{}
+	rig.protectTokens(tokens...)
+	rig.setAsideSeedLine(identifierSeedLine{Role: "H", Method: http.MethodPost, Path: "/api/v1/issues/K-1/asks", UserAgent: "ar1-seed-7",
+		Before: time.Date(2026, 12, 15, 10, 0, 5, 0, time.UTC), Tokens: tokens})
+	access := func(at, caller, userAgent string) string {
+		return fmt.Sprintf(`time=%s level=INFO msg="dispatch: request" method=POST route=/api/v1/issues/{key}/asks path=/api/v1/issues/K-1/asks caller_kind=session caller=%s user_agent=%s status=201`, at, caller, userAgent)
+	}
+	seeding := access("2026-12-15T10:00:00.000Z", writer, "ar1-seed-7")
+	for _, c := range []struct {
+		name  string
+		lines []string
+		fails bool
+	}{
+		{"the seeding write's line alone", []string{seeding}, false},
+		{"a second line holding the token", []string{seeding, access("2026-12-15T10:00:01.000Z", writer, "ar1-seed-8")}, true},
+		{"the seeding write's line logged twice", []string{seeding, seeding}, true},
+		{"the seeding write's line logged after the probe began", []string{access("2026-12-15T10:00:06.000Z", writer, "ar1-seed-7")}, true},
+		{"a raw CR spelling in the seeding write's line", []string{access("2026-12-15T10:00:00.000Z", "\r"+writer, "ar1-seed-7")}, true},
+		{"a quoted CR spelling in the seeding write's line", []string{access("2026-12-15T10:00:00.000Z", strconv.Quote("\r"+writer), "ar1-seed-7")}, true},
+		{"a percent-encoded CR spelling in the seeding write's line", []string{access("2026-12-15T10:00:00.000Z", "%0D"+writer, "ar1-seed-7")}, true},
+	} {
+		if failures := identifierStopFailures(t, "H", rig, identifierExitedProcess(c.lines...)); (failures > 0) != c.fails {
+			t.Errorf("%s: stop failed %d check(s), want failure=%t", c.name, failures, c.fails)
+		}
+	}
+	other := &identifierRoleStack{Role: "H-other", Input: identifierRoleInput{Role: "H"}, Rig: rig, Process: identifierExitedProcess(seeding)}
+	if failures := identifierRunSoftly(t, func(tb testing.TB) { other.stop(tb) }); failures == 0 {
+		t.Error("another stack's stop must scan the seeding write's line as any line")
+	}
+}
+
+// identifierExitedProcess is a Dispatch process that has exited after writing lines, for a stop
+// control that runs no binary.
+func identifierExitedProcess(lines ...string) *dispatchProcess {
+	done := make(chan struct{})
+	close(done)
+	output := &cmdtest.LockedBuffer{}
+	for _, line := range lines {
+		fmt.Fprintln(output, line)
+	}
+	return &dispatchProcess{Process: &cmdtest.Process{Output: output, Exited: done}}
+}
+
+// identifierStopFailures stops a stack of role whose current process is current and whose
+// relaunches replaced relaunched, under rig's protected tokens, and answers how many checks its
+// stop failed.
+func identifierStopFailures(t testing.TB, role string, rig *identifierSharedRig, current *dispatchProcess, relaunched ...*dispatchProcess) int {
+	stack := &identifierRoleStack{Role: role, Input: identifierRoleInput{Role: role}, Rig: rig, Process: current, relaunched: relaunched}
+	return identifierRunSoftly(t, func(tb testing.TB) { stack.stop(tb) })
+}
+
+// holdIdleDuties holds, on one connection the stacks of s's database share, the lease of each idle
+// duty but those driven names (identifierIdleDutiesBut), until the last of them stops. A stack
+// whose database another stack already holds them on must name the same driven duties.
+func (s *identifierRoleStack) holdIdleDuties(t *testing.T, driven ...string) {
+	t.Helper()
+	held, err := identifierIdleDutiesBut(driven)
+	if err != nil {
+		t.Fatalf("%s idle duties: %v", s.Role, err)
+	}
+	s.Rig.dutyMu.Lock()
+	defer s.Rig.dutyMu.Unlock()
+	if s.Rig.dutyHolders == nil {
+		s.Rig.dutyHolders = map[string]*identifierDutyHolder{}
+	}
+	if holder := s.Rig.dutyHolders[s.DatabaseURL]; holder != nil {
+		if !slices.Equal(holder.held, held) {
+			t.Fatalf("%s would hold the idle duties %v of a database its other stacks hold %v of", s.Role, held, holder.held)
+		}
+		holder.users++
+		s.dutyLeaseConn = holder.conn
+		t.Logf("role %s shares idle duty lease holder_backend_pid=%d", s.Role, holder.conn.PgConn().PID())
+		t.Cleanup(s.releaseIdleDuties)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, s.DatabaseURL)
+	if err != nil {
+		t.Fatalf("%s open background duty lease holder: %v", s.Role, err)
+	}
+	holding := false
+	defer func() {
+		if !holding {
+			_ = conn.Close(context.Background())
+		}
+	}()
+	// duty.Exclusive uses this two-key session lock on both W and B/H.
+	// Holding the real lease also waits for any boot pass to release it.
+	// Holding settlement-resumption keeps un-armed doc_settlements_pending rows
+	// (such as RebuildDocument's recordLatestEditSource, docs/rebuild.go:299 on W)
+	// from waking on the 1-minute resumption timer inside a later case window.
+	// The block-index object pass periodically gives older fixture rows their graph nodes and
+	// tuples. Its real lease waits out an active pass and keeps that unrelated writer outside
+	// every request window, as block_index_lease_test.go does for measured process windows.
+	for _, name := range held {
+		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), name); err != nil {
+			t.Fatalf("%s hold duty %s: %v", s.Role, name, err)
+		}
+		t.Logf("role %s idle duty lease held: duty=%s holder_backend_pid=%d", s.Role, name, conn.PgConn().PID())
+	}
+	s.dutyLeaseConn = conn
+	s.Rig.dutyHolders[s.DatabaseURL] = &identifierDutyHolder{conn: conn, users: 1, held: held}
+	holding = true
+	t.Cleanup(s.releaseIdleDuties)
+}
+
+func (s *identifierRoleStack) releaseIdleDuties() {
+	s.Rig.dutyMu.Lock()
+	defer s.Rig.dutyMu.Unlock()
+	if s.dutyLeaseConn == nil {
+		return
+	}
+	holder := s.Rig.dutyHolders[s.DatabaseURL]
+	holder.users--
+	if holder.users == 0 {
+		_ = holder.conn.Close(context.Background())
+		delete(s.Rig.dutyHolders, s.DatabaseURL)
+	}
+	s.dutyLeaseConn = nil
+}
+
+func (s *identifierRoleStack) awaitGitHubStartReading(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		listed := slices.ContainsFunc(s.Probes.GitHubCalls(), func(call githubProxyCall) bool {
+			return call.Method == http.MethodGet && call.Path == "/app/installations" && call.Status == http.StatusNotFound
+		})
+		if listed && strings.Contains(s.Process.Output.String(), `"msg":"github_rate_reading"`) {
+			var hasRateLimits bool
+			if err := s.Pool.QueryRow(context.Background(), `SELECT to_regclass('public.github_rate_limits') IS NOT NULL`).Scan(&hasRateLimits); err != nil {
+				t.Fatalf("%s check github_rate_limits table: %v", s.Role, err)
+			}
+			if hasRateLimits {
+				var holds int
+				if err := s.Pool.QueryRow(context.Background(), `SELECT count(*) FROM github_rate_limits WHERE scope = 'app' AND until > now()`).Scan(&holds); err != nil {
+					t.Fatalf("%s read App hold after start reading: %v", s.Role, err)
+				}
+				if holds != 0 {
+					t.Fatalf("%s start rate reading left %d live App holds", s.Role, holds)
+				}
+			}
+			t.Logf("role %s App group start reading finished: GET /app/installations status=404 live_app_holds=0 next_reading=10m", s.Role)
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("%s start rate reading did not finish within 30s", s.Role)
+}
+
+// cmd/listener unconditionally publishes a listener_ready wake report on
+// notifications.legion.wake at boot and every listenerReadyInterval (5m;
+// cmd/listener/wake.go:51 on W, :58 on HEAD; main.go:2381 on W, :2537 on HEAD).
+const idRefListenerReadyInterval = 5 * time.Minute
+
+func latestListenerReadyLog(log string) (count int, lastAt time.Time) {
+	for line := range strings.SplitSeq(log, "\n") {
+		if !strings.Contains(line, "legion wake report published") && !strings.Contains(line, "legion wake report was already stored") {
+			continue
+		}
+		if !strings.Contains(line, `"kind":"listener_ready"`) && !strings.Contains(line, "kind=listener_ready") {
+			continue
+		}
+		count++
+		if strings.HasPrefix(strings.TrimSpace(line), "{") {
+			var rec struct {
+				Time string `json:"time"`
+			}
+			if err := json.Unmarshal([]byte(line), &rec); err == nil && rec.Time != "" {
+				if parsed, err := time.Parse(time.RFC3339Nano, rec.Time); err == nil {
+					lastAt = parsed
+				}
+			}
+		} else if fields := parseSlogTextLine(line); fields["time"] != "" {
+			if parsed, err := time.Parse(time.RFC3339Nano, fields["time"]); err == nil {
+				lastAt = parsed
+			}
+		}
+	}
+	return count, lastAt
+}
+
+func (s *identifierRoleStack) awaitListenerReadyReport(t *testing.T) {
+	t.Helper()
+	if s == nil || s.Listener == nil || s.natsDisabled {
+		return
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if count, at := latestListenerReadyLog(s.Listener.Output.String()); count > 0 {
+			if at.IsZero() {
+				at = time.Now()
+			}
+			s.listenerReadyMu.Lock()
+			s.listenerReadyCount = count
+			s.listenerReadyAt = at
+			s.listenerReadyMu.Unlock()
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("%s native listener did not publish initial listener_ready wake report within 15s", s.Role)
+}
+
+func (h *identifierRefusalsHarness) startGitHubEntryStack(t *testing.T, id string, input identifierRoleInput, testHook bool) *identifierRoleStack {
+	t.Helper()
+	// W's database must outlive its entry process: later W-to-H callbacks bind
+	// source columns through a read-only pool, never by restarting W.
+	db := storetest.Empty(h.ownerT(t))
+	started := time.Now()
+	s := startIdentifierRoleStackWith(t, input.Role, input, h.Rig, identifierStackOptions{DatabaseURL: db, GitHub: true, DisableNATS: testHook})
+	s.githubWindowStart = started
+	t.Cleanup(func() {
+		elapsed := time.Since(started)
+		t.Logf("App entry group %s role=%s elapsed=%s window=10m", id, s.Role, elapsed.Round(time.Millisecond))
+		if elapsed >= 10*time.Minute {
+			t.Errorf("App entry group %s role=%s outlasted its rate-reading window: %s", id, s.Role, elapsed)
+		}
+		s.stop(t)
+	})
+	return s
+}
+
+func startIdentifierGitHubStandIn(t *testing.T, probes *identifierExternalProbes) string {
+	t.Helper()
+	repoBase := "/repos/" + idRefGitHubOwner + "/" + idRefGitHubRepo
+	installTokenPath := fmt.Sprintf("/app/installations/%d/access_tokens", idRefGitHubInstallationID)
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		request := captureIdentifierHTTPRequest(r)
+		probes.GitHubRequests.Add(1)
+
+		status := http.StatusOK
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == repoBase+"/installation":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"id":%d,"app_slug":"idref-e2e","permissions":{"contents":"read","actions":"read","checks":"read","pull_requests":"read","metadata":"read"}}`, idRefGitHubInstallationID)
+		case r.Method == http.MethodPost && r.URL.Path == installTokenPath:
+			status = http.StatusCreated
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = fmt.Fprintf(w, `{"token":"ghs_idref","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		case r.Method == http.MethodGet && r.URL.Path == repoBase:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"id":101,"full_name":%q,"default_branch":%q,"private":false}`, idRefGitHubFullRepo, idRefGitHubBranch)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoBase+"/commits/") && strings.HasSuffix(r.URL.Path, "/pulls"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `[]`)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoBase+"/commits/") && strings.HasSuffix(r.URL.Path, "/check-runs"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"total_count":0,"check_runs":[]}`)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoBase+"/commits/"):
+			ref := strings.TrimPrefix(r.URL.Path, repoBase+"/commits/")
+			sha := ref
+			if ref == idRefGitHubBranch {
+				sha = idRefGitHubCommit
+			}
+			if sha == idRefGitHubCommit || sha == idRefGitHubRollbackCommit || idRefFullCommitRe.MatchString(sha) {
+				if strings.Contains(r.Header.Get("Accept"), "vnd.github.sha") {
+					w.Header().Set("Content-Type", "text/plain")
+					_, _ = io.WriteString(w, sha)
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprintf(w, `{"sha":%q}`, sha)
+				}
+			} else {
+				status = http.StatusNotFound
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+			}
+		case r.Method == http.MethodGet && (r.URL.Path == repoBase+"/branches/"+idRefGitHubBranch || r.URL.Path == repoBase+"/git/ref/heads/"+idRefGitHubBranch):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"name":%q,"ref":"refs/heads/%s","object":{"sha":%q,"type":"commit"},"commit":{"sha":%q}}`, idRefGitHubBranch, idRefGitHubBranch, idRefGitHubCommit, idRefGitHubCommit)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoBase+"/contents/"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"type":"file","encoding":"base64","content":"","sha":%q,"path":%q}`, idRefGitHubCommit, strings.TrimPrefix(r.URL.Path, repoBase+"/contents/"))
+		default:
+			status = http.StatusNotFound
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		}
+		probes.recordGitHubCall(githubProxyCall{
+			Method:     r.Method,
+			Path:       r.URL.Path,
+			BodySHA256: request.BodySHA256,
+			Status:     status,
+			Request:    identifierEffectRequest(request),
+		})
+	}})
+}
+
+func verifyDispatchProcessHealth(t *testing.T, role string, proc *dispatchProcess, wantCommit string) dispatchHealthzSnapshot {
+	t.Helper()
+	resp, err := http.Get(proc.url("/healthz"))
+	if err != nil {
+		t.Fatalf("%s GET /healthz: %v", role, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("%s read /healthz: %v", role, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("%s /healthz status=%d body=%s", role, resp.StatusCode, string(body))
+	}
+	snap, err := parseDispatchHealthz(body)
+	if err != nil {
+		t.Fatalf("%s parse /healthz: %v (body=%s)", role, err, string(body))
+	}
+	if !snap.OK || !snap.DB || !snap.IdempotencyKeys {
+		t.Fatalf("%s /healthz not healthy: %+v", role, snap)
+	}
+	if snap.Commit != wantCommit {
+		t.Fatalf("%s /healthz commit=%q, want %q", role, snap.Commit, wantCommit)
+	}
+	return snap
+}
+
+func startTLSFrontDoor(t *testing.T, cert tls.Certificate, backend *url.URL) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}, Timeout: 10 * time.Second}
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(backend)
+			pr.Out.Host = pr.In.Host
+			pr.Out.Header.Set("X-Forwarded-Proto", "https")
+		},
+		Transport: &http.Transport{DialContext: dialer.DialContext, DisableCompression: true},
+	}
+	srv := &http.Server{
+		Handler:           proxy,
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}},
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() { _ = srv.ServeTLS(ln, "", "") }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return ln.Addr().String()
+}
+
+func newFrontDoorClient(t *testing.T, pool *x509.CertPool, frontDoor string, jar http.CookieJar) *http.Client {
+	t.Helper()
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	tr := &http.Transport{
+		TLSClientConfig:    &tls.Config{RootCAs: pool},
+		DisableCompression: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if host, port, err := net.SplitHostPort(addr); err == nil && port == "443" && strings.EqualFold(host, idRefCanonicalHost) {
+				addr = frontDoor
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+	}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{
+		Jar:           jar,
+		Transport:     tr,
+		Timeout:       30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCredentials {
+	t.Helper()
+	identifierInventoryPhase(t, "sign-in")
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser := newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, jar)
+	var startResp httpAnswer
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		startResp = doHTTPRequest(t, browser, http.MethodGet, idRefCanonicalOrigin+"/auth/start", "", http.Header{"User-Agent": {"idref-signin"}}, "")
+		if startResp.status != http.StatusServiceUnavailable || time.Now().After(deadline) {
+			break
+		}
+	}
+	if startResp.status != http.StatusFound {
+		t.Fatalf("%s /auth/start status=%d body=%s", s.Role, startResp.status, string(startResp.body))
+	}
+	authz := doHTTPRequest(t, browser, http.MethodGet, startResp.header.Get("Location"), "", http.Header{"User-Agent": {"idref-signin"}}, "")
+	if authz.status != http.StatusFound {
+		t.Fatalf("%s issuer authorize status=%d body=%s", s.Role, authz.status, string(authz.body))
+	}
+	cb := doHTTPRequest(t, browser, http.MethodGet, authz.header.Get("Location"), "", http.Header{"User-Agent": {"idref-signin"}}, "")
+	var sessionCookie *http.Cookie
+	for _, c := range (&http.Response{Header: cb.header}).Cookies() {
+		if c.Name == "dsession" && c.Value != "" && c.MaxAge >= 0 {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatalf("%s /auth/callback produced no dsession cookie (status=%d)", s.Role, cb.status)
+	}
+
+	mintPersonal := func(scope string) string {
+		h := http.Header{
+			"Cookie":     {sessionCookie.Name + "=" + sessionCookie.Value},
+			"Origin":     {idRefCanonicalOrigin},
+			"User-Agent": {"idref-mint-" + scope},
+		}
+		ans := doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Process.url("/api/v1/me/agent-tokens"), idRefCanonicalHost, h,
+			fmt.Sprintf(`{"name":"idref-%s","scopes":[%q]}`, scope, scope))
+		if ans.status != http.StatusCreated {
+			t.Fatalf("%s mint personal %s token: status=%d body=%s", s.Role, scope, ans.status, string(ans.body))
+		}
+		var out struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(ans.body, &out); err != nil || out.Token == "" {
+			t.Fatalf("%s decode minted %s token: err=%v body=%s", s.Role, scope, err, string(ans.body))
+		}
+		return out.Token
+	}
+
+	return identifierCredentials{
+		PersonCookie:        sessionCookie,
+		PersonalPersonToken: mintPersonal("person"),
+		PersonalReadToken:   mintPersonal("read"),
+	}
+}
+
+func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
+	t.Helper()
+	h := s.credentialHeaders(t, credPersonalPerson, http.MethodPost, "/api/v1/projects")
+	h.Set("User-Agent", s.nextUserAgent("seed-project-"+s.Role))
+	body, _ := json.Marshal(map[string]any{
+		"key":              key,
+		"name":             "Identifier Refusals Seed",
+		"default_assignee": idRefPersonEmail,
+		"actor":            map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	})
+	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Process.url("/api/v1/projects"), idRefCanonicalHost, h, string(body))
+	if ans.status != http.StatusCreated && ans.status != http.StatusConflict {
+		t.Fatalf("%s seed project %s: status=%d body=%s", s.Role, key, ans.status, string(ans.body))
+	}
+}
+
+// identifierListenerRegistrations is when a stack last registered each of its fixture sessions on
+// its listener: the sessions its start registers (ensureListenerSession), which no case owns.
+type identifierListenerRegistrations map[string]time.Time
+
+// renewal is each fixture session a case's settle registers again: every one, whatever its age. A
+// session reads live only within session.LiveWindow of its last registration, and past
+// session.GoneHorizon its listener's reaper deletes it, so a fixture session registered once stands
+// in a state its stack's age sets, which differs between the builds a case compares. Registered
+// again seconds before each request, it stands live on every build, and owes no reap.
+func (r identifierListenerRegistrations) renewal() []string {
+	return slices.Sorted(maps.Keys(r))
+}
+
+// ensureListenerSession registers sessionID on this stack's native listener as one of its fixture
+// sessions (registerListenerSession), unless the stack has registered it already.
+func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID string) {
+	t.Helper()
+	if s == nil || s.Listener == nil || sessionID == "" {
+		return
+	}
+	s.listenerSessionsMu.Lock()
+	_, registered := s.listenerSessions[sessionID]
+	s.listenerSessionsMu.Unlock()
+	if !registered {
+		s.registerListenerSession(t, sessionID)
+	}
+}
+
+// renewFixtureSessions registers each of the stack's fixture sessions again (renewal) and records
+// when the last registration was listed.
+func (s *identifierRoleStack) renewFixtureSessions(t *testing.T) {
+	t.Helper()
+	if s == nil || s.Listener == nil {
+		return
+	}
+	s.listenerSessionsMu.Lock()
+	ids := s.listenerSessions.renewal()
+	s.listenerSessionsMu.Unlock()
+	for _, id := range ids {
+		s.registerListenerSession(t, id)
+	}
+	s.listenerSessionsMu.Lock()
+	s.fixtureRenewedAt = time.Now()
+	s.listenerSessionsMu.Unlock()
+}
+
+// logFixtureSessions logs, on the line prefixed "fixture-sessions:", the state of each fixture
+// session of the stack just before req is sent: its label, its state as the listener lists it and
+// the age bucket of its last registration (identifierRegistrationAgeBucket), so one case of each
+// family shows whether W, B and H met the same state. A listing that fails is logged as such.
+func (s *identifierRoleStack) logFixtureSessions(t *testing.T, req identifierBuiltRequest) {
+	t.Helper()
+	if s.Listener == nil {
+		return
+	}
+	s.listenerSessionsMu.Lock()
+	regs := maps.Clone(s.listenerSessions)
+	s.listenerSessionsMu.Unlock()
+	states := map[string]string{}
+	listing := "listed"
+	list := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/sessions"), "", http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, "")
+	sessions, err := parseNativeListenerSessions(list.body)
+	if list.status != http.StatusOK || err != nil {
+		listing = fmt.Sprintf("unlisted (status=%d)", list.status)
+	}
+	for _, sess := range sessions {
+		states[sess.SessionID] = sess.State
+	}
+	now := time.Now()
+	parts := make([]string, 0, len(regs))
+	for _, id := range slices.Sorted(maps.Keys(regs)) {
+		state := states[id]
+		if state == "" {
+			state = "absent"
+		}
+		parts = append(parts, fmt.Sprintf("%s state=%s registered=%s", identifierFixtureSessionLabel(id), state, identifierRegistrationAgeBucket(now.Sub(regs[id]))))
+	}
+	t.Logf("fixture-sessions: role=%s method=%s listing=%s %s", s.Role, req.Method, listing, strings.Join(parts, " "))
+}
+
+// identifierFixtureSessionLabel names a fixture session in the fixture-sessions log line.
+func identifierFixtureSessionLabel(id string) string {
+	switch id {
+	case idRefSharedAgentSess:
+		return "shared-agent"
+	case idRefBrokerSession:
+		return "broker"
+	}
+	return "other"
+}
+
+// registerListenerSession registers sessionID on this stack's native listener directly (bypassing
+// ListenerProxy so probes stay zero), waits until GET /v1/sessions lists it, and records it as a
+// fixture session registered then.
+func (s *identifierRoleStack) registerListenerSession(t *testing.T, sessionID string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"session_id":      sessionID,
+		"dir":             "/work/idref",
+		"title":           "idref-listener-session",
+		"topics":          []string{},
+		"self_subscribed": true,
+		"delivery": map[string]any{
+			"consumer": true,
+			"epoch":    "idref",
+		},
+	})
+	if err != nil {
+		t.Fatalf("%s marshal listener subscribe for %s: %v", s.Role, sessionID, err)
+	}
+	h := http.Header{
+		"Authorization": {"Bearer " + idRefListenerAPIToken},
+		"Content-Type":  {"application/json"},
+	}
+	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/interests/subscribe"), "", h, string(body))
+	if ans.status != http.StatusOK {
+		t.Fatalf("%s register listener session %s: status=%d body=%s", s.Role, sessionID, ans.status, string(ans.body))
+	}
+	registered := time.Now()
+
+	deadline := time.Now().Add(15 * time.Second)
+	var last string
+	for time.Now().Before(deadline) {
+		list := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/sessions"), "", http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, "")
+		if list.status == http.StatusOK {
+			if sessions, parseErr := parseNativeListenerSessions(list.body); parseErr == nil {
+				for _, sess := range sessions {
+					if sess.SessionID == sessionID {
+						s.listenerSessionsMu.Lock()
+						if s.listenerSessions == nil {
+							s.listenerSessions = identifierListenerRegistrations{}
+						}
+						s.listenerSessions[sessionID] = registered
+						s.listenerSessionsMu.Unlock()
+						return
+					}
+				}
+			}
+		}
+		last = fmt.Sprintf("status=%d body=%s", list.status, string(list.body))
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("%s listener never listed session %s within 15s (%s)", s.Role, sessionID, last)
+}
+
+// quiesce first gives every project of the stack's database its meaning vector partition
+// (settlePartitions), then registers the stack's fixture sessions again (renewFixtureSessions) and
+// waits up to 20s for background outbox publishing and delivery retries on this stack to settle
+// before taking an effect snapshot or cross-build comparison read, and then for every reap the
+// listener's session reaper owes within identifierSessionReapLead (awaitSessionReaps), settling the
+// rest again after such a wait. It waits out a listener_ready report and a document compaction due
+// within identifierCaseReadyLead. No columns are excluded from table fingerprints; if background
+// work stays busy past the deadline, the case fails naming exactly what remained busy. It waits for
+// no pass of the suggestion outcome sweep, so a settle that closes a window lets none in: the
+// window's opening drains the sweep instead (openWindow). It logs how long each of those phases
+// took on one line prefixed "quiesce-phases:", each settle's beside what it waited on
+// (identifierSettleWaits), so the phase a long settle sits in is read from the log.
+func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
+	t.Helper()
+	identifierInventoryPhase(t, "")
+	if s == nil || s.Pool == nil || s.stopped {
+		return
+	}
+	phases := newIdentifierPhases()
+	defer func() { t.Logf("quiesce-phases: role=%s case=%s label=%q %s", s.Role, t.Name(), label, phases) }()
+	at := time.Now()
+	partitions, err := s.settlePartitions(context.Background())
+	at = phases.since("partitions", at)
+	s.logPartitionSettle(t, label, partitions)
+	if err != nil {
+		t.Fatalf("%s quiesce (%s): %v", s.Role, label, err)
+	}
+	s.renewFixtureSessions(t)
+	at = phases.since("renewal", at)
+	settled := identifierSettleWaits{}
+	err = s.quiesceResult(context.Background(), label, false, identifierCaseReadyLead, settled)
+	at = phases.since("settle", at)
+	phases.note("settle", settled.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := s.awaitSessionReaps(t, label)
+	at = phases.since("reaps", at)
+	phases.note("reaps", fmt.Sprintf("held=%d", held))
+	if held > 0 {
+		resettled := identifierSettleWaits{}
+		err = s.quiesceResult(context.Background(), label, false, identifierCaseReadyLead, resettled)
+		phases.since("resettle", at)
+		phases.note("resettle", resettled.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// identifierPhases is how long each phase of one settle, seed or send took, which its caller logs on
+// one line, so the phase a case's long wait sits in is read from the run's log.
+type identifierPhases struct {
+	began time.Time
+	order []string
+	took  map[string]time.Duration
+	notes map[string]string
+}
+
+func newIdentifierPhases() *identifierPhases {
+	return &identifierPhases{began: time.Now(), took: map[string]time.Duration{}, notes: map[string]string{}}
+}
+
+// since adds the time from start until now to the phase name and answers now, from which the next
+// phase is timed.
+func (p *identifierPhases) since(name string, start time.Time) time.Time {
+	now := time.Now()
+	if _, timed := p.took[name]; !timed {
+		p.order = append(p.order, name)
+	}
+	p.took[name] += now.Sub(start)
+	return now
+}
+
+// note is what the phase name waited on, logged beside its time.
+func (p *identifierPhases) note(name, what string) {
+	p.notes[name] = what
+}
+
+// String is each phase as name=time, or name=time[what it waited on], in the order first timed,
+// then the time no phase holds as other= and the whole time as total=.
+func (p *identifierPhases) String() string {
+	total := time.Since(p.began)
+	rest := total
+	parts := make([]string, 0, len(p.order)+2)
+	for _, name := range p.order {
+		part := name + "=" + p.took[name].Round(time.Millisecond).String()
+		if what := p.notes[name]; what != "" {
+			part += "[" + what + "]"
+		}
+		parts = append(parts, part)
+		rest -= p.took[name]
+	}
+	parts = append(parts, "other="+rest.Round(time.Millisecond).String(), "total="+total.Round(time.Millisecond).String())
+	return strings.Join(parts, " ")
+}
+
+// settlePartitions is the partition step of the settle before a window on the stack's database
+// (identifierAwaitPartitions): it reads every project's meaning vector partition from the catalog,
+// runs the product's own partition step once where a project lacks one (ensurePartitions), and
+// reads again until none does. A settle that runs inside an open window, the capture's inside a
+// case's own window or a case's settle after its request, finds every partition attached by the
+// settle before that window, since nothing in such a window creates a project before it, and so
+// runs no step there. A stack with no database to read is left to quiesceResult, which names it.
+func (s *identifierRoleStack) settlePartitions(ctx context.Context) (identifierPartitionSettle, error) {
+	if s == nil || s.Pool == nil || s.stopped {
+		return identifierPartitionSettle{}, nil
+	}
+	return identifierAwaitPartitions(ctx, func(ctx context.Context) (map[string]identifierProjectPartition, error) {
+		return readProjectPartitions(ctx, s.Pool)
+	}, s.ensurePartitions, identifierPartitionBound)
+}
+
+// ensurePartitions runs store.EnsureMeaningVectorPartitions, the partition step
+// RunMeaningVectorIndexBuild runs at the start of each pass (api/meaning_vectors_indexes.go:25),
+// once on the stack's database through a store of its own, which it closes again. For each project
+// without its partition the step creates the table, adds its check constraint, moves the project's
+// rows out of meaning_vectors_default, queuing their owners' repairs, and attaches the table, in one
+// transaction (store/meaning_vectors_partitions.go:15-115); the settle refuses a project with such
+// rows before the step runs (identifierAwaitPartitions). The HNSW index builds are the pass's next
+// step, BuildMeaningVectorIndexes (api/meaning_vectors_indexes.go:28), which this does not run.
+// The step this binary holds is the one B's process runs: the store package, the function
+// meaning_vectors_partition_name (migration 20261212052520:29-32) and go.mod are byte for byte the
+// same at B 8a83649a and H.
+func (s *identifierRoleStack) ensurePartitions(ctx context.Context) error {
+	opened, err := store.Open(ctx, s.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer opened.Pool.Close()
+	return opened.EnsureMeaningVectorPartitions(ctx)
+}
+
+// logPartitionSettle logs one settle's partition step as one line naming the stack's role, the
+// case and how long the step took, so each case's wait for its partitions is measured.
+func (s *identifierRoleStack) logPartitionSettle(t testing.TB, label string, settle identifierPartitionSettle) {
+	t.Logf("partition settle role=%s case=%s label=%q missing=%d step_ran=%t waited=%s",
+		s.Role, t.Name(), label, settle.Missing, settle.Ensured, settle.Waited.Round(time.Millisecond))
+}
+
+// identifierCaptureReadyLead is how near the listener's next listener_ready report may be due when
+// an inventory capture opens its window (beginInventoryEffectCapture): a nearer one is waited out,
+// so none lands among the broker cache wait, the request and the settle that follow it.
+const identifierCaptureReadyLead = 20 * time.Second
+
+// identifierCaseReadyLead is that lead for a case's own settle (quiesce). The case's window holds
+// the rest of quiesce, its before snapshot and then the inventory capture of its request, which
+// waits out a report due within identifierCaptureReadyLead of its own start: a report this settle
+// let stand would be waited out there, inside the case's window.
+const identifierCaseReadyLead = identifierCaptureReadyLead + 10*time.Second
+
+// identifierSessionReapLead bounds what follows a wait for the session reaper before a case's
+// second snapshot: the settle that runs again after the wait (quiesce, a listener_ready heartbeat it
+// waits out, a caller's own settle steps) and the case's own request.
+const identifierSessionReapLead = 2 * time.Minute
+
+type identifierSessionWindows struct{ horizon, reapInterval time.Duration }
+
+// reapBound is how long a session may stay owed from the read that first found it owed: the lead,
+// within which its record reaches the gone horizon, two reaper passes past that, and a margin.
+func (w identifierSessionWindows) reapBound() time.Duration {
+	return identifierSessionReapLead + 2*w.reapInterval + 30*time.Second
+}
+
+// identifierOwedReaps is each session a wait for the reaper holds owed, by the moment a read first
+// found it owed. Each is bounded from that moment and not from the wait's start: sessions
+// registered minutes apart come within the lead minutes apart, and the wait reads the next of them
+// owed only once the reaps before it are made, so a run of them outlasts one session's bound while
+// the reaper takes each on time.
+type identifierOwedReaps map[string]time.Time
+
+// hold holds each session of owed it does not hold yet, as found owed at now, and answers how many
+// it newly holds.
+func (o identifierOwedReaps) hold(owed map[string]bool, now time.Time) int {
+	added := 0
+	for id := range owed {
+		if _, held := o[id]; !held {
+			o[id] = now
+			added++
+		}
+	}
+	return added
+}
+
+// longest is the session held longest and how long it has been held at now, "" while none is.
+func (o identifierOwedReaps) longest(now time.Time) (id string, held time.Duration) {
+	for each, since := range o {
+		if waited := now.Sub(since); id == "" || waited > held {
+			id, held = each, waited
+		}
+	}
+	return id, held
+}
+
+// identifierSessionReapReading is what one read of a session found: whether the session bucket
+// holds its record and when that record was last written (zero for a record that holds no time),
+// and whether its consumer stands on the stream.
+type identifierSessionReapReading struct {
+	record    bool
+	updatedAt time.Time
+	consumer  bool
+}
+
+// identifierSessionReapOwed decides whether the listener's session reaper owes a session a reap that
+// can publish the session's resume floor within lead of now. The reaper deletes the record of a
+// session past the gone horizon and then its consumer, and that delete records the consumer's floor
+// on notifications.envoy.resume.<session id> before it removes the consumer (session.ReapSessions,
+// cmd/listener's sessionDelivery.deleteConsumer, bus.SessionConsumers.Delete):
+//   - a record within lead of the horizon, past it or undated is owed: the next pass takes it;
+//   - a gone record whose consumer stands is owed: the delete that records the floor is under way;
+//   - a gone record whose consumer is gone is settled: the floor was stored before the consumer went.
+func identifierSessionReapOwed(r identifierSessionReapReading, now time.Time, horizon, lead time.Duration) bool {
+	if !r.record {
+		return r.consumer
+	}
+	return r.updatedAt.IsZero() || now.Sub(r.updatedAt) >= horizon-lead
+}
+
+// awaitSessionReaps waits until the session reaper of the stack's listener owes no reap within
+// identifierSessionReapLead (identifierSessionReapOwed). A session registered once and never
+// refreshed, as each session a case registers is but the replier a reply case registers again
+// before each of its ordinary replies, reaches the listener's gone horizon that long after it
+// registered, and its reap publishes on the stack's notification stream although no request made
+// it. Each owed session is waited for until it registered again, or until its record and its
+// consumer are both gone, for at most the stack's reapBound from the read that first found it owed
+// (identifierOwedReaps). It answers how many owed sessions it held, none where it did not wait, so
+// the caller settles the stack's other writers again after a wait.
+func (s *identifierRoleStack) awaitSessionReaps(t *testing.T, label string) int {
+	t.Helper()
+	if s.Listener == nil || s.Probes == nil || s.Probes.NATSJetStream == nil {
+		return 0
+	}
+	windows := s.listenerSessionWindows(t)
+	owed := identifierOwedReaps{}
+	held := owed.hold(s.sessionReapsOwed(t, windows.horizon), time.Now())
+	if held == 0 {
+		return 0
+	}
+	testwait.Until(t, label+": the session reaper of "+s.Role+"'s listener to make the reaps it owes", func() (string, bool) {
+		kv := s.sessionBucket(t)
+		for id := range owed {
+			if !identifierSessionReapOwed(s.readSessionReap(t, kv, id), time.Now(), windows.horizon, identifierSessionReapLead) {
+				delete(owed, id)
+			}
+		}
+		if len(owed) == 0 {
+			if held += owed.hold(s.sessionReapsOwed(t, windows.horizon), time.Now()); len(owed) == 0 {
+				return "no reap owed", true
+			}
+		}
+		if id, held := owed.longest(time.Now()); held > windows.reapBound() {
+			t.Fatalf("%s: %s's listener still owes session %s a reap %s after a read first found it owed, two reaper passes past the lead (%+v)",
+				label, s.Role, id, held.Round(time.Second), s.readSessionReap(t, kv, id))
+		}
+		return fmt.Sprintf("%d reap(s) owed", len(owed)), false
+	})
+	return held
+}
+
+// listenerSessionWindows is the gone horizon and the reaper's interval the stack's listener runs
+// with, as it logs them at its start.
+func (s *identifierRoleStack) listenerSessionWindows(t *testing.T) identifierSessionWindows {
+	t.Helper()
+	s.sessionWindowsMu.Lock()
+	defer s.sessionWindowsMu.Unlock()
+	if s.sessionWindows.horizon > 0 {
+		return s.sessionWindows
+	}
+	for line := range strings.Lines(s.Listener.Output.Lines("gone_horizon")) {
+		line = strings.TrimSpace(line)
+		fields := parseSlogTextLine(line)
+		if strings.HasPrefix(line, "{") {
+			var record map[string]any
+			if json.Unmarshal([]byte(line), &record) != nil {
+				continue
+			}
+			fields = map[string]string{}
+			for key, value := range record {
+				if text, ok := value.(string); ok {
+					fields[key] = text
+				}
+			}
+		}
+		horizon, horizonErr := time.ParseDuration(fields["gone_horizon"])
+		interval, intervalErr := time.ParseDuration(fields["reap_interval"])
+		if horizonErr != nil || intervalErr != nil || horizon <= 0 {
+			continue
+		}
+		s.sessionWindows = identifierSessionWindows{horizon: horizon, reapInterval: interval}
+		return s.sessionWindows
+	}
+	t.Fatalf("%s's listener logged no session windows (gone_horizon, reap_interval) at its start", s.Role)
+	return identifierSessionWindows{}
+}
+
+// sessionReapsOwed is each session the reaper of the stack's listener owes a reap, of those whose
+// record the session bucket holds and those whose consumer stands on the stream: a reap whose record
+// delete came before this read leaves the consumer until it has recorded the consumer's floor.
+func (s *identifierRoleStack) sessionReapsOwed(t *testing.T, horizon time.Duration) map[string]bool {
+	t.Helper()
+	ids := map[string]bool{}
+	kv := s.sessionBucket(t)
+	if kv != nil {
+		keys, err := kv.Keys()
+		if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
+			t.Fatalf("list %s's session records: %v", s.Role, err)
+		}
+		for _, id := range keys {
+			ids[id] = true
+		}
+	}
+	for name := range s.Probes.NATSJetStream.ConsumerNames(bus.Stream) {
+		if id, ok := identifierSessionOfConsumer(name); ok {
+			ids[id] = true
+		}
+	}
+	owed := map[string]bool{}
+	now := time.Now()
+	for id := range ids {
+		if identifierSessionReapOwed(s.readSessionReap(t, kv, id), now, horizon, identifierSessionReapLead) {
+			owed[id] = true
+		}
+	}
+	return owed
+}
+
+// readSessionReap reads session id's record from kv, the stack's session bucket (nil while it holds
+// none), and its consumer from the stream.
+func (s *identifierRoleStack) readSessionReap(t *testing.T, kv natsgo.KeyValue, id string) identifierSessionReapReading {
+	t.Helper()
+	var reading identifierSessionReapReading
+	if kv != nil {
+		entry, err := kv.Get(id)
+		switch {
+		case errors.Is(err, natsgo.ErrKeyNotFound):
+		case err != nil:
+			t.Fatalf("read %s's session record: %v", s.Role, err)
+		default:
+			var record struct {
+				UpdatedAt int64 `json:"updated_at"`
+			}
+			if err := json.Unmarshal(entry.Value(), &record); err != nil {
+				t.Fatalf("decode %s's session record: %v", s.Role, err)
+			}
+			reading.record = true
+			if record.UpdatedAt > 0 {
+				reading.updatedAt = time.UnixMilli(record.UpdatedAt)
+			}
+		}
+	}
+	if name, ok := bus.SessionConsumerName(id); ok {
+		_, err := s.Probes.NATSJetStream.ConsumerInfo(bus.Stream, name)
+		switch {
+		case errors.Is(err, natsgo.ErrConsumerNotFound):
+		case err != nil:
+			t.Fatalf("read %s's session consumer: %v", s.Role, err)
+		default:
+			reading.consumer = true
+		}
+	}
+	return reading
+}
+
+// sessionBucket is the session bucket of the stack's listener, nil while it holds none.
+func (s *identifierRoleStack) sessionBucket(t *testing.T) natsgo.KeyValue {
+	t.Helper()
+	kv, err := s.Probes.NATSJetStream.KeyValue(bus.SessionBucket)
+	if errors.Is(err, natsgo.ErrBucketNotFound) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("open %s's session bucket: %v", s.Role, err)
+	}
+	return kv
+}
+
+// identifierSessionConsumerPrefix is what bus.SessionConsumerName puts before a session id.
+var identifierSessionConsumerPrefix = func() string {
+	name, _ := bus.SessionConsumerName("x")
+	return strings.TrimSuffix(name, "x")
+}()
+
+// identifierSessionOfConsumer is the session whose consumer the stream names name, and whether name
+// is one: the harness's listeners name each session consumer as bus.SessionConsumerName does
+// (ENVOY_CONSUMER_NAMES=fixed).
+func identifierSessionOfConsumer(name string) (string, bool) {
+	id, ok := strings.CutPrefix(name, identifierSessionConsumerPrefix)
+	if !ok {
+		return "", false
+	}
+	if fixed, valid := bus.SessionConsumerName(id); !valid || fixed != name {
+		return "", false
+	}
+	return id, true
+}
+
+// TestIdentifierSessionReapOwedDecision holds the reap settle's decision to each step of the
+// reaper's order: record delete, floor recorded, consumer delete.
+func TestIdentifierSessionReapOwedDecision(t *testing.T) {
+	const horizon, lead = time.Hour, 2 * time.Minute
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name    string
+		reading identifierSessionReapReading
+		owed    bool
+	}{
+		{"record written now", identifierSessionReapReading{record: true, updatedAt: now, consumer: true}, false},
+		{"record a second short of the lead", identifierSessionReapReading{record: true, updatedAt: now.Add(-horizon + lead + time.Second), consumer: true}, false},
+		{"record at the lead", identifierSessionReapReading{record: true, updatedAt: now.Add(-horizon + lead), consumer: true}, true},
+		{"record past the horizon", identifierSessionReapReading{record: true, updatedAt: now.Add(-horizon - time.Minute), consumer: true}, true},
+		{"record past the horizon with no consumer", identifierSessionReapReading{record: true, updatedAt: now.Add(-horizon - time.Minute)}, true},
+		{"record that holds no time", identifierSessionReapReading{record: true, consumer: true}, true},
+		{"record gone, consumer standing", identifierSessionReapReading{consumer: true}, true},
+		{"record and consumer gone", identifierSessionReapReading{}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := identifierSessionReapOwed(c.reading, now, horizon, lead); got != c.owed {
+				t.Errorf("owed=%v, want %v", got, c.owed)
+			}
+		})
+	}
+}
+
+// TestIdentifierOwedReapsBoundsEachSessionFromItsOwnRead replays a wait over sessions registered
+// minutes apart, as a stack's start and the cases after it register them. The wait finds the
+// stack's sessions owed; once the reaper has taken them, a pass past their horizon, it finds owed a
+// case's session that was not owed when the wait began. Each is held from the read that found it
+// owed, so one bound past the wait's start the case's session is still within its bound, and a
+// session the reaper never takes is past it once its own bound has run.
+func TestIdentifierOwedReapsBoundsEachSessionFromItsOwnRead(t *testing.T) {
+	windows := identifierSessionWindows{horizon: time.Hour, reapInterval: time.Minute}
+	began := time.Date(2026, 12, 14, 19, 49, 1, 0, time.UTC)
+	reaped := began.Add(2*time.Minute + 41*time.Second)
+	caseSession := identifierSessionReapReading{record: true, updatedAt: began.Add(-56*time.Minute - 5*time.Second), consumer: true}
+	if identifierSessionReapOwed(caseSession, began, windows.horizon, identifierSessionReapLead) ||
+		!identifierSessionReapOwed(caseSession, reaped, windows.horizon, identifierSessionReapLead) {
+		t.Fatal("the case's session must come within the lead after the wait began and before the stack's sessions are reaped")
+	}
+
+	owed := identifierOwedReaps{}
+	owed.hold(map[string]bool{"stack-shared": true, "stack-broker": true}, began)
+	delete(owed, "stack-shared")
+	delete(owed, "stack-broker")
+	owed.hold(map[string]bool{"case": true}, reaped)
+	owed.hold(map[string]bool{"case": true}, reaped.Add(time.Minute))
+
+	if id, held := owed.longest(began.Add(windows.reapBound() + time.Second)); id != "case" || held > windows.reapBound() {
+		t.Errorf("one bound past the wait's start: %q held %s, want the case's session within the %s bound", id, held, windows.reapBound())
+	}
+	if id, held := owed.longest(reaped.Add(windows.reapBound() + time.Second)); id != "case" || held <= windows.reapBound() {
+		t.Errorf("one bound past the case's first read: %q held %s, want the case's session past the %s bound", id, held, windows.reapBound())
+	}
+}
+
+// TestIdentifierFixtureSessionsRefreshEachCase replays a stack's case settles at three of its
+// ages, the last past the listener's gone horizon. Each settle registers every fixture session
+// again (renewal), so at each request, however late within the lead it comes, every fixture session
+// was registered less than the lead before and owes no reap, on whichever build. A session a case
+// registered itself is not the stack's to renew: it ages, and its reap is still awaited.
+func TestIdentifierFixtureSessionsRefreshEachCase(t *testing.T) {
+	const horizon = time.Hour
+	started := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	regs := identifierListenerRegistrations{idRefSharedAgentSess: started, idRefBrokerSession: started}
+	const caseSession = "0195d1a0-3242-7000-8000-00000000ca5e"
+	caseRegistered := started.Add(5 * time.Minute)
+	for _, age := range []time.Duration{10 * time.Minute, 50 * time.Minute, 76 * time.Minute} {
+		settle := started.Add(age)
+		renewed := regs.renewal()
+		if slices.Contains(renewed, caseSession) {
+			t.Fatalf("stack age %s: the settle renews a case's session", age)
+		}
+		for _, id := range renewed {
+			regs[id] = settle
+		}
+		request := settle.Add(identifierSessionReapLead - time.Second)
+		for _, id := range []string{idRefSharedAgentSess, idRefBrokerSession} {
+			reading := identifierSessionReapReading{record: true, updatedAt: regs[id], consumer: true}
+			if registered := request.Sub(regs[id]); registered >= identifierSessionReapLead || identifierSessionReapOwed(reading, request, horizon, identifierSessionReapLead) {
+				t.Errorf("stack age %s: fixture session %s registered %s before the request, want under %s and no reap owed", age, id, registered, identifierSessionReapLead)
+			}
+		}
+	}
+	caseReading := identifierSessionReapReading{record: true, updatedAt: caseRegistered, consumer: true}
+	if !identifierSessionReapOwed(caseReading, started.Add(76*time.Minute), horizon, identifierSessionReapLead) {
+		t.Error("a session a case registered 71 minutes before must still be awaited")
+	}
+}
+
+// identifierSettleWaits is how long one settle (quiesceResult) held for each kind of work it found
+// busy: the time up to each read that found work busy counts to every kind that read found.
+type identifierSettleWaits map[string]time.Duration
+
+// String is each kind as kind=time, longest first, joined by commas, "" where nothing was busy.
+func (w identifierSettleWaits) String() string {
+	kinds := slices.SortedFunc(maps.Keys(w), func(a, b string) int {
+		return cmp.Or(cmp.Compare(w[b], w[a]), strings.Compare(a, b))
+	})
+	parts := make([]string, len(kinds))
+	for i, kind := range kinds {
+		parts[i] = kind + "=" + w[kind].Round(time.Millisecond).String()
+	}
+	return strings.Join(parts, ",")
+}
+
+// identifierWindowSpanBound is the span bound of a window whose case names none: how long the window
+// may last from the last read of its drain to its closing snapshot. A case names a longer one on
+// its window's opener (openWindowWithin, beginR4WindowWithin, identifierBuiltRequest.WindowBound).
+const identifierWindowSpanBound = 20 * time.Second
+
+// identifierSuggestionOwedAge is how old an event past the suggestion outcome cursor, or a
+// suggestion not swept, must be for a window bounded at bound to owe the sweep its pass first: a
+// row older than the settle less the bound as the window is readied is identifierSuggestionSettle
+// old before the window ends. The sweep judges a row only once it is that old, and a pass that
+// finds none that old writes nothing (api/suggestion_outcomes.go judgeSuggestionPage, :377-378 at
+// W 6cece6d2, B 8a83649a and H), so a younger row comes due inside no window that keeps its bound.
+// A bound at or past the settle owes every row.
+func identifierSuggestionOwedAge(bound time.Duration) time.Duration {
+	return max(identifierSuggestionSettle-bound, 0)
+}
+
+// identifierSuggestionOwedRead reads whether the suggestion outcome cursor is set, and how many
+// events past it and suggestions not swept are at least $1 seconds old, on the database's clock,
+// which the sweep reads their ages by (readSuggestionPage).
+const identifierSuggestionOwedRead = `
+SELECT (SELECT event_id FROM suggestion_outcome_cursor) IS NOT NULL,
+       (SELECT count(*) FROM events
+         WHERE id > (SELECT event_id FROM suggestion_outcome_cursor)
+           AND created_at <= now() - $1::float8 * interval '1 second'),
+       (SELECT count(*) FROM write_suggestions
+         WHERE NOT swept AND created_at <= now() - $1::float8 * interval '1 second')`
+
+// identifierSuggestionOwed is what the suggestion outcome sweep owes a window, from a read of
+// whether its cursor is set and of the events past it and suggestions not swept that are
+// identifierSuggestionOwedAge old. A cursor still unset owes the first pass on the database, which
+// judges every suggestion and sets the cursor whatever their ages (judgeSuggestionPage, :348-360
+// at W, B and H): the pass a process makes as it starts on a database whose cursor no process has
+// set.
+func identifierSuggestionOwed(cursorSet bool, events, suggestions int64) identifierOwed {
+	var unset int64
+	if !cursorSet {
+		unset = 1
+	}
+	return identifierOwed{
+		"suggestion outcome cursor unset":           unset,
+		"events past the suggestion outcome cursor": events,
+		"write_suggestions not swept":               suggestions,
+	}
+}
+
+// identifierSuggestionDrainBound is how long a drain waits for the sweep to owe a window nothing:
+// the last row written before it is judged once it is identifierSuggestionSettle old, in a pass
+// that comes within identifierSuggestionPassGrace of that.
+const identifierSuggestionDrainBound = identifierSuggestionSettle + identifierSuggestionPassGrace
+
+// identifierOwed is, by the work that owes them, how many rows that work still owes.
+type identifierOwed map[string]int64
+
+// names is each work that still owes a row, with how many, in name order; none where nothing is
+// owed.
+func (owed identifierOwed) names() []string {
+	var names []string
+	for _, work := range slices.Sorted(maps.Keys(owed)) {
+		if count := owed[work]; count > 0 {
+			names = append(names, fmt.Sprintf("%s: %d", work, count))
+		}
+	}
+	return names
+}
+
+// identifierReadOwed reads the counts of work in one round trip.
+func identifierReadOwed(ctx context.Context, pool *pgxpool.Pool, work []struct{ work, count string }) (identifierOwed, error) {
+	owed := identifierOwed{}
+	batch := &pgx.Batch{}
+	for _, entry := range work {
+		batch.Queue(entry.count).QueryRow(func(row pgx.Row) error {
+			var count int64
+			if err := row.Scan(&count); err != nil {
+				return err
+			}
+			owed[entry.work] = count
+			return nil
+		})
+	}
+	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, fmt.Errorf("read the work the loops owe: %w", err)
+	}
+	return owed, nil
+}
+
+// identifierDrainClock is the time a drain reads and how it waits between two of its reads.
+type identifierDrainClock struct {
+	now   func() time.Time
+	pause func()
+}
+
+// identifierRealDrainClock reads the wall clock and reads again 200 ms on.
+var identifierRealDrainClock = identifierDrainClock{now: time.Now, pause: func() { time.Sleep(200 * time.Millisecond) }}
+
+// identifierDrain reads what is owed until nothing is, and answers its first read and how long it
+// waited. Once bound has passed it answers an error naming each work that still owes rows, and a
+// read that fails it answers as it is.
+func identifierDrain(bound time.Duration, clock identifierDrainClock, read func() (identifierOwed, error)) (identifierOwed, time.Duration, error) {
+	began := clock.now()
+	var first identifierOwed
+	for reads := 0; ; reads++ {
+		owed, err := read()
+		if err != nil {
+			return first, clock.now().Sub(began), err
+		}
+		if reads == 0 {
+			first = owed
+		}
+		names := owed.names()
+		waited := clock.now().Sub(began)
+		if len(names) == 0 {
+			return first, waited, nil
+		}
+		if waited >= bound {
+			return first, waited, fmt.Errorf("waited %s for the timed loops to owe nothing; still owed: %s", bound, strings.Join(names, "; "))
+		}
+		clock.pause()
+	}
+}
+
+// identifierWindowOpenRefusal is the failure of a window labelled label, bounded at bound, that
+// would open while the suggestion outcome sweep still owes it the work owed names; nil where it owes
+// nothing.
+func identifierWindowOpenRefusal(label string, bound time.Duration, owed identifierOwed) error {
+	if names := owed.names(); len(names) > 0 {
+		return fmt.Errorf("window %q, bounded at %s, would open with the suggestion outcome sweep owing its pass for rows at least %s old: %s",
+			label, bound, identifierSuggestionOwedAge(bound), strings.Join(names, "; "))
+	}
+	return nil
+}
+
+// suggestionsOwed is what the suggestion outcome sweep owes a window bounded at bound on the
+// stack's database (identifierSuggestionOwed); nothing on a database without its cursor.
+func (s *identifierRoleStack) suggestionsOwed(ctx context.Context, bound time.Duration) (identifierOwed, error) {
+	var sweeps bool
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.suggestion_outcome_cursor') IS NOT NULL`).Scan(&sweeps); err != nil {
+		return nil, fmt.Errorf("find the suggestion outcome cursor: %w", err)
+	}
+	if !sweeps {
+		return identifierOwed{}, nil
+	}
+	var cursorSet bool
+	var events, suggestions int64
+	if err := s.Pool.QueryRow(ctx, identifierSuggestionOwedRead, identifierSuggestionOwedAge(bound).Seconds()).Scan(&cursorSet, &events, &suggestions); err != nil {
+		return nil, fmt.Errorf("read what the suggestion outcome sweep owes: %w", err)
+	}
+	return identifierSuggestionOwed(cursorSet, events, suggestions), nil
+}
+
+// drainSuggestions waits until the suggestion outcome sweep owes a window bounded at bound nothing
+// on the stack's database, for at most identifierSuggestionDrainBound, and answers what it found
+// owed first and how long it waited (identifierDrain).
+func (s *identifierRoleStack) drainSuggestions(ctx context.Context, bound time.Duration) (identifierOwed, time.Duration, error) {
+	return identifierDrain(identifierSuggestionDrainBound, identifierRealDrainClock, func() (identifierOwed, error) {
+		return s.suggestionsOwed(ctx, bound)
+	})
+}
+
+// logSuggestionDrain logs one drain on a line prefixed "suggestion-drain:": how long it waited and
+// what the sweep owed as it began, so a shard's drain time sums from its log.
+func (s *identifierRoleStack) logSuggestionDrain(t testing.TB, label string, owed identifierOwed, waited time.Duration) {
+	found := "nothing"
+	if names := owed.names(); len(names) > 0 {
+		found = strings.Join(names, "; ")
+	}
+	t.Logf("suggestion-drain: role=%s case=%s label=%q waited=%s owed=%q", s.Role, t.Name(), label, waited.Round(time.Millisecond), found)
+}
+
+// identifierWindowReadiness is how a window bounded at bound is readied on a stack: settle settles
+// the stack, drain drains the suggestion outcome sweep for the window (drainSuggestions), owed reads
+// what the sweep still owes it (suggestionsOwed), logDrain logs a drain (logSuggestionDrain) and now
+// reads the clock. nested is whether the window opens inside another window open on its database.
+type identifierWindowReadiness struct {
+	bound    time.Duration
+	nested   bool
+	settle   func(label string) error
+	drain    func() (identifierOwed, time.Duration, error)
+	owed     func() (identifierOwed, error)
+	logDrain func(label string, owed identifierOwed, waited time.Duration)
+	now      func() time.Time
+}
+
+// ready settles the stack, drains the suggestion outcome sweep, settles again after a drain that
+// found work owed, for what the sweep's pass started, and reads once more what the sweep owes the
+// window labelled label. It answers when that last read began, from which the window's span counts
+// (identifierWindowSpan), and what keeps the window from opening: a settle or a drain that gave up,
+// a read that failed, or work the sweep still owes then (identifierWindowOpenRefusal). A nested
+// window only settles, and answers the zero time: a drain there would wait for a pass that writes
+// inside the open window, whose own drain and bound hold for both.
+func (r identifierWindowReadiness) ready(label string) (time.Time, error) {
+	if err := r.settle(label); err != nil {
+		return time.Time{}, err
+	}
+	if r.nested {
+		return time.Time{}, nil
+	}
+	first, waited, err := r.drain()
+	r.logDrain(label, first, waited)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if len(first.names()) > 0 {
+		if err := r.settle(label + " after the suggestion drain"); err != nil {
+			return time.Time{}, err
+		}
+	}
+	readyAt := r.now()
+	left, err := r.owed()
+	if err != nil {
+		return time.Time{}, err
+	}
+	return readyAt, identifierWindowOpenRefusal(label, r.bound, left)
+}
+
+// windowReadiness readies windows bounded at bound on s, settling it with settle.
+func (s *identifierRoleStack) windowReadiness(t *testing.T, bound time.Duration, settle func(t *testing.T, label string)) identifierWindowReadiness {
+	return identifierWindowReadiness{
+		bound: bound,
+		settle: func(label string) error {
+			settle(t, label)
+			return nil
+		},
+		drain: func() (identifierOwed, time.Duration, error) { return s.drainSuggestions(context.Background(), bound) },
+		owed:  func() (identifierOwed, error) { return s.suggestionsOwed(context.Background(), bound) },
+		logDrain: func(label string, owed identifierOwed, waited time.Duration) {
+			s.logSuggestionDrain(t, label, owed, waited)
+		},
+		now: time.Now,
+	}
+}
+
+// openWindow is openWindowWithin for a window of identifierWindowSpanBound.
+func (s *identifierRoleStack) openWindow(t *testing.T, label string) {
+	t.Helper()
+	s.openWindowWithin(t, label, identifierWindowSpanBound)
+}
+
+// openWindowWithin readies the stack for a probe's window bounded at bound, whose before snapshot
+// follows it: it settles the stack (quiesce), drains the suggestion outcome sweep until it owes the
+// window nothing, settles again after a drain that found work owed, and fails t before the
+// window's request where the sweep still owes it anything then (identifierWindowReadiness). It
+// readies the next window of each stack serving the database (drainedWindows). A settle waits for
+// no pass of the sweep, so the settle that closes the window lets none in; a window that lasts past
+// bound fails (identifierWindowSpan).
+func (s *identifierRoleStack) openWindowWithin(t *testing.T, label string, bound time.Duration) {
+	t.Helper()
+	readyAt, err := s.windowReadiness(t, bound, s.quiesce).ready(label)
+	if err != nil {
+		t.Fatalf("%s %s: %v", s.Role, label, err)
+	}
+	s.drainedWindows(label, readyAt, bound)
+}
+
+// windowOpenOnDatabase reports whether a window is open on s or on another stack serving its
+// database (identifierWindowState.open).
+func (s *identifierRoleStack) windowOpenOnDatabase() bool {
+	for _, each := range identifierStacksOnDatabaseOf(s) {
+		each.windowMu.Lock()
+		open := each.window.open()
+		each.windowMu.Unlock()
+		if open {
+			return true
+		}
+	}
+	return false
+}
+
+// drainedWindows readies the next window, labelled label and bounded at bound from readyAt, of s
+// and of each other stack serving its database (identifierStacksOnDatabaseOf): the database has
+// one sweep, which the drain left owing such a window nothing.
+func (s *identifierRoleStack) drainedWindows(label string, readyAt time.Time, bound time.Duration) {
+	for _, each := range identifierStacksOnDatabaseOf(s) {
+		each.windowMu.Lock()
+		each.window.drain(label, readyAt, bound)
+		each.windowMu.Unlock()
+	}
+}
+
+// wroteWindows records the write-bearing request named request on the window of s and of each
+// other stack serving s's database, since the database's one sweep then owes its rows whichever
+// stack opens a window next.
+func (s *identifierRoleStack) wroteWindows(request string) {
+	for _, each := range identifierStacksOnDatabaseOf(s) {
+		each.windowMu.Lock()
+		each.window.wroteBy(request)
+		each.windowMu.Unlock()
+	}
+}
+
+// identifierStacksOnDatabaseOf is s and each other stack registered (registerR4WindowStack) on the
+// database s serves.
+func identifierStacksOnDatabaseOf(s *identifierRoleStack) []*identifierRoleStack {
+	r4WindowStacksMu.Lock()
+	stacks := slices.Collect(maps.Values(r4WindowStacks))
+	r4WindowStacksMu.Unlock()
+	if !slices.Contains(stacks, s) {
+		stacks = append(stacks, s)
+	}
+	return slices.DeleteFunc(stacks, func(each *identifierRoleStack) bool { return each.DatabaseURL != s.DatabaseURL })
+}
+
+// identifierStackOfPool is the stack registered on pool (registerR4WindowStack), nil for a pool no
+// stack is registered on.
+func identifierStackOfPool(pool *pgxpool.Pool) *identifierRoleStack {
+	r4WindowStacksMu.Lock()
+	defer r4WindowStacksMu.Unlock()
+	return r4WindowStacks[pool]
+}
+
+// identifierWindowState is where a stack stands among its probes' windows. A drain (openWindow)
+// readies the next window, bounded at bound from readyAt, when the drain's last read began: the
+// first snapshot after it opens the window and the second closes it. A snapshot no drain readied
+// passes only where no write-bearing request came after the last drain: the sweep can still owe
+// that request's rows, which would then come due in the window that snapshot opens.
+type identifierWindowState struct {
+	drained   bool
+	label     string
+	readyAt   time.Time
+	bound     time.Duration
+	snapshots int
+	openedAt  time.Time
+	wrote     string
+}
+
+// identifierWindowSpan is how long the window labelled label lasted, from when the last read of its
+// drain began (identifierWindowReadiness) to when its closing snapshot began, against its bound. A
+// row that read left owed nothing is younger than the settle less the bound then, so the sweep can
+// judge none inside a window that keeps its bound (identifierSuggestionOwedAge); the window's own
+// rows are younger still.
+type identifierWindowSpan struct {
+	label       string
+	span, bound time.Duration
+}
+
+// failure is the failure of a window that lasted past its bound, naming the window, its span and
+// its bound; nil for one within it.
+func (w identifierWindowSpan) failure() error {
+	if w.span <= w.bound {
+		return nil
+	}
+	return fmt.Errorf("window %q lasted %s from its drain's last read to its closing snapshot, past its bound %s: the suggestion outcome sweep may have judged inside it a row its drain left",
+		w.label, w.span.Round(time.Millisecond), w.bound)
+}
+
+// drain readies the next window, labelled label and bounded at bound from readyAt.
+func (w *identifierWindowState) drain(label string, readyAt time.Time, bound time.Duration) {
+	*w = identifierWindowState{drained: true, label: label, readyAt: readyAt, bound: bound}
+}
+
+// open reports whether a window a drain readied is open: its opening snapshot read, its closing one
+// not.
+func (w *identifierWindowState) open() bool {
+	return w.drained && w.snapshots == 1
+}
+
+// abandon closes an open window its test left open. What the window's request wrote is not known,
+// so the next snapshot no drain readied fails naming the window.
+func (w *identifierWindowState) abandon() {
+	*w = identifierWindowState{wrote: fmt.Sprintf("of the window %q, which its test left open,", w.label)}
+}
+
+// wroteBy records the write-bearing request named request. One that comes before the window's
+// opening snapshot spends the drain, since the sweep owes its rows again.
+func (w *identifierWindowState) wroteBy(request string) {
+	w.wrote = request
+	if w.snapshots == 0 {
+		w.drained = false
+	}
+}
+
+// snapshot records a snapshot begun at at, and answers the span of the window it closes, or an
+// error where it opens a window no drain readied after a write-bearing request.
+func (w *identifierWindowState) snapshot(at time.Time) (*identifierWindowSpan, error) {
+	switch {
+	case w.drained && w.snapshots == 0:
+		w.snapshots, w.openedAt = 1, at
+	case w.drained && w.snapshots == 1:
+		w.snapshots = 2
+		return &identifierWindowSpan{label: w.label, span: at.Sub(w.readyAt), bound: w.bound}, nil
+	case w.wrote != "":
+		return nil, fmt.Errorf("the snapshot opens a window no drain of the suggestion outcome sweep readied: the write-bearing request %s came after the last drain (openWindow)", w.wrote)
+	}
+	return nil, nil
+}
+
+// checkWindowSpan logs a window's span on a line prefixed "window-span:" and fails t where it
+// lasted past its bound (identifierWindowSpan.failure).
+func (s *identifierRoleStack) checkWindowSpan(t testing.TB, span identifierWindowSpan) {
+	t.Logf("window-span: role=%s case=%s label=%q span=%s bound=%s", s.Role, t.Name(), span.label, span.span.Round(time.Millisecond), span.bound)
+	if err := span.failure(); err != nil {
+		t.Errorf("%s: %v", s.Role, err)
+	}
+}
+
+// identifierWrites reports whether a request sent with method can write.
+func identifierWrites(method string) bool {
+	switch strings.ToUpper(method) {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	return true
+}
+
+// quiesceResult waits for the stack's background writers to settle, the search coverage fold among
+// them, which a write's triggers give work (search_coverage_deltas emptied, its completion), and
+// the workers a request's writes start whose tables a case compares: the search index
+// (identifierSearchIndexBusy), the keyword fill (identifierKeywordFillBusy), the term statistics
+// refresh (identifierTermStatsRefreshBusy) and the display tree store a committed write hands to
+// a goroutine of its own (identifierDisplayTreeStoreBusy). It waits too for the BM25 count fill a
+// B or H process runs once on a database W's seeds hold search items in
+// (identifierBM25FillBusy). It also waits for a listener_ready report, a document compaction
+// (identifierCompactionOwed) and the lapse of a hook stack's relay viewer's sign-in confirmation
+// (agentRelayConfirmationOwed) due within readyLead; a readyLead of 0 waits for none of these
+// three. It waits for no pass of the suggestion outcome sweep, whose writes would land in the
+// window a settle closes: a window's opening drains the sweep (openWindow). It adds to waits,
+// where waits is not nil, how long it held for each kind of work it found busy
+// (identifierSettleWaits).
+func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits) error {
+	if s == nil || s.Pool == nil || s.stopped {
+		return fmt.Errorf("quiesce unavailable stack")
+	}
+	var hasCommentDeliveries, hasMessageDeliveries, hasFallbackCopies, hasDutyHolds bool
+	for _, table := range []struct {
+		name string
+		has  *bool
+	}{
+		{"comment_deliveries", &hasCommentDeliveries},
+		{"message_deliveries", &hasMessageDeliveries},
+		{"comment_fallback_copies", &hasFallbackCopies},
+		{"duty_holds", &hasDutyHolds},
+	} {
+		err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1)`, table.name).Scan(table.has)
+		if strict && err != nil {
+			return fmt.Errorf("%s quiesce (%s) check %s table: %w", s.Role, label, table.name, err)
+		}
+	}
+
+	var hasEvents, hasSettlements, hasArtifactDeletions, hasAskRewrites bool
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.events') IS NOT NULL`).Scan(&hasEvents); err != nil {
+		return fmt.Errorf("%s quiesce (%s) check events table: %w", s.Role, label, err)
+	}
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.doc_settlements_pending') IS NOT NULL`).Scan(&hasSettlements); err != nil {
+		return fmt.Errorf("%s quiesce (%s) check settlement table: %w", s.Role, label, err)
+	}
+	if hasSettlements {
+		if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.artifact_deletions') IS NOT NULL`).Scan(&hasArtifactDeletions); err != nil {
+			return fmt.Errorf("%s quiesce (%s) check artifact_deletions table: %w", s.Role, label, err)
+		}
+	}
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
+		return fmt.Errorf("%s quiesce (%s) check ask_rewrites table: %w", s.Role, label, err)
+	}
+	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasTermStats, hasTextTrees, hasBM25Fill bool
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.search_coverage_deltas') IS NOT NULL,
+		to_regclass('public.search_items_queue') IS NOT NULL, to_regclass('public.search_text_versions_fill') IS NOT NULL, to_regclass('public.search_term_totals') IS NOT NULL,
+		to_regclass('public.text_trees') IS NOT NULL, to_regclass('public.search_items_bm25_fill') IS NOT NULL`).
+		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasTermStats, &hasTextTrees, &hasBM25Fill); err != nil {
+		return fmt.Errorf("%s quiesce (%s) check worker tables: %w", s.Role, label, err)
+	}
+	start := time.Now()
+	deadline := start.Add(20 * time.Second)
+	var busy []string
+	kinds := map[string]bool{}
+	mark := func(kind, reason string) {
+		busy = append(busy, reason)
+		kinds[kind] = true
+	}
+	polled := start
+	for {
+		busy = busy[:0]
+		clear(kinds)
+		if hasAskRewrites {
+			// POST /api/v{1,2}/asks/{id}/rewrites returns 202 and finishes asynchronously,
+			// waiting up to sideQuestionWait (60s, api/rewrite_define.go:23) before writing
+			// ask.edited or ask.rewrite_failed (api/ask_rewrite.go:26-48; :666-685 at W, :695-714 at B and H).
+			var rewriting int
+			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM ask_rewrites WHERE state = 'rewriting'`).Scan(&rewriting); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check ask_rewrites: %w", s.Role, label, err)
+			}
+			if rewriting > 0 {
+				if rewriteDeadline := start.Add(90 * time.Second); rewriteDeadline.After(deadline) {
+					deadline = rewriteDeadline
+				}
+				mark("ask_rewrite", fmt.Sprintf("ask_rewrites(rewriting: %d)", rewriting))
+			}
+		}
+		if hasSettlements {
+			// Live edits and restores arm a 2s settle timer (DefaultSettle, docs/service.go:73)
+			// that clears doc_settlements_pending. RebuildDocument writes doc_settlements_pending
+			// via recordLatestEditSource (docs/rebuild.go:299 at W, :303 at B and H) without arming a timer; because
+			// holdIdleDuties holds settlement-resumption, rows older than 5s cannot wake mid-case.
+			var pending int
+			var oldest *time.Time
+			settlementQuery := `SELECT count(*), min(marked_at) FROM doc_settlements_pending WHERE marked_at > now() - interval '5 seconds'`
+			if hasArtifactDeletions {
+				settlementQuery = `
+				SELECT count(*), min(p.marked_at) FROM doc_settlements_pending p
+				WHERE p.marked_at > now() - interval '5 seconds'
+				  AND NOT EXISTS (SELECT FROM artifact_deletions d
+					WHERE d.artifact_id = p.artifact_id AND d.deleted_at IS NOT NULL)`
+			}
+			if err := s.Pool.QueryRow(ctx, settlementQuery).Scan(&pending, &oldest); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check settlements: %w", s.Role, label, err)
+			}
+			if pending != 0 {
+				mark("settlement", fmt.Sprintf("doc_settlements_pending(live documents: %d oldest_marked_at=%v settle_delay=2s)", pending, oldest))
+			}
+			var activeSettle int
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM pg_stat_activity
+				WHERE datname = current_database()
+				  AND pid <> pg_backend_pid()
+				  AND state <> 'idle'
+				  AND query ILIKE '%doc_settlements_pending%'`).Scan(&activeSettle); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check active settlement queries: %w", s.Role, label, err)
+			}
+			if activeSettle > 0 {
+				mark("settlement", fmt.Sprintf("doc_settlements_pending(active queries: %d)", activeSettle))
+			}
+		}
+		if !s.natsDisabled && hasEvents {
+			// The outbox (internal/dispatch/outbox/batch_read.go readBatchSQL) publishes every
+			// non-pending event that is fresh or due again, whatever its notify column. An event
+			// backing off until a later next_attempt_at is not in flight, and a case that makes
+			// one must not hang here; a retry inside a case window is reported by the snapshot diff.
+			var unpublished int
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM events
+				WHERE published_at IS NULL
+				  AND (next_attempt_at IS NULL OR next_attempt_at <= now())
+				  AND (payload ->> 'pending') IS DISTINCT FROM 'true'`).Scan(&unpublished); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check events: %w", s.Role, label, err)
+			}
+			if unpublished > 0 {
+				mark("outbox", fmt.Sprintf("events(unpublished due non-pending rows: %d)", unpublished))
+			}
+		}
+		if hasCommentDeliveries {
+			var pending int
+			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM comment_deliveries WHERE state = 'pending'`).Scan(&pending); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check comment_deliveries: %w", s.Role, label, err)
+			}
+			if pending > 0 {
+				mark("comment_delivery", fmt.Sprintf("comment_deliveries(pending: %d)", pending))
+			}
+		}
+		if hasMessageDeliveries {
+			var pending int
+			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM message_deliveries WHERE state = 'pending'`).Scan(&pending); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check message_deliveries: %w", s.Role, label, err)
+			}
+			if pending > 0 {
+				mark("message_delivery", fmt.Sprintf("message_deliveries(pending: %d)", pending))
+			}
+		}
+		if !s.natsDisabled && hasFallbackCopies {
+			var unsettled int
+			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM comment_fallback_copies WHERE settled_at IS NULL`).Scan(&unsettled); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check comment_fallback_copies: %w", s.Role, label, err)
+			}
+			if unsettled > 0 {
+				mark("fallback_copy", fmt.Sprintf("comment_fallback_copies(unsettled: %d)", unsettled))
+			}
+		}
+		if !s.natsDisabled && hasDutyHolds {
+			var activeOutboxTx int
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM pg_stat_activity
+				WHERE datname = current_database()
+				  AND pid <> pg_backend_pid()
+				  AND state <> 'idle'
+				  AND (query ILIKE '%duty_holds%' OR query ILIKE '%published_at%' OR query ILIKE '%comment_deliveries%' OR query ILIKE '%message_deliveries%')`).Scan(&activeOutboxTx); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check active outbox/delivery queries: %w", s.Role, label, err)
+			}
+			if activeOutboxTx > 0 {
+				mark("outbox_query", fmt.Sprintf("outbox/delivery active queries: %d", activeOutboxTx))
+			}
+		}
+		if s.Probes != nil && s.Probes.GitHubRequests != nil {
+			if started, finished := s.Probes.GitHubRequests.Load(), int64(len(s.Probes.GitHubCalls())); started != finished {
+				mark("github_call", fmt.Sprintf("GitHub calls(in flight: %d)", started-finished))
+			}
+		}
+		if s.Probes != nil && s.Probes.ListenerDurable != "" {
+			info, err := s.Probes.NATSJetStream.ConsumerInfo(bus.Stream, s.Probes.ListenerDurable, natsgo.Context(ctx))
+			if err != nil {
+				return fmt.Errorf("%s quiesce (%s) read listener durable %s: %w", s.Role, label, s.Probes.ListenerDurable, err)
+			}
+			if info.NumPending != 0 || info.NumAckPending != 0 {
+				mark("listener_durable", fmt.Sprintf("listener durable %s(pending=%d ack_pending=%d)", info.Name, info.NumPending, info.NumAckPending))
+			}
+		}
+		if s.Listener != nil && !s.natsDisabled && readyLead > 0 {
+			s.listenerReadyMu.Lock()
+			if count, at := latestListenerReadyLog(s.Listener.Output.String()); count > s.listenerReadyCount {
+				s.listenerReadyCount = count
+				if !at.IsZero() {
+					s.listenerReadyAt = at
+				} else {
+					s.listenerReadyAt = time.Now()
+				}
+			}
+			readyAt := s.listenerReadyAt
+			readyCount := s.listenerReadyCount
+			s.listenerReadyMu.Unlock()
+			if !readyAt.IsZero() {
+				nextReady := readyAt.Add(idRefListenerReadyInterval)
+				if until := time.Until(nextReady); until <= readyLead {
+					if readyDeadline := nextReady.Add(15 * time.Second); readyDeadline.After(deadline) {
+						deadline = readyDeadline
+					}
+					mark("listener_ready", fmt.Sprintf("listener_ready heartbeat due in %s (count=%d)", until.Round(time.Millisecond), readyCount))
+				}
+			}
+		}
+		if readyLead > 0 {
+			lapse, owed, err := s.agentRelayConfirmationOwed(ctx, readyLead)
+			if err != nil {
+				return fmt.Errorf("%s quiesce (%s) read the agent relay viewer's sign-in confirmation: %w", s.Role, label, err)
+			}
+			if owed {
+				if lapseDeadline := time.Now().Add(lapse + identifierAgentRelayRefreshGrace); lapseDeadline.After(deadline) {
+					deadline = lapseDeadline
+				}
+				mark("relay_confirmation", fmt.Sprintf("the agent relay viewer's sign-in confirmation lapses in %s, until its heartbeat refreshes it", lapse.Round(time.Millisecond)))
+			}
+		}
+		if readyLead > 0 {
+			due, err := s.compactionsDue(ctx)
+			if err != nil {
+				return fmt.Errorf("%s quiesce (%s) check document compactions: %w", s.Role, label, err)
+			}
+			for _, artifact := range slices.Sorted(maps.Keys(due)) {
+				dueIn := due[artifact]
+				if !identifierCompactionOwed(dueIn, readyLead) {
+					continue
+				}
+				if dueDeadline := time.Now().Add(dueIn + identifierCompactionGrace); dueDeadline.After(deadline) {
+					deadline = dueDeadline
+				}
+				mark("compaction", fmt.Sprintf("doc compaction of artifact %s due in %s", artifact, dueIn.Round(time.Millisecond)))
+			}
+		}
+		if hasCoverageDeltas {
+			var deltas int
+			if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM search_coverage_deltas`).Scan(&deltas); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check search coverage deltas: %w", s.Role, label, err)
+			}
+			if deltas > 0 {
+				mark("coverage_fold", fmt.Sprintf("search coverage deltas the fold has not moved: %d", deltas))
+			}
+		}
+		if hasSearchItemsQueue {
+			var queued int
+			if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM search_items_queue`).Scan(&queued); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check the search index queue: %w", s.Role, label, err)
+			}
+			if reason, owed := identifierSearchIndexBusy(queued); owed {
+				mark("search_index", reason)
+			}
+		}
+		if hasKeywordFill {
+			var runs bool
+			var position, newest int64
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT EXISTS (SELECT FROM search_text_versions_fill WHERE id = 1),
+				       coalesce((SELECT event_id FROM search_text_versions_fill WHERE id = 1), 0),
+				       coalesce((SELECT max(id) FROM events), 0)`).Scan(&runs, &position, &newest); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check the keyword fill's cursor: %w", s.Role, label, err)
+			}
+			if reason, owed := identifierKeywordFillBusy(runs, position, newest); owed {
+				if fillDeadline := start.Add(identifierKeywordFillBound); fillDeadline.After(deadline) {
+					deadline = fillDeadline
+				}
+				mark("keyword_fill", reason)
+			}
+		}
+		if hasBM25Fill {
+			var done bool
+			if err := s.Pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM search_items_bm25_fill WHERE NOT done)`).Scan(&done); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check the BM25 count fill: %w", s.Role, label, err)
+			}
+			if reason, owed := identifierBM25FillBusy(done); owed {
+				if fillDeadline := start.Add(identifierBM25FillBound); fillDeadline.After(deadline) {
+					deadline = fillDeadline
+				}
+				mark("bm25_fill", reason)
+			}
+		}
+		if hasTermStats {
+			var active int
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM pg_stat_activity
+				WHERE datname = current_database()
+				  AND pid <> pg_backend_pid()
+				  AND state <> 'idle'
+				  AND (query ILIKE '%search_term_totals%' OR query ILIKE '%search_term_stats%')`).Scan(&active); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check active term statistics queries: %w", s.Role, label, err)
+			}
+			if reason, owed := identifierTermStatsRefreshBusy(active); owed {
+				mark("term_stats", reason)
+			}
+		}
+		if hasTextTrees {
+			var active int
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM pg_stat_activity
+				WHERE datname = current_database()
+				  AND pid <> pg_backend_pid()
+				  AND state <> 'idle'
+				  AND query ILIKE '%text_trees%'`).Scan(&active); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check active display tree stores: %w", s.Role, label, err)
+			}
+			if reason, owed := identifierDisplayTreeStoreBusy(active); owed {
+				mark("display_tree", reason)
+			}
+		}
+		if len(busy) == 0 {
+			return nil
+		}
+		now := time.Now()
+		if waits != nil {
+			for kind := range kinds {
+				waits[kind] += now.Sub(polled)
+			}
+		}
+		polled = now
+		if now.After(deadline) {
+			return fmt.Errorf("%s quiesce (%s) timed out after %s; still busy: %s", s.Role, label, time.Since(start).Round(time.Millisecond), strings.Join(busy, "; "))
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, ctx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
+// identifierSearchIndexBusy is the settle's reading of the search index (api.RunSearchItemsWorker):
+// busy while search_items_queue holds a row the worker has yet to drain into search_items.
+func identifierSearchIndexBusy(queued int) (string, bool) {
+	if queued == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("search_items_queue rows the search index has not drained: %d", queued), true
+}
+
+// identifierKeywordFillBusy is the settle's reading of the keyword fill (textversions.Run), as
+// r4AwaitCursors reads it: on a stack where it runs (runs, its cursor row exists), busy while its
+// cursor stands before newest, the newest event.
+func identifierKeywordFillBusy(runs bool, position, newest int64) (string, bool) {
+	if !runs || position >= newest {
+		return "", false
+	}
+	return fmt.Sprintf("keyword fill cursor at event %d, before the newest event %d", position, newest), true
+}
+
+// identifierKeywordFillBound is how long a settle waits for the keyword fill's cursor: a hold
+// whose holder stopped is taken within 25 s of its last renewal (textversions' holdOptions.TTL and
+// standbyRetry), a fill paused by a slow answers read waits 10 s past it (sessionanswers.SlowWithin),
+// and its next pass passes every event up to the safe horizon.
+const identifierKeywordFillBound = time.Minute
+
+// identifierBM25FillBusy is the settle's reading of the BM25 count fill (api.RunBM25CountsFill at B
+// and H; W has no such table): busy until its row records it done (search_items_bm25_fill.done).
+// The migration that adds it records it done on a database with no search items, and a B or H
+// process runs it once on a database W's seeds wrote search items in, each batch moving the fill's
+// row, a table outside every compared set.
+func identifierBM25FillBusy(done bool) (string, bool) {
+	if done {
+		return "", false
+	}
+	return "search_items_bm25_fill not done", true
+}
+
+// identifierBM25FillBound is how long a settle waits for the BM25 count fill: it starts once its
+// process serves, after the boot's search items fill on the same goroutine, takes the
+// search-items-fill lease and pauses before each batch while the process is slow to answer, as the
+// keyword fill does (sessionanswers.Pause), over the few search items a seeded database holds. A
+// fill whose lease another process holds tries again only after searchItemsFillRetry, 5 minutes,
+// which the settle does not wait out: it fails naming the fill.
+const identifierBM25FillBound = time.Minute
+
+// identifierTermStatsRefreshBusy is the settle's reading of the term statistics refresh
+// (api.refreshSearchTermStats), which a related-item check starts for a project with no totals row
+// and which no row marks: busy while active, the database's statements naming search_term_totals
+// or search_term_stats, is above zero.
+func identifierTermStatsRefreshBusy(active int) (string, bool) {
+	if active == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("term statistics refresh active queries: %d", active), true
+}
+
+// identifierDisplayTreeStoreBusy is the settle's reading of the display tree store a committed
+// write hands to a goroutine of its own where api's storeTreesDetached exists, which runs after
+// the answer and which no row marks: busy while active, the database's statements naming
+// text_trees, is above zero.
+func identifierDisplayTreeStoreBusy(active int) (string, bool) {
+	if active == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("display tree store active queries: %d", active), true
+}
+
+// TestIdentifierQuiesceWaitsForEachWorkerARequestStarts holds the settle to the workers whose
+// tables a case compares: a queued search index row, a keyword fill cursor before the newest
+// event, a running term statistics query, a running display tree store and a BM25 count fill not
+// done are each busy, and an empty queue, a cursor at or past the newest event, a stack with no
+// fill cursor, no running query and a fill done are not. A fill not done is named by its table.
+func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		busy func() (string, bool)
+		want bool
+	}{
+		{"a queued search index row", func() (string, bool) { return identifierSearchIndexBusy(1) }, true},
+		{"an empty search index queue", func() (string, bool) { return identifierSearchIndexBusy(0) }, false},
+		{"a fill cursor before the newest event", func() (string, bool) { return identifierKeywordFillBusy(true, 41, 42) }, true},
+		{"a fill cursor at the newest event", func() (string, bool) { return identifierKeywordFillBusy(true, 42, 42) }, false},
+		{"a fill cursor past the newest event", func() (string, bool) { return identifierKeywordFillBusy(true, 43, 42) }, false},
+		{"a stack with no fill cursor", func() (string, bool) { return identifierKeywordFillBusy(false, 0, 42) }, false},
+		{"a running term statistics query", func() (string, bool) { return identifierTermStatsRefreshBusy(1) }, true},
+		{"no running term statistics query", func() (string, bool) { return identifierTermStatsRefreshBusy(0) }, false},
+		{"a running display tree store", func() (string, bool) { return identifierDisplayTreeStoreBusy(1) }, true},
+		{"no running display tree store", func() (string, bool) { return identifierDisplayTreeStoreBusy(0) }, false},
+		{"a BM25 count fill not done", func() (string, bool) { return identifierBM25FillBusy(false) }, true},
+		{"a BM25 count fill done", func() (string, bool) { return identifierBM25FillBusy(true) }, false},
+	} {
+		if reason, busy := c.busy(); busy != c.want || (reason != "") != c.want {
+			t.Errorf("%s: busy=%t reason=%q, want busy=%t with a reason exactly when busy", c.name, busy, reason, c.want)
+		}
+	}
+	if reason, _ := identifierBM25FillBusy(false); !strings.Contains(reason, "search_items_bm25_fill") {
+		t.Errorf("a BM25 count fill not done is named %q, not by its table", reason)
+	}
+}
+
+// TestIdentifierWindowsOpenOnADrainedSweep holds each window, a probe's, a request capture's and an
+// R4 window, to a suggestion outcome sweep drained for its span bound, and to that bound. A window
+// owes the sweep its pass for each event past the cursor and each suggestion not swept that is the
+// settle less its bound old, and for a cursor no first pass on the database has set; a window
+// opened with any of those owed fails before its request, naming what is owed, its bound and that
+// age, and a case-named longer bound owes only rows the settle less that bound old. Readying a
+// window settles, drains, settles again after a drain that found work and reads the clock and then
+// what is owed once more; a settle or a drain that gives up, a read that fails or work owed after
+// the drain refuses the window, and a window nested in another open one only settles. The drain
+// gives up at identifierSuggestionDrainBound naming what is still owed, and answers what it found
+// first and how long it waited where the sweep catches up. A window's span, from that last read to
+// its closing snapshot, past its bound fails naming the window, its span and its bound, and a
+// case-named longer bound lets a longer span pass. The snapshot that closes a window asks no drain
+// though the window's own request wrote, while a snapshot no drain readied after a write-bearing
+// request fails naming it, as does one whose drain a write spent before the window opened, from its
+// own stack or another serving its database; only a request that can write marks a window. A
+// window is open from its opening snapshot to its closing one, and one its test left open is
+// abandoned: no longer open, and the next snapshot no drain readied fails naming it.
+func TestIdentifierWindowsOpenOnADrainedSweep(t *testing.T) {
+	t.Parallel()
+	const cursor, events, suggestions = "suggestion outcome cursor unset", "events past the suggestion outcome cursor", "write_suggestions not swept"
+	began := time.Date(2026, 12, 15, 20, 0, 0, 0, time.UTC)
+	refusedNaming := func(t *testing.T, err error, want, never []string) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("the window opened, want it refused naming %q", want)
+		}
+		for _, w := range want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("the refusal %q does not name %q", err, w)
+			}
+		}
+		for _, n := range never {
+			if strings.Contains(err.Error(), n) {
+				t.Errorf("the refusal %q names %q, which nothing owes", err, n)
+			}
+		}
+	}
+	t.Run("a-window-opened-with-a-row-within-its-bound-of-the-settle-age-fails-before-its-request", func(t *testing.T) {
+		if got := identifierSuggestionOwedAge(identifierWindowSpanBound); got != 40*time.Second {
+			t.Errorf("a window of the default bound owes the sweep rows %s old, want 40s", got)
+		}
+		refusedNaming(t, identifierWindowOpenRefusal("H-reply before probe", identifierWindowSpanBound, identifierSuggestionOwed(true, 0, 1)),
+			[]string{suggestions + ": 1", `"H-reply before probe"`, "bounded at 20s", "at least 40s old"}, []string{events, cursor})
+		refusedNaming(t, identifierWindowOpenRefusal("H-reply before probe", identifierWindowSpanBound, identifierSuggestionOwed(true, 3, 0)),
+			[]string{events + ": 3"}, []string{suggestions, cursor})
+		if err := identifierWindowOpenRefusal("H-reply before probe", identifierWindowSpanBound, identifierSuggestionOwed(true, 0, 0)); err != nil {
+			t.Errorf("a window owed nothing was refused: %v", err)
+		}
+	})
+	t.Run("a-case-named-longer-bound-drains-to-the-settle-less-that-bound", func(t *testing.T) {
+		const longer = 45 * time.Second
+		if got := identifierSuggestionOwedAge(longer); got != 15*time.Second {
+			t.Errorf("a window bounded at %s owes the sweep rows %s old, want 15s", longer, got)
+		}
+		if got := identifierSuggestionOwedAge(identifierSuggestionSettle + time.Second); got != 0 {
+			t.Errorf("a window bounded past the settle owes the sweep rows %s old, want every row", got)
+		}
+		refusedNaming(t, identifierWindowOpenRefusal("H-r4p POST", longer, identifierSuggestionOwed(true, 2, 0)),
+			[]string{events + ": 2", "bounded at 45s", "at least 15s old"}, []string{suggestions, cursor})
+	})
+	t.Run("the-first-pass-on-a-database-is-drained", func(t *testing.T) {
+		owed := identifierSuggestionOwed(false, 0, 0)
+		if names := owed.names(); !slices.Equal(names, []string{cursor + ": 1"}) {
+			t.Errorf("a database whose cursor no pass has set owes %v, want the first pass alone", names)
+		}
+		refusedNaming(t, identifierWindowOpenRefusal("B before probe", identifierWindowSpanBound, owed), []string{cursor + ": 1"}, []string{events, suggestions})
+		if names := identifierSuggestionOwed(true, 0, 0).names(); len(names) != 0 {
+			t.Errorf("a database whose cursor is set and owes no row owes %v", names)
+		}
+	})
+	t.Run("the-drain-gives-up-at-its-bound-naming-what-is-owed", func(t *testing.T) {
+		at := began
+		clock := identifierDrainClock{now: func() time.Time { return at }, pause: func() { at = at.Add(200 * time.Millisecond) }}
+		_, waited, err := identifierDrain(identifierSuggestionDrainBound, clock, func() (identifierOwed, error) {
+			return identifierSuggestionOwed(true, 3, 0), nil
+		})
+		if err == nil || !strings.Contains(err.Error(), events+": 3") || !strings.Contains(err.Error(), identifierSuggestionDrainBound.String()) || strings.Contains(err.Error(), suggestions) {
+			t.Errorf("a drain the sweep never caught up with did not give up naming what is owed: %v", err)
+		}
+		if waited < identifierSuggestionDrainBound || waited >= identifierSuggestionDrainBound+200*time.Millisecond {
+			t.Errorf("the drain gave up after %s, want within one read of %s", waited, identifierSuggestionDrainBound)
+		}
+		at = began
+		reads := 0
+		first, waited, err := identifierDrain(identifierSuggestionDrainBound, clock, func() (identifierOwed, error) {
+			if reads++; reads < 4 {
+				return identifierSuggestionOwed(true, 2, 1), nil
+			}
+			return identifierSuggestionOwed(true, 0, 0), nil
+		})
+		if err != nil || first[events] != 2 || first[suggestions] != 1 || waited != 600*time.Millisecond {
+			t.Errorf("a drain the sweep caught up with on its fourth read answered first=%v waited=%s err=%v, want the first read's counts, 600ms and no failure", first, waited, err)
+		}
+	})
+	t.Run("readying-a-window", func(t *testing.T) {
+		const label = "H-r4p POST"
+		readAt := began.Add(time.Minute)
+		gaveUp := errors.New("waited 2m5s for the timed loops to owe nothing; still owed: " + events + ": 2")
+		readFailed := errors.New("read what the suggestion outcome sweep owes: connection reset")
+		settleFailed := errors.New("H-r4p quiesce (H-r4p POST) timed out after 1m0s; still busy: search_items_bm25_fill not done")
+		for _, c := range []struct {
+			name    string
+			nested  bool
+			settle  error
+			drained identifierOwed
+			drain   error
+			left    identifierOwed
+			read    error
+			steps   []string
+			fails   []string
+		}{
+			{"a-settle-that-gives-up", false, settleFailed, nil, nil, nil, nil,
+				[]string{"settle " + label}, []string{settleFailed.Error()}},
+			{"a-drain-that-gives-up", false, nil, identifierSuggestionOwed(true, 2, 0), gaveUp, nil, nil,
+				[]string{"settle " + label, "drain", "log " + events + ": 2"}, []string{events + ": 2"}},
+			{"the-sweep-owing-again-after-the-drain", false, nil, identifierSuggestionOwed(true, 0, 0), nil, identifierSuggestionOwed(true, 0, 1), nil,
+				[]string{"settle " + label, "drain", "log nothing", "now", "owed"}, []string{suggestions + ": 1", `"` + label + `"`, "bounded at 20s"}},
+			{"a-read-that-fails", false, nil, identifierSuggestionOwed(true, 0, 0), nil, nil, readFailed,
+				[]string{"settle " + label, "drain", "log nothing", "now", "owed"}, []string{readFailed.Error()}},
+			{"a-drain-that-found-work-and-caught-up", false, nil, identifierSuggestionOwed(false, 2, 1), nil, identifierSuggestionOwed(true, 0, 0), nil,
+				[]string{"settle " + label, "drain", "log " + events + ": 2; " + cursor + ": 1; " + suggestions + ": 1", "settle " + label + " after the suggestion drain", "now", "owed"}, nil},
+			{"nothing-owed", false, nil, identifierSuggestionOwed(true, 0, 0), nil, identifierSuggestionOwed(true, 0, 0), nil,
+				[]string{"settle " + label, "drain", "log nothing", "now", "owed"}, nil},
+			{"a-nested-window-with-work-owed", true, nil, identifierSuggestionOwed(true, 2, 1), nil, identifierSuggestionOwed(true, 2, 1), nil,
+				[]string{"settle " + label}, nil},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				var steps []string
+				readyAt, err := identifierWindowReadiness{
+					bound:  identifierWindowSpanBound,
+					nested: c.nested,
+					settle: func(label string) error {
+						steps = append(steps, "settle "+label)
+						return c.settle
+					},
+					drain: func() (identifierOwed, time.Duration, error) {
+						steps = append(steps, "drain")
+						return c.drained, time.Second, c.drain
+					},
+					owed: func() (identifierOwed, error) {
+						steps = append(steps, "owed")
+						return c.left, c.read
+					},
+					logDrain: func(_ string, owed identifierOwed, _ time.Duration) {
+						found := "nothing"
+						if names := owed.names(); len(names) > 0 {
+							found = strings.Join(names, "; ")
+						}
+						steps = append(steps, "log "+found)
+					},
+					now: func() time.Time {
+						steps = append(steps, "now")
+						return readAt
+					},
+				}.ready(label)
+				if !slices.Equal(steps, c.steps) {
+					t.Errorf("readying the window took the steps %q, want %q", steps, c.steps)
+				}
+				if len(c.fails) > 0 {
+					refusedNaming(t, err, c.fails, nil)
+					return
+				}
+				if err != nil {
+					t.Errorf("the window was refused: %v", err)
+				}
+				switch {
+				case c.nested && !readyAt.IsZero():
+					t.Errorf("a nested window answered %s, want the zero time: its span is the open window's", readyAt)
+				case !c.nested && !readyAt.Equal(readAt):
+					t.Errorf("the window's span counts from %s, want %s, when its last read began", readyAt, readAt)
+				}
+			})
+		}
+	})
+	t.Run("a-span-past-its-bound-fails-naming-it", func(t *testing.T) {
+		closing := func(label string, bound, at time.Duration) identifierWindowSpan {
+			var w identifierWindowState
+			w.drain(label, began, bound)
+			if _, err := w.snapshot(began.Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			span, err := w.snapshot(began.Add(at))
+			if err != nil || span == nil {
+				t.Fatalf("the closing snapshot answered span=%+v err=%v", span, err)
+			}
+			return *span
+		}
+		late := closing("H-reply before probe", identifierWindowSpanBound, identifierWindowSpanBound+time.Millisecond)
+		if late.span != identifierWindowSpanBound+time.Millisecond {
+			t.Errorf("the span counts %s, want from the drain's last read to the closing snapshot", late.span)
+		}
+		refusedNaming(t, late.failure(), []string{`"H-reply before probe"`, "lasted 20.001s", "past its bound 20s"}, nil)
+		if err := closing("H-reply before probe", identifierWindowSpanBound, identifierWindowSpanBound).failure(); err != nil {
+			t.Errorf("a window that kept its bound failed: %v", err)
+		}
+	})
+	t.Run("a-case-named-longer-bound-lets-a-longer-span-pass", func(t *testing.T) {
+		const longer = 45 * time.Second
+		var w identifierWindowState
+		w.drain("H-r4p POST", began, longer)
+		if _, err := w.snapshot(began.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		span, err := w.snapshot(began.Add(30 * time.Second))
+		if err != nil || span == nil || span.bound != longer {
+			t.Fatalf("the closing snapshot answered span=%+v err=%v, want one bounded at %s", span, err, longer)
+		}
+		if err := span.failure(); err != nil {
+			t.Errorf("a 30s window bounded at %s failed: %v", longer, err)
+		}
+		past := identifierWindowSpan{label: "H-r4p POST", span: longer + time.Millisecond, bound: longer}
+		refusedNaming(t, past.failure(), []string{"past its bound 45s"}, nil)
+	})
+	t.Run("a-window-is-open-until-it-closes-or-its-test-abandons-it", func(t *testing.T) {
+		var w identifierWindowState
+		w.drain("B-reply before probe", began, identifierWindowSpanBound)
+		if w.open() {
+			t.Errorf("a window was open before its opening snapshot")
+		}
+		if _, err := w.snapshot(began); err != nil || !w.open() {
+			t.Fatalf("the opening snapshot did not open the window: open=%t err=%v", w.open(), err)
+		}
+		if _, err := w.snapshot(began.Add(time.Second)); err != nil || w.open() {
+			t.Errorf("the closing snapshot did not close the window: open=%t err=%v", w.open(), err)
+		}
+		var left identifierWindowState
+		left.drain("H-reply before probe", began, identifierWindowSpanBound)
+		if _, err := left.snapshot(began); err != nil {
+			t.Fatal(err)
+		}
+		left.abandon()
+		if left.open() {
+			t.Errorf("an abandoned window is still open")
+		}
+		if _, err := left.snapshot(began.Add(time.Second)); err == nil || !strings.Contains(err.Error(), `"H-reply before probe"`) {
+			t.Errorf("a snapshot after an abandoned window and no drain did not fail naming it: %v", err)
+		}
+		left.drain("H-reply before the next probe", began.Add(2*time.Second), identifierWindowSpanBound)
+		if _, err := left.snapshot(began.Add(3 * time.Second)); err != nil || !left.open() {
+			t.Errorf("a drain after an abandoned window did not ready the next: open=%t err=%v", left.open(), err)
+		}
+	})
+	t.Run("the-closing-snapshot-asks-no-drain", func(t *testing.T) {
+		var w identifierWindowState
+		w.drain("B-reply before probe", began, identifierWindowSpanBound)
+		if span, err := w.snapshot(began); span != nil || err != nil {
+			t.Fatalf("the snapshot after a drain did not open the window: span=%+v err=%v", span, err)
+		}
+		w.wroteBy(`POST by "probe"`)
+		span, err := w.snapshot(began.Add(10 * time.Second))
+		if err != nil || span == nil || span.label != "B-reply before probe" || span.span != 10*time.Second {
+			t.Errorf("the snapshot closing a window whose request wrote answered span=%+v err=%v, want 10s and no failure", span, err)
+		}
+		if _, err := w.snapshot(began.Add(20 * time.Second)); err == nil || !strings.Contains(err.Error(), `POST by "probe"`) {
+			t.Errorf("a snapshot after the closed window's write and no drain did not fail naming the write: %v", err)
+		}
+		var seeded identifierWindowState
+		seeded.wroteBy(`PATCH by "seed"`)
+		if _, err := seeded.snapshot(began.Add(time.Second)); err == nil || !strings.Contains(err.Error(), `PATCH by "seed"`) {
+			t.Errorf("a snapshot on a stack never drained after a write did not fail naming the write: %v", err)
+		}
+		var spent identifierWindowState
+		spent.drain("H-reply before probe", began, identifierWindowSpanBound)
+		spent.wroteBy(`POST by "H-reply"`)
+		if _, err := spent.snapshot(began.Add(time.Second)); err == nil || !strings.Contains(err.Error(), `POST by "H-reply"`) {
+			t.Errorf("a snapshot after a drain a write then spent did not fail naming the write: %v", err)
+		}
+		var untouched identifierWindowState
+		if _, err := untouched.snapshot(began); err != nil {
+			t.Errorf("a snapshot on a stack no write reached failed: %v", err)
+		}
+		for method, writes := range map[string]bool{http.MethodGet: false, http.MethodHead: false, http.MethodOptions: false, http.MethodPost: true, http.MethodPatch: true, http.MethodPut: true, http.MethodDelete: true} {
+			if got := identifierWrites(method); got != writes {
+				t.Errorf("a %s request marks a window as writing: %t, want %t", method, got, writes)
+			}
+		}
+	})
+}
+
+// compactionsDue is how long until Dispatch's compaction queue is due to compact each document of
+// the stack that holds rows after its first (identifierCompactionDueIn), read against the
+// database's clock, which the queue reads row ages by (docs' checkCompaction), and over the rows at
+// or below each document's head, which a compaction folds under.
+func (s *identifierRoleStack) compactionsDue(ctx context.Context) (map[string]time.Duration, error) {
+	rows, err := s.Pool.Query(ctx, `
+		SELECT artifact_id::text, array_agg(age ORDER BY age_rank)
+		FROM (
+			SELECT u.artifact_id, extract(epoch FROM now() - u.created_at)::float8 AS age,
+				row_number() OVER (PARTITION BY u.artifact_id ORDER BY u.created_at, u.version) AS age_rank
+			FROM doc_updates u
+			WHERE u.version > (SELECT min(f.version) FROM doc_updates f WHERE f.artifact_id = u.artifact_id)
+				AND u.version <= coalesce(
+					(SELECT c.ceiling FROM doc_checkpoints c WHERE c.artifact_id = u.artifact_id),
+					(SELECT max(m.version) FROM doc_updates m WHERE m.artifact_id = u.artifact_id),
+					0)
+		) later
+		WHERE age_rank <= $1
+		GROUP BY artifact_id`, identifierCompactMinRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	due := map[string]time.Duration{}
+	for rows.Next() {
+		var artifact string
+		var seconds []float64
+		if err := rows.Scan(&artifact, &seconds); err != nil {
+			return nil, err
+		}
+		ages := make([]time.Duration, len(seconds))
+		for i, age := range seconds {
+			ages[i] = time.Duration(age * float64(time.Second))
+		}
+		if dueIn, ok := identifierCompactionDueIn(ages); ok {
+			due[artifact] = dueIn
+		}
+	}
+	return due, rows.Err()
+}
+
+func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCredentialKind, method, path string) http.Header {
+	t.Helper()
+	h := http.Header{}
+	switch kind {
+	case credPersonCookie:
+		h.Set("Cookie", s.Creds.PersonCookie.Name+"="+s.Creds.PersonCookie.Value)
+		h.Set("Origin", idRefCanonicalOrigin)
+	case credPersonalPerson:
+		h.Set("Authorization", "Bearer "+s.Creds.PersonalPersonToken)
+	case credPersonalRead:
+		h.Set("Authorization", "Bearer "+s.Creds.PersonalReadToken)
+	case credBrokerPerson:
+		signed := s.Rig.agentCaller.Signed(t, method, idRefCanonicalOrigin+path, s.Rig.brokerPersonToken)
+		h.Set("Authorization", signed.Header.Get("Authorization"))
+		h.Set("DPoP", signed.Header.Get("DPoP"))
+	case credSharedAgent:
+		h.Set("Authorization", "Bearer "+dispatchTestAgentToken)
+	case credUnauthenticated:
+	default:
+		t.Fatalf("unknown credential kind %q", kind)
+	}
+	return h
+}
+
+// resignProof signs h's DPoP proof again for method and path, with the token its DPoP
+// Authorization presents. A proof is dated and spent once: Dispatch refuses one whose iat is more
+// than ciphertoken.ProofLifespan plus ProofClockSkew old, or one it has accepted before, 401
+// BROKER_TOKEN_PROOF_INVALID.
+func (s *identifierRoleStack) resignProof(t *testing.T, method, path string, h http.Header) {
+	t.Helper()
+	token, ok := strings.CutPrefix(h.Get("Authorization"), "DPoP ")
+	if !ok {
+		t.Fatalf("headers carry a DPoP proof but no DPoP Authorization")
+	}
+	signed := s.Rig.agentCaller.Signed(t, method, idRefCanonicalOrigin+path, token)
+	h.Set("Authorization", signed.Header.Get("Authorization"))
+	h.Set("DPoP", signed.Header.Get("DPoP"))
+}
+
+func (s *identifierRoleStack) sendBuilt(t *testing.T, req identifierBuiltRequest) (httpAnswer, identifierTimeWindow, []string) {
+	t.Helper()
+	ans, _, win, lines, _ := s.sendBuiltWitnessed(t, req)
+	return ans, win, lines
+}
+
+func (s *identifierRoleStack) sendBuiltWithTE(t *testing.T, req identifierBuiltRequest) (httpAnswer, []string, identifierTimeWindow, []string) {
+	t.Helper()
+	ans, te, win, lines, _ := s.sendBuiltWitnessed(t, req)
+	return ans, te, win, lines
+}
+
+// sendBuiltWitnessed is sendBuiltWithTE with the witness of each mapped clock value the answer can
+// carry (identifierMappedClockPaths): the producer's clock read just before the request is written
+// and just after its whole answer is read, so the access-log wait widens no witness.
+func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBuiltRequest) (httpAnswer, []string, identifierTimeWindow, []string, map[string]identifierClockValue) {
+	t.Helper()
+	identifierInventoryPhase(t, "request")
+	phases := newIdentifierPhases()
+	defer func() { t.Logf("send-phases: role=%s case=%s method=%s %s", s.Role, t.Name(), req.Method, phases) }()
+	for _, tok := range req.SideTokens {
+		identifierInventoryProtect(tok.Left, tok.Right)
+	}
+	s.Rig.protectSent(req)
+	if !s.githubWindowStart.IsZero() && time.Since(s.githubWindowStart) >= 10*time.Minute {
+		t.Fatalf("%s App entry group exceeded its 10m rate-reading window", s.Role)
+	}
+	if req.ExchangeHook.Read != nil && req.ExchangeHook.Key == "" {
+		t.Fatalf("%s %s %s: an exchange hook needs the key every build of its case shares", s.Role, req.Method, req.Path)
+	}
+	// Every request meets the stack's fixture sessions freshly registered, as the same request
+	// does on each other build. The renewal is done before the window opens and writes nothing
+	// inside it: here only where no settle has renewed them since the stack's last request
+	// (identifierFixtureRenewalDue), since a caller that settled and then took its own before
+	// snapshot has opened its window already; the capture's settle and before snapshot follow it.
+	// A session of the case's own that the request acts as (Renew) is registered again after them,
+	// so the window's check and its clearance below hold for that renewal too.
+	at := time.Now()
+	s.listenerSessionsMu.Lock()
+	due := identifierFixtureRenewalDue(s.fixtureRenewedAt, s.lastSentAt)
+	s.listenerSessionsMu.Unlock()
+	if due {
+		s.renewFixtureSessions(t)
+	}
+	at = phases.since("fixture-renewal", at)
+	s.listenerSessionsMu.Lock()
+	renewedAt := s.fixtureRenewedAt
+	s.listenerSessionsMu.Unlock()
+	if req.Renew != nil {
+		req.Renew(t)
+		renewedAt = time.Now()
+		at = phases.since("case-renewal", at)
+	}
+	// The capture's waits come before the credential is signed, so a DPoP proof is as fresh as
+	// the request it signs. A builder signs the proof it puts in req.Headers when the case is
+	// built, before the caller's quiesce, whose wait for owed session reaps can outlast the
+	// proof's window, so that proof is signed again here. What the request's own credential writes
+	// (identifierOwnRequestTablesOf) joins the compared set of its capture.
+	var windowOpen time.Time
+	if req.inventoryEffects != nil {
+		tables := append(slices.Clone(req.ExtraTables), identifierOwnRequestTablesOf(req)...)
+		capture := s.beginInventoryEffectCapture(t, tables, identifierPresentsBrokerToken(req), cmp.Or(req.WindowBound, identifierWindowSpanBound))
+		at = phases.since("capture-settle", at)
+		if capture.drained {
+			s.logSuggestionDrain(t, "inventory before request", capture.drainOwed, capture.drainWaited)
+		}
+		s.logPartitionSettle(t, "inventory before request", capture.partitions)
+		windowOpen = capture.before.At
+		defer func() {
+			finishAt := time.Now()
+			delta, guard, closedAt := s.finishInventoryEffectCapture(capture, identifierDeclaredTables(req), tables)
+			phases.since("capture-finish", finishAt)
+			if !closedAt.IsZero() && !capture.readyAt.IsZero() {
+				s.checkWindowSpan(t, identifierWindowSpan{label: "inventory capture", span: closedAt.Sub(capture.readyAt), bound: capture.bound})
+			}
+			*req.inventoryEffects = *delta
+			if len(guard) > 0 {
+				t.Errorf("%s %s: tables outside the compared set changed in the request's capture window:\n  %s", s.Role, req.Method, strings.Join(guard, "\n  "))
+			}
+		}()
+	}
+	h := s.credentialHeaders(t, req.Credential, req.Method, req.Path)
+	for k, vals := range req.Headers {
+		h[k] = slices.Clone(vals)
+	}
+	if req.Headers.Get("DPoP") != "" {
+		s.resignProof(t, req.Method, req.Path, h)
+	}
+	if req.UserAgent != "" {
+		h.Set("User-Agent", req.UserAgent)
+	}
+	if req.IdempotencyKey != "" {
+		h.Set("Idempotency-Key", req.IdempotencyKey)
+	}
+	s.logFixtureSessions(t, req)
+	at = phases.since("fixture-listing", at)
+	if windowOpen.IsZero() {
+		time.Sleep(identifierFixtureRenewalClearance(renewedAt, time.Now()))
+		at = phases.since("clearance", at)
+	}
+	s.readAroundExchange(t, req, identifierBeforeExchange)
+	at = phases.since("exchange-read", at)
+	beforeLogLen := len(s.Process.Output.String())
+	winStart := time.Now().UTC().Add(-identifierWindowMargin)
+	if windowOpen.IsZero() {
+		windowOpen = winStart
+	}
+	if err := identifierFixtureRenewalPrecedes(renewedAt, windowOpen, req.Renew != nil); err != nil {
+		t.Errorf("%s %s: %v", s.Role, req.Method, err)
+	}
+	bracket := s.beginClockBracket(t, req.Method, req.Path)
+	ans, te := doHTTPRequestWithTE(t, s.DirectHTTP, req.Method, s.Process.url(req.Path), idRefCanonicalHost, h, req.Body)
+	bracket.exchanged(h, te)
+	clocks := bracket.end(t)
+	winEnd := time.Now().UTC().Add(identifierWindowMargin)
+	at = phases.since("request", at)
+	s.listenerSessionsMu.Lock()
+	s.lastSentAt = time.Now()
+	s.listenerSessionsMu.Unlock()
+	if identifierWrites(req.Method) {
+		s.wroteWindows(fmt.Sprintf("%s by %q in %s", req.Method, req.UserAgent, t.Name()))
+	}
+	s.readAroundExchange(t, req, identifierAfterExchange)
+	if req.UserAgent != "" {
+		identifierAwait(identifierAccessLineBound, func() bool {
+			out := s.Process.Output.String()
+			return beforeLogLen <= len(out) && strings.Contains(out[beforeLogLen:], req.UserAgent)
+		})
+	}
+	phases.since("access-line", at)
+	out := s.Process.Output.String()
+	var slice string
+	if beforeLogLen <= len(out) {
+		slice = out[beforeLogLen:]
+	}
+	parsed, err := parseDispatchLogOutput([]byte(slice))
+	if err != nil {
+		t.Fatalf("%s parse request logs: %v", s.Role, err)
+	}
+	return ans, te, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines, clocks
+}
+
+// sentRequest is req as s sent it (sendBuiltWitnessed), for the inventory entry whose route pattern
+// is pattern: the target's path and query as they went on the wire, the Content-Type the request
+// went with (doHTTPRequestWithTE sends a body that names none as application/json), and the body.
+// A request_keys row's request_digest is taken over these on the side that stored the row.
+func (s *identifierRoleStack) sentRequest(req identifierBuiltRequest, pattern string) *identifierSentRequest {
+	target, err := url.Parse(s.Process.url(req.Path))
+	if err != nil {
+		return nil
+	}
+	contentType := req.Headers.Get("Content-Type")
+	if contentType == "" && req.Body != "" {
+		contentType = "application/json"
+	}
+	return &identifierSentRequest{
+		Method: req.Method, Pattern: pattern, Path: target.EscapedPath(), RawQuery: target.RawQuery,
+		ContentType: contentType, Body: []byte(req.Body),
+	}
+}
+
+// readAroundExchange calls req's exchange hook on s at moment and keeps what it read on s under the
+// hook's key. A read that failed is kept as failed and logged: the binder then finds no value and
+// leaves the value it would bind unbound, a difference, rather than the read failing the case.
+func (s *identifierRoleStack) readAroundExchange(t *testing.T, req identifierBuiltRequest, moment identifierExchangeMoment) {
+	t.Helper()
+	hook := req.ExchangeHook
+	if hook.Read == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	value, err := hook.Read(ctx, identifierExchangePoint{Stack: s, Method: req.Method, Moment: moment})
+	if err != nil {
+		t.Logf("%s %s %s: the exchange hook's read %s the exchange failed: %v", s.Role, req.Method, req.Path, moment, err)
+	}
+	s.keepExchangeRead(hook.Key, identifierExchangeRead{Method: req.Method, Moment: moment, Value: value, Err: err})
+}
+
+func (s *identifierRoleStack) keepExchangeRead(key string, read identifierExchangeRead) {
+	s.exchangeMu.Lock()
+	defer s.exchangeMu.Unlock()
+	if s.exchanges == nil {
+		s.exchanges = map[string]identifierExchangeReads{}
+	}
+	s.exchanges[key] = append(s.exchanges[key], read)
+}
+
+// exchangeReads is each read the exchange hook keyed key made on s, in the order made: W's at
+// warning-build on W's stack, which a W-to-B comparison finds on the same stack, B's and H's at
+// refusal-build on theirs, and a HEAD's paired GET's after the HEAD's own. A case binder reads each
+// side's from its own stack in AfterComparison:
+//
+//	l, lok := leftStack.exchangeReads(req.ExchangeHook.Key).value(http.MethodGet, identifierAfterExchange)
+//	r, rok := rightStack.exchangeReads(req.ExchangeHook.Key).value(http.MethodGet, identifierAfterExchange)
+func (s *identifierRoleStack) exchangeReads(key string) identifierExchangeReads {
+	if s == nil {
+		return nil
+	}
+	s.exchangeMu.Lock()
+	defer s.exchangeMu.Unlock()
+	return slices.Clone(s.exchanges[key])
+}
+
+// TestIdentifierExchangeReadsAnswerEachExchangesOwnRead holds what a case binder reads of the
+// exchange hook's reads: each stack keeps its own under the case's key, and a binder finds the read
+// of the exchange and moment it names, the last such read, and no value where that read failed or
+// none was made.
+func TestIdentifierExchangeReadsAnswerEachExchangesOwnRead(t *testing.T) {
+	const key = "7"
+	w, b := &identifierRoleStack{Role: "W"}, &identifierRoleStack{Role: "B"}
+	for _, read := range []identifierExchangeRead{
+		{Method: http.MethodHead, Moment: identifierBeforeExchange, Value: "w-head-before"},
+		{Method: http.MethodHead, Moment: identifierAfterExchange, Value: "w-head-after"},
+		{Method: http.MethodGet, Moment: identifierBeforeExchange, Value: "w-get-before"},
+		{Method: http.MethodGet, Moment: identifierAfterExchange, Value: "w-get-after"},
+	} {
+		w.keepExchangeRead(key, read)
+	}
+	b.keepExchangeRead(key, identifierExchangeRead{Method: http.MethodGet, Moment: identifierAfterExchange, Value: "b-first"})
+	b.keepExchangeRead(key, identifierExchangeRead{Method: http.MethodGet, Moment: identifierAfterExchange, Value: "b-last"})
+	b.keepExchangeRead(key, identifierExchangeRead{Method: http.MethodHead, Moment: identifierAfterExchange, Err: errors.New("read failed")})
+	for _, c := range []struct {
+		name   string
+		stack  *identifierRoleStack
+		key    string
+		method string
+		moment identifierExchangeMoment
+		want   any
+		ok     bool
+	}{
+		{"a HEAD's own read after it", w, key, http.MethodHead, identifierAfterExchange, "w-head-after", true},
+		{"its paired GET's read before it", w, key, http.MethodGet, identifierBeforeExchange, "w-get-before", true},
+		{"its paired GET's read after it", w, key, http.MethodGet, identifierAfterExchange, "w-get-after", true},
+		{"the other side's, on its own stack", b, key, http.MethodGet, identifierAfterExchange, "b-last", true},
+		{"a read that failed", b, key, http.MethodHead, identifierAfterExchange, nil, false},
+		{"an exchange the side made no read of", b, key, http.MethodGet, identifierBeforeExchange, nil, false},
+		{"another case's key", w, "8", http.MethodGet, identifierAfterExchange, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got, ok := c.stack.exchangeReads(c.key).value(c.method, c.moment); got != c.want || ok != c.ok {
+				t.Errorf("value=%v ok=%v, want %v ok=%v", got, ok, c.want, c.ok)
+			}
+		})
+	}
+}
+
+func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq identifierBuiltRequest, headAns httpAnswer, headWindow identifierTimeWindow) *identifierObservedAnswer {
+	t.Helper()
+	return s.sendPairedGETWitnessed(t, label, headReq, headAns, headWindow, nil)
+}
+
+// sendPairedGETWitnessed is sendPairedGET for a HEAD whose own generated clock values headClocks
+// witnesses (sendBuiltWitnessed), which its Content-Length check binds against.
+func (s *identifierRoleStack) sendPairedGETWitnessed(t *testing.T, label string, headReq identifierBuiltRequest, headAns httpAnswer, headWindow identifierTimeWindow, headClocks map[string]identifierClockValue) *identifierObservedAnswer {
+	t.Helper()
+	if !strings.EqualFold(headReq.Method, http.MethodHead) {
+		return nil
+	}
+	if len(headAns.body) != 0 {
+		t.Errorf("%s: HEAD response carried %d body bytes, want 0", label, len(headAns.body))
+	}
+	s.openWindow(t, label+" before paired GET")
+	beforeGET := captureEffectSnapshot(t, context.Background(), s.Pool, s.Probes, headReq.ExtraTables)
+	getReq := headReq
+	getReq.inventoryEffects = nil
+	getReq.Method = http.MethodGet
+	if getReq.UserAgent != "" {
+		getReq.UserAgent += "-paired-get"
+	}
+	getAns, getTE, getWin, _, getClocks := s.sendBuiltWitnessed(t, getReq)
+	afterGET := captureEffectSnapshot(t, context.Background(), s.Pool, s.Probes, headReq.ExtraTables)
+	assertReadSnapshotUnchanged(t, label+" (paired GET)", beforeGET, afterGET)
+
+	if headAns.status != getAns.status {
+		t.Errorf("%s: HEAD status=%d does not equal paired GET status=%d", label, headAns.status, getAns.status)
+	}
+	getObs := &identifierObservedAnswer{
+		Method:           http.MethodGet,
+		Status:           getAns.status,
+		Header:           getAns.header,
+		TransferEncoding: getTE,
+		Body:             getAns.body,
+		Window:           getWin,
+		BuildCommit:      s.Health.Commit,
+		BuiltCommit:      s.Input.DispatchCommit,
+		Clocks:           getClocks,
+	}
+	headObs := identifierObservedAnswer{
+		Method:                 http.MethodHead,
+		Status:                 headAns.status,
+		Header:                 headAns.header,
+		Body:                   headAns.body,
+		Window:                 headWindow,
+		HeadVolatileTimestamps: headReq.HeadVolatileTimestamps,
+		Clocks:                 headClocks,
+	}
+	diffs, bindings, _ := checkHEADContentLengthAgainstPairedGET(label, headObs, *getObs, identifierComparisonConfig{TimestampPaths: headReq.TimestampPaths})
+	for _, d := range diffs {
+		t.Errorf("%s", d)
+	}
+	for _, b := range bindings {
+		t.Logf("%s: %s %s", label, b.Kind, b.Source)
+	}
+	return getObs
+}
+
+// assertReadSnapshotUnchanged requires every database table and write-effect probe to remain
+// identical across a paired GET (read-only queries to listener/broker/GitHub are permitted).
+func assertReadSnapshotUnchanged(t *testing.T, label string, before, after identifierEffectSnapshot) {
+	t.Helper()
+	diffs := identifierSnapshotTableDiffs(before, after, nil)
+	diffs = append(diffs, identifierSnapshotProbeDiffs(before, after, map[string]bool{
+		"listener_requests": true, "broker_relays": true, "github_requests": true,
+	})...)
+	if len(diffs) > 0 {
+		t.Errorf("%s: paired GET caused unexpected side effects:\n  %s", label, strings.Join(diffs, "\n  "))
+	}
+}
+
+func doHTTPRequest(t *testing.T, client *http.Client, method, target, host string, header http.Header, body string) httpAnswer {
+	t.Helper()
+	ans, _ := doHTTPRequestWithTE(t, client, method, target, host, header, body)
+	return ans
+}
+
+func doHTTPRequestWithTE(t *testing.T, client *http.Client, method, target, host string, header http.Header, body string) (httpAnswer, []string) {
+	t.Helper()
+	identifierInventoryPhase(t, "")
+	var r io.Reader
+	if body != "" {
+		r = strings.NewReader(body)
+	}
+	req, err := http.NewRequest(method, target, r)
+	if err != nil {
+		t.Fatalf("new request %s %s: %v", method, target, err)
+	}
+	if body != "" && header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, vals := range header {
+		req.Header[k] = slices.Clone(vals)
+	}
+	if host != "" {
+		req.Host = host
+	}
+	identifierRecordPresentation(target, req.Header)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, target, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("%s %s read body: %v", method, target, err)
+	}
+	return httpAnswer{status: resp.StatusCode, header: resp.Header, body: data}, slices.Clone(resp.TransferEncoding)
+}
+
+// identifierDirectClient is the client the harness sends a process's requests on straight to its
+// port, a stack's Dispatch and listener and the API host's alike: it follows no redirect, so a case
+// reads each answer as sent, and it sends each request over a connection of its own
+// (identifierOneConnectionEach). Dispatch answers a request on a connection past a set age with
+// Connection: close, and a keyed write stores that header with the answer it keeps, so a request on
+// a reused connection would store a header that says only how long the harness waited before it.
+func identifierDirectClient() *http.Client {
+	return &http.Client{
+		Transport:     identifierOneConnectionEach{},
+		Timeout:       30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// identifierOneConnectionEach sends each request over a connection of its own, closed once its
+// answer's body is: a transport retries a request only on a connection it reused, and one that may
+// not reuse connections writes Connection: close on each request instead.
+type identifierOneConnectionEach struct{}
+
+func (identifierOneConnectionEach) RoundTrip(r *http.Request) (*http.Response, error) {
+	transport := &http.Transport{DisableCompression: true}
+	resp, err := transport.RoundTrip(r)
+	if err != nil {
+		transport.CloseIdleConnections()
+		return nil, err
+	}
+	resp.Body = identifierClosingBody{ReadCloser: resp.Body, closed: transport.CloseIdleConnections}
+	return resp, nil
+}
+
+// identifierClosingBody is an answer's body that calls closed once it is closed.
+type identifierClosingBody struct {
+	io.ReadCloser
+	closed func()
+}
+
+func (b identifierClosingBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.closed()
+	return err
+}
+
+// TestIdentifierDirectClientSendsEachRequestOnAConnectionOfItsOwn holds identifierDirectClient to a
+// new connection for each of two keyed requests, neither carrying a Connection header, so no request
+// reaches Dispatch on a connection old enough to be answered Connection: close. A keep-alive client
+// sends the same two requests on one connection, so the count tells reuse from none.
+func TestIdentifierDirectClientSendsEachRequestOnAConnectionOfItsOwn(t *testing.T) {
+	keepAlive := &http.Transport{DisableCompression: true}
+	t.Cleanup(keepAlive.CloseIdleConnections)
+	for _, c := range []struct {
+		name        string
+		client      *http.Client
+		connections int64
+	}{
+		{"direct client", identifierDirectClient(), 2},
+		{"keep-alive client", &http.Client{Transport: keepAlive, Timeout: 30 * time.Second}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var opened atomic.Int64
+			var mu sync.Mutex
+			var connection []string
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				connection = append(connection, r.Header.Values("Connection")...)
+				mu.Unlock()
+				_, _ = io.WriteString(w, "answered")
+			}))
+			server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateNew {
+					opened.Add(1)
+				}
+			}
+			server.Start()
+			t.Cleanup(server.Close)
+			for range 2 {
+				req, err := http.NewRequest(http.MethodPost, server.URL+"/api/v2/issues", strings.NewReader(`{"title":"each"}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Idempotency-Key", "one-connection-each")
+				resp, err := c.client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if err != nil || resp.StatusCode != http.StatusOK || string(body) != "answered" {
+					t.Fatalf("status=%d body=%q err=%v, want 200 answered", resp.StatusCode, body, err)
+				}
+			}
+			if got := opened.Load(); got != c.connections {
+				t.Errorf("two requests opened %d connections, want %d", got, c.connections)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(connection) != 0 {
+				t.Errorf("the requests carried Connection %q, want none", connection)
+			}
+		})
+	}
+}
+
+func tailLines(text string, n int) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) <= n {
+		return text
+	}
+	return strings.Join(lines[len(lines)-n:], "\n")
+}
+
+type identifierRefusalsHarness struct {
+	Inputs           identifierRefusalsInputs
+	Inventory        identifierInventoryFile
+	ByID             map[string]identifierInventoryEntry
+	Rig              *identifierSharedRig
+	Coverage         *identifierCoverageTracker
+	topT             *testing.T
+	stackMu          sync.Mutex
+	WarningDB        string
+	Warning          *identifierRoleStack
+	warningSeeded    bool
+	Base             *identifierRoleStack
+	Head             *identifierRoleStack
+	UpgradedDB       string
+	Upgraded         *identifierRoleStack
+	hookStacks       map[string]*identifierRoleStack
+	warningReadPools map[string]*pgxpool.Pool
+	baseOnDB         map[string]*identifierRoleStack
+	warningMu        sync.Mutex
+	warningAnswers   map[string]identifierObservedAnswer
+	warningSources   map[string]*identifierRoleStack
+	refusalForms     map[string]bool
+	caseSeqs         map[string]int64
+	caseCounter      atomic.Int64
+	tokenKeysOnce    sync.Once
+	tokenKeys        map[string]*rsa.PublicKey
+	tokenKeysErr     error
+}
+
+func (h *identifierRefusalsHarness) nextUserAgent(prefix string) string {
+	n := h.caseCounter.Add(1)
+	return fmt.Sprintf("l3242-%s-%d", prefix, n)
+}
+
+// nextUserAgent names a request the stack sends as the harness names each request
+// (identifierRefusalsHarness.nextUserAgent), so its access line is the only one that carries it
+// (identifierAccessOf).
+func (s *identifierRoleStack) nextUserAgent(prefix string) string {
+	return s.Rig.nextUserAgent(prefix)
+}
+
+// caseSeq is the Seq every build of id/form is sent with: the first build takes it, warning-build's
+// W where it runs, and refusal-build's H and B take the same one. Builders derive keys, names and
+// bodies from Seq, so W, B and H are sent the same inputs, each on a database of its own.
+func (h *identifierRefusalsHarness) caseSeq(id, form string) int64 {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	if h.caseSeqs == nil {
+		h.caseSeqs = map[string]int64{}
+	}
+	key := id + "/" + form
+	seq, ok := h.caseSeqs[key]
+	if !ok {
+		seq = h.caseCounter.Add(1)
+		h.caseSeqs[key] = seq
+	}
+	return seq
+}
+
+func (h *identifierRefusalsHarness) ownerT(fallback *testing.T) *testing.T {
+	if h.topT != nil {
+		return h.topT
+	}
+	return fallback
+}
+
+func (h *identifierRefusalsHarness) recordWarningAnswer(id, form string, obs identifierObservedAnswer) {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	if h.warningAnswers == nil {
+		h.warningAnswers = map[string]identifierObservedAnswer{}
+	}
+	h.warningAnswers[id+"/"+form] = obs
+}
+
+func (h *identifierRefusalsHarness) warningAnswer(id, form string) (identifierObservedAnswer, bool) {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	obs, ok := h.warningAnswers[id+"/"+form]
+	return obs, ok
+}
+
+// recordWarningSource keeps the W stack whose database holds id/form's W rows, which the
+// refusal-build W-to-B comparison reads its source columns from.
+func (h *identifierRefusalsHarness) recordWarningSource(id, form string, stack *identifierRoleStack) {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	if h.warningSources == nil {
+		h.warningSources = map[string]*identifierRoleStack{}
+	}
+	h.warningSources[id+"/"+form] = stack
+}
+
+func (h *identifierRefusalsHarness) markRefusalForm(id, form string) {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	if h.refusalForms == nil {
+		h.refusalForms = map[string]bool{}
+	}
+	h.refusalForms[id+"/"+form] = true
+}
+
+// warningOnlyForms lists the warning-build forms that no refusal-build case ran, so none has a
+// W-to-B comparison.
+func (h *identifierRefusalsHarness) warningOnlyForms() []string {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	var only []string
+	for key := range h.warningAnswers {
+		if !h.refusalForms[key] {
+			only = append(only, key)
+		}
+	}
+	slices.Sort(only)
+	return only
+}
+
+// releaseWarningEffects drops the request effects of W's stored answer for id/form once the form's
+// refusal-build comparisons have read them.
+func (h *identifierRefusalsHarness) releaseWarningEffects(id, form string) {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	if obs, ok := h.warningAnswers[id+"/"+form]; ok {
+		obs.RequestEffects = nil
+		h.warningAnswers[id+"/"+form] = obs
+	}
+}
+
+// compareWarningAnswer compares the W answer warning-build stored for id/form with right, the
+// answer B (compareWToB) or the head role (compareWToH) gave req, the same form's request on that
+// side, under compatibility list v1's rules for the case and, W-to-H, the builder's own W-to-H
+// rules and the case's R4 permissions: H incorporates B's main, so W may differ from either only as
+// the list and R4 allow, and production mode compares W with P by the same rules
+// (identifierRefusalBuildComparesWToHead).
+// Outside collect mode each difference fails the case, and so does a form warning-build
+// stored no W answer for; in collect mode, which gathers the differences the list does not yet
+// name, the comparison is recorded alone (identifierWarningComparisonFailure). The binder runs on
+// W's stack and the right side's, W on the left: the builder's W-to-H binder where it has one, and
+// otherwise its own binder under a soft handle, so a check of it that fails, or a database read
+// that fails, leaves a value unbound, a difference, rather than failing the case by itself.
+func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode identifierComparisonMode, id, form string, req identifierBuiltRequest, right identifierObservedAnswer, rightStack *identifierRoleStack) {
+	t.Helper()
+	collect := identifierInventoryEnabled()
+	roles := identifierModeRoles[mode]
+	wObs, ok := h.warningAnswer(id, form)
+	switch {
+	case ok:
+	case !collect:
+		t.Errorf("%s (%s): warning-build stored no W answer, so its %s-to-%s comparison cannot run", id, form, roles[0], roles[1])
+		return
+	case mode == compareWToB:
+		identifierInventoryNotComparedReason(t, "w-answer-not-observed", "warning-build stored no W answer for this form")
+		return
+	default:
+		t.Logf("%s (%s): warning-build stored no W answer, so no %s-to-%s comparison is recorded", id, form, roles[0], roles[1])
+		return
+	}
+	right.RequestEffects = req.inventoryEffects
+	h.warningMu.Lock()
+	recorded := h.warningSources[id+"/"+form]
+	h.warningMu.Unlock()
+	wStack, wErr := h.sourceStack(t, recorded)
+	if wErr != nil {
+		t.Logf("%s-to-%s %s/%s reads no W row: %v", roles[0], roles[1], id, form, wErr)
+	}
+
+	built := req
+	built.IDPaths = maps.Clone(req.IDPaths)
+	if built.IDPaths == nil {
+		built.IDPaths = map[string]string{}
+	}
+	built.TimestampPaths = maps.Clone(req.TimestampPaths)
+	if built.TimestampPaths == nil {
+		built.TimestampPaths = map[string]identifierTimestampBinding{}
+	}
+	binder := newIdentifierIDBinder()
+	if wErr == nil && rightStack != nil && rightStack.Pool != nil {
+		wAns := httpAnswer{status: wObs.Status, header: wObs.Header, body: wObs.Body}
+		rAns := httpAnswer{status: right.Status, header: right.Header, body: right.Body}
+		switch {
+		case mode == compareWToH && req.AfterWToHComparison != nil:
+			cbW, cbH := wObs, right
+			if wObs.PairedGET != nil && right.PairedGET != nil {
+				cbW, cbH = *wObs.PairedGET, *right.PairedGET
+			}
+			req.AfterWToHComparison(t, &built, wStack, rightStack, cbW, cbH, binder)
+		case req.AfterComparison != nil:
+			cbW, cbR := wAns, rAns
+			if wObs.PairedGET != nil && right.PairedGET != nil {
+				cbW = httpAnswer{status: wObs.PairedGET.Status, header: wObs.PairedGET.Header, body: wObs.PairedGET.Body}
+				cbR = httpAnswer{status: right.PairedGET.Status, header: right.PairedGET.Header, body: right.PairedGET.Body}
+			}
+			if failed := identifierRunSoftly(t, func(tb testing.TB) {
+				req.AfterComparison(tb, &built, wStack, rightStack, cbW, cbR, binder)
+			}); failed > 0 {
+				t.Logf("%s-to-%s binder of %s/%s: %d checks failed, so the values they bind stay unbound", roles[0], roles[1], id, form, failed)
+			}
+		}
+		bindWriteRecipientRows(&built, wStack, rightStack, wAns, rAns, wObs.Window, right.Window, binder)
+		bindFixtureTokenRows(t, wStack, rightStack, binder)
+	}
+	stored := func(side, source string, value any) bool {
+		table, expr, ok := identifierWToBSourceQuery(source)
+		if !ok || rightStack == nil {
+			return false
+		}
+		pool := rightStack.Pool
+		if side == "W" {
+			if wErr != nil {
+				return false
+			}
+			pool = wStack.Pool
+		}
+		if pool == nil {
+			return false
+		}
+		query, arg := fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE (%s)::text = $1)`, table, expr), any(fmt.Sprint(value))
+		if tv, isTime := value.(time.Time); isTime {
+			query, arg = fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE (%s)::timestamptz = $1)`, table, expr), tv
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var found bool
+		return pool.QueryRow(ctx, query, arg).Scan(&found) == nil && found
+	}
+	res := identifierWarningComparison(mode, wObs, right, req, built, binder, stored, h.effectConfig(t, req))
+	if failure := identifierWarningComparisonFailure(res, collect); failure != "" {
+		t.Errorf("%s (%s) %s", id, form, failure)
+	}
+}
+
+// identifierWarningComparison is the comparison compareWarningAnswer makes once the case's binder
+// has run: W's stored answer with right, req's answer on the other side, under list v1's rules for
+// the case and, W-to-H, req's own W-to-H rules and R4 permissions. built holds req's paths with
+// those the binder declared.
+func identifierWarningComparison(mode identifierComparisonMode, wObs, right identifierObservedAnswer, req, built identifierBuiltRequest, binder *identifierIDBinder, stored identifierWToBSourceCheck, effects identifierEffectConfig) identifierComparisonResult {
+	in := identifierRefusalBuildWToB{
+		Mode: mode, Binder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths, DeriveETag: built.DeriveETag, Stored: stored,
+		Rules: identifierRefusalBuildWToBRules(identifierWToBCase{
+			Method: req.Method, Path: req.Path, Keyed: req.IdempotencyKey != "", Prefer: req.Headers.Get("Prefer") == wbRecipientPreference,
+			W: wObs, B: right, BEffects: req.inventoryEffects,
+		}),
+		Effects: effects,
+	}
+	if mode == compareWToH {
+		in.CompatRules, in.R4Permissions = req.WToHCompatRules, req.R4Permissions
+	}
+	return compareIdentifierAnswers(wObs, right, identifierRefusalBuildWToBConfig(wObs, right, in))
+}
+
+// identifierRefusalBuildComparesWToHead reports whether refusal-build compares W's stored answer to
+// a form of class with the head role's answer in mode: with H's in complete mode, and with P's in
+// production mode, which runs no B, by the same rules (compareWarningAnswer, compareWToH). The head
+// refuses a control or answered-by form, and that refusal is held to the approved one instead.
+func identifierRefusalBuildComparesWToHead(mode string, class identifierFormClass) bool {
+	if mode != idRefModeComplete && mode != idRefModeProduction {
+		return false
+	}
+	switch class {
+	case formClassCompat, formClassOrdinary, formClassLineEndings:
+		return true
+	}
+	return false
+}
+
+// TestIdentifierProductionComparesWWithP holds production mode's refusal-build to a W-to-P
+// comparison of every form P does not refuse, and that comparison to failing on a difference no
+// list v1 entry, W-to-H rule or R4 permission names, while the same difference passes where the
+// case's R4 permission names it.
+func TestIdentifierProductionComparesWWithP(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		mode  string
+		class identifierFormClass
+		want  bool
+	}{
+		{idRefModeProduction, formClassCompat, true},
+		{idRefModeProduction, formClassOrdinary, true},
+		{idRefModeProduction, formClassLineEndings, true},
+		{idRefModeProduction, formClassControl, false},
+		{idRefModeProduction, formClassAnsweredBy, false},
+		{idRefModeComplete, formClassOrdinary, true},
+		{idRefModeWarningOnly, formClassOrdinary, false},
+	} {
+		if got := identifierRefusalBuildComparesWToHead(c.mode, c.class); got != c.want {
+			t.Errorf("mode %s class %s: refusal-build compares W with the head role=%t, want %t", c.mode, c.class, got, c.want)
+		}
+	}
+	start := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	answer := func(at time.Duration, body string) identifierObservedAnswer {
+		return identifierObservedAnswer{Method: http.MethodPatch, Status: http.StatusOK, Header: http.Header{}, Body: []byte(body),
+			Window: identifierTimeWindow{Start: start.Add(at), End: start.Add(at + 2*time.Second)}}
+	}
+	w, p := answer(0, `{"title":"a\rb"}`+"\n"), answer(time.Minute, `{"title":"a\nb"}`+"\n")
+	failure := func(req identifierBuiltRequest) string {
+		res := identifierWarningComparison(compareWToH, w, p, req, req, newIdentifierIDBinder(), nil, identifierEffectConfig{})
+		return identifierWarningComparisonFailure(res, false)
+	}
+	req := identifierBuiltRequest{Method: http.MethodPatch, Path: "/api/v1/issues/K-1"}
+	if failure(req) == "" {
+		t.Fatal("a W-to-P difference no list v1 entry, W-to-H rule or R4 permission names must fail")
+	}
+	req.R4Permissions = []identifierR4Permission{{RuleID: "R4/lone-cr-as-lf", Path: "$.title", Check: func(l, r any) error {
+		if ls, _ := l.(string); r4StringLoneCRToLF(ls) == r {
+			return nil
+		}
+		return fmt.Errorf("P's value is not W's with each lone CR written as LF")
+	}}}
+	if got := failure(req); got != "" {
+		t.Fatalf("the same difference the case's R4 permission names must pass: %s", got)
+	}
+}
+
+// identifierRefusalBuildBToH is refusal-build's B-to-H comparison of a form: B's answer to baseReq
+// with H's answer to req, each with the request effects its own request's capture collected, bound
+// by the case's binder, req's declared paths and the case's R4 permissions, and by no compatibility
+// rule, since H incorporates B's main.
+func identifierRefusalBuildBToH(baseObs, headObs identifierObservedAnswer, baseReq, req identifierBuiltRequest, binder *identifierIDBinder, effects identifierEffectConfig) identifierComparisonResult {
+	baseObs.RequestEffects, headObs.RequestEffects = baseReq.inventoryEffects, req.inventoryEffects
+	return compareIdentifierAnswers(baseObs, headObs, identifierComparisonConfig{
+		Mode: compareBToH, IDBinder: binder, IDPaths: req.IDPaths, TimestampPaths: req.TimestampPaths,
+		R4Permissions: req.R4Permissions, DeriveETag: req.DeriveETag, Effects: effects,
+	})
+}
+
+// TestIdentifierRefusalBuildBToHComparesEachSidesEffects holds refusal-build's B-to-H comparison to
+// the request effects each side's own capture collected: B's and H's equal answers compare equal
+// while their effects agree, and fail, naming the row or the call, where the effects differ in one
+// changed row or one listener call.
+func TestIdentifierRefusalBuildBToHComparesEachSidesEffects(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	baseWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	headWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	sent := func(win identifierTimeWindow, title, interest string) identifierBuiltRequest {
+		return identifierBuiltRequest{Method: http.MethodPatch, Path: "/api/v1/issues/K-1", inventoryEffects: &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"issues": {{Key: "key=K-1", Columns: map[string]any{
+				"operation": "changed",
+				"before":    map[string]any{"key": "K-1", "title": "Before"},
+				"after":     map[string]any{"key": "K-1", "title": title},
+			}}}},
+			Probes: map[string]int64{},
+			Calls: map[string][]map[string]any{"listener": {identifierProbeCall(http.MethodGet, interest, http.StatusOK,
+				&identifierCapturedRequest{EscapedPath: interest, RequestURI: interest, Header: map[string]any{}})}},
+			Window: win,
+		}}
+	}
+	answer := func(win identifierTimeWindow) identifierObservedAnswer {
+		return identifierObservedAnswer{Method: http.MethodPatch, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win}
+	}
+	compare := func(head identifierBuiltRequest) identifierComparisonResult {
+		base := sent(baseWin, "After", "/v1/interests/K-1")
+		return identifierRefusalBuildBToH(answer(baseWin), answer(headWin), base, head, newIdentifierIDBinder(), identifierEffectConfig{})
+	}
+	if res := compare(sent(headWin, "After", "/v1/interests/K-1")); !res.Equal {
+		t.Fatalf("equal answers whose effects agree must compare equal: %v", res.Differences)
+	}
+	for _, c := range []struct {
+		name, at string
+		head     identifierBuiltRequest
+	}{
+		{"one-row", "table:issues[", sent(headWin, "Changed", "/v1/interests/K-1")},
+		{"one-call", "effect:listener-calls[", sent(headWin, "After", "/v1/interests/K-2")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res := compare(c.head)
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, c.at) }) {
+				t.Fatalf("equal answers whose effects differ must fail at %s: %v", c.at, res.Differences)
+			}
+		})
+	}
+}
+
+// effectConfig is how a refusal-build comparison of req's case binds its request effects: by the
+// keys that sign each credential a stack sends, the secret each stack signs its blob calls with,
+// and, for a broadcast, the listener reads the route makes at once (identifierBroadcastLookups).
+func (h *identifierRefusalsHarness) effectConfig(t *testing.T, req identifierBuiltRequest) identifierEffectConfig {
+	keys, err := h.signingKeys()
+	if err != nil {
+		t.Logf("signed credentials of request effects stay unverified: %v", err)
+	}
+	return identifierEffectConfig{
+		TokenKeys:       keys,
+		S3Secret:        idRefS3Secret,
+		ConcurrentCalls: identifierRouteConcurrentCalls(req.Method, req.Path),
+	}
+}
+
+// signingKeys are the public keys of each issuer whose tokens a stack sends: the sign-in issuer's
+// key set, read once from its discovery document, which signs the listener account token, and the
+// GitHub App's key, which signs each App JWT under the App's client ID (internal/githubappjwt).
+func (h *identifierRefusalsHarness) signingKeys() (map[string]*rsa.PublicKey, error) {
+	h.tokenKeysOnce.Do(func() {
+		h.tokenKeys = map[string]*rsa.PublicKey{}
+		if h.Rig == nil {
+			h.tokenKeysErr = fmt.Errorf("no shared rig")
+			return
+		}
+		if h.Rig.githubKey != nil {
+			h.tokenKeys[identifierTokenKeyName(idRefGitHubAppClientID, "")] = &h.Rig.githubKey.PublicKey
+		}
+		h.tokenKeysErr = readIssuerKeys(h.Rig.issuerURL, h.tokenKeys)
+	})
+	return h.tokenKeys, h.tokenKeysErr
+}
+
+// readIssuerKeys adds to keys each RSA key of the issuer at issuerURL, named by the issuer its
+// discovery document states and the key's id (identifierTokenKeyName).
+func readIssuerKeys(issuerURL string, keys map[string]*rsa.PublicKey) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	get := func(target string, into any) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("GET %s: status %d", target, resp.StatusCode)
+		}
+		return json.NewDecoder(resp.Body).Decode(into)
+	}
+	var discovery struct {
+		Issuer  string `json:"issuer"`
+		JWKSURI string `json:"jwks_uri"`
+	}
+	if err := get(strings.TrimSuffix(issuerURL, "/")+"/.well-known/openid-configuration", &discovery); err != nil {
+		return fmt.Errorf("read issuer discovery: %w", err)
+	}
+	var set struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if err := get(discovery.JWKSURI, &set); err != nil {
+		return fmt.Errorf("read issuer keys: %w", err)
+	}
+	for _, raw := range set.Keys {
+		kid, key, err := identifierRSAJWK(raw)
+		if err != nil {
+			return fmt.Errorf("issuer key: %w", err)
+		}
+		if key != nil {
+			keys[identifierTokenKeyName(discovery.Issuer, kid)] = key
+		}
+	}
+	return nil
+}
+
+// sourceStack answers s with a pool on its database: s's own while s runs, and once it has stopped,
+// a read pool the top-level test owns (readPool), set on s itself, so each record a builder keyed by
+// s is still found by s.
+func (h *identifierRefusalsHarness) sourceStack(t *testing.T, s *identifierRoleStack) (*identifierRoleStack, error) {
+	pool, err := h.readPool(t, s)
+	if err != nil {
+		return nil, err
+	}
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if s.Pool == nil {
+		s.Pool = pool
+	}
+	return s, nil
+}
+
+// bindWriteRecipientRows binds the generated values of each side's write_recipients to the rows its
+// own request wrote on its own database (identifierBindWriteRecipients).
+func bindWriteRecipientRows(req *identifierBuiltRequest, left, right *identifierRoleStack, leftAns, rightAns httpAnswer, leftWin, rightWin identifierTimeWindow, binder *identifierIDBinder) {
+	rows := func(pool *pgxpool.Pool) identifierWriteRecipientRows {
+		ctx := context.Background()
+		return identifierWriteRecipientRows{
+			Event: func(id int64) (string, time.Time, bool) {
+				var kind string
+				var at time.Time
+				err := pool.QueryRow(ctx, `SELECT type, created_at FROM events WHERE id = $1`, id).Scan(&kind, &at)
+				return kind, at, err == nil
+			},
+			Attempt: func(itemID string, attempt int64) (time.Time, bool) {
+				var at time.Time
+				if pool.QueryRow(ctx, `SELECT created_at FROM message_deliveries WHERE message_id::text = $1 AND attempt = $2`, itemID, attempt).Scan(&at) == nil {
+					return at, true
+				}
+				err := pool.QueryRow(ctx, `SELECT created_at FROM comment_deliveries WHERE comment_id::text = $1 AND attempt = $2`, itemID, attempt).Scan(&at)
+				return at, err == nil
+			},
+		}
+	}
+	if left == nil || right == nil || left.Pool == nil || right.Pool == nil {
+		return
+	}
+	if req.IDPaths == nil {
+		req.IDPaths = map[string]string{}
+	}
+	identifierBindWriteRecipients(leftAns.body, rightAns.body, leftWin, rightWin, rows(left.Pool), rows(right.Pool), binder, req.IDPaths)
+}
+
+// identifierFixtureTokenNames are the personal tokens of idRefPersonEmail that each stack's
+// fixtures mint once on that stack: idref-person and idref-read at its start (signInAndMintTokens)
+// and actrow-approve for the act family's approval forms (actRowEnsurePersonalApproveToken).
+var identifierFixtureTokenNames = []string{"idref-person", "idref-read", "actrow-approve"}
+
+// bindFixtureTokenRows binds the id of each fixture token on left to its counterpart on right
+// (identifierBindFixtureTokens), each read from its own side's database. A request sent with one of
+// them writes its id into the rows and messages it makes (an actor's act.token_id, a
+// writing_check_events row's token_id), and no answer carries it. A read that fails binds nothing.
+func bindFixtureTokenRows(t *testing.T, left, right *identifierRoleStack, binder *identifierIDBinder) {
+	t.Helper()
+	rows := func(s *identifierRoleStack) (map[string][]identifierFixtureTokenRow, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		found, err := s.Pool.Query(ctx, `
+			SELECT 'agent_tokens', name, id::text FROM agent_tokens WHERE owner = $1 AND name = ANY($2)
+			UNION ALL
+			SELECT 'agent_read_tokens', name, id::text FROM agent_read_tokens WHERE owner = $1 AND name = ANY($2)`,
+			idRefPersonEmail, identifierFixtureTokenNames)
+		if err != nil {
+			return nil, err
+		}
+		defer found.Close()
+		out := map[string][]identifierFixtureTokenRow{}
+		for found.Next() {
+			var table, name, id string
+			if err := found.Scan(&table, &name, &id); err != nil {
+				return nil, err
+			}
+			out[name] = append(out[name], identifierFixtureTokenRow{Table: table, ID: id})
+		}
+		return out, found.Err()
+	}
+	lRows, err := rows(left)
+	if err != nil {
+		t.Logf("%s-to-%s fixture tokens stay unbound: read %s's: %v", left.Role, right.Role, left.Role, err)
+		return
+	}
+	rRows, err := rows(right)
+	if err != nil {
+		t.Logf("%s-to-%s fixture tokens stay unbound: read %s's: %v", left.Role, right.Role, right.Role, err)
+		return
+	}
+	identifierBindFixtureTokens(lRows, rRows, binder)
+}
+
+// identifierWarningSeedGroup is a run of consecutive registered W seeders that share their need of
+// the GitHub App (identifierWarningSeedHook.App), which one W process runs.
+type identifierWarningSeedGroup struct {
+	App     bool
+	Seeders []identifierWarningSeedHook
+}
+
+// identifierWarningSeedGroups splits seeders, in registration order, into its runs of consecutive
+// seeders of one need. The seeders run in registration order across the groups too, so each meets
+// the rows the seeders before it wrote and none of those the seeders after it write, as on one
+// process: the read baselines list person-scoped rows the seeders before them wrote, and must not
+// list those the seeders after them write.
+func identifierWarningSeedGroups(seeders []identifierWarningSeedHook) []identifierWarningSeedGroup {
+	var groups []identifierWarningSeedGroup
+	for _, seeder := range seeders {
+		if n := len(groups); n > 0 && groups[n-1].App == seeder.App {
+			groups[n-1].Seeders = append(groups[n-1].Seeders, seeder)
+			continue
+		}
+		groups = append(groups, identifierWarningSeedGroup{App: seeder.App, Seeders: []identifierWarningSeedHook{seeder}})
+	}
+	return groups
+}
+
+// identifierAppRoutes is the route of each inventory entry whose builder needs the GitHub App
+// (registerIdentifierGitHubEntries), as Dispatch's access line names it ("METHOD pattern"): a route
+// that reads GitHub through the App, or whose fixture does.
+func identifierAppRoutes(inv identifierInventoryFile) map[string]bool {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	routes := map[string]bool{}
+	for _, entry := range inv.Entries {
+		if idRefGitHubEntries[entry.ID] {
+			routes[entry.Method+" "+entry.Pattern] = true
+		}
+	}
+	return routes
+}
+
+// identifierSeederRoutes is each route the requests of each seeder reached on one W process, by
+// seeder, from the process's own access lines ("dispatch: request", with its method and route): a
+// line belongs to the last of names whose start (started, in the same order) its time has reached.
+// A line before the first start is the process's own start's.
+func identifierSeederRoutes(output string, names []string, started []time.Time) map[string][]string {
+	routes := map[string][]string{}
+	for line := range strings.Lines(output) {
+		parts := identifierProcessLogLine.FindStringSubmatch(strings.TrimRight(line, "\n"))
+		if parts == nil || parts[2] != "dispatch: request" {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, parts[1])
+		if err != nil {
+			continue
+		}
+		owner := -1
+		for i, start := range started {
+			if !at.Before(start.Truncate(time.Millisecond)) {
+				owner = i
+			}
+		}
+		if owner < 0 {
+			continue
+		}
+		attrs := map[string]string{}
+		for _, attr := range identifierProcessLogAttr.FindAllStringSubmatch(parts[3], -1) {
+			attrs[attr[1]] = strings.Trim(attr[2], `"`)
+		}
+		routes[names[owner]] = append(routes[names[owner]], attrs["method"]+" "+attrs["route"])
+	}
+	return routes
+}
+
+// identifierAppRoutesReached is each route of appRoutes among routes, once, in the order first
+// reached.
+func identifierAppRoutesReached(routes []string, appRoutes map[string]bool) []string {
+	var reached []string
+	for _, route := range routes {
+		if appRoutes[route] && !slices.Contains(reached, route) {
+			reached = append(reached, route)
+		}
+	}
+	return reached
+}
+
+// identifierSeedNeedFaults names each seeder of a group without the GitHub App whose requests
+// reached a route of appRoutes: W answered it without the App, so what the seeder wrote or observed
+// is not what W writes or answers with it.
+func identifierSeedNeedFaults(group identifierWarningSeedGroup, routes map[string][]string, appRoutes map[string]bool) []string {
+	if group.App {
+		return nil
+	}
+	var faults []string
+	for _, seeder := range group.Seeders {
+		if reached := identifierAppRoutesReached(routes[seeder.Name], appRoutes); len(reached) > 0 {
+			faults = append(faults, fmt.Sprintf("W seeder %s is registered without the GitHub App (identifierWarningSeedHook.App), but its requests reached %s, which read GitHub through it, on a W process without it", seeder.Name, strings.Join(reached, ", ")))
+		}
+	}
+	return faults
+}
+
+// identifierWarningHandover reads, from each process's own log, that the W process that stopped
+// deregistered ("deregistered this server process", cmd/dispatch/registry.go:119 at W 6cece6d2)
+// before the W process started on the same database registered (:82), so no two W processes
+// served the database at once, and answers the record of it.
+func identifierWarningHandover(stopped, started string) (string, error) {
+	before, after := identifierStackProcessOf(stopped), identifierStackProcessOf(started)
+	switch {
+	case before.Deregistered.IsZero():
+		return "", fmt.Errorf("the W process %q that stopped logged no deregistration of itself", before.Instance)
+	case after.Registered.IsZero():
+		return "", fmt.Errorf("the W process started after %q logged no registration of itself", before.Instance)
+	case !after.Registered.After(before.Deregistered):
+		return "", fmt.Errorf("W process %q registered at %s, not after W process %q deregistered at %s: two W processes served the database at once",
+			after.Instance, after.Registered.Format(time.RFC3339Nano), before.Instance, before.Deregistered.Format(time.RFC3339Nano))
+	}
+	return fmt.Sprintf("W process %q deregistered at %s before W process %q registered at %s",
+		before.Instance, before.Deregistered.Format(time.RFC3339Nano), after.Instance, after.Registered.Format(time.RFC3339Nano)), nil
+}
+
+// identifierWarningSeedRun is one W process of the legacy seeding: the group it runs, its place
+// among the processes, when it launched, and when each seeder of the group it ran started and
+// ended.
+type identifierWarningSeedRun struct {
+	group          identifierWarningSeedGroup
+	label          string
+	launched       time.Time
+	started, ended []time.Time
+}
+
+// finish records run from the log of its process once the process has exited: each seeder it ran,
+// how long the seeder took and each route of appRoutes its requests reached, then the group's
+// line, which for a process with the GitHub App holds its time against its rate-reading window. A
+// seeder that ran without the App and reached a route of appRoutes fails the seeding, named.
+func (run *identifierWarningSeedRun) finish(t *testing.T, role string, process *dispatchProcess, appRoutes map[string]bool) {
+	t.Helper()
+	elapsed := time.Since(run.launched)
+	names := make([]string, len(run.group.Seeders))
+	for i, seeder := range run.group.Seeders {
+		names[i] = seeder.Name
+	}
+	routes := identifierSeederRoutes(process.Output.String(), names[:len(run.started)], run.started)
+	for i, name := range names[:len(run.started)] {
+		took := "stopped the seeding"
+		if i < len(run.ended) {
+			took = run.ended[i].Sub(run.started[i]).Round(time.Millisecond).String()
+		}
+		t.Logf("legacy-warning-seed role=%s process=%s app=%t seeder=%s took=%s app_routes=%q", role, run.label, run.group.App, name, took, identifierAppRoutesReached(routes[name], appRoutes))
+	}
+	for _, fault := range identifierSeedNeedFaults(run.group, routes, appRoutes) {
+		t.Errorf("legacy W seeding: %s", fault)
+	}
+	if !run.group.App {
+		t.Logf("legacy-warning-seed role=%s without the GitHub App elapsed=%s process=%s seeders=%s", role, elapsed.Round(time.Millisecond), run.label, strings.Join(names, ","))
+		return
+	}
+	t.Logf("App entry group legacy-warning-seed role=%s elapsed=%s window=10m process=%s seeders=%s", role, elapsed.Round(time.Millisecond), run.label, strings.Join(names, ","))
+	if elapsed >= 10*time.Minute {
+		t.Errorf("App entry group legacy-warning-seed role=%s outlasted its rate-reading window: %s (process=%s)", role, elapsed, run.label)
+	}
+}
+
+// seedWarningOnce seeds db with every registered W seeder, in registration order, on one W stack
+// whose Dispatch process serves the GitHub App only while a group of seeders that need it runs
+// (identifierWarningSeedGroups). Between two groups the process stops by its own shutdown and W
+// starts again, with the App or without it, on the same database, NATS and listener, once the
+// stopped process's log shows it deregistered (identifierWarningHandover). A process with the App
+// gets the 10 minutes before its App's second rate reading: the reading runs as the process starts
+// and then every githubrate.Interval, 10 minutes at W 6cece6d2 (githubrate/githubrate.go:42, by
+// NextWithin, :612-613, from cmd/dispatch/ratereading.go:181-189), since the GitHub stand-in lists
+// no installation whose counter reset could bring it sooner.
+func (h *identifierRefusalsHarness) seedWarningOnce(t, owner *testing.T, db string) {
+	t.Helper()
+	if h.warningSeeded {
+		return
+	}
+	idRefRegistryMu.Lock()
+	seeders := slices.Clone(idRefWarningSeedHooks)
+	idRefRegistryMu.Unlock()
+	groups := identifierWarningSeedGroups(seeders)
+	appRoutes := identifierAppRoutes(h.Inventory)
+	var (
+		w       *identifierRoleStack
+		run     *identifierWarningSeedRun
+		running string
+	)
+	defer func() {
+		if running != "" {
+			t.Errorf("legacy W seeding: W seeder %s stopped the seeding on W process %s", running, run.label)
+		}
+		if w != nil {
+			w.stop(t)
+			run.finish(t, w.Role, w.Process, appRoutes)
+		}
+	}()
+	for i, group := range groups {
+		next := &identifierWarningSeedRun{group: group, label: fmt.Sprintf("%d/%d", i+1, len(groups))}
+		if w == nil {
+			next.launched, run = time.Now(), next
+			w = startIdentifierRoleStackWith(owner, h.Inputs.Warning.Role, h.Inputs.Warning, h.Rig, identifierStackOptions{DatabaseURL: db, GitHub: group.App})
+			if group.App {
+				w.githubWindowStart = next.launched
+			}
+		} else {
+			w.quiesce(t, "legacy W seeds of W process "+run.label)
+			var stopped *dispatchProcess
+			w.relaunch(owner, group.App, func(p *dispatchProcess) {
+				stopped = p
+				run.finish(t, w.Role, p, appRoutes)
+				next.launched, run = time.Now(), next
+			})
+			for deadline := time.Now().Add(5 * time.Second); identifierStackProcessOf(w.Process.Output.String()).Registered.IsZero() && time.Now().Before(deadline); {
+				time.Sleep(25 * time.Millisecond)
+			}
+			record, err := identifierWarningHandover(stopped.Output.String(), w.Process.Output.String())
+			if err != nil {
+				t.Fatalf("legacy W seeding, W process %s: %v", run.label, err)
+			}
+			t.Logf("legacy-warning-seed role=%s process=%s: %s", w.Role, run.label, record)
+		}
+		for _, seeder := range group.Seeders {
+			running = seeder.Name
+			run.started = append(run.started, time.Now())
+			seeder.Seed(t, w)
+			run.ended = append(run.ended, time.Now())
+			running = ""
+		}
+	}
+	if w != nil {
+		w.quiesce(t, "legacy W seeds of W process "+run.label)
+	}
+	h.warningSeeded = true
+}
+
+// TestIdentifierWarningSeedingRunsEachSeederWhereItsNeedSays holds the legacy W seeding's split
+// (seedWarningOnce) without a stack: the seeders run in registration order, each run of seeders of
+// one need on one W process, with the GitHub App only for the seeders that need it; the record of
+// a process reads each seeder's requests to routes that read GitHub through the App from the
+// process's access lines, so a seeder registered without the App that needs it is named; and each
+// process deregistered, by its own log, before the next one registered. Its wrong inputs are a
+// registry that declares an App seeder without the App, and logs of two W processes that served
+// the database at once.
+func TestIdentifierWarningSeedingRunsEachSeederWhereItsNeedSays(t *testing.T) {
+	const (
+		sourcePut   = "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}"
+		deployPost  = "POST /api/v1/deploys"
+		deliveryPut = "PUT /api/v1/settings/delivery"
+	)
+	appRoutes := map[string]bool{sourcePut: true, deployPost: true, deliveryPut: true}
+	// The constructed seeders stand for the registered ones, in their order, each reaching the
+	// kinds of route its namesake's requests reach.
+	order := []string{"keyed", "legacy", "misc", "baselines", "legacy-readers", "replay", "wholeset"}
+	reaches := map[string][]string{
+		"keyed":          {"POST /api/v1/issues", sourcePut, deployPost},
+		"legacy":         {"POST /api/v1/issues", deployPost},
+		"misc":           {"POST /api/v1/issues", "PUT /api/v1/me/issues/{key}/state"},
+		"baselines":      {"GET /api/v1/inbox", "HEAD /api/v1/inbox"},
+		"legacy-readers": {"POST /api/v1/issues", deliveryPut},
+		"replay":         {"POST /api/v1/me/agent-tokens"},
+		"wholeset":       {"PATCH /api/v2/me/marks/{kind}/{id}", deliveryPut},
+	}
+	registry := func(app ...string) []identifierWarningSeedHook {
+		hooks := make([]identifierWarningSeedHook, 0, len(order))
+		for _, name := range order {
+			hooks = append(hooks, identifierWarningSeedHook{Name: name, App: slices.Contains(app, name), Seed: func(*testing.T, *identifierRoleStack) {}})
+		}
+		return hooks
+	}
+	stamp := func(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000Z07:00") }
+	access := func(at time.Time, route string) string {
+		method, pattern, _ := strings.Cut(route, " ")
+		return fmt.Sprintf("time=%s level=INFO msg=\"dispatch: request\" method=%s route=%s path=%s status=200\n", stamp(at), method, pattern, pattern)
+	}
+	// seed runs groups as seedWarningOnce runs them, one W process each, whose log holds an access
+	// line of its own start before its first seeder and one of each route each seeder reaches,
+	// each seeder a second after the one before it. It answers whether the process each seeder ran
+	// on had the App, the routes the record reads for each seeder, and the faults it names.
+	seed := func(groups []identifierWarningSeedGroup) (map[string]bool, map[string][]string, []string) {
+		ranWithApp, routes := map[string]bool{}, map[string][]string{}
+		var faults []string
+		at := time.Date(2026, 12, 15, 3, 48, 22, 0, time.UTC)
+		for _, group := range groups {
+			output := access(at, "POST /api/v1/me/agent-tokens")
+			var names []string
+			var started []time.Time
+			for _, seeder := range group.Seeders {
+				at = at.Add(time.Second)
+				names, started = append(names, seeder.Name), append(started, at)
+				for i, route := range reaches[seeder.Name] {
+					output += access(at.Add(time.Duration(i+1)*time.Millisecond), route)
+				}
+				ranWithApp[seeder.Name] = group.App
+			}
+			read := identifierSeederRoutes(output, names, started)
+			maps.Copy(routes, read)
+			faults = append(faults, identifierSeedNeedFaults(group, read, appRoutes)...)
+			at = at.Add(time.Second)
+		}
+		return ranWithApp, routes, faults
+	}
+	describe := func(groups []identifierWarningSeedGroup) string {
+		var parts []string
+		for _, group := range groups {
+			var names []string
+			for _, seeder := range group.Seeders {
+				names = append(names, seeder.Name)
+			}
+			parts = append(parts, fmt.Sprintf("app=%t:%s", group.App, strings.Join(names, ",")))
+		}
+		return strings.Join(parts, " | ")
+	}
+
+	t.Run("each-seeder-runs-on-a-process-that-meets-its-need", func(t *testing.T) {
+		groups := identifierWarningSeedGroups(registry("keyed", "legacy", "legacy-readers", "wholeset"))
+		const want = "app=true:keyed,legacy | app=false:misc,baselines | app=true:legacy-readers | app=false:replay | app=true:wholeset"
+		if got := describe(groups); got != want {
+			t.Errorf("groups %s, want %s: registration order, each run of one need on one process", got, want)
+		}
+		ranWithApp, routes, faults := seed(groups)
+		if len(faults) != 0 {
+			t.Errorf("a registry that declares each seeder's need named faults: %q", faults)
+		}
+		for _, name := range order {
+			reached := identifierAppRoutesReached(routes[name], appRoutes)
+			if ranWithApp[name] != (len(reached) > 0) {
+				t.Errorf("seeder %s reached %q and ran on a process with app=%t", name, reached, ranWithApp[name])
+			}
+		}
+	})
+
+	t.Run("an-app-seeder-registered-without-the-app-is-named", func(t *testing.T) {
+		ranWithApp, routes, faults := seed(identifierWarningSeedGroups(registry("keyed", "legacy", "legacy-readers")))
+		if ranWithApp["wholeset"] || !slices.Contains(routes["wholeset"], deliveryPut) {
+			t.Errorf("the record of the process without the App does not hold wholeset's %s: app=%t routes=%q", deliveryPut, ranWithApp["wholeset"], routes["wholeset"])
+		}
+		if len(faults) != 1 || !strings.Contains(faults[0], "W seeder wholeset ") {
+			t.Errorf("a registry that declares the App seeder wholeset without the App passed or named another seeder: faults %q", faults)
+		}
+	})
+
+	t.Run("each-process-deregisters-before-the-next-registers", func(t *testing.T) {
+		at := time.Date(2026, 12, 15, 3, 48, 22, 0, time.UTC)
+		line := func(offset time.Duration, msg, instance string) string {
+			return fmt.Sprintf("time=%s level=INFO msg=%q instance=%s\n", stamp(at.Add(offset)), msg, instance)
+		}
+		const registered, deregistered = "dispatch: registered this server process", "dispatch: deregistered this server process"
+		stopped := line(0, registered, "w-app") + line(3*time.Minute, deregistered, "w-app")
+		if _, err := identifierWarningHandover(stopped, line(3*time.Minute+2*time.Second, registered, "w-plain")); err != nil {
+			t.Errorf("a process that registered after the stopped one deregistered: %v", err)
+		}
+		for _, c := range []struct{ name, stopped, started, names string }{
+			{"registered-while-the-stopped-one-served", stopped, line(time.Minute, registered, "w-plain"), `"w-plain" registered`},
+			{"the-stopped-one-never-deregistered", line(0, registered, "w-app"), line(4*time.Minute, registered, "w-plain"), `"w-app" that stopped`},
+			{"the-started-one-never-registered", stopped, "", `after "w-app"`},
+		} {
+			if _, err := identifierWarningHandover(c.stopped, c.started); err == nil || !strings.Contains(err.Error(), c.names) {
+				t.Errorf("%s: handover answered %v, want a failure naming %s", c.name, err, c.names)
+			}
+		}
+	})
+
+	t.Run("the-app-routes-hold-each-app-seeders-route", func(t *testing.T) {
+		routes := identifierAppRoutes(loadIdentifierInventory(t))
+		for _, route := range []string{sourcePut, deployPost, deliveryPut} {
+			if !routes[route] {
+				t.Errorf("no registered GitHub entry names %s, which an App seeder sends, so a seeder without the App that sent it would pass", route)
+			}
+		}
+	})
+}
+
+func (h *identifierRefusalsHarness) ensureWarningStack(t *testing.T) *identifierRoleStack {
+	t.Helper()
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.Warning != nil && !h.Warning.stopped {
+		return h.Warning
+	}
+	if h.WarningDB != "" {
+		t.Fatalf("refusing to restart W on already-used database: W must never boot on a DB migrated beyond W")
+	}
+	owner := h.ownerT(t)
+	h.WarningDB = storetest.Empty(owner)
+	h.Warning = startIdentifierRoleStack(owner, "W", h.Inputs.Warning, h.Rig, h.WarningDB)
+	return h.Warning
+}
+
+// Legacy fixtures use a separate W database: App-backed seeders must not enable
+// periodic GitHub work on the long-lived row stack or change its source bindings.
+func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *identifierRoleStack {
+	t.Helper()
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.Upgraded != nil && !h.Upgraded.stopped {
+		return h.Upgraded
+	}
+	owner := h.ownerT(t)
+	// Run W seeding inline rather than inside a subtest so focused -run selectors
+	// that omit a synthetic subtest name still seed before migrating to H-upgraded.
+	h.UpgradedDB = storetest.Empty(owner)
+	h.seedWarningOnce(t, owner, h.UpgradedDB)
+	h.Upgraded = startIdentifierRoleStackWith(owner, h.Inputs.Head.Role+"-upgraded", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: h.UpgradedDB, inventoryPhase: "migration"})
+	return h.Upgraded
+}
+
+// ensureBaseOn starts a migration-compatible B process on an existing database (e.g.
+// h.UpgradedDB or h.Head.DatabaseURL), owned by the top-level test and memoised per db.
+func (h *identifierRefusalsHarness) ensureBaseOn(t *testing.T, db string) *identifierRoleStack {
+	t.Helper()
+	if db == "" {
+		t.Fatalf("ensureBaseOn requires a non-empty database URL")
+	}
+	if h.Inputs.Mode != idRefModeComplete {
+		t.Fatalf("ensureBaseOn requires complete mode (B inputs), got mode=%q", h.Inputs.Mode)
+	}
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.Base != nil && !h.Base.stopped && h.Base.DatabaseURL == db {
+		return h.Base
+	}
+	if h.baseOnDB == nil {
+		h.baseOnDB = map[string]*identifierRoleStack{}
+	}
+	if existing := h.baseOnDB[db]; existing != nil && !existing.stopped {
+		return existing
+	}
+	owner := h.ownerT(t)
+	stack := startIdentifierRoleStack(owner, fmt.Sprintf("B-on-%d", len(h.baseOnDB)+1), h.Inputs.Base, h.Rig, db)
+	h.baseOnDB[db] = stack
+	return stack
+}
+
+func (h *identifierRefusalsHarness) ensureBaseStack(t *testing.T) *identifierRoleStack {
+	t.Helper()
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.Base != nil && !h.Base.stopped {
+		return h.Base
+	}
+	owner := h.ownerT(t)
+	h.Base = startIdentifierRoleStack(owner, "B", h.Inputs.Base, h.Rig, "")
+	return h.Base
+}
+
+func (h *identifierRefusalsHarness) ensureHeadStack(t *testing.T) *identifierRoleStack {
+	t.Helper()
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.Head != nil && !h.Head.stopped {
+		return h.Head
+	}
+	owner := h.ownerT(t)
+	h.Head = startIdentifierRoleStack(owner, h.Inputs.Head.Role, h.Inputs.Head, h.Rig, "")
+	return h.Head
+}
+
+func (h *identifierRefusalsHarness) ensureHookStack(t *testing.T, role string) *identifierRoleStack {
+	t.Helper()
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.hookStacks == nil {
+		h.hookStacks = map[string]*identifierRoleStack{}
+	}
+	if existing := h.hookStacks[role]; existing != nil && !existing.stopped {
+		return existing
+	}
+	var input identifierRoleInput
+	switch role {
+	case "W":
+		input = h.Inputs.Warning
+	case "B":
+		if h.Inputs.Mode != idRefModeComplete {
+			t.Fatalf("ensureHookStack(B) requires complete mode, got %q", h.Inputs.Mode)
+		}
+		input = h.Inputs.Base
+	case "H", "P":
+		input = h.Inputs.Head
+	default:
+		t.Fatalf("ensureHookStack: unknown role %q", role)
+	}
+	owner := h.ownerT(t)
+	stack := startIdentifierRoleStackWith(owner, role+"-hook", input, h.Rig, identifierStackOptions{DisableNATS: true})
+	h.hookStacks[role] = stack
+	return stack
+}
+
+// readPool returns s's pool while s runs, and once s has stopped a pool on its database that the
+// top-level test owns. Every App-backed entry keeps a W database of its own, so each read pool
+// holds at most two connections and lets idle ones close.
+func (h *identifierRefusalsHarness) readPool(t *testing.T, s *identifierRoleStack) (*pgxpool.Pool, error) {
+	if s == nil {
+		return nil, fmt.Errorf("no stack recorded")
+	}
+	if s.Pool != nil {
+		return s.Pool, nil
+	}
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.warningReadPools == nil {
+		h.warningReadPools = map[string]*pgxpool.Pool{}
+	}
+	pool := h.warningReadPools[s.DatabaseURL]
+	if pool == nil {
+		cfg, err := pgxpool.ParseConfig(s.DatabaseURL)
+		if err != nil {
+			return nil, err
+		}
+		cfg.MaxConns = 2
+		cfg.MaxConnIdleTime = 10 * time.Second
+		pool, err = pgxpool.NewWithConfig(context.Background(), cfg)
+		if err != nil {
+			return nil, err
+		}
+		h.ownerT(t).Cleanup(pool.Close)
+		h.warningReadPools[s.DatabaseURL] = pool
+	}
+	return pool, nil
+}
+
+func TestIdentifierRefusalsLive(t *testing.T) {
+	inputs := loadIdentifierRefusalsInputs(t)
+	if inputs.Mode != idRefModeWarningOnly {
+		idRefEffectCapture.Store(true)
+		t.Cleanup(func() { idRefEffectCapture.Store(false) })
+	}
+	inv, inventorySHA256 := readIdentifierInventory(t)
+	coverage := newIdentifierCoverageTracker()
+	var rule *identifierEntryRule
+	// Registered before every cleanup that can fail, so it runs after them and the record holds
+	// the whole verdict.
+	t.Cleanup(func() { writeIdentifierShardRecord(t, inputs, inventorySHA256, rule, coverage) })
+	identifierMemTicker(t)
+	identifierInventoryStart(t, map[string]string{
+		"mode":                   inputs.Mode,
+		"warning_commit":         inputs.Warning.DispatchCommit,
+		"base_commit":            inputs.Base.DispatchCommit,
+		"head_commit":            inputs.Head.DispatchCommit,
+		"non_proof_dev_selector": inputs.DevSelector,
+	})
+	identifierInventoryProtect(idRefPersonEmail, idRefPersonGroup, idRefListenerAPIToken, idRefSharedAgentSess, idRefBrokerSession,
+		idRefProjectKey, idRefGitHubOwner, idRefGitHubRepo, idRefGitHubFullRepo, idRefDispatchPrincipal, idRefCanonicalHost)
+	byID := make(map[string]identifierInventoryEntry, len(inv.Entries))
+	for _, e := range inv.Entries {
+		byID[e.ID] = e
+	}
+
+	slotsNeeded := 2
+	if inputs.Mode != idRefModeWarningOnly {
+		// Up to H or P, B or a W seeder, the upgraded head, B-on-DB, and NATS-less hook stacks can run
+		// at once.
+		slotsNeeded = 7
+	}
+	dispatchSlots.reserve(t, slotsNeeded)
+
+	rig := newIdentifierSharedRig(t, inputs.IssuerBin)
+	// The union scans every shard's public evidence for each token any shard protected
+	// (identifierShardEvidenceLeaks), so the run keeps its own in a private file.
+	t.Cleanup(func() { writeIdentifierProtectedTokens(t, inputs.EvidenceDir, rig.protectedTokens()) })
+	h := &identifierRefusalsHarness{
+		topT:       t,
+		Inputs:     inputs,
+		Inventory:  inv,
+		ByID:       byID,
+		Rig:        rig,
+		Coverage:   coverage,
+		baseOnDB:   map[string]*identifierRoleStack{},
+		hookStacks: map[string]*identifierRoleStack{},
+	}
+	rig.nextUserAgent = h.nextUserAgent
+	t.Cleanup(func() {
+		h.stackMu.Lock()
+		extraBases := make([]*identifierRoleStack, 0, len(h.baseOnDB))
+		for _, s := range h.baseOnDB {
+			extraBases = append(extraBases, s)
+		}
+		extraHooks := make([]*identifierRoleStack, 0, len(h.hookStacks))
+		for _, s := range h.hookStacks {
+			extraHooks = append(extraHooks, s)
+		}
+		h.stackMu.Unlock()
+		for _, s := range extraHooks {
+			s.stop(t)
+		}
+		for _, s := range extraBases {
+			s.stop(t)
+		}
+		h.Head.stop(t)
+		h.Base.stop(t)
+		h.Upgraded.stop(t)
+		h.Warning.stop(t)
+	})
+	idRefRegistryMu.Lock()
+	builders := make(map[string]registeredEntryBuilder, len(idRefEntryBuilders))
+	maps.Copy(builders, idRefEntryBuilders)
+	githubEntries := maps.Clone(idRefGitHubEntries)
+	familyOrder := slices.Clone(idRefFamilyOrder)
+	families := make(map[string]identifierFamilyHook, len(idRefFamilies))
+	maps.Copy(families, idRefFamilies)
+	idRefRegistryMu.Unlock()
+
+	builderIDs := make([]string, 0, len(builders))
+	for id := range builders {
+		builderIDs = append(builderIDs, id)
+	}
+	slices.Sort(builderIDs)
+
+	// Validate every registered builder's forms against its inventory entry before running cases.
+	formSpecs := map[string]map[string]identifierFormSpec{}
+	for _, id := range builderIDs {
+		reg := builders[id]
+		entry, ok := byID[id]
+		if !ok {
+			continue
+		}
+		if entry.Unreachable {
+			t.Fatalf("unreachable inventory entry %s must not register a request builder (%s)", id, entry.NoControl)
+		}
+		perEntry := make(map[string]identifierFormSpec, len(reg.Forms))
+		for _, form := range reg.Forms {
+			spec, err := classifyIdentifierForm(entry, byID, form)
+			if err != nil {
+				t.Fatalf("invalid form registration for %s: %v", id, err)
+			}
+			perEntry[form] = spec
+		}
+		formSpecs[id] = perEntry
+	}
+	entryRule := identifierEveryEntryRanRule(inputs.Mode, inv, builders, formSpecs, familyOrder, families, r4RegisteredCases())
+	rule = &entryRule
+
+	// 1. warning-build/<id>/<form> runs on W BEFORE any newer build touches W's DB. Every mode runs
+	// W: production mode's W is the historical warning seed build, whose answers refusal-build
+	// compares with P's.
+	// Entries with warningBuild "absent" or "ignores" run under warning-build/not-applicable/<id>/<form>
+	// as observed evidence only (never counted as warning passes).
+	w := h.ensureWarningStack(t)
+	t.Run("warning-build", func(t *testing.T) {
+		runWarningEntry := func(t *testing.T, id string, reg registeredEntryBuilder, entry identifierInventoryEntry, applicable bool) {
+			entryStack := w
+			if githubEntries[id] {
+				entryStack = h.startGitHubEntryStack(t, id, inputs.Warning, entry.TestHook)
+			}
+			for _, form := range reg.Forms {
+				spec := formSpecs[id][form]
+				t.Run(form, func(t *testing.T) {
+					identifierMemCase(t)
+					identifierInventoryNoWToB(t, "warning-build runs W alone; refusal-build compares its stored answer with the other builds'")
+					caseStart := time.Now()
+					target := entryStack
+					if entry.TestHook && !githubEntries[id] {
+						target = h.ensureHookStack(t, "W")
+					}
+					env := &identifierCaseEnv{Stack: target, Project: idRefProjectKey, Form: form, Seq: h.caseSeq(id, form)}
+					req := reg.Builder(t, env, entry, form)
+					if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) || identifierRefusalBuildComparesWToHead(inputs.Mode, spec.Class) {
+						req.inventoryEffects = &identifierRequestEffectDelta{}
+					}
+					if req.UserAgent == "" {
+						req.UserAgent = h.nextUserAgent("w-" + id + "-" + form)
+					}
+					var before identifierEffectSnapshot
+					if applicable && spec.Class == formClassCompat {
+						target.openWindow(t, "W before "+id+"/"+form)
+						before = captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
+					}
+					ans, _, win, logLines, wClocks := target.sendBuiltWitnessed(t, req)
+					logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
+					if err != nil {
+						t.Fatalf("parse W logs: %v", err)
+					}
+					wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, BuiltCommit: target.Input.DispatchCommit, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: wClocks, Sent: target.sentRequest(req, entry.Pattern)}
+					wObs.RequestEffects = req.inventoryEffects
+					if strings.EqualFold(req.Method, http.MethodHead) && (!applicable || spec.Class != formClassCompat) {
+						wObs.PairedGET = target.sendPairedGETWitnessed(t, "W "+id+"/"+form, req, ans, win, wClocks)
+					}
+					h.recordWarningAnswer(id, form, wObs)
+					h.recordWarningSource(id, form, target)
+
+					if !applicable {
+						h.Coverage.recordWarningNotApplicable(id, spec.CanonicalForm)
+						t.Logf("observed warning-build/not-applicable/%s/%s (warningBuild=%s warningSince=%s status=%d warnings=%d in %s)",
+							id, form, entry.warningBuildMode(), entry.WarningSince, ans.status, len(logs.Warnings), time.Since(caseStart).Round(time.Millisecond))
+						return
+					}
+
+					switch spec.Class {
+					case formClassControl, formClassAnsweredBy:
+						if ans.status != spec.WarningStatus {
+							t.Fatalf("W %s %s (%s, class=%s): status=%d, want %d (body=%s)", req.Method, req.Path, form, spec.Class, ans.status, spec.WarningStatus, string(ans.body))
+						}
+						if spec.WarningCode != "" {
+							if strings.EqualFold(req.Method, http.MethodHead) {
+								if len(ans.body) != 0 {
+									t.Fatalf("W %s (%s): HEAD refusal carried %d body bytes, want 0", id, form, len(ans.body))
+								}
+								assertWarningLogCount(t, "W", id, form, logs, req)
+								t.Logf("observed warning-build/%s/%s HEAD refused on W as %d (expected code=%s; noControl=%s)",
+									id, form, ans.status, spec.WarningCode, entry.NoControl)
+							} else {
+								rb, err := parseRefusalBody(ans.body)
+								if err != nil {
+									t.Fatalf("W %s (%s): warningCode refusal body invalid: %v", id, form, err)
+								}
+								if rb.Code != spec.WarningCode {
+									t.Fatalf("W %s (%s): warningCode=%q, want %q", id, form, rb.Code, spec.WarningCode)
+								}
+								assertWarningLogCount(t, "W", id, form, logs, req)
+								t.Logf("observed warning-build/%s/%s refused on W as %d %s (not accepted/stored; noControl=%s)",
+									id, form, ans.status, rb.Code, entry.NoControl)
+							}
+						} else {
+							assertWarningLogCount(t, "W", id, form, logs, req)
+						}
+					case formClassCompat:
+						if ans.status != spec.Compat.Status {
+							t.Fatalf("W %s %s (%s, compat): status=%d, want %d (body=%s)", req.Method, req.Path, form, ans.status, spec.Compat.Status, string(ans.body))
+						}
+						if strings.EqualFold(req.Method, http.MethodHead) {
+							if len(ans.body) != 0 {
+								t.Fatalf("W %s (%s, compat): HEAD response carried %d body bytes, want 0", id, form, len(ans.body))
+							}
+						} else if spec.Compat.Code != "" {
+							rb, err := parseRefusalBody(ans.body)
+							if err != nil {
+								t.Fatalf("W %s (%s): compat refusal body invalid: %v", id, form, err)
+							}
+							if rb.Code != spec.Compat.Code {
+								t.Fatalf("W %s (%s): compat code=%q, want %q", id, form, rb.Code, spec.Compat.Code)
+							}
+						}
+						after := captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
+						assertCompatEffectSnapshot(t, "W "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
+						if strings.EqualFold(req.Method, http.MethodHead) {
+							wObs.PairedGET = target.sendPairedGETWitnessed(t, "W "+id+"/"+form, req, ans, win, wClocks)
+							h.recordWarningAnswer(id, form, wObs)
+						}
+					case formClassOrdinary:
+						if ans.status != spec.WarningStatus {
+							t.Fatalf("W %s %s (%s): status=%d, want %d (body=%s)", req.Method, req.Path, form, ans.status, spec.WarningStatus, string(ans.body))
+						}
+						if len(logs.Warnings) != 0 {
+							t.Errorf("W %s (%s): ordinary form must emit 0 identifier warnings, got %d", id, form, len(logs.Warnings))
+						}
+					case formClassLineEndings:
+						if len(logs.Warnings) != 0 {
+							t.Errorf("W %s (%s): %s form must emit 0 identifier warnings, got %d", id, form, form, len(logs.Warnings))
+						}
+					}
+
+					if req.AfterWarningWrite != nil {
+						req.AfterWarningWrite(t, target, ans)
+					}
+					h.Coverage.recordWarning(id, spec.CanonicalForm)
+					t.Logf("case warning-build/%s/%s finished in %s (class=%s status=%d warnings=%d)", id, form, time.Since(caseStart).Round(time.Millisecond), spec.Class, ans.status, len(logs.Warnings))
+				})
+			}
+		}
+
+		var notApplicableIDs []string
+		for _, id := range builderIDs {
+			reg := builders[id]
+			entry, ok := byID[id]
+			if !ok || !inputs.holds(identifierShardUnit{Kind: identifierUnitEntry, Name: id}) {
+				continue
+			}
+			if entry.warningBuildMode() != "reads" {
+				notApplicableIDs = append(notApplicableIDs, id)
+				continue
+			}
+			t.Run(id, func(t *testing.T) {
+				runWarningEntry(t, id, reg, entry, true)
+			})
+		}
+		if len(notApplicableIDs) > 0 {
+			t.Run("not-applicable", func(t *testing.T) {
+				for _, id := range notApplicableIDs {
+					reg := builders[id]
+					entry := byID[id]
+					t.Run(id, func(t *testing.T) {
+						runWarningEntry(t, id, reg, entry, false)
+					})
+				}
+			})
+		}
+	})
+
+	// W's row database stays at W for later source-column reads.
+	if h.Warning != nil && !h.Warning.stopped && inputs.Mode != idRefModeWarningOnly {
+		h.Warning.stop(t)
+	}
+	if hookW := h.hookStacks["W"]; hookW != nil && !hookW.stopped && inputs.Mode != idRefModeWarningOnly {
+		hookW.stop(t)
+	}
+
+	// 2. refusal-build/<id>/<form> runs on H or P and compares each form P or H does not refuse with
+	// W's stored answer (with B acceptance baseline and B-to-H comparison in complete mode).
+	if inputs.Mode == idRefModeComplete || inputs.Mode == idRefModeProduction {
+		head := h.ensureHeadStack(t)
+		var base *identifierRoleStack
+		if inputs.Mode == idRefModeComplete {
+			base = h.ensureBaseStack(t)
+		}
+		t.Run("refusal-build", func(t *testing.T) {
+			for _, id := range builderIDs {
+				reg := builders[id]
+				entry, ok := byID[id]
+				if !ok || !inputs.holds(identifierShardUnit{Kind: identifierUnitEntry, Name: id}) {
+					continue
+				}
+				t.Run(id, func(t *testing.T) {
+					entryHead, entryBase := head, base
+					if githubEntries[id] {
+						entryHead = h.startGitHubEntryStack(t, id, inputs.Head, entry.TestHook)
+						if inputs.Mode == idRefModeComplete {
+							entryBase = h.startGitHubEntryStack(t, id, inputs.Base, entry.TestHook)
+						}
+					}
+					for _, form := range reg.Forms {
+						spec := formSpecs[id][form]
+						t.Run(form, func(t *testing.T) {
+							identifierMemCase(t)
+							h.markRefusalForm(id, form)
+							defer h.releaseWarningEffects(id, form)
+							if inputs.Mode == idRefModeProduction {
+								identifierInventoryNotComparedReason(t, "no-b-in-mode", "production mode runs no B; refusal-build compares W's answer with P's, and a form P refuses is held to the approved refusal")
+							}
+							caseStart := time.Now()
+							targetHead := entryHead
+							targetBase := entryBase
+							if entry.TestHook && !githubEntries[id] {
+								targetHead = h.ensureHookStack(t, h.Inputs.Head.Role)
+								if inputs.Mode == idRefModeComplete {
+									targetBase = h.ensureHookStack(t, "B")
+								}
+							}
+							env := &identifierCaseEnv{Stack: targetHead, Project: idRefProjectKey, Form: form, Seq: h.caseSeq(id, form)}
+							req := reg.Builder(t, env, entry, form)
+							if req.UserAgent == "" {
+								req.UserAgent = h.nextUserAgent("h-" + id + "-" + form)
+							}
+
+							switch spec.Class {
+							case formClassControl, formClassAnsweredBy:
+								targetHead.openWindow(t, targetHead.Role+" before "+id+"/"+form)
+								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
+								ans, headWindow, logLines := targetHead.sendBuilt(t, req)
+								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
+								if ans.status != spec.HeadStatus {
+									t.Errorf("%s %s (%s, class=%s): status=%d, want refusal status %d", req.Method, req.Path, form, spec.Class, ans.status, spec.HeadStatus)
+								}
+								if strings.EqualFold(req.Method, http.MethodHead) {
+									if len(ans.body) != 0 {
+										t.Errorf("%s (%s): HEAD refusal carried %d body bytes, want 0", id, form, len(ans.body))
+									}
+								} else {
+									rb, parseErr := parseRefusalBody(ans.body)
+									if parseErr != nil {
+										t.Errorf("%s (%s): response is not a valid refusal body: %v", id, form, parseErr)
+									} else {
+										if rb.Code != spec.HeadCode {
+											t.Errorf("%s (%s): refusal code=%q, want %q", id, form, rb.Code, spec.HeadCode)
+										}
+										fieldWord := inventoryFieldWord(spec.RefusalField)
+										lowErr := strings.ToLower(rb.Error)
+										if !strings.Contains(lowErr, strings.ToLower(fieldWord)) || !strings.Contains(lowErr, "lone carriage return") || !strings.Contains(lowErr, "remove") {
+											t.Errorf("%s (%s): refusal error must name field %q, say 'lone carriage return' and say 'remove'", id, form, fieldWord)
+										}
+									}
+								}
+								if req.IdempotencyKey != "" && ans.header.Get("Idempotency-Key") != "" {
+									t.Errorf("%s (%s): new pre-claim refusal must not echo Idempotency-Key", id, form)
+								}
+								if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{
+									CaseID:               id + "/" + form,
+									Tokens:               req.SideTokens,
+									StructuredExceptions: req.StructuredExceptions,
+								}); len(findings) != 0 {
+									t.Errorf("%s (%s): layered R4 scanner detected leak: %s", id, form, formatLeakFindingsSummary(findings))
+								}
+								assertEffectSnapshotEqual(t, id+"/"+form, before, after)
+								if strings.EqualFold(req.Method, http.MethodHead) {
+									_ = targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ans, headWindow)
+								}
+
+								// Every entry (including warningBuild absent/ignores) asserts B's warning-only acceptance + warning line.
+								if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) && targetBase != nil {
+									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
+									baseReq := reg.Builder(t, baseEnv, entry, form)
+									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
+									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
+									ansBase, _, baseWindow, baseLogsRaw, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
+									var basePairedGET *identifierObservedAnswer
+									if strings.EqualFold(baseReq.Method, http.MethodHead) {
+										basePairedGET = targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, baseWindow, baseClocks)
+									}
+									if ansBase.status != spec.WarningStatus {
+										t.Errorf("B %s %s (%s, class=%s): status=%d, want warning baseline %d", baseReq.Method, baseReq.Path, form, spec.Class, ansBase.status, spec.WarningStatus)
+									}
+									if spec.WarningCode != "" {
+										if strings.EqualFold(baseReq.Method, http.MethodHead) {
+											if len(ansBase.body) != 0 {
+												t.Errorf("B %s (%s): HEAD refusal carried %d body bytes, want 0", id, form, len(ansBase.body))
+											}
+										} else {
+											rb, parseErr := parseRefusalBody(ansBase.body)
+											if parseErr != nil {
+												t.Errorf("B %s (%s): warningCode refusal body invalid: %v", id, form, parseErr)
+											} else if rb.Code != spec.WarningCode {
+												t.Errorf("B %s (%s): warningCode=%q, want %q", id, form, rb.Code, spec.WarningCode)
+											} else {
+												t.Logf("observed B/%s/%s refused as %d %s (not accepted/stored; noControl=%s)",
+													id, form, ansBase.status, rb.Code, entry.NoControl)
+											}
+										}
+									}
+									baseLogs, err := parseDispatchLogOutput([]byte(strings.Join(baseLogsRaw, "\n")))
+									if err != nil {
+										t.Errorf("B %s (%s): parse logs: %v", id, form, err)
+									} else {
+										assertWarningLogCount(t, "B", id, form, baseLogs, baseReq)
+									}
+									if baseReq.AfterBaseWrite != nil {
+										baseReq.AfterBaseWrite(t, targetBase, ansBase)
+									}
+									h.compareWarningAnswer(t, compareWToB, id, form, baseReq, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, BuiltCommit: targetBase.Input.DispatchCommit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}, targetBase)
+								}
+
+							case formClassCompat:
+								targetHead.openWindow(t, targetHead.Role+" before "+id+"/"+form)
+								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
+								req.inventoryEffects = &identifierRequestEffectDelta{}
+								ansHead, _, winHead, logLines, headClocks := targetHead.sendBuiltWitnessed(t, req)
+								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
+								if ansHead.status != spec.Compat.Status {
+									t.Errorf("%s %s (%s, compat): status=%d, want %d", req.Method, req.Path, form, ansHead.status, spec.Compat.Status)
+								}
+								if strings.EqualFold(req.Method, http.MethodHead) {
+									if len(ansHead.body) != 0 {
+										t.Errorf("%s (%s, compat): HEAD response carried %d body bytes, want 0", id, form, len(ansHead.body))
+									}
+								} else if spec.Compat.Code != "" {
+									rb, parseErr := parseRefusalBody(ansHead.body)
+									if parseErr != nil {
+										t.Errorf("%s (%s, compat): refusal body invalid: %v", id, form, parseErr)
+									} else if rb.Code != spec.Compat.Code {
+										t.Errorf("%s (%s, compat): code=%q, want %q", id, form, rb.Code, spec.Compat.Code)
+									}
+								}
+								assertCompatEffectSnapshot(t, targetHead.Role+" "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
+								headPairedGET := targetHead.sendPairedGETWitnessed(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead, headClocks)
+								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, BuiltCommit: targetHead.Input.DispatchCommit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
+								if findings := scanIdentifierLeaks(ansHead.body, ansHead.header, logLines, identifierLeakScanConfig{
+									CaseID:               id + "/" + form,
+									Tokens:               req.SideTokens,
+									StructuredExceptions: req.StructuredExceptions,
+								}); len(findings) != 0 {
+									t.Errorf("%s (%s, compat): layered R4 scanner detected leak: %s", id, form, formatLeakFindingsSummary(findings))
+								}
+
+								if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) && targetBase != nil {
+									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
+									baseReq := reg.Builder(t, baseEnv, entry, form)
+									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
+									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
+									ansBase, _, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
+									basePairedGET := targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, winBase, baseClocks)
+									if ansBase.status != spec.Compat.Status {
+										t.Errorf("B %s (%s, compat): status=%d, want %d", id, form, ansBase.status, spec.Compat.Status)
+									}
+									binder := newIdentifierIDBinder()
+									targetBase.quiesce(t, "B before comparison "+id+"/"+form)
+									targetHead.quiesce(t, targetHead.Role+" before comparison "+id+"/"+form)
+									if req.AfterComparison != nil {
+										cbLeft, cbRight := ansBase, ansHead
+										if basePairedGET != nil && headPairedGET != nil {
+											cbLeft = httpAnswer{status: basePairedGET.Status, header: basePairedGET.Header, body: basePairedGET.Body}
+											cbRight = httpAnswer{status: headPairedGET.Status, header: headPairedGET.Header, body: headPairedGET.Body}
+										}
+										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
+									}
+									bindWriteRecipientRows(&req, targetBase, targetHead, ansBase, ansHead, winBase, winHead, binder)
+									bindFixtureTokenRows(t, targetBase, targetHead, binder)
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, BuiltCommit: targetBase.Input.DispatchCommit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
+									cmpRes := identifierRefusalBuildBToH(baseObs, headObs, baseReq, req, binder, h.effectConfig(t, req))
+									if !cmpRes.Equal {
+										t.Errorf("%s (%s, compat) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
+									}
+									h.compareWarningAnswer(t, compareWToB, id, form, baseReq, baseObs, targetBase)
+								}
+								if identifierRefusalBuildComparesWToHead(inputs.Mode, spec.Class) {
+									targetHead.quiesce(t, targetHead.Role+" before W-to-"+targetHead.Input.Role+" comparison "+id+"/"+form)
+									h.compareWarningAnswer(t, compareWToH, id, form, req, headObs, targetHead)
+								}
+
+							case formClassOrdinary, formClassLineEndings:
+								req.inventoryEffects = &identifierRequestEffectDelta{}
+								ansHead, _, winHead, headLogsRaw, headClocks := targetHead.sendBuiltWitnessed(t, req)
+								if spec.Class == formClassOrdinary && ansHead.status != spec.HeadStatus {
+									t.Fatalf("%s (%s) on %s: status=%d, want %d", id, form, targetHead.Role, ansHead.status, spec.HeadStatus)
+								}
+								headLogs, err := parseDispatchLogOutput([]byte(strings.Join(headLogsRaw, "\n")))
+								if err != nil {
+									t.Errorf("%s (%s) parse %s logs: %v", id, form, targetHead.Role, err)
+								} else if len(headLogs.Warnings) != 0 {
+									t.Errorf("%s (%s) on %s: %s form emitted %d identifier warnings, want 0", id, form, targetHead.Role, form, len(headLogs.Warnings))
+								}
+
+								headPairedGET := targetHead.sendPairedGETWitnessed(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead, headClocks)
+								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, BuiltCommit: targetHead.Input.DispatchCommit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
+								if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) && targetBase != nil {
+									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
+									baseReq := reg.Builder(t, baseEnv, entry, form)
+									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
+									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
+									ansBase, _, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
+									basePairedGET := targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, winBase, baseClocks)
+									if spec.Class == formClassOrdinary && ansBase.status != spec.WarningStatus {
+										t.Errorf("B %s (%s): status=%d, want %d", id, form, ansBase.status, spec.WarningStatus)
+									}
+
+									binder := newIdentifierIDBinder()
+									targetBase.quiesce(t, "B before comparison "+id+"/"+form)
+									targetHead.quiesce(t, targetHead.Role+" before comparison "+id+"/"+form)
+									if req.AfterComparison != nil {
+										cbLeft, cbRight := ansBase, ansHead
+										if basePairedGET != nil && headPairedGET != nil {
+											cbLeft = httpAnswer{status: basePairedGET.Status, header: basePairedGET.Header, body: basePairedGET.Body}
+											cbRight = httpAnswer{status: headPairedGET.Status, header: headPairedGET.Header, body: headPairedGET.Body}
+										}
+										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
+									}
+									bindWriteRecipientRows(&req, targetBase, targetHead, ansBase, ansHead, winBase, winHead, binder)
+									bindFixtureTokenRows(t, targetBase, targetHead, binder)
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, BuiltCommit: targetBase.Input.DispatchCommit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
+									cmpRes := identifierRefusalBuildBToH(baseObs, headObs, baseReq, req, binder, h.effectConfig(t, req))
+									if !cmpRes.Equal {
+										t.Errorf("%s (%s) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
+									}
+									h.compareWarningAnswer(t, compareWToB, id, form, baseReq, baseObs, targetBase)
+								}
+								if identifierRefusalBuildComparesWToHead(inputs.Mode, spec.Class) {
+									targetHead.quiesce(t, targetHead.Role+" before W-to-"+targetHead.Input.Role+" comparison "+id+"/"+form)
+									h.compareWarningAnswer(t, compareWToH, id, form, req, headObs, targetHead)
+								}
+							}
+
+							h.Coverage.recordRefusal(id, spec.CanonicalForm)
+							t.Logf("case refusal-build/%s/%s finished in %s (class=%s)", id, form, time.Since(caseStart).Round(time.Millisecond), spec.Class)
+						})
+					}
+				})
+			}
+		})
+	}
+
+	// Pre-start the upgraded W->H (or W->P) DB on top-level t when any implemented family this run
+	// holds requests it.
+	for _, name := range familyOrder {
+		fam := families[name]
+		if fam.Implemented && fam.NeedsUpgradedDB && slices.Contains(fam.Modes, inputs.Mode) && inputs.holdsFamily(name) {
+			h.ensureUpgradedFromWarning(t)
+			break
+		}
+	}
+
+	// 3. Registered subtest families (legacy, whole-set, reads, upload-clients, keyed, etc.).
+	for _, name := range familyOrder {
+		fam := families[name]
+		if !slices.Contains(fam.Modes, inputs.Mode) {
+			continue
+		}
+		if !fam.Implemented || fam.Run == nil || !inputs.holdsFamily(fam.Name) {
+			continue
+		}
+		t.Run(fam.Name, func(t *testing.T) {
+			identifierMemCase(t)
+			identifierInventoryPhase(t, "family")
+			fam.Run(t, h)
+			h.Coverage.recordFamily(fam.Name)
+		})
+	}
+
+	// 4. inventory/every-entry-ran: requires every entry to have a builder with all required
+	// control, compat, answeredBy, ordinary, lf and crlf forms registered, and each of those forms
+	// this run holds executed (identifierEveryEntryRanRule).
+	t.Run("inventory", func(t *testing.T) {
+		t.Run("every-entry-ran", func(t *testing.T) {
+			var unreachableEntries []string
+			for _, entry := range rule.unreachable {
+				if strings.TrimSpace(entry.NoControl) != "" {
+					unreachableEntries = append(unreachableEntries, fmt.Sprintf("%s: %s", entry.ID, entry.NoControl))
+				}
+				identifierInventoryNotCompared("inventory/"+entry.ID, "unreachable-entry", entry.NoControl)
+			}
+			for _, entry := range rule.missingBuilders {
+				identifierInventoryNotCompared("inventory/"+entry.ID, "not-built-at-head", "no registered builder")
+			}
+			for _, u := range rule.missingForms {
+				identifierInventoryNotCompared("inventory/"+u.Name+"/"+u.Form, "not-built-at-head", "required form not registered")
+			}
+			for _, name := range rule.unimplementedFamilies {
+				identifierInventoryNotCompared("family/"+name, "not-built-at-head", "family not implemented")
+			}
+
+			var unrunWarning, unrunRefusal []string
+			for _, u := range rule.required {
+				if u.Kind != identifierUnitEntry || !inputs.holds(u) || h.Coverage.ran(u) {
+					continue
+				}
+				switch u.Phase {
+				case identifierPhaseWarning:
+					unrunWarning = append(unrunWarning, u.Name+"/"+u.Form)
+					identifierInventoryNotCompared("warning-build/"+u.Name+"/"+u.Form, "did-not-run", "required form did not run in warning-build")
+				case identifierPhaseNotApplicable:
+					unrunWarning = append(unrunWarning, u.Name+"/"+u.Form+"(not-applicable)")
+					identifierInventoryNotCompared("warning-build/not-applicable/"+u.Name+"/"+u.Form, "did-not-run", "required form did not run in warning-build")
+				case identifierPhaseRefusal:
+					unrunRefusal = append(unrunRefusal, u.Name+"/"+u.Form)
+					identifierInventoryNotCompared("refusal-build/"+u.Name+"/"+u.Form, "did-not-run", "required form did not run in refusal-build")
+				}
+			}
+
+			if inputs.Mode != idRefModeWarningOnly && identifierInventoryEnabled() {
+				if only := h.warningOnlyForms(); len(only) > 0 {
+					for _, key := range only {
+						identifierInventoryNotCompared("warning-build/"+key, "ran-only-in-warning-build", "no refusal-build case compared this form's W answer")
+					}
+					t.Logf("%d warning-build forms have no refusal-build case, so their W answers were compared with no other build: %s", len(only), strings.Join(only, ", "))
+				}
+			}
+
+			for _, failure := range rule.staticFailures() {
+				t.Error(failure)
+			}
+			if len(unrunWarning) > 0 {
+				t.Errorf("%d required forms did not run in warning-build (first 20): %s", len(unrunWarning), strings.Join(unrunWarning[:min(20, len(unrunWarning))], ", "))
+			}
+			if len(unrunRefusal) > 0 {
+				t.Errorf("%d required forms did not run in refusal-build (first 20): %s", len(unrunRefusal), strings.Join(unrunRefusal[:min(20, len(unrunRefusal))], ", "))
+			}
+			if len(unreachableEntries) > 0 {
+				t.Logf("%d unreachable inventory entries recorded with noControl evidence (not skipped):\n  %s",
+					len(unreachableEntries), strings.Join(unreachableEntries, "\n  "))
+			}
+		})
+	})
+}
+
+// identifierEntryRule is what inventory/every-entry-ran requires of the registry and the inventory
+// in one mode: its static findings and, in inventory order, every unit a run of that mode must
+// run. TestIdentifierRefusalsLive checks the units it holds against its own coverage, and
+// TestIdentifierRefusalsShardUnion checks every unit against the union of the shards' records.
+type identifierEntryRule struct {
+	unreachable           []identifierInventoryEntry
+	missingBuilders       []identifierInventoryEntry
+	missingForms          []identifierShardUnit
+	keyMismatches         []string
+	orphanBuilders        []string
+	unimplementedFamilies []string
+	required              []identifierShardUnit
+	routes                map[string]identifierShardRoute
+}
+
+func identifierEveryEntryRanRule(mode string, inv identifierInventoryFile, builders map[string]registeredEntryBuilder, formSpecs map[string]map[string]identifierFormSpec, familyOrder []string, families map[string]identifierFamilyHook, r4Cases []r4Case) identifierEntryRule {
+	rule := identifierEntryRule{routes: map[string]identifierShardRoute{}}
+	refuses := mode != idRefModeWarningOnly
+	inInventory := make(map[string]bool, len(inv.Entries))
+	for _, entry := range inv.Entries {
+		inInventory[entry.ID] = true
+		reg, hasBuilder := builders[entry.ID]
+		if entry.Unreachable {
+			if hasBuilder {
+				rule.orphanBuilders = append(rule.orphanBuilders, fmt.Sprintf("%s is marked unreachable (%s) and must not register a builder", entry.ID, entry.NoControl))
+			}
+			rule.unreachable = append(rule.unreachable, entry)
+			continue
+		}
+		if !hasBuilder {
+			rule.missingBuilders = append(rule.missingBuilders, entry)
+			continue
+		}
+		if reg.Key != entry.key() {
+			rule.keyMismatches = append(rule.keyMismatches, fmt.Sprintf("%s: builder key=%+v inventory key=%+v", entry.ID, reg.Key, entry.key()))
+		}
+		rule.routes[entry.ID] = identifierShardRoute{Method: entry.Method, Pattern: entry.Pattern, Field: entry.Field, Branch: entry.Branch}
+		registeredCanonical := map[string]bool{}
+		for _, spec := range formSpecs[entry.ID] {
+			registeredCanonical[spec.CanonicalForm] = true
+		}
+		warningPhase := identifierPhaseWarning
+		if entry.warningBuildMode() != "reads" {
+			warningPhase = identifierPhaseNotApplicable
+		}
+		for _, reqForm := range requiredFormsForEntry(entry) {
+			if !registeredCanonical[reqForm] {
+				rule.missingForms = append(rule.missingForms, identifierShardUnit{Kind: identifierUnitEntry, Name: entry.ID, Form: reqForm})
+			}
+			rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitEntry, Phase: warningPhase, Name: entry.ID, Form: reqForm})
+			if refuses {
+				rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitEntry, Phase: identifierPhaseRefusal, Name: entry.ID, Form: reqForm})
+			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(builders)) {
+		if !inInventory[id] {
+			reg := builders[id]
+			rule.orphanBuilders = append(rule.orphanBuilders, fmt.Sprintf("%s (%s %s field=%s branch=%s)", id, reg.Key.Method, reg.Key.Pattern, reg.Key.Field, reg.Key.Branch))
+		}
+	}
+	for _, name := range familyOrder {
+		fam := families[name]
+		if !slices.Contains(fam.Modes, mode) {
+			continue
+		}
+		if !fam.Implemented {
+			rule.unimplementedFamilies = append(rule.unimplementedFamilies, fam.Name)
+			continue
+		}
+		if fam.Run == nil {
+			continue
+		}
+		if fam.Name != identifierR4Family {
+			rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitFamily, Name: fam.Name})
+			continue
+		}
+		for _, c := range r4Cases {
+			rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitR4, Name: c.Name, PRow: c.PRow})
+		}
+	}
+	return rule
+}
+
+// staticFailures are the findings of inventory/every-entry-ran that no run changes, worded as the
+// single-process run reports them.
+func (r *identifierEntryRule) staticFailures() []string {
+	var out []string
+	if n := len(r.missingBuilders); n > 0 {
+		named := make([]string, 0, min(20, n))
+		for _, e := range r.missingBuilders[:min(20, n)] {
+			named = append(named, fmt.Sprintf("%s (%s %s field=%s branch=%s)", e.ID, e.Method, e.Pattern, e.Field, e.Branch))
+		}
+		out = append(out, fmt.Sprintf("%d inventory entries lack a registered builder (first 20): %s", n, strings.Join(named, "; ")))
+	}
+	if n := len(r.missingForms); n > 0 {
+		named := make([]string, 0, min(20, n))
+		for _, u := range r.missingForms[:min(20, n)] {
+			named = append(named, u.Name+"/"+u.Form)
+		}
+		out = append(out, fmt.Sprintf("%d required inventory forms are not registered (first 20): %s", n, strings.Join(named, ", ")))
+	}
+	if len(r.keyMismatches) > 0 {
+		out = append(out, fmt.Sprintf("%d builders disagree with inventory key: %s", len(r.keyMismatches), strings.Join(r.keyMismatches, "; ")))
+	}
+	if len(r.orphanBuilders) > 0 {
+		out = append(out, fmt.Sprintf("%d registered builders have no inventory entry: %s", len(r.orphanBuilders), strings.Join(r.orphanBuilders, "; ")))
+	}
+	if len(r.unimplementedFamilies) > 0 {
+		out = append(out, fmt.Sprintf("%d required subtest families are not yet implemented: %s", len(r.unimplementedFamilies), strings.Join(r.unimplementedFamilies, ", ")))
+	}
+	var noReason []string
+	for _, e := range r.unreachable {
+		if strings.TrimSpace(e.NoControl) == "" {
+			noReason = append(noReason, e.ID)
+		}
+	}
+	if len(noReason) > 0 {
+		out = append(out, fmt.Sprintf("%d unreachable inventory entries lack noControl evidence: %s", len(noReason), strings.Join(noReason, ", ")))
+	}
+	return out
+}
+
+func assertWarningLogCount(t *testing.T, role, id, form string, logs parsedDispatchLogs, req identifierBuiltRequest) {
+	t.Helper()
+	if req.ExpectWarning {
+		if len(logs.Warnings) != 1 {
+			t.Errorf("%s %s (%s): got %d identifier warnings, want 1", role, id, form, len(logs.Warnings))
+			return
+		}
+		warn := logs.Warnings[0]
+		if req.ExpectedWarningRoute != "" && warn.Route != req.ExpectedWarningRoute {
+			t.Errorf("%s %s (%s): warning route=%q, want %q", role, id, form, warn.Route, req.ExpectedWarningRoute)
+		}
+		if req.ExpectedWarningField != "" && warn.Field != req.ExpectedWarningField {
+			t.Errorf("%s %s (%s): warning field=%q, want %q", role, id, form, warn.Field, req.ExpectedWarningField)
+		}
+		if findings := scanDispatchLogLines([]string{warn.Raw}, identifierLeakScanConfig{CaseID: id + "/" + form, Tokens: req.SideTokens}); len(findings) != 0 {
+			t.Errorf("%s warning line leaked identifier: %s", role, formatLeakFindingsSummary(findings))
+		}
+	} else if len(logs.Warnings) != 0 {
+		t.Errorf("%s %s (%s): expected 0 identifier warnings, got %d", role, id, form, len(logs.Warnings))
+	}
+}
+
+func assertCompatEffectSnapshot(t *testing.T, label string, before, after identifierEffectSnapshot, compat identifierInventoryCompat, idempotencyKey string) {
+	t.Helper()
+	allowedTables := map[string]bool{}
+	allowedProbes := map[string]bool{}
+	for _, eff := range compat.Effects {
+		switch {
+		case strings.HasPrefix(eff, "events:"):
+			allowedTables["events"] = true
+			allowedProbes["nats_stream_head"] = true
+		case eff == "tuples":
+			allowedTables["graph_tuples"] = true
+			allowedTables["graph_nodes"] = true
+		case eff == "blobs":
+			allowedProbes["blob_writes"] = true
+		case strings.HasPrefix(eff, "github:"):
+			allowedProbes["github_requests"] = true
+		case strings.HasPrefix(eff, "listener:"):
+			allowedProbes["listener_requests"] = true
+			allowedProbes["listener_sends"] = true
+		case strings.HasPrefix(eff, "broker:"):
+			allowedProbes["broker_relays"] = true
+		case eff == "stream:stop":
+			allowedProbes["agent_stream_stops"] = true
+		case eff == "request_keys":
+			allowedTables["request_keys"] = true
+			allowedTables["request_key_steps"] = true
+			allowedTables["message_send_request_keys"] = true
+		default:
+			allowedTables[eff] = true
+		}
+	}
+	if idempotencyKey != "" && compat.KeyStoresAnswer {
+		allowedTables["request_keys"] = true
+		if after.Counts["request_keys"] <= before.Counts["request_keys"] {
+			t.Errorf("%s: compat keyStoresAnswer=true with Idempotency-Key expected request_keys row stored (before=%d after=%d)",
+				label, before.Counts["request_keys"], after.Counts["request_keys"])
+		}
+	}
+	diffs := identifierSnapshotTableDiffs(before, after, allowedTables)
+	diffs = append(diffs, identifierSnapshotProbeDiffs(before, after, allowedProbes)...)
+	if len(diffs) > 0 {
+		t.Errorf("%s: compat form caused disallowed side effects:\n  %s", label, strings.Join(diffs, "\n  "))
+	}
+}
+
+// inventoryFieldWord is the field name a refusal message names: the inventory's leaf after its
+// last element step, so external_links[].url names url and items[].actor.id names actor.id.
+func inventoryFieldWord(field string) string {
+	w := strings.TrimPrefix(field, "?")
+	w = strings.TrimPrefix(w, "form:")
+	w = strings.TrimPrefix(w, "path:")
+	w = strings.TrimSuffix(w, "[]")
+	if i := strings.LastIndex(w, "[]."); i >= 0 {
+		w = w[i+len("[]."):]
+	}
+	return w
+}
+
+func captureR4TableRows(t *testing.T, pool *pgxpool.Pool, table string, pkColumns, columns []string, whereSQL string, args ...any) []r4TableRow {
+	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
+	if !isSafeSQLIdent(table) {
+		t.Fatalf("captureR4TableRows: invalid table %q", table)
+	}
+	if len(pkColumns) == 0 || len(columns) == 0 {
+		t.Fatalf("captureR4TableRows(%s): pkColumns and columns must be non-empty", table)
+	}
+	selectSet := map[string]bool{}
+	var selectCols []string
+	for _, c := range append(slices.Clone(pkColumns), columns...) {
+		if !isSafeSQLIdent(c) {
+			t.Fatalf("captureR4TableRows(%s): invalid column %q", table, c)
+		}
+		if !selectSet[c] {
+			selectSet[c] = true
+			selectCols = append(selectCols, `"`+c+`"`)
+		}
+	}
+	orderCols := make([]string, len(pkColumns))
+	for i, c := range pkColumns {
+		orderCols[i] = `"` + c + `"`
+	}
+	query := fmt.Sprintf(`SELECT row_to_json(r)::text FROM (SELECT %s FROM "%s"`, strings.Join(selectCols, ", "), table)
+	if strings.TrimSpace(whereSQL) != "" {
+		query += " WHERE " + whereSQL
+	}
+	query += " ORDER BY " + strings.Join(orderCols, ", ") + ") r"
+
+	rows, err := pool.Query(context.Background(), query, args...)
+	if err != nil {
+		t.Fatalf("captureR4TableRows(%s): %v", table, err)
+	}
+	defer rows.Close()
+
+	var out []r4TableRow
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatalf("captureR4TableRows(%s) scan: %v", table, err)
+		}
+		decoded, err := decodeStrictJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("captureR4TableRows(%s) decode: %v", table, err)
+		}
+		obj, ok := decoded.(map[string]any)
+		if !ok {
+			t.Fatalf("captureR4TableRows(%s): row_to_json returned %T", table, decoded)
+		}
+		pkParts := make([]string, len(pkColumns))
+		for i, c := range pkColumns {
+			pkParts[i] = fmt.Sprintf("%s=%v", c, obj[c])
+		}
+		cols := make(map[string]any, len(columns))
+		for _, c := range columns {
+			cols[c] = obj[c]
+		}
+		out = append(out, r4TableRow{Key: strings.Join(pkParts, ","), Columns: cols})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("captureR4TableRows(%s) rows: %v", table, err)
+	}
+	return out
+}
+
+func captureR4Probes(t *testing.T, probes *identifierExternalProbes) map[string]int64 {
+	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
+	out := map[string]int64{}
+	if probes == nil {
+		return out
+	}
+	if probes.ListenerProxy != nil {
+		out["listener_requests"] = probes.ListenerProxy.totalRequests.Load()
+		out["listener_sends"] = probes.ListenerProxy.sendRequests.Load()
+	}
+	if probes.BrokerFront != nil {
+		out["broker_relays"] = probes.BrokerFront.RelayCount()
+	}
+	if probes.GitHubRequests != nil {
+		out["github_requests"] = probes.GitHubRequests.Load()
+	}
+	if probes.AgentStreamStops != nil {
+		out["agent_stream_stops"] = probes.AgentStreamStops.Load()
+	}
+	if probes.BlobStore != nil {
+		out["blob_writes"] = int64(len(probes.BlobStore.Requests()))
+	}
+	if probes.NATSJetStream != nil {
+		out["nats_stream_head"] = int64(streamHead(t, probes.NATSJetStream))
+	}
+	return out
+}
+
+func r4ProbeDelta(before, after map[string]int64) map[string]int64 {
+	out := make(map[string]int64, len(after))
+	for k, av := range after {
+		out[k] = av - before[k]
+	}
+	return out
+}
+
+// The before snapshot lives for one request only. After collection keeps changed rows and
+// call/counter deltas, not the accumulated databases or any probe-reading closure.
+type identifierInventoryEffectCapture struct {
+	before  identifierEffectSnapshot
+	failure *identifierRequestEffectDelta
+	// drained is whether the capture drained the suggestion outcome sweep before its window,
+	// drainOwed what the sweep owed as the drain began and drainWaited how long it waited.
+	drained     bool
+	drainOwed   identifierOwed
+	drainWaited time.Duration
+	// readyAt is when the last read of the drain began, from which the window's span counts, and
+	// bound the span's bound (identifierWindowSpan).
+	readyAt time.Time
+	bound   time.Duration
+	// readyReports counts the listener_ready reports the listener had logged at the before
+	// snapshot (latestListenerReadyLog).
+	readyReports int
+	// presentedAt counts the credentials the harness had presented to the stack's database at the
+	// before snapshot (identifierPresentedCount).
+	presentedAt int
+	// t is the case the capture runs in, which a hook stack's relay viewer fails where a frame
+	// published before one of its snapshots reaches it after (identifierAgentRelay.reportLate).
+	t identifierAgentRelayCase
+	// logFrom is the length of the stack's Dispatch log at the before snapshot, from which the
+	// window's read hand-backs are read (identifierReadHoldsOf).
+	logFrom int
+	// partitions is what the capture's settle did to give every project its meaning vector
+	// partition before the window (settlePartitions).
+	partitions identifierPartitionSettle
+}
+
+// identifierWakeSettle is how long the notification stream and the listener's wake report lines
+// stand still before an after snapshot is read (settleListenerWakes).
+const identifierWakeSettle = 300 * time.Millisecond
+
+// beginInventoryEffectCapture gives every project its meaning vector partition (settlePartitions),
+// failing the case naming each project still without one, and readies a window bounded at bound
+// (identifierWindowReadiness): it settles the stack, drains the suggestion outcome sweep until it
+// owes the window nothing, settles again after a drain that found work owed, and fails the case
+// before its request, naming what is owed, where the sweep still owes the window anything then. A
+// capture inside a window open on the database (windowOpenOnDatabase) settles alone, under that
+// window's drain and bound. It then reads the before snapshot of one request's effects. A request
+// introspects a broker token only where no Dispatch process holds the broker's answer
+// (ciphertoken.AffirmativeCacheTTL), and reads the broker's metadata only where none holds its
+// last read of it, so the snapshot waits until every earlier answer has left each cache
+// (identifierBrokerCacheWait): each stack then asks the broker itself.
+func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelayCase, tables []string, introspects bool, bound time.Duration) identifierInventoryEffectCapture {
+	caseCtx := identifierAgentRelayCaseContext(context.Background(), t)
+	partitions, err := s.settlePartitions(caseCtx)
+	if err != nil {
+		t.Errorf("%s quiesce (inventory before request): %v", s.Role, err)
+		return identifierInventoryEffectCapture{partitions: partitions, failure: identifierFailedEffects("before-quiesce", err)}
+	}
+	capture := identifierInventoryEffectCapture{partitions: partitions, bound: bound}
+	stage := "before-drain"
+	readiness := identifierWindowReadiness{
+		bound:  bound,
+		nested: s.windowOpenOnDatabase(),
+		settle: func(label string) error {
+			ctx, cancel := context.WithTimeout(caseCtx, 120*time.Second)
+			defer cancel()
+			if err := s.quiesceResult(ctx, label, true, identifierCaptureReadyLead, nil); err != nil {
+				stage = "before-quiesce"
+				return err
+			}
+			return nil
+		},
+		drain: func() (identifierOwed, time.Duration, error) { return s.drainSuggestions(caseCtx, bound) },
+		owed: func() (identifierOwed, error) {
+			ctx, cancel := context.WithTimeout(caseCtx, 120*time.Second)
+			defer cancel()
+			return s.suggestionsOwed(ctx, bound)
+		},
+		logDrain: func(_ string, owed identifierOwed, waited time.Duration) {
+			capture.drained, capture.drainOwed, capture.drainWaited = true, owed, waited
+		},
+		now: time.Now,
+	}
+	if capture.readyAt, err = readiness.ready("inventory before request"); err != nil {
+		if stage == "before-drain" {
+			t.Errorf("%s: %v", s.Role, err)
+		}
+		capture.failure = identifierFailedEffects(stage, err)
+		return capture
+	}
+	ctx, cancel := context.WithTimeout(caseCtx, 120*time.Second)
+	defer cancel()
+	if s.Probes != nil && s.Probes.BrokerFront != nil {
+		s.Probes.BrokerFront.awaitAnswerCaches(introspects)
+	}
+	ready := s.listenerReadyReports()
+	snap, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true)
+	if err != nil {
+		capture.failure = identifierFailedEffects("before-snapshot", err)
+		return capture
+	}
+	capture.before, capture.readyReports, capture.presentedAt = snap, ready, identifierPresentedCount(s.DatabaseURL)
+	capture.t, capture.logFrom = t, len(s.Process.Output.String())
+	return capture
+}
+
+// finishInventoryEffectCapture reads the after snapshot once Dispatch's work and the listener's
+// wakes have settled, and answers the request's effects and the table guard's findings for the
+// window (identifierTableGuard), with each write a compared table of identifierOwnRequestTables
+// holds that is no own effect of a credential the window's requests presented
+// (identifierOwnRequestRowChanges), a token table the case's own set (caseTables) compares judged
+// here for its use alone, and a compared people row whose change holds a sign-in refresh named on
+// the delta (identifierSignInRefreshesOf). A listener_ready report, which the listener publishes
+// on its own schedule (cmd/listener/wake.go startListenerReadyReports) and no request causes,
+// makes the capture a failure where it falls inside the window: the effects are then reported
+// unexamined, never compared with it, and the guard's findings stand. It also answers when the
+// after snapshot, which closes the window, began, zero where none was read.
+func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables []string) (*identifierRequestEffectDelta, []string, time.Time) {
+	if c.failure != nil {
+		return c.failure, nil, time.Time{}
+	}
+	ctx, cancel := context.WithTimeout(identifierAgentRelayCaseContext(context.Background(), c.t), 120*time.Second)
+	defer cancel()
+	// Inside the window a wait for the next listener_ready report could only bring it in.
+	if err := s.quiesceResult(ctx, "inventory after request", true, 0, nil); err != nil {
+		return identifierFailedEffects("after-quiesce", err), nil, time.Time{}
+	}
+	if err := s.settleListenerWakes(ctx); err != nil {
+		return identifierFailedEffects("wake-settle", err), nil, time.Time{}
+	}
+	after, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true)
+	if err != nil {
+		return identifierFailedEffects("after-snapshot", err), nil, time.Time{}
+	}
+	closedAt := after.At
+	guard := identifierTableGuard(c.before, after)
+	window := identifierTimeWindow{Start: c.before.At, End: time.Now()}
+	presented := identifierPresentedSince(s.DatabaseURL, c.presentedAt)
+	read := func() []identifierAccessLine { return identifierAccessLinesFor(identifierDatabaseKey(s.DatabaseURL)) }
+	var refreshes []string
+	for _, table := range tables {
+		if _, compared := after.Rows[table]; compared && identifierOwnRequestTables[table] {
+			beforeRows, afterRows := identifierSnapshotRowsOf(c.before, table), identifierSnapshotRowsOf(after, table)
+			lines := identifierAwaitAccessLines(read, identifierAccessLinesOwed(table, presented, beforeRows, afterRows), identifierAccessLineBound)
+			guard = append(guard, identifierOwnRequestRowChanges(table, beforeRows, afterRows, presented, lines, window, slices.Contains(caseTables, table))...)
+			if table == "people" {
+				refreshes = identifierSignInRefreshesOf(beforeRows, afterRows, presented, lines, window)
+			}
+		}
+	}
+	if ready := s.listenerReadyReports(); ready != c.readyReports {
+		return identifierFailedEffects("listener-ready-in-window", fmt.Errorf("%s listener logged %d listener_ready reports inside the window", s.Role, ready-c.readyReports)), guard, closedAt
+	}
+	delta, err := identifierRequestEffectsDelta(c.before, after)
+	if err != nil {
+		return identifierFailedEffects("delta", err), guard, closedAt
+	}
+	delta.Endpoints, delta.SignInRefreshes = s.effectEndpoints(), refreshes
+	out := s.Process.Output.String()
+	from := min(c.logFrom, len(out))
+	delta.ReadHolds, delta.PriorReadHolds = identifierReadHoldsOf(out[from:]), identifierReadHoldsOf(out[:from])
+	return delta, guard, closedAt
+}
+
+// listenerReadyReports counts the listener_ready reports s's listener has logged.
+func (s *identifierRoleStack) listenerReadyReports() int {
+	if s.Listener == nil {
+		return 0
+	}
+	count, _ := latestListenerReadyLog(s.Listener.Output.String())
+	return count
+}
+
+// settleListenerWakes waits for the wakes a request owes: the listener reports an agent's wake off
+// its send route's answer, on a goroutine of its own (cmd/listener/wake.go reportAgentWake and
+// wakeReporter.report), and no Dispatch table records it, so quiesce does not wait for it. The
+// wakes have settled once the notification stream's head and the listener's wake report lines
+// have both stood still for identifierWakeSettle.
+func (s *identifierRoleStack) settleListenerWakes(ctx context.Context) error {
+	if s.Listener == nil || s.natsDisabled || s.Probes == nil || s.Probes.NATSJetStream == nil {
+		return nil
+	}
+	from := len(s.Listener.Output.String())
+	state := func() (uint64, int, error) {
+		info, err := s.Probes.NATSJetStream.StreamInfo(bus.Stream, natsgo.Context(ctx))
+		if err != nil {
+			return 0, 0, fmt.Errorf("read the notification stream: %w", err)
+		}
+		out := s.Listener.Output.String()
+		return info.State.LastSeq, strings.Count(out[min(from, len(out)):], "legion wake report"), nil
+	}
+	head, lines, err := state()
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	still := time.Now()
+	for time.Since(still) < identifierWakeSettle {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s listener wakes still arriving after 10s (stream head %d, wake report lines %d)", s.Role, head, lines)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+		nextHead, nextLines, err := state()
+		if err != nil {
+			return err
+		}
+		if nextHead != head || nextLines != lines {
+			head, lines, still = nextHead, nextLines, time.Now()
+		}
+	}
+	return nil
+}
+
+// effectEndpoints is, by call log, the host s's own stand-in answers that log's calls on, as
+// Dispatch names it in each call (identifierRequestEffectDelta.Endpoints).
+func (s *identifierRoleStack) effectEndpoints() map[string]string {
+	out := map[string]string{}
+	if s.Probes == nil {
+		return out
+	}
+	add := func(log, raw string) {
+		if u, err := url.Parse(raw); err == nil && u.Host != "" {
+			out[log] = u.Host
+		}
+	}
+	if s.Probes.ListenerProxy != nil {
+		listener := s.Probes.ListenerProxy.URL()
+		if s.Probes.ListenerURL != "" {
+			listener = s.Probes.ListenerURL
+		}
+		add("listener", listener)
+	}
+	if s.Probes.BlobProxy != nil {
+		add("blob", s.Probes.BlobProxy.URL())
+	}
+	if s.Probes.GitHubURL != "" {
+		add("github", s.Probes.GitHubURL)
+	}
+	if s.Probes.BrokerFront != nil {
+		add("broker", s.Probes.BrokerFront.URL())
+		add("broker-introspection", s.Probes.BrokerFront.URL())
+	}
+	return out
+}
+
+func captureIdentifierProbeCalls(probes *identifierExternalProbes) map[string][]map[string]any {
+	out := map[string][]map[string]any{}
+	if probes == nil {
+		return out
+	}
+	for _, proxy := range []struct {
+		name string
+		lp   *identifierListenerProxy
+	}{{"listener", probes.ListenerProxy}, {"blob", probes.BlobProxy}} {
+		if lp := proxy.lp; lp != nil {
+			lp.mu.Lock()
+			out[proxy.name] = make([]map[string]any, 0, len(lp.inventoryCalls))
+			for i := range lp.inventoryCalls {
+				call := &lp.inventoryCalls[i]
+				out[proxy.name] = append(out[proxy.name], identifierProbeCall(call.Method, call.Path, call.Status, call.Request))
+				call.Request = nil
+			}
+			lp.mu.Unlock()
+		}
+	}
+	if bf := probes.BrokerFront; bf != nil {
+		bf.mu.Lock()
+		for name, calls := range map[string][]brokerRelayCall{"broker": bf.calls, "broker-introspection": bf.introspectionCalls} {
+			out[name] = make([]map[string]any, 0, len(calls))
+			for i := range calls {
+				call := &calls[i]
+				out[name] = append(out[name], identifierProbeCall(call.Method, call.Path, call.Status, call.Request))
+				call.Request = nil
+			}
+		}
+		bf.mu.Unlock()
+	}
+	if probes.GitHubRequests != nil {
+		probes.githubMu.Lock()
+		out["github"] = make([]map[string]any, 0, len(probes.githubCalls))
+		for i := range probes.githubCalls {
+			call := &probes.githubCalls[i]
+			entry := identifierProbeCall(call.Method, call.Path, call.Status, call.Request)
+			if call.Answered != "" {
+				entry["answered_token"] = call.Answered
+			}
+			out["github"] = append(out["github"], entry)
+			call.Request = nil
+		}
+		probes.githubMu.Unlock()
+	}
+	if probes.BlobStore != nil && probes.BlobProxy == nil {
+		out["blob"] = []map[string]any{}
+		for _, request := range probes.BlobStore.Requests() {
+			out["blob"] = append(out["blob"], map[string]any{"request": fmt.Sprint(request)})
+		}
+	}
+	if probes.AgentStreamStops != nil {
+		probes.agentStreamMu.Lock()
+		out["agent-stream"] = append([]map[string]any{}, probes.agentStreamFrames...)
+		probes.agentStreamMu.Unlock()
+	}
+	if probes.AgentRelay != nil {
+		out["agent-relay"] = probes.AgentRelay.calls()
+	}
+	return out
+}
+
+// idRefEffectCapture is on while a complete-mode run captures each request's effects, which its
+// refusal-build comparisons of W with B and with H compare: a stand-in keeps a call's whole request
+// only while it is on, so a run that compares no effects keeps no request bodies.
+var idRefEffectCapture atomic.Bool
+
+// identifierEffectRequest is request while effects are captured (idRefEffectCapture), and nil
+// otherwise.
+func identifierEffectRequest(request *identifierCapturedRequest) *identifierCapturedRequest {
+	if idRefEffectCapture.Load() {
+		return request
+	}
+	return nil
+}

@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T22-s2-name-backslash-r.body",
+    "sha256": "899c87494e5ed74938562582256f95023ad84a535dc3e0776690bbb54107c9f3"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_NOT_UNTOUCHED",
+  "fixture": "stored-refusal-T22-s2-name-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "stored-refusal-T22-s2-name-backslash-r.headers",
+    "sha256": "9861732cc59d4de56474e5231b3985f079ea48084ae9ab3b29d8ca9954dd6e99"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T22-s2-name-backslash-r",
+  "request": {
+    "bytes": 59,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T22-s2-name-backslash-r.request",
+    "idempotency_key": true,
+    "method": "DELETE",
+    "path": "/api/v2/artifacts/5eec87a6-9ace-4983-b406-5539f62c11af",
+    "sha256": "26ad85bfb53ef2081dfc36f9a9fd49b1eacfcb924e08526afa474b719a4020c5",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "DELETE /api/v2/artifacts/{id}",
+  "seconds": 0.051280829,
+  "shape": {
+    "code": "ARTIFACT_NOT_UNTOUCHED",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 2 %s (the stored name)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t22-91-422bb7129475"
+  },
+  "template": "T22",
+  "variant": "s2-name-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

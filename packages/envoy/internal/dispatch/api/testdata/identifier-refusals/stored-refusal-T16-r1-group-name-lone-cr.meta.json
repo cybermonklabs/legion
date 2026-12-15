@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T16-r1-group-name-lone-cr.body",
+    "sha256": "c64c8e621122dd682937123f6033942248f5f16f04bdc2eb5d8af55eab0c6186"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "SESSION_GROUP_NAME_IS_SESSION_TITLE",
+  "fixture": "stored-refusal-T16-r1-group-name-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "stored-refusal-T16-r1-group-name-lone-cr.headers",
+    "sha256": "423fe4171ae787a6265b5a3395a6e29fb3f6734cb75fc6332d683966fc3b7bf2"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T16-r1-group-name-lone-cr",
+  "request": {
+    "bytes": 133,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T16-r1-group-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/delivery/session-groups",
+    "sha256": "9ea59f661b6538c7f98bb4c8de8ce7523aaa438bc35e0c0a0d7695a29384f4ac",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/delivery/session-groups",
+  "seconds": 0.054785938,
+  "seed": "direct insert into delivery_pull_requests and session_titles",
+  "shape": {
+    "code": "SESSION_GROUP_NAME_IS_SESSION_TITLE",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 1 %q (the request group name, equal to a population session's stored title)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t16-77-3dd09a91f89e"
+  },
+  "template": "T16",
+  "variant": "r1-group-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

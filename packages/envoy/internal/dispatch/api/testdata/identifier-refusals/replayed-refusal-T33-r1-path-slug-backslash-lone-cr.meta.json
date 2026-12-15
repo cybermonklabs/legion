@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T33-r1-path-slug-backslash-lone-cr.body",
+    "sha256": "4be8a253a68a13c9e0f72d9e6ed0337c44c02850e8e1589e262f42a24ffe5262"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_NOT_FOUND",
+  "fixture": "replayed-refusal-T33-r1-path-slug-backslash-lone-cr",
+  "form": "a literal backslash then a lone CR inside the value, which %q writes as \\\\\\r",
+  "headers": {
+    "file": "replayed-refusal-T33-r1-path-slug-backslash-lone-cr.headers",
+    "sha256": "02b4d0687f4cdd67caaa7ccd45ab1e154491506556a6efac7dad957d0908276c"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T33-r1-path-slug-backslash-lone-cr",
+  "request": {
+    "bytes": 114,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T33-r1-path-slug-backslash-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KADR-1/artifacts/capture-missing%5C%0Ddoc/edits",
+    "sha256": "e83ad43d1f24a7bfdafe1779bc19fde398831b60d623ec02aca1fa444ada804d",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/artifacts/{slug}/edits",
+  "seconds": 0.04375199,
+  "shape": {
+    "code": "ARTIFACT_NOT_FOUND",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 404
+  },
+  "slot": "%q (the request path's slug)",
+  "status": 404,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t33-120-e731328f5e67"
+  },
+  "template": "T33",
+  "variant": "r1-path-slug-backslash-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

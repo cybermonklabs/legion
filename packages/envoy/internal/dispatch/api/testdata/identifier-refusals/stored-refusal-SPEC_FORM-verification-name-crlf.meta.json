@@ -1,0 +1,58 @@
+{
+  "body": {
+    "file": "stored-refusal-SPEC_FORM-verification-name-crlf.body",
+    "sha256": "14689250687a2b5ef6da31ad6e40719b6c3894d42b18c9ae9c5eb6669ffadb07"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "SPEC_FORM",
+  "fixture": "stored-refusal-SPEC_FORM-verification-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-SPEC_FORM-verification-name-crlf.headers",
+    "sha256": "a38e91e7ede72a93c22d24f84a1b0e573c2b53dc5e1f0eb5b854177a494c9fd0"
+  },
+  "idempotency_key_echoed": true,
+  "name_by": "upload of verification.md, then a rename, which keeps its slug and role",
+  "pair": "replayed-refusal-SPEC_FORM-verification-name-crlf",
+  "request": {
+    "bytes": 61,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-SPEC_FORM-verification-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/197aa19b-f66a-4a9b-b783-976d83d7c88a/approval-requests",
+    "sha256": "b6108b9ca9ad0bf0a2c759c83673418d1d222e8917245bc93be160d01003cc60",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/artifacts/{id}/approval-requests",
+  "seconds": 0.082663278,
+  "shape": {
+    "code": "SPEC_FORM",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "code": "string",
+      "error": "string",
+      "findings": "array",
+      "findings_total": "number",
+      "next_step": "string",
+      "refusal": "string"
+    },
+    "status": 409
+  },
+  "slot": "findings[].document, where, node and the finding lines' %s: the Verification document's stored name (T36)",
+  "spec_roots": "SPEC-1",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-spec_form-135-1da8dd1b9b3e"
+  },
+  "template": "SPEC_FORM",
+  "variant": "verification-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

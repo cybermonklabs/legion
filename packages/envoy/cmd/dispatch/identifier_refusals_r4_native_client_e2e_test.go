@@ -1,0 +1,2614 @@
+//go:build e2e
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+func init() {
+	registerR4Case(r4Case{
+		Name:  "client-target/unreachable-and-outages",
+		PRow:  "P04",
+		DRows: []string{"D04", "D38"},
+		Run:   r4NativeCaseClientTargetOutages,
+	})
+	registerR4Case(r4Case{
+		Name:  "listener-reason/recognized-prefixes-and-opaque",
+		PRow:  "P04",
+		DRows: []string{"D27", "D34", "D38"},
+		Run:   r4NativeCaseListenerReasonProjections,
+	})
+	registerR4Case(r4Case{
+		Name:  "client-refusal-log/named-consumers",
+		PRow:  "P04",
+		DRows: []string{"D27", "D31"},
+		Run:   r4NativeCaseClientRefusalLogConsumers,
+	})
+	registerR4Case(r4Case{
+		Name:  "delivery-title/resolve-error",
+		PRow:  "P05",
+		DRows: []string{"D28", "D34", "D38"},
+		Run:   r4NativeCaseDeliveryTitleResolveError,
+	})
+	registerR4Case(r4Case{
+		Name:  "delivery-title/receipt/all-producers",
+		PRow:  "P05",
+		DRows: []string{"D28", "D34", "D38"},
+		Run:   r4NativeCaseDeliveryTitleReceiptProducers,
+	})
+}
+
+func r4NativePathEscapedSlotPerm(ruleID, path, rawSlot, words string) identifierR4Permission {
+	escaped := url.PathEscape(rawSlot)
+	return identifierR4Permission{
+		RuleID: ruleID,
+		Path:   path,
+		Check: func(left, right any) error {
+			bVal, bOK := left.(string)
+			hVal, hOK := right.(string)
+			if !bOK || !hOK {
+				return fmt.Errorf("expected string values, got left=%T right=%T", left, right)
+			}
+			want := bVal
+			if strings.Contains(want, escaped) {
+				want = strings.ReplaceAll(want, escaped, words)
+			}
+			if strings.Contains(want, rawSlot) {
+				want = strings.ReplaceAll(want, rawSlot, words)
+			}
+			if want == bVal {
+				return fmt.Errorf("B value contains neither raw nor escaped slot (b_sha=%s)", sha256HexString(bVal)[:16])
+			}
+			if hVal == bVal {
+				return fmt.Errorf("H equals B without R4 protection (sha=%s)", sha256HexString(hVal)[:16])
+			}
+			if hVal != want {
+				return fmt.Errorf("H differs from expected R4 replacement (b_sha=%s h_sha=%s want_sha=%s)",
+					sha256HexString(bVal)[:16], sha256HexString(hVal)[:16], sha256HexString(want)[:16])
+			}
+			return nil
+		},
+	}
+}
+
+func r4NativeExactStringPerm(ruleID, path string, transform func(bVal string) (string, error)) identifierR4Permission {
+	return identifierR4Permission{
+		RuleID: ruleID,
+		Path:   path,
+		Check: func(left, right any) error {
+			bVal, bOK := left.(string)
+			hVal, hOK := right.(string)
+			if !bOK || !hOK {
+				return fmt.Errorf("expected string values, got left=%T right=%T", left, right)
+			}
+			want, err := transform(bVal)
+			if err != nil {
+				return err
+			}
+			if hVal == bVal {
+				return fmt.Errorf("H equals B without R4 protection (sha=%s)", sha256HexString(hVal)[:16])
+			}
+			if hVal != want {
+				return fmt.Errorf("H differs from expected R4 transform (b_sha=%s h_sha=%s want_sha=%s)",
+					sha256HexString(bVal)[:16], sha256HexString(hVal)[:16], sha256HexString(want)[:16])
+			}
+			return nil
+		},
+	}
+}
+
+// r4OutputsCompareAttemptSetsLogged is r4NativeCompareAttemptSets with each side's request logs
+// compared beside its attempt rows, their generated IDs bound through the attempt comparison's
+// binder, and the logs' controls run on the pair the head is compared with: B and H, or in
+// production mode, which runs no B (b nil), W and the head. W's role stack numbers its events
+// apart from the other build's, so a comparison of W first binds each window's events rows by the
+// item they name (r4BindWindowEvents).
+func r4OutputsCompareAttemptSetsLogged(t *testing.T, caseID string, w, b *r4NativeAttemptSet, hd r4NativeAttemptSet, wLogs, bLogs, hLogs r4OutputsSideLogs, ruleID, slot string, kind r4TransformKind) {
+	t.Helper()
+	if b == nil {
+		var wObs *r4Observation
+		var wInterests, wh r4ComparisonConfig
+		if w != nil {
+			o := r4OutputsWithLogs(w.obs, wLogs)
+			wObs = &o
+			wh = r4NativeAttemptComparison(t, *w, hd, ruleID, slot, kind)
+			r4OutputsSideConfig(t, &wh, wLogs, hLogs, true)
+			r4BindWindowEvents(wh.IDBinder, w.obs, hd.obs)
+			r4WindowInterestReads(&wInterests, w.obs)
+		}
+		r4NativeAssertCompareTriple(t, caseID, wObs, nil, r4OutputsWithLogs(hd.obs, hLogs), wInterests, wh)
+		if w != nil {
+			r4OutputsLogControls(t, caseID, wLogs.logs, hLogs.logs, wh.IDBinder)
+		}
+		return
+	}
+	bh := r4NativeAttemptComparison(t, *b, hd, ruleID, slot, kind)
+	r4OutputsSideConfig(t, &bh, bLogs, hLogs, true)
+	var wObs *r4Observation
+	var wb r4ComparisonConfig
+	if w != nil {
+		o := r4OutputsWithLogs(w.obs, wLogs)
+		wObs = &o
+		wb = r4NativeAttemptComparison(t, *w, *b, "", "", "")
+		r4WindowInterestReads(&wb, w.obs)
+		r4OutputsSideConfig(t, &wb, wLogs, bLogs, false)
+		r4BindWindowEvents(wb.IDBinder, w.obs, b.obs)
+	}
+	bObs := r4OutputsWithLogs(b.obs, bLogs)
+	r4NativeAssertCompareTriple(t, caseID, wObs, &bObs, r4OutputsWithLogs(hd.obs, hLogs), wb, bh)
+	r4OutputsLogControls(t, caseID, bLogs.logs, hLogs.logs, bh.IDBinder)
+}
+
+func r4NativeCaseClientTargetOutages(t *testing.T, h *identifierRefusalsHarness) {
+	for _, form := range r4NativeIdentifierForms("CTOUT") {
+		t.Run(form.name, func(t *testing.T) { r4NativeClientTargetOutagesForm(t, h, form) })
+	}
+}
+
+func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeIdentifierForm) {
+	leftTok, rightTk, badID := form.left, form.right, form.value
+
+	// Acquire a closed loopback port so Dispatch hits a genuine connection-refused ErrUnreachable path.
+	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAddr := closedLn.Addr().String()
+	_ = closedLn.Close()
+
+	runUnreachable := func(t *testing.T, role string, input identifierRoleInput) (r4Observation, []string, r4OutputsSideLogs) {
+		t.Helper()
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:           role + "-d04-unreach",
+			Input:          input,
+			Rig:            h.Rig,
+			NoListener:     true,
+			CustomEnvoyURL: "http://" + closedAddr,
+		})
+		defer eph.stop(t)
+
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "D04 unreachable")
+		start := time.Now().UTC()
+		ans, obsAns, logs, reqLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
+			Method:     http.MethodDelete,
+			Path:       "/api/v1/issues/" + issueKey + "/subscribers/" + url.PathEscape(badID),
+			Credential: credPersonalPerson,
+			UserAgent:  h.nextUserAgent("d04-unreach-" + role),
+		})
+		if ans.status != http.StatusServiceUnavailable {
+			t.Fatalf("%s unreachable status=%d, want 503", role, ans.status)
+		}
+		side := newR4OutputsSideLogs()
+		side.logs["unsub"] = reqLog
+		side.id("issues.key", issueKey)
+		return r4OutputsWithLogs(r4Observation{
+			Role:    role,
+			Answers: map[string]identifierObservedAnswer{"unsub": obsAns},
+			Window:  identifierTimeWindow{Start: start, End: time.Now().UTC()},
+		}, side), logs, side
+	}
+
+	wObs, _, wUnreachSide := runUnreachable(t, "W", h.Inputs.Warning)
+	wUnreach := &wObs
+	var bUnreach *r4Observation
+	var bUnreachSide r4OutputsSideLogs
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	leftSide := wUnreachSide
+	if h.Inputs.Mode == idRefModeComplete {
+		bObs, _, bSide := runUnreachable(t, "B", h.Inputs.Base)
+		bUnreach, bUnreachSide, leftSide = &bObs, bSide, bSide
+	}
+	hUnreach, hUnreachLogs, hUnreachSide := runUnreachable(t, "H", h.Inputs.Head)
+	_, hUnreachErr := r4NativeJSONErrorField(t, hUnreach.Answers["unsub"].Body)
+	if r4NativeHoldsLoneCR(badID) && !strings.Contains(hUnreachErr, r4NativeLoneCRWords) {
+		t.Errorf("H unreachable: GET target diagnostic did not replace lone-CR ID with LoneCRWords")
+	}
+	if r4NativeHoldsLoneCR(badID) {
+		r4NativeAssertNoLeakOnH(t, "r4/client-target/unreachable", hUnreach.Answers["unsub"].Body, hUnreach.Answers["unsub"].Header, hUnreachLogs,
+			[]identifierSideTokenPair{{FieldID: "session_id", Left: leftTok, Right: rightTk}}, nil)
+	}
+	// A v1 refusal whose {session_id} holds a lone CR answers the route's unfilled successor Link.
+	const unfilledLink = `</api/v2>; rel="successor-version"; title="DELETE /api/v2/issues/{key}/subscribers/{session_id}"`
+	var wb r4ComparisonConfig
+	bh := r4ComparisonConfig{
+		AnswerConfigs: map[string]identifierComparisonConfig{
+			"unsub": {R4Permissions: []identifierR4Permission{
+				r4NativePathEscapedSlotPerm("D04", "$.error", badID, r4NativeLoneCRWords),
+			}},
+		},
+		Permitted: []r4PermittedTransform{
+			{RuleID: "D08", Location: r4HeaderLocation("unsub", "Link"), Kind: r4TransformUnfilledSuccessorLink, Expected: unfilledLink},
+		},
+	}
+	if bUnreach != nil {
+		r4OutputsSideConfig(t, &wb, wUnreachSide, bUnreachSide, false)
+	} else {
+		r4OutputsRequireRequestLog(t, "H r4/client-target/unreachable", hUnreachSide.logs["unsub"])
+	}
+	r4OutputsSideConfig(t, &bh, leftSide, hUnreachSide, true)
+	r4NativeFormTriple(t, form, "r4/client-target/unreachable", wUnreach, bUnreach, hUnreach, wb, bh)
+
+	outageStatuses := []struct {
+		name      string
+		status    int
+		body      string
+		malformed bool
+	}{
+		{"408", http.StatusRequestTimeout, `{"error":"request timeout"}`, false},
+		{"429", http.StatusTooManyRequests, `{"error":"rate limited"}`, false},
+		{"502", http.StatusBadGateway, `{"error":"bad gateway"}`, false},
+		{"503", http.StatusServiceUnavailable, `{"error":"service unavailable"}`, false},
+		{"504", http.StatusGatewayTimeout, `{"error":"gateway timeout"}`, false},
+		{"malformed-200", http.StatusOK, `{not-json`, true},
+	}
+
+	type outageRunObs struct {
+		obsByStatus      map[string]r4Observation
+		sidesByStatus    map[string]r4OutputsSideLogs
+		outboundByStatus map[string][]string
+		logsByStatus     map[string][]string
+		native           r4NativeLogs
+		retryCount503    int
+		retryCountMal200 int
+		err503           string
+		errMal200        string
+	}
+
+	runOutages := func(t *testing.T, role string, input identifierRoleInput) outageRunObs {
+		t.Helper()
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:     role + "-d04-outage",
+			Input:    input,
+			Rig:      h.Rig,
+			ExtraEnv: map[string]string{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": "1s"},
+		})
+		defer eph.stop(t)
+		mark := r4NativeLogMarkOf(eph.Stack)
+
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "D04 outages")
+
+		// Seed stored claim holder and delivery session_id so Interest, readSessionInfo and Successors build their GET targets from stored identifiers.
+		claimIssue := r4NativeCreateIssue(t, eph.Stack, "D04 stored claim")
+		claimActor, _ := json.Marshal(map[string]string{"kind": "session", "id": badID})
+		if _, err := eph.Stack.Pool.Exec(context.Background(),
+			`UPDATE issues SET claimed_by = $1::jsonb, claimed_at = now() WHERE key = $2`,
+			string(claimActor), claimIssue); err != nil {
+			t.Fatalf("%s seed stored lone-CR claim: %v", role, err)
+		}
+
+		cleanSid := "r4-d04-seed-clean"
+		r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": []string{"aside"}})
+		seedMsg := func(tag string) string {
+			mb, _ := json.Marshal(map[string]any{"body": "D04 " + tag, "target": "session:" + cleanSid, "delivery": "aside"})
+			ma, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(mb),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d04-seed-" + tag + "-" + role),
+			})
+			if ma.status != http.StatusCreated {
+				t.Fatalf("%s seed %s message status=%d", role, tag, ma.status)
+			}
+			var out struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(ma.body, &out)
+			return out.ID
+		}
+		sendMsgID := seedMsg("send-target")
+		succMsgID := seedMsg("succ-target")
+		if _, err := eph.Stack.Pool.Exec(context.Background(),
+			`UPDATE message_deliveries SET session_id = $1 WHERE message_id = $2`, badID, succMsgID); err != nil {
+			t.Fatalf("%s seed stored lone-CR delivery session_id: %v", role, err)
+		}
+
+		out := outageRunObs{
+			obsByStatus:      map[string]r4Observation{},
+			sidesByStatus:    map[string]r4OutputsSideLogs{},
+			outboundByStatus: map[string][]string{},
+			logsByStatus:     map[string][]string{},
+		}
+
+		for _, tc := range outageStatuses {
+			eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+				if strings.HasPrefix(r.URL.Path, "/v1/registry/"+cleanSid) {
+					return false
+				}
+				if strings.HasPrefix(r.URL.Path, "/v1/interests/") ||
+					strings.HasPrefix(r.URL.Path, "/v1/registry/") ||
+					strings.HasPrefix(r.URL.Path, "/v1/roles/") ||
+					strings.HasSuffix(r.URL.Path, "/successors") ||
+					(r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send") {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+					return true
+				}
+				return false
+			})
+
+			start := time.Now().UTC()
+			beforeCalls := len(eph.ListenerProxy.Calls())
+			side := newR4OutputsSideLogs()
+			side.id("issues.key", issueKey)
+			side.id("issues.key", claimIssue)
+			side.id("messages.id", succMsgID)
+
+			intAns, intObs, intLogs, intLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
+				Method:     http.MethodDelete,
+				Path:       "/api/v1/issues/" + issueKey + "/subscribers/" + url.PathEscape(badID),
+				Credential: credPersonalPerson,
+				UserAgent:  h.nextUserAgent("d04-int-" + role + "-" + tc.name),
+			})
+			side.logs["interest"] = intLog
+
+			claimBody, _ := json.Marshal(map[string]any{"actor": map[string]string{"kind": "session", "id": "r4-d04-contender"}})
+			regAns, regObs, regLogs, regLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
+				Method:     http.MethodPost,
+				Path:       "/api/v1/issues/" + claimIssue + "/claim",
+				Body:       string(claimBody),
+				Credential: credSharedAgent,
+				UserAgent:  h.nextUserAgent("d04-reg-" + role + "-" + tc.name),
+			})
+			side.logs["registry"] = regLog
+
+			repBody, _ := json.Marshal(map[string]any{
+				"actor":   map[string]string{"kind": "session", "id": "r4-d04-other-replier"},
+				"attempt": 1,
+				"body":    "D04 successors outage probe",
+			})
+			succAns, succObs, succLogs, succLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
+				Method:     http.MethodPost,
+				Path:       "/api/v2/messages/" + succMsgID + "/replies",
+				Body:       string(repBody),
+				Credential: credSharedAgent,
+				UserAgent:  h.nextUserAgent("d04-succ-" + role + "-" + tc.name),
+			})
+			side.logs["successors"] = succLog
+
+			calls := eph.ListenerProxy.Calls()[beforeCalls:]
+			paths := make([]string, 0, len(calls))
+			for _, c := range calls {
+				paths = append(paths, c.Method+" "+c.Path)
+			}
+
+			var roleObs identifierObservedAnswer
+			var roleLogs []string
+			if tc.name == "503" || tc.name == "malformed-200" {
+				sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
+				retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
+				_, rObs, rLogs, rLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
+					Method:     http.MethodPost,
+					Path:       "/api/v1/messages/" + sendMsgID + "/deliveries",
+					Body:       string(retryBody),
+					Credential: credPersonCookie,
+					UserAgent:  h.nextUserAgent("d04-send-" + role + "-" + tc.name),
+				})
+				roleObs = rObs
+				roleLogs = rLogs
+				side.logs["send_retry"] = rLog
+				side.id("messages.id", sendMsgID)
+				sendCalls := int(eph.Stack.Probes.ListenerProxy.sendRequests.Load() - sendsBefore)
+				var dbErr *string
+				_ = eph.Stack.Pool.QueryRow(context.Background(),
+					`SELECT error FROM message_deliveries WHERE message_id = $1 ORDER BY attempt DESC LIMIT 1`, sendMsgID).Scan(&dbErr)
+				errTxt := ""
+				if dbErr != nil {
+					errTxt = *dbErr
+				}
+				if tc.name == "503" {
+					out.retryCount503 = sendCalls
+					out.err503 = errTxt
+				} else {
+					out.retryCountMal200 = sendCalls
+					out.errMal200 = errTxt
+				}
+			}
+			if len(paths) < 3 {
+				t.Fatalf("%s outage %s saw only %d outbound proxy calls, want >=3", role, tc.name, len(paths))
+			}
+
+			if intAns.status != http.StatusServiceUnavailable || regAns.status != http.StatusServiceUnavailable || succAns.status != http.StatusServiceUnavailable {
+				t.Fatalf("%s outage %s statuses int=%d reg=%d succ=%d, want 503/503/503",
+					role, tc.name, intAns.status, regAns.status, succAns.status)
+			}
+			answers := map[string]identifierObservedAnswer{
+				"interest":   intObs,
+				"registry":   regObs,
+				"successors": succObs,
+			}
+			if tc.name == "503" || tc.name == "malformed-200" {
+				answers["send_retry"] = roleObs
+			}
+			out.obsByStatus[tc.name] = r4Observation{
+				Role:    role,
+				Answers: answers,
+				Window:  identifierTimeWindow{Start: start, End: time.Now().UTC()},
+			}
+			out.outboundByStatus[tc.name] = paths
+			out.sidesByStatus[tc.name] = side
+			var combinedLogs []string
+			combinedLogs = append(combinedLogs, intLogs...)
+			combinedLogs = append(combinedLogs, regLogs...)
+			combinedLogs = append(combinedLogs, succLogs...)
+			combinedLogs = append(combinedLogs, roleLogs...)
+			out.logsByStatus[tc.name] = combinedLogs
+		}
+		eph.ListenerProxy.SetIntercept(nil)
+		out.native = mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", cleanSid, badID))
+		return out
+	}
+
+	wRes := runOutages(t, "W", h.Inputs.Warning)
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	var bRes *outageRunObs
+	left, leftRole := wRes, "W"
+	if h.Inputs.Mode == idRefModeComplete {
+		b := runOutages(t, "B", h.Inputs.Base)
+		bRes, left, leftRole = &b, b, "B"
+	}
+	hRes := runOutages(t, "H", h.Inputs.Head)
+
+	// ErrUnreachable (an outage status) makes takeoverRetry send again inside the window; ErrUnavailable (an answer that does not decode) settles after one send.
+	if hRes.retryCount503 < 2 {
+		t.Errorf("H D04 ErrUnreachable (503 send) was not sent again inside the takeover window (sends=%d, want >=2)", hRes.retryCount503)
+	}
+	if hRes.retryCountMal200 != 1 {
+		t.Errorf("H D04 ErrUnavailable (undecodable 200 send) was sent again (sends=%d, want 1)", hRes.retryCountMal200)
+	}
+	if bRes != nil && (bRes.retryCount503 < 2 || bRes.retryCountMal200 != 1) {
+		t.Errorf("B D04 typed-error send classification control failed (outage_sends=%d undecodable_sends=%d)", bRes.retryCount503, bRes.retryCountMal200)
+	}
+	if wRes.retryCount503 < 2 || wRes.retryCountMal200 != 1 {
+		t.Errorf("W D04 typed-error send classification control failed (outage_sends=%d undecodable_sends=%d)", wRes.retryCount503, wRes.retryCountMal200)
+	}
+
+	tokens := []identifierSideTokenPair{{FieldID: "target_id", Left: leftTok, Right: rightTk}}
+	if !r4NativeHoldsLoneCR(badID) {
+		tokens = nil
+	}
+	for _, tc := range outageStatuses {
+		hObs := hRes.obsByStatus[tc.name]
+		for name, ans := range hObs.Answers {
+			if name == "send_retry" {
+				r4NativeAssertNoLeakOnH(t, "r4/client-target/outage-"+tc.name+"/"+name, ans.Body, ans.Header, nil, tokens, nil)
+				continue
+			}
+			_, errMsg := r4NativeJSONErrorField(t, ans.Body)
+			if r4NativeHoldsLoneCR(badID) && !strings.Contains(errMsg, r4NativeLoneCRWords) {
+				t.Errorf("H outage %s %s: GET target diagnostic did not protect lone-CR ID with LoneCRWords", tc.name, name)
+			}
+			r4NativeAssertNoLeakOnH(t, "r4/client-target/outage-"+tc.name+"/"+name, ans.Body, ans.Header, nil, tokens, nil)
+		}
+		r4NativeAssertNoLeakOnH(t, "r4/client-target/outage-"+tc.name+"/logs", nil, nil, hRes.logsByStatus[tc.name], tokens, nil)
+
+		if bRes != nil && !slices.Equal(bRes.outboundByStatus[tc.name], hRes.outboundByStatus[tc.name]) {
+			t.Errorf("outage %s: H outbound proxy requests %v differ from B %v", tc.name, hRes.outboundByStatus[tc.name], bRes.outboundByStatus[tc.name])
+		}
+		bAnsCfg := map[string]identifierComparisonConfig{
+			"interest":   {R4Permissions: []identifierR4Permission{r4NativePathEscapedSlotPerm("D04", "$.error", badID, r4NativeLoneCRWords)}},
+			"registry":   {R4Permissions: []identifierR4Permission{r4NativePathEscapedSlotPerm("D04", "$.error", badID, r4NativeLoneCRWords)}},
+			"successors": {R4Permissions: []identifierR4Permission{r4NativePathEscapedSlotPerm("D04", "$.error", badID, r4NativeLoneCRWords)}},
+		}
+		// send_retry's message_id/created_at are per-stack generated values; its stored error is
+		// compared exactly below, and its access line beside the others. The rows its window
+		// changed are compared under the effect bindings, which pair those generated values.
+		pick := func(role string, run outageRunObs) r4Observation {
+			all := run.obsByStatus[tc.name]
+			obs := r4Observation{
+				Role: role,
+				Answers: map[string]identifierObservedAnswer{
+					"interest":   all.Answers["interest"],
+					"registry":   all.Answers["registry"],
+					"successors": all.Answers["successors"],
+				},
+				Window: all.Window,
+			}
+			if retry, ok := all.Answers["send_retry"]; ok {
+				r4ObserveWindow(&obs, "send_retry", retry.RequestEffects)
+			}
+			return r4OutputsWithLogs(obs, run.sidesByStatus[tc.name])
+		}
+		wCmp := pick("W", wRes)
+		var wb r4ComparisonConfig
+		bh := r4ComparisonConfig{AnswerConfigs: bAnsCfg, Permitted: []r4PermittedTransform{
+			{RuleID: "D08", Location: r4HeaderLocation("interest", "Link"), Kind: r4TransformUnfilledSuccessorLink, Expected: unfilledLink},
+		}}
+		var bCmp *r4Observation
+		if bRes != nil {
+			r4OutputsSideConfig(t, &wb, wRes.sidesByStatus[tc.name], bRes.sidesByStatus[tc.name], false)
+			b := pick("B", *bRes)
+			bCmp = &b
+		} else {
+			for name, log := range hRes.sidesByStatus[tc.name].logs {
+				r4OutputsRequireRequestLog(t, "H r4/client-target/outage-"+tc.name+"/"+name, log)
+			}
+		}
+		r4OutputsSideConfig(t, &bh, left.sidesByStatus[tc.name], hRes.sidesByStatus[tc.name], true)
+		r4NativeFormTriple(t, form, "r4/client-target/outage-"+tc.name, &wCmp, bCmp, pick("H", hRes), wb, bh)
+		r4OutputsLogControls(t, "r4/client-target/outage-"+tc.name+"/"+form.name, left.sidesByStatus[tc.name].logs, hRes.sidesByStatus[tc.name].logs, bh.IDBinder)
+	}
+	var bNative *r4NativeLogs
+	if bRes != nil {
+		bNative = &bRes.native
+	}
+	r4NativeLogCompare(t, "r4/client-target/outages/"+form.name, &wRes.native, bNative, hRes.native, nil)
+	if hRes.err503 != left.err503 || hRes.errMal200 != left.errMal200 {
+		t.Errorf("H D04 clean role-target diagnostics changed relative to %s", leftRole)
+	}
+}
+
+func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHarness) {
+	type reasonCase struct {
+		name      string
+		rawReason string
+		wantProj  string
+		leftTok   string
+		rightTok  string
+		hasLoneCR bool
+	}
+	cases := []reasonCase{
+		{
+			name:      "prefix-envoy-listener",
+			rawReason: "envoy listener: OPAQELAA\rOPAQELBB",
+			wantProj:  "envoy listener: " + r4NativeLoneCRWords,
+			leftTok:   "OPAQELAA", rightTok: "OPAQELBB", hasLoneCR: true,
+		},
+		{
+			name:      "prefix-account-token",
+			rawReason: "envoy listener account token: OPAQATAA\rOPAQATBB",
+			wantProj:  "envoy listener account token: " + r4NativeLoneCRWords,
+			leftTok:   "OPAQATAA", rightTok: "OPAQATBB", hasLoneCR: true,
+		},
+		{
+			name:      "prefix-no-live-session-space",
+			rawReason: "no live session OPAQNSAA\rOPAQNSBB",
+			wantProj:  "no live session " + r4NativeLoneCRWords,
+			leftTok:   "OPAQNSAA", rightTok: "OPAQNSBB", hasLoneCR: true,
+		},
+		{
+			name:      "prefix-no-live-session-bare-cr",
+			rawReason: "no live session\rOPAQNBAA",
+			wantProj:  "no live session: " + r4NativeLoneCRWords,
+			leftTok:   "OPAQNBAA", hasLoneCR: true,
+		},
+		{
+			name:      "prefix-no-live-session-nonspace",
+			rawReason: "no live sessionXOPAQNXAA\rOPAQNXBB",
+			wantProj:  "no live session: " + r4NativeLoneCRWords,
+			leftTok:   "OPAQNXAA", rightTok: "OPAQNXBB", hasLoneCR: true,
+		},
+		{
+			name:      "unprefixed-opaque",
+			rawReason: "OPAQRWAA\rOPAQRWBB",
+			wantProj:  r4NativeLoneCRWords,
+			leftTok:   "OPAQRWAA", rightTok: "OPAQRWBB", hasLoneCR: true,
+		},
+		{
+			name:      "control-ordinary",
+			rawReason: "ordinary listener refusal text",
+			wantProj:  "ordinary listener refusal text",
+			hasLoneCR: false,
+		},
+		{
+			name: "control-lf", rawReason: "OPAQLFAA\nOPAQLFBB",
+			wantProj: "OPAQLFAA\nOPAQLFBB",
+		},
+		{
+			name: "mixed-cr-crlf", rawReason: "envoy listener: OPAQMXAA\rMID\r\nOPAQMXBB",
+			wantProj: "envoy listener: " + r4NativeLoneCRWords,
+			leftTok:  "OPAQMXAA", rightTok: "OPAQMXBB", hasLoneCR: true,
+		},
+		{
+			name:      "control-crlf",
+			rawReason: "crlf line1\r\nline2",
+			wantProj:  "crlf line1\r\nline2",
+			hasLoneCR: false,
+		},
+		{
+			name:      "control-literal-backslash-r",
+			rawReason: `literal\rreason`,
+			wantProj:  `literal\rreason`,
+			hasLoneCR: false,
+		},
+	}
+
+	type reasonCaseObs struct {
+		msgErr         string
+		retryRespErr   string
+		retryDBErr     string
+		writeEnvoyObs  identifierObservedAnswer
+		writeEnvoyLogs []string
+		writeEnvoyLog  r4OutputsSideLogs
+		logs           []string
+		// The R4 windows of the message the reason reaches and of its retry, each through the
+		// attempt's stored error.
+		messageEffects, retryEffects *identifierRequestEffectDelta
+	}
+	const (
+		rnkPrefL = "RNKOPAA"
+		rnkPrefR = "RNKOPBB"
+		rnkBareL = "RNKBRAA"
+		rnkBareR = "RNKBRBB"
+	)
+	type agedRetryObs struct {
+		msgID      string
+		agedAt     time.Time
+		retryObs   identifierObservedAnswer
+		row        r4TableRow
+		window     identifierTimeWindow
+		retryLog   r4OutputsRequestLog
+		recipients expectedWriteRecipients
+	}
+	type d27RoleObs struct {
+		reasons           map[string]reasonCaseObs
+		rnkPrefErr        string
+		rnkBareErr        string
+		rnkPrefAged       agedRetryObs
+		rnkBareAged       agedRetryObs
+		rnkPrefCalls      int
+		rnkBareCalls      int
+		msErr             string
+		msCalls           int
+		resumedState      string
+		resumedPinnedSess string
+		resumedSendCalls  int
+		long500Errs       map[string]string
+		long503Err        string
+		prcloseWarnLine   string
+		prcloseWindow     identifierTimeWindow
+		// prcloseEventAt is the event_at the fixture gave the idle pull request's head inside the
+		// prclose window, ten days before that side's own clock.
+		prcloseEventAt time.Time
+		native         r4NativeLogs
+		// windows holds the R4 window of each request whose outcome the case compares by its
+		// stored text, each through the state the case waits for.
+		windows r4Observation
+	}
+
+	probe := func(t *testing.T, role string, input identifierRoleInput) d27RoleObs {
+		t.Helper()
+		gh := r4NativeStartGitHubStandIn(t, "acme/d27-prclose")
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:            role + "-d27",
+			Input:           input,
+			Rig:             h.Rig,
+			CustomGitHubURL: gh.URL,
+			ExtraEnv:        map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1h"},
+		})
+		defer eph.stop(t)
+		mark := r4NativeLogMarkOf(eph.Stack)
+
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "D27 opaque reasons")
+		out := d27RoleObs{
+			reasons:     map[string]reasonCaseObs{},
+			long500Errs: map[string]string{},
+			windows:     r4Observation{Role: role},
+		}
+
+		for _, tc := range cases {
+			sid := "r4-d27-" + tc.name
+			eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/v1/registry/"+sid) || strings.HasPrefix(r.URL.Path, "/v1/interests/"+sid)) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": tc.rawReason})
+					return true
+				}
+				return false
+			})
+
+			weAns, weObs, weLogs, weLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
+				Method: http.MethodDelete, Path: "/api/v1/issues/" + issueKey + "/subscribers/" + sid,
+				Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d27-we-" + role + "-" + tc.name),
+			})
+			weSide := newR4OutputsSideLogs()
+			weSide.logs["we"] = weLog
+			weSide.id("issues.key", issueKey)
+			if weAns.status != http.StatusServiceUnavailable {
+				t.Fatalf("%s %s writeEnvoyError status=%d, want 503", role, tc.name, weAns.status)
+			}
+
+			msgBody, _ := json.Marshal(map[string]any{
+				"body":     "D27 opaque reason message",
+				"target":   "session:" + sid,
+				"delivery": "aside",
+			})
+			messageWindow := beginR4Window(t, eph.Stack.Pool, role+" reason message")
+			ans, _, logs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d27-" + role + "-" + tc.name),
+			})
+			if ans.status != http.StatusCreated {
+				t.Fatalf("%s %s create message status=%d", role, tc.name, ans.status)
+			}
+			var created struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(ans.body, &created)
+			var errText *string
+			r4NativeWaitUntil(t, 10*time.Second, role+" "+tc.name+" message_deliveries.error", func() bool {
+				return eph.Stack.Pool.QueryRow(context.Background(),
+					`SELECT error FROM message_deliveries WHERE message_id = $1 ORDER BY attempt ASC LIMIT 1`,
+					created.ID).Scan(&errText) == nil && errText != nil && *errText != ""
+			})
+			messageEffects := messageWindow.end(t)
+
+			retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
+			retryWindow := beginR4Window(t, eph.Stack.Pool, role+" reason retry")
+			retryAns, _, retryLogs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v1/messages/" + created.ID + "/deliveries", Body: string(retryBody),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d27-retry-" + role + "-" + tc.name),
+			})
+			if retryAns.status != http.StatusCreated {
+				t.Fatalf("%s %s retry message status=%d", role, tc.name, retryAns.status)
+			}
+			var retryResp struct {
+				Error *string `json:"error"`
+			}
+			_ = json.Unmarshal(retryAns.body, &retryResp)
+			if retryResp.Error == nil || *retryResp.Error == "" {
+				t.Fatalf("%s %s message Retry response missing error field", role, tc.name)
+			}
+			var retryDBPtr *string
+			if err := eph.Stack.Pool.QueryRow(context.Background(),
+				`SELECT error FROM message_deliveries WHERE message_id = $1 AND attempt = 2`,
+				created.ID).Scan(&retryDBPtr); err != nil || retryDBPtr == nil || *retryDBPtr == "" {
+				t.Fatalf("%s %s message Retry attempt 2 DB error missing: %v", role, tc.name, err)
+			}
+			retryEffects := retryWindow.end(t)
+
+			out.reasons[tc.name] = reasonCaseObs{
+				msgErr:         *errText,
+				retryRespErr:   *retryResp.Error,
+				retryDBErr:     *retryDBPtr,
+				writeEnvoyObs:  weObs,
+				writeEnvoyLogs: weLogs,
+				writeEnvoyLog:  weSide,
+				logs:           append(logs, retryLogs...),
+				messageEffects: messageEffects,
+				retryEffects:   retryEffects,
+			}
+		}
+
+		const (
+			msL        = "MSOPAA"
+			msR        = "MSOPBB"
+			rnkPrefSid = "r4-d27-rnk-pref-session"
+			rnkBareSid = "r4-d27-rnk-bare-session"
+			msSid      = "r4-d27-ms-session"
+			resumedSid = "r4-d27-resumed-session"
+		)
+		// Consumer delivery needs a relay subscriber; without one the native probe reports a stopped session.
+		relay, err := eph.Stack.Probes.NATSConn.Subscribe(bus.DeliverSubject(resumedSid), func(msg *natsgo.Msg) {
+			if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
+				_ = msg.Respond(nil)
+			}
+		})
+		if err != nil {
+			t.Fatalf("%s subscribe resumed session relay: %v", role, err)
+		}
+		defer relay.Unsubscribe()
+		if err := eph.Stack.Probes.NATSConn.FlushTimeout(5 * time.Second); err != nil {
+			t.Fatalf("%s flush resumed session relay: %v", role, err)
+		}
+		for _, sid := range []string{rnkPrefSid, rnkBareSid, msSid, resumedSid} {
+			if reg := r4NativeRegisterSession(t, eph.Stack, sid, map[string]any{"capabilities": []string{"aside"}}); reg.status != http.StatusOK {
+				t.Fatalf("%s register %s status=%d", role, sid, reg.status)
+			}
+		}
+		for roleName, sid := range map[string]string{
+			"r4-d27-rnk-pref-role": rnkPrefSid,
+			"r4-d27-rnk-bare-role": rnkBareSid,
+			"r4-d27-ms-role":       msSid,
+		} {
+			r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
+				"holder_session_id": sid,
+				"claimed_at":        time.Now().UnixMilli(),
+			})
+		}
+
+		var rnkPrefCalls, rnkBareCalls, msCalls, resumedCalls atomic.Int64
+		eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+				raw, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(strings.NewReader(string(raw)))
+				var req struct {
+					TargetSession string `json:"target_session"`
+				}
+				_ = json.Unmarshal(raw, &req)
+				switch req.TargetSession {
+				case rnkPrefSid:
+					rnkPrefCalls.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusNotFound)
+					_ = json.NewEncoder(w).Encode(map[string]string{
+						"code":  "role_not_kept",
+						"error": "envoy listener: " + rnkPrefL + "\r" + rnkPrefR,
+					})
+					return true
+				case rnkBareSid:
+					rnkBareCalls.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusNotFound)
+					_ = json.NewEncoder(w).Encode(map[string]string{
+						"code":  "role_not_kept",
+						"error": rnkBareL + "\r" + rnkBareR,
+					})
+					return true
+				case msSid:
+					msCalls.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_ = json.NewEncoder(w).Encode(map[string]string{
+						"code":  "maybe_stored",
+						"error": msL + "\r" + msR,
+					})
+					return true
+				case resumedSid:
+					if resumedCalls.Add(1) == 1 {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusNotFound)
+						_ = json.NewEncoder(w).Encode(map[string]string{
+							"error": "no live session RESUMAA\rRESUMBB",
+						})
+						return true
+					}
+					return false
+				}
+			}
+			return false
+		})
+
+		postAndWaitErr := func(target, tag, rowKey string, roleNotKept bool, counter *atomic.Int64) (string, int, agedRetryObs) {
+			body, _ := json.Marshal(map[string]any{"body": tag, "target": target, "delivery": "aside"})
+			open := beginR4Window
+			if tag == "d27-rnk-pref" {
+				// The take-over window is as long as the case tests and can reach the listener's
+				// next listener_ready report, so it opens once that report has landed.
+				open = beginR4WindowAfterListenerReady
+			}
+			window := open(t, eph.Stack.Pool, role+" "+tag)
+			a, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(body),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent(tag + "-" + role),
+			})
+			if a.status != http.StatusCreated {
+				t.Fatalf("%s %s create status=%d", role, tag, a.status)
+			}
+			var outID struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(a.body, &outID)
+			firstCalls := int(counter.Load())
+			var aged agedRetryObs
+			if roleNotKept {
+				r4NativeWaitUntil(t, 10*time.Second, role+" "+tag+" awaiting role holder", func() bool {
+					var st string
+					var claimedNil bool
+					return eph.Stack.Pool.QueryRow(context.Background(),
+						`SELECT state, claimed_at IS NULL FROM message_deliveries WHERE message_id = $1 AND attempt = 1`, outID.ID).Scan(&st, &claimedNil) == nil && st == "pending" && claimedNil
+				})
+				firstCalls = int(counter.Load())
+				// Age created_at past roleHolderWait = roleholder.KeptRoleWindow (message_delivery.go:1126 at B, :1127 at H, by Postgres's clock, no test hook) identically on B and H before the compared retry.
+				var agedCreatedAt time.Time
+				if err := eph.Stack.Pool.QueryRow(context.Background(),
+					`UPDATE message_deliveries SET created_at = now() - interval '2 hours' WHERE message_id = $1 AND attempt = 1 RETURNING created_at`, outID.ID).Scan(&agedCreatedAt); err != nil {
+					t.Fatalf("%s %s age role_not_kept attempt: %v", role, tag, err)
+				}
+				retryStart := time.Now().UTC()
+				eventsBefore := r4NativeEventsHighWater(t, eph.Stack)
+				retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
+				rAns, rObs, _, rLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
+					Method: http.MethodPost, Path: "/api/v2/messages/" + outID.ID + "/deliveries", Body: string(retryBody),
+					Credential: credPersonCookie, UserAgent: h.nextUserAgent(tag + "-settle-" + role),
+				})
+				aged.retryLog = rLog
+				if rAns.status != http.StatusCreated {
+					t.Fatalf("%s %s aged retry status=%d", role, tag, rAns.status)
+				}
+				aged.msgID = outID.ID
+				aged.agedAt = agedCreatedAt
+				aged.retryObs = rObs
+				aged.window = identifierTimeWindow{Start: retryStart, End: time.Now().UTC()}
+				aged.recipients = r4NativeRetryWriteRecipients(t, eph.Stack, outID.ID, strings.TrimPrefix(target, "role:"), eventsBefore)
+			}
+			var errPtr *string
+			var settledState string
+			var settledCreatedAt time.Time
+			r4NativeWaitUntil(t, 25*time.Second, role+" "+tag+" message_deliveries.error", func() bool {
+				return eph.Stack.Pool.QueryRow(context.Background(),
+					`SELECT state, error, created_at FROM message_deliveries WHERE message_id = $1 ORDER BY attempt DESC LIMIT 1`, outID.ID).Scan(&settledState, &errPtr, &settledCreatedAt) == nil && errPtr != nil && *errPtr != ""
+			})
+			r4ObserveWindow(&out.windows, tag, window.end(t))
+			if roleNotKept {
+				if !settledCreatedAt.Equal(aged.agedAt) {
+					t.Errorf("%s %s settled created_at=%s, want aged %s", role, tag, settledCreatedAt.UTC().Format(time.RFC3339Nano), aged.agedAt.UTC().Format(time.RFC3339Nano))
+				}
+				aged.row = r4TableRow{
+					Key: rowKey,
+					Columns: map[string]any{
+						"message_id": outID.ID,
+						"state":      settledState,
+						"error":      *errPtr,
+						"created_at": settledCreatedAt.UTC().Format(time.RFC3339Nano),
+					},
+				}
+			} else {
+				firstCalls = int(counter.Load())
+			}
+			return *errPtr, firstCalls, aged
+		}
+
+		out.rnkPrefErr, out.rnkPrefCalls, out.rnkPrefAged = postAndWaitErr("role:r4-d27-rnk-pref-role", "d27-rnk-pref", "route=rnk-pref", true, &rnkPrefCalls)
+		out.rnkBareErr, out.rnkBareCalls, out.rnkBareAged = postAndWaitErr("role:r4-d27-rnk-bare-role", "d27-rnk-bare", "route=rnk-bare", true, &rnkBareCalls)
+		out.msErr, out.msCalls, _ = postAndWaitErr("role:r4-d27-ms-role", "d27-ms", "", false, &msCalls)
+		resBody, _ := json.Marshal(map[string]any{"body": "resumed attempt", "target": "session:" + resumedSid, "delivery": "aside"})
+		resWindow := beginR4Window(t, eph.Stack.Pool, role+" resumed attempt")
+		resAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(resBody),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d27-resumed-" + role),
+		})
+		if resAns.status != http.StatusCreated {
+			t.Fatalf("%s resumed message create status=%d", role, resAns.status)
+		}
+		var resID struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(resAns.body, &resID)
+		r4NativeWaitUntil(t, 12*time.Second, role+" resumed attempt settles sent", func() bool {
+			return eph.Stack.Pool.QueryRow(context.Background(),
+				`SELECT state, coalesce(session_id, '') FROM message_deliveries WHERE message_id = $1 ORDER BY attempt DESC LIMIT 1`,
+				resID.ID).Scan(&out.resumedState, &out.resumedPinnedSess) == nil && out.resumedState == "sent"
+		})
+		r4ObserveWindow(&out.windows, "resumed", resWindow.end(t))
+		out.resumedSendCalls = int(resumedCalls.Load())
+
+		longCases := map[string]string{
+			"ordinary": strings.Repeat("safe-reason-chunk-", 5000),
+			"lf":       strings.Repeat("safe-lf-chunk-\n", 5000),
+			"crlf":     strings.Repeat("safe-crlf-chunk-\r\n", 4500),
+			"literal":  strings.Repeat(`safe-lit-chunk-\r`, 5000),
+		}
+		eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+			for name, reason := range longCases {
+				if strings.HasPrefix(r.URL.Path, "/v1/interests/r4-long-500-"+name) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusInternalServerError)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": reason})
+					return true
+				}
+			}
+			if strings.HasPrefix(r.URL.Path, "/v1/interests/r4-long-503") {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": longCases["ordinary"]})
+				return true
+			}
+			return false
+		})
+		for name, reason := range longCases {
+			window := beginR4Window(t, eph.Stack.Pool, role+" long 500")
+			ans500, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodDelete, Path: "/api/v1/issues/" + issueKey + "/subscribers/r4-long-500-" + name,
+				Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d27-long500-" + name + "-" + role),
+			})
+			r4ObserveWindow(&out.windows, "long-500-"+name, window.end(t))
+			_, err500 := r4NativeJSONErrorField(t, ans500.body)
+			if !strings.Contains(err500, reason) {
+				t.Errorf("%s long 500 %s reason was unexpectedly truncated", role, name)
+			}
+			out.long500Errs[name] = err500
+		}
+		long503Window := beginR4Window(t, eph.Stack.Pool, role+" long 503")
+		ans503, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodDelete, Path: "/api/v1/issues/" + issueKey + "/subscribers/r4-long-503",
+			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d27-long503-" + role),
+		})
+		r4ObserveWindow(&out.windows, "long-503", long503Window.end(t))
+		_, err503 := r4NativeJSONErrorField(t, ans503.body)
+		if strings.Contains(err503, longCases["ordinary"]) {
+			t.Errorf("%s 64 KiB 503 identity-body re-read unexpectedly decoded an oversized reason", role)
+		}
+		out.long503Err = err503
+
+		eph.ListenerProxy.SetIntercept(nil)
+		sends := []string{rnkPrefSid, rnkBareSid, msSid, resumedSid}
+		for _, tc := range cases {
+			sends = append(sends, "r4-d27-"+tc.name)
+		}
+		out.native = mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sends...))
+
+		// The stack holds the delivery-reconcile lease as it holds every idle duty's, so each tick of
+		// the reconcile, which ticks every second here (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
+		// boot_config_testing.go:34 at W 6cece6d2, :37 at B 8a83649a and H, set by
+		// startup_delivery.go:45-46 into reconcile.go:166 RunJittered, whose ticks run leasedPass,
+		// reconcile.go:177-178, at all three), is skipped until the prclose window gives the lease
+		// back for exactly one pass of the product's own loop (r4OnePass).
+		prCloseEph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:            role + "-d27-prclose",
+			Input:           input,
+			Rig:             h.Rig,
+			CustomGitHubURL: gh.URL,
+			ExtraEnv: map[string]string{
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+				"DISPATCH_CLOSE_PULL_REQUESTS":              "on",
+			},
+		})
+		defer prCloseEph.stop(t)
+		onePass := newR4OnePass(prCloseEph.Stack, "delivery-reconcile")
+		prCloseEph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+				onePass.inPass()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "envoy listener: PRCLSAA\rPRCLSBB"})
+				return true
+			}
+			return false
+		})
+		// Seed a priority-linked idle open PR claimed by a session so prclose's R2 idle check reads Envoy.Session.
+		if ans := r4NativePutDeliverySettings(t, prCloseEph.Stack, "acme/d27-prclose", ".github/workflows/deploy.yml", ".github/workflows/pr-checks.yml"); ans.status != http.StatusOK {
+			t.Fatalf("%s d27 prclose put delivery settings status=%d", role, ans.status)
+		}
+		prIssue := r4NativeCreateIssue(t, prCloseEph.Stack, "D27 prclose idle PR")
+		prioBody, _ := json.Marshal(map[string]any{"id": "d27-prclose-prio", "title": "D27 priority"})
+		prioAns, _, _ := prCloseEph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/priorities", Body: string(prioBody),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d27-prio-" + role),
+		})
+		if prioAns.status != http.StatusCreated {
+			t.Fatalf("%s create priority for prclose status=%d body=%s", role, prioAns.status, string(prioAns.body))
+		}
+		advBody, _ := json.Marshal(map[string]any{"advances": []string{"d27-prclose-prio"}, "status": "in_progress"})
+		advAns, _, _ := prCloseEph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPatch, Path: "/api/v1/issues/" + prIssue, Body: string(advBody),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d27-adv-" + role),
+		})
+		if advAns.status != http.StatusOK {
+			t.Fatalf("%s advance priority on prclose issue status=%d body=%s", role, advAns.status, string(advAns.body))
+		}
+		if _, err := prCloseEph.Stack.Pool.Exec(context.Background(), `
+			UPDATE issues SET claimed_by = '{"kind":"session","id":"r4-d27-prclose-sess"}'::jsonb, claimed_at = now()
+			WHERE key = $1
+		`, prIssue); err != nil {
+			t.Fatalf("%s seed working claim for prclose: %v", role, err)
+		}
+		passMark := len(prCloseEph.Stack.Process.Output.String())
+		prcloseWindow := beginR4Window(t, prCloseEph.Stack.Pool, role+" prclose pass")
+		prcloseStart := time.Now().UTC().Add(-identifierWindowMargin)
+		if err := prCloseEph.Stack.Pool.QueryRow(context.Background(), `
+			INSERT INTO pull_request_heads (repo, number, head_sha, state, issue_key, url, event_at)
+			VALUES ('acme/d27-prclose', 42, '0123456789abcdef0123456789abcdef01234567', 'open', $1, 'https://github.com/acme/d27-prclose/pull/42', now() - interval '10 days')
+			RETURNING event_at
+		`, prIssue).Scan(&out.prcloseEventAt); err != nil {
+			t.Fatalf("%s seed idle pull_request_heads for prclose: %v", role, err)
+		}
+		onePass.drive(t, role+" prclose")
+		// The window's one pass logs this line as it reads the idle head.
+		r4NativeWaitUntil(t, 20*time.Second, role+" prclose Envoy unavailable WARN logged", func() bool {
+			for _, line := range strings.Split(prCloseEph.Stack.Process.Output.String(), "\n") {
+				if strings.Contains(line, "dispatch pull request close: no more idle closes; cannot read session liveness") {
+					out.prcloseWarnLine = line
+					return true
+				}
+			}
+			return false
+		})
+		out.prcloseWindow = identifierTimeWindow{Start: prcloseStart, End: time.Now().UTC().Add(identifierWindowMargin)}
+		prCloseEph.ListenerProxy.SetIntercept(nil)
+		r4ObserveWindow(&out.windows, "prclose", prcloseWindow.end(t))
+		passes := func() string { return prCloseEph.Stack.Process.Output.String()[passMark:] }
+		r4NativeWaitUntil(t, 10*time.Second, role+" prclose pass's duty line", func() bool {
+			return r4LeasedPassesIn(passes(), "delivery-reconcile") > 0
+		})
+		if err := r4OnePassIn(passes(), "delivery-reconcile"); err != nil {
+			t.Errorf("%s prclose window: %v", role, err)
+		}
+
+		return out
+	}
+
+	wOut := probe(t, "W", h.Inputs.Warning)
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	var bOut *d27RoleObs
+	left, leftRole := wOut, "W"
+	if h.Inputs.Mode == idRefModeComplete {
+		b := probe(t, "B", h.Inputs.Base)
+		bOut, left, leftRole = &b, b, "B"
+	}
+	hOut := probe(t, "H", h.Inputs.Head)
+	compareWriteEnvoyError := func(tc reasonCase, bh r4ComparisonConfig) {
+		t.Helper()
+		w, l, hd := wOut.reasons[tc.name], left.reasons[tc.name], hOut.reasons[tc.name]
+		observed := func(role string, c reasonCaseObs) r4Observation {
+			obs := r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"we": c.writeEnvoyObs}}
+			r4ObserveWindow(&obs, "message", c.messageEffects)
+			r4ObserveWindow(&obs, "retry", c.retryEffects)
+			return r4OutputsWithLogs(obs, c.writeEnvoyLog)
+		}
+		wObs, hObs := observed("W", w), observed("H", hd)
+		var wb r4ComparisonConfig
+		var bObs *r4Observation
+		lObs := wObs
+		if bOut != nil {
+			r4OutputsSideConfig(t, &wb, w.writeEnvoyLog, l.writeEnvoyLog, false)
+			o := observed("B", l)
+			bObs, lObs = &o, o
+			r4BindWindows(&wb, wObs, o)
+			r4WindowInterestReads(&wb, wObs)
+		}
+		r4OutputsSideConfig(t, &bh, l.writeEnvoyLog, hd.writeEnvoyLog, true)
+		r4BindWindows(&bh, lObs, hObs)
+		if tc.hasLoneCR {
+			// The attempt row and receipt each window wrote keep the reason as the answer does.
+			project := func(bVal string) (string, error) {
+				if !strings.Contains(bVal, tc.rawReason) {
+					return "", fmt.Errorf("%s stored reason holds no raw reason", leftRole)
+				}
+				return strings.ReplaceAll(bVal, tc.rawReason, tc.wantProj), nil
+			}
+			var sources []r4EffectCopySource
+			for _, c := range r4WindowCopies(lObs, hObs, []string{"message_deliveries", "events"}, "error", "payload.error") {
+				if value, _ := c.value.(string); strings.Contains(value, tc.rawReason) {
+					bh.TablePermissions = append(bh.TablePermissions, r4TablePermission{RuleID: "D27", Location: c.location(), Check: r4NativeExactStringPerm("D27", "", project).Check})
+					sources = append(sources, r4EffectCopySource{RuleID: "D27", Stored: c.location(), Transform: project})
+				}
+			}
+			r4AddEffectCopies(t, &bh, lObs, hObs, sources, r4EventPayloadError)
+		}
+		caseID := "r4/listener-reason/" + tc.name + "/writeEnvoyError"
+		r4NativeAssertCompareTriple(t, caseID, &wObs, bObs, hObs, wb, bh)
+		r4OutputsLogControls(t, caseID, l.writeEnvoyLog.logs, hd.writeEnvoyLog.logs, bh.IDBinder)
+	}
+	for _, tc := range cases {
+		hCase := hOut.reasons[tc.name]
+		if tc.hasLoneCR {
+			for label, got := range map[string]string{
+				"message_deliveries.error": hCase.msgErr,
+				"retry-response.error":     hCase.retryRespErr,
+				"retry-attempt2.error":     hCase.retryDBErr,
+			} {
+				if !strings.Contains(got, tc.wantProj) {
+					t.Errorf("H %s %s missing expected projection %q", tc.name, label, tc.wantProj)
+				}
+				if tc.leftTok != "" && strings.Contains(got, tc.leftTok) {
+					t.Errorf("H %s %s leaked left side token", tc.name, label)
+				}
+				if tc.rightTok != "" && strings.Contains(got, tc.rightTok) {
+					t.Errorf("H %s %s leaked right side token", tc.name, label)
+				}
+			}
+			tokens := []identifierSideTokenPair{{FieldID: "reason", Left: tc.leftTok, Right: tc.rightTok}}
+			r4NativeAssertNoLeakOnH(t, "r4/listener-reason/"+tc.name+"/writeEnvoyError", hCase.writeEnvoyObs.Body, hCase.writeEnvoyObs.Header, hCase.writeEnvoyLogs, tokens, nil)
+			r4NativeAssertNoLeakOnH(t, "r4/listener-reason/"+tc.name+"/logs", nil, nil, hCase.logs, tokens, nil)
+			lCase := left.reasons[tc.name]
+			for label, pair := range map[string][2]string{
+				"message_deliveries.error": {lCase.msgErr, hCase.msgErr},
+				"retry-response.error":     {lCase.retryRespErr, hCase.retryRespErr},
+				"retry-attempt2.error":     {lCase.retryDBErr, hCase.retryDBErr},
+			} {
+				want := strings.ReplaceAll(pair[0], tc.rawReason, tc.wantProj)
+				if pair[1] != want {
+					t.Errorf("H %s %s differs from exact qualified projection of %s (left_sha=%s h_sha=%s want_sha=%s)",
+						tc.name, label, leftRole, sha256HexString(pair[0])[:12], sha256HexString(pair[1])[:12], sha256HexString(want)[:12])
+				}
+			}
+			compareWriteEnvoyError(tc, r4ComparisonConfig{
+				AnswerConfigs: map[string]identifierComparisonConfig{
+					"we": {R4Permissions: []identifierR4Permission{
+						r4NativeExactStringPerm("D27", "$.error", func(bVal string) (string, error) {
+							if !strings.Contains(bVal, tc.rawReason) {
+								return "", fmt.Errorf("%s writeEnvoyError missing rawReason", leftRole)
+							}
+							return strings.ReplaceAll(bVal, tc.rawReason, tc.wantProj), nil
+						}),
+					}},
+				},
+			})
+		} else {
+			lCase := left.reasons[tc.name]
+			if hCase.msgErr != lCase.msgErr || hCase.retryRespErr != lCase.retryRespErr || hCase.retryDBErr != lCase.retryDBErr {
+				t.Errorf("H %s control changed non-lone-CR opaque reason relative to %s", tc.name, leftRole)
+			}
+			compareWriteEnvoyError(tc, r4ComparisonConfig{})
+		}
+		if bOut == nil {
+			r4OutputsRequireRequestLog(t, "H r4/listener-reason/"+tc.name+"/writeEnvoyError", hCase.writeEnvoyLog.logs["we"])
+		}
+	}
+
+	if hOut.rnkPrefErr != "envoy listener: "+r4NativeLoneCRWords {
+		t.Errorf("H CodeRoleNotKept prefixed stored error=%q, want %q", hOut.rnkPrefErr, "envoy listener: "+r4NativeLoneCRWords)
+	}
+	if hOut.rnkBareErr != r4NativeLoneCRWords {
+		t.Errorf("H CodeRoleNotKept bare stored error=%q, want %q", hOut.rnkBareErr, r4NativeLoneCRWords)
+	}
+	if hOut.msErr != contracts.StoreUnconfirmedCause {
+		t.Errorf("H CodeMaybeStored stored error=%q, want exact contracts.StoreUnconfirmedCause %q", hOut.msErr, contracts.StoreUnconfirmedCause)
+	}
+	// retryableDeliveryFailure retries a failure that starts with listenerUnreachablePrefix ("envoy listener: ", internal/dispatch/api/envoy_resolve.go:293 at B, :294 at H) until the take-over window closes, so the prefixed role_not_kept reason is sent more than once and the bare one settles on its first send.
+	if hOut.rnkPrefCalls < 2 || hOut.rnkBareCalls != 1 {
+		t.Errorf("H CodeRoleNotKept send counts prefCalls=%d bareCalls=%d, want >=2 (take-over retry of the prefixed reason) and 1", hOut.rnkPrefCalls, hOut.rnkBareCalls)
+	}
+	if hOut.msCalls < 2 {
+		t.Errorf("H CodeMaybeStored must retry under retryableDeliveryFailure (calls=%d, want >=2)", hOut.msCalls)
+	}
+	agedIDPaths := map[string]string{
+		"$.message_id": "messages.id",
+		"$.write_recipients.items[0].attempts[0].item_id": "messages.id",
+	}
+	agedLogs := func(out d27RoleObs) map[string]r4OutputsRequestLog {
+		return map[string]r4OutputsRequestLog{"rnk_pref_retry": out.rnkPrefAged.retryLog, "rnk_bare_retry": out.rnkBareAged.retryLog}
+	}
+	agedObs := func(role string, out d27RoleObs) r4Observation {
+		obs := r4Observation{
+			Role: role,
+			Answers: map[string]identifierObservedAnswer{
+				"rnk_pref_retry": out.rnkPrefAged.retryObs,
+				"rnk_bare_retry": out.rnkBareAged.retryObs,
+			},
+			Tables: map[string][]r4TableRow{
+				"message_deliveries": {out.rnkPrefAged.row, out.rnkBareAged.row},
+			},
+			Window: identifierTimeWindow{Start: out.rnkPrefAged.window.Start, End: out.rnkBareAged.window.End},
+		}
+		r4OutputsObserveRequestLogs(&obs, agedLogs(out))
+		return obs
+	}
+	// agedBinds are the created_at the fixture ages the role_not_kept attempts of l and r to.
+	agedBinds := func(l, r d27RoleObs) (pref, bare identifierTimestampBinding) {
+		aged := func(l, r agedRetryObs) identifierTimestampBinding {
+			return identifierTimestampBinding{SourceColumn: "message_deliveries.created_at", LeftExpected: l.agedAt, RightExpected: r.agedAt, Preexisting: true}
+		}
+		return aged(l.rnkPrefAged, r.rnkPrefAged), aged(l.rnkBareAged, r.rnkBareAged)
+	}
+	// roleNotKeptCopies permits, at each copy of a role_not_kept reason in the rows a window of
+	// left changed (an attempt's error and its receipt's), H's copy with the answer's slot written
+	// as the whole-identifier words, as the answer and the attempt rows are; slots names each
+	// answer's slot.
+	roleNotKeptCopies := func(left, right r4Observation, slots map[string]string) []r4PermittedTransform {
+		var out []r4PermittedTransform
+		for _, c := range r4WindowCopies(left, right, []string{"message_deliveries", "events"}, "error", "payload.error") {
+			slot := slots[c.answer]
+			if value, _ := c.value.(string); slot != "" && strings.Contains(value, slot) {
+				out = append(out, r4PermittedTransform{RuleID: "D27", Location: c.location(), Kind: r4TransformWholeIdentifier, Slot: slot})
+			}
+		}
+		return out
+	}
+	// agedConfig binds the aged retries' message ids and aged created_at of l and r.
+	agedConfig := func(t *testing.T, l, r d27RoleObs) r4ComparisonConfig {
+		t.Helper()
+		binder := newIdentifierIDBinder()
+		if err := binder.BindPair(l.rnkPrefAged.msgID, r.rnkPrefAged.msgID, "messages.id"); err != nil {
+			t.Fatalf("bind d27 rnk-pref message id: %v", err)
+		}
+		if err := binder.BindPair(l.rnkBareAged.msgID, r.rnkBareAged.msgID, "messages.id"); err != nil {
+			t.Fatalf("bind d27 rnk-bare message id: %v", err)
+		}
+		prefBind, bareBind := agedBinds(l, r)
+		return r4ComparisonConfig{
+			IDBinder: binder,
+			AnswerConfigs: map[string]identifierComparisonConfig{
+				"rnk_pref_retry": {IDPaths: agedIDPaths, TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": prefBind}},
+				"rnk_bare_retry": {IDPaths: agedIDPaths, TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": bareBind}},
+			},
+			TableIDPaths: map[string]string{"message_deliveries.message_id": "messages.id"},
+			TableTimestamps: map[string]identifierTimestampBinding{
+				"table:message_deliveries[route=rnk-pref].created_at": prefBind,
+				"table:message_deliveries[route=rnk-bare].created_at": bareBind,
+			},
+		}
+	}
+	// Each aged Retry carries no Idempotency-Key, so the right side (B, or the head in production
+	// mode, which runs no B) executes it afresh and WB-1's appended write_recipients applies, at
+	// the value the fixture determines.
+	wbAged := func(t *testing.T, w, r d27RoleObs) r4ComparisonConfig {
+		t.Helper()
+		cfg := agedConfig(t, w, r)
+		prefRecipients, bareRecipients := r.rnkPrefAged.recipients, r.rnkBareAged.recipients
+		for name, recipients := range map[string]*expectedWriteRecipients{"rnk_pref_retry": &prefRecipients, "rnk_bare_retry": &bareRecipients} {
+			answerCfg := cfg.AnswerConfigs[name]
+			answerCfg.CompatRules = []identifierCompatibilityRule{{ID: "WB-1", Version: wToBCompatibilityListV1Version, ExpectWriteRecipients: recipients}}
+			cfg.AnswerConfigs[name] = answerCfg
+		}
+		r4OutputsRequestLogConfig(&cfg, agedLogs(w), agedLogs(r), false)
+		return cfg
+	}
+	bhAged := func(t *testing.T, l, r d27RoleObs) r4ComparisonConfig {
+		t.Helper()
+		cfg := agedConfig(t, l, r)
+		prefSlot, bareSlot := rnkPrefL+"\r"+rnkPrefR, rnkBareL+"\r"+rnkBareR
+		cfg.Permitted = []r4PermittedTransform{
+			{RuleID: "D27", Location: r4JSONLocation("rnk_pref_retry", "$.error"), Kind: r4TransformWholeIdentifier, Slot: prefSlot},
+			{RuleID: "D27", Location: r4JSONLocation("rnk_bare_retry", "$.error"), Kind: r4TransformWholeIdentifier, Slot: bareSlot},
+			{RuleID: "D27", Location: r4TableLocation("message_deliveries", "route=rnk-pref", "error"), Kind: r4TransformWholeIdentifier, Slot: prefSlot},
+			{RuleID: "D27", Location: r4TableLocation("message_deliveries", "route=rnk-bare", "error"), Kind: r4TransformWholeIdentifier, Slot: bareSlot},
+		}
+		copies := roleNotKeptCopies(agedObs("left", l), agedObs("right", r), map[string]string{"rnk_pref_retry": prefSlot, "rnk_bare_retry": bareSlot})
+		cfg.Permitted = append(cfg.Permitted, copies...)
+		r4AddEffectCopies(t, &cfg, agedObs("left", l), agedObs("right", r), r4PermitSources(copies), r4EventPayloadError)
+		r4OutputsRequestLogConfig(&cfg, agedLogs(l), agedLogs(r), true)
+		return cfg
+	}
+	wAged := agedObs("W", wOut)
+	var bAged *r4Observation
+	var wb r4ComparisonConfig
+	if bOut != nil {
+		b := agedObs("B", *bOut)
+		bAged, wb = &b, wbAged(t, wOut, *bOut)
+	} else {
+		wb = wbAged(t, wOut, hOut)
+		for _, log := range []r4OutputsRequestLog{hOut.rnkPrefAged.retryLog, hOut.rnkBareAged.retryLog} {
+			r4OutputsRequireRequestLog(t, "H r4/listener-reason/role-not-kept/aged-retry", log)
+		}
+	}
+	bh := bhAged(t, left, hOut)
+	r4NativeAssertCompareTriple(t, "r4/listener-reason/role-not-kept/aged-retry", &wAged, bAged, agedObs("H", hOut), wb, bh)
+	r4OutputsLogControls(t, "r4/listener-reason/role-not-kept/aged-retry", agedLogs(left), agedLogs(hOut), bh.IDBinder)
+
+	// windowsConfig compares r's windows with l's: what each window needs bound from each side's
+	// own capture (r4BindWindows); the created_at the fixture ages each role_not_kept attempt to and
+	// the event_at it gives the idle head, each inside its window; and from B to H (toHead) each
+	// copy of a role_not_kept reason as the whole-identifier words, from W to B list v1's WB-1.
+	windowsConfig := func(l, r d27RoleObs, toHead bool) r4ComparisonConfig {
+		var cfg r4ComparisonConfig
+		r4BindWindows(&cfg, l.windows, r.windows)
+		pref, bare := agedBinds(l, r)
+		for name, bind := range map[string]identifierTimestampBinding{
+			"window:d27-rnk-pref": pref,
+			"window:d27-rnk-bare": bare,
+			"window:prclose":      {SourceColumn: "pull_request_heads.event_at", LeftExpected: l.prcloseEventAt, RightExpected: r.prcloseEventAt, Preexisting: true},
+		} {
+			answer := cfg.AnswerConfigs[name]
+			answer.TimestampPaths = maps.Clone(answer.TimestampPaths)
+			if answer.TimestampPaths == nil {
+				answer.TimestampPaths = map[string]identifierTimestampBinding{}
+			}
+			answer.TimestampPaths["source:"+bind.SourceColumn] = bind
+			cfg.AnswerConfigs[name] = answer
+		}
+		if !toHead {
+			r4WindowInterestReads(&cfg, l.windows)
+			return cfg
+		}
+		cfg.Permitted = roleNotKeptCopies(l.windows, r.windows, map[string]string{
+			"window:d27-rnk-pref": rnkPrefL + "\r" + rnkPrefR, "window:d27-rnk-bare": rnkBareL + "\r" + rnkBareR,
+		})
+		r4AddEffectCopies(t, &cfg, l.windows, r.windows, r4PermitSources(cfg.Permitted), r4EventPayloadError)
+		return cfg
+	}
+	var bWindows *r4Observation
+	var wbWindows r4ComparisonConfig
+	if bOut != nil {
+		bWindows, wbWindows = &bOut.windows, windowsConfig(wOut, *bOut, false)
+	}
+	r4NativeAssertCompareTriple(t, "r4/listener-reason/windows", &wOut.windows, bWindows, hOut.windows, wbWindows, windowsConfig(left, hOut, true))
+
+	var bNative *r4NativeLogs
+	if bOut != nil {
+		bNative = &bOut.native
+	}
+	r4NativeLogCompare(t, "r4/listener-reason", &wOut.native, bNative, hOut.native, nil)
+	// prclose logs this line once a pass; the first pass's line is compared, the case's prclose
+	// reason taking its prefix-preserving projection from the left side to H.
+	prclose := func(out d27RoleObs) r4NativeLogs {
+		return r4NativeLogs{
+			role: out.native.role, machine: out.native.machine, window: out.prcloseWindow,
+			streams:   map[string][]r4LogEntry{"dispatch|" + parseSlogTextLine(out.prcloseWarnLine)["msg"]: parseR4LogEntries([]string{out.prcloseWarnLine}, out.prcloseWindow)},
+			revisions: map[string]string{}, events: map[string]string{},
+		}
+	}
+	wPR, leftPR := prclose(wOut), prclose(left)
+	var bPR *r4NativeLogs
+	if bOut != nil {
+		bPR = &leftPR
+	}
+	r4NativeLogCompare(t, "r4/listener-reason/prclose", &wPR, bPR, prclose(hOut), r4NativeLogPermits(leftPR, "D27", "PRCLSAA\rPRCLSBB", r4TransformWholeIdentifier))
+	if hOut.resumedState != "sent" || hOut.resumedPinnedSess != "r4-d27-resumed-session" || hOut.resumedSendCalls < 2 {
+		t.Errorf("H resumed attempt failed to retry and pin session (state=%q pinned=%q calls=%d)",
+			hOut.resumedState, hOut.resumedPinnedSess, hOut.resumedSendCalls)
+	}
+	prCloseFields := parseSlogTextLine(hOut.prcloseWarnLine)
+	if !strings.Contains(prCloseFields["error"], "envoy listener: "+r4NativeLoneCRWords) {
+		t.Errorf("H prclose WARN error did not apply prefix-preserving projection")
+	}
+	r4NativeAssertNoLeakOnH(t, "r4/listener-reason/prclose", nil, nil, []string{hOut.prcloseWarnLine},
+		[]identifierSideTokenPair{{FieldID: "prclose_reason", Left: "PRCLSAA", Right: "PRCLSBB"}}, nil)
+
+	if bOut != nil {
+		for _, tc := range cases {
+			w, b := wOut.reasons[tc.name], bOut.reasons[tc.name]
+			if w.msgErr != b.msgErr || w.retryRespErr != b.retryRespErr || w.retryDBErr != b.retryDBErr {
+				t.Errorf("W/B %s listener reason attempt/retry differs outside the approved compatibility list", tc.name)
+			}
+		}
+	}
+	if hOut.rnkPrefCalls != left.rnkPrefCalls || hOut.rnkBareCalls != left.rnkBareCalls || hOut.msErr != left.msErr {
+		t.Errorf("H CodeRoleNotKept/CodeMaybeStored classification differed from %s", leftRole)
+	}
+	for name, hLong := range hOut.long500Errs {
+		if hLong != left.long500Errs[name] {
+			t.Errorf("H long 500 %s differs from %s", name, leftRole)
+		}
+	}
+	if hOut.long503Err != left.long503Err {
+		t.Errorf("H 64 KiB 503 re-read differs from %s", leftRole)
+	}
+	leftPRFields := parseSlogTextLine(left.prcloseWarnLine)
+	wantPRErr := strings.ReplaceAll(leftPRFields["error"], "envoy listener: PRCLSAA\rPRCLSBB", "envoy listener: "+r4NativeLoneCRWords)
+	if prCloseFields["error"] != wantPRErr {
+		t.Errorf("H prclose WARN error differs from exact projection of %s", leftRole)
+	}
+}
+
+func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHarness) {
+	for _, form := range r4NativeIdentifierForms("CLRID") {
+		t.Run(form.name, func(t *testing.T) { r4NativeClientRefusalLogConsumersForm(t, h, form) })
+	}
+}
+
+func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeIdentifierForm) {
+	leftTok, rightTok, badID := form.left, form.right, form.value
+	reasonL, reasonR := strings.Replace(form.left, "CLRID", "CLRRS", 1), strings.Replace(form.right, "CLRID", "CLRRS", 1)
+	reason := strings.ReplaceAll(form.value, "CLRID", "CLRRS")
+	rawReason := "envoy listener: " + reason
+	wantReason := rawReason
+	if r4NativeHoldsLoneCR(reason) {
+		wantReason = "envoy listener: " + r4NativeLoneCRWords
+	}
+
+	type d31Obs struct {
+		obs       r4Observation
+		logs      []string
+		reqLogs   map[string]r4OutputsRequestLog
+		native    r4NativeLogs
+		issueKey  string
+		messageID string
+		directID  string
+		commentID string
+	}
+
+	probe := func(t *testing.T, role string, input identifierRoleInput) d31Obs {
+		t.Helper()
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:  role + "-d31",
+			Input: input,
+			Rig:   h.Rig,
+		})
+		defer eph.stop(t)
+		mark := r4NativeLogMarkOf(eph.Stack)
+
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "D31 named consumers")
+		start := time.Now().UTC()
+		var allLogs []string
+		reqLogs := map[string]r4OutputsRequestLog{}
+		send := func(name string, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer, []string) {
+			ans, observed, lines, log := r4OutputsSendLogged(t, eph.Stack, req)
+			reqLogs[name] = log
+			return ans, observed, lines
+		}
+
+		eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.HasPrefix(r.URL.Path, "/v1/interests/") || strings.HasPrefix(r.URL.Path, "/v1/sessions") || strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": rawReason})
+				return true
+			}
+			return false
+		})
+		subAns, subObs, subLogs := send("subscribers", identifierBuiltRequest{
+			Method: http.MethodDelete, Path: "/api/v1/issues/" + issueKey + "/subscribers/r4-d31-sub",
+			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d31-sub-" + role),
+		})
+		if subAns.status != http.StatusServiceUnavailable {
+			t.Fatalf("%s subscribers ENVOY_UNAVAILABLE status=%d, want 503", role, subAns.status)
+		}
+		allLogs = append(allLogs, subLogs...)
+
+		bcastBody, _ := json.Marshal(map[string]any{
+			"body":        "d31 broadcast check",
+			"delivery":    "aside",
+			"session_ids": []string{"r4-d31-sub"},
+		})
+		bcastAns, bcastObs, bcastLogs := send("broadcasts", identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/broadcasts", Body: string(bcastBody),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d31-bcast-" + role),
+		})
+		if bcastAns.status != http.StatusServiceUnavailable {
+			t.Fatalf("%s broadcast registry outage status=%d, want 503", role, bcastAns.status)
+		}
+		allLogs = append(allLogs, bcastLogs...)
+
+		eph.ListenerProxy.SetIntercept(nil)
+		cleanSid := "r4-d31-target"
+		r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": []string{"aside"}})
+		r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", "r4-d31-handover-role", map[string]any{
+			"holder_session_id": cleanSid,
+			"claimed_at":        time.Now().UnixMilli(),
+		})
+
+		msgBody, _ := json.Marshal(map[string]any{"body": "d31 issue msg", "target": "session:" + cleanSid, "delivery": "aside"})
+		mAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d31-msg-" + role),
+		})
+		var msgOut struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(mAns.body, &msgOut)
+		if _, err := eph.Stack.Pool.Exec(context.Background(),
+			`UPDATE message_deliveries SET session_id = $1 WHERE message_id = $2`, badID, msgOut.ID); err != nil {
+			t.Fatalf("%s update message_deliveries.session_id: %v", role, err)
+		}
+
+		dmBody, _ := json.Marshal(map[string]any{"body": "d31 direct msg", "delivery": "aside"})
+		dmAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/agents/" + cleanSid + "/messages", Body: string(dmBody),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d31-dm-" + role),
+		})
+		if dmAns.status != http.StatusCreated {
+			t.Fatalf("%s create direct message status=%d", role, dmAns.status)
+		}
+		var dmOut struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(dmAns.body, &dmOut)
+
+		cmtBody, _ := json.Marshal(map[string]any{
+			"body":     "d31 comment handover",
+			"delivery": "aside",
+			"mentions": []map[string]any{{"target": "role:r4-d31-handover-role"}},
+		})
+		cAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d31-cmt-" + role),
+		})
+		if cAns.status != http.StatusCreated {
+			t.Fatalf("%s create handover comment status=%d", role, cAns.status)
+		}
+		var cOut struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(cAns.body, &cOut)
+		r4NativeWaitUntil(t, 10*time.Second, role+" handover comment mention settles taken", func() bool {
+			var st string
+			return eph.Stack.Pool.QueryRow(context.Background(),
+				`SELECT state FROM comment_deliveries WHERE comment_id = $1 AND attempt = 1`, cOut.ID).Scan(&st) == nil && (st == "sent" || st == "queued")
+		})
+
+		eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/successors") || strings.HasPrefix(r.URL.Path, "/v1/roles/r4-d31-handover-role") {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": rawReason})
+				return true
+			}
+			return false
+		})
+
+		repBody, _ := json.Marshal(map[string]any{
+			"actor":   map[string]string{"kind": "session", "id": "r4-d31-other-replier"},
+			"attempt": 1,
+			"body":    "reply hitting unavailable successors",
+		})
+		repUnavail, repUnavailObs, repUnavailLogs := send("reply_unavail", identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/messages/" + msgOut.ID + "/reply", Body: string(repBody),
+			Credential: credSharedAgent, UserAgent: h.nextUserAgent("d31-rep-unavail-" + role),
+		})
+		if repUnavail.status != http.StatusServiceUnavailable {
+			t.Fatalf("%s reply unavailable status=%d, want 503", role, repUnavail.status)
+		}
+		allLogs = append(allLogs, repUnavailLogs...)
+		absent := map[string]bool{}
+		// W predates three of these reads, so its answer there is an absence, not a baseline: the successor read of a direct conversation (internal/dispatch/api/messages.go readableThreadAs at 6cece6d2 answers THREAD_FORBIDDEN without threadReplacedSession), the comment-handover predecessor read (no commentDeliveryPredecessor at 6cece6d2), and read_pending (listenerwire.SessionSuccessors.ReadPending and its lookUpRoleHolderReply branch arrive after W).
+		expectUnavailable := func(name string, ans httpAnswer) {
+			if ans.status == http.StatusServiceUnavailable {
+				return
+			}
+			if role == "W" {
+				code, _ := r4NativeJSONErrorField(t, ans.body)
+				t.Logf("w-absent: r4/client-refusal-log/named-consumers/%s/%s W status=%d code=%q", form.name, name, ans.status, code)
+				absent[name] = true
+				return
+			}
+			t.Fatalf("%s %s status=%d, want 503", role, name, ans.status)
+		}
+
+		dmUnavail, dmUnavailObs, dmUnavailLogs := send("dm_unavail", identifierBuiltRequest{
+			Method: http.MethodGet, Path: "/api/v1/messages/" + dmOut.ID + "?session=r4-d31-other-reader",
+			Credential: credSharedAgent, UserAgent: h.nextUserAgent("d31-dm-unavail-" + role),
+		})
+		expectUnavailable("dm_unavail", dmUnavail)
+		allLogs = append(allLogs, dmUnavailLogs...)
+
+		cmtHandover, cmtHandoverObs, cmtHandoverLogs := send("cmt_handover", identifierBuiltRequest{
+			Method:     http.MethodGet,
+			Path:       "/api/v1/comments/" + cOut.ID + "?delivery_session=" + idRefBrokerSession + "&delivery_target=role:r4-d31-handover-role&delivery_attempt=1",
+			Credential: credBrokerPerson,
+			UserAgent:  h.nextUserAgent("d31-cmth-" + role),
+		})
+		expectUnavailable("cmt_handover", cmtHandover)
+		allLogs = append(allLogs, cmtHandoverLogs...)
+
+		eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/successors") {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"read_pending":true,"successors":[]}`)
+				return true
+			}
+			return false
+		})
+		repPend, repPendObs, repPendLogs := send("reply_pending", identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/messages/" + msgOut.ID + "/reply", Body: string(repBody),
+			Credential: credSharedAgent, UserAgent: h.nextUserAgent("d31-rep-pending-" + role),
+		})
+		expectUnavailable("reply_pending", repPend)
+		allLogs = append(allLogs, repPendLogs...)
+
+		dmPend, dmPendObs, dmPendLogs := send("dm_pending", identifierBuiltRequest{
+			Method: http.MethodGet, Path: "/api/v1/messages/" + dmOut.ID + "?session=r4-d31-other-reader",
+			Credential: credSharedAgent, UserAgent: h.nextUserAgent("d31-dm-pending-" + role),
+		})
+		expectUnavailable("dm_pending", dmPend)
+		allLogs = append(allLogs, dmPendLogs...)
+
+		eph.ListenerProxy.SetIntercept(nil)
+		answers := map[string]identifierObservedAnswer{
+			"subscribers":   subObs,
+			"broadcasts":    bcastObs,
+			"reply_unavail": repUnavailObs,
+			"dm_unavail":    dmUnavailObs,
+			"cmt_handover":  cmtHandoverObs,
+			"reply_pending": repPendObs,
+			"dm_pending":    dmPendObs,
+		}
+		for name := range absent {
+			delete(answers, name)
+			delete(reqLogs, name)
+		}
+		out := d31Obs{
+			obs: r4Observation{
+				Role:    role,
+				Answers: answers,
+				Window:  identifierTimeWindow{Start: start, End: time.Now().UTC()},
+			},
+			logs:      allLogs,
+			reqLogs:   reqLogs,
+			issueKey:  issueKey,
+			messageID: msgOut.ID,
+			directID:  dmOut.ID,
+			commentID: cOut.ID,
+		}
+		r4OutputsObserveRequestLogs(&out.obs, reqLogs)
+		out.native = mark.collect(t, nil,
+			r4NativeListenerLog(r4NativeLogSend, "target_session", cleanSid),
+			r4NativeListenerLog(r4NativeLogPublish, "topic", contracts.RoleTopicPrefix+"r4-d31-handover-role"))
+		return out
+	}
+
+	wOut := probe(t, "W", h.Inputs.Warning)
+	var bOut *d31Obs
+	if h.Inputs.Mode == idRefModeComplete {
+		b := probe(t, "B", h.Inputs.Base)
+		bOut = &b
+	}
+	hOut := probe(t, "H", h.Inputs.Head)
+
+	tokens := []identifierSideTokenPair{
+		{FieldID: "attempt_session", Left: leftTok, Right: rightTok},
+		{FieldID: "reason", Left: reasonL, Right: reasonR},
+	}
+	if r4NativeHoldsLoneCR(badID) {
+		for name, ans := range hOut.obs.Answers {
+			r4NativeAssertNoLeakOnH(t, "r4/client-refusal-log/"+name, ans.Body, ans.Header, nil, tokens, nil)
+		}
+		r4NativeAssertNoLeakOnH(t, "r4/client-refusal-log/logs", nil, nil, hOut.logs, tokens, nil)
+	}
+
+	separatePerm := func(ruleID string) identifierR4Permission {
+		return r4NativeExactStringPerm(ruleID, "$.error", func(bVal string) (string, error) {
+			if !strings.Contains(bVal, badID) || !strings.Contains(bVal, rawReason) {
+				return "", fmt.Errorf("B error did not contain both attemptSession and rawReason separately")
+			}
+			want := strings.ReplaceAll(bVal, badID, r4NativeLoneCRWords)
+			want = strings.ReplaceAll(want, url.PathEscape(badID), r4NativeLoneCRWords)
+			want = strings.ReplaceAll(want, rawReason, wantReason)
+			return want, nil
+		})
+	}
+	reasonOnlyPerm := func(ruleID string) identifierR4Permission {
+		return r4NativeExactStringPerm(ruleID, "$.error", func(bVal string) (string, error) {
+			if !strings.Contains(bVal, rawReason) {
+				return "", fmt.Errorf("B error did not contain rawReason")
+			}
+			return strings.ReplaceAll(bVal, rawReason, wantReason), nil
+		})
+	}
+	// pairIDs binds the caller resources l and r each made.
+	pairIDs := func(t *testing.T, l, r d31Obs) *identifierIDBinder {
+		t.Helper()
+		binder := newIdentifierIDBinder()
+		for _, pair := range []struct{ left, right, source string }{
+			{l.messageID, r.messageID, "messages.id"},
+			{l.directID, r.directID, "messages.id"},
+			{l.commentID, r.commentID, "comments.id"},
+			{l.issueKey, r.issueKey, "issues.key"},
+		} {
+			if err := binder.BindPair(pair.left, pair.right, pair.source); err != nil {
+				t.Fatalf("bind %s-to-%s D31 caller resource: %v", l.obs.Role, r.obs.Role, err)
+			}
+		}
+		return binder
+	}
+	// observedAs is r's observation of the reads w answered, which W's comparison is made on.
+	observedAs := func(r, w d31Obs) (r4Observation, map[string]r4OutputsRequestLog) {
+		obs := r.obs
+		obs.Answers = map[string]identifierObservedAnswer{}
+		logs := map[string]r4OutputsRequestLog{}
+		for name := range w.obs.Answers {
+			obs.Answers[name] = r.obs.Answers[name]
+			logs[name] = r.reqLogs[name]
+		}
+		obs.Logs = nil
+		r4OutputsObserveRequestLogs(&obs, logs)
+		return obs, logs
+	}
+	headPerms := map[string]identifierComparisonConfig{
+		"subscribers":   {R4Permissions: []identifierR4Permission{reasonOnlyPerm("D27")}},
+		"broadcasts":    {R4Permissions: []identifierR4Permission{reasonOnlyPerm("D27")}},
+		"cmt_handover":  {R4Permissions: []identifierR4Permission{reasonOnlyPerm("D31")}},
+		"reply_unavail": {R4Permissions: []identifierR4Permission{separatePerm("D31")}},
+		"dm_unavail":    {R4Permissions: []identifierR4Permission{reasonOnlyPerm("D31")}},
+		"reply_pending": {R4Permissions: []identifierR4Permission{r4NativePathEscapedSlotPerm("D31", "$.error", badID, r4NativeLoneCRWords)}},
+	}
+	caseID := "r4/client-refusal-log/named-consumers"
+	var bNative *r4NativeLogs
+	if bOut != nil {
+		bForW, bForWLogs := observedAs(*bOut, wOut)
+		wb := r4ComparisonConfig{IDBinder: pairIDs(t, wOut, *bOut)}
+		r4OutputsRequestLogConfig(&wb, wOut.reqLogs, bForWLogs, false)
+		if wRes := compareR4WToB(wOut.obs, bForW, wb); !wRes.Equal {
+			t.Errorf("%s/%s W-to-B complete comparison failed: %s", caseID, form.name, strings.Join(wRes.Differences, "; "))
+		}
+		bh := r4ComparisonConfig{IDBinder: pairIDs(t, *bOut, hOut), AnswerConfigs: headPerms}
+		r4OutputsRequestLogConfig(&bh, bOut.reqLogs, hOut.reqLogs, true)
+		r4NativeFormTriple(t, form, caseID, nil, &bOut.obs, hOut.obs, r4ComparisonConfig{}, bh)
+		r4OutputsLogControls(t, caseID+"/"+form.name, bOut.reqLogs, hOut.reqLogs, bh.IDBinder)
+		bNative = &bOut.native
+	} else {
+		// Production mode runs no B: the head's answers to the reads W answers are compared with
+		// W's, under the head's permissions, and each read W predates is compared with nothing.
+		hForW, hForWLogs := observedAs(hOut, wOut)
+		for name := range hOut.obs.Answers {
+			if _, ok := wOut.obs.Answers[name]; !ok {
+				r4NativeHeadUncompared(t, caseID+"/"+form.name+"/"+name, "W predates the read and production mode runs no B")
+			}
+		}
+		wh := r4ComparisonConfig{IDBinder: pairIDs(t, wOut, hOut), AnswerConfigs: headPerms}
+		r4OutputsRequestLogConfig(&wh, wOut.reqLogs, hForWLogs, true)
+		r4NativeFormTriple(t, form, caseID, &wOut.obs, nil, hForW, r4ComparisonConfig{}, wh)
+		r4OutputsLogControls(t, caseID+"/"+form.name, wOut.reqLogs, hForWLogs, wh.IDBinder)
+		for name, log := range hOut.reqLogs {
+			r4OutputsRequireRequestLog(t, "H "+caseID+"/"+form.name+"/"+name, log)
+		}
+	}
+	r4NativeLogCompare(t, caseID+"/"+form.name, &wOut.native, bNative, hOut.native, nil)
+}
+
+func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHarness) {
+	head := h.ensureHeadStack(t)
+	warn := r4NativeEnsureWarningStack(t, h)
+	var base *identifierRoleStack
+	if h.Inputs.Mode == idRefModeComplete {
+		base = h.ensureBaseStack(t)
+	}
+
+	type titleCase struct {
+		name      string
+		title     string
+		hasLoneCR bool
+	}
+	cases := []titleCase{
+		{name: "lone-cr", title: "RSTITAA\rRSTITBB", hasLoneCR: true},
+		{name: "mixed-cr-crlf", title: "RSMXAA\rRSMXMID\r\nRSMXBB", hasLoneCR: true},
+		{name: "ordinary", title: "RSORDAA-clean-RSORDBB", hasLoneCR: false},
+		{name: "lf", title: "RSLFAA\nRSLFBB", hasLoneCR: false},
+		{name: "crlf", title: "RSCLAA\r\nRSCLBB", hasLoneCR: false},
+		{name: "literal", title: `RSBSAA\rRSBSBB`, hasLoneCR: false},
+	}
+
+	type obs struct {
+		commentResolveErr string
+		commentReadErr    string
+		msgCreateErr      string
+		msgDeliveryErr    string
+		msgReadErr        string
+		receiptPayloadErr string
+		storedTitle       string
+		attempts          r4NativeAttemptSet
+		logs              r4OutputsSideLogs
+		native            r4NativeLogs
+	}
+
+	probe := func(t *testing.T, s *identifierRoleStack, issueKey string, tc titleCase) obs {
+		t.Helper()
+		mark := r4NativeLogMarkOf(s)
+		side := newR4OutputsSideLogs()
+		side.id("issues.key", issueKey)
+		sid := "r4-p05-re-" + tc.name
+		reg := r4NativeRegisterSession(t, s, sid, map[string]any{
+			"title":        tc.title,
+			"capabilities": []string{"aside"},
+		})
+		if reg.status != http.StatusOK {
+			t.Fatalf("%s register %s status=%d", s.Role, sid, reg.status)
+		}
+
+		start := time.Now().UTC()
+		sendsBefore := s.Probes.ListenerProxy.sendRequests.Load()
+		// Request steer on a session advertising only aside to hit api.resolveDeliveryTarget's does-not-advertise branch.
+		cmtBody, _ := json.Marshal(map[string]any{
+			"body":     "P05 resolve error comment @" + sid,
+			"delivery": "steer",
+			"mentions": []map[string]any{{"target": "session:" + sid}},
+		})
+		cAns, cObs, _, cLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-cmt-" + s.Role + "-" + tc.name),
+		})
+		if cAns.status != http.StatusCreated {
+			t.Fatalf("%s %s create comment status=%d", s.Role, tc.name, cAns.status)
+		}
+		var res obs
+		var cOut struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(cAns.body, &cOut)
+		var cPtr *string
+		if err := s.Pool.QueryRow(context.Background(),
+			`SELECT resolve_error FROM comment_deliveries WHERE comment_id = $1 ORDER BY attempt ASC LIMIT 1`, cOut.ID).Scan(&cPtr); err != nil || cPtr == nil || *cPtr == "" {
+			t.Fatalf("%s %s missing comment_deliveries.resolve_error: %v", s.Role, tc.name, err)
+		}
+		res.commentResolveErr = *cPtr
+
+		cReadAns, cReadObs, _, cReadLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
+			Method: http.MethodGet, Path: "/api/v1/comments/" + cOut.ID,
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-cmtrd-" + s.Role + "-" + tc.name),
+		})
+		var cRead struct {
+			Comment struct {
+				Deliveries []struct {
+					ResolveError *string `json:"resolve_error"`
+				} `json:"deliveries"`
+			} `json:"comment"`
+		}
+		if json.Unmarshal(cReadAns.body, &cRead) != nil || len(cRead.Comment.Deliveries) == 0 || cRead.Comment.Deliveries[0].ResolveError == nil || *cRead.Comment.Deliveries[0].ResolveError == "" {
+			t.Fatalf("%s %s GET comment missing comment.deliveries[0].resolve_error", s.Role, tc.name)
+		}
+		res.commentReadErr = *cRead.Comment.Deliveries[0].ResolveError
+
+		msgBody, _ := json.Marshal(map[string]any{
+			"body":     "P05 resolve error message",
+			"target":   "session:" + sid,
+			"delivery": "steer",
+		})
+		mAns, mObs, _, mLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-msg-" + s.Role + "-" + tc.name),
+		})
+		if mAns.status != http.StatusCreated {
+			t.Fatalf("%s %s create message status=%d", s.Role, tc.name, mAns.status)
+		}
+		var mOut struct {
+			ID         string `json:"id"`
+			Deliveries []struct {
+				Error *string `json:"error"`
+			} `json:"deliveries"`
+		}
+		_ = json.Unmarshal(mAns.body, &mOut)
+		if len(mOut.Deliveries) == 0 || mOut.Deliveries[0].Error == nil || *mOut.Deliveries[0].Error == "" {
+			t.Fatalf("%s %s POST message response missing deliveries[0].error", s.Role, tc.name)
+		}
+		res.msgCreateErr = *mOut.Deliveries[0].Error
+
+		var mPtr, rPtr *string
+		if err := s.Pool.QueryRow(context.Background(),
+			`SELECT error FROM message_deliveries WHERE message_id = $1 ORDER BY attempt ASC LIMIT 1`, mOut.ID).Scan(&mPtr); err != nil || mPtr == nil || *mPtr == "" {
+			t.Fatalf("%s %s missing message_deliveries.error: %v", s.Role, tc.name, err)
+		}
+		res.msgDeliveryErr = *mPtr
+
+		r4NativeWaitUntil(t, 10*time.Second, s.Role+" "+tc.name+" receipt payload.error", func() bool {
+			return s.Pool.QueryRow(context.Background(),
+				`SELECT payload->>'error' FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 ORDER BY id DESC LIMIT 1`,
+				mOut.ID).Scan(&rPtr) == nil && rPtr != nil && *rPtr != ""
+		})
+		res.receiptPayloadErr = *rPtr
+
+		mReadAns, mReadObs, _, mReadLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
+			Method: http.MethodGet, Path: "/api/v1/messages/" + mOut.ID,
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-msgrd-" + s.Role + "-" + tc.name),
+		})
+		var mRead struct {
+			Message struct {
+				Deliveries []struct {
+					Error *string `json:"error"`
+				} `json:"deliveries"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(mReadAns.body, &mRead) != nil || len(mRead.Message.Deliveries) == 0 || mRead.Message.Deliveries[0].Error == nil || *mRead.Message.Deliveries[0].Error == "" {
+			t.Fatalf("%s %s GET message missing message.deliveries[0].error", s.Role, tc.name)
+		}
+		res.msgReadErr = *mRead.Message.Deliveries[0].Error
+
+		regGet := r4NativeListenerCall(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/registry/"+sid), idRefListenerAPIToken, nil)
+		var info struct {
+			Title string `json:"title"`
+		}
+		_ = json.Unmarshal(regGet.body, &info)
+		res.storedTitle = info.Title
+		res.attempts = r4NativeCaptureAttemptSet(t, s, cOut.ID, mOut.ID, start, sendsBefore)
+		for name, observed := range map[string]identifierObservedAnswer{"comment_create": cObs, "comment_read": cReadObs, "message_create": mObs, "message_read": mReadObs} {
+			r4ObserveWindow(&res.attempts.obs, name, observed.RequestEffects)
+		}
+		side.logs["comment_create"], side.logs["comment_read"] = cLog, cReadLog
+		side.logs["message_create"], side.logs["message_read"] = mLog, mReadLog
+		side.id("comments.id", cOut.ID)
+		side.id("messages.id", mOut.ID)
+		res.logs = side
+		res.native = mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sid))
+		return res
+	}
+
+	hIssue := r4NativeCreateIssue(t, head, "P05 resolve error")
+	var bIssue, wIssue string
+	if base != nil {
+		bIssue = r4NativeCreateIssue(t, base, "P05 resolve error")
+	}
+	if warn != nil {
+		wIssue = r4NativeCreateIssue(t, warn, "P05 resolve error")
+	}
+	// A comment writes its author's person graph node where the stack holds none yet, and only the
+	// earlier cases on a shared role stack decide whether it does; one comment as that person on
+	// each side before the first window leaves every window finding the node.
+	for _, seed := range []struct {
+		s     *identifierRoleStack
+		issue string
+	}{{warn, wIssue}, {base, bIssue}, {head, hIssue}} {
+		if seed.s == nil {
+			continue
+		}
+		body, _ := json.Marshal(map[string]any{"body": "P05 resolve error person seed"})
+		ans, _, _ := seed.s.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + seed.issue + "/comments", Body: string(body),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-person-seed-" + seed.s.Role),
+		})
+		if ans.status != http.StatusCreated {
+			t.Fatalf("%s seed the person's comment: status=%d", seed.s.Role, ans.status)
+		}
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wObs := probe(t, warn, wIssue, tc)
+			// The head is compared with B, or in production mode, which runs no B, with W.
+			var bObs *obs
+			left, leftRole := wObs, "W"
+			if base != nil {
+				bo := probe(t, base, bIssue, tc)
+				bObs, left, leftRole = &bo, bo, "B"
+			}
+			hObs := probe(t, head, hIssue, tc)
+			caseID := "r4/delivery-title/resolve-error/" + tc.name
+			var bAttempts *r4NativeAttemptSet
+			var bLogs r4OutputsSideLogs
+			var bNative *r4NativeLogs
+			if bObs != nil {
+				bAttempts, bLogs, bNative = &bObs.attempts, bObs.logs, &bObs.native
+			} else {
+				for name, log := range hObs.logs.logs {
+					r4OutputsRequireRequestLog(t, "H "+caseID+"/"+name, log)
+				}
+			}
+			r4OutputsCompareAttemptSetsLogged(t, caseID, &wObs.attempts, bAttempts, hObs.attempts, wObs.logs, bLogs, hObs.logs, "D28", tc.title, r4TransformLoneCRToLF)
+			r4NativeLogCompare(t, caseID, &wObs.native, bNative, hObs.native, nil)
+			if hObs.storedTitle != tc.title {
+				t.Errorf("H %s: listener session title was mutated", tc.name)
+			}
+			if tc.hasLoneCR {
+				wantTitle := r4NativeLoneCRLineFeeds(tc.title)
+				for label, got := range map[string]string{
+					"comment_deliveries.resolve_error": hObs.commentResolveErr,
+					"comment-read.resolve_error":       hObs.commentReadErr,
+					"message-create.delivery.error":    hObs.msgCreateErr,
+					"message_deliveries.error":         hObs.msgDeliveryErr,
+					"message-read.delivery.error":      hObs.msgReadErr,
+					"receipt.payload.error":            hObs.receiptPayloadErr,
+				} {
+					if r4NativeHoldsLoneCR(got) || !strings.Contains(got, wantTitle) {
+						t.Errorf("H %s %s: did not convert lone CR to LF in title component", tc.name, label)
+					}
+				}
+				for label, pair := range map[string][2]string{
+					"comment_deliveries.resolve_error": {left.commentResolveErr, hObs.commentResolveErr},
+					"comment-read.resolve_error":       {left.commentReadErr, hObs.commentReadErr},
+					"message-create.delivery.error":    {left.msgCreateErr, hObs.msgCreateErr},
+					"message_deliveries.error":         {left.msgDeliveryErr, hObs.msgDeliveryErr},
+					"message-read.delivery.error":      {left.msgReadErr, hObs.msgReadErr},
+					"receipt.payload.error":            {left.receiptPayloadErr, hObs.receiptPayloadErr},
+				} {
+					if r4NativeLoneCRLineFeeds(pair[0]) != pair[1] {
+						t.Errorf("H %s %s differs from exact lone-CR-to-LF transform of %s", tc.name, label, leftRole)
+					}
+				}
+			} else if hObs.commentResolveErr != left.commentResolveErr ||
+				hObs.commentReadErr != left.commentReadErr ||
+				hObs.msgCreateErr != left.msgCreateErr ||
+				hObs.msgDeliveryErr != left.msgDeliveryErr ||
+				hObs.msgReadErr != left.msgReadErr ||
+				hObs.receiptPayloadErr != left.receiptPayloadErr {
+				t.Errorf("H %s control changed non-lone-CR does-not-advertise error relative to %s", tc.name, leftRole)
+			}
+		})
+	}
+
+	t.Run("lone-cr-session-id-whole-identifier", func(t *testing.T) {
+		const (
+			sidL  = "D28SIDAA"
+			sidR  = "D28SIDBB"
+			badID = sidL + "\r" + sidR
+			title = "D28TITAA\rD28TITBB"
+		)
+		// The session id is the protected identifier; H shows the title beside it with its lone CR
+		// turned to LF, so the title's tokens are no leak.
+		h.Rig.protectTokens(identifierSideTokenPair{FieldID: "session_id", Left: sidL, Right: sidR})
+		type driven struct {
+			err      string
+			attempts r4NativeAttemptSet
+			logs     r4OutputsSideLogs
+			native   r4NativeLogs
+		}
+		driveSess := func(t *testing.T, role string, input identifierRoleInput) driven {
+			t.Helper()
+			eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+				Role:  role + "-d28-sid",
+				Input: input,
+				Rig:   h.Rig,
+			})
+			defer eph.stop(t)
+			mark := r4NativeLogMarkOf(eph.Stack)
+			issueKey := r4NativeCreateIssue(t, eph.Stack, "D28 lone-CR sid")
+			cleanSid := "r4-d28-seed-clean"
+			r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": []string{"aside"}})
+			mb, _ := json.Marshal(map[string]any{"body": "D28 seed", "target": "session:" + cleanSid, "delivery": "aside"})
+			ma, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(mb),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d28-sid-seed-" + role),
+			})
+			var mOut struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(ma.body, &mOut)
+			start := time.Now().UTC()
+			sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
+			eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"session_id":   badID,
+						"title":        title,
+						"state":        "live",
+						"capabilities": []string{"aside"},
+					})
+					return true
+				}
+				return false
+			})
+			defer eph.ListenerProxy.SetIntercept(nil)
+
+			rb, _ := json.Marshal(map[string]any{"delivery": "steer"})
+			ra, raObs, _, raLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v1/messages/" + mOut.ID + "/deliveries", Body: string(rb),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d28-sid-retry-" + role),
+			})
+			if ra.status != http.StatusCreated {
+				t.Fatalf("%s retry lone-CR sid message status=%d", role, ra.status)
+			}
+			var rOut struct {
+				Error *string `json:"error"`
+			}
+			_ = json.Unmarshal(ra.body, &rOut)
+			if rOut.Error == nil || *rOut.Error == "" {
+				t.Fatalf("%s retry lone-CR sid message missing error", role)
+			}
+			side := newR4OutputsSideLogs()
+			side.logs["retry"] = raLog
+			side.id("messages.id", mOut.ID)
+			attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
+			r4ObserveWindow(&attempts.obs, "retry", raObs.RequestEffects)
+			return driven{
+				err: *rOut.Error, attempts: attempts, logs: side,
+				native: mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", cleanSid, badID)),
+			}
+		}
+
+		wOut := driveSess(t, "W", h.Inputs.Warning)
+		// The head is held to B, or in production mode, which runs no B, to W.
+		var bOut *driven
+		left, leftRole := wOut, "W"
+		if h.Inputs.Mode == idRefModeComplete {
+			b := driveSess(t, "B", h.Inputs.Base)
+			bOut, left, leftRole = &b, b, "B"
+		}
+		hOut := driveSess(t, "H", h.Inputs.Head)
+		hErr, hAttempts := hOut.err, hOut.attempts
+		if !strings.Contains(hErr, r4NativeLoneCRWords) || strings.Contains(hErr, sidL) || strings.Contains(hErr, sidR) {
+			t.Errorf("H D28 lone-CR session ID did not keep whole-identifier protection")
+		}
+		if !strings.Contains(hErr, r4NativeLoneCRLineFeeds(title)) || r4NativeHoldsLoneCR(hErr) {
+			t.Errorf("H D28 title beside lone-CR session ID did not convert to LF")
+		}
+		want := strings.ReplaceAll(left.err, badID, r4NativeLoneCRWords)
+		want = strings.ReplaceAll(want, title, r4NativeLoneCRLineFeeds(title))
+		if hErr != want {
+			t.Errorf("H D28 lone-CR session ID + title error differs from expected transform of %s", leftRole)
+		}
+		if !strings.Contains(left.err, badID) {
+			t.Errorf("%s D28 baseline did not name the listener's different stored session ID", leftRole)
+		}
+		composed := func(bVal string) string {
+			return strings.ReplaceAll(strings.ReplaceAll(bVal, badID, r4NativeLoneCRWords), title, r4NativeLoneCRLineFeeds(title))
+		}
+		bh := r4NativeAttemptComparison(t, left.attempts, hAttempts, "", "", "")
+		for table, rows := range left.attempts.obs.Tables {
+			for _, row := range rows {
+				for _, field := range []string{"error", "resolve_error", "payload.error", "payload.title"} {
+					values, name := row.Columns, field
+					if suffix, nested := strings.CutPrefix(field, "payload."); nested {
+						values, _ = row.Columns["payload"].(map[string]any)
+						name = suffix
+					}
+					value, ok := values[name].(string)
+					if !ok || composed(value) == value {
+						continue
+					}
+					bh.TablePermissions = append(bh.TablePermissions, r4TablePermission{
+						RuleID:   "D28",
+						Location: r4TableLocation(table, row.Key, field),
+						Check: func(left, right any) error {
+							ls, lok := left.(string)
+							rs, rok := right.(string)
+							if !lok || !rok {
+								return fmt.Errorf("expected string values, got left=%T right=%T", left, right)
+							}
+							if rs == ls {
+								return fmt.Errorf("H equals B without session-ID and title protection (sha=%s)", sha256HexString(rs)[:16])
+							}
+							if want := composed(ls); rs != want {
+								return fmt.Errorf("H differs from B with session ID whole-replaced and title lone CR converted (h_sha=%s want_sha=%s)", sha256HexString(rs)[:16], sha256HexString(want)[:16])
+							}
+							return nil
+						},
+					})
+				}
+			}
+		}
+		r4OutputsSideConfig(t, &bh, left.logs, hOut.logs, true)
+		wObs := r4OutputsWithLogs(wOut.attempts.obs, wOut.logs)
+		var wb r4ComparisonConfig
+		var bObs *r4Observation
+		var bNative *r4NativeLogs
+		if bOut != nil {
+			wb = r4NativeAttemptComparison(t, wOut.attempts, bOut.attempts, "", "", "")
+			r4WindowInterestReads(&wb, wOut.attempts.obs)
+			r4OutputsSideConfig(t, &wb, wOut.logs, bOut.logs, false)
+			o := r4OutputsWithLogs(bOut.attempts.obs, bOut.logs)
+			bObs, bNative = &o, &bOut.native
+		} else {
+			r4OutputsRequireRequestLog(t, "H r4/delivery-title/resolve-error/lone-cr-session-id/retry", hOut.logs.logs["retry"])
+		}
+		caseID := "r4/delivery-title/resolve-error/lone-cr-session-id/attempts"
+		r4NativeAssertCompareTriple(t, caseID, &wObs, bObs, r4OutputsWithLogs(hAttempts.obs, hOut.logs), wb, bh)
+		r4OutputsLogControls(t, caseID, left.logs.logs, hOut.logs.logs, bh.IDBinder)
+		r4NativeLogCompare(t, "r4/delivery-title/resolve-error/lone-cr-session-id", &wOut.native, bNative, hOut.native, nil)
+	})
+}
+
+func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusalsHarness) {
+	head := h.ensureHeadStack(t)
+	warn := r4NativeEnsureWarningStack(t, h)
+	var base *identifierRoleStack
+	if h.Inputs.Mode == idRefModeComplete {
+		base = h.ensureBaseStack(t)
+	}
+
+	type receiptCase struct {
+		name      string
+		title     string
+		hasLoneCR bool
+	}
+	cases := []receiptCase{
+		{name: "lone-cr", title: "RCPTITAA\rRCPTITBB", hasLoneCR: true},
+		{name: "mixed-cr-crlf", title: "RCPMXAA\rRCPMXMID\r\nRCPMXBB", hasLoneCR: true},
+		{name: "ordinary", title: "RCPORDAA-clean-RCPORDBB", hasLoneCR: false},
+		{name: "lf", title: "RCPLFAA\nRCPLFBB", hasLoneCR: false},
+		{name: "crlf", title: "RCPCLAA\r\nRCPCLBB", hasLoneCR: false},
+		{name: "literal", title: `RCPBSAA\rRCPBSBB`, hasLoneCR: false},
+	}
+
+	type receiptPayload struct {
+		Title     string  `json:"title"`
+		SessionID string  `json:"session_id"`
+		Target    string  `json:"target"`
+		State     string  `json:"state"`
+		Duplicate bool    `json:"duplicate"`
+		Attempt   int     `json:"attempt"`
+		Error     *string `json:"error"`
+	}
+	type receiptObs struct {
+		normal           receiptPayload
+		immFail          receiptPayload
+		stranded         receiptPayload
+		answered         receiptPayload
+		normalAttempts   r4NativeAttemptSet
+		immFailAttempts  r4NativeAttemptSet
+		strandedAttempts r4NativeAttemptSet
+		answeredAttempts r4NativeAttemptSet
+		normalLogs       r4OutputsSideLogs
+		immFailLogs      r4OutputsSideLogs
+		strandedLogs     r4OutputsSideLogs
+		answeredLogs     r4OutputsSideLogs
+		native           r4NativeLogs
+		answeredNative   r4NativeLogs
+	}
+
+	// readAttemptReceipt is the first message.delivery receipt of msgID's attempt past event after,
+	// and its event id.
+	readAttemptReceipt := func(t *testing.T, s *identifierRoleStack, msgID string, attempt int, after int64) (receiptPayload, int64) {
+		t.Helper()
+		var raw []byte
+		var id int64
+		r4NativeWaitUntil(t, 10*time.Second, s.Role+" message.delivery receipt for "+msgID, func() bool {
+			err := s.Pool.QueryRow(context.Background(),
+				`SELECT id, payload::text FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 AND (payload->>'attempt')::int = $2 AND id > $3 ORDER BY id ASC LIMIT 1`,
+				msgID, attempt, after).Scan(&id, &raw)
+			return err == nil && len(raw) > 0
+		})
+		var p receiptPayload
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatalf("%s decode receipt payload: %v", s.Role, err)
+		}
+		return p, id
+	}
+
+	probe := func(t *testing.T, s *identifierRoleStack, issueKey string, tc receiptCase) receiptObs {
+		t.Helper()
+		mark := r4NativeLogMarkOf(s)
+		sides := [3]r4OutputsSideLogs{newR4OutputsSideLogs(), newR4OutputsSideLogs(), newR4OutputsSideLogs()}
+		for _, side := range sides {
+			side.id("issues.key", issueKey)
+		}
+		sid := "r4-p05-rcp-" + tc.name
+		reg := r4NativeRegisterSession(t, s, sid, map[string]any{
+			"title":        tc.title,
+			"capabilities": []string{"aside"},
+		})
+		if reg.status != http.StatusOK {
+			t.Fatalf("%s register %s status=%d", s.Role, sid, reg.status)
+		}
+		normalStart := time.Now().UTC()
+		normalSends := s.Probes.ListenerProxy.sendRequests.Load()
+		okBody, _ := json.Marshal(map[string]any{"body": "normal delivery " + tc.name, "target": "session:" + sid, "delivery": "aside"})
+		okAns, okObs, _, okLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(okBody),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-ok-" + s.Role + "-" + tc.name),
+		})
+		if okAns.status != http.StatusCreated {
+			t.Fatalf("%s %s create normal message status=%d", s.Role, tc.name, okAns.status)
+		}
+		var okOut struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(okAns.body, &okOut)
+		sides[0].logs["create"] = okLog
+		sides[0].id("messages.id", okOut.ID)
+		normal, _ := readAttemptReceipt(t, s, okOut.ID, 1, 0)
+		normalAttempts := r4NativeCaptureAttemptSet(t, s, "", okOut.ID, normalStart, normalSends)
+		r4ObserveWindow(&normalAttempts.obs, "create", okObs.RequestEffects)
+
+		failStart := time.Now().UTC()
+		failSends := s.Probes.ListenerProxy.sendRequests.Load()
+		failBody, _ := json.Marshal(map[string]any{"body": "immediate failure " + tc.name, "target": "session:" + sid, "delivery": "steer"})
+		failAns, failObs, _, failLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(failBody),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-fail-" + s.Role + "-" + tc.name),
+		})
+		if failAns.status != http.StatusCreated {
+			t.Fatalf("%s %s create immediate-failure message status=%d", s.Role, tc.name, failAns.status)
+		}
+		var failOut struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(failAns.body, &failOut)
+		sides[1].logs["create"] = failLog
+		sides[1].id("messages.id", failOut.ID)
+		immFail, _ := readAttemptReceipt(t, s, failOut.ID, 1, 0)
+		immFailAttempts := r4NativeCaptureAttemptSet(t, s, "", failOut.ID, failStart, failSends)
+		r4ObserveWindow(&immFailAttempts.obs, "create", failObs.RequestEffects)
+
+		// Stage a stranded attempt with a different mode so retry supersedes it via recordPendingMessageDelivery.
+		strandBody, _ := json.Marshal(map[string]any{"body": "stranded delivery " + tc.name, "target": "session:" + sid, "delivery": "aside"})
+		strandAns, strandObs, _, strandLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(strandBody),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-str-" + s.Role + "-" + tc.name),
+		})
+		if strandAns.status != http.StatusCreated {
+			t.Fatalf("%s %s create stranded message status=%d", s.Role, tc.name, strandAns.status)
+		}
+		var strandOut struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(strandAns.body, &strandOut)
+		sides[2].logs["create"] = strandLog
+		sides[2].id("messages.id", strandOut.ID)
+		// The first send's receipt stays, since deleting an event behind the keyword fill's cursor
+		// makes the fill start its pass over; the retry's receipts are read and captured past it.
+		_, firstReceipt := readAttemptReceipt(t, s, strandOut.ID, 1, 0)
+		if _, err := s.Pool.Exec(context.Background(), `
+			UPDATE message_deliveries
+			SET state = 'pending', delivery = 'btw', error = NULL, envelope_id = NULL, claimed_at = now() - interval '5 minutes'
+			WHERE message_id = $1 AND attempt = 1
+		`, strandOut.ID); err != nil {
+			t.Fatalf("%s stage stranded attempt: %v", s.Role, err)
+		}
+		strandStart := time.Now().UTC()
+		strandSends := s.Probes.ListenerProxy.sendRequests.Load()
+		retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
+		retryAns, retryObs, _, retryLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/messages/" + strandOut.ID + "/deliveries", Body: string(retryBody),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-retry-" + s.Role + "-" + tc.name),
+		})
+		if retryAns.status != http.StatusCreated {
+			t.Fatalf("%s %s retry stranded message status=%d", s.Role, tc.name, retryAns.status)
+		}
+		sides[2].logs["retry"] = retryLog
+		stranded, _ := readAttemptReceipt(t, s, strandOut.ID, 1, firstReceipt)
+		strandedAttempts := r4NativeCaptureAttemptSetPast(t, s, "", strandOut.ID, strandStart, strandSends, firstReceipt)
+		r4ObserveWindow(&strandedAttempts.obs, "create", strandObs.RequestEffects)
+		r4ObserveWindow(&strandedAttempts.obs, "retry", retryObs.RequestEffects)
+
+		return receiptObs{
+			normal:           normal,
+			immFail:          immFail,
+			stranded:         stranded,
+			normalAttempts:   normalAttempts,
+			immFailAttempts:  immFailAttempts,
+			strandedAttempts: strandedAttempts,
+			normalLogs:       sides[0],
+			immFailLogs:      sides[1],
+			strandedLogs:     sides[2],
+			native:           mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sid)),
+		}
+	}
+
+	type answeredObs struct {
+		payload  receiptPayload
+		attempts r4NativeAttemptSet
+		logs     r4OutputsSideLogs
+		native   r4NativeLogs
+	}
+	probeAnswered := func(t *testing.T, role string, input identifierRoleInput, tc receiptCase) answeredObs {
+		t.Helper()
+		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+			Role:  role + "-p05-ans-" + tc.name,
+			Input: input,
+			Rig:   h.Rig,
+		})
+		defer eph.stop(t)
+		mark := r4NativeLogMarkOf(eph.Stack)
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "P05 answered "+tc.name)
+		sid := "r4-p05-ans-" + tc.name
+		if reg := r4NativeRegisterSession(t, eph.Stack, sid, map[string]any{
+			"title":        tc.title,
+			"capabilities": []string{"aside"},
+		}); reg.status != http.StatusOK {
+			t.Fatalf("%s register %s status=%d", role, sid, reg.status)
+		}
+		start := time.Now().UTC()
+		sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
+		arrived := make(chan struct{}, 1)
+		release := make(chan struct{})
+		eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+				select {
+				case arrived <- struct{}{}:
+				default:
+				}
+				<-release
+			}
+			return false
+		})
+		type sent struct {
+			ans   httpAnswer
+			win   identifierTimeWindow
+			lines []string
+		}
+		msgDone := make(chan sent, 1)
+		body, _ := json.Marshal(map[string]any{"body": "answered race " + tc.name, "target": "session:" + sid, "delivery": "aside"})
+		msgReq := identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(body),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-ans-msg-" + role + "-" + tc.name),
+		}
+		// The create is held at its send on another goroutine; its window opens and closes here.
+		msgWindow := beginR4Window(t, eph.Stack.Pool, role+" answered settlement message")
+		go func() {
+			ans, win, lines := eph.Stack.sendBuilt(t, msgReq)
+			msgDone <- sent{ans: ans, win: win, lines: lines}
+		}()
+		select {
+		case <-arrived:
+		case <-time.After(10 * time.Second):
+			close(release)
+			t.Fatalf("%s answered-settlement send never reached proxy", role)
+		}
+		var msgID string
+		r4NativeWaitUntil(t, 5*time.Second, role+" pending message row for answered settlement", func() bool {
+			err := eph.Stack.Pool.QueryRow(context.Background(),
+				`SELECT message_id FROM message_deliveries WHERE session_id = $1 AND state = 'pending' ORDER BY created_at DESC LIMIT 1`,
+				sid).Scan(&msgID)
+			return err == nil && msgID != ""
+		})
+		repBody, _ := json.Marshal(map[string]any{
+			"actor":   map[string]string{"kind": "session", "id": sid},
+			"attempt": 1,
+			"body":    "session reply before send settled",
+		})
+		repAns, repObs, _, repLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/messages/" + msgID + "/reply", Body: string(repBody),
+			Credential: credSharedAgent, UserAgent: h.nextUserAgent("p05-ans-rep-" + role + "-" + tc.name),
+		})
+		if repAns.status < 200 || repAns.status >= 300 {
+			close(release)
+			t.Fatalf("%s answered-settlement reply status=%d", role, repAns.status)
+		}
+		eph.ListenerProxy.SetIntercept(nil)
+		close(release)
+		msg := <-msgDone
+		msgEffects := msgWindow.end(t)
+		side := newR4OutputsSideLogs()
+		side.id("issues.key", issueKey)
+		side.id("messages.id", msgID)
+		side.logs["create"] = r4OutputsRequestLogOf(t, role, msgReq, msg.ans, msg.win, msg.lines)
+		side.logs["reply"] = repLog
+		attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", msgID, start, sendsBefore)
+		r4ObserveWindow(&attempts.obs, "create", msgEffects)
+		r4ObserveWindow(&attempts.obs, "reply", repObs.RequestEffects)
+		payload, _ := readAttemptReceipt(t, eph.Stack, msgID, 1, 0)
+		return answeredObs{
+			payload: payload, attempts: attempts,
+			logs: side, native: mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sid)),
+		}
+	}
+
+	hIssue := r4NativeCreateIssue(t, head, "P05 receipt")
+	var bIssue, wIssue string
+	if base != nil {
+		bIssue = r4NativeCreateIssue(t, base, "P05 receipt")
+	}
+	if warn != nil {
+		wIssue = r4NativeCreateIssue(t, warn, "P05 receipt")
+	}
+
+	compareReceiptNonTitle := func(t *testing.T, label, leftRole string, bP, hP receiptPayload) {
+		t.Helper()
+		if hP.SessionID != bP.SessionID || hP.Target != bP.Target || hP.State != bP.State || hP.Duplicate != bP.Duplicate || hP.Attempt != bP.Attempt {
+			t.Errorf("H receipt %s non-title fields changed vs %s (%s={%s,%s,%s,%v,%d} H={%s,%s,%s,%v,%d})",
+				label, leftRole, leftRole, bP.SessionID, bP.Target, bP.State, bP.Duplicate, bP.Attempt,
+				hP.SessionID, hP.Target, hP.State, hP.Duplicate, hP.Attempt)
+		}
+	}
+
+	answered := func(t *testing.T, role string, input identifierRoleInput, tc receiptCase, into *receiptObs) {
+		t.Helper()
+		out := probeAnswered(t, role, input, tc)
+		into.answered, into.answeredAttempts, into.answeredLogs, into.answeredNative = out.payload, out.attempts, out.logs, out.native
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withAnswered := tc.hasLoneCR || tc.name == "ordinary"
+			wObs := probe(t, warn, wIssue, tc)
+			if withAnswered {
+				answered(t, "W", h.Inputs.Warning, tc, &wObs)
+			}
+			// The head is compared with B, or in production mode, which runs no B, with W.
+			var bObs *receiptObs
+			left, leftRole := wObs, "W"
+			if base != nil {
+				bo := probe(t, base, bIssue, tc)
+				if withAnswered {
+					answered(t, "B", h.Inputs.Base, tc, &bo)
+				}
+				bObs, left, leftRole = &bo, bo, "B"
+			}
+			hObs := probe(t, head, hIssue, tc)
+			if withAnswered {
+				answered(t, "H", h.Inputs.Head, tc, &hObs)
+			}
+			caseID := "r4/delivery-title/receipt/" + tc.name
+			var bNorm, bFail, bStrand, bAns *r4NativeAttemptSet
+			var bNative, bAnsNative *r4NativeLogs
+			var bLogs receiptObs
+			if bObs != nil {
+				bNorm, bFail, bStrand, bAns = &bObs.normalAttempts, &bObs.immFailAttempts, &bObs.strandedAttempts, &bObs.answeredAttempts
+				bNative, bAnsNative = &bObs.native, &bObs.answeredNative
+				bLogs = *bObs
+			} else {
+				for producer, side := range map[string]r4OutputsSideLogs{"normal": hObs.normalLogs, "immediate-failure": hObs.immFailLogs, "stranded": hObs.strandedLogs, "answered": hObs.answeredLogs} {
+					for name, log := range side.logs {
+						r4OutputsRequireRequestLog(t, "H "+caseID+"/"+producer+"/"+name, log)
+					}
+				}
+			}
+			r4OutputsCompareAttemptSetsLogged(t, caseID+"/normal", &wObs.normalAttempts, bNorm, hObs.normalAttempts, wObs.normalLogs, bLogs.normalLogs, hObs.normalLogs, "D28", tc.title, r4TransformLoneCRToLF)
+			r4OutputsCompareAttemptSetsLogged(t, caseID+"/immediate-failure", &wObs.immFailAttempts, bFail, hObs.immFailAttempts, wObs.immFailLogs, bLogs.immFailLogs, hObs.immFailLogs, "D28", tc.title, r4TransformLoneCRToLF)
+			r4OutputsCompareAttemptSetsLogged(t, caseID+"/stranded", &wObs.strandedAttempts, bStrand, hObs.strandedAttempts, wObs.strandedLogs, bLogs.strandedLogs, hObs.strandedLogs, "D28", tc.title, r4TransformLoneCRToLF)
+			r4NativeLogCompare(t, caseID, &wObs.native, bNative, hObs.native, nil)
+			if withAnswered {
+				r4OutputsCompareAttemptSetsLogged(t, caseID+"/answered", &wObs.answeredAttempts, bAns, hObs.answeredAttempts, wObs.answeredLogs, bLogs.answeredLogs, hObs.answeredLogs, "D28", tc.title, r4TransformLoneCRToLF)
+				r4NativeLogCompare(t, caseID+"/answered", &wObs.answeredNative, bAnsNative, hObs.answeredNative, nil)
+			}
+			wantTitle := tc.title
+			if tc.hasLoneCR {
+				wantTitle = r4NativeLoneCRLineFeeds(tc.title)
+			}
+			pairs := map[string][2]receiptPayload{
+				"normal":            {left.normal, hObs.normal},
+				"immediate-failure": {left.immFail, hObs.immFail},
+				"stranded":          {left.stranded, hObs.stranded},
+			}
+			if withAnswered {
+				pairs["answered"] = [2]receiptPayload{left.answered, hObs.answered}
+			}
+			for label, pair := range pairs {
+				bP, hP := pair[0], pair[1]
+				if hP.Title != wantTitle {
+					t.Errorf("H %s receipt %s payload.title mismatch (has_lone_cr=%v got_sha=%s want_sha=%s)",
+						tc.name, label, tc.hasLoneCR, sha256HexString(hP.Title)[:12], sha256HexString(wantTitle)[:12])
+				}
+				compareReceiptNonTitle(t, tc.name+"/"+label, leftRole, bP, hP)
+				if !tc.hasLoneCR && hP.Title != bP.Title {
+					t.Errorf("H %s control changed non-lone-CR receipt %s payload.title relative to %s", tc.name, label, leftRole)
+				}
+				if label == "immediate-failure" {
+					if hP.Error == nil || *hP.Error == "" || bP.Error == nil || *bP.Error == "" {
+						t.Errorf("H %s immediate-failure receipt missing payload.error", tc.name)
+					} else if tc.hasLoneCR && r4NativeLoneCRLineFeeds(*bP.Error) != *hP.Error {
+						t.Errorf("H %s immediate-failure receipt payload.error differs from exact LF transform of %s", tc.name, leftRole)
+					} else if !tc.hasLoneCR && *bP.Error != *hP.Error {
+						t.Errorf("H %s control immediate-failure receipt payload.error changed relative to %s", tc.name, leftRole)
+					}
+				}
+			}
+		})
+	}
+}

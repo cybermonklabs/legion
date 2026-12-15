@@ -1,0 +1,54 @@
+{
+  "body": {
+    "file": "replayed-refusal-T4-r1-session-lone-cr.body",
+    "sha256": "9fe55b5ad895d5c75c1803e34f19e2ac884d1d25480215e809d714cde6f29ca5"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "BROADCAST_EMPTY",
+  "fixture": "replayed-refusal-T4-r1-session-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "replayed-refusal-T4-r1-session-lone-cr.headers",
+    "sha256": "0e6b1fb74eddb20a3c3071fe5f73dc648dcdc00cca1eb23515714b4cad229e08"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "listener": "the in-test registry stand-in answers 404 for the session",
+  "pair": "stored-refusal-T4-r1-session-lone-cr",
+  "request": {
+    "bytes": 90,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T4-r1-session-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/broadcasts",
+    "sha256": "e5705be1584279fd4d82761de3d760f6bce4f865dba964dcf70e7288d49cf9ef",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/broadcasts",
+  "seconds": 0.043957979,
+  "shape": {
+    "code": "BROADCAST_EMPTY",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "an exclusion's name: the trimmed request session id, which no listener record names",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t4-15-149d5c012d92"
+  },
+  "template": "T4",
+  "variant": "r1-session-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

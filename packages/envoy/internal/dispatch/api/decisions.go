@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The server's half of the Decisions view: the Decisions read, Keep, and each person's last read
@@ -333,7 +334,7 @@ func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model
 		return model.DecisionKeep{}, model.Event{}, err
 	}
 	if !found {
-		return model.DecisionKeep{}, model.Event{}, errorf(apicode.BlockNotFound, "no decision %q in %s", decision.BlockID, document.Name)
+		return model.DecisionKeep{}, model.Event{}, errorf(apicode.BlockNotFound, "no decision %q in %s", decision.BlockID, lonecr.Diagnostic(document.Name))
 	}
 	if heading.TextSHA256 != decision.TextSHA256 {
 		return model.DecisionKeep{}, model.Event{}, errorf(apicode.DecisionChanged,
@@ -396,7 +397,7 @@ func (s *server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 		return model.DecisionKeep{}, model.Event{}, err
 	}
 	if !found || current.Replaced {
-		return model.DecisionKeep{}, model.Event{}, errorf(apicode.BlockNotFound, "no decision %q in %s", decision.BlockID, document.Name)
+		return model.DecisionKeep{}, model.Event{}, errorf(apicode.BlockNotFound, "no decision %q in %s", decision.BlockID, lonecr.Diagnostic(document.Name))
 	}
 	if current.TextSHA256 != decision.TextSHA256 {
 		return model.DecisionKeep{}, model.Event{}, errorf(apicode.DecisionChanged,
@@ -469,7 +470,7 @@ func (s *server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 // and any other block, is the block the path names that holds no decision, 404 BLOCK_NOT_FOUND
 // under /api/v2, which /api/v1 names TARGET_NOT_FOUND (dispatch://INFRA-4071/spec R7).
 func (s *server) keptDecision(ctx context.Context, who model.Actor, document model.Artifact, blockID string) (displaymodel.Decision, bool, error) {
-	notFound := errorf(apicode.BlockNotFound, "no decision %q in %s", blockID, document.Name)
+	notFound := errorf(apicode.BlockNotFound, "no decision %q in %s", blockID, lonecr.Diagnostic(document.Name))
 	if document.IssueKey == nil {
 		return displaymodel.Decision{}, false, notFound
 	}

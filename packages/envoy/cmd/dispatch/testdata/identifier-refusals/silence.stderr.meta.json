@@ -1,0 +1,32 @@
+{
+  "content_type": "text/plain; slog text lines",
+  "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
+  "fixture": "silence.stderr",
+  "identifier_warnings": 0,
+  "private_raw": "private/silence.stderr.raw",
+  "private_raw_sha256": "d42d58b41060eafcf36a82bd8773954bebffdaec5d1449a9e98e33036695411a",
+  "process_exit_status_in": "capture-index.json timings.exit_status",
+  "requests": [
+    {
+      "request": "ordinary-label",
+      "status": 201
+    },
+    {
+      "request": "lf-label",
+      "status": 201
+    },
+    {
+      "request": "crlf-label",
+      "status": 201
+    }
+  ],
+  "sha256": "a00583a9520776df16d3fa06d928122a3bc307bc3d7137f9b6de96cdd6a0c2a5",
+  "substitutions": {
+    "127.0.0.1:64795": "127.0.0.1:CAPTURE_PORT",
+    "http://127.0.0.1:64795": "http://127.0.0.1:CAPTURE_PORT",
+    "l3242-capture-crlf-label-ec7598a1636c": "l3242-capture-crlf-label-UA",
+    "l3242-capture-lf-label-33c5b2483bf1": "l3242-capture-lf-label-UA",
+    "l3242-capture-ordinary-label-71fb7e6d7a09": "l3242-capture-ordinary-label-UA"
+  },
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

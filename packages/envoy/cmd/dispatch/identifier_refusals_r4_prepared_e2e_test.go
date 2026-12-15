@@ -1,0 +1,1211 @@
+//go:build e2e
+
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+const r4PreparedWait = 2 * time.Minute
+
+func r4PreparedLoneCRAt(value string, index int) bool {
+	return value[index] == '\r' && (index+1 == len(value) || value[index+1] != '\n')
+}
+
+func r4PreparedHoldsLoneCR(value string) bool {
+	for index := range len(value) {
+		if r4PreparedLoneCRAt(value, index) {
+			return true
+		}
+	}
+	return false
+}
+
+func r4PreparedLineFeeds(value string) string {
+	if !r4PreparedHoldsLoneCR(value) {
+		return value
+	}
+	out := []byte(value)
+	for index := range len(out) {
+		if r4PreparedLoneCRAt(value, index) {
+			out[index] = '\n'
+		}
+	}
+	return string(out)
+}
+
+func r4PreparedDigest(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+func r4PreparedShape(value string) string {
+	var lone []string
+	for index := range len(value) {
+		if r4PreparedLoneCRAt(value, index) {
+			lone = append(lone, fmt.Sprint(index))
+		}
+	}
+	return fmt.Sprintf("len=%d sha=%s lone_cr_at=[%s] crlf=%d utf8=%t nul=%t",
+		len(value), r4PreparedDigest(value), strings.Join(lone, ","), strings.Count(value, "\r\n"),
+		utf8.ValidString(value), strings.IndexByte(value, 0) >= 0)
+}
+
+func r4PreparedEvidence(t *testing.T, dRows []string, what string, fields ...string) {
+	t.Helper()
+	t.Logf("r4 evidence %s [%s]: %s", t.Name(), strings.Join(dRows, ","), what+" "+strings.Join(fields, " "))
+}
+
+func r4PreparedRequirePrepared(t *testing.T, what, baseline, prepared string) {
+	t.Helper()
+	if !r4PreparedHoldsLoneCR(baseline) {
+		t.Fatalf("%s: the baseline holds no lone carriage return, so the fixture did not reach the prepared-value owner (%s)", what, r4PreparedShape(baseline))
+	}
+	if r4PreparedHoldsLoneCR(prepared) {
+		t.Errorf("%s: the prepared value still holds a raw lone carriage return (%s)", what, r4PreparedShape(prepared))
+	}
+	if want := r4PreparedLineFeeds(baseline); prepared != want {
+		t.Errorf("%s: the prepared value is not the baseline with only its lone CRs written as LF (prepared %s; want %s)", what, r4PreparedShape(prepared), r4PreparedShape(want))
+	}
+}
+
+func r4PreparedRequireSame(t *testing.T, what, baseline, other string) {
+	t.Helper()
+	if baseline != other {
+		t.Errorf("%s: the value differs from the baseline although no named source condition applies (baseline %s; other %s)", what, r4PreparedShape(baseline), r4PreparedShape(other))
+	}
+}
+
+func r4PreparedNewObservation(role string) *r4Observation {
+	return &r4Observation{
+		Role:    role,
+		Answers: map[string]identifierObservedAnswer{},
+		Tables:  map[string][]r4TableRow{},
+		Logs:    map[string][]r4LogEntry{},
+		Probes:  map[string]int64{},
+		Window:  identifierTimeWindow{Start: time.Now()},
+	}
+}
+
+func r4PreparedObserveAnswer(obs *r4Observation, name, method string, answer httpAnswer, win identifierTimeWindow) {
+	obs.Answers[name] = identifierObservedAnswer{Method: method, Status: answer.status, Header: answer.header, Body: answer.body, Window: win}
+}
+
+// r4PreparedObserveSent keeps on obs's answer name the request s sent for it, under route pattern
+// (identifierRoleStack.sentRequest): a keyed write's stored request_digest is recomputed from it.
+func r4PreparedObserveSent(obs *r4Observation, name string, s *r4PreparedStack, req identifierBuiltRequest, pattern string) {
+	answer := obs.Answers[name]
+	answer.Sent = s.sentRequest(req, pattern)
+	obs.Answers[name] = answer
+}
+
+func r4PreparedObserveRow(obs *r4Observation, table, key string, columns map[string]any) {
+	obs.Tables[table] = append(obs.Tables[table], r4TableRow{Key: key, Columns: columns})
+}
+
+func r4PreparedObserveLog(obs *r4Observation, name string, lines []string) int {
+	entries := parseR4LogEntries(lines, identifierTimeWindow{})
+	obs.Logs[name] = append(obs.Logs[name], entries...)
+	return len(entries)
+}
+
+// r4PreparedOnly is obs with only the entries whose names begin with prefix, so the W run of a
+// case, which takes only the forms a W observation is asked for, meets the same part of B's. A
+// request's window answer (r4ObserveWindow) goes with its request's name.
+func r4PreparedOnly(obs *r4Observation, prefix string) *r4Observation {
+	out := &r4Observation{Role: obs.Role, Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{},
+		Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}, Window: obs.Window}
+	for name, answer := range obs.Answers {
+		if strings.HasPrefix(strings.TrimPrefix(name, "window:"), prefix) {
+			out.Answers[name] = answer
+		}
+	}
+	for name, rows := range obs.Tables {
+		if strings.HasPrefix(name, prefix) {
+			out.Tables[name] = rows
+		}
+	}
+	for name, entries := range obs.Logs {
+		if strings.HasPrefix(name, prefix) {
+			out.Logs[name] = entries
+		}
+	}
+	for name, count := range obs.Probes {
+		if strings.HasPrefix(name, prefix) {
+			out.Probes[name] = count
+		}
+	}
+	return out
+}
+
+// r4PreparedLineFeedsAt permits one location of H to hold B's value with each lone CR written as
+// LF, and nothing else of it changed.
+func r4PreparedLineFeedsAt(rule string, location r4Location) r4PermittedTransform {
+	return r4PermittedTransform{RuleID: rule, Location: location, Kind: r4TransformLoneCRToLF}
+}
+
+// r4PreparedWithoutProbes is obs without the named probes.
+func r4PreparedWithoutProbes(obs *r4Observation, names ...string) *r4Observation {
+	out := *obs
+	out.Probes = maps.Clone(obs.Probes)
+	for _, name := range names {
+		delete(out.Probes, name)
+	}
+	return &out
+}
+
+// r4PreparedLastEventID is the newest event s's database holds, 0 for none.
+func r4PreparedLastEventID(t *testing.T, s *r4PreparedStack) int64 {
+	t.Helper()
+	var last int64
+	if err := s.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&last); err != nil {
+		t.Fatalf("%s newest event: %v", s.Role, err)
+	}
+	return last
+}
+
+// r4PreparedEventIDsBetween is every event id s's database holds in (after, through], in order:
+// the events one write appended where after and through bracket it.
+func r4PreparedEventIDsBetween(t *testing.T, s *r4PreparedStack, after, through int64) []int64 {
+	t.Helper()
+	rows, err := s.Pool.Query(context.Background(), `select id from events where id > $1 and id <= $2 order by id`, after, through)
+	if err != nil {
+		t.Fatalf("%s events between %d and %d: %v", s.Role, after, through, err)
+	}
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// r4PreparedStreamHead is the newest sequence of the notification stream s's process publishes to.
+func r4PreparedStreamHead(t *testing.T, s *r4PreparedStack) uint64 {
+	t.Helper()
+	js, err := s.Probes.NATSConn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("%s read the notification stream: %v", s.Role, err)
+	}
+	return info.State.LastSeq
+}
+
+// r4PreparedObservePublished adds to obs, as table, every envelope Dispatch's outbox published to
+// the stream past head whose topic holds topicPart and whose payload holds payloadPart, keyed by
+// the event id it carries, with the event it carries decoded member by member.
+func r4PreparedObservePublished(t *testing.T, obs *r4Observation, table string, s *r4PreparedStack, head uint64, topicPart, payloadPart string) int {
+	t.Helper()
+	js, err := s.Probes.NATSConn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	published := 0
+	for _, message := range readStreamMessagesFrom(t, js, head) {
+		if message.item.Source != "dispatch" || !strings.Contains(message.item.Topic, topicPart) || !strings.Contains(message.item.Payload, payloadPart) {
+			continue
+		}
+		event, err := decodeStrictJSON([]byte(message.item.Payload))
+		if err != nil {
+			t.Fatalf("%s decode the published event %s: %v", s.Role, message.item.EventID, err)
+		}
+		wantKey := "dispatch-" + message.item.SourceEventID
+		if message.item.EventID != wantKey || message.item.DedupeKey != wantKey || message.item.TraceID != wantKey {
+			t.Errorf("%s published event %s carries other ids (event=%q dedupe=%q trace=%q)",
+				s.Role, message.item.SourceEventID, message.item.EventID, message.item.DedupeKey, message.item.TraceID)
+		}
+		if object, ok := event.(map[string]any); ok {
+			created, _ := object["created_at"].(string)
+			if at, err := time.Parse(time.RFC3339Nano, created); err != nil || message.item.IssuedAt != at.UnixMilli() {
+				t.Errorf("%s published event %s issued_at=%d is not its created_at %q", s.Role, message.item.SourceEventID, message.item.IssuedAt, created)
+			}
+		}
+		r4PreparedObserveRow(obs, table, "event_id="+message.item.SourceEventID, map[string]any{
+			"subject": message.subject, "topic": message.item.Topic,
+			"summary": message.item.PayloadSummary, "source_session": message.item.SourceSession, "event": event,
+		})
+		published++
+	}
+	return published
+}
+
+// r4PreparedListenerCalls is how many requests s's listener proxy passed on whose path begins
+// with prefix.
+func r4PreparedListenerCalls(s *r4PreparedStack, prefix string) int64 {
+	proxy := s.Probes.ListenerProxy
+	proxy.mu.Lock()
+	defer proxy.mu.Unlock()
+	var count int64
+	for _, call := range proxy.calls {
+		if strings.HasPrefix(call.Path, prefix) {
+			count++
+		}
+	}
+	return count
+}
+
+func r4PreparedBindGenerated(binder *identifierIDBinder, path string, left, right any, ids map[string]string, times map[string]identifierTimestampBinding) error {
+	if source, ok := ids[path]; ok {
+		lv, lok := jsonScalarString(left)
+		rv, rok := jsonScalarString(right)
+		if !lok || !rok {
+			return fmt.Errorf("%s declared identity is not scalar", path)
+		}
+		if actual, paired := binder.match(lv, rv); !paired || actual != source {
+			return fmt.Errorf("%s has no verified source pair", path)
+		}
+	}
+	return nil
+}
+
+func r4PreparedBindObservations(cfg *r4ComparisonConfig, left, right *r4Observation) error {
+	return r4PreparedBindSources(cfg, left, right)
+}
+
+// r4PreparedObserveRows adds each row query answers, one row_to_json text each, to obs as table,
+// keyed by keyColumns' values, and answers the decoded rows.
+func r4PreparedObserveRows(t *testing.T, obs *r4Observation, table string, keyColumns []string, s *r4PreparedStack, query string, args ...any) []map[string]any {
+	t.Helper()
+	rows, err := s.Pool.Query(context.Background(), query, args...)
+	if err != nil {
+		t.Fatalf("%s read %s: %v", s.Role, table, err)
+	}
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatalf("%s scan %s: %v", s.Role, table, err)
+		}
+		decoded, err := decodeStrictJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s decode %s row: %v", s.Role, table, err)
+		}
+		columns := decoded.(map[string]any)
+		parts := make([]string, len(keyColumns))
+		for index, column := range keyColumns {
+			parts[index] = fmt.Sprintf("%s=%v", column, columns[column])
+		}
+		r4PreparedObserveRow(obs, table, strings.Join(parts, ","), columns)
+		out = append(out, columns)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s rows %s: %v", s.Role, table, err)
+	}
+	r4PreparedObserveSources(t, obs, s)
+	return out
+}
+
+// r4PreparedPermitCopies permits, at every answer and table location of obs that holds exactly
+// value, H to hold value with its lone CRs written as LF: the copies of one newly prepared value.
+// A copy in a row an answer's window changed (r4ObserveWindow) is permitted at that row of that
+// answer's window alone (r4PreparedWindowLocation), so it covers no other window's row.
+func r4PreparedPermitCopies(rule string, obs *r4Observation, value string) []r4PermittedTransform {
+	if !r4PreparedHoldsLoneCR(value) {
+		return nil
+	}
+	var out []r4PermittedTransform
+	var walk func(path string, node any, found func(path string))
+	walk = func(path string, node any, found func(path string)) {
+		switch v := node.(type) {
+		case string:
+			if v == value {
+				found(path)
+			}
+		case map[string]any:
+			for key, member := range v {
+				walk(path+"."+key, member, found)
+			}
+		case []any:
+			for index, element := range v {
+				walk(fmt.Sprintf("%s[%d]", path, index), element, found)
+			}
+		}
+	}
+	walkRows := func(tables map[string][]r4TableRow, location func(table, key, path string) r4Location) {
+		for table, rows := range tables {
+			for _, row := range rows {
+				for column, member := range row.Columns {
+					walk(column, member, func(path string) {
+						out = append(out, r4PreparedLineFeedsAt(rule, location(table, row.Key, path)))
+					})
+				}
+			}
+		}
+	}
+	for name, answer := range obs.Answers {
+		if decoded, err := decodeStrictJSON(answer.Body); err == nil {
+			walk("$", decoded, func(path string) {
+				out = append(out, r4PreparedLineFeedsAt(rule, r4JSONLocation(name, path)))
+			})
+		}
+		if answer.RequestEffects != nil {
+			walkRows(answer.RequestEffects.Tables, func(table, key, path string) r4Location {
+				return r4PreparedWindowLocation(name, table, key, path)
+			})
+		}
+	}
+	walkRows(obs.Tables, r4TableLocation)
+	return out
+}
+
+// r4PreparedWithoutStoredImages is permits less each permission at a window row's image from
+// before the window (before.<column>) of a row of tables that a seeder or B stored and H reads as
+// it was stored: H's image there is B's own value, which H did not write.
+func r4PreparedWithoutStoredImages(permits []r4PermittedTransform, tables ...string) []r4PermittedTransform {
+	return slices.DeleteFunc(permits, func(permit r4PermittedTransform) bool {
+		location := permit.Location
+		return location.Kind == r4LocTableColumn && location.Answer != "" && slices.Contains(tables, location.Table) &&
+			strings.HasPrefix(location.Column, "before.")
+	})
+}
+
+// r4PreparedWindowLocation is the column (a path below a row image, before.<column> or
+// after.<column>) of the row keyed key of table that answer's window changed: a table location
+// scoped to that one answer's window rows.
+func r4PreparedWindowLocation(answer, table, key, path string) r4Location {
+	location := r4TableLocation(table, key, path)
+	location.Answer = answer
+	return location
+}
+
+// r4WindowCopy is one column of a row that an answer's window changed on a comparison's left side
+// (r4ObserveWindow): value is the row's after image at path, a column or a member of one.
+type r4WindowCopy struct {
+	answer, table, key, path string
+	value                    any
+}
+
+// location is the copy's place in its answer's window rows alone (r4PreparedWindowLocation).
+func (c r4WindowCopy) location() r4Location {
+	return r4PreparedWindowLocation(c.answer, c.table, c.key, "after."+c.path)
+}
+
+// r4WindowCopies is each column at one of paths of each row of tables that a window of left
+// changed, where right's window of the same answer was examined too
+// (identifierRequestEffectsObserved): a permission at a row no comparison reads fails the case as
+// absent on both sides. A case that permits H's change to a value permits each copy of it here.
+func r4WindowCopies(left, right r4Observation, tables []string, paths ...string) []r4WindowCopy {
+	var out []r4WindowCopy
+	for _, name := range sortedMapKeys(left.Answers, nil) {
+		effects := left.Answers[name].RequestEffects
+		if !identifierRequestEffectsObserved(effects) || !identifierRequestEffectsObserved(right.Answers[name].RequestEffects) {
+			continue
+		}
+		for _, table := range tables {
+			for _, row := range effects.Tables[table] {
+				for _, path := range paths {
+					if value, ok := identifierJSONAt(row.Columns["after"], "$."+path); ok {
+						out = append(out, r4WindowCopy{answer: name, table: table, key: row.Key, path: path, value: value})
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// r4PermitStoredErrors permits, in cfg, H's copy of answer's error that a keyed write stored in
+// answer's window (a request_keys row) wherever transform reaches B's copy, as the case permits the
+// answer's own error: the decoded error is transform of B's, and so is the error in the stored
+// bytes, whose rest compares under the comparison's bound ids and times (r4TablePermission.Member).
+func r4PermitStoredErrors(cfg *r4ComparisonConfig, left, right r4Observation, answer, ruleID string, transform func(bVal string) (string, error)) {
+	for _, c := range r4WindowCopies(left, right, []string{"request_keys"}, "response.json.error") {
+		value, _ := c.value.(string)
+		if _, err := transform(value); c.answer != answer || err != nil {
+			continue
+		}
+		raw := c
+		raw.path = "response.raw"
+		cfg.TablePermissions = append(cfg.TablePermissions,
+			r4TablePermission{RuleID: ruleID, Location: c.location(), Check: r4NativeExactStringPerm(ruleID, "", transform).Check},
+			r4TablePermission{RuleID: ruleID, Location: raw.location(), Member: "error", Check: r4NativeExactStringPerm(ruleID, "", transform).Check},
+		)
+	}
+}
+
+// r4PermitStoredAnswerBytes permits, in cfg, the bytes of each answer a keyed write stored in a
+// window both sides observed (a request_keys row's response.raw) whose decoded answer holds value at
+// path, a copy of a prepared value the case permits (r4PreparedPermitCopies): H's string at path must
+// be B's with its lone CRs written as LF, and the rest of the bytes compare under the comparison's
+// bound ids and times (r4TablePermission.Member).
+func r4PermitStoredAnswerBytes(cfg *r4ComparisonConfig, left, right r4Observation, ruleID, path, value string) {
+	if !r4PreparedHoldsLoneCR(value) {
+		return
+	}
+	transform := r4FixedTransform(r4PermittedTransform{RuleID: ruleID, Kind: r4TransformLoneCRToLF})
+	for _, c := range r4WindowCopies(left, right, []string{"request_keys"}, "response.json."+path) {
+		if stored, _ := c.value.(string); stored != value {
+			continue
+		}
+		c.path = "response.raw"
+		cfg.TablePermissions = append(cfg.TablePermissions, r4TablePermission{
+			RuleID: ruleID, Location: c.location(), Member: path, Check: r4NativeExactStringPerm(ruleID, "", transform).Check,
+		})
+	}
+}
+
+// r4EventPayloadError is where an event an outbox notification publishes (outbox/publisher.go
+// envelope) carries a stored error: a delivery receipt's (api/message_delivery.go
+// messageDeliveryReceipt) and architecture.sync_failed's (architecture/importer.go recordFailure).
+const r4EventPayloadError = "$.payload.error"
+
+// r4AddEffectCopies adds to cfg, for each answer whose window copies one of sources names, the
+// effect-call permissions of the calls that answer's window made whose JSON text carries that
+// stored text at one of members, each a JSON path in the text (r4EffectCopiesOf). A count of such
+// calls that differs between the sides fails t, naming the answer, and adds none of that answer's.
+func r4AddEffectCopies(t *testing.T, cfg *r4ComparisonConfig, left, right r4Observation, sources []r4EffectCopySource, members ...string) {
+	t.Helper()
+	byAnswer := map[string][]r4EffectCopySource{}
+	for _, source := range sources {
+		byAnswer[source.Stored.Answer] = append(byAnswer[source.Stored.Answer], source)
+	}
+	for _, answer := range slices.Sorted(maps.Keys(byAnswer)) {
+		if answer == "" {
+			continue
+		}
+		copies, err := r4EffectCopiesOf(left, right, answer, byAnswer[answer], members...)
+		if err != nil {
+			t.Errorf("effect-call copies of answer %s: %v", answer, err)
+			continue
+		}
+		cfg.EffectCopies = append(cfg.EffectCopies, copies...)
+	}
+}
+
+// r4PermitSources is each window-scoped permit of permits as the source of its stored text's copies
+// (r4AddEffectCopies), under the permit's own kind and slot.
+func r4PermitSources(permits []r4PermittedTransform) []r4EffectCopySource {
+	var sources []r4EffectCopySource
+	for _, permit := range permits {
+		if permit.Location.Kind == r4LocTableColumn && permit.Location.Answer != "" {
+			sources = append(sources, r4EffectCopySource{RuleID: permit.RuleID, Stored: permit.Location, Transform: r4FixedTransform(permit)})
+		}
+	}
+	return sources
+}
+
+// r4FixedTransform is the value an approved fixed transform makes of a B value (computeR4Expected).
+func r4FixedTransform(transform r4PermittedTransform) func(bVal string) (string, error) {
+	return func(bVal string) (string, error) { return computeR4Expected(transform, bVal) }
+}
+
+// r4BindWindows adds to cfg, which compares left with right, what each window both sides' answers
+// of one name hold (r4ObserveWindow) needs bound from each side's own capture: the clock rule's
+// binding of each time the window copied from an older row of its side's database
+// (identifierRequestEffectDelta.SourceTimes), found before the window as the row that holds it
+// was, its row named on the right as the binder pairs the left's name (r4BoundSource), and the ids
+// each side drew on its own (r4BindDraws).
+func r4BindWindows(cfg *r4ComparisonConfig, left, right r4Observation) {
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	for _, name := range sortedMapKeys(left.Answers, nil) {
+		l, r := left.Answers[name].RequestEffects, right.Answers[name].RequestEffects
+		if !identifierRequestEffectsObserved(l) || !identifierRequestEffectsObserved(r) {
+			continue
+		}
+		answer := cfg.AnswerConfigs[name]
+		binder := answer.IDBinder
+		if binder == nil {
+			binder = cfg.IDBinder
+		}
+		answer.TimestampPaths = maps.Clone(answer.TimestampPaths)
+		if answer.TimestampPaths == nil {
+			answer.TimestampPaths = map[string]identifierTimestampBinding{}
+		}
+		for source, lt := range l.SourceTimes {
+			if rt, ok := r.SourceTimes[r4BoundSource(binder, source)]; ok {
+				column, _, _ := strings.Cut(source, "[")
+				answer.TimestampPaths["source:"+source] = identifierTimestampBinding{SourceColumn: column, LeftExpected: lt, RightExpected: rt, Preexisting: true}
+			}
+		}
+		cfg.AnswerConfigs[name] = answer
+		r4BindDraws(binder, l, r)
+	}
+}
+
+// r4BindDraws binds, in binder, the ids each side drew on its own in one window, as each side's
+// own capture holds them: each wake report the listener published, whose dedupe_key (its
+// Nats-Msg-Id) and envelope event_id, source_event_id and trace_id the listener draws for each
+// report (cmd/listener/wake.go), paired with the other side's in their order on one subject; and
+// the envelope_id of a delivery attempt both windows wrote once, which no row pairing binds, after
+// which the comparison binds the draws of the envelope it names (bindEnvelopeDraws). A pair that
+// does not bind leaves its values to the comparison, which records them.
+func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta) {
+	wakes := func(d *identifierRequestEffectDelta) map[string][]map[string]any {
+		out := map[string][]map[string]any{}
+		for _, call := range d.Calls["nats"] {
+			data, _ := call["data"].(map[string]any)
+			envelope, _ := data["json"].(map[string]any)
+			if key, _ := envelope["dedupe_key"].(string); strings.HasPrefix(key, "legion.wake.") {
+				subject, _ := call["subject"].(string)
+				out[subject] = append(out[subject], envelope)
+			}
+		}
+		return out
+	}
+	rWakes := wakes(r)
+	for subject, ls := range wakes(l) {
+		rs := rWakes[subject]
+		if len(rs) != len(ls) {
+			continue
+		}
+		for i := range ls {
+			for _, member := range []string{"dedupe_key", "event_id", "source_event_id", "trace_id"} {
+				lv, _ := ls[i][member].(string)
+				rv, _ := rs[i][member].(string)
+				if lv != "" && rv != "" && lv != rv {
+					_ = binder.BindPair(lv, rv, "listener wake "+member)
+				}
+			}
+		}
+	}
+	// envelopes is, by attempt, the envelope_id of each delivery row of table the window left
+	// holding one, "" where two rows share the attempt and so name no one envelope.
+	envelopes := func(d *identifierRequestEffectDelta, table string) map[string]string {
+		out := map[string]string{}
+		for _, row := range d.Tables[table] {
+			after, _ := row.Columns["after"].(map[string]any)
+			envelope, _ := after["envelope_id"].(string)
+			if envelope == "" {
+				continue
+			}
+			attempt := fmt.Sprint(after["attempt"])
+			if _, seen := out[attempt]; seen {
+				envelope = ""
+			}
+			out[attempt] = envelope
+		}
+		return out
+	}
+	for _, table := range []string{"comment_deliveries", "message_deliveries"} {
+		rEnvelopes := envelopes(r, table)
+		for attempt, lv := range envelopes(l, table) {
+			if rv := rEnvelopes[attempt]; lv != "" && rv != "" && lv != rv {
+				_ = binder.BindPair(lv, rv, table+".envelope_id")
+			}
+		}
+	}
+}
+
+// r4WindowInterestReads gives each window answer of obs (r4ObserveWindow) list v1's WB-1 in cfg, a
+// W-to-B configuration: B reads the listener's interests in each subject it stores a write's
+// events on, which W does not, and WB-1 takes those reads out of B's listener log
+// (identifierInterestReads). A window answer has no body, so the rule carries no body check, and
+// compareBodies runs no unwrap on two empty bodies of a rule that has none.
+func r4WindowInterestReads(cfg *r4ComparisonConfig, obs r4Observation) {
+	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	for name := range obs.Answers {
+		if !strings.HasPrefix(name, "window:") {
+			continue
+		}
+		answer := cfg.AnswerConfigs[name]
+		answer.CompatRules = append(slices.Clone(answer.CompatRules), identifierCompatibilityRule{ID: "WB-1", Version: wToBCompatibilityListV1Version})
+		cfg.AnswerConfigs[name] = answer
+	}
+}
+
+// r4PreparedObserveRequestKey adds idempotency key key's request_keys row to obs as table under
+// rowKey, with its stored answer decoded from its bytes so the comparator reads it member by
+// member, and answers whether the row exists.
+func r4PreparedObserveRequestKey(t *testing.T, obs *r4Observation, table, rowKey string, s *r4PreparedStack, key string) bool {
+	t.Helper()
+	var raw string
+	err := s.Pool.QueryRow(context.Background(), `
+		select row_to_json(r)::text from (
+			select login, request_digest, method, path, attempt, status, headers, recovery,
+				convert_from(response, 'UTF8')::jsonb as response, committed_at, leased_at
+			from request_keys where idempotency_key = $1
+		) r`, key).Scan(&raw)
+	if err != nil {
+		return false
+	}
+	decoded, err := decodeStrictJSON([]byte(raw))
+	if err != nil {
+		t.Fatalf("%s decode request key row: %v", s.Role, err)
+	}
+	r4PreparedObserveRow(obs, table, rowKey, decoded.(map[string]any))
+	return true
+}
+
+// r4PreparedDecodeMember is the top-level member name of a JSON object body, nil when the body is
+// no object or lacks it.
+func r4PreparedDecodeMember(body []byte, name string) any {
+	decoded, err := decodeStrictJSON(body)
+	if err != nil {
+		return nil
+	}
+	object, _ := decoded.(map[string]any)
+	return object[name]
+}
+
+// r4PreparedJSONHoldsLoneCR reports whether any string a JSON body decodes to holds a lone CR.
+func r4PreparedJSONHoldsLoneCR(body []byte) bool {
+	decoded, err := decodeStrictJSON(body)
+	if err != nil {
+		return r4PreparedHoldsLoneCR(string(body))
+	}
+	var holds func(value any) bool
+	holds = func(value any) bool {
+		switch v := value.(type) {
+		case string:
+			return r4PreparedHoldsLoneCR(v)
+		case map[string]any:
+			for key, member := range v {
+				if r4PreparedHoldsLoneCR(key) || holds(member) {
+					return true
+				}
+			}
+		case []any:
+			for _, element := range v {
+				if holds(element) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return holds(decoded)
+}
+
+// r4PreparedCompare runs the core's complete comparison of one case: W to wBase under
+// compatibility list v1 alone, where W ran, and b to h under the case's permitted R4
+// transformations alone. wBase is b when W ran the same operations as B, or the part of b that
+// matches W's. Each log stream's line time is bound to its observation's window. Production mode
+// runs no B (b nil): there W is compared with h under the list and the case's R4 permissions at
+// once (r4WToHeadConfig), and wBase is unused.
+func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observation, wToB, bToH r4ComparisonConfig) {
+	t.Helper()
+	end := time.Now()
+	for _, obs := range []*r4Observation{w, wBase, b, h} {
+		if obs != nil && obs.Window.End.IsZero() {
+			obs.Window.End = end
+		}
+	}
+	if b == nil {
+		cfg := r4WToHeadConfig(wToB, bToH)
+		if w != nil {
+			if err := r4PreparedBindObservations(&cfg, w, h); err != nil {
+				t.Errorf("%s: W-to-%s generated identities do not pair one to one: %v", caseID, h.Role, err)
+			}
+		}
+		c := r4CompareWithHead(w, nil, *h, r4ComparisonConfig{}, cfg)
+		if c.WToHead != nil {
+			for _, binding := range c.WToHead.Bindings {
+				t.Logf("r4-binding case=%s comparison=W-to-%s path=%s kind=%s source=%s", caseID, h.Role, binding.Path, binding.Kind, binding.Source)
+			}
+		}
+		c.log(t, caseID)
+		for _, failure := range c.failures(caseID) {
+			t.Error(failure)
+		}
+		return
+	}
+	if err := r4PreparedBindObservations(&bToH, b, h); err != nil {
+		t.Errorf("%s: B-to-H generated identities do not pair one to one: %v", caseID, err)
+	}
+	result := r4TripleComparisonResult{BToH: compareR4BToH(*b, *h, bToH)}
+	for _, binding := range result.BToH.Bindings {
+		t.Logf("r4-binding case=%s path=%s kind=%s source=%s", caseID, binding.Path, binding.Kind, binding.Source)
+	}
+	if w != nil {
+		if wBase == nil {
+			wBase = b
+		}
+		if err := r4PreparedBindObservations(&wToB, w, wBase); err != nil {
+			t.Errorf("%s: W-to-B generated identities do not pair one to one: %v", caseID, err)
+		}
+		wb := compareR4WToB(*w, *wBase, wToB)
+		result.WToB = &wb
+		result.WObserved = true
+		result.CompatList = wb.CompatList
+		for _, binding := range wb.Bindings {
+			t.Logf("r4-binding case=%s comparison=W-to-B path=%s kind=%s source=%s", caseID, binding.Path, binding.Kind, binding.Source)
+		}
+	}
+	logR4ComparisonSummary(t, caseID, result)
+	if !result.BToH.Equal {
+		t.Errorf("%s: B-to-H comparison failed:\n  %s", caseID, strings.Join(result.BToH.Differences, "\n  "))
+	}
+	if result.WToB != nil && !result.WToB.Equal {
+		t.Errorf("%s: W-to-B comparison failed, and compatibility list %s names no such difference:\n  %s",
+			caseID, result.CompatList, strings.Join(result.WToB.Differences, "\n  "))
+	}
+}
+
+// r4PreparedRole names one program of the comparison: W, B, H or production's P.
+type r4PreparedRole struct {
+	Name  string
+	Input identifierRoleInput
+}
+
+// r4PreparedRoles are the programs a producer case runs on: W, B and H in complete mode, and in
+// production mode W and P, with no B.
+type r4PreparedRoles struct {
+	Warning *r4PreparedRole
+	Base    *r4PreparedRole
+	Head    r4PreparedRole
+}
+
+func r4PreparedRolesOf(h *identifierRefusalsHarness) r4PreparedRoles {
+	roles := r4PreparedRoles{
+		Head:    r4PreparedRole{Name: h.Inputs.Head.Role, Input: h.Inputs.Head},
+		Warning: &r4PreparedRole{Name: "W", Input: h.Inputs.Warning},
+	}
+	if h.Inputs.Mode == idRefModeComplete {
+		roles.Base = &r4PreparedRole{Name: "B", Input: h.Inputs.Base}
+	}
+	return roles
+}
+
+// r4PreparedStackOptions is what one case's processes need beyond Dispatch itself.
+type r4PreparedStackOptions struct {
+	DatabaseURL string
+	// GitHubURL is the loopback GitHub stand-in the process's App calls reach through the case's
+	// one front before it (r4CaseGitHubFront); empty configures no App.
+	GitHubURL string
+	// Listener starts a native listener of the role's own build in front of the process.
+	Listener bool
+	// Env adds or overrides the process's settings.
+	Env map[string]string
+	// Peer, when set, makes the process a second one beside Peer's: the same database, NATS and
+	// listener, with Peer's settings unless Env overrides them.
+	Peer *r4PreparedStack
+	// Label tells the processes of one role apart in names and logs.
+	Label string
+	// NoNATS boots this Dispatch process with NATS disabled, so its outbox leaves every event it
+	// appends unpublished; the listener and any peer keep the stack's NATS.
+	NoNATS bool
+	// Background names the idle duties (identifierIdleDuties) whose passes the case drives itself,
+	// whose leases the stack leaves free; Env sets their schedule. A peer shares its peer's leases,
+	// so it drives its peer's unless it names its own.
+	Background []string
+}
+
+// r4PreparedStack is one Dispatch process of a case with its database, NATS and, where asked, its
+// native listener. It embeds the core harness's role stack, so a case drives it with the same
+// credentials, request sender and seeds.
+type r4PreparedStack struct {
+	*identifierRoleStack
+	Store       *store.Store
+	ListenerURL string
+	// Hook sits between Dispatch and the listener so a case can hold or answer one of
+	// Dispatch's listener reads itself; it forwards everything else.
+	Hook    *r4PreparedHookProxy
+	env     map[string]string
+	noNATS  bool
+	harness *identifierRefusalsHarness
+	// releaseNoNATS ends the publication hold (r4HoldEffects) of a stack started without NATS.
+	releaseNoNATS func()
+	// gitHubStandIn is the case's GitHub stand-in, which the case's one GitHub front forwards to
+	// (r4CaseGitHubFront); a peer calls its peer's. leaveGitHub ends the stack's turn on that front.
+	gitHubStandIn string
+	leaveGitHub   func()
+	// background is the idle duties whose leases the stack leaves free (r4PreparedStackOptions).
+	background []string
+}
+
+// r4PreparedHookProxy forwards each request to the listener unless its hook answers it. A hook
+// that blocks holds that one read, which is how a case pins an ordering without sleeping.
+type r4PreparedHookProxy struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	hook   func(w http.ResponseWriter, r *http.Request) bool
+}
+
+func r4PreparedStartHookProxy(t *testing.T, target string) *r4PreparedHookProxy {
+	t.Helper()
+	parsed, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(parsed)
+	proxy := &r4PreparedHookProxy{}
+	proxy.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxy.mu.Lock()
+		hook := proxy.hook
+		proxy.mu.Unlock()
+		if hook != nil && hook(w, r) {
+			return
+		}
+		forward.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.server.Close)
+	return proxy
+}
+
+func (p *r4PreparedHookProxy) Set(hook func(w http.ResponseWriter, r *http.Request) bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.hook = hook
+}
+
+func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4PreparedRole, opts r4PreparedStackOptions) *r4PreparedStack {
+	t.Helper()
+	t0 := time.Now()
+	label := role.Name
+	if opts.Label != "" {
+		label = role.Name + "-" + opts.Label
+	}
+	stack := &r4PreparedStack{harness: h, noNATS: opts.NoNATS, gitHubStandIn: opts.GitHubURL}
+	var (
+		databaseURL string
+		natsServer  *testnats.Server
+		natsURL     string
+		listener    *nativeListenerProcess
+		proxy       *identifierListenerProxy
+		brokerFront *identifierBrokerFront
+	)
+	if peer := opts.Peer; peer != nil {
+		stack.Store = peer.Store
+		databaseURL = peer.DatabaseURL
+		natsServer, natsURL = peer.NATSServer, peer.NATSURL
+		listener, proxy = peer.Listener, peer.Probes.ListenerProxy
+		stack.ListenerURL = peer.ListenerURL
+		stack.Hook = peer.Hook
+		brokerFront = peer.Probes.BrokerFront
+		if stack.gitHubStandIn == "" {
+			stack.gitHubStandIn = peer.gitHubStandIn
+		}
+	} else {
+		if opts.DatabaseURL != "" {
+			databaseURL = opts.DatabaseURL
+		} else if role.Name == "W" {
+			databaseURL = storetest.Empty(t)
+		} else {
+			stack.Store = storetest.Open(t)
+			databaseURL = stack.Store.Pool.Config().ConnString()
+		}
+		natsServer, natsURL = testnats.Start(t)
+		bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+		if opts.Listener {
+			listener = startNativeListenerProcess(t, label, role.Input.ListenerBin, natsURL, h.Rig.issuerURL)
+			proxy = startIdentifierListenerProxy(t, listener.url(""))
+			stack.Hook = r4PreparedStartHookProxy(t, proxy.URL())
+			stack.ListenerURL = stack.Hook.server.URL
+		}
+		brokerFront = startIdentifierBrokerFront(t, h.Rig.broker)
+	}
+	probes := &identifierExternalProbes{ListenerProxy: proxy, ListenerURL: stack.ListenerURL, Broker: h.Rig.broker, BrokerFront: brokerFront}
+
+	var peerEnv map[string]string
+	stack.background = opts.Background
+	if opts.Peer != nil {
+		peerEnv = opts.Peer.env
+		if stack.background == nil {
+			stack.background = opts.Peer.background
+		}
+	}
+	env := r4StackEnv(map[string]string{
+		"DISPATCH_IDENTITY":                         "cookie",
+		"DISPATCH_SERVER_URL":                       idRefCanonicalOrigin,
+		"DISPATCH_SIGNIN_ISSUER":                    h.Rig.issuerURL,
+		"DISPATCH_SIGNIN_CLIENT_ID":                 h.Rig.clientID,
+		"DISPATCH_SIGNIN_CLIENT_SECRET":             h.Rig.clientSecret,
+		"DISPATCH_SIGNIN_GROUP":                     idRefPersonGroup,
+		"DISPATCH_AGENT_SECRETS_URL":                brokerFront.URL(),
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": h.Rig.brokerAccountFile,
+		"DISPATCH_TEST_EMBEDDER_OFF":                "1",
+	}, peerEnv)
+	if stack.ListenerURL != "" {
+		env["ENVOY_URL"] = stack.ListenerURL
+		env["ENVOY_ACCOUNT_TOKEN_FILE"] = h.Rig.listenerTokenFile
+	}
+	if stack.gitHubStandIn != "" {
+		// Each stack's App signs with the rig's App key under one client ID, so a comparison
+		// verifies each side's App JWTs by one key (r4WindowTokenKeys).
+		front := r4CaseGitHubFrontOf(t, stack.gitHubStandIn)
+		stack.leaveGitHub = front.enter(probes)
+		app := githubAppEnv(t, front.url)
+		app["DISPATCH_APP_CLIENT_ID"], app["DISPATCH_APP_PEM_B64"] = idRefGitHubAppClientID, h.Rig.githubPEM
+		maps.Copy(env, app)
+	}
+	maps.Copy(env, opts.Env)
+	stack.env = env
+
+	stack.identifierRoleStack = &identifierRoleStack{
+		Role:        label,
+		Input:       role.Input,
+		Rig:         h.Rig,
+		DatabaseURL: databaseURL,
+		NATSServer:  natsServer,
+		NATSURL:     natsURL,
+		Listener:    listener,
+		Probes:      probes,
+	}
+	stack.launch(t)
+	pool, err := pgxpool.New(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatalf("%s open pgxpool: %v", label, err)
+	}
+	t.Cleanup(pool.Close)
+	stack.Pool = pool
+	registerR4WindowStack(t, stack.identifierRoleStack)
+	stack.holdIdleDuties(t, stack.background...)
+	// A stack without a listener of its own leaves its delivery attempts as they start, and one
+	// without NATS publishes nothing, until the case restarts it with NATS.
+	if listener == nil {
+		t.Cleanup(r4HoldEffects(pool, r4HeldDeliveries))
+	}
+	if stack.noNATS {
+		stack.releaseNoNATS = r4HoldEffects(pool, r4HeldPublication)
+		t.Cleanup(stack.releaseNoNATS)
+	}
+	nc, err := natsgo.Connect(natsURL)
+	if err != nil {
+		t.Fatalf("%s connect NATS: %v", label, err)
+	}
+	t.Cleanup(nc.Close)
+	stack.Probes.NATSConn = nc
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatalf("%s jetstream: %v", label, err)
+	}
+	stack.Probes.NATSJetStream = js
+	stack.Creds = stack.signInAndMintTokens(t)
+	stack.startupDur = time.Since(t0)
+	t.Logf("r4 stack %s ready in %s: commit=%s dispatch_exe_sha256=%s listener=%t",
+		label, stack.startupDur.Round(time.Millisecond), stack.Health.Commit, stack.BinarySHA[:12], listener != nil)
+	t.Cleanup(func() {
+		if t.Failed() && stack.Process != nil {
+			t.Logf("[%s] dispatch log tail:\n%s", label, tailLines(stack.Process.Output.String(), 30))
+		}
+	})
+	// A stack the case leaves running still has its whole stderr scanned (identifierRoleStack.stop).
+	t.Cleanup(func() { stack.stop(t) })
+	return stack
+}
+
+// launch starts the stack's Dispatch process with its settings and binds it to its build, once a
+// process with a GitHub App has read its rate counters as it starts (r4AwaitRateReading).
+func (s *r4PreparedStack) launch(t *testing.T) {
+	t.Helper()
+	natsURL := s.NATSURL
+	if s.noNATS {
+		natsURL = ""
+	}
+	app := s.env["DISPATCH_APP_PEM_B64"] != ""
+	if app {
+		s.githubWindowStart = time.Now()
+	}
+	proc := startDispatchProcessWith(t, s.DatabaseURL, dispatchOptions{
+		Binary:        s.Input.DispatchBin,
+		NATSURL:       natsURL,
+		SkipProvision: true,
+		SigningKey:    s.Rig.signingKey,
+		Env:           s.env,
+		Without:       []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+	})
+	proc.waitHealthy(t)
+	identifierServesDatabase(proc.url(""), s.DatabaseURL)
+	identifierRecordLaunch(s.DatabaseURL, proc.Output.String)
+	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
+	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
+	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
+	if app {
+		r4AwaitRateReading(t, s.Role, proc)
+	}
+	backendURL, err := url.Parse(proc.url(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Process != nil {
+		s.relaunched = append(s.relaunched, s.Process)
+	}
+	s.Process = proc
+	s.FrontDoor = startTLSFrontDoor(t, s.Rig.serving, backendURL)
+	s.HTTPClient = newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, nil)
+	if s.DirectHTTP == nil {
+		s.DirectHTTP = identifierDirectClient()
+	}
+}
+
+// restart stops the stack's process and starts the same build on the same database, NATS and
+// listener with env merged over its settings: a loop that runs one pass at start runs it again,
+// and a setting changes for the rest of the case.
+func (s *r4PreparedStack) restart(t *testing.T, env map[string]string) {
+	t.Helper()
+	s.Process.Terminate(t)
+	s.Process.WaitExit(t, "restart "+s.Role)
+	merged := maps.Clone(s.env)
+	maps.Copy(merged, env)
+	s.env = merged
+	s.launch(t)
+}
+
+// r4PreparedWindowSettings records on delta, a window read on s, each setting of
+// identifierWindowSettings that s's process runs with, and answers delta.
+func r4PreparedWindowSettings(delta *identifierRequestEffectDelta, s *r4PreparedStack) *identifierRequestEffectDelta {
+	delta.Settings = map[string]string{}
+	for _, name := range identifierWindowSettings {
+		if value, ok := s.env[name]; ok {
+			delta.Settings[name] = value
+		}
+	}
+	return delta
+}
+
+// stop stops the stack as a role stack stops (identifierRoleStack.stop), after which its case's
+// GitHub front logs no call on the stack's probes.
+func (s *r4PreparedStack) stop(t testing.TB) {
+	t.Helper()
+	s.identifierRoleStack.stop(t)
+	if s.leaveGitHub != nil {
+		s.leaveGitHub()
+		s.leaveGitHub = nil
+	}
+}
+
+// call sends one request to the stack's process under a credential of the core harness, with the
+// canonical host, and answers what came back.
+func (s *r4PreparedStack) call(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) httpAnswer {
+	t.Helper()
+	return doHTTPRequest(t, s.DirectHTTP, method, s.Process.url(path), idRefCanonicalHost, s.callHeader(t, kind, method, path, extra), body)
+}
+
+// windowedCall is call inside an R4 request window on the stack's database (identifierR4Window): the
+// answer, and every row the request changed and call it made the stack send, for the case to
+// observe beside it (r4ObserveWindow).
+func (s *r4PreparedStack) windowedCall(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, *identifierRequestEffectDelta) {
+	t.Helper()
+	window := beginR4Window(t, s.Pool, s.Role+" "+method)
+	answer := s.call(t, kind, method, path, body, extra)
+	return answer, r4WindowRoute(window.end(t), method, path)
+}
+
+// windowedCallExchanged is callExchanged inside an R4 request window, as windowedCall is call.
+func (s *r4PreparedStack) windowedCallExchanged(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, *identifierWitnessedExchange, map[string]identifierClockValue, *identifierRequestEffectDelta) {
+	t.Helper()
+	window := beginR4Window(t, s.Pool, s.Role+" "+method)
+	answer, exchange, clocks := s.callExchanged(t, kind, method, path, body, extra)
+	return answer, exchange, clocks, r4WindowRoute(window.end(t), method, path)
+}
+
+// callExchanged is call with the witness of each mapped clock value its answer can carry and the
+// exchange its framing is read from (identifierWitnessedExchange), for an observed answer to carry
+// whether or not it holds a mapped clock value (identifierObservedAnswer.Exchange).
+func (s *r4PreparedStack) callExchanged(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, *identifierWitnessedExchange, map[string]identifierClockValue) {
+	t.Helper()
+	header := s.callHeader(t, kind, method, path, extra)
+	bracket := s.beginClockBracket(t, method, path)
+	answer, transferEncoding := doHTTPRequestWithTE(t, s.DirectHTTP, method, s.Process.url(path), idRefCanonicalHost, header, body)
+	exchange := bracket.exchanged(header, transferEncoding)
+	return answer, exchange, bracket.end(t)
+}
+
+func (s *r4PreparedStack) callHeader(t *testing.T, kind identifierCredentialKind, method, path string, extra http.Header) http.Header {
+	t.Helper()
+	header := s.credentialHeaders(t, kind, method, path)
+	for key, values := range extra {
+		header[key] = values
+	}
+	if header.Get("User-Agent") == "" {
+		header.Set("User-Agent", s.harness.nextUserAgent("r4p-"+s.Role))
+	}
+	return header
+}
+
+// r4PreparedPoll reads until ready answers true or the bound ends, and fails the test naming what
+// it waited for and the last reading. The reading must never hold a seeded identifier.
+func r4PreparedPoll(t *testing.T, what string, bound time.Duration, read func() (string, bool)) {
+	t.Helper()
+	deadline := time.Now().Add(bound)
+	var last string
+	for {
+		reading, ready := read()
+		if ready {
+			return
+		}
+		last = reading
+		if time.Now().After(deadline) {
+			t.Fatalf("waited %s for %s; last reading: %s", bound, what, last)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// r4PreparedLogCount counts the process's log lines that hold every part.
+func r4PreparedLogCount(s *r4PreparedStack, parts ...string) int {
+	return len(s.Process.logLines(parts...))
+}
+
+// storeOf is the stack's database as the store package opens it. W's database is made empty and
+// migrated by W itself, so a store is opened on it here rather than cloned from the head template.
+func (s *r4PreparedStack) storeOf(t *testing.T) *store.Store {
+	t.Helper()
+	if s.Store != nil {
+		return s.Store
+	}
+	opened, err := store.Open(context.Background(), s.DatabaseURL)
+	if err != nil {
+		t.Fatalf("%s open store: %v", s.Role, err)
+	}
+	t.Cleanup(opened.Pool.Close)
+	s.Store = opened
+	return opened
+}
+
+var r4PreparedDeliveryTo = time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+
+func r4PreparedDeliveryReadPath(t *testing.T, path string) string {
+	t.Helper()
+	target, err := url.ParseRequestURI(path)
+	if err != nil {
+		t.Fatalf("parse prepared delivery read path: %v", err)
+	}
+	query := target.Query()
+	switch target.Path {
+	case "/api/v1/delivery/timeline", "/api/v2/delivery/timeline", "/api/v1/delivery/measures", "/api/v2/delivery/measures":
+		if !query.Has("from") && !query.Has("to") {
+			query.Set("from", r4PreparedDeliveryTo.Add(-7*24*time.Hour).Format(time.RFC3339Nano))
+			query.Set("to", r4PreparedDeliveryTo.Format(time.RFC3339Nano))
+		}
+	case "/api/v1/delivery/pipeline", "/api/v2/delivery/pipeline":
+		if !query.Has("at") {
+			query.Set("at", r4PreparedDeliveryTo.Format(time.RFC3339Nano))
+		}
+	default:
+		return path
+	}
+	target.RawQuery = query.Encode()
+	return target.String()
+}

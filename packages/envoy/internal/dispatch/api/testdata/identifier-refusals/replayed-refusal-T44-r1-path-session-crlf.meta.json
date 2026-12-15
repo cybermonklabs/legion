@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T44-r1-path-session-crlf.body",
+    "sha256": "8618da81f9b9b6172b9b5a9e7127654676992ff10cf15979ac74c2330461d49a"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "INVALID_STATE",
+  "fixture": "replayed-refusal-T44-r1-path-session-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "replayed-refusal-T44-r1-path-session-crlf.headers",
+    "sha256": "ab99a41fc7d2e5bca84aeaeeb4ebc22c5492fe67837eb2a4d6dcd62d25b4c4ce"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T44-r1-path-session-crlf",
+  "request": {
+    "bytes": 15,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T44-r1-path-session-crlf.request",
+    "idempotency_key": true,
+    "method": "PATCH",
+    "path": "/api/v2/me/marks/agent/capture-t44%0D%0Asession",
+    "sha256": "09f02e4e0c37199ad9d2f9adf8193476b0e8ff592e7e6a99b8bbc7848ccf624a",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "PATCH /api/v2/me/marks/agent/{id}",
+  "seconds": 0.048242201,
+  "shape": {
+    "code": "INVALID_STATE",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%q (the request path's session id)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t44-154-5400ba3d7086"
+  },
+  "template": "T44",
+  "variant": "r1-path-session-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -23,6 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: lensInvocationInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: lensInvoked{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
+		LoneCRs: loneCRV2BodyActorRule(func(in lensInvocationInput) *model.Actor { return in.Actor }),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			documentDeletedRefusal,

@@ -1,0 +1,1 @@
+{"actor":{"id":"capture-writer\\rsession","kind":"session"},"content":":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\nThe server records a result against a check.\n:::\n\n:::check{#k2 when=\"after_merge\"}\nProduction answers at the merged commit.\n:::\n","name":"verification.md"}

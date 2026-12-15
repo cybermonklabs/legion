@@ -1,0 +1,54 @@
+{
+  "body": {
+    "file": "replayed-refusal-T16-r1-group-name-backslash-lone-cr.body",
+    "sha256": "c033fe0e1b5b0a09b177b247a214847e1ab1608831d7c921c81310e82963f681"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "SESSION_GROUP_NAME_IS_SESSION_TITLE",
+  "fixture": "replayed-refusal-T16-r1-group-name-backslash-lone-cr",
+  "form": "a literal backslash then a lone CR inside the value, which %q writes as \\\\\\r",
+  "headers": {
+    "file": "replayed-refusal-T16-r1-group-name-backslash-lone-cr.headers",
+    "sha256": "d377258ea0446e543cd1c6e027d2e966382de1d517bba2519e347cb9daf2be38"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T16-r1-group-name-backslash-lone-cr",
+  "request": {
+    "bytes": 135,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T16-r1-group-name-backslash-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/delivery/session-groups",
+    "sha256": "97b4c4c76bf16225cac042654ccd4a686f8c5fb6f1a48ad654d470f79cedf954",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/delivery/session-groups",
+  "seconds": 0.04983413,
+  "seed": "direct insert into delivery_pull_requests and session_titles",
+  "shape": {
+    "code": "SESSION_GROUP_NAME_IS_SESSION_TITLE",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 1 %q (the request group name, equal to a population session's stored title)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t16-86-3ed44f6a49fd"
+  },
+  "template": "T16",
+  "variant": "r1-group-name-backslash-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

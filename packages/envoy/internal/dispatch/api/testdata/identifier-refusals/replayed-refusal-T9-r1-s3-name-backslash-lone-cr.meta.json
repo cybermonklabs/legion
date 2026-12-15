@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T9-r1-s3-name-backslash-lone-cr.body",
+    "sha256": "79e720aa5ddf0dbbc23d64f40bfca1c31ccde4c8f2e8b4fc7a26966cb5b93f3b"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_INPUT",
+  "fixture": "replayed-refusal-T9-r1-s3-name-backslash-lone-cr",
+  "form": "a literal backslash then a lone CR inside the value, which %q writes as \\\\\\r",
+  "headers": {
+    "file": "replayed-refusal-T9-r1-s3-name-backslash-lone-cr.headers",
+    "sha256": "8c8ba63e04b0fad89970fb486baf903502f11afd4847f4e126e5cc684c1b2f1f"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T9-r1-s3-name-backslash-lone-cr",
+  "request": {
+    "bytes": 92,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T9-r1-s3-name-backslash-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KABH-1/artifacts",
+    "sha256": "b4c634dab1ecfacf9b9519c261996f9a243a7541b1b8e897f2741b3b9938d9e2",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.0647808,
+  "shape": {
+    "code": "ARTIFACT_INPUT",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "slot 1 %q (request name) and slot 3 %s (the stored name it finds)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t9-33-5bf572329a52"
+  },
+  "template": "T9",
+  "variant": "r1-s3-name-backslash-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

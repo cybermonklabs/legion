@@ -1079,6 +1079,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if namesWriter && !actsAsPerson {
 		codes = append(codes, apicode.ActorKind)
 	}
+	if actsAsPerson && route.Method != http.MethodGet {
+		codes = append(codes, apicode.ActSessionInput)
+	}
 	named := map[string]any{}
 	for _, code := range codes {
 		named[code.Name()] = openAPICodeStatus(code)

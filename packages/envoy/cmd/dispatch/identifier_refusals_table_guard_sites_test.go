@@ -1,0 +1,3156 @@
+//go:build e2e
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testexec"
+)
+
+// identifierGuardWindow is the table guard (identifierTableGuard) of one request whose case
+// compares storage through reads of its own, not through captureEffectSnapshot: before the
+// request, the fingerprint of every table of the stack's schema public but the tables the case
+// compares.
+type identifierGuardWindow struct {
+	pool     *pgxpool.Pool
+	compared map[string]struct{}
+	before   identifierEffectSnapshot
+}
+
+// beginTableGuard opens the guard's window just before a request, after the case's own seeding:
+// compared names the tables the case reads and compares for that request, and every other table
+// must stay as it is until endTableGuard.
+func beginTableGuard(t testing.TB, pool *pgxpool.Pool, compared ...string) *identifierGuardWindow {
+	t.Helper()
+	w := &identifierGuardWindow{pool: pool, compared: map[string]struct{}{}}
+	for _, table := range compared {
+		w.compared[table] = struct{}{}
+	}
+	w.before = w.fingerprint(t)
+	return w
+}
+
+// endTableGuard closes the window just after the request and fails t naming each table outside
+// the compared set that the request, or any background work, changed in between.
+func (w *identifierGuardWindow) endTableGuard(t testing.TB, label string) {
+	t.Helper()
+	for _, finding := range identifierTableGuard(w.before, w.fingerprint(t)) {
+		t.Errorf("%s: %s", label, finding)
+	}
+}
+
+func (w *identifierGuardWindow) fingerprint(t testing.TB) identifierEffectSnapshot {
+	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
+	at := time.Now()
+	unlisted, err := readUnlistedTableFingerprints(context.Background(), w.pool, w.compared)
+	if err != nil {
+		t.Fatalf("table guard: %v", err)
+	}
+	partitions, err := readProjectPartitions(context.Background(), w.pool)
+	if err != nil {
+		t.Fatalf("table guard: %v", err)
+	}
+	return identifierEffectSnapshot{Tables: map[string]string{}, Unlisted: unlisted, Partitions: partitions, At: at}
+}
+
+// identifierDeclaredTables is the set the core snapshots for a built request: the default tables
+// and the request's own (identifierBuiltRequest.ExtraTables).
+func identifierDeclaredTables(req identifierBuiltRequest) []string {
+	return append(slices.Clone(defaultSnapshotTables), req.ExtraTables...)
+}
+
+// identifierR4Window is one R4 request's window: a row snapshot of every table of the stack's schema
+// public before the request, and what the stack's fronts had recorded by then. Its end is the
+// request's delta, every row inserted, updated or deleted between the window's two snapshots in any
+// table and every call the stack's fronts logged between their two readings (r4WindowFronts), which
+// the case compares on the request's observed answer (identifierObservedAnswer.RequestEffects) under
+// its W-to-B and B-to-H comparisons, with the effect bindings every request delta takes
+// (compareIdentifierRequestEffects).
+// No table is left out, and no whole table is compared across stacks: only the rows the window
+// changed. The tables whose rows a stack writes for its own process alone, its renewals, its
+// event_horizon and its worker cursors, which no row of another stack can match, are judged there
+// on that side and leave the delta once they pass (identifierJudgeR4Window), for which the window
+// keeps the images of event_horizon and the cursor tables and the count of credentials presented
+// to its database as it opened.
+type identifierR4Window struct {
+	pool        *pgxpool.Pool
+	label       string
+	before      identifierEffectSnapshot
+	images      map[string]*identifierTableImage
+	presentedAt int
+	// caseTables are the tables the window's case compares beside the window
+	// (identifierDeclaredTables), whose token tables the window's own-request judgment leaves to
+	// that comparison but for a token's use (identifierJudgeR4Window); nil where the window alone is
+	// compared.
+	caseTables []string
+	// stack is the stack whose fronts the window reads (r4WindowStackOf), nil where none is; fronts
+	// is what they had recorded as the window opened, readyReports the listener_ready reports the
+	// stack's listener had logged by then, and appStarted when the process then serving the stack
+	// started with a GitHub App (githubWindowStart).
+	stack        *identifierRoleStack
+	fronts       identifierEffectSnapshot
+	readyReports int
+	appStarted   time.Time
+	// serving is the stack serving the window's database (identifierStackOfPool), nil where none
+	// serves it; readyAt, where the window drained the suggestion outcome sweep itself rather than
+	// opening inside another window, is when the last read of its drain began, from which its span
+	// counts against bound (identifierWindowSpan).
+	serving *identifierRoleStack
+	readyAt time.Time
+	bound   time.Duration
+}
+
+// beginR4Window is beginR4WindowWithin for a window of identifierWindowSpanBound.
+func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4Window {
+	t.Helper()
+	return openR4Window(t, pool, label, true, identifierWindowSpanBound)
+}
+
+// beginR4WindowWithin opens a request's window, bounded at bound, on the database at pool just
+// before the request, after the case's own seeding, and once every worker that passes each event
+// in turn has passed every event committed before it (r4AwaitCursors). Where a stack serves the
+// database, the window opens as a probe's does (identifierWindowReadiness, settling with
+// r4AwaitDuePasses): the suggestion outcome sweep is drained until it owes the window nothing, the
+// window fails before its request where it still owes anything, and it fails at its end where it
+// lasted past bound; a window opened inside another window open on the database only settles,
+// under that window's drain and bound. Where the window reads a stack's fronts, its settle also
+// waits, as the core's settle does, for a listener_ready report due within
+// identifierCaptureReadyLead (r4AwaitListenerReady), and the window then waits until no Dispatch
+// process holds a broker answer (identifierBrokerCacheWait), introspection included, since the
+// window cannot see whether its request presents a broker token: each side's request then asks the
+// broker itself.
+func beginR4WindowWithin(t *testing.T, pool *pgxpool.Pool, label string, bound time.Duration) *identifierR4Window {
+	t.Helper()
+	return openR4Window(t, pool, label, true, bound)
+}
+
+// beginR4WindowOnAPIHost is beginR4Window for a window on the API host's database, which waits
+// for no cursor worker (r4CursorWorkers). The module's only callers of textversions.Run and
+// legionfacts.Run are cmd/dispatch's startup_http.go:87 and startup_late_background.go:32, at W
+// 6cece6d2, B 8a83649a and H, and the API host is a main of its own over routes.New
+// (testdata/identifier-refusals/apihost/main.go.txt), so the cursors a cmd/dispatch build seeded
+// its database with never move under it. No output its cases compare depends on either worker:
+// they compare the claim routes' answers, whose nil-Envoy 503 comes from api/issue_claim.go
+// fetchHolderLiveness (:202 at W and B, :203 at H), a file that names no table either worker
+// writes, their access lines, the issues, events and request_keys rows the case reads, and the
+// window's rows, which must be none (runR4APIHostPass).
+func beginR4WindowOnAPIHost(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4Window {
+	t.Helper()
+	return openR4Window(t, pool, label, false, identifierWindowSpanBound)
+}
+
+// openR4Window is beginR4WindowWithin, waiting for the cursor workers where awaitCursors holds.
+func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors bool, bound time.Duration) *identifierR4Window {
+	t.Helper()
+	w := &identifierR4Window{pool: pool, label: label, stack: r4WindowStackOf(pool), serving: identifierStackOfPool(pool), bound: bound}
+	if s := w.serving; s != nil {
+		readiness := s.windowReadiness(t, bound, func(t *testing.T, label string) {
+			r4AwaitDuePasses(t, s, label)
+			if w.stack != nil {
+				r4AwaitListenerReady(t, w.stack, label, identifierCaptureReadyLead)
+			}
+		})
+		readiness.nested = s.windowOpenOnDatabase()
+		readyAt, err := readiness.ready(label)
+		if err != nil {
+			t.Fatalf("%s R4 window %s: %v", s.Role, label, err)
+		}
+		if !readiness.nested {
+			w.readyAt = readyAt
+			s.drainedWindows(label, readyAt, bound)
+		}
+	}
+	if w.stack != nil {
+		if front := w.stack.Probes.BrokerFront; front != nil {
+			front.awaitAnswerCaches(true)
+		}
+	}
+	w.before = w.snapshot(t)
+	if awaitCursors && r4AwaitCursors(t, pool, label, w.before) {
+		w.before = w.snapshot(t)
+	}
+	images, err := identifierWindowImages(pool.Config().ConnString(), w.before)
+	if err != nil {
+		t.Fatalf("%s R4 window images: %v", label, err)
+	}
+	w.images, w.presentedAt = images, identifierPresentedCount(pool.Config().ConnString())
+	if w.stack != nil {
+		w.readyReports, w.appStarted = w.stack.listenerReadyReports(), w.stack.githubWindowStart
+		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+		defer cancel()
+		w.fronts = w.readFronts(t, ctx)
+	}
+	return w
+}
+
+// r4AwaitDuePasses first gives every project of s's database its meaning vector partition, as the
+// core's settle does (settlePartitions), which the index build loop's next pass would otherwise
+// attach inside the window, and then waits, before a window opens on s, for the background passes
+// the core's settle waits out (quiesceResult, identifier_refusals_e2e_test.go), so that none an
+// earlier write started lands inside the window: the search coverage fold moving every delta row
+// (search_coverage_deltas empty, as quiesceResult's hasCoverageDeltas check), the search index
+// draining its queue (identifierSearchIndexBusy, its hasSearchItemsQueue check), each live
+// document's settlement whose timer may still be armed (doc_settlements_pending marked within 5 s
+// of an artifact not deleted, and no statement on that table running, its hasSettlements check),
+// and the BM25 count fill recording itself done (identifierBM25FillBusy, its hasBM25Fill check).
+// The suggestion outcome sweep is drained apart (openR4Window). A pass that does not come within
+// r4WindowSettleBound fails the case, named.
+func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string) {
+	t.Helper()
+	partitions, err := s.settlePartitions(context.Background())
+	s.logPartitionSettle(t, label, partitions)
+	if err != nil {
+		t.Fatalf("%s R4 window: %v", label, err)
+	}
+	r4PreparedPoll(t, label+" background passes due before the R4 window", r4WindowSettleBound, func() (string, bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+		defer cancel()
+		exists := func(table string) bool {
+			var ok bool
+			if err := s.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, "public."+table).Scan(&ok); err != nil {
+				t.Fatalf("%s R4 window: find table %s: %v", label, table, err)
+			}
+			return ok
+		}
+		count := func(query string) int {
+			var n int
+			if err := s.Pool.QueryRow(ctx, query).Scan(&n); err != nil {
+				t.Fatalf("%s R4 window: read a background pass's backlog: %v", label, err)
+			}
+			return n
+		}
+		var busy []string
+		if exists("search_coverage_deltas") {
+			if n := count(`select count(*) from search_coverage_deltas`); n > 0 {
+				busy = append(busy, fmt.Sprintf("search coverage deltas the fold has not moved: %d", n))
+			}
+		}
+		if exists("search_items_queue") {
+			if reason, owed := identifierSearchIndexBusy(count(`select count(*) from search_items_queue`)); owed {
+				busy = append(busy, reason)
+			}
+		}
+		if exists("doc_settlements_pending") {
+			live := `select count(*) from doc_settlements_pending where marked_at > now() - interval '5 seconds'`
+			if exists("artifact_deletions") {
+				live = `select count(*) from doc_settlements_pending p where p.marked_at > now() - interval '5 seconds'
+					and not exists (select from artifact_deletions d where d.artifact_id = p.artifact_id and d.deleted_at is not null)`
+			}
+			if n := count(live); n > 0 {
+				busy = append(busy, fmt.Sprintf("doc_settlements_pending live documents: %d", n))
+			}
+			if n := count(`select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()
+				and state <> 'idle' and query ilike '%doc_settlements_pending%'`); n > 0 {
+				busy = append(busy, fmt.Sprintf("doc_settlements_pending active queries: %d", n))
+			}
+		}
+		if exists("search_items_bm25_fill") {
+			if reason, owed := identifierBM25FillBusy(count(`select count(*) from search_items_bm25_fill where not done`) == 0); owed {
+				busy = append(busy, reason)
+			}
+		}
+		return strings.Join(busy, "; "), len(busy) == 0
+	})
+}
+
+// beginR4WindowAfterListenerReady is beginR4Window for a window whose own length, which its case
+// tests, can reach the listener's next listener_ready report: it opens only once that report, due
+// idRefListenerReadyInterval after the last, has been logged, however far off it is, so a window
+// shorter than the interval holds none. The wait ends on the report's own line.
+func beginR4WindowAfterListenerReady(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4Window {
+	t.Helper()
+	if s := r4WindowStackOf(pool); s != nil {
+		r4AwaitListenerReady(t, s, label, idRefListenerReadyInterval)
+	}
+	return beginR4Window(t, pool, label)
+}
+
+// r4OnePass drives exactly one pass of a leased loop whose lease its stack holds as it holds every
+// idle duty's (holdIdleDuties), through the loop's own ticks: drive gives the lease back on the
+// stack's lease connection, the loop's next tick takes it and runs the pass, and inPass, which the
+// case calls from a stand-in that pass reads, queues the stack's take of the lease again before
+// the stand-in answers, so the lease comes back to the stack as that pass gives it up and every
+// later tick is skipped. A tick takes the lease with pg_try_advisory_lock and skips its pass while
+// another session holds it (duty/exclusive.go:55 and :336 at W 6cece6d2, :54 and :335 at B
+// 8a83649a and H), and a waiting pg_advisory_lock is granted as the holder gives the lock up, ahead
+// of any later try.
+type r4OnePass struct {
+	stack *identifierRoleStack
+	lease string
+	armed chan struct{}
+	once  sync.Once
+	done  chan struct{}
+	err   error
+}
+
+func newR4OnePass(s *identifierRoleStack, lease string) *r4OnePass {
+	return &r4OnePass{stack: s, lease: lease, armed: make(chan struct{}), done: make(chan struct{})}
+}
+
+// inPass, called on a stand-in's goroutine inside the pass, takes the lease again once drive has
+// given it back, on the stack's lease connection, whose take waits behind the pass's own hold, and
+// returns once Postgres holds that take waiting on the lock or it was granted.
+func (p *r4OnePass) inPass() {
+	select {
+	case <-p.armed:
+	default:
+		return
+	}
+	p.once.Do(func() {
+		conn := p.stack.dutyLeaseConn
+		go func() {
+			defer close(p.done)
+			// duty.Exclusive's two lock keys, as holdIdleDuties takes them.
+			_, p.err = conn.Exec(context.Background(), `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), p.lease)
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+		defer cancel()
+		for ctx.Err() == nil {
+			var waiting bool
+			err := p.stack.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1 and `+lockwaittest.WaitingOn("advisory")+`)`, int64(conn.PgConn().PID())).Scan(&waiting)
+			select {
+			case <-p.done:
+				return
+			default:
+			}
+			if err == nil && waiting {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+}
+
+// drive gives the stack's hold of the lease back and returns once a pass has reached the stand-in
+// and the stack holds the lease again, failing the case where that does not happen within
+// r4WindowSettleBound.
+func (p *r4OnePass) drive(t *testing.T, label string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	close(p.armed)
+	var released bool
+	if err := p.stack.dutyLeaseConn.QueryRow(ctx, `SELECT pg_advisory_unlock($1, hashtext($2))`, int32(0x4C4F4F50), p.lease).Scan(&released); err != nil || !released {
+		t.Fatalf("%s: give the %s lease back: released=%t err=%v", label, p.lease, released, err)
+	}
+	select {
+	case <-p.done:
+		if p.err != nil {
+			t.Fatalf("%s: take the %s lease again after its pass: %v", label, p.lease, p.err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("%s: no %s pass reached the stand-in and gave the lease back within %s", label, p.lease, r4WindowSettleBound)
+	}
+}
+
+// r4AwaitCursors waits, before a window opens on pool, until each cursor worker that runs on the
+// stack (snap, the window's first snapshot, holds its cursor) has passed every event committed by
+// then, so that no pass an earlier write woke lands inside the window; it answers whether it
+// waited. A worker that does not pass them within r4WindowSettleBound fails the case, named.
+func r4AwaitCursors(t *testing.T, pool *pgxpool.Pool, label string, snap identifierEffectSnapshot) bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	var newest int64
+	if err := pool.QueryRow(ctx, `select coalesce(max(id), 0) from public.events`).Scan(&newest); err != nil {
+		t.Fatalf("%s R4 window: read the newest event: %v", label, err)
+	}
+	var owed []r4CursorWorker
+	for _, cursor := range r4CursorWorkers {
+		if position, runs := cursor.at(snap); runs && position < newest {
+			owed = append(owed, cursor)
+		}
+	}
+	if len(owed) == 0 {
+		return false
+	}
+	r4PreparedPoll(t, label+" R4 window's workers passing the events before it", r4WindowSettleBound, func() (string, bool) {
+		var behind []string
+		for _, cursor := range owed {
+			ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+			var passed bool
+			err := pool.QueryRow(ctx, "select "+cursor.passed("$1::bigint"), newest).Scan(&passed)
+			cancel()
+			if err != nil {
+				t.Fatalf("%s R4 window: read where the %s cursor stands: %v", label, cursor.worker, err)
+			}
+			if !passed {
+				behind = append(behind, cursor.worker)
+			}
+		}
+		return strings.Join(behind, ", "), len(behind) == 0
+	})
+	return true
+}
+
+// r4WindowSettleBound is how long a window's end waits for the request's own rows to settle, and
+// how long each of the window's statements may run. The coverage counts loop folds its delta rows
+// every 10 s (embedqueue.RunCounts).
+const r4WindowSettleBound = r4PreparedWait
+
+// end closes the window once every row the window wrote that a worker carries on has reached the
+// state it settles in (r4SettleRules), save the effects the stack holds on purpose as the window
+// ends (r4HoldEffects), whose held state is what is compared. It answers the window's delta: each
+// table that holds a row the window inserted, updated or deleted, and no other, so a table one
+// side's schema lacks is no difference unless a row of it changed, less each table whose rows its
+// side alone answers for and whose judgment passed (identifierJudgeR4Window); a judgment that fails
+// fails the case. A row that does not settle within r4WindowSettleBound fails the case, named by
+// its table, a digest of its key and its worker; so does a new row still to settle once the bound
+// has passed, so a stream of new rows each settled by its first reading cannot hold the window
+// open. Every row a window's comparison or single-build oracle (identifierOwnWriteProblems) reads
+// passes through here. Where the window reads a stack's fronts, the delta also carries what they
+// logged (endFronts) and the stack's build (identifierRequestEffectDelta.BuildCommit). A window that
+// drained the sweep itself fails where its closing snapshot began past its bound (checkWindowSpan).
+func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
+	t.Helper()
+	deadline := time.Now().Add(r4WindowSettleBound)
+	for {
+		after := w.snapshot(t)
+		delta, err := identifierRequestEffectsDelta(w.before, after)
+		if err != nil {
+			t.Fatalf("%s R4 window delta: %v", w.label, err)
+		}
+		for table, rows := range delta.Tables {
+			if len(rows) == 0 {
+				delete(delta.Tables, table)
+			}
+		}
+		waits := r4UnsettledRows(delta, after, r4HeldOf(w.pool))
+		if len(waits) == 0 {
+			database := w.pool.Config().ConnString()
+			processes := w.processLogs(t, after)
+			closed := time.Now()
+			if !w.readyAt.IsZero() {
+				w.serving.checkWindowSpan(t, identifierWindowSpan{label: w.label, span: after.At.Sub(w.readyAt), bound: w.bound})
+			}
+			violations, drop, changes, refreshes := identifierJudgeR4Window(database, w.before, after, w.images, processes, identifierPresentedSince(database, w.presentedAt), closed, w.caseTables)
+			_, launched := identifierWindowProcesses(processes, identifierTimeWindow{Start: w.before.At, End: closed})
+			delta.SignInRefreshes, delta.Launched = refreshes, len(launched)
+			for _, violation := range violations {
+				t.Errorf("%s R4 window: %s", w.label, violation)
+			}
+			for _, table := range drop {
+				delete(delta.Tables, table)
+			}
+			if len(changes) > 0 {
+				delta.Tables[identifierProcessChangesTable] = identifierProcessChangeRows(changes)
+			}
+			if w.stack != nil {
+				w.endFronts(t, delta)
+				delta.BuildCommit, delta.BuiltCommit = w.stack.Health.Commit, w.stack.Input.DispatchCommit
+			}
+			delta.SourceTimes = r4WindowSourceTimes(delta, after)
+			return delta
+		}
+		if !time.Now().Before(deadline) {
+			names := make([]string, 0, len(waits))
+			for _, wait := range waits {
+				names = append(names, wait.name)
+			}
+			t.Fatalf("%s R4 window: rows still to settle %s after the window's end began: %s", w.label, r4WindowSettleBound, strings.Join(names, ", "))
+		}
+		r4PreparedPoll(t, w.label+" R4 window's own rows settling", time.Until(deadline), func() (string, bool) {
+			var unsettled []string
+			for _, wait := range waits {
+				if !wait.settled(t, w.pool) {
+					unsettled = append(unsettled, wait.name)
+				}
+			}
+			return strings.Join(unsettled, ", "), len(unsettled) == 0
+		})
+	}
+}
+
+// r4WindowSourceTimes is, by source (identifierRequestEffectDelta.SourceTimes), the time each
+// search item the window wrote copies into written_at (store/search_items.go searchItemSources) as
+// after, the window's last snapshot, holds it: an issue's created_at, the created_at of a
+// document's search row, and a message's edited_at or, never edited, its created_at. An issue is
+// named by its key, a document by its issue or project and its slug, and a message by its id.
+func r4WindowSourceTimes(delta *identifierRequestEffectDelta, after identifierEffectSnapshot) map[string]time.Time {
+	column := func(table string, key map[string]any, name string) json.RawMessage {
+		encoded, err := json.Marshal(key)
+		if err != nil {
+			return nil
+		}
+		return after.Rows[table].Rows[string(encoded)][name]
+	}
+	text := func(raw json.RawMessage) string {
+		var s string
+		_ = json.Unmarshal(raw, &s)
+		return s
+	}
+	out := map[string]time.Time{}
+	keep := func(source string, raw json.RawMessage) {
+		if at, err := time.Parse(time.RFC3339Nano, text(raw)); err == nil {
+			out[source] = at
+		}
+	}
+	for _, row := range delta.Tables["search_items"] {
+		item, _ := row.Columns["after"].(map[string]any)
+		id, _ := item["id"].(string)
+		switch item["kind"] {
+		case "issue":
+			keep("issues.created_at[key="+id+"]", column("issues", map[string]any{"key": id}, "created_at"))
+		case "document":
+			artifact := map[string]any{"id": id}
+			owner := "project=" + text(column("artifacts", artifact, "project_key"))
+			if issue := text(column("artifacts", artifact, "issue_key")); issue != "" {
+				owner = "issue=" + issue
+			}
+			keep("document_search.created_at["+owner+",slug="+text(column("artifacts", artifact, "slug"))+"]", column("document_search", map[string]any{"artifact_id": id}, "created_at"))
+		case "message":
+			message := map[string]any{"id": id}
+			copied := "created_at"
+			if text(column("messages", message, "edited_at")) != "" {
+				copied = "edited_at"
+			}
+			keep("messages."+copied+"[id="+id+"]", column("messages", message, copied))
+		}
+	}
+	return out
+}
+
+// r4ProcessLogBound is how long a window's end waits for the processes its stack stopped or
+// launched to log each registry row and hold they wrote, which each logs right after the write.
+const r4ProcessLogBound = 10 * time.Second
+
+// processLogs answers each process the stack launched on the window's database, named from its
+// own log (identifierLaunchedProcesses), once their logs name every registry row and hold a
+// process started or ended in the window (identifierProcessLogsOwed); at r4ProcessLogBound it
+// answers them as they stand, and the window's judgment names what stayed unexplained.
+func (w *identifierR4Window) processLogs(t *testing.T, after identifierEffectSnapshot) []identifierStackProcess {
+	t.Helper()
+	database := w.pool.Config().ConnString()
+	rows := func(snap identifierEffectSnapshot) map[string]map[string]map[string]any {
+		out := map[string]map[string]map[string]any{}
+		for _, table := range []string{"server_processes", "duty_holds"} {
+			out[table] = identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
+		}
+		return out
+	}
+	before, now := rows(w.before), rows(after)
+	deadline := time.Now().Add(r4ProcessLogBound)
+	for {
+		processes := identifierLaunchedProcesses(database)
+		owed := identifierProcessLogsOwed(before, now, processes, identifierTimeWindow{Start: w.before.At, End: time.Now()})
+		if len(owed) == 0 || !time.Now().Before(deadline) {
+			return processes
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func (w *identifierR4Window) snapshot(t *testing.T) identifierEffectSnapshot {
+	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	snap, err := captureSchemaRows(ctx, w.pool)
+	if err != nil {
+		t.Fatalf("%s R4 window snapshot: %v", w.label, err)
+	}
+	return snap
+}
+
+// endFronts puts on delta what the stack's fronts logged inside the window, read once the wakes the
+// request owes the listener have settled (settleListenerWakes), as the core's capture reads them. A
+// listener_ready report the listener logged inside the window, which it publishes on its own
+// schedule and no request causes, leaves the delta's effects unexamined, as it leaves the core's;
+// a window that reaches the next App rate reading of a process serving its stack fails the case, as
+// a role stack's request that reaches it does (sendBuiltWitnessed).
+func (w *identifierR4Window) endFronts(t *testing.T, delta *identifierRequestEffectDelta) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	if err := w.stack.settleListenerWakes(ctx); err != nil {
+		t.Fatalf("%s R4 window: %v", w.label, err)
+	}
+	effects := &identifierEffectConfig{TokenKeys: r4WindowTokenKeys(t, w.stack.Rig), S3Secret: idRefS3Secret, ConcurrentCalls: []identifierConcurrentCalls{identifierStartReadingApart}}
+	if err := r4WindowFronts(delta, w.fronts, w.readFronts(t, ctx), w.stack.effectEndpoints(), effects); err != nil {
+		t.Fatalf("%s R4 window calls: %v", w.label, err)
+	}
+	if ready := w.stack.listenerReadyReports(); ready != w.readyReports {
+		delta.Failure = identifierFailedEffects("listener-ready-in-window",
+			fmt.Errorf("%s listener logged %d listener_ready reports inside the window", w.stack.Role, ready-w.readyReports)).Failure
+	}
+	if r4WindowReachesRateReading(w.appStarted, w.stack.githubWindowStart, time.Now()) {
+		t.Errorf("%s R4 window: a process of its stack ran %s with a GitHub App by its end, past the App's next rate reading", w.label, githubrate.Interval)
+	}
+}
+
+// r4WindowReachesRateReading is whether a window reaches the App's next rate reading, which takes no
+// lease and no setting stops (runRateReading), githubrate.Interval after a process's start. opened
+// is when the process serving the stack as the window opened started with a GitHub App
+// (githubWindowStart), current when the one serving it at end did, later where a restart inside
+// the window stopped the first just before it, and end when the window ends. A zero start is a
+// process with no App.
+func r4WindowReachesRateReading(opened, current, end time.Time) bool {
+	due := func(started, by time.Time) bool {
+		return !started.IsZero() && !by.Before(started.Add(githubrate.Interval))
+	}
+	return due(opened, current) || due(current, end)
+}
+
+// readFronts reads what the stack's fronts have recorded as the core's capture reads them
+// (captureEffectSnapshotResult with its calls): their counters, their call logs, each call whole as
+// the first reading of it converted it (r4KeepWindowLogs), and the notification stream, whose
+// messages the snapshot reads on ctx.
+func (w *identifierR4Window) readFronts(t *testing.T, ctx context.Context) identifierEffectSnapshot {
+	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
+	snap, err := captureEffectSnapshotResult(identifierAgentRelayCaseContext(ctx, t), w.pool, w.stack.Probes, nil, true)
+	if err != nil {
+		t.Fatalf("%s R4 window calls: %v", w.label, err)
+	}
+	snap.Calls = r4KeepWindowLogs(w.stack.Probes, snap.Calls)
+	snap.Tables, snap.Rows, snap.Unlisted, snap.Partitions = nil, nil, nil, nil
+	snap.At = time.Now()
+	return snap
+}
+
+// r4WindowFronts puts on delta, a window's changed rows, what a stack's fronts recorded between two
+// readings of them, before and after (readFronts): each counter's delta, each call log the stack
+// has a front for and the notification stream's new messages, the host each front answers on
+// (endpoints), how the stack signs what it sends (effects), and the window's end at after's
+// reading. A log the stack has no front for stays out of Calls, so a comparison names it not
+// collected rather than reading it as an observed empty log.
+func r4WindowFronts(delta *identifierRequestEffectDelta, before, after identifierEffectSnapshot, endpoints map[string]string, effects *identifierEffectConfig) error {
+	fronts, err := identifierRequestEffectsDelta(before, after)
+	if err != nil {
+		return err
+	}
+	delta.Probes, delta.Calls, delta.StreamHead = fronts.Probes, fronts.Calls, fronts.StreamHead
+	delta.Endpoints, delta.EffectConfig = endpoints, effects
+	delta.Window.End = after.At
+	return nil
+}
+
+// r4WindowRoute names on delta, the window of one request of method and path whose stack's fronts
+// it read, the calls that request makes at once (identifierRouteConcurrentCalls), which its
+// comparison then compares as the core's comparison of the same request does, beside the start
+// reading of a process the window launched (identifierStartReadingApart). It answers delta.
+func r4WindowRoute(delta *identifierRequestEffectDelta, method, path string) *identifierRequestEffectDelta {
+	if delta.EffectConfig != nil {
+		delta.EffectConfig.ConcurrentCalls = append(identifierRouteConcurrentCalls(method, path), identifierStartReadingApart)
+	}
+	return delta
+}
+
+// r4WindowStacks is, by the pool a window opens on, the stack whose fronts the window reads
+// (registerR4WindowStack). A database no stack is registered on gets windows of its rows alone, as
+// the API host's, which has no front, does.
+var (
+	r4WindowStacksMu sync.Mutex
+	r4WindowStacks   = map[*pgxpool.Pool]*identifierRoleStack{}
+)
+
+// registerR4WindowStack makes s, whose Pool and Probes are set, the stack of every window opened on
+// s.Pool until t ends.
+func registerR4WindowStack(t testing.TB, s *identifierRoleStack) {
+	pool, probes := s.Pool, s.Probes
+	r4WindowStacksMu.Lock()
+	r4WindowStacks[pool] = s
+	r4WindowStacksMu.Unlock()
+	t.Cleanup(func() {
+		r4WindowStacksMu.Lock()
+		if r4WindowStacks[pool] == s {
+			delete(r4WindowStacks, pool)
+		}
+		r4WindowStacksMu.Unlock()
+		r4WindowLogsMu.Lock()
+		defer r4WindowLogsMu.Unlock()
+		for key := range r4WindowLogs {
+			if key.front == any(probes) || key.front == any(probes.ListenerProxy) || key.front == any(probes.BlobProxy) || key.front == any(probes.BrokerFront) {
+				delete(r4WindowLogs, key)
+			}
+		}
+	})
+}
+
+// r4WindowStackOf is the stack registered on pool while the run compares effects
+// (idRefEffectCapture), since a front keeps a call's request only then; nil otherwise.
+func r4WindowStackOf(pool *pgxpool.Pool) *identifierRoleStack {
+	if !idRefEffectCapture.Load() {
+		return nil
+	}
+	r4WindowStacksMu.Lock()
+	defer r4WindowStacksMu.Unlock()
+	return r4WindowStacks[pool]
+}
+
+// r4WindowLogs keeps, by front and log, each call as the first reading of it converted it: that
+// reading (captureIdentifierProbeCalls) lets the call's captured request go, so without the kept
+// copy a window opened inside another, whose opening reads the front, would leave the outer
+// window's calls before it without their requests.
+var (
+	r4WindowLogsMu sync.Mutex
+	r4WindowLogs   = map[r4WindowLogKey][]map[string]any{}
+)
+
+// r4WindowLogKey names one call log of one front: the proxy or broker front that logs it, or the
+// probes that hold any other log.
+type r4WindowLogKey struct {
+	front any
+	log   string
+}
+
+func r4WindowLogKeyOf(probes *identifierExternalProbes, log string) r4WindowLogKey {
+	switch {
+	case log == "listener" && probes.ListenerProxy != nil:
+		return r4WindowLogKey{probes.ListenerProxy, log}
+	case log == "blob" && probes.BlobProxy != nil:
+		return r4WindowLogKey{probes.BlobProxy, log}
+	case (log == "broker" || log == "broker-introspection") && probes.BrokerFront != nil:
+		return r4WindowLogKey{probes.BrokerFront, log}
+	}
+	return r4WindowLogKey{probes, log}
+}
+
+// r4KeepWindowLogs answers calls, a reading of probes' logs, with each call an earlier reading
+// converted as that reading converted it.
+func r4KeepWindowLogs(probes *identifierExternalProbes, calls map[string][]map[string]any) map[string][]map[string]any {
+	r4WindowLogsMu.Lock()
+	defer r4WindowLogsMu.Unlock()
+	out := make(map[string][]map[string]any, len(calls))
+	for name, log := range calls {
+		key := r4WindowLogKeyOf(probes, name)
+		kept := r4WindowLogs[key]
+		if len(kept) > len(log) {
+			out[name] = log
+			continue
+		}
+		kept = append(kept, log[len(kept):]...)
+		r4WindowLogs[key] = kept
+		out[name] = slices.Clone(kept)
+	}
+	return out
+}
+
+// r4AwaitListenerReady waits, before a window opens on s, for the listener_ready report s's
+// listener owes within lead (idRefListenerReadyInterval after the last it logged), so the report,
+// which the listener publishes on its own schedule, lands before the window rather than inside it.
+// The report's line is what it waits for, and one not logged 15 s past its due time fails the case,
+// named. A listener that has logged no report, or none whose time reads, gives no due time; a
+// report inside the window then leaves the window's effects unexamined (endFronts).
+func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) {
+	t.Helper()
+	if s.Listener == nil || s.natsDisabled {
+		return
+	}
+	count, at := latestListenerReadyLog(s.Listener.Output.String())
+	if count == 0 || at.IsZero() {
+		return
+	}
+	due := time.Until(at.Add(idRefListenerReadyInterval))
+	if due > lead {
+		return
+	}
+	r4PreparedPoll(t, label+" listener_ready report due before the R4 window", max(due, 0)+15*time.Second, func() (string, bool) {
+		logged, _ := latestListenerReadyLog(s.Listener.Output.String())
+		return fmt.Sprintf("listener_ready reports=%d", logged), logged > count
+	})
+}
+
+// r4WindowKeys are, by rig, the keys that verify what a stack of the rig signs, as the core's
+// comparisons take them (identifierRefusalsHarness.signingKeys): the GitHub App's key, which signs
+// each App JWT under the App's client ID, and the sign-in issuer's key set, which signs the listener
+// account token.
+var (
+	r4WindowKeysMu sync.Mutex
+	r4WindowKeys   = map[*identifierSharedRig]map[string]*rsa.PublicKey{}
+)
+
+// r4WindowTokenKeys is rig's keys (r4WindowKeys). Where the issuer's key set cannot be read, the
+// tokens it signs stay unverified, so a comparison records each that differs.
+func r4WindowTokenKeys(t *testing.T, rig *identifierSharedRig) map[string]*rsa.PublicKey {
+	t.Helper()
+	r4WindowKeysMu.Lock()
+	defer r4WindowKeysMu.Unlock()
+	if keys, ok := r4WindowKeys[rig]; ok {
+		return keys
+	}
+	keys := map[string]*rsa.PublicKey{}
+	if rig.githubKey != nil {
+		keys[identifierTokenKeyName(idRefGitHubAppClientID, "")] = &rig.githubKey.PublicKey
+	}
+	if err := readIssuerKeys(rig.issuerURL, keys); err != nil {
+		t.Logf("R4 window: signed credentials stay unverified: %v", err)
+		return keys
+	}
+	r4WindowKeys[rig] = keys
+	return keys
+}
+
+// r4Held names the asynchronous request effects a case holds on purpose on a stack, which a
+// window's end then does not wait for.
+type r4Held uint8
+
+const (
+	// r4HeldPublication: the outbox does not publish (no NATS for the process).
+	r4HeldPublication r4Held = 1 << iota
+	// r4HeldDeliveries: the listener's answers are shaped, cut or absent, so attempts stay as the
+	// case left them.
+	r4HeldDeliveries
+)
+
+var (
+	r4HoldsMu sync.Mutex
+	r4Holds   = map[*pgxpool.Pool]map[r4Held]int{}
+)
+
+// r4HoldEffects records that the case holds held on the stack whose database is at pool, until
+// release.
+func r4HoldEffects(pool *pgxpool.Pool, held r4Held) (release func()) {
+	r4HoldsMu.Lock()
+	defer r4HoldsMu.Unlock()
+	if r4Holds[pool] == nil {
+		r4Holds[pool] = map[r4Held]int{}
+	}
+	r4Holds[pool][held]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r4HoldsMu.Lock()
+			defer r4HoldsMu.Unlock()
+			r4Holds[pool][held]--
+		})
+	}
+}
+
+func r4HeldOf(pool *pgxpool.Pool) r4Held {
+	r4HoldsMu.Lock()
+	defer r4HoldsMu.Unlock()
+	var held r4Held
+	for kind, count := range r4Holds[pool] {
+		if count > 0 {
+			held |= kind
+		}
+	}
+	return held
+}
+
+// r4SettleRule is how a row a worker carries on settles: unsettled reads the row as the window
+// left it, beside the rest of the window's last snapshot (after), and settled is the SQL condition,
+// on that row as it stands, of its settled state; a row the worker deletes as it settles it (gone)
+// settles once it is gone. worker names the worker in a wait's name.
+type r4SettleRule struct {
+	worker    string
+	held      r4Held
+	unsettled func(row map[string]any, after identifierEffectSnapshot) bool
+	settled   string
+	gone      bool
+}
+
+// r4SettleRules are the request effects a worker carries on after the request answers, by the
+// table of the row that starts it: the outbox's publication of an event (a pending event, or one
+// backing off to a later attempt, is not in flight, as for the core's settle), each cursor worker
+// passing the event (r4CursorWorkers), a delivery attempt's end, the search queue's indexing, the
+// coverage counts' fold and a document's settlement while its timer may be armed
+// (r4SettlementArmed).
+var r4SettleRules = map[string][]r4SettleRule{
+	"events": {
+		{worker: "outbox", held: r4HeldPublication, settled: "published_at is not null or (payload->>'pending') = 'true' or next_attempt_at > now()",
+			unsettled: func(row map[string]any, _ identifierEffectSnapshot) bool {
+				published, has := row["published_at"]
+				payload, _ := row["payload"].(map[string]any)
+				return has && published == nil && payload["pending"] != true
+			}},
+		{worker: r4KeywordFillCursor.worker, unsettled: r4KeywordFillCursor.owes, settled: r4KeywordFillCursor.passed("events.id")},
+		{worker: r4LegionFactsCursor.worker, unsettled: r4LegionFactsCursor.owes, settled: r4LegionFactsCursor.passed("events.id")},
+	},
+	"message_deliveries":     {{worker: "delivery", held: r4HeldDeliveries, settled: "state <> 'pending'", unsettled: r4DeliveryPending}},
+	"comment_deliveries":     {{worker: "delivery", held: r4HeldDeliveries, settled: "state <> 'pending'", unsettled: r4DeliveryPending}},
+	"search_items_queue":     {{worker: "search index", gone: true}},
+	"search_coverage_deltas": {{worker: "coverage counts", gone: true}},
+	"doc_settlements_pending": {{worker: "document settlement", unsettled: r4SettlementArmed,
+		settled: fmt.Sprintf("marked_at <= now() - interval '%d seconds'", int(r4SettlementArmedFor/time.Second))}},
+}
+
+func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
+	return row["state"] == "pending"
+}
+
+// r4SettlementArmedFor is how young a document's pending-settlement row is while a settle timer may
+// still be armed for it, the bound the core's settle gives that row (quiesceResult): the timer
+// fires after the settle delay (docs.DefaultSettle, 2 s) and its settlement deletes the row
+// (docs' clearSettlementPending). A row no timer is armed for, the one a rebuild names its actor
+// on (docs.recordLatestEditSource), stays past it, and the settlement-resumption lease the harness
+// holds keeps any timer from waking for it inside the window.
+const r4SettlementArmedFor = 5 * time.Second
+
+// r4SettlementArmed is whether a pending-settlement row as the window left it is younger than
+// r4SettlementArmedFor at after's time; a marked_at that is no time is waited for.
+func r4SettlementArmed(row map[string]any, after identifierEffectSnapshot) bool {
+	text, _ := identifierLeafText(row["marked_at"])
+	marked, err := time.Parse(time.RFC3339Nano, text)
+	return err != nil || after.At.Sub(marked) < r4SettlementArmedFor
+}
+
+// r4CursorWorker is a worker woken by each event's commit whose cursor, the row of table whose
+// keyColumn is key, passes every event up to the log's safe horizon in turn, its position column
+// naming the last event it passed.
+type r4CursorWorker struct {
+	worker, table, keyColumn, key, position string
+}
+
+// The keyword fill (textversions.Run, started at cmd/dispatch/startup_http.go:87 at W 6cece6d2, B
+// 8a83649a and H) is woken by each event's commit (its Config.Events) and moves the one row of
+// search_text_versions_fill over every event up to the safe horizon (textversions/fill.go:362
+// advanceCursorQuery, written at :544; the row is made at :658 and :700, at all three). The Legion
+// facts loop (legionfacts.Run, started at cmd/dispatch/startup_late_background.go:32 at all three)
+// is woken by the same commits (legionfacts/consumer.go:291 at W, :304 at B and H) and moves
+// issue_facts_cursor's events row over every event up to the safe horizon (legionfacts/feeds.go
+// readEventPage :271 at W, :280 at B and H; advanceCursors :948 at W, :981 at B and H).
+var (
+	r4KeywordFillCursor = r4CursorWorker{worker: "keyword fill", table: "search_text_versions_fill", keyColumn: "id", key: "1", position: "event_id"}
+	r4LegionFactsCursor = r4CursorWorker{worker: "Legion facts", table: "issue_facts_cursor", keyColumn: "name", key: "events", position: "position"}
+	r4CursorWorkers     = []r4CursorWorker{r4KeywordFillCursor, r4LegionFactsCursor}
+)
+
+// at is where the cursor stands in snap, and whether snap holds the cursor at all: a stack whose
+// snapshot holds none runs no such worker. A position that is no number stands at -1, before
+// every event, for the settled condition to read.
+func (c r4CursorWorker) at(snap identifierEffectSnapshot) (int64, bool) {
+	for _, row := range identifierSnapshotRowsOf(snap, c.table) {
+		if name, _ := identifierLeafText(row[c.keyColumn]); name != c.key {
+			continue
+		}
+		text, _ := identifierLeafText(row[c.position])
+		position, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			return -1, true
+		}
+		return position, true
+	}
+	return 0, false
+}
+
+// owes is whether an event row stands past the cursor as after holds it: the worker has yet to
+// pass it.
+func (c r4CursorWorker) owes(row map[string]any, after identifierEffectSnapshot) bool {
+	text, ok := identifierLeafText(row["id"])
+	event, err := strconv.ParseInt(text, 10, 64)
+	if !ok || err != nil {
+		return false
+	}
+	position, runs := c.at(after)
+	return runs && position < event
+}
+
+// passed is the SQL condition that the cursor stands at or past the event id the expression event
+// names.
+func (c r4CursorWorker) passed(event string) string {
+	return fmt.Sprintf("exists (select from %s c where c.%s::text = '%s' and c.%s >= %s)",
+		pgx.Identifier{"public", c.table}.Sanitize(), pgx.Identifier{c.keyColumn}.Sanitize(), c.key, pgx.Identifier{c.position}.Sanitize(), event)
+}
+
+// r4SettleWait is one row a window's end waits for, named by its table, a digest of its key and
+// the worker that settles it.
+type r4SettleWait struct {
+	name   string
+	query  string
+	values []any
+}
+
+func (wait r4SettleWait) settled(t *testing.T, pool *pgxpool.Pool) bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	var settled bool
+	if err := pool.QueryRow(ctx, wait.query, wait.values...).Scan(&settled); err != nil {
+		t.Fatalf("read whether %s settled: %v", wait.name, err)
+	}
+	return settled
+}
+
+// r4UnsettledRows is each row of delta, as after holds it, that a worker has yet to carry on, of
+// an effect the stack does not hold.
+func r4UnsettledRows(delta *identifierRequestEffectDelta, after identifierEffectSnapshot, held r4Held) []r4SettleWait {
+	var waits []r4SettleWait
+	for _, table := range slices.Sorted(maps.Keys(delta.Tables)) {
+		pk := after.Rows[table].PrimaryKey
+		if len(pk) == 0 {
+			continue
+		}
+		for _, rule := range r4SettleRules[table] {
+			if held&rule.held != 0 {
+				continue
+			}
+			for _, row := range delta.Tables[table] {
+				image, _ := row.Columns["after"].(map[string]any)
+				if image == nil || (!rule.gone && !rule.unsettled(image, after)) {
+					continue
+				}
+				var where []string
+				var values []any
+				for _, column := range pk {
+					text, ok := identifierLeafText(image[column])
+					if !ok {
+						continue
+					}
+					values = append(values, text)
+					where = append(where, fmt.Sprintf("%s::text = $%d", pgx.Identifier{column}.Sanitize(), len(values)))
+				}
+				from := pgx.Identifier{"public", table}.Sanitize() + " where " + strings.Join(where, " and ")
+				query := "select not exists (select 1 from " + from + ")"
+				if !rule.gone {
+					query = "select coalesce((select " + rule.settled + " from " + from + "), true)"
+				}
+				waits = append(waits, r4SettleWait{name: fmt.Sprintf("%s row #%s (%s)", table, sha256HexString(row.Key)[:12], rule.worker), query: query, values: values})
+			}
+		}
+	}
+	return waits
+}
+
+// r4ObserveWindow puts a window's delta on the observed answer name of obs, which the case's
+// comparison then compares with the other side's, with the build of the stack the window read it
+// on. A request whose case keeps no answer of its own gets an answer named window:<name> that
+// holds the delta alone.
+func r4ObserveWindow(obs *r4Observation, name string, delta *identifierRequestEffectDelta) {
+	if obs.Answers == nil {
+		obs.Answers = map[string]identifierObservedAnswer{}
+	}
+	answer, ok := obs.Answers[name]
+	if !ok {
+		name = "window:" + name
+		answer = identifierObservedAnswer{Window: delta.Window}
+	}
+	answer.RequestEffects = delta
+	if delta != nil && delta.BuildCommit != "" {
+		answer.BuildCommit, answer.BuiltCommit = delta.BuildCommit, delta.BuiltCommit
+	}
+	obs.Answers[name] = answer
+}
+
+// captureSchemaRows is a row snapshot of every table of pool's schema public in two statements: the
+// catalog's list of the tables with their primary keys, and one statement that reads every row of
+// them, each artifact_versions row with its render stamp witness beside it, as captureEffectTables
+// reads it (identifierEffectSnapshot.RenderStamps). A partitioned table's rows are its partitions',
+// each a table of its own.
+func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffectSnapshot, error) {
+	snap := identifierEffectSnapshot{
+		Tables: map[string]string{},
+		Counts: map[string]int{},
+		Probes: map[string]int64{},
+		Rows:   map[string]identifierSnapshotTable{},
+		At:     time.Now(),
+	}
+	xactStart, err := identifierReadXact(ctx, pool)
+	if err != nil {
+		return identifierEffectSnapshot{}, err
+	}
+	snap.XactStart = xactStart
+	listed, err := pool.Query(ctx, `
+		SELECT c.relname, coalesce((
+			SELECT array_agg(a.attname::text ORDER BY array_position(i.indkey, a.attnum))
+			FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+			WHERE i.indrelid = c.oid AND i.indisprimary), '{}'),
+			c.relname = 'artifact_versions' AND EXISTS (
+				SELECT 1 FROM pg_attribute a
+				WHERE a.attrelid = c.oid AND a.attname = 'head_version' AND a.attnum > 0 AND NOT a.attisdropped)
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND c.relkind = 'r' ORDER BY c.relname`)
+	if err != nil {
+		return identifierEffectSnapshot{}, fmt.Errorf("list the tables of schema public: %w", err)
+	}
+	type table struct {
+		name    string
+		pk      []string
+		stamped bool
+	}
+	tables, err := pgx.CollectRows(listed, func(row pgx.CollectableRow) (table, error) {
+		var tbl table
+		err := row.Scan(&tbl.name, &tbl.pk, &tbl.stamped)
+		return tbl, err
+	})
+	if err != nil {
+		return identifierEffectSnapshot{}, fmt.Errorf("list the tables of schema public: %w", err)
+	}
+	if len(tables) == 0 {
+		return snap, nil
+	}
+	var query strings.Builder
+	for i, tbl := range tables {
+		snap.Rows[tbl.name] = identifierSnapshotTable{PrimaryKey: tbl.pk, Rows: map[string]map[string]json.RawMessage{}}
+		if i > 0 {
+			query.WriteString("\nUNION ALL ")
+		}
+		stamp := "NULL::text"
+		if tbl.stamped {
+			stamp = `(SELECT u.xmin::text FROM public.doc_updates u WHERE u.artifact_id = r.artifact_id AND u.version = r.head_version)`
+		}
+		fmt.Fprintf(&query, `SELECT %d, row_to_json(r)::text, %s FROM %s r`, i, stamp, pgx.Identifier{"public", tbl.name}.Sanitize())
+	}
+	rows, err := pool.Query(ctx, query.String())
+	if err != nil {
+		return identifierEffectSnapshot{}, fmt.Errorf("read the rows of schema public: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var at int
+		var line string
+		var stamp *string
+		if err := rows.Scan(&at, &line, &stamp); err != nil {
+			return identifierEffectSnapshot{}, fmt.Errorf("scan a row of schema public: %w", err)
+		}
+		tbl := tables[at]
+		var cols map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &cols); err != nil {
+			return identifierEffectSnapshot{}, fmt.Errorf("decode a row of %s: %w", tbl.name, err)
+		}
+		key, err := identifierSnapshotRowKey(tbl.pk, cols)
+		if err != nil {
+			return identifierEffectSnapshot{}, fmt.Errorf("key a row of %s: %w", tbl.name, err)
+		}
+		snap.Rows[tbl.name].Rows[key] = cols
+		snap.Counts[tbl.name]++
+		if stamp != nil {
+			if snap.RenderStamps == nil {
+				snap.RenderStamps = map[string]string{}
+			}
+			snap.RenderStamps[key] = *stamp
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return identifierEffectSnapshot{}, fmt.Errorf("read the rows of schema public: %w", err)
+	}
+	// The keyword fill's one cursor row (id 1) is among the rows read: its token is the one each
+	// search_text_versions_spec row of its passes carries (identifierEffectSnapshot.FillToken).
+	for _, row := range snap.Rows["search_text_versions_fill"].Rows {
+		if string(row["id"]) != "1" {
+			continue
+		}
+		if err := json.Unmarshal(row["token"], &snap.FillToken); err != nil {
+			return identifierEffectSnapshot{}, fmt.Errorf("decode the keyword fill's cursor token: %w", err)
+		}
+	}
+	if snap.XactEnd, err = identifierReadXact(ctx, pool); err != nil {
+		return identifierEffectSnapshot{}, err
+	}
+	return snap, nil
+}
+
+// identifierRouteWordRe is a path segment that names a route, not a resource: `v1`, `issues`,
+// `status-change`.
+var identifierRouteWordRe = regexp.MustCompile(`^(v[0-9]+|[a-z]+(-[a-z]+)*)$`)
+
+// identifierColumnDefaultRe is a column default that is a constant: a quoted literal with its cast,
+// a number or a boolean. A default that calls a function (now(), nextval, gen_random_uuid) is no
+// constant: its value is a time the clock rule judges or an id the answer must name.
+var identifierColumnDefaultRe = regexp.MustCompile(`^(?:'((?:[^']|'')*)'::[a-z][a-z0-9 _"]*(?:\[\])?|(-?[0-9]+(?:\.[0-9]+)?)|(true|false))$`)
+
+// readColumnDefaults answers, by table and column of schema public, the text of each constant
+// column default, as identifierLeafText writes the value it gives.
+func readColumnDefaults(ctx context.Context, pool *pgxpool.Pool) (map[string]map[string]string, error) {
+	rows, err := pool.Query(ctx, `SELECT table_name::text, column_name::text, column_default FROM information_schema.columns
+		WHERE table_schema = 'public' AND column_default IS NOT NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("read the column defaults of schema public: %w", err)
+	}
+	defaults := map[string]map[string]string{}
+	for rows.Next() {
+		var table, column, def string
+		if err := rows.Scan(&table, &column, &def); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan a column default: %w", err)
+		}
+		match := identifierColumnDefaultRe.FindStringSubmatch(def)
+		if match == nil {
+			continue
+		}
+		if defaults[table] == nil {
+			defaults[table] = map[string]string{}
+		}
+		defaults[table][column] = strings.ReplaceAll(match[1], "''", "'") + match[2] + match[3]
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the column defaults of schema public: %w", err)
+	}
+	return defaults, nil
+}
+
+// identifierDefaulted answers a column's constant default where a row's stored value of it can be
+// the schema's and not the handler's: the default as the stack's own schema holds it
+// (readColumnDefaults), of a column the stack's build never writes in its own source, src
+// (identifierBuildWrites).
+func identifierDefaulted(t *testing.T, pool *pgxpool.Pool, src identifierSourceTree) func(table, column string) (string, bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	defaults, err := readColumnDefaults(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(table, column string) (string, bool) {
+		def, ok := defaults[table][column]
+		if !ok || identifierBuildWrites(t, src, table)[column] {
+			return "", false
+		}
+		return def, true
+	}
+}
+
+// identifierSourceTree is the source one role's build was built from, as the wrapper resolved it
+// (scripts/e2e/dispatch-identifier-refusals.sh, resolve_tree): Dir holds the files of the role's
+// commit and nothing else, and TreeID is the git tree id of that commit. Every read of it first
+// computes Dir's own git tree id from its files (identifierGitTreeID) and refuses a directory whose
+// id differs, so no reader of one build reads another build's source.
+type identifierSourceTree struct {
+	Dir    string
+	TreeID string
+}
+
+// requireSourceTree is the source tree the wrapper names under env (the directory) and env_ID (the
+// git tree id of owner's commit); a missing or malformed one fails before any case runs.
+func requireSourceTree(t *testing.T, env, owner string) identifierSourceTree {
+	t.Helper()
+	id := strings.TrimSpace(os.Getenv(env + "_ID"))
+	if !idRefFullCommitRe.MatchString(id) {
+		t.Fatalf("%s_ID=%q must be the full 40-char lowercase hex git tree id of %s's commit", env, id, owner)
+	}
+	raw := strings.TrimSpace(os.Getenv(env))
+	if raw == "" {
+		t.Fatalf("%s is required and must name the directory of %s's source", env, owner)
+	}
+	dir, err := filepath.Abs(raw)
+	if err != nil {
+		t.Fatalf("%s: %v", env, err)
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		t.Fatalf("%s=%s is not a directory (%v)", env, dir, err)
+	}
+	return identifierSourceTree{Dir: dir, TreeID: id}
+}
+
+type identifierSourceTreeCheck struct {
+	once sync.Once
+	err  error
+}
+
+var identifierSourceTreeChecks sync.Map
+
+// verify answers nil once Dir's git tree id is TreeID, computed once for each directory and id.
+func (s identifierSourceTree) verify() error {
+	v, _ := identifierSourceTreeChecks.LoadOrStore(s.Dir+"\x00"+s.TreeID, &identifierSourceTreeCheck{})
+	check := v.(*identifierSourceTreeCheck)
+	check.once.Do(func() {
+		id, err := identifierGitTreeID(s.Dir)
+		switch {
+		case err != nil:
+			check.err = fmt.Errorf("read the git tree of %s: %w", s.Dir, err)
+		case id != s.TreeID:
+			check.err = fmt.Errorf("%s holds git tree %s, not %s, the tree of the build it stands for", s.Dir, id, s.TreeID)
+		}
+	})
+	return check.err
+}
+
+// readFile is the file at path, slash-separated from the repository's root, of the verified tree.
+func (s identifierSourceTree) readFile(path string) ([]byte, error) {
+	if err := s.verify(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(s.Dir, filepath.FromSlash(path)))
+}
+
+// identifierGitTreeID is the git tree id of dir as git writes it for a commit of every file there
+// (git add -A -f, then git write-tree), with no git repository of its own: each regular file a blob
+// of mode 100644, or 100755 where its owner may execute it, each symbolic link a blob of its
+// target (120000), each directory that holds any of them a tree (40000), entries in git's order
+// (a directory's name sorts as though it ended in a slash), and no entry named .git.
+func identifierGitTreeID(dir string) (string, error) {
+	id, _, err := identifierGitTree(dir)
+	return hex.EncodeToString(id), err
+}
+
+func identifierGitTree(dir string) (id []byte, empty bool, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	type treeEntry struct {
+		name, sortName, mode string
+		id                   []byte
+	}
+	var list []treeEntry
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == ".git" {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, false, err
+		}
+		e := treeEntry{name: name, sortName: name}
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return nil, false, err
+			}
+			e.mode, e.id = "120000", identifierGitObjectID("blob", []byte(target))
+		case info.IsDir():
+			sub, empty, err := identifierGitTree(path)
+			if err != nil {
+				return nil, false, err
+			}
+			if empty {
+				continue
+			}
+			e.mode, e.sortName, e.id = "40000", name+"/", sub
+		case info.Mode().IsRegular():
+			if e.id, err = identifierGitBlobID(path, info.Size()); err != nil {
+				return nil, false, err
+			}
+			e.mode = "100644"
+			if info.Mode()&0o100 != 0 {
+				e.mode = "100755"
+			}
+		default:
+			return nil, false, fmt.Errorf("%s is neither a file, a link nor a directory (%s)", path, info.Mode())
+		}
+		list = append(list, e)
+	}
+	slices.SortFunc(list, func(a, b treeEntry) int { return strings.Compare(a.sortName, b.sortName) })
+	var body bytes.Buffer
+	for _, e := range list {
+		fmt.Fprintf(&body, "%s %s\x00", e.mode, e.name)
+		body.Write(e.id)
+	}
+	return identifierGitObjectID("tree", body.Bytes()), len(list) == 0, nil
+}
+
+func identifierGitObjectID(kind string, content []byte) []byte {
+	h := sha1.New()
+	fmt.Fprintf(h, "%s %d\x00", kind, len(content))
+	h.Write(content)
+	return h.Sum(nil)
+}
+
+func identifierGitBlobID(path string, size int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	h := sha1.New()
+	fmt.Fprintf(h, "blob %d\x00", size)
+	if n, err := io.Copy(h, f); err != nil || n != size {
+		return nil, fmt.Errorf("read %s: %d of %d bytes: %v", path, n, size, err)
+	}
+	return h.Sum(nil), nil
+}
+
+var identifierBuildWritesSeen sync.Map
+
+// identifierBuildWriteDirs are the directories whose Go and SQL files the write scan reads.
+var identifierBuildWriteDirs = []string{"packages/envoy/internal/dispatch", "packages/envoy/cmd/dispatch"}
+
+// identifierBuildWrites is each column of table that the build's own source, src, writes
+// (identifierBuildWritesIn); a tree it cannot read, or one that is not its build's, fails t.
+func identifierBuildWrites(t *testing.T, src identifierSourceTree, table string) map[string]bool {
+	t.Helper()
+	key := src.Dir + "\x00" + src.TreeID + "\x00" + table
+	if seen, ok := identifierBuildWritesSeen.Load(key); ok {
+		return seen.(map[string]bool)
+	}
+	written, err := identifierBuildWritesIn(src, table)
+	if err != nil {
+		t.Fatalf("read the columns of %s its build writes: %v", table, err)
+	}
+	identifierBuildWritesSeen.Store(key, written)
+	return written
+}
+
+// identifierBuildWritesIn is each column of table that the source tree src writes: one an INSERT
+// into table names in its column list, or an UPDATE of table, or an INSERT's ON CONFLICT DO UPDATE,
+// sets, in any Go or SQL file of identifierBuildWriteDirs but tests (a _test.go file, or a file
+// under a testdata directory, which the go tool builds into nothing), migrations' trigger functions
+// among them. Each statement is read from the line that names its keyword and table to 40 lines
+// past the last such line within reach (identifierMatchContexts); one whose table name and keyword
+// stand on different lines, or a column list built at run time, is not read.
+func identifierBuildWritesIn(src identifierSourceTree, table string) (map[string]bool, error) {
+	if err := src.verify(); err != nil {
+		return nil, err
+	}
+	lineRe := regexp.MustCompile(`(?i)(insert\s+into|update)\s+(public\.)?"?` + regexp.QuoteMeta(table) + `"?([^a-z0-9_]|$)`)
+	var chunks []string
+	for _, dir := range identifierBuildWriteDirs {
+		err := filepath.WalkDir(filepath.Join(src.Dir, filepath.FromSlash(dir)), func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			name := entry.Name()
+			switch {
+			case entry.IsDir() && name == "testdata":
+				return filepath.SkipDir
+			case !entry.Type().IsRegular() || strings.HasSuffix(name, "_test.go") || !(strings.HasSuffix(name, ".go") || strings.HasSuffix(name, ".sql")):
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			chunks = append(chunks, identifierMatchContexts(strings.Split(string(data), "\n"), lineRe, 40)...)
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("read %s of %s: %w", dir, src.Dir, err)
+		}
+	}
+	name := `(?:public\.)?"?` + regexp.QuoteMeta(table) + `"?`
+	insertRe := regexp.MustCompile(`(?is)insert\s+into\s+` + name + `\s*\(([^)]*)\)`)
+	setRe := regexp.MustCompile(`(?is)(?:update\s+` + name + `(?:\s+(?:as\s+)?[a-z_][a-z0-9_]*)?|do\s+update)\s+set\s+(.*?)(?:\bwhere\b|\breturning\b|\bfrom\b|` + "`" + `|;|$)`)
+	setColumnRe := regexp.MustCompile(`(?is)(?:^|,)\s*(?:\(([^)]*)\)|"?([a-z_][a-z0-9_]*)"?)\s*=`)
+	written := map[string]bool{}
+	for _, chunk := range chunks {
+		for _, match := range insertRe.FindAllStringSubmatch(chunk, -1) {
+			for _, column := range strings.Split(match[1], ",") {
+				written[strings.ToLower(strings.Trim(strings.TrimSpace(column), `"`))] = true
+			}
+		}
+		for _, match := range setRe.FindAllStringSubmatch(chunk, -1) {
+			for _, set := range setColumnRe.FindAllStringSubmatch(match[1], -1) {
+				for _, column := range strings.Split(set[1]+","+set[2], ",") {
+					if column = strings.ToLower(strings.Trim(strings.TrimSpace(column), `"`)); column != "" {
+						written[column] = true
+					}
+				}
+			}
+		}
+	}
+	return written, nil
+}
+
+// identifierMatchContexts is each run of lines from a line re matches to after lines past it, as
+// grep -A prints them: a match within or just past a run's lines extends that run.
+func identifierMatchContexts(lines []string, re *regexp.Regexp, after int) []string {
+	var chunks []string
+	start, end := -1, -1
+	for i, line := range lines {
+		if !re.MatchString(line) {
+			continue
+		}
+		if start < 0 || i > end+1 {
+			if start >= 0 {
+				chunks = append(chunks, strings.Join(lines[start:end+1], "\n"))
+			}
+			start = i
+		}
+		end = min(i+after, len(lines)-1)
+	}
+	if start >= 0 {
+		chunks = append(chunks, strings.Join(lines[start:end+1], "\n"))
+	}
+	return chunks
+}
+
+// identifierKeyedLayerTables are the tables the keyed layer writes as it stores an answer under a
+// request's Idempotency-Key.
+var identifierKeyedLayerTables = []string{"request_keys", "request_key_steps", "message_send_request_keys"}
+
+// identifierMayChange is the one decision of which tables one request's window may change, for a
+// window judged on its own (identifierOwnRowProblems, identifierOwnWriteProblems): an accepted
+// request the tables the core declares for it (identifierDeclaredTables); a refused one nothing,
+// save the keyed layer's record of its own Idempotency-Key where storesRefusal, the existing rule
+// that a form refused before this release has its 4xx stored. A newly refused lone-CR form stores
+// nothing: its no-row requirement takes in request_keys and its recovery rows.
+func identifierMayChange(req identifierBuiltRequest, ans httpAnswer, storesRefusal bool) []string {
+	switch {
+	case ans.status >= 200 && ans.status <= 299:
+		return identifierDeclaredTables(req)
+	case storesRefusal && req.IdempotencyKey != "":
+		return slices.Clone(identifierKeyedLayerTables)
+	}
+	return nil
+}
+
+// identifierRequestFacts is what one request and its answer name, which a window judged on its own
+// reads its rows against: identifiers, each resource segment of the request's path, its
+// Idempotency-Key and each answer value that names a resource (identifierNamesResource); input,
+// each value of the request's body, query, path and headers and each identity its credential
+// carries; answered, each value of the answer's status, body and headers; and slots, each value the
+// request sent in one of its route's identifier slots (identifierSlotValues).
+type identifierRequestFacts struct {
+	identifiers, input, answered, slots map[string]bool
+}
+
+func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, ans httpAnswer) (identifierRequestFacts, error) {
+	facts := identifierRequestFacts{identifiers: map[string]bool{}, input: map[string]bool{}, answered: map[string]bool{}, slots: identifierSlotValues(req, actorRowLoadInventory())}
+	target, err := url.Parse(req.Path)
+	if err != nil {
+		return facts, fmt.Errorf("parse the request's path: %w", err)
+	}
+	for _, segment := range strings.Split(target.EscapedPath(), "/") {
+		if unescaped, err := url.PathUnescape(segment); err == nil && unescaped != "" {
+			facts.input[unescaped] = true
+			if !identifierRouteWordRe.MatchString(unescaped) {
+				facts.identifiers[unescaped] = true
+			}
+		}
+	}
+	for _, value := range credential {
+		facts.input[value] = true
+	}
+	for _, values := range target.Query() {
+		for _, value := range values {
+			facts.input[value] = true
+		}
+	}
+	for _, values := range req.Headers {
+		for _, value := range values {
+			facts.input[value] = true
+		}
+	}
+	if req.IdempotencyKey != "" {
+		facts.input[req.IdempotencyKey], facts.identifiers[req.IdempotencyKey] = true, true
+	}
+	if body, err := decodeStrictJSON([]byte(req.Body)); err == nil {
+		identifierLeaves("", body, func(_, leaf string) { facts.input[leaf] = true })
+	}
+	facts.answered[strconv.Itoa(ans.status)] = true
+	for _, values := range ans.header {
+		for _, value := range values {
+			facts.answered[value] = true
+		}
+	}
+	if body, err := decodeStrictJSON(ans.body); err == nil {
+		identifierLeaves("", body, func(member, leaf string) {
+			facts.answered[leaf] = true
+			if identifierNamesResource(member, leaf) {
+				facts.identifiers[leaf] = true
+			}
+		})
+	}
+	return facts, nil
+}
+
+// identifierSlotValues is each value req sends in one of its route's identifier slots: the fields
+// entries name for the route whose method is req's and whose pattern its path matches with the most
+// literal segments. A field is a JSON body member path (actor.id, items[].actor.id, labels[]), a
+// query parameter (?session), a path parameter (path:session_id) or a multipart field (form:actor).
+func identifierSlotValues(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) map[string]bool {
+	values := map[string]bool{}
+	target, err := url.Parse(req.Path)
+	if err != nil {
+		return values
+	}
+	var segments []string
+	for _, segment := range strings.Split(target.EscapedPath(), "/") {
+		unescaped, err := url.PathUnescape(segment)
+		if err != nil {
+			return values
+		}
+		segments = append(segments, unescaped)
+	}
+	best := -1
+	var route []identifierInventoryEntry
+	for _, entry := range entries {
+		literal, ok := identifierPatternMatch(entry.Pattern, segments)
+		if !strings.EqualFold(entry.Method, req.Method) || !ok || literal < best {
+			continue
+		}
+		if literal > best {
+			best, route = literal, nil
+		}
+		route = append(route, entry)
+	}
+	var body any
+	decoded := false
+	for _, entry := range route {
+		switch field := entry.Field; {
+		case strings.HasPrefix(field, "?"):
+			for _, value := range target.Query()[field[1:]] {
+				values[value] = true
+			}
+		case strings.HasPrefix(field, "path:"):
+			for i, part := range strings.Split(entry.Pattern, "/") {
+				if part == "{"+field[len("path:"):]+"}" {
+					values[segments[i]] = true
+				}
+			}
+		case strings.HasPrefix(field, "form:"):
+			for _, value := range identifierMultipartValues(req, field[len("form:"):]) {
+				values[value] = true
+			}
+		default:
+			if !decoded {
+				body, _ = decodeStrictJSON([]byte(req.Body))
+				decoded = true
+			}
+			identifierJSONFieldValues(body, strings.Split(field, "."), func(value string) { values[value] = true })
+		}
+	}
+	return values
+}
+
+// identifierPatternMatch reports whether segments, a path's unescaped segments, match pattern's,
+// a {name} segment matching any one that is not empty, and how many of pattern's segments are
+// literal.
+func identifierPatternMatch(pattern string, segments []string) (literal int, ok bool) {
+	parts := strings.Split(pattern, "/")
+	if len(parts) != len(segments) {
+		return 0, false
+	}
+	for i, part := range parts {
+		switch {
+		case strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}"):
+			if segments[i] == "" {
+				return 0, false
+			}
+		case part != segments[i]:
+			return 0, false
+		default:
+			literal++
+		}
+	}
+	return literal, true
+}
+
+// identifierJSONFieldValues calls found with each string node holds at the member path steps, a
+// step ending in [] stepping into each element of that member's array.
+func identifierJSONFieldValues(node any, steps []string, found func(string)) {
+	if len(steps) == 0 {
+		if text, ok := node.(string); ok {
+			found(text)
+		}
+		return
+	}
+	object, ok := node.(map[string]any)
+	if !ok {
+		return
+	}
+	name, each := strings.CutSuffix(steps[0], "[]")
+	if !each {
+		identifierJSONFieldValues(object[name], steps[1:], found)
+		return
+	}
+	items, _ := object[name].([]any)
+	for _, item := range items {
+		identifierJSONFieldValues(item, steps[1:], found)
+	}
+}
+
+// identifierMultipartValues is the value of each part of req's multipart body named name.
+func identifierMultipartValues(req identifierBuiltRequest, name string) []string {
+	_, params, err := mime.ParseMediaType(req.Headers.Get("Content-Type"))
+	if err != nil || params["boundary"] == "" {
+		return nil
+	}
+	reader := multipart.NewReader(strings.NewReader(req.Body), params["boundary"])
+	var values []string
+	for {
+		part, err := reader.NextPart()
+		if err != nil {
+			return values
+		}
+		if part.FormName() == name {
+			if value, err := io.ReadAll(part); err == nil {
+				values = append(values, string(value))
+			}
+		}
+	}
+}
+
+// identifierJudgeOwnRows applies the table rule and the own-row rule to the rows of delta: a table
+// outside may changes no row, and each changed row is the request's own
+// (identifierRequestOwnRows); a row that is not holds no identifier of the request or its answer
+// and is named by no own row: an extra row, or a row on another resource. It calls each, where
+// given, with every changed row of a table in may. What the request's own credential wrote,
+// whatever its answer (identifierOwnRequestTables: the proof it spent, its sign-in's refresh, and
+// a token row whose only change is its last use), is held to that credential at the window's end
+// (identifierJudgeR4Window) and not judged again here; any other change of a token row is judged
+// here as any row is.
+func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta *identifierRequestEffectDelta, may []string, each func(table, rowName string, before, after map[string]any)) []string {
+	var problems []string
+	allowed := map[string]bool{}
+	for _, table := range may {
+		allowed[table] = true
+	}
+	var rows []identifierChangedRow
+	for _, table := range slices.Sorted(maps.Keys(delta.Tables)) {
+		changed := delta.Tables[table]
+		switch {
+		case slices.Contains(identifierTokenTables, table):
+			if changed = slices.DeleteFunc(slices.Clone(changed), identifierTokenUseOnly); len(changed) == 0 {
+				continue
+			}
+		case identifierOwnRequestTables[table]:
+			continue
+		}
+		if !allowed[table] {
+			problems = append(problems, fmt.Sprintf("table %s: %d rows changed outside the tables this request may change (status %d)", table, len(changed), ans.status))
+			continue
+		}
+		for _, row := range changed {
+			before, _ := row.Columns["before"].(map[string]any)
+			after, _ := row.Columns["after"].(map[string]any)
+			rows = append(rows, identifierChangedRow{
+				table: table, key: row.Key, before: before, after: after,
+				name: fmt.Sprintf("table %s row #%s (%v)", table, sha256HexString(row.Key)[:12], row.Columns["operation"]),
+			})
+		}
+	}
+	for i, own := range identifierRequestOwnRows(facts, rows, delta.DeliveryChangesSeqBefore) {
+		switch {
+		case own:
+		case rows[i].table == identifierDeliveryChangesTable:
+			problems = append(problems, rows[i].name+": is no change row the delivery triggers log, one inserted for each change of the request's own session-group rows past the window's first seq")
+		default:
+			problems = append(problems, rows[i].name+": holds no identifier of the request or its answer, and no own row names its primary key (an extra row, or a row on another resource)")
+		}
+		if each != nil {
+			each(rows[i].table, rows[i].name, rows[i].before, rows[i].after)
+		}
+	}
+	return problems
+}
+
+// identifierTokenUseOnly reports whether row, a changed row of a token table, changed its
+// last_used_at alone: a token's use (agentTokenUse), which the own-request rule holds.
+func identifierTokenUseOnly(row r4TableRow) bool {
+	if row.Columns["operation"] != "changed" {
+		return false
+	}
+	before, _ := row.Columns["before"].(map[string]any)
+	after, _ := row.Columns["after"].(map[string]any)
+	var moved []string
+	for _, column := range sortedMapKeys(before, after) {
+		if !jsonEqualExact(before[column], after[column]) {
+			moved = append(moved, column)
+		}
+	}
+	return slices.Equal(moved, []string{"last_used_at"})
+}
+
+// identifierChangedRow is one row of a window's delta: its table, its key as the window wrote it,
+// its images before and after the window, and its name in a problem.
+type identifierChangedRow struct {
+	table, key, name string
+	before, after    map[string]any
+}
+
+// identifierRequestOwnRows marks each of rows, the changed rows of one window, that is the request's
+// own: a row that holds, at any depth, an identifier of the request or its answer; then, to a fixed
+// point, a row each column of whose primary key holds a value one own row holds as a resource name
+// (identifierJoinValues), or the key its build forms from such a value (identifierKeyHeld), a
+// text_trees row that stores the tree of a text an own row holds (identifierOwnTextTree), and a
+// meaning vector owner repair queued for an own row's post (identifierOwnOwnerRepair). A row joins
+// from the own row that names it and never the other way, so a row that only names an own row
+// stays apart, and only this window's rows take part. A delivery_changes row names no row, so it is
+// judged last and on its own table (identifierDeliveryChangesOwn).
+func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierChangedRow, deliverySeqBefore int64) []bool {
+	own := make([]bool, len(rows))
+	var named []map[string]bool
+	texts := map[string]bool{}
+	take := func(i int) {
+		own[i] = true
+		named = append(named, identifierJoinValues(rows[i], facts.slots))
+		for _, image := range []map[string]any{rows[i].before, rows[i].after} {
+			identifierLeaves("", image, func(_, leaf string) { texts[leaf] = true })
+		}
+	}
+	for i, row := range rows {
+		if row.table == identifierDeliveryChangesTable {
+			continue
+		}
+		holds := false
+		for _, image := range []map[string]any{row.before, row.after} {
+			identifierLeaves("", image, func(_, leaf string) { holds = holds || facts.identifiers[leaf] })
+		}
+		if holds {
+			take(i)
+		}
+	}
+	for joined := true; joined; {
+		joined = false
+		for i, row := range rows {
+			if own[i] || row.table == identifierDeliveryChangesTable {
+				continue
+			}
+			if identifierOwnTextTree(row, texts) {
+				take(i)
+				joined = true
+				continue
+			}
+			if identifierOwnOwnerRepair(row, named) {
+				take(i)
+				joined = true
+				continue
+			}
+			key, ok := identifierPrimaryKeyValues(row)
+			if ok && slices.ContainsFunc(named, func(held map[string]bool) bool { return identifierKeyHeld(row.table, key, held) }) {
+				take(i)
+				joined = true
+			}
+		}
+	}
+	identifierDeliveryChangesOwn(rows, own, deliverySeqBefore)
+	return own
+}
+
+// identifierJoinValues is each value a row holds in either image that names a resource
+// (identifierNamesResource), and so can be another row's primary key. A number under a sequence
+// member counts a log's events, so it joins no row. A string holding whitespace is free text and
+// joins none either, unless it is byte for byte a value the request sent in one of its identifier
+// slots (slots), line ending included: a session a body named with its form's CR or LF, which the
+// rows naming that session keep as sent.
+func identifierJoinValues(row identifierChangedRow, slots map[string]bool) map[string]bool {
+	held := map[string]bool{}
+	for _, image := range []map[string]any{row.before, row.after} {
+		identifierLeaves("", image, func(member, leaf string) {
+			if !identifierNamesResource(member, leaf) || (strings.ContainsFunc(leaf, unicode.IsSpace) && !slots[leaf]) {
+				return
+			}
+			if _, err := strconv.ParseInt(leaf, 10, 64); err == nil && (member == "seq" || strings.HasSuffix(member, "_seq")) {
+				return
+			}
+			held[leaf] = true
+		})
+	}
+	return held
+}
+
+// identifierKeyPart is one column of a row's primary key and the value the row's image holds there.
+type identifierKeyPart struct{ column, value string }
+
+// identifierPrimaryKeyValues is each column of row's primary key with its value, as the row's own
+// image holds it. The window wrote the key as column=value for each column of the primary key the
+// stack's own catalog gives the table (captureSchemaRows, identifierRequestEffectsDelta), so the
+// columns are the ones whose parts, joined by commas in some order, give exactly the key; a key no
+// columns of the image give is a table with no primary key, whose row joins nothing.
+func identifierPrimaryKeyValues(row identifierChangedRow) ([]identifierKeyPart, bool) {
+	image := row.after
+	if image == nil {
+		image = row.before
+	}
+	if row.key == "" || image == nil {
+		return nil, false
+	}
+	var match func(rest string, used map[string]bool) ([]identifierKeyPart, bool)
+	match = func(rest string, used map[string]bool) ([]identifierKeyPart, bool) {
+		for _, column := range slices.Sorted(maps.Keys(image)) {
+			value, ok := identifierLeafText(image[column])
+			if used[column] || !ok {
+				continue
+			}
+			part := fmt.Sprintf("%s=%v", column, image[column])
+			if rest == part {
+				return []identifierKeyPart{{column, value}}, true
+			}
+			if strings.HasPrefix(rest, part+",") {
+				used[column] = true
+				if tail, ok := match(rest[len(part)+1:], used); ok {
+					return append([]identifierKeyPart{{column, value}}, tail...), true
+				}
+				delete(used, column)
+			}
+		}
+		return nil, false
+	}
+	return match(row.key, map[string]bool{})
+}
+
+// identifierEmbeddingWindowKinds is each kind refs.writeWindows writes into
+// embedding_window_states.kind, with the item kind whose id that build forms its owner_key from, or
+// "" for a document's, whose owner_key is its artifact id. At W 6cece6d2, B 8a83649a and H the
+// insert writes $1 (refs/blocks.go:1351): DocumentWindowKind (:1118, written with the artifact id at
+// :1201), or ItemKind.WindowKind (refs/item_blocks.go:114-119, written at :332, and at :1352 at W,
+// :1493 at B and H) with ItemKind.WindowOwnerKey's `<kind>/<uuid>` (:135-137).
+var identifierEmbeddingWindowKinds = map[string]string{
+	"document_block": "",
+	"comment_block":  "comment",
+	"message_block":  "message",
+	"ask_part":       "ask",
+}
+
+// identifierKeyHeld reports whether key, a row of table's primary key, is one held, the values of
+// one own row, names: each column's value held, or, for an embedding_window_states row whose kind
+// is one its build's insert writes (identifierEmbeddingWindowKinds), an owner_key held or formed as
+// that build forms it from that kind and a held id (identifierWindowOwnerHeld).
+func identifierKeyHeld(table string, key []identifierKeyPart, held map[string]bool) bool {
+	if table == "embedding_window_states" && len(key) == 2 {
+		values := map[string]string{key[0].column: key[0].value, key[1].column: key[1].value}
+		if _, written := identifierEmbeddingWindowKinds[values["kind"]]; written {
+			return identifierWindowOwnerHeld(values["kind"], values["owner_key"], held)
+		}
+	}
+	return !slices.ContainsFunc(key, func(part identifierKeyPart) bool { return !held[part.value] })
+}
+
+// identifierWindowOwnerHeld reports whether held, the values of one own row, names owner, an item's
+// owner under kind as refs' windows and the meaning vector triggers both write it: a document's
+// artifact id held, or the `<kind>/<uuid>` formed from kind's item and a held id
+// (identifierEmbeddingWindowKinds).
+func identifierWindowOwnerHeld(kind, owner string, held map[string]bool) bool {
+	item, written := identifierEmbeddingWindowKinds[kind]
+	if !written {
+		return false
+	}
+	id, formed := strings.CutPrefix(owner, item+"/")
+	return held[owner] || (item != "" && formed && held[id])
+}
+
+// identifierOwnOwnerRepair reports whether row is a meaning_vectors_owner_repairs row the request
+// added for a post an own row holds: meaning_vectors_owner_changed inserts one in the post's own
+// transaction as a delete takes the post out of its project, under the post's window kind and the
+// owner the window names, `comment/<uuid>` or `message/<uuid>` (migration 20261212052520:415-449
+// at B 8a83649a and H). Its key is an identity of its own, which no own row holds.
+func identifierOwnOwnerRepair(row identifierChangedRow, named []map[string]bool) bool {
+	if row.table != "meaning_vectors_owner_repairs" || row.before != nil || row.after == nil {
+		return false
+	}
+	kind, _ := row.after["kind"].(string)
+	owner, _ := row.after["owner_id"].(string)
+	return slices.ContainsFunc(named, func(held map[string]bool) bool { return identifierWindowOwnerHeld(kind, owner, held) })
+}
+
+// identifierOwnTextTree reports whether row is a text_trees row the request added for a text an own
+// row holds (texts): its key is the text's address as that build computes it, the sum
+// pmdoc.TextSum, the mode, and pmdoc.DisplayTreeVersion, and its tree is pmdoc.DisplayTreeToStore of
+// the text in that mode (texttrees/texttrees.go:149-153 and the insert at :201-206 at B 8a83649a
+// and H, :158-162 and :210-215 at W 6cece6d2). B's and H's pmdoc differ only in a move of the
+// lone-CR helpers and both stand at DisplayTreeVersion 10 (pmdoc/display_tree_version.go:30), so
+// this package's reading is theirs; W's version 8 is not, and no row of it is own here.
+func identifierOwnTextTree(row identifierChangedRow, texts map[string]bool) bool {
+	if row.table != "text_trees" || row.before != nil || row.after == nil {
+		return false
+	}
+	sumText, _ := row.after["sum"].(string)
+	treeText, _ := row.after["tree"].(string)
+	sum, sumOK := identifierByteaHex(sumText)
+	tree, treeOK := identifierByteaHex(treeText)
+	mode, modeErr := strconv.Atoi(fmt.Sprint(row.after["mode"]))
+	version, versionErr := strconv.Atoi(fmt.Sprint(row.after["version"]))
+	if !sumOK || !treeOK || modeErr != nil || versionErr != nil || version != pmdoc.DisplayTreeVersion {
+		return false
+	}
+	for text := range texts {
+		if address := pmdoc.TextSum(text); bytes.Equal(address[:], sum) && bytes.Equal(pmdoc.DisplayTreeToStore(text, pmdoc.DisplayMode(mode)), tree) {
+			return true
+		}
+	}
+	return false
+}
+
+const identifierDeliveryChangesTable = "delivery_changes"
+
+// identifierDeliveryChangesOwn marks the delivery_changes rows the request's own rows logged. The
+// table holds no id of the row a change names (0100_delivery_changes.up.sql:19-28, the same at W
+// 6cece6d2, B 8a83649a and H), so its rows are judged on their own table: an insert of the one row
+// delivery_change_log writes for delivery_session_groups_changed, kind session_group and every
+// other column null (0100:31-37, :88-95), for each own change of a delivery_session_groups row (its
+// trigger, 0104:3-4) or of a delivery_session_group_members row (0105:4-5; a group's delete deletes
+// its members by cascade, 0093:27), each with a seq past seqBefore, the highest the snapshot before
+// the window held. Where those inserts are not exactly one for each such change, none is own.
+func identifierDeliveryChangesOwn(rows []identifierChangedRow, own []bool, seqBefore int64) {
+	changes := 0
+	for i, row := range rows {
+		if own[i] && identifierSessionGroupChangeLogged(row) {
+			changes++
+		}
+	}
+	var logged []int
+	for i, row := range rows {
+		if row.table == identifierDeliveryChangesTable && identifierSessionGroupChangeRow(row, seqBefore) {
+			logged = append(logged, i)
+		}
+	}
+	if len(logged) != changes {
+		return
+	}
+	for _, i := range logged {
+		own[i] = true
+	}
+}
+
+// identifierSessionGroupChangeLogged reports whether delivery_session_groups_changed logs row's
+// change: every insert and delete, and an update that moves a column other than updated_at
+// (0100_delivery_changes.up.sql:88-92).
+func identifierSessionGroupChangeLogged(row identifierChangedRow) bool {
+	if row.table != "delivery_session_groups" && row.table != "delivery_session_group_members" {
+		return false
+	}
+	if row.before == nil || row.after == nil {
+		return true
+	}
+	for _, column := range sortedMapKeys(row.before, row.after) {
+		if column != "updated_at" && !jsonEqualExact(row.before[column], row.after[column]) {
+			return true
+		}
+	}
+	return false
+}
+
+// identifierSessionGroupChangeRow reports whether row is an insert of the change row
+// delivery_session_groups_changed logs, with a seq past seqBefore.
+func identifierSessionGroupChangeRow(row identifierChangedRow, seqBefore int64) bool {
+	if row.before != nil || row.after == nil || row.after["kind"] != "session_group" {
+		return false
+	}
+	for _, column := range []string{"run_kind", "repo", "ref", "t_old", "t_new"} {
+		if row.after[column] != nil {
+			return false
+		}
+	}
+	seq, err := strconv.ParseInt(fmt.Sprint(row.after["seq"]), 10, 64)
+	return err == nil && seq > seqBefore
+}
+
+// identifierOwnRowProblems is main-control's judgment of the rows one request changed in its
+// window (delta), a whole-schema window of B no other build's window is compared with: rows change
+// only in may, the tables its caller lets this request change (identifierMayChange), so a refused
+// form changes nothing beyond the keyed layer's stored refusal and a change in any other table,
+// one no snapshot of the case names among them, fails; and each changed row is the request's own
+// (identifierJudgeOwnRows). The values a changed row holds are not judged here: refusal-build sends
+// every form main-control runs to B and compares B's rows with W's column by column under the
+// comparator's bindings (identifierRefusalBuildComparesWToB), which a one-sided rule could only
+// repeat without them.
+func identifierOwnRowProblems(req identifierBuiltRequest, ans httpAnswer, delta *identifierRequestEffectDelta, may []string) []string {
+	facts, err := identifierRequestFactsOf(req, nil, ans)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	return identifierJudgeOwnRows(facts, ans, delta, may, nil)
+}
+
+// identifierOwnWriteProblems judges an H-only request's window (r4RequireOwnWrites), which no other
+// build's window is compared with: the table and own-row rules (identifierJudgeOwnRows), and each
+// value the request wrote, every column of an added row and each changed column of an updated
+// one, at any depth of a JSON column, is a value of the request's input or of its answer
+// (identifierRequestFacts), the request's or the answer's exact bytes, a time or UTC day inside
+// the window (the clock rule), or, in a row the request added, exactly the column's constant
+// default where defaulted answers one (identifierDefaulted): a column the build itself writes, even
+// with a constant, is the handler's and not the default. A problem names its table and column and
+// the row by a digest of its key, never a value.
+func identifierOwnWriteProblems(req identifierBuiltRequest, credential []string, ans httpAnswer, delta *identifierRequestEffectDelta, may []string, defaulted func(table, column string) (string, bool)) []string {
+	facts, err := identifierRequestFactsOf(req, credential, ans)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	exactBytes := func(b []byte) bool {
+		return bytes.Equal(b, ans.body) || bytes.Equal(b, []byte(req.Body))
+	}
+	explained := func(def string, hasDef bool, leaf any) bool {
+		if raw, ok := leaf.(identifierRawJSONBytes); ok {
+			// A stored answer's bytes: equal to the answer's, or JSON whose every value the
+			// payload's decoded sibling (identifierEffectPayload) has judged one by one.
+			return exactBytes(raw) || json.Valid(raw)
+		}
+		text, ok := identifierLeafText(leaf)
+		if !ok {
+			return false
+		}
+		if facts.input[text] || facts.answered[text] || (hasDef && text == def) {
+			return true
+		}
+		s, isString := leaf.(string)
+		if !isString {
+			return false
+		}
+		if s == req.Body || s == string(ans.body) {
+			return true
+		}
+		if b, ok := identifierByteaHex(s); ok {
+			return exactBytes(b)
+		}
+		if identifierUTCDay(s) {
+			return s >= delta.Window.Start.UTC().Format(time.DateOnly) && s <= delta.Window.End.UTC().Format(time.DateOnly)
+		}
+		at, err := time.Parse(time.RFC3339Nano, s)
+		return err == nil && delta.Window.contains(at)
+	}
+	var valueProblems []string
+	problems := identifierJudgeOwnRows(facts, ans, delta, may, func(table, rowName string, before, after map[string]any) {
+		for _, column := range slices.Sorted(maps.Keys(after)) {
+			if before != nil && jsonEqualExact(before[column], after[column]) {
+				continue
+			}
+			var def string
+			hasDef := false
+			if before == nil && defaulted != nil {
+				def, hasDef = defaulted(table, column)
+			}
+			identifierWrittenValues(column, after[column], func(path string, leaf any) {
+				if !explained(def, hasDef && path == column, leaf) {
+					valueProblems = append(valueProblems, fmt.Sprintf("%s column %s: a value (%T) the request did not set", rowName, path, leaf))
+				}
+			})
+		}
+	})
+	return append(problems, valueProblems...)
+}
+
+// identifierNamesResource reports whether an answer's value names a resource the request may have
+// written: a string that is neither a route word nor a time, or a number under a member that holds
+// an id or a sequence.
+func identifierNamesResource(member, leaf string) bool {
+	if _, err := strconv.ParseInt(leaf, 10, 64); err == nil {
+		return member == "id" || member == "seq" || strings.HasSuffix(member, "_id") || strings.HasSuffix(member, "_seq")
+	}
+	if leaf == "true" || leaf == "false" || identifierRouteWordRe.MatchString(leaf) || identifierUTCDay(leaf) {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, leaf)
+	return err != nil
+}
+
+// identifierUTCDay reports whether s is a date as Postgres writes a date column: YYYY-MM-DD.
+func identifierUTCDay(s string) bool {
+	day, err := time.Parse(time.DateOnly, s)
+	return err == nil && day.Format(time.DateOnly) == s
+}
+
+// identifierLeaves calls leaf with the text of each scalar of v at any depth (a string, a number as
+// JSON writes it, a boolean) and the name of the member that holds it, or of the nearest member
+// above an array.
+func identifierLeaves(member string, v any, leaf func(member, text string)) {
+	switch node := v.(type) {
+	case map[string]any:
+		for key, child := range node {
+			identifierLeaves(key, child, leaf)
+		}
+	case []any:
+		for _, child := range node {
+			identifierLeaves(member, child, leaf)
+		}
+	default:
+		if text, ok := identifierLeafText(node); ok {
+			leaf(member, text)
+		}
+	}
+}
+
+func identifierLeafText(v any) (string, bool) {
+	switch value := v.(type) {
+	case string:
+		return value, true
+	case json.Number:
+		return value.String(), true
+	case bool:
+		return strconv.FormatBool(value), true
+	}
+	return "", false
+}
+
+// identifierWrittenValues calls written with each value a column was given, at its path below the
+// column: the column's own scalar, or each scalar and byte string inside it. A null is no value
+// written.
+func identifierWrittenValues(path string, v any, written func(path string, leaf any)) {
+	switch node := v.(type) {
+	case nil:
+	case map[string]any:
+		for _, key := range slices.Sorted(maps.Keys(node)) {
+			identifierWrittenValues(path+"."+key, node[key], written)
+		}
+	case []any:
+		for i, child := range node {
+			identifierWrittenValues(fmt.Sprintf("%s[%d]", path, i), child, written)
+		}
+	default:
+		written(path, node)
+	}
+}
+
+// TestIdentifierOwnWriteDefaultsHoldOnlyUnwrittenColumns holds the H-only oracle
+// (identifierOwnWriteProblems) to its rule for a column's default, under which a stored value is
+// the schema's and not the handler's only where the handler never sets that column: a row the
+// request added may hold, in a column the build never writes, exactly that column's constant
+// default; the same constant in a column the build writes is the handler's and fails, a different
+// constant in the defaulted column fails, and an updated row takes no default.
+func TestIdentifierOwnWriteDefaultsHoldOnlyUnwrittenColumns(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	req := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues/IDRF-9/comments", Body: `{"body":"hi"}`}
+	ans := httpAnswer{status: http.StatusCreated, header: http.Header{}, body: []byte(`{"id":"c-1"}`)}
+	defaulted := func(table, column string) (string, bool) {
+		if table == "comments" && column == "state" {
+			return "open", true
+		}
+		return "", false
+	}
+	judge := func(columns map[string]any) []string {
+		delta := &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"comments": {{Key: "id=c-1", Columns: columns}}},
+			Window: identifierTimeWindow{Start: at, End: at.Add(time.Second)},
+		}
+		return identifierOwnWriteProblems(req, nil, ans, delta, []string{"comments"}, defaulted)
+	}
+	added := func(state, pinned any) map[string]any {
+		return map[string]any{"operation": "added", "after": map[string]any{"id": "c-1", "body": "hi", "state": state, "pinned": pinned}}
+	}
+	if problems := judge(added("open", nil)); len(problems) != 0 {
+		t.Fatalf("the default of an unwritten column in an added row must hold: %v", problems)
+	}
+	if problems := judge(added("closed", nil)); len(problems) != 1 || !strings.Contains(problems[0], "column state") {
+		t.Fatalf("a constant other than the default in the defaulted column must fail: %v", problems)
+	}
+	if problems := judge(added("open", false)); len(problems) != 1 || !strings.Contains(problems[0], "column pinned") {
+		t.Fatalf("the default's constant in a column the build writes must fail: %v", problems)
+	}
+	changed := map[string]any{"operation": "changed",
+		"before": map[string]any{"id": "c-1", "body": "hi", "state": "draft"},
+		"after":  map[string]any{"id": "c-1", "body": "hi", "state": "open"}}
+	if problems := judge(changed); len(problems) != 1 || !strings.Contains(problems[0], "column state") {
+		t.Fatalf("an updated row takes no default: %v", problems)
+	}
+}
+
+// TestIdentifierMainControlJudgesTablesAndOwnRowsAlone holds main-control's oracle
+// (identifierOwnRowProblems) to its four rules and to no rule of the values a row holds: a row whose
+// server-derived columns hold values the request never sent passes, where the H-only oracle
+// (identifierOwnWriteProblems) fails it; and it fails a change in a table outside the request's
+// set, a row with no identifier of the request, a refused form that wrote a row, and a change in a
+// table no snapshot of the case names. A revoke of the token the request names passes beside the
+// presented token's use, which the window's own-request rule holds and this oracle leaves out; the
+// same revoke by a refused form fails, its use still left out.
+func TestIdentifierMainControlJudgesTablesAndOwnRowsAlone(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	req := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues/IDRF-9/comments", Body: `{"body":"hi"}`,
+		IdempotencyKey: "k-1", ExtraTables: []string{"comments"}}
+	accepted := httpAnswer{status: http.StatusCreated, header: http.Header{}, body: []byte(`{"id":"c-1"}`)}
+	refused := httpAnswer{status: http.StatusBadRequest, header: http.Header{}, body: []byte(`{"code":"BAD_INPUT","error":"no"}`)}
+	window := func(tables map[string][]r4TableRow) *identifierRequestEffectDelta {
+		return &identifierRequestEffectDelta{Tables: tables, Window: identifierTimeWindow{Start: at, End: at.Add(time.Second)}}
+	}
+	added := func(after map[string]any) []r4TableRow {
+		return []r4TableRow{{Key: fmt.Sprint(after["id"]), Columns: map[string]any{"operation": "added", "after": after}}}
+	}
+	derived := window(map[string][]r4TableRow{
+		"comments":    added(map[string]any{"id": "c-1", "body": "hi", "kind": "server-derived", "seq": json.Number("41")}),
+		"events":      added(map[string]any{"id": json.Number("7"), "type": "comment.created", "payload": map[string]any{"comment_id": "c-1", "changed": []any{"body"}}}),
+		"graph_nodes": added(map[string]any{"id": "c-1", "kind": "comment"}),
+	})
+	may := identifierMayChange(req, accepted, false)
+	if problems := identifierOwnRowProblems(req, accepted, derived, may); len(problems) != 0 {
+		t.Fatalf("rows of the request's own whose columns hold server-derived values must pass: %v", problems)
+	}
+	if problems := identifierOwnWriteProblems(req, nil, accepted, derived, may, nil); len(problems) == 0 {
+		t.Fatal("the H-only oracle must still judge each value the request wrote")
+	}
+
+	for _, c := range []struct {
+		name  string
+		ans   httpAnswer
+		may   []string
+		delta *identifierRequestEffectDelta
+		want  string
+	}{
+		{"a table outside the request's set", refused, identifierMayChange(req, refused, true),
+			window(map[string][]r4TableRow{"comments": added(map[string]any{"id": "c-1", "body": "hi"})}), "table comments"},
+		{"a row with no identifier of the request", accepted, may,
+			window(map[string][]r4TableRow{"comments": added(map[string]any{"id": "c-2", "body": "other"})}), "holds no identifier"},
+		{"a refused form that wrote a row", refused, identifierMayChange(req, refused, false),
+			window(map[string][]r4TableRow{"request_keys": added(map[string]any{"id": "k-1", "status": json.Number("400")})}), "table request_keys"},
+		{"a change in a table no snapshot names", accepted, may,
+			window(map[string][]r4TableRow{"artifact_versions": added(map[string]any{"id": "c-1"})}), "table artifact_versions"},
+	} {
+		problems := identifierOwnRowProblems(req, c.ans, c.delta, c.may)
+		if len(problems) != 1 || !strings.Contains(problems[0], c.want) {
+			t.Errorf("%s must fail main-control, naming %q: %v", c.name, c.want, problems)
+		}
+	}
+	stored := window(map[string][]r4TableRow{"request_keys": added(map[string]any{"id": "k-1", "status": json.Number("400")})})
+	if problems := identifierOwnRowProblems(req, refused, stored, identifierMayChange(req, refused, true)); len(problems) != 0 {
+		t.Fatalf("a refusal the keyed layer stores under the request's own key must pass where the existing rule stores it: %v", problems)
+	}
+	revoke := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/me/agent-tokens/tok-1", ExtraTables: []string{"agent_tokens"}}
+	revoked := httpAnswer{status: http.StatusNoContent, header: http.Header{}}
+	changed := func(id, column string) r4TableRow {
+		return r4TableRow{Key: "id=" + id, Columns: map[string]any{"operation": "changed",
+			"before": map[string]any{"id": id, column: nil}, "after": map[string]any{"id": id, column: at.Format(time.RFC3339Nano)}}}
+	}
+	tokens := window(map[string][]r4TableRow{"agent_tokens": {changed("tok-own", "last_used_at"), changed("tok-1", "revoked_at")}})
+	if problems := identifierOwnRowProblems(revoke, revoked, tokens, identifierMayChange(revoke, revoked, false)); len(problems) != 0 {
+		t.Fatalf("a revoke of the token the request names, beside the presented token's use, must pass: %v", problems)
+	}
+	if problems := identifierOwnRowProblems(revoke, refused, tokens, identifierMayChange(revoke, refused, false)); len(problems) != 1 || !strings.Contains(problems[0], "table agent_tokens: 1 rows") {
+		t.Fatalf("a refused form's revoke must fail main-control, its token's use left out: %v", problems)
+	}
+}
+
+// TestIdentifierOwnRowsJoinTheRowsTheyName holds the own-row rule's join to its bounds: a delete of
+// an artifact owns its event, and through the event the issue row its last_seq moves and the
+// issue_sessions row its session actor adds, each primary key held whole by the event; and it owns
+// no changed row of another artifact of the issue, no row of another issue, no row reached only
+// through a row that is not its own, no issue_sessions row of a session other than the event's
+// actor, no row that only names an own row, and no row whose key the event holds only as a count.
+func TestIdentifierOwnRowsJoinTheRowsTheyName(t *testing.T) {
+	t.Parallel()
+	req := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/artifacts/a-1", ExtraTables: []string{"artifacts", "artifact_deletions", "issue_sessions", "comments"}}
+	ans := httpAnswer{status: http.StatusNoContent, header: http.Header{}}
+	may := identifierMayChange(req, ans, false)
+	row := func(key string, before, after map[string]any) r4TableRow {
+		operation := "changed"
+		if before == nil {
+			operation = "added"
+		}
+		return r4TableRow{Key: key, Columns: map[string]any{"operation": operation, "before": before, "after": after}}
+	}
+	issue := func(key string, seq int) map[string]any {
+		return map[string]any{"key": key, "project_key": "IDRF", "last_seq": json.Number(strconv.Itoa(seq))}
+	}
+	own := map[string][]r4TableRow{
+		"events": {row("id=7", nil, map[string]any{"id": json.Number("7"), "type": "artifact.removed", "issue_key": "IDRF-9", "seq": json.Number("12"),
+			"actor": map[string]any{"kind": "session", "id": "s-1"}, "payload": map[string]any{"artifact_id": "a-1", "note": "IDRF 5"}})},
+		"artifact_deletions": {row("artifact_id=a-1", nil, map[string]any{"artifact_id": "a-1", "delete_count": json.Number("1")})},
+		"issues":             {row("key=IDRF-9", issue("IDRF-9", 3), issue("IDRF-9", 4))},
+		"issue_sessions": {row("issue_key=IDRF-9,session_id=s-1", nil,
+			map[string]any{"issue_key": "IDRF-9", "session_id": "s-1", "first_seen_at": "2026-12-14T12:00:00Z"})},
+	}
+	judge := func(extra map[string][]r4TableRow) []string {
+		tables := map[string][]r4TableRow{}
+		for table, rows := range own {
+			tables[table] = slices.Clone(rows)
+		}
+		for table, rows := range extra {
+			tables[table] = append(tables[table], rows...)
+		}
+		return identifierOwnRowProblems(req, ans, &identifierRequestEffectDelta{Tables: tables}, may)
+	}
+	if problems := judge(nil); len(problems) != 0 {
+		t.Fatalf("the issue row and the issue_sessions row the request's own event names must join it: %v", problems)
+	}
+
+	named := func(table, key string) string {
+		return fmt.Sprintf("table %s row #%s ", table, sha256HexString(key)[:12])
+	}
+	for _, c := range []struct {
+		name  string
+		extra map[string][]r4TableRow
+		fails []string
+	}{
+		{"a changed row of another artifact of the same issue",
+			map[string][]r4TableRow{"artifacts": {row("id=a-2", map[string]any{"id": "a-2", "issue_key": "IDRF-9", "title": "old"}, map[string]any{"id": "a-2", "issue_key": "IDRF-9", "title": "new"})}},
+			[]string{named("artifacts", "id=a-2")}},
+		{"another issue's row",
+			map[string][]r4TableRow{"issues": {row("key=IDRF-8", issue("IDRF-8", 1), issue("IDRF-8", 2))}},
+			[]string{named("issues", "key=IDRF-8")}},
+		{"a row reached only through a row that is not own",
+			map[string][]r4TableRow{
+				"artifacts": {row("id=a-2", map[string]any{"id": "a-2", "issue_key": "IDRF-7", "title": "old"}, map[string]any{"id": "a-2", "issue_key": "IDRF-7", "title": "new"})},
+				"issues":    {row("key=IDRF-7", issue("IDRF-7", 1), issue("IDRF-7", 2))},
+			},
+			[]string{named("artifacts", "id=a-2"), named("issues", "key=IDRF-7")}},
+		{"an issue_sessions row whose session is not the event's actor",
+			map[string][]r4TableRow{"issue_sessions": {row("issue_key=IDRF-9,session_id=s-2", nil, map[string]any{"issue_key": "IDRF-9", "session_id": "s-2", "first_seen_at": "2026-12-14T12:00:00Z"})}},
+			[]string{named("issue_sessions", "issue_key=IDRF-9,session_id=s-2")}},
+		{"a row that only names an own row",
+			map[string][]r4TableRow{"comments": {row("id=c-9", nil, map[string]any{"id": "c-9", "issue_key": "IDRF-9", "artifact_id": "a-3"})}},
+			[]string{named("comments", "id=c-9")}},
+		{"a row whose key the event holds only as a count",
+			map[string][]r4TableRow{"events": {row("id=12", nil, map[string]any{"id": json.Number("12"), "type": "issue.updated", "issue_key": "IDRF-8"})}},
+			[]string{named("events", "id=12")}},
+		{"a row whose key the event holds only as free text",
+			map[string][]r4TableRow{"issues": {row("key=IDRF 5", issue("IDRF 5", 1), issue("IDRF 5", 2))}},
+			[]string{named("issues", "key=IDRF 5")}},
+	} {
+		problems := judge(c.extra)
+		if len(problems) != len(c.fails) {
+			t.Errorf("%s: want %d problems naming %q, got %v", c.name, len(c.fails), c.fails, problems)
+			continue
+		}
+		for _, want := range c.fails {
+			if !slices.ContainsFunc(problems, func(problem string) bool {
+				return strings.HasPrefix(problem, want) && strings.Contains(problem, "holds no identifier")
+			}) {
+				t.Errorf("%s: no problem names %q: %v", c.name, want, problems)
+			}
+		}
+	}
+}
+
+// TestIdentifierOwnRowsJoinAsTheirWritersFormThem holds the own-row rule's joins that read a value
+// as its writer wrote it: a key holding a session the request's body sent with its form's line
+// ending, but not one it never sent; an embedding_window_states key of a kind its build writes, its
+// owner the artifact an own row holds or the `<kind>/<uuid>` its build forms from an own row's id,
+// but not another kind's, nor one formed from another item kind or another id; a
+// meaning_vectors_owner_repairs row the request added under its own post's window kind and owner,
+// but not another post's, nor one under another item's kind or a kind no trigger queues, nor a
+// repair the window updated; a text_trees row of a text an own row holds, but not of another text,
+// nor a tree that is not the text's, nor one of another parser version; and the delivery change
+// rows logged for the request's own session-group rows, but not an update, a delete, an extra row
+// or a seq at or below the window's first.
+func TestIdentifierOwnRowsJoinAsTheirWritersFormThem(t *testing.T) {
+	t.Parallel()
+	row := func(key string, before, after map[string]any) r4TableRow {
+		operation := "changed"
+		switch {
+		case before == nil:
+			operation = "added"
+		case after == nil:
+			operation = "deleted"
+		}
+		return r4TableRow{Key: key, Columns: map[string]any{"operation": operation, "before": before, "after": after}}
+	}
+	ans := httpAnswer{status: http.StatusOK, header: http.Header{}}
+	judge := func(req identifierBuiltRequest, seqBefore int64, tables map[string][]r4TableRow) []string {
+		return identifierOwnRowProblems(req, ans, &identifierRequestEffectDelta{Tables: tables, DeliveryChangesSeqBefore: seqBefore}, identifierMayChange(req, ans, false))
+	}
+	named := func(table, key string) string {
+		return fmt.Sprintf("table %s row #%s ", table, sha256HexString(key)[:12])
+	}
+	failsOnly := func(t *testing.T, name string, problems []string, want ...string) {
+		t.Helper()
+		if len(problems) != len(want) {
+			t.Errorf("%s: want %d problems naming %q, got %v", name, len(want), want, problems)
+			return
+		}
+		for _, prefix := range want {
+			if !slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, prefix) }) {
+				t.Errorf("%s: no problem names %q: %v", name, prefix, problems)
+			}
+		}
+	}
+
+	t.Run("a-session-the-body-sent-with-its-line-ending", func(t *testing.T) {
+		sessions := func(sent, held string) []string {
+			body, err := json.Marshal(map[string]any{"actor": map[string]string{"kind": "session", "id": sent}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/artifacts/a-1", Body: string(body), ExtraTables: []string{"issue_sessions"}}
+			key := "issue_key=IDRF-9,session_id=" + held
+			return judge(req, 0, map[string][]r4TableRow{
+				"events": {row("id=7", nil, map[string]any{"id": json.Number("7"), "type": "artifact.removed", "issue_key": "IDRF-9",
+					"actor": map[string]any{"kind": "session", "id": held}, "payload": map[string]any{"artifact_id": "a-1"}})},
+				"issue_sessions": {row(key, nil, map[string]any{"issue_key": "IDRF-9", "session_id": held, "first_seen_at": "2026-12-14T12:00:00Z"})},
+			})
+		}
+		for _, sent := range []string{"s-1\n", "s-1\r\n", "\rs-1", "s-\r1", "s-1\r"} {
+			if problems := sessions(sent, sent); len(problems) != 0 {
+				t.Errorf("%q: the issue_sessions row of the session the body sent must join the event naming it: %v", sent, problems)
+			}
+		}
+		failsOnly(t, "a session holding whitespace the request did not send", sessions("s-1\n", "s-2\n"), named("issue_sessions", "issue_key=IDRF-9,session_id=s-2\n"))
+	})
+
+	t.Run("a-window-state-keyed-by-the-kind-its-build-writes", func(t *testing.T) {
+		const comment, other, artifact = "0195d1a0-3242-7000-8000-0000000000a1", "0195d1a0-3242-7000-8000-0000000000a2", "0195d1a0-3242-7000-8000-0000000000a3"
+		req := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/comments/" + comment, ExtraTables: []string{"comments", "embedding_window_states"}}
+		window := func(kind, owner string) []string {
+			key := "kind=" + kind + ",owner_key=" + owner
+			return judge(req, 0, map[string][]r4TableRow{
+				"comments":                {row("id="+comment, map[string]any{"id": comment, "artifact_id": artifact, "body": "hi"}, map[string]any{"id": comment, "artifact_id": artifact, "body": ""})},
+				"embedding_window_states": {row(key, nil, map[string]any{"kind": kind, "owner_key": owner, "block_state": "", "written_at": "2026-12-14T12:00:00Z"})},
+			})
+		}
+		for _, c := range []struct{ kind, owner string }{{"comment_block", "comment/" + comment}, {"document_block", artifact}} {
+			if problems := window(c.kind, c.owner); len(problems) != 0 {
+				t.Errorf("%s %s: a window state its build keys by its kind and an own row's id must join: %v", c.kind, c.owner, problems)
+			}
+		}
+		for _, c := range []struct{ name, kind, owner string }{
+			{"another kind", "issue_block", "comment/" + comment},
+			{"a kind whose item is another", "message_block", "comment/" + comment},
+			{"another id", "comment_block", "comment/" + other},
+		} {
+			failsOnly(t, c.name, window(c.kind, c.owner), named("embedding_window_states", "kind="+c.kind+",owner_key="+c.owner))
+		}
+	})
+
+	t.Run("an-owner-repair-queued-for-an-own-post", func(t *testing.T) {
+		const message, other = "0195d1a0-3242-7000-8000-0000000000c1", "0195d1a0-3242-7000-8000-0000000000c2"
+		req := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/messages/" + message, ExtraTables: []string{"messages", "meaning_vectors_owner_repairs"}}
+		repair := map[string]any{"id": json.Number("3"), "kind": "message_block", "owner_id": "message/" + message, "queued_at": "2026-12-14T12:00:00Z", "seen_at": nil}
+		with := func(column string, value any) map[string]any {
+			out := maps.Clone(repair)
+			out[column] = value
+			return out
+		}
+		repairs := func(changed r4TableRow) []string {
+			return judge(req, 0, map[string][]r4TableRow{
+				"messages": {row("id="+message, map[string]any{"id": message, "body": "hi", "deleted_at": nil},
+					map[string]any{"id": message, "body": "", "deleted_at": "2026-12-14T12:00:00Z"})},
+				"meaning_vectors_owner_repairs": {changed},
+			})
+		}
+		if problems := repairs(row("id=3", nil, repair)); len(problems) != 0 {
+			t.Errorf("the repair the delete queued for its own message must join it: %v", problems)
+		}
+		for _, c := range []struct {
+			name    string
+			changed r4TableRow
+		}{
+			{"another post's repair", row("id=3", nil, with("owner_id", "message/"+other))},
+			{"a repair under a kind whose item is another", row("id=3", nil, with("kind", "comment_block"))},
+			{"a repair under a kind no trigger queues", row("id=3", nil, with("kind", "issue_block"))},
+			{"a repair the window updated", row("id=3", repair, with("seen_at", "2026-12-14T12:00:01Z"))},
+		} {
+			failsOnly(t, c.name, repairs(c.changed), named("meaning_vectors_owner_repairs", "id=3"))
+		}
+	})
+
+	t.Run("a-text-tree-of-an-own-text", func(t *testing.T) {
+		const comment, text = "0195d1a0-3242-7000-8000-0000000000b1", "A reply that *matters*.\n"
+		req := identifierBuiltRequest{Method: http.MethodPatch, Path: "/api/v1/comments/" + comment, ExtraTables: []string{"comments", "text_trees"}}
+		bytea := func(b []byte) string { return `\x` + hex.EncodeToString(b) }
+		trees := func(of, treeOf string, version int) []string {
+			sum := pmdoc.TextSum(of)
+			key := fmt.Sprintf("sum=%s,mode=%d,version=%d", bytea(sum[:]), pmdoc.DisplayBody, version)
+			return judge(req, 0, map[string][]r4TableRow{
+				"comments": {row("id="+comment, map[string]any{"id": comment, "body": "before"}, map[string]any{"id": comment, "body": text})},
+				"text_trees": {row(key, nil, map[string]any{"sum": bytea(sum[:]), "mode": json.Number(strconv.Itoa(int(pmdoc.DisplayBody))),
+					"version": json.Number(strconv.Itoa(version)), "tree": bytea(pmdoc.DisplayTreeToStore(treeOf, pmdoc.DisplayBody)), "created_at": "2026-12-14T12:00:00Z"})},
+			})
+		}
+		if problems := trees(text, text, pmdoc.DisplayTreeVersion); len(problems) != 0 {
+			t.Fatalf("the stored tree of the text the request wrote must join its row: %v", problems)
+		}
+		for _, c := range []struct {
+			name, of, treeOf string
+			version          int
+		}{
+			{"a tree of a text no own row holds", "Another text.\n", "Another text.\n", pmdoc.DisplayTreeVersion},
+			{"a tree that is not the text's", text, "Another text.\n", pmdoc.DisplayTreeVersion},
+			{"a tree of another parser version", text, text, pmdoc.DisplayTreeVersion - 1},
+		} {
+			problems := trees(c.of, c.treeOf, c.version)
+			if len(problems) != 1 || !strings.HasPrefix(problems[0], "table text_trees row #") {
+				t.Errorf("%s must fail main-control at its text_trees row: %v", c.name, problems)
+			}
+		}
+	})
+
+	t.Run("delivery-changes-of-the-request's-own-session-group-rows", func(t *testing.T) {
+		const group = "0195d1a0-3242-7000-8000-0000000000d1"
+		req := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/delivery/session-groups/" + group,
+			ExtraTables: []string{"delivery_session_groups", "delivery_session_group_members", "delivery_changes"}}
+		change := func(seq int) map[string]any {
+			return map[string]any{"seq": json.Number(strconv.Itoa(seq)), "at": "2026-12-14T12:00:00Z", "kind": "session_group",
+				"run_kind": nil, "repo": nil, "ref": nil, "t_old": nil, "t_new": nil}
+		}
+		changes := func(seqBefore int64, logged ...r4TableRow) []string {
+			return judge(req, seqBefore, map[string][]r4TableRow{
+				"delivery_session_groups":        {row("id="+group, map[string]any{"id": group, "name": "reviewers"}, nil)},
+				"delivery_session_group_members": {row("session_id=s-1", map[string]any{"session_id": "s-1", "group_id": group}, nil)},
+				"delivery_changes":               logged,
+			})
+		}
+		if problems := changes(40, row("seq=41", nil, change(41)), row("seq=42", nil, change(42))); len(problems) != 0 {
+			t.Fatalf("one change row for the group's delete and one for its member's cascade must pass: %v", problems)
+		}
+		for _, c := range []struct {
+			name   string
+			logged []r4TableRow
+			fails  []string
+		}{
+			{"an update", []r4TableRow{row("seq=41", change(41), change(41)), row("seq=42", nil, change(42))}, []string{"seq=41", "seq=42"}},
+			{"a delete", []r4TableRow{row("seq=40", change(40), nil), row("seq=41", nil, change(41)), row("seq=42", nil, change(42))}, []string{"seq=40"}},
+			{"an extra row", []r4TableRow{row("seq=41", nil, change(41)), row("seq=42", nil, change(42)), row("seq=43", nil, change(43))}, []string{"seq=41", "seq=42", "seq=43"}},
+			{"a seq at the window's first", []r4TableRow{row("seq=40", nil, change(40)), row("seq=42", nil, change(42))}, []string{"seq=40", "seq=42"}},
+		} {
+			var want []string
+			for _, key := range c.fails {
+				want = append(want, named("delivery_changes", key))
+			}
+			failsOnly(t, c.name, changes(40, c.logged...), want...)
+		}
+	})
+}
+
+// identifierRefusalBuildComparesWToB reports whether refusal-build sends a form of class to B and
+// compares B's answer and request effects with the ones warning-build stored for W, column by column
+// under the comparator's bindings (compareWarningAnswer): in complete mode, the one mode that runs
+// W, B and H, warning-build stores W's answer and effects for every form it runs, applicable or not,
+// and each class's refusal-build case sends the form to B and compares B's with W's; outside collect
+// mode a difference, or a W answer warning-build did not store, fails the case.
+func identifierRefusalBuildComparesWToB(mode string, class identifierFormClass) bool {
+	if mode != idRefModeComplete {
+		return false
+	}
+	switch class {
+	case formClassControl, formClassAnsweredBy, formClassCompat, formClassOrdinary, formClassLineEndings:
+		return true
+	}
+	return false
+}
+
+// TestIdentifierMainControlFormsAreComparedInRefusalBuild holds main-control's oracle, which judges
+// no value a changed row holds (identifierOwnRowProblems), to the comparison that does: every form
+// main-control runs, each form of each registered entry builder whose entry the inventory holds, is
+// one refusal-build compares with W's (identifierRefusalBuildComparesWToB). It names each form that
+// is not, with the reason.
+func TestIdentifierMainControlFormsAreComparedInRefusalBuild(t *testing.T) {
+	t.Parallel()
+	inv := loadIdentifierInventory(t)
+	byID := make(map[string]identifierInventoryEntry, len(inv.Entries))
+	for _, entry := range inv.Entries {
+		byID[entry.ID] = entry
+	}
+	idRefRegistryMu.Lock()
+	builders := maps.Clone(idRefEntryBuilders)
+	idRefRegistryMu.Unlock()
+	var forms int
+	var uncompared []string
+	for _, id := range slices.Sorted(maps.Keys(builders)) {
+		entry, ok := byID[id]
+		if !ok {
+			continue
+		}
+		for _, form := range builders[id].Forms {
+			forms++
+			spec, err := classifyIdentifierForm(entry, byID, form)
+			switch {
+			case err != nil:
+				uncompared = append(uncompared, fmt.Sprintf("%s/%s: refusal-build refuses the form's registration (%v)", id, form, err))
+			case !identifierRefusalBuildComparesWToB(idRefModeComplete, spec.Class):
+				uncompared = append(uncompared, fmt.Sprintf("%s/%s: refusal-build has no W-to-B comparison for class %q", id, form, spec.Class))
+			}
+		}
+	}
+	if forms == 0 {
+		t.Fatal("no form of a registered entry builder is in the inventory, so the check holds of nothing")
+	}
+	if len(uncompared) > 0 {
+		t.Errorf("%d of %d main-control forms are not compared with W's in refusal-build:\n  %s", len(uncompared), forms, strings.Join(uncompared, "\n  "))
+	}
+	t.Logf("%d main-control forms checked", forms)
+	for _, c := range []struct {
+		mode  string
+		class identifierFormClass
+	}{{idRefModeWarningOnly, formClassOrdinary}, {idRefModeProduction, formClassControl}, {idRefModeComplete, identifierFormClass("unclassified")}} {
+		if identifierRefusalBuildComparesWToB(c.mode, c.class) {
+			t.Errorf("refusal-build makes no W-to-B comparison in mode %s for class %q", c.mode, c.class)
+		}
+	}
+}
+
+// r4RequireOwnWrites holds an H-only request's window, which no other build's window is compared
+// with, to the H-only oracle: only identifierMayChange's tables change, each changed row is the
+// request's own and each value it wrote its own (identifierOwnWriteProblems), with the defaults of
+// s's own build (identifierDefaulted).
+func r4RequireOwnWrites(t *testing.T, label string, s *identifierRoleStack, req identifierBuiltRequest, ans httpAnswer, delta *identifierRequestEffectDelta, storesRefusal bool) {
+	t.Helper()
+	defaulted := identifierDefaulted(t, s.Pool, s.Input.SourceTree)
+	for _, problem := range identifierOwnWriteProblems(req, r4CredentialIdentities(req.Credential), ans, delta, identifierMayChange(req, ans, storesRefusal), defaulted) {
+		t.Errorf("%s: %s", label, problem)
+	}
+}
+
+// TestIdentifierSourceTreesReadOnlyTheirOwnBuild holds the readers of a build's own source, the
+// write scan behind the H-only oracle's defaults and the comment-list ETag derivation, to the tree
+// the wrapper resolved for that build: the tree id computed from a directory's files is the one git
+// writes for them, each reader reads its own build's tree, and a reader handed another build's
+// tree under its own build's tree id refuses it rather than read another build's source.
+func TestIdentifierSourceTreesReadOnlyTheirOwnBuild(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	write := func(tree, path, content string, mode os.FileMode) {
+		t.Helper()
+		full := filepath.Join(root, tree, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := testexec.WriteFile(full, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const dispatch = "packages/envoy/internal/dispatch/"
+	for _, build := range []struct {
+		tree, lines, insert string
+		parser              int
+	}{
+		{tree: "w", lines: r4PreparedCommentListLinesOld, parser: 8},
+		{tree: "b", lines: r4PreparedCommentListLinesRaised, parser: 9, insert: "\tinsert into widgets (id, colour)\n\tvalues ($1, $2)\n"},
+	} {
+		write(build.tree, dispatch+"pmdoc/display_tree_version.go", fmt.Sprintf("package pmdoc\n\nconst DisplayTreeVersion = %d\n", build.parser), 0o644)
+		write(build.tree, dispatch+"api/comment_queries.go", "package api\n\nconst lines = "+strconv.Quote(build.lines)+"\n", 0o644)
+		write(build.tree, dispatch+"api/list_answers.go", "package api\n\nconst closing = "+strconv.Quote(r4PreparedListETagLines)+"\n", 0o644)
+		write(build.tree, dispatch+"store/widgets.go", "package store\n\nconst widgets = `\n\tupdate widgets set size = $1 where id = $2\n"+build.insert+"`\n", 0o644)
+		write(build.tree, dispatch+"store/widgets_test.go", "package store\n\nconst shade = `insert into widgets (shade) values ($1)`\n", 0o644)
+		write(build.tree, dispatch+"store/testdata/seed.sql", "insert into widgets (tint) values (1);\n", 0o644)
+		write(build.tree, dispatch+"store/README.md", "insert into widgets (note) values (1)\n", 0o644)
+		write(build.tree, "packages/envoy/cmd/dispatch/main.go", "package main\n", 0o644)
+		write(build.tree, ".gitignore", "ignored.txt\n", 0o644)
+		write(build.tree, "ignored.txt", "committed although a .gitignore names it\n", 0o644)
+		write(build.tree, "bin/run.sh", "#!/bin/sh\n", 0o755)
+		write(build.tree, "a.go", "package a\n", 0o644)
+		write(build.tree, "a-b", "a dash sorts before a slash\n", 0o644)
+		write(build.tree, "a/x.txt", "a directory sorts as a/\n", 0o644)
+		if err := os.MkdirAll(filepath.Join(root, build.tree, "empty"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("packages", filepath.Join(root, build.tree, "link")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := filepath.Join(root, "home")
+	gitTree := func(tree string) string {
+		t.Helper()
+		var id string
+		for _, args := range [][]string{{"init", "-q"}, {"add", "-A", "-f"}, {"write-tree"}} {
+			cmd := exec.Command("git", append([]string{"--git-dir=" + filepath.Join(root, tree+".git"), "--work-tree=" + filepath.Join(root, tree)}, args...)...)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "LC_ALL=C",
+				"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1"}
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("git %s in %s: %v: %s", strings.Join(args, " "), tree, err, strings.TrimSpace(stderr.String()))
+			}
+			id = strings.TrimSpace(string(out))
+		}
+		return id
+	}
+	w := identifierSourceTree{Dir: filepath.Join(root, "w"), TreeID: gitTree("w")}
+	b := identifierSourceTree{Dir: filepath.Join(root, "b"), TreeID: gitTree("b")}
+	for _, src := range []identifierSourceTree{w, b} {
+		if got, err := identifierGitTreeID(src.Dir); err != nil || got != src.TreeID {
+			t.Fatalf("the tree id computed from %s's files is %s (%v), git writes %s", src.Dir, got, err, src.TreeID)
+		}
+	}
+	if w.TreeID == b.TreeID {
+		t.Fatal("the two builds' trees must differ")
+	}
+
+	bWrites, err := identifierBuildWritesIn(b, "widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wWrites, err := identifierBuildWritesIn(w, "widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bWrites["colour"] || !bWrites["size"] || wWrites["colour"] || !wWrites["size"] {
+		t.Fatalf("the write scan must find colour in B's tree alone and size in both: B=%v W=%v", bWrites, wWrites)
+	}
+	for _, column := range []string{"shade", "tint", "note"} {
+		if bWrites[column] {
+			t.Fatalf("the write scan must not read a test, a testdata file or a non-source file (%s): %v", column, bWrites)
+		}
+	}
+
+	bDerivation, err := r4PreparedCommentListDerivationIn(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wDerivation, err := r4PreparedCommentListDerivationIn(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bDerivation != (r4PreparedCommentListDerivation{parser: 9, raisedBy: true}) || wDerivation != (r4PreparedCommentListDerivation{parser: 8}) {
+		t.Fatalf("each derivation must be its own tree's: B=%+v W=%+v", bDerivation, wDerivation)
+	}
+	basis := r4PreparedCommentListBasis{watermark: 3, lastSeq: 7, createdMicros: 11, raisedBy: 5, epoch: 13, storage: "s"}
+	const commit = "1111111111111111111111111111111111111111"
+	if r4PreparedCommentListETag("R4AT-1", basis, commit, wDerivation) == r4PreparedCommentListETag("R4AT-1", basis, commit, bDerivation) {
+		t.Fatal("a tag derived as W's tree derives it must not stand for B's")
+	}
+
+	misplaced := identifierSourceTree{Dir: w.Dir, TreeID: b.TreeID}
+	if written, err := identifierBuildWritesIn(misplaced, "widgets"); err == nil {
+		t.Fatalf("B's write scan pointed at W's tree must refuse it, not read %v", written)
+	}
+	if derivation, err := r4PreparedCommentListDerivationIn(misplaced); err == nil {
+		t.Fatalf("B's ETag derivation pointed at W's tree must refuse it, not read %+v", derivation)
+	}
+}
+
+// TestR4SettleWaitsForEachCursorWorkerToPassTheWindowsEvents holds a window's end to the cursor
+// workers' rule: an event the window wrote is owed by each worker that runs on the stack until its
+// cursor stands at or past the event, a worker with no cursor row runs on no stack and owes
+// nothing, and a cursor whose position cannot be read is waited for.
+func TestR4SettleWaitsForEachCursorWorkerToPassTheWindowsEvents(t *testing.T) {
+	t.Parallel()
+	delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"events": {{Key: "id=5", Columns: map[string]any{
+		"operation": "added",
+		"after":     map[string]any{"id": json.Number("5"), "published_at": "2026-12-15T00:00:00+00:00", "payload": map[string]any{}},
+	}}}}}
+	after := func(fill, facts string) identifierEffectSnapshot {
+		snap := identifierEffectSnapshot{Rows: map[string]identifierSnapshotTable{"events": {PrimaryKey: []string{"id"}}}}
+		if fill != "" {
+			snap.Rows["search_text_versions_fill"] = identifierSnapshotTable{PrimaryKey: []string{"id"},
+				Rows: map[string]map[string]json.RawMessage{"1": {"id": json.RawMessage(`1`), "event_id": json.RawMessage(fill)}}}
+		}
+		if facts != "" {
+			snap.Rows["issue_facts_cursor"] = identifierSnapshotTable{PrimaryKey: []string{"name"},
+				Rows: map[string]map[string]json.RawMessage{"events": {"name": json.RawMessage(`"events"`), "position": json.RawMessage(facts)}}}
+		}
+		return snap
+	}
+	names := func(snap identifierEffectSnapshot) []string {
+		var out []string
+		for _, wait := range r4UnsettledRows(delta, snap, 0) {
+			out = append(out, wait.name)
+		}
+		return out
+	}
+	if got := names(after("4", "5")); len(got) != 1 || !strings.HasSuffix(got[0], "(keyword fill)") {
+		t.Fatalf("a fill cursor below the window's event must be waited for, and a facts cursor at it not: %v", got)
+	}
+	if got := names(after("5", "4")); len(got) != 1 || !strings.HasSuffix(got[0], "(Legion facts)") {
+		t.Fatalf("a facts cursor below the window's event must be waited for: %v", got)
+	}
+	if got := names(after("6", "5")); len(got) != 0 {
+		t.Fatalf("cursors at or past the window's event owe nothing: %v", got)
+	}
+	if got := names(after("", "")); len(got) != 0 {
+		t.Fatalf("a stack with no cursor row runs no cursor worker: %v", got)
+	}
+	if got := names(after(`null`, "5")); len(got) != 1 || !strings.HasSuffix(got[0], "(keyword fill)") {
+		t.Fatalf("a cursor whose position cannot be read must be waited for: %v", got)
+	}
+	for _, wait := range r4UnsettledRows(delta, after("4", "4"), 0) {
+		if !strings.Contains(wait.query, ">= events.id") || len(wait.values) != 1 || wait.values[0] != "5" {
+			t.Fatalf("each wait must read the cursor against the event's own id: %s %v", wait.query, wait.values)
+		}
+	}
+}
+
+// TestR4SettleWaitsForAnArmedDocumentSettlement holds a window's end to the document settlement's
+// rule: a pending-settlement row the window wrote that is younger than r4SettlementArmedFor is
+// waited for until it is gone or that old, and an older row (a rebuild's, which no timer settles),
+// a row the settlement already deleted and no row owe nothing.
+func TestR4SettleWaitsForAnArmedDocumentSettlement(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	after := identifierEffectSnapshot{At: at, Rows: map[string]identifierSnapshotTable{"doc_settlements_pending": {PrimaryKey: []string{"artifact_id"}}}}
+	row := func(operation string, image map[string]any) *identifierRequestEffectDelta {
+		columns := map[string]any{"operation": operation}
+		if image != nil {
+			columns["after"] = image
+		}
+		return &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"doc_settlements_pending": {{Key: "artifact_id=d1", Columns: columns}}}}
+	}
+	pending := func(age time.Duration) map[string]any {
+		return map[string]any{"artifact_id": "0195d1a0-3242-7000-8000-0000000000d1", "marked_at": at.Add(-age).Format(time.RFC3339Nano)}
+	}
+	waits := r4UnsettledRows(row("added", pending(time.Second)), after, 0)
+	if len(waits) != 1 || !strings.HasSuffix(waits[0].name, "(document settlement)") {
+		t.Fatalf("a pending row younger than %s must be waited for: %+v", r4SettlementArmedFor, waits)
+	}
+	if want := "coalesce((select marked_at <= now() - interval '5 seconds' from"; !strings.Contains(waits[0].query, want) || len(waits[0].values) != 1 {
+		t.Fatalf("the wait must end once the row is gone or %s old, read by its key: %s %v", r4SettlementArmedFor, waits[0].query, waits[0].values)
+	}
+	for name, delta := range map[string]*identifierRequestEffectDelta{
+		"a pending row older than the settle's bound": row("added", pending(10*time.Second)),
+		"a pending row the settlement deleted":        row("deleted", nil),
+		"no pending row":                              {Tables: map[string][]r4TableRow{}},
+	} {
+		if got := r4UnsettledRows(delta, after, 0); len(got) != 0 {
+			t.Errorf("%s owes no settlement: %+v", name, got)
+		}
+	}
+}
+
+// TestIdentifierR4WindowComparesItsCalls holds an R4 window to the calls its stack's fronts logged
+// in it (r4WindowFronts): two sides whose windows logged the same call compare equal, a call that
+// differs on one side fails, and a front the stack lacks leaves its log out of the window, named not
+// collected, never read as an observed empty log.
+func TestIdentifierR4WindowComparesItsCalls(t *testing.T) {
+	capturing := idRefEffectCapture.Load()
+	idRefEffectCapture.Store(true)
+	t.Cleanup(func() { idRefEffectCapture.Store(capturing) })
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"sent"}`)
+	}))
+	t.Cleanup(listener.Close)
+	client := &http.Client{Timeout: 10 * time.Second}
+	window := func(session string) (r4Observation, *identifierRequestEffectDelta) {
+		proxy := startIdentifierListenerProxy(t, listener.URL)
+		probes := &identifierExternalProbes{ListenerProxy: proxy}
+		read := func() identifierEffectSnapshot {
+			return identifierEffectSnapshot{Probes: map[string]int64{}, Calls: r4KeepWindowLogs(probes, captureIdentifierProbeCalls(probes)), At: time.Now()}
+		}
+		before := read()
+		resp, err := client.Post(proxy.URL()+"/v1/messages/send", "application/json", strings.NewReader(`{"target_session":"`+session+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("send through the listener proxy: status=%d err=%v", resp.StatusCode, err)
+		}
+		r4PreparedPoll(t, "the listener proxy logging the send", 10*time.Second, func() (string, bool) {
+			proxy.mu.Lock()
+			defer proxy.mu.Unlock()
+			return fmt.Sprintf("logged=%d", len(proxy.inventoryCalls)), len(proxy.inventoryCalls) == 1
+		})
+		endpoint, err := url.Parse(proxy.URL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{}, Window: identifierTimeWindow{Start: before.At}}
+		if err := r4WindowFronts(delta, before, read(), map[string]string{"listener": endpoint.Host}, &identifierEffectConfig{}); err != nil {
+			t.Fatal(err)
+		}
+		var obs r4Observation
+		r4ObserveWindow(&obs, "send", delta)
+		return obs, delta
+	}
+	b, delta := window("r4-window-a")
+	t.Run("the same call on each side compares equal", func(t *testing.T) {
+		h, _ := window("r4-window-a")
+		if res := compareR4BToH(b, h, r4ComparisonConfig{}); !res.Equal {
+			t.Fatalf("differences: %s", strings.Join(res.Differences, "; "))
+		}
+	})
+	t.Run("a call that differs on one side fails", func(t *testing.T) {
+		h, _ := window("r4-window-b")
+		res := compareR4BToH(b, h, r4ComparisonConfig{})
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "effect:listener-calls[0]") }) {
+			t.Fatalf("equal=%t differences=%s", res.Equal, strings.Join(res.Differences, "; "))
+		}
+	})
+	t.Run("a front the stack lacks is not collected, not an empty log", func(t *testing.T) {
+		if len(delta.Calls["listener"]) != 1 {
+			t.Fatalf("the window logged %d listener calls, want the one send", len(delta.Calls["listener"]))
+		}
+		missing := identifierUnexaminedEffectDimensions(delta)
+		every := identifierUnexaminedEffectDimensions(&identifierRequestEffectDelta{Calls: map[string][]map[string]any{}, Probes: map[string]int64{}})
+		for _, log := range []string{"broker", "broker-introspection", "github", "blob", "nats"} {
+			if _, observed := delta.Calls[log]; observed {
+				t.Errorf("%s: the window holds a log of a front the stack lacks", log)
+			}
+			fields := 0
+			for _, dimension := range every {
+				if !strings.HasPrefix(dimension, log+".") {
+					continue
+				}
+				fields++
+				if !slices.Contains(missing, dimension) {
+					t.Errorf("%s: %s is not named not collected", log, dimension)
+				}
+			}
+			if fields == 0 {
+				t.Errorf("%s: a delta with no log names none of its fields not collected", log)
+			}
+		}
+		for _, dimension := range missing {
+			if strings.HasPrefix(dimension, "listener.") {
+				t.Errorf("the listener's log holds its call whole, yet %s is named not collected", dimension)
+			}
+		}
+	})
+}
+
+// TestIdentifierR4WindowJudgesTheTokensTheRigPresents holds an R4 stack's senders to the ledger
+// of presented credentials its windows judge token rows by (identifierRecordPresentation): a
+// token that a request presents to a process registered as an R4 stack's launch registers its own
+// (identifierServesDatabase), sent by the prepared rig's call or by r4PreparedSend, each with the
+// User-Agent its access line repeats, may move its row's last_used_at where that line names the
+// token's owner, and a token no request presented still may not.
+func TestIdentifierR4WindowJudgesTheTokensTheRigPresents(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	address, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(address.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := map[string]string{"called": "dsp_r4-window-called", "sent": "dsp_r4-window-sent", "unpresented": "dsp_r4-window-unpresented"}
+	s := &r4PreparedStack{
+		identifierRoleStack: &identifierRoleStack{
+			Role:        "B",
+			DatabaseURL: "postgres://r4-window-presented.invalid/" + strconv.Itoa(port),
+			Process:     &dispatchProcess{port: port},
+			DirectHTTP:  server.Client(),
+			Creds:       identifierCredentials{PersonalPersonToken: tokens["called"]},
+		},
+		harness: &identifierRefusalsHarness{},
+	}
+	identifierServesDatabase(s.Process.url(""), s.DatabaseURL)
+	from := identifierPresentedCount(s.DatabaseURL)
+	window := identifierTimeWindow{Start: time.Now()}
+	if answer := s.call(t, credPersonalPerson, http.MethodGet, "/api/v1/issues", "", nil); answer.status != http.StatusNoContent {
+		t.Fatalf("the rig's call: status=%d", answer.status)
+	}
+	request, err := http.NewRequest(http.MethodGet, s.Process.url("/api/v1/issues"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+tokens["sent"])
+	request.Header.Set("User-Agent", "r4-window-sent")
+	if sent := r4PreparedSend(server.Client(), request); sent.err != nil || sent.answer.status != http.StatusNoContent {
+		t.Fatalf("r4PreparedSend: status=%d err=%v", sent.answer.status, sent.err)
+	}
+	window.End = time.Now()
+	used := window.End.UTC().Format(time.RFC3339Nano)
+	const owner = "ada@example.com"
+	before, after := map[string]map[string]any{}, map[string]map[string]any{}
+	for name, token := range tokens {
+		before[name] = map[string]any{"id": name, "owner": owner, "token_hash": `\x` + sha256HexString(token), "last_used_at": nil}
+		after[name] = map[string]any{"id": name, "owner": owner, "token_hash": `\x` + sha256HexString(token), "last_used_at": used}
+	}
+	presented := identifierPresentedSince(s.DatabaseURL, from)
+	var lines []identifierAccessLine
+	for _, p := range presented {
+		lines = append(lines, identifierAccessLine{UserAgent: p.UserAgent, CallerKind: "token", Caller: owner})
+	}
+	violations := identifierOwnRequestRowChanges("agent_tokens", before, after, presented, lines, window, false)
+	if want := "agent_tokens row unpresented is the row of no token a request in the window presented"; len(violations) != 1 || violations[0] != want {
+		t.Fatalf("violations=%q, want only %q", violations, want)
+	}
+}
+
+// TestIdentifierR4WindowVerifiesCallsByItsStacksKeys holds an R4 window's comparison to the keys its
+// stack signs with, which the window's delta carries (identifierDeltaEffectConfig): two App JWTs,
+// each signed in its own side's window, bind where both sides' deltas carry the App's key, and stay
+// a difference where one side's delta carries none.
+func TestIdentifierR4WindowVerifiesCallsByItsStacksKeys(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwt := func(iat time.Time) string {
+		claims, err := json.Marshal(map[string]any{"iss": idRefGitHubAppClientID, "iat": iat.Unix(), "exp": iat.Add(10 * time.Minute).Unix()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		signing := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + base64.RawURLEncoding.EncodeToString(claims)
+		sum := sha256.Sum256([]byte(signing))
+		signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signing + "." + base64.RawURLEncoding.EncodeToString(signature)
+	}
+	keys := map[string]*rsa.PublicKey{identifierTokenKeyName(idRefGitHubAppClientID, ""): &key.PublicKey}
+	window := func(at time.Time, effects *identifierEffectConfig) r4Observation {
+		call := identifierProbeCall(http.MethodGet, "/app/installations", http.StatusOK, &identifierCapturedRequest{
+			Host: "127.0.0.1:1", EscapedPath: "/app/installations", RequestURI: "/app/installations", Query: map[string]any{},
+			Header: map[string]any{"Authorization": []any{"Bearer " + jwt(at)}},
+		})
+		before := identifierEffectSnapshot{Probes: map[string]int64{}, Calls: map[string][]map[string]any{"github": {}}, At: at}
+		after := identifierEffectSnapshot{Probes: map[string]int64{}, Calls: map[string][]map[string]any{"github": {call}}, At: at.Add(time.Second)}
+		delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{}, Window: identifierTimeWindow{Start: at}}
+		if err := r4WindowFronts(delta, before, after, map[string]string{"github": "127.0.0.1:1"}, effects); err != nil {
+			t.Fatal(err)
+		}
+		var obs r4Observation
+		r4ObserveWindow(&obs, "pass", delta)
+		return obs
+	}
+	start := time.Now().Truncate(time.Second)
+	b := window(start, &identifierEffectConfig{TokenKeys: keys})
+	if res := compareR4BToH(b, window(start.Add(time.Minute), &identifierEffectConfig{TokenKeys: keys}), r4ComparisonConfig{}); !res.Equal {
+		t.Fatalf("App JWTs each signed in its own window by the key both deltas carry: %s", strings.Join(res.Differences, "; "))
+	}
+	if res := compareR4BToH(b, window(start.Add(time.Minute), nil), r4ComparisonConfig{}); res.Equal {
+		t.Fatal("an App JWT one side's delta carries no key for must stay a difference")
+	}
+}
+
+// TestIdentifierR4StackRunsNoBackgroundPassInAWindow holds an R4 stack to the role stacks' isolation
+// of its windows from background work: its settings (r4StackEnv) stop each loop a setting stops,
+// no timer coming due within a day and none at start (identifierQuietBackground), but the schedule
+// its case sets for a pass it drives; it holds the lease of each idle duty but those of the passes
+// its case drives (identifierIdleDutiesBut), and a misspelt duty is refused rather than left held;
+// and a window that reaches the App's next rate reading of a process serving its stack, which no
+// lease or setting stops, fails (r4WindowReachesRateReading).
+func TestIdentifierR4StackRunsNoBackgroundPassInAWindow(t *testing.T) {
+	quiet := identifierQuietBackground()
+	for _, setting := range []string{
+		"DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL", "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
+		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_AT_START", "DISPATCH_TEST_RECONCILE_AT_START",
+		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
+	} {
+		if _, ok := quiet[setting]; !ok {
+			t.Errorf("%s is unset, so its loop runs on a deployment's schedule", setting)
+		}
+	}
+	for name, value := range quiet {
+		switch {
+		case strings.HasSuffix(name, "_AT_START"):
+			if value != "0" {
+				t.Errorf("%s=%s runs a pass at start", name, value)
+			}
+		case strings.HasSuffix(name, "_INTERVAL"):
+			if every, err := time.ParseDuration(value); err != nil || every < 24*time.Hour {
+				t.Errorf("%s=%s comes due within a day", name, value)
+			}
+		}
+	}
+	base := map[string]string{"DISPATCH_IDENTITY": "cookie"}
+	own := map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_RECONCILE_AT_START": "1"}
+	for name, env := range map[string]map[string]string{"no pass of its own": r4StackEnv(base), "a reconcile its case drives": r4StackEnv(base, own)} {
+		if env["DISPATCH_IDENTITY"] != "cookie" {
+			t.Errorf("%s: the stack's own setting is lost", name)
+		}
+		for setting, value := range quiet {
+			if want, driven := own[setting]; driven && name != "no pass of its own" {
+				value = want
+			}
+			if env[setting] != value {
+				t.Errorf("%s: %s=%q, want %q", name, setting, env[setting], value)
+			}
+		}
+	}
+	want := []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "search-term-stats"}
+	if held, err := identifierIdleDutiesBut(nil); err != nil || !slices.Equal(held, want) {
+		t.Errorf("a stack whose case drives no pass holds %v (%v), want %v", held, err, want)
+	}
+	if held, err := identifierIdleDutiesBut([]string{"delivery-reconcile"}); err != nil || slices.Contains(held, "delivery-reconcile") || len(held) != len(want)-1 {
+		t.Errorf("a stack whose case drives the delivery reconcile holds %v (%v), want every other idle duty", held, err)
+	}
+	if held, err := identifierIdleDutiesBut([]string{"delivery-reconcil"}); err == nil {
+		t.Errorf("a misspelt duty must be refused, not left held: holds %v", held)
+	}
+	started := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	short, due := started.Add(githubrate.Interval-time.Second), started.Add(githubrate.Interval)
+	for name, window := range map[string]struct {
+		opened, current, end time.Time
+		reaches              bool
+	}{
+		"ends a second before the reading":                         {started, started, short, false},
+		"ends at the reading":                                      {started, started, due, true},
+		"a process with no App":                                    {time.Time{}, time.Time{}, due.Add(time.Hour), false},
+		"restarted inside it before the first process's reading":   {started, short, short.Add(time.Minute), false},
+		"restarted inside it after the first process's reading":    {started, due, due.Add(time.Second), true},
+		"restarted inside it, the second process reaching its own": {started, short, short.Add(githubrate.Interval), true},
+	} {
+		if got := r4WindowReachesRateReading(window.opened, window.current, window.end); got != window.reaches {
+			t.Errorf("%s: reaches the rate reading=%t, want %t", name, got, window.reaches)
+		}
+	}
+}

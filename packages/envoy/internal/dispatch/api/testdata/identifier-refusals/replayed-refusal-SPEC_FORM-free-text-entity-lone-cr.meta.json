@@ -1,0 +1,58 @@
+{
+  "body": {
+    "file": "replayed-refusal-SPEC_FORM-free-text-entity-lone-cr.body",
+    "sha256": "015e783d7ebbba6966bc4a21599bb4c711d3604dd6203131ce9253ca76e7c402"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "SPEC_FORM",
+  "fixture": "replayed-refusal-SPEC_FORM-free-text-entity-lone-cr",
+  "form": "a requirement whose text holds \u0026#13; and breaks the form",
+  "headers": {
+    "file": "replayed-refusal-SPEC_FORM-free-text-entity-lone-cr.headers",
+    "sha256": "9bb7aa8942438160449715d4e7d7254d66453540f09dea6ede67dfc403d12f59"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-SPEC_FORM-free-text-entity-lone-cr",
+  "request": {
+    "bytes": 61,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-SPEC_FORM-free-text-entity-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/2260140c-159b-4891-b064-1ecd5e10237f/approval-requests",
+    "sha256": "b6108b9ca9ad0bf0a2c759c83673418d1d222e8917245bc93be160d01003cc60",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/artifacts/{id}/approval-requests",
+  "seconds": 0.03862788,
+  "shape": {
+    "code": "SPEC_FORM",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string",
+      "findings": "array",
+      "findings_total": "number",
+      "next_step": "string",
+      "refusal": "string"
+    },
+    "status": 409
+  },
+  "slot": "findings[].excerpt: free text whose \u0026#13; decodes to a lone CR, which stays",
+  "spec_roots": "SPEC-1",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-spec_form-139-39a05cf5ce95"
+  },
+  "template": "SPEC_FORM",
+  "variant": "free-text-entity-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

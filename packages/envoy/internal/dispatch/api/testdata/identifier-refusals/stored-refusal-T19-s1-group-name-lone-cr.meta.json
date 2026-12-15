@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T19-s1-group-name-lone-cr.body",
+    "sha256": "00695303ea030dd399aa4e4adb8e6989cb73854ea048bc406a7db18b17b6031a"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "SESSION_GROUP_NAME_TAKEN",
+  "fixture": "stored-refusal-T19-s1-group-name-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "stored-refusal-T19-s1-group-name-lone-cr.headers",
+    "sha256": "d288826e3982448e41561f2af2d2cf239e809986b36eaec3727481dcbba64fbc"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T19-s1-group-name-lone-cr",
+  "request": {
+    "bytes": 132,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T19-s1-group-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/delivery/session-groups",
+    "sha256": "45175ab3951071a9d9802ea67ca0af9908c55c456d1266b4411cca9ce12ab45a",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/delivery/session-groups",
+  "seconds": 0.059323639,
+  "shape": {
+    "code": "SESSION_GROUP_NAME_TAKEN",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "%q (the stored group name the request's name matches)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t19-76-3d4fe4b3a9dd"
+  },
+  "template": "T19",
+  "variant": "s1-group-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

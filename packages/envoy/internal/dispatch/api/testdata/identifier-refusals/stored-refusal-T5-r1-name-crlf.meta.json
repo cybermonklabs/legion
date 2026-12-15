@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T5-r1-name-crlf.body",
+    "sha256": "cdf70bbc80227278e02ecf2a869391ed14cc09b53292e8cb16933fad9c3db347"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "PRECONDITION_FAILED",
+  "fixture": "stored-refusal-T5-r1-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T5-r1-name-crlf.headers",
+    "sha256": "0201a51c2878d3577d05b104378d0497b4124c2102fb73239438328099000fe5"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T5-r1-name-crlf",
+  "request": {
+    "bytes": 212,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T5-r1-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KAAW-1/artifacts",
+    "sha256": "e36b9eff209d60be51c2f9fdeeb6fa00677c828d3ad7ba21d8ed776f3e42b154",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.05940625,
+  "shape": {
+    "code": "PRECONDITION_FAILED",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "%q (request name)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t5-22-a759c89fa4f4"
+  },
+  "template": "T5",
+  "variant": "r1-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

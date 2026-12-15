@@ -1,0 +1,1 @@
+{"code":"INVALID_SESSION_ID","error":"session_id \"capture-agent\\r\\nsession\" is not a session id: it must be non-empty and hold no /, ?, #, whitespace, control character or \u003c\u003e\"'`[]|"}

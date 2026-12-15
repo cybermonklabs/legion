@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T18-s1-member-backslash-r.body",
+    "sha256": "39e4118d170adea8ec4d6aa70e3b4888f773227926b94a43925b1a60a62ab2b2"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "SESSION_IN_GROUP",
+  "fixture": "replayed-refusal-T18-s1-member-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "replayed-refusal-T18-s1-member-backslash-r.headers",
+    "sha256": "5e3fd6a3694b464e361563d94202bb5a26199c1c66058eadd132c371b9cc4808"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T18-s1-member-backslash-r",
+  "request": {
+    "bytes": 134,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T18-s1-member-backslash-r.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/delivery/session-groups",
+    "sha256": "2df1c6a8a44f7b0da952fa40248758f62620ce3320168b6302ef9b88852c9c66",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/delivery/session-groups",
+  "seconds": 0.053252399,
+  "shape": {
+    "code": "SESSION_IN_GROUP",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "%s (the stored member session the request's trimmed session matches)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t18-73-6f2ad8629054"
+  },
+  "template": "T18",
+  "variant": "s1-member-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

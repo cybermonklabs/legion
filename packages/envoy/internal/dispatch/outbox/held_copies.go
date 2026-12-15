@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -95,8 +96,8 @@ func (h *heldCopies) hold(row fallbackCopy, event model.Event, by model.MentionC
 			publishError = *by.PublishError
 		}
 		slog.Warn("dispatch outbox: a fallback copy of a mention waits behind an earlier event of its owner",
-			"owner", owner, "comment_id", row.commentID, "destination", row.destination,
-			"event_id", by.EventID, "publish_error", publishError, "held_for", now.Sub(since).Round(time.Second))
+			"owner", owner, "comment_id", row.commentID, "destination", lonecr.Diagnostic(row.destination),
+			"event_id", by.EventID, "publish_error", lonecr.Diagnostic(publishError), "held_for", now.Sub(since).Round(time.Second))
 	}
 }
 

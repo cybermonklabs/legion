@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "stored-refusal-T34-r1-s5-name-crlf.body",
+    "sha256": "7bc6670ae7e0149e957cf77eefed1193c3404c59a0cb85995237db05fbb04d91"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_REFERENCE_AMBIGUOUS",
+  "fixture": "stored-refusal-T34-r1-s5-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "stored-refusal-T34-r1-s5-name-crlf.headers",
+    "sha256": "63ffbb0cb8877a469a7994b5199b7389b77dadcccc88acab199efcf4ac124fd5"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T34-r1-s5-name-crlf",
+  "request": {
+    "bytes": 114,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T34-r1-s5-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KADM-1/artifacts/capture-t34%0D%0Atwin.md/edits",
+    "sha256": "e83ad43d1f24a7bfdafe1779bc19fde398831b60d623ec02aca1fa444ada804d",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/artifacts/{slug}/edits",
+  "seconds": 0.041926679,
+  "seed": "two documents through the warning build, then a direct update giving both one name: no writer gives two documents of an owner one name",
+  "shape": {
+    "code": "ARTIFACT_REFERENCE_AMBIGUOUS",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%q (the request path's filename) and each label's %s stored name",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t34-115-224a144d1cf8"
+  },
+  "template": "T34",
+  "variant": "r1-s5-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

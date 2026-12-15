@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T15-r1-interior-backslash-r.body",
+    "sha256": "a18330348a0b9a082768080ca021777d82abe7f39943108b69999279021041e8"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "RESULT_INPUT",
+  "fixture": "replayed-refusal-T15-r1-interior-backslash-r",
+  "form": "a literal backslash and r inside the reference, which %q writes as \\\\r",
+  "headers": {
+    "file": "replayed-refusal-T15-r1-interior-backslash-r.headers",
+    "sha256": "7457be88b820061e8065ab8111f186537c5cff7777410929bf759e9b7ce8ee1d"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T15-r1-interior-backslash-r",
+  "request": {
+    "bytes": 268,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T15-r1-interior-backslash-r.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/CAPA-1/results",
+    "sha256": "cef34599600ac2cec56ee26a1cc3e7ae43c1ccda7a37e21b2db6e3c66b9790c2",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/results",
+  "seconds": 0.038267871,
+  "shape": {
+    "code": "RESULT_INPUT",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "screenshot %q (slot 1, request)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t15-4-0b344857adc8"
+  },
+  "template": "T15",
+  "variant": "r1-interior-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

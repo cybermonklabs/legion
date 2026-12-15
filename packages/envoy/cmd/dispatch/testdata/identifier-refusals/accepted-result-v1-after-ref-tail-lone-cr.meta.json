@@ -1,0 +1,67 @@
+{
+  "body": {
+    "file": "accepted-result-v1-after-ref-tail-lone-cr.body",
+    "sha256": "1673109bb3bd3a08cf226c0fc0a4a733570a0537a771c14bb6a65ab09c2cc021"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
+  "fixture": "accepted-result-v1-after-ref-tail-lone-cr",
+  "form": "a lone CR and text after the reference, which the warning build accepts and warns of",
+  "generated": [
+    {
+      "column": "check_results.id",
+      "field": "result.id"
+    },
+    {
+      "column": "check_results.check_artifact_id",
+      "field": "result.check_artifact_id"
+    },
+    {
+      "column": "check_results.event_seq",
+      "field": "result.event_seq"
+    },
+    {
+      "column": "check_results.check_block_id",
+      "field": "result.check_block_id"
+    },
+    {
+      "field": "result.created_at",
+      "time_window": {
+        "from": "2026-12-13T17:20:01.844321Z",
+        "inside": true,
+        "to": "2026-12-13T17:20:01.895573Z"
+      }
+    }
+  ],
+  "headers": {
+    "file": "accepted-result-v1-after-ref-tail-lone-cr.headers",
+    "sha256": "8dd985be8a204b669ea82f1278bec6a0c79ff954fba17e064153cba66b265a69"
+  },
+  "request": {
+    "bytes": 271,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/accepted-result-v1-after-ref-tail-lone-cr.request",
+    "idempotency_key": false,
+    "method": "POST",
+    "path": "/api/v1/issues/KAAD-1/results",
+    "sha256": "2b27b7832397e88b12d4d74213b872b486338e1c79019b0e8163b60255eda249",
+    "user_agent": false
+  },
+  "route": "POST /api/v1/issues/{key}/results",
+  "seconds": 0.049090632,
+  "shape": {
+    "members": {
+      "line": "string",
+      "result": "object",
+      "role_notice": "string"
+    },
+    "status": 201
+  },
+  "status": 201,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)"
+  },
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

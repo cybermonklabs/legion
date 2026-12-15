@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	// Named so, since the closure text of StepWrite.attributes would hide the package.
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The forms of a step's names. A task id is a plan's slug, `default` for an issue whose owner gave
@@ -388,7 +389,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 		value *string
 	}{{AttributeAgent, write.Agent}, {AttributeSession, write.Session}, {AttributeModel, write.Model}, {AttributeSetModel, write.SetModel}, {AttributeProfile, write.Profile}} {
 		if value := text(field.name, field.value); value != "" && !contracts.StepAgentTextHolds(value) {
-			return "", nil, refusal(ErrStepInput, "%s %q is not an agent's text: %s", field.name, value, contracts.StepAgentTextRule)
+			return "", nil, refusal(ErrStepInput, "%s %q is not an agent's text: %s", field.name, lonecr.Diagnostic(value), contracts.StepAgentTextRule)
 		}
 	}
 	if write.Answers != nil {

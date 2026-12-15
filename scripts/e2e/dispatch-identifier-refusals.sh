@@ -1,0 +1,1228 @@
+#!/usr/bin/env bash
+# Reusable real-process check for Dispatch lone-CR identifier refusals.
+# Drives TestIdentifierRefusalsLive (packages/envoy/cmd/dispatch/identifier_refusals_e2e_test.go,
+# build tag e2e) over real W (warning release), B (incorporated main control) and H (head) or
+# unmodified P (production) envoy-dispatch processes, each with its own native envoy-listener,
+# real NATS server, isolated Postgres database, dev-oidc-issuer sign-in and verified Dispatch
+# listener identity.
+#
+#   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+#     [DISPATCH_BIN=<path>] [DISPATCH_COMMIT=<40-hex>] [DISPATCH_CLI=<bin/dispatch.ts>] \
+#     [BASE_BIN=<path>] [BASE_COMMIT=<40-hex>] [BASE_CLI=<bin/dispatch.ts>] \
+#     [WARNING_BIN=<path>] [WARNING_COMMIT=<40-hex>] [WARNING_CLI=<bin/dispatch.ts>] \
+#     [LISTENER_BIN=<path>] [BASE_LISTENER_BIN=<path>] [WARNING_LISTENER_BIN=<path>] \
+#     [APIHOST_BIN=<path>] [BASE_APIHOST_BIN=<path>] [WARNING_APIHOST_BIN=<path>] \
+#     [PRESTAGE_SEED_BIN=<path>] \
+#     [HISTORICAL_BASE_SEED_BIN=<path>] [HISTORICAL_BASE_SEED_COMMIT=<40-hex>] \
+#     [HISTORICAL_BASE_SEED_LISTENER_BIN=<path>] [HISTORICAL_BASE_SEED_CLI=<bin/dispatch.ts>] \
+#     [HISTORICAL_WARNING_SEED_BIN=<path>] [HISTORICAL_WARNING_SEED_COMMIT=<40-hex>] \
+#     [HISTORICAL_WARNING_SEED_LISTENER_BIN=<path>] [HISTORICAL_WARNING_SEED_CLI=<bin/dispatch.ts>] \
+#     [ISSUER_BIN=<dev-oidc-issuer>] \
+#     [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
+#     [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
+#     [IDENTIFIER_REFUSALS_SHARD=<proof shard> IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir> \
+#       RECOVERY_IMAGE=<repository>@sha256:<64 hex> RECOVERY_INDEX_DIGEST=sha256:<64 hex> \
+#       EXPECTED_TESTED_MAIN=<40-hex, complete mode>] \
+#     [IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT=<positive Go duration>] \
+#     [IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir>] \
+#     [IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=<absolute empty dir>] \
+#     bash scripts/e2e/dispatch-identifier-refusals.sh
+#
+#   IDENTIFIER_REFUSALS_UNION=<dir holding every shard's evidence directory, record or artifacts.tar.gz> \
+#     bash scripts/e2e/dispatch-identifier-refusals.sh
+#
+# Modes:
+#   - Complete before-merge (default): requires W, B and H Dispatch/listener/CLI inputs.
+#   - WARNING_ONLY=1: warning-prerequisite mode on W alone.
+#   - PRODUCTION_MODE=1: runs unmodified current P labelled P, and the historical native warning
+#     seed build (W 6cece6d2631cdcae657df24b08c873a9acc6e08d) as W, the role P is compared with;
+#     requires explicit historical native seed commits (B b5d250267c3126086841c5cf2901874bfeb7a212,
+#     W at WARNING_COMMIT), and the historical B build is an isolated fixture writer only.
+#   - IDENTIFIER_REFUSALS_SHARD=<shard>: in any mode above, the proof run of one shard of the fixed
+#     list identifier_shards (TestIdentifierRefusalsLive runs only the units the shard holds and
+#     writes its record to the evidence directory). One process cannot run every case inside a build
+#     Job's limit, so the proof is every shard at one head, tested main and input set, then the
+#     union. A shard needs the evidence directory and the recovery image R (RECOVERY_IMAGE and
+#     RECOVERY_INDEX_DIGEST, which the manifest records), and in complete mode EXPECTED_TESTED_MAIN.
+#   - EXPECTED_TESTED_MAIN=<40-hex>: complete mode only; fails before any build unless the tested
+#     main (BASE_COMMIT, or the first parent of a --pr-base merge) is that commit.
+#   - IDENTIFIER_REFUSALS_UNION=<dir>: builds nothing; TestIdentifierRefusalsShardUnion checks the
+#     shard records under <dir> (and inside each *.tar.gz there): one passed record per shard, one
+#     head, tested main and input set, every manifest field equal but what each Job stamps itself,
+#     and every unit inventory/every-entry-ran requires run in exactly one shard.
+#
+# IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY records every unexplained W-to-B difference and every
+# case's compared/not-compared status there (evidence only; verdicts and B-to-H are unchanged) and
+# copies the records into the evidence output.
+#
+# IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir> keeps the run's record; complete mode requires it. The
+# wrapper then sets IDENTIFIER_REFUSALS_PRIVATE_ANSWERS=<dir>/private-answers, where the comparator
+# keeps every comparison's answers byte for byte, in every mode; it refuses a caller's own value.
+#
+# Missing required inputs fail before any test runs; no variable silently substitutes one mode
+# or build role for another. Uses lib/loopback-dsn.sh, lib/go-tests-passed.sh and
+# lib/run-verdict.sh; refuses any FAIL or SKIP line.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+started=$SECONDS
+check=setup
+tests=(TestIdentifierRefusalsLive)
+compat_list_version="w-to-b-compatibility-list-md@v1"
+default_warning_commit="6cece6d2631cdcae657df24b08c873a9acc6e08d"
+prestage_seed_commit="02efb736c39624d5fc8333c724dfe20a36082655"
+apihost_harness_src="$root/packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt"
+# The proof's fixed shards, in the order of identifierShardRules
+# (packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go, which holds this line to it).
+identifier_shards=(r01-post r01-other r02-head r02-get r02-post r02-put r02-delete-patch r03-on r4-native main-control)
+shard_record_name="identifier-refusals-shard-record.json"
+
+begin() {
+  check=$1
+  echo "== $check"
+}
+note() { echo "   $*"; }
+pass() { echo "ok $check"; }
+fail() {
+  echo "FAIL $check: $*" >&2
+  exit 1
+}
+
+# shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
+. "$root/scripts/e2e/lib/loopback-dsn.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
+. "$root/scripts/e2e/lib/run-verdict.sh"
+
+# Read all caller inputs before clearing inherited DISPATCH_*/ENVOY_*/NATS_* variables.
+dispatch_bin=${DISPATCH_BIN:-}
+dispatch_commit=${DISPATCH_COMMIT:-}
+dispatch_cli=${DISPATCH_CLI:-}
+base_bin=${BASE_BIN:-}
+base_commit=${BASE_COMMIT:-}
+base_cli=${BASE_CLI:-}
+warning_bin=${WARNING_BIN:-}
+warning_commit=${WARNING_COMMIT:-$default_warning_commit}
+warning_cli=${WARNING_CLI:-}
+listener_bin=${LISTENER_BIN:-}
+base_listener_bin=${BASE_LISTENER_BIN:-}
+warning_listener_bin=${WARNING_LISTENER_BIN:-}
+apihost_bin=${APIHOST_BIN:-}
+base_apihost_bin=${BASE_APIHOST_BIN:-}
+warning_apihost_bin=${WARNING_APIHOST_BIN:-}
+prestage_seed_bin=${PRESTAGE_SEED_BIN:-}
+historical_base_seed_bin="" historical_base_seed_commit="" historical_base_seed_listener_bin="" historical_base_seed_cli=""
+historical_warning_seed_bin="" historical_warning_seed_commit="" historical_warning_seed_listener_bin="" historical_warning_seed_cli=""
+issuer_bin=${ISSUER_BIN:-}
+warning_only=${WARNING_ONLY:-0}
+production_mode=${PRODUCTION_MODE:-0}
+dev_selector=${IDENTIFIER_REFUSALS_GO_TEST_RUN:-}
+go_test_timeout=${IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT:-}
+evidence_dir=${IDENTIFIER_REFUSALS_EVIDENCE_DIR:-}
+difference_inventory=${IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY:-}
+unset IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY
+caller_private_answers=${IDENTIFIER_REFUSALS_PRIVATE_ANSWERS:-}
+unset IDENTIFIER_REFUSALS_PRIVATE_ANSWERS
+shard=${IDENTIFIER_REFUSALS_SHARD:-}
+union_dir=${IDENTIFIER_REFUSALS_UNION:-}
+recovery_image=${RECOVERY_IMAGE:-}
+recovery_index_digest=${RECOVERY_INDEX_DIGEST:-}
+expected_tested_main=${EXPECTED_TESTED_MAIN:-}
+rt_second_root=${RT_SECOND_ROOT:-}
+
+mapfile -t inherited < <(compgen -e)
+for name in "${inherited[@]}"; do
+  case "$name" in
+    DISPATCH_* | ENVOY_* | NATS_* | IDENTIFIER_REFUSALS_E2E_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE)
+      unset "$name"
+      ;;
+  esac
+done
+
+work=''
+apihost_tmp_dirs=()
+failed=''
+skipped=''
+passed_count=0
+build_seconds=0
+test_seconds=0
+run_name="dispatch identifier refusals e2e${shard:+ shard $shard}"
+[ -z "$union_dir" ] || run_name="dispatch identifier refusals union"
+
+# stamp_record writes the wrapper's verdict into the run's shard record. The test writes the record
+# before the wrapper reads its log for FAIL and SKIP lines, so the union counts a record the
+# wrapper did not stamp pass as a failed shard.
+stamp_record() {
+  local record="${evidence_dir:-$work/evidence}/$shard_record_name" verdict=fail
+  if [ -n "$union_dir" ] || [ ! -f "$record" ]; then
+    return 0
+  fi
+  if run_passed "$1"; then
+    verdict=pass
+  fi
+  python3 - "$record" "$verdict" <<'PY'
+import json, sys
+
+path, verdict = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as f:
+    record = json.load(f)
+record["wrapper_verdict"] = verdict
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(record, f, separators=(",", ":"))
+    f.write("\n")
+PY
+  echo "   shard record $record: wrapper_verdict=$verdict"
+}
+
+cleanup() {
+  local rc=$1
+  trap - EXIT INT TERM
+  set +e
+  for tmp_dir in "${apihost_tmp_dirs[@]}"; do
+    [ -n "$tmp_dir" ] && rm -rf "$tmp_dir"
+  done
+  if [ -n "$work" ]; then
+    if [ -n "$evidence_dir" ] && [ -f "$work/manifest.json" ]; then
+      mkdir -p "$evidence_dir"
+      cp -f "$work/manifest.json" "$evidence_dir/manifest.json"
+      [ -f "$work/go-test.log" ] && cp -f "$work/go-test.log" "$evidence_dir/go-test.log"
+    fi
+    if [ -n "$difference_inventory" ] && compgen -G "$difference_inventory/*.json*" >/dev/null; then
+      inventory_copy="${evidence_dir:-$work/evidence}/difference-inventory"
+      mkdir -p "$inventory_copy"
+      cp -f "$difference_inventory"/*.json* "$inventory_copy"/
+      echo "   difference inventory copied to $inventory_copy"
+    fi
+    stamp_record "$rc"
+    if run_passed "$rc"; then
+      rm -rf "$work"
+    else
+      rm -rf "${work:?}/bin" "${work:?}/trees"
+    fi
+  fi
+  local detail="$passed_count subtests passed"
+  [ -z "$union_dir" ] || detail="every shard's record passed the union check"
+  run_verdict "$rc" \
+    "$run_name: PASS in $((SECONDS - started))s (build=${build_seconds}s test=${test_seconds}s): $detail" \
+    "$run_name: FAIL at $check after $((SECONDS - started))s (build=${build_seconds}s test=${test_seconds}s)${failed:+, failing: $failed}${skipped:+, skipped: $skipped}${work:+ (logs: $work)}"
+}
+trap 'cleanup "$?"' EXIT
+trap 'cleanup 130' INT
+trap 'cleanup 143' TERM
+
+is_full_sha() {
+  [[ $1 =~ ^[0-9a-f]{40}$ ]]
+}
+
+abs_path() {
+  printf '%s/%s' "$(cd "$(dirname "$1")" && pwd)" "$(basename "$1")"
+}
+
+file_sha256() {
+  sha256sum "$1" | awk '{print $1}'
+}
+
+check_go_test_timeout() {
+  if ! [[ $1 =~ ^([0-9]+(h|m|s|ms))+$ ]] || ! [[ $1 =~ [1-9] ]]; then
+    fail "IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT '$1' must be a positive Go duration (e.g. 2h, 90m, 7200s)"
+  fi
+}
+
+is_shard() {
+  local name
+  for name in "${identifier_shards[@]}"; do
+    [ "$name" = "$1" ] && return 0
+  done
+  return 1
+}
+
+# The union builds nothing and needs no database: it reads the records the shards wrote.
+if [ -n "$union_dir" ]; then
+  begin union
+  [ -z "$shard" ] || fail "IDENTIFIER_REFUSALS_UNION and IDENTIFIER_REFUSALS_SHARD cannot be set together: the union checks the shards that ran"
+  [ -z "$dev_selector" ] || fail "IDENTIFIER_REFUSALS_UNION and IDENTIFIER_REFUSALS_GO_TEST_RUN cannot be set together"
+  [ -d "$union_dir" ] || fail "IDENTIFIER_REFUSALS_UNION '$union_dir' is not a directory"
+  for tool in go git tar; do
+    command -v "$tool" >/dev/null || fail "$tool is not on PATH"
+  done
+  go_test_timeout=${go_test_timeout:-30m}
+  check_go_test_timeout "$go_test_timeout"
+  union_head=$(git -C "$root" rev-parse HEAD 2>/dev/null) || fail "cannot read HEAD commit of $root"
+  is_full_sha "$union_head" || fail "checkout HEAD '$union_head' is not a 40-char commit SHA"
+  work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-identifier-refusals-union.XXXXXXXX")
+  mkdir -p "$work/tmp" "$work/archives"
+  union_dirs="$(cd "$union_dir" && pwd)"
+  mapfile -t archives < <(find "$union_dir" -type f -name '*.tar.gz' | LC_ALL=C sort)
+  for i in "${!archives[@]}"; do
+    mkdir -p "$work/archives/$i"
+    tar -xzf "${archives[$i]}" -C "$work/archives/$i" || fail "cannot extract ${archives[$i]}"
+    note "extracted ${archives[$i]} into $work/archives/$i"
+  done
+  [ "${#archives[@]}" -eq 0 ] || union_dirs+=":$work/archives"
+  note "head=$union_head records under $union_dir; shards: ${identifier_shards[*]}"
+  # The union also holds the shard rules to this head's registry and its own check to records with
+  # one fault each; neither needs a stack.
+  tests=(TestIdentifierRefusalsShardUnion TestIdentifierRefusalsShardAssignment TestIdentifierRefusalsShardUnionNamesEachFault)
+  test_start=$SECONDS
+  log=$work/go-test.log
+  status=0
+  (
+    IDENTIFIER_REFUSALS_E2E_UNION_DIRS="$union_dirs" \
+      IDENTIFIER_REFUSALS_E2E_UNION_HEAD="$union_head" \
+      TMPDIR="$work/tmp" \
+      go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout "$go_test_timeout" \
+      -run '^(TestIdentifierRefusalsShardUnion|TestIdentifierRefusalsShardAssignment|TestIdentifierRefusalsShardUnionNamesEachFault)$' ./cmd/dispatch
+  ) 2>&1 | tee "$log" || status=$?
+  test_seconds=$((SECONDS - test_start))
+  failed=$(sed -n 's/^ *--- FAIL: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
+  skipped=$(sed -n 's/^ *--- SKIP: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
+  [ -z "$failed" ] || fail "the union check failed (go test exited $status)"
+  [ -z "$skipped" ] || fail "tests were skipped, so they proved nothing"
+  missing=$(go_tests_passed "$log" "${tests[@]}") ||
+    fail "$missing printed no --- PASS line (go test exited $status)"
+  [ "$status" -eq 0 ] || fail "go test exited $status with no test failed"
+  pass
+  run_end
+  exit 0
+fi
+
+begin prerequisites
+[ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
+  fail "LEGION_TEST_PG_DSN is required (loopback PostgreSQL server)"
+
+if [ "$warning_only" = "1" ] && [ "$production_mode" = "1" ]; then
+  fail "WARNING_ONLY=1 and PRODUCTION_MODE=1 cannot be set together"
+fi
+mode="complete"
+if [ "$warning_only" = "1" ]; then
+  mode="warning-only"
+elif [ "$production_mode" = "1" ]; then
+  mode="production"
+fi
+if [ "$mode" = "production" ]; then
+  historical_base_seed_bin=${HISTORICAL_BASE_SEED_BIN:-}
+  historical_base_seed_commit=${HISTORICAL_BASE_SEED_COMMIT:-}
+  historical_base_seed_listener_bin=${HISTORICAL_BASE_SEED_LISTENER_BIN:-}
+  historical_base_seed_cli=${HISTORICAL_BASE_SEED_CLI:-}
+  historical_warning_seed_bin=${HISTORICAL_WARNING_SEED_BIN:-}
+  historical_warning_seed_commit=${HISTORICAL_WARNING_SEED_COMMIT:-}
+  historical_warning_seed_listener_bin=${HISTORICAL_WARNING_SEED_LISTENER_BIN:-}
+  historical_warning_seed_cli=${HISTORICAL_WARNING_SEED_CLI:-}
+fi
+
+if [ -z "$go_test_timeout" ]; then
+  case "$mode" in
+    warning-only) go_test_timeout="2h" ;;
+    complete)     go_test_timeout="9h" ;;
+    production)   go_test_timeout="4h" ;;
+    *)            fail "unknown mode $mode" ;;
+  esac
+fi
+check_go_test_timeout "$go_test_timeout"
+
+if [ -n "$recovery_image" ] && ! [[ $recovery_image =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$ ]]; then
+  fail "RECOVERY_IMAGE '$recovery_image' must be <repository>@sha256:<64 hex>"
+fi
+if [ -n "$recovery_index_digest" ] && ! [[ $recovery_index_digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  fail "RECOVERY_INDEX_DIGEST '$recovery_index_digest' must be sha256:<64 hex>"
+fi
+if [ -n "$expected_tested_main" ]; then
+  [ "$mode" = "complete" ] || fail "EXPECTED_TESTED_MAIN names a tested main, and only complete mode has one (mode=$mode)"
+  is_full_sha "$expected_tested_main" || fail "EXPECTED_TESTED_MAIN '$expected_tested_main' is not a 40-char commit SHA"
+fi
+
+if [ -n "$shard" ]; then
+  [ -z "$dev_selector" ] ||
+    fail "IDENTIFIER_REFUSALS_SHARD and IDENTIFIER_REFUSALS_GO_TEST_RUN cannot be set together: a shard is a proof run, and the selector makes a run no proof"
+  is_shard "$shard" || fail "IDENTIFIER_REFUSALS_SHARD '$shard' is not a shard; the shards are: ${identifier_shards[*]}"
+  [ -n "$evidence_dir" ] ||
+    fail "IDENTIFIER_REFUSALS_SHARD needs IDENTIFIER_REFUSALS_EVIDENCE_DIR: the union reads the shard's record from there"
+  if [ -z "$recovery_image" ] || [ -z "$recovery_index_digest" ]; then
+    fail "IDENTIFIER_REFUSALS_SHARD needs RECOVERY_IMAGE and RECOVERY_INDEX_DIGEST: every shard of one proof names the same recovery image R"
+  fi
+  [ "$mode" != "complete" ] || [ -n "$expected_tested_main" ] ||
+    fail "IDENTIFIER_REFUSALS_SHARD needs EXPECTED_TESTED_MAIN in complete mode: every shard of one proof tests the same main, chosen before the first starts"
+  note "proof shard $shard of ${#identifier_shards[@]} (${identifier_shards[*]}): the proof is every shard at this head, tested main and these inputs, then IDENTIFIER_REFUSALS_UNION"
+fi
+
+if [ -n "$dev_selector" ]; then
+  note "NON-PROOF development selector active: IDENTIFIER_REFUSALS_GO_TEST_RUN=$dev_selector"
+fi
+
+if [ -n "$difference_inventory" ]; then
+  [[ $difference_inventory = /* ]] ||
+    fail "IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY '$difference_inventory' must be an absolute directory"
+  if [ -e "$difference_inventory" ]; then
+    [ -d "$difference_inventory" ] ||
+      fail "IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY '$difference_inventory' is not a directory"
+    [ -z "$(ls -A "$difference_inventory")" ] ||
+      fail "IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY '$difference_inventory' must be empty so the records of two runs never mix"
+  fi
+  note "W-to-B difference inventory (evidence only, never a verdict) records into $difference_inventory"
+fi
+
+[ -z "$caller_private_answers" ] ||
+  fail "IDENTIFIER_REFUSALS_PRIVATE_ANSWERS is set by the wrapper from IDENTIFIER_REFUSALS_EVIDENCE_DIR; set that instead"
+[ "$mode" != "complete" ] || [ -n "$evidence_dir" ] ||
+  fail "complete mode needs IDENTIFIER_REFUSALS_EVIDENCE_DIR: the run keeps every comparison's raw answers in <evidence>/private-answers (IDENTIFIER_REFUSALS_PRIVATE_ANSWERS)"
+private_answers=""
+if [ -n "$evidence_dir" ]; then
+  # The test runs from packages/envoy, so the store's path must not depend on this directory.
+  case $evidence_dir in
+    /*) private_answers=$evidence_dir/private-answers ;;
+    *) private_answers=$PWD/$evidence_dir/private-answers ;;
+  esac
+  if [ -e "$private_answers" ]; then
+    [ -d "$private_answers" ] || fail "$private_answers is not a directory"
+    [ -z "$(ls -A "$private_answers")" ] ||
+      fail "$private_answers must be empty so the answers of two runs never mix"
+  fi
+  note "every comparison's raw answers are kept in $private_answers (private, mode 0600)"
+fi
+
+for tool in go bun python3 git tar sha256sum; do
+  command -v "$tool" >/dev/null || fail "$tool is not on PATH"
+done
+
+db_host=''
+require_loopback_env db_host LEGION_TEST_PG_DSN "the tests create and drop isolated databases there" ||
+  fail "$db_host"
+
+[ -r "$apihost_harness_src" ] || fail "API-host harness source missing: $apihost_harness_src"
+
+for pair in \
+  "DISPATCH_BIN:$dispatch_bin" \
+  "BASE_BIN:$base_bin" \
+  "WARNING_BIN:$warning_bin" \
+  "LISTENER_BIN:$listener_bin" \
+  "BASE_LISTENER_BIN:$base_listener_bin" \
+  "WARNING_LISTENER_BIN:$warning_listener_bin" \
+  "APIHOST_BIN:$apihost_bin" \
+  "BASE_APIHOST_BIN:$base_apihost_bin" \
+  "WARNING_APIHOST_BIN:$warning_apihost_bin" \
+  "PRESTAGE_SEED_BIN:$prestage_seed_bin" \
+  "HISTORICAL_BASE_SEED_BIN:$historical_base_seed_bin" \
+  "HISTORICAL_BASE_SEED_LISTENER_BIN:$historical_base_seed_listener_bin" \
+  "HISTORICAL_WARNING_SEED_BIN:$historical_warning_seed_bin" \
+  "HISTORICAL_WARNING_SEED_LISTENER_BIN:$historical_warning_seed_listener_bin" \
+  "ISSUER_BIN:$issuer_bin"; do
+  val=${pair#*:}
+  if [ -n "$val" ]; then
+    [ -x "$val" ] || fail "${pair%%:*}=$val is not an executable file"
+  fi
+done
+
+for pair in \
+  "DISPATCH_CLI:$dispatch_cli" \
+  "BASE_CLI:$base_cli" \
+  "WARNING_CLI:$warning_cli" \
+  "HISTORICAL_BASE_SEED_CLI:$historical_base_seed_cli" \
+  "HISTORICAL_WARNING_SEED_CLI:$historical_warning_seed_cli"; do
+  val=${pair#*:}
+  if [ -n "$val" ]; then
+    [ -r "$val" ] || fail "${pair%%:*}=$val is not a readable file"
+  fi
+done
+
+checkout_head=$(git -C "$root" rev-parse HEAD 2>/dev/null) || fail "cannot read HEAD commit of $root"
+is_full_sha "$checkout_head" || fail "checkout HEAD '$checkout_head' is not a 40-char commit SHA"
+
+# Resolve commits strictly for the active mode without silent fallback.
+if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
+  if [ -z "$dispatch_commit" ]; then
+    [ -z "$dispatch_bin" ] || fail "DISPATCH_COMMIT is required when DISPATCH_BIN is supplied"
+    dispatch_commit=$checkout_head
+  fi
+  is_full_sha "$dispatch_commit" || fail "DISPATCH_COMMIT '$dispatch_commit' is not a 40-char commit SHA"
+fi
+
+if [ "$mode" = "complete" ] || [ "$mode" = "warning-only" ] || [ "$mode" = "production" ]; then
+  is_full_sha "$warning_commit" || fail "WARNING_COMMIT '$warning_commit' is not a 40-char commit SHA"
+fi
+
+base_equals_head_dev_mode=false
+incorporated_main=""
+if [ "$mode" = "complete" ]; then
+  if [ -z "$base_commit" ]; then
+    [ -z "$base_bin" ] || fail "BASE_COMMIT is required when BASE_BIN is supplied"
+    if git -C "$root" rev-parse --verify "HEAD^2" >/dev/null 2>&1; then
+      base_commit=$(git -C "$root" rev-parse "HEAD^1")
+      incorporated_main=$base_commit
+    elif mb=$(git -C "$root" merge-base origin/main HEAD 2>/dev/null) && [ "$mb" != "$checkout_head" ]; then
+      base_commit=$mb
+      incorporated_main=$mb
+    elif [ -n "$dev_selector" ]; then
+      base_commit=$checkout_head
+      base_equals_head_dev_mode=true
+      note "development selector mode with shallow single-parent checkout: setting BASE_COMMIT=HEAD ($base_commit)"
+    else
+      fail "BASE_COMMIT (H's exact incorporated main) or BASE_BIN+BASE_COMMIT is required in complete before-merge mode"
+    fi
+  else
+    incorporated_main=$base_commit
+  fi
+  is_full_sha "$base_commit" || fail "BASE_COMMIT '$base_commit' is not a 40-char commit SHA"
+  if [ -n "$expected_tested_main" ] && [ "$base_commit" != "$expected_tested_main" ]; then
+    fail "the tested main is $base_commit, not EXPECTED_TESTED_MAIN $expected_tested_main: main moved after the proof chose its main, or BASE_COMMIT names another"
+  fi
+fi
+
+if [ "$mode" = "production" ]; then
+  is_full_sha "$historical_base_seed_commit" ||
+    fail "HISTORICAL_BASE_SEED_COMMIT is required as a full 40-char commit SHA in production mode (historical B: b5d250267c3126086841c5cf2901874bfeb7a212)"
+  is_full_sha "$historical_warning_seed_commit" ||
+    fail "HISTORICAL_WARNING_SEED_COMMIT is required as a full 40-char commit SHA in production mode (historical W: 6cece6d2631cdcae657df24b08c873a9acc6e08d)"
+  [ "$historical_warning_seed_commit" = "$warning_commit" ] ||
+    fail "HISTORICAL_WARNING_SEED_COMMIT ($historical_warning_seed_commit) must be WARNING_COMMIT ($warning_commit): production mode's W is the historical warning seed build, and its API-host harness is built at WARNING_COMMIT"
+  [ -z "$warning_bin$warning_listener_bin$warning_cli" ] ||
+    fail "WARNING_BIN, WARNING_LISTENER_BIN and WARNING_CLI are not production-mode inputs: production mode's W is the historical warning seed build (HISTORICAL_WARNING_SEED_BIN, HISTORICAL_WARNING_SEED_LISTENER_BIN, HISTORICAL_WARNING_SEED_CLI)"
+fi
+
+# The head the run stands for, which every shard of one proof shares: a --pr-base checkout is a
+# merge whose first parent is the tested main and whose second is the pushed head, and each Job
+# makes a merge commit of its own. Its tree is the same in every Job.
+head_commit=$checkout_head
+if [ -n "$incorporated_main" ] && [ "$(git -C "$root" rev-parse -q --verify "HEAD^1" 2>/dev/null)" = "$incorporated_main" ] &&
+  merged_head=$(git -C "$root" rev-parse -q --verify "HEAD^2" 2>/dev/null); then
+  head_commit=$merged_head
+fi
+checkout_tree=$(git -C "$root" rev-parse "HEAD^{tree}") || fail "cannot read the tree of $root's HEAD"
+
+note "mode=$mode database_host=$db_host checkout_head=$checkout_head head=$head_commit shard=${shard:-none} expected_tested_main=${expected_tested_main:-none} recovery_image=${recovery_image:-none} recovery_index_digest=${recovery_index_digest:-none} compat_list=$compat_list_version go_test_timeout=$go_test_timeout difference_inventory=${difference_inventory:-off} private_answers=${private_answers:-off}"
+pass
+
+begin build
+build_start=$SECONDS
+work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-identifier-refusals.XXXXXXXX")
+mkdir -p "$work/bin" "$work/trees" "$work/tmp"
+note "work directory $work"
+
+# resolve_tree ROLE COMMIT DEST sets resolved_tree, resolved_archive_sha and resolved_tree_id, the
+# git tree of COMMIT: the source identity that every Job resolving COMMIT shares.
+resolved_tree=""
+resolved_archive_sha=""
+resolved_tree_id=""
+resolve_tree() {
+  local role=$1 commit=$2 dest=$3
+  resolved_tree=""
+  resolved_archive_sha=""
+  resolved_tree_id=""
+  if [ "$commit" = "$checkout_head" ]; then
+    resolved_tree=$root
+    resolved_archive_sha="checkout:$commit"
+    resolved_tree_id=$checkout_tree
+    return 0
+  fi
+  if [ -n "$rt_second_root" ] && [ -d "$rt_second_root/.git" ]; then
+    local second_head
+    second_head=$(git -C "$rt_second_root" rev-parse HEAD 2>/dev/null || true)
+    if [ "$second_head" = "$commit" ]; then
+      resolved_tree=$rt_second_root
+      resolved_archive_sha="rt-second-root:$commit"
+      resolved_tree_id=$(git -C "$rt_second_root" rev-parse "HEAD^{tree}") || fail "cannot read the tree of $role ($commit)"
+      return 0
+    fi
+  fi
+  if git -C "$root" cat-file -e "$commit^{commit}" 2>/dev/null &&
+    [ "$(git -C "$root" config --get extensions.partialClone 2>/dev/null || true)" = "" ]; then
+    mkdir -p "$dest"
+    local archive="$work/trees/$role-$commit.tar"
+    git -C "$root" archive --format=tar "$commit" -o "$archive" || fail "git archive failed for $role ($commit)"
+    resolved_archive_sha=$(file_sha256 "$archive")
+    tar -xf "$archive" -C "$dest" || fail "tar extract failed for $role ($commit)"
+    rm -f "$archive"
+    resolved_tree=$dest
+    resolved_tree_id=$(git -C "$root" rev-parse "$commit^{tree}") || fail "cannot read the tree of $role ($commit)"
+    return 0
+  fi
+  local remote_url=""
+  remote_url=$(git -C "$root" remote get-url github 2>/dev/null || true)
+  if [ -z "$remote_url" ]; then
+    remote_url=$(git -C "$root" remote get-url origin 2>/dev/null || true)
+  fi
+  if [ -n "$remote_url" ]; then
+    local fetch_repo="$work/trees/fetch-$role"
+    mkdir -p "$fetch_repo" "$dest"
+    git -C "$fetch_repo" init -q --bare || fail "git init failed for $role ($commit)"
+    git -C "$fetch_repo" remote add origin "$remote_url" || fail "git remote add failed for $role ($commit)"
+    git -C "$fetch_repo" fetch -q --no-tags --depth 1 origin "$commit" ||
+      fail "git fetch --depth 1 by SHA failed for $role ($commit)"
+    local archive="$work/trees/$role-$commit.tar"
+    git -C "$fetch_repo" archive --format=tar FETCH_HEAD -o "$archive" || fail "git archive failed for $role ($commit)"
+    resolved_archive_sha="fetched:$(file_sha256 "$archive")"
+    resolved_tree_id=$(git -C "$fetch_repo" rev-parse "FETCH_HEAD^{tree}") || fail "cannot read the tree of $role ($commit)"
+    tar -xf "$archive" -C "$dest" || fail "tar extract failed for $role ($commit)"
+    rm -f "$archive" "$fetch_repo" 2>/dev/null || true
+    rm -rf "$fetch_repo"
+    resolved_tree=$dest
+    return 0
+  fi
+  if git -C "$root" cat-file -e "$commit^{commit}" 2>/dev/null; then
+    mkdir -p "$dest"
+    local archive="$work/trees/$role-$commit.tar"
+    git -C "$root" archive --format=tar "$commit" -o "$archive" || fail "git archive failed for $role ($commit)"
+    resolved_archive_sha=$(file_sha256 "$archive")
+    tar -xf "$archive" -C "$dest" || fail "tar extract failed for $role ($commit)"
+    rm -f "$archive"
+    resolved_tree=$dest
+    resolved_tree_id=$(git -C "$root" rev-parse "$commit^{tree}") || fail "cannot read the tree of $role ($commit)"
+    return 0
+  fi
+  fail "cannot locate commit $commit for role $role (not HEAD, not RT_SECOND_ROOT, not in local git history or remote)"
+}
+
+# source_tree_of ROLE COMMIT TREE sets source_tree_dir to a directory that holds COMMIT's files and
+# no others, from which the test reads the role's own source and which it checks against the git
+# tree of COMMIT: TREE itself where resolve_tree extracted COMMIT there, or, for a checkout, whose
+# directory also holds files no commit names (its .git, the packages bun installed), COMMIT's
+# archive extracted under $work/trees, once for each commit.
+source_tree_dir=""
+source_tree_of() {
+  local role=$1 commit=$2 tree=$3
+  source_tree_dir=$tree
+  if [ -e "$tree/.git" ]; then
+    source_tree_dir="$work/trees/source-$commit"
+    if [ ! -d "$source_tree_dir" ]; then
+      local archive="$work/trees/source-$commit.tar"
+      mkdir -p "$source_tree_dir"
+      git -C "$tree" archive --format=tar "$commit" -o "$archive" || fail "git archive of $role's source ($commit) failed"
+      tar -xf "$archive" -C "$source_tree_dir" || fail "extracting $role's source ($commit) failed"
+      rm -f "$archive"
+    fi
+  fi
+  [ -d "$source_tree_dir" ] || fail "$role's source tree $source_tree_dir is not a directory"
+}
+
+build_dispatch_bin() {
+  local tree=$1 commit=$2 out=$3
+  local ldflags="-X main.buildCommit=$commit -X github.com/sjawhar/envoy/internal/buildversion.commit=$commit"
+  go -C "$tree/packages/envoy" build -ldflags "$ldflags" -o "$out" ./cmd/dispatch ||
+    fail "building ./cmd/dispatch from $commit failed"
+}
+
+build_listener_bin() {
+  local tree=$1 commit=$2 out=$3
+  local ldflags="-X github.com/sjawhar/envoy/internal/buildversion.commit=$commit"
+  go -C "$tree/packages/envoy" build -ldflags "$ldflags" -o "$out" ./cmd/listener ||
+    fail "building ./cmd/listener from $commit failed"
+}
+
+go_package_source_sha256() {
+  local tree=$1 pkg_spec=$2 exclude_pkg_dir=${3:-}
+  python3 - "$tree" "$pkg_spec" "$exclude_pkg_dir" <<'PY'
+import hashlib, os, subprocess, sys
+
+tree, pkg_spec, exclude_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+envoy_dir = os.path.join(tree, "packages", "envoy")
+fmt = "{{.Dir}}\t{{range .GoFiles}}{{.}} {{end}}\t{{range .CgoFiles}}{{.}} {{end}}\t{{range .EmbedFiles}}{{.}} {{end}}"
+out = subprocess.check_output(
+    ["go", "-C", envoy_dir, "list", "-deps", "-f", fmt, pkg_spec],
+    text=True,
+)
+exclude_real = os.path.realpath(exclude_dir) if exclude_dir else ""
+tree_real = os.path.realpath(tree)
+files = set()
+for line in out.splitlines():
+    parts = line.split("\t")
+    if len(parts) < 4:
+        continue
+    d = os.path.realpath(parts[0])
+    if (exclude_real and d == exclude_real) or not (d == tree_real or d.startswith(tree_real + os.sep)):
+        continue
+    for bucket in parts[1:4]:
+        for name in bucket.split():
+            full = os.path.join(d, name)
+            if os.path.isfile(full):
+                files.add((os.path.relpath(full, tree_real), full))
+for extra in ("packages/envoy/go.mod", "packages/envoy/go.sum", "go.work", "go.work.sum"):
+    full = os.path.join(tree_real, extra)
+    if os.path.isfile(full):
+        files.add((extra, full))
+outer = hashlib.sha256()
+for rel, full in sorted(files):
+    inner = hashlib.sha256()
+    with open(full, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            inner.update(chunk)
+    outer.update(f"{rel}\0{inner.hexdigest()}\n".encode("utf-8"))
+print(outer.hexdigest())
+PY
+}
+
+apihost_version_m_revision() {
+  local bin=$1
+  local line
+  line=$(go version -m "$bin" 2>/dev/null | grep -E $'^\tbuild\tvcs\.revision=' | head -n 1 || true)
+  if [ -n "$line" ]; then
+    printf '%s' "${line#$'\t'}"
+    return 0
+  fi
+  line=$(go version -m "$bin" 2>/dev/null | grep -E $'^\tbuild\t-ldflags=' | head -n 1 || true)
+  if [ -n "$line" ]; then
+    printf 'vcs.revision=absent; %s' "${line#$'\t'}"
+    return 0
+  fi
+  printf 'unavailable'
+}
+
+# prepare_apihost copies the harness under a temporary package path inside TREE so it compiles
+# against that revision's own internal packages without mutating committed source.
+prepared_apihost_src_sha=""
+prepared_apihost_rev=""
+prepare_apihost() {
+  local tree=$1 commit=$2 out=$3 do_build=$4
+  local pkg_dir pkg_name ldflags rc=0
+  prepared_apihost_src_sha=""
+  prepared_apihost_rev=""
+  pkg_dir=$(mktemp -d "$tree/packages/envoy/cmd/apihost-harness-XXXXXXXX") ||
+    fail "creating temporary API-host harness package under $tree failed"
+  apihost_tmp_dirs+=("$pkg_dir")
+  pkg_name=$(basename "$pkg_dir")
+  cp "$apihost_harness_src" "$pkg_dir/main.go" || {
+    rm -rf "$pkg_dir"
+    fail "copying API-host harness source into $pkg_dir failed"
+  }
+  prepared_apihost_src_sha=$(go_package_source_sha256 "$tree" "./cmd/$pkg_name" "$pkg_dir") || rc=$?
+  if [ "$rc" -eq 0 ] && [ "$do_build" = "1" ]; then
+    ldflags="-X main.buildCommit=$commit -X github.com/sjawhar/envoy/internal/buildversion.commit=$commit"
+    go -C "$tree/packages/envoy" build -ldflags "$ldflags" -o "$out" "./cmd/$pkg_name" || rc=$?
+  fi
+  rm -rf "$pkg_dir"
+  [ "$rc" -eq 0 ] || fail "preparing API-host harness against revision $commit failed"
+  prepared_apihost_rev=$(apihost_version_m_revision "$out")
+}
+
+if [ -z "$issuer_bin" ]; then
+  issuer_bin="$work/bin/dev-oidc-issuer"
+  go -C "$root/packages/envoy" build -o "$issuer_bin" ./cmd/dev-oidc-issuer ||
+    fail "building ./cmd/dev-oidc-issuer failed"
+else
+  issuer_bin=$(abs_path "$issuer_bin")
+fi
+
+w_archive_sha="" b_archive_sha="" h_archive_sha=""
+w_tree_id="" b_tree_id="" h_tree_id="" prestage_tree_id="" prod_w_seed_tree_id=""
+historical_base_seed_tree_id="" historical_warning_seed_tree_id=""
+w_tree="" b_tree="" h_tree=""
+w_src_dir="" b_src_dir="" h_src_dir="" prestage_src_dir="" prod_w_seed_src_dir=""
+historical_base_seed_src_dir="" historical_warning_seed_src_dir=""
+w_apihost_src_sha="" b_apihost_src_sha="" h_apihost_src_sha=""
+w_apihost_rev="" b_apihost_rev="" h_apihost_rev=""
+prestage_tree="" prestage_archive_sha="" prestage_src_sha="" prestage_rev=""
+prod_w_seed_src_sha="" prod_w_seed_rev=""
+historical_base_seed_tree="" historical_base_seed_archive_sha="" historical_base_seed_src_sha="" historical_base_seed_rev=""
+historical_base_seed_listener_src_sha="" historical_base_seed_listener_rev=""
+historical_warning_seed_tree="" historical_warning_seed_archive_sha="" historical_warning_seed_src_sha="" historical_warning_seed_rev=""
+historical_warning_seed_listener_src_sha="" historical_warning_seed_listener_rev=""
+
+if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
+  resolve_tree "head" "$dispatch_commit" "$work/trees/head"
+  h_tree=$resolved_tree
+  h_archive_sha=$resolved_archive_sha
+  h_tree_id=$resolved_tree_id
+  source_tree_of head "$dispatch_commit" "$h_tree"
+  h_src_dir=$source_tree_dir
+  if [ -z "$dispatch_bin" ]; then
+    dispatch_bin="$work/bin/envoy-dispatch-head"
+    build_dispatch_bin "$h_tree" "$dispatch_commit" "$dispatch_bin"
+  else
+    dispatch_bin=$(abs_path "$dispatch_bin")
+  fi
+  if [ -z "$listener_bin" ]; then
+    listener_bin="$work/bin/envoy-listener-head"
+    build_listener_bin "$h_tree" "$dispatch_commit" "$listener_bin"
+  else
+    listener_bin=$(abs_path "$listener_bin")
+  fi
+  if [ -z "$apihost_bin" ]; then
+    apihost_bin="$work/bin/apihost-harness-head"
+    prepare_apihost "$h_tree" "$dispatch_commit" "$apihost_bin" 1
+  else
+    apihost_bin=$(abs_path "$apihost_bin")
+    prepare_apihost "$h_tree" "$dispatch_commit" "$apihost_bin" 0
+  fi
+  h_apihost_src_sha=$prepared_apihost_src_sha
+  h_apihost_rev=$prepared_apihost_rev
+  if [ -z "$dispatch_cli" ]; then
+    dispatch_cli="$h_tree/packages/envoy-client/bin/dispatch.ts"
+  fi
+  [ -r "$dispatch_cli" ] || fail "DISPATCH_CLI=$dispatch_cli is not readable"
+  dispatch_cli=$(abs_path "$dispatch_cli")
+fi
+
+if [ "$mode" = "complete" ]; then
+  if [ "$base_commit" = "$dispatch_commit" ] && [ -z "$base_bin" ] && [ -z "$base_listener_bin" ] && [ -z "$base_apihost_bin" ]; then
+    b_tree=$h_tree
+    b_archive_sha=$h_archive_sha
+    b_tree_id=$h_tree_id
+    b_src_dir=$h_src_dir
+    base_bin="$work/bin/envoy-dispatch-base"
+    base_listener_bin="$work/bin/envoy-listener-base"
+    base_apihost_bin="$work/bin/apihost-harness-base"
+    cp "$dispatch_bin" "$base_bin"
+    cp "$listener_bin" "$base_listener_bin"
+    cp "$apihost_bin" "$base_apihost_bin"
+    b_apihost_src_sha=$h_apihost_src_sha
+    b_apihost_rev=$h_apihost_rev
+    [ -n "$base_cli" ] || base_cli=$dispatch_cli
+  else
+    resolve_tree "base" "$base_commit" "$work/trees/base"
+    b_tree=$resolved_tree
+    b_archive_sha=$resolved_archive_sha
+    b_tree_id=$resolved_tree_id
+    source_tree_of base "$base_commit" "$b_tree"
+    b_src_dir=$source_tree_dir
+    if [ -z "$base_bin" ]; then
+      base_bin="$work/bin/envoy-dispatch-base"
+      build_dispatch_bin "$b_tree" "$base_commit" "$base_bin"
+    else
+      base_bin=$(abs_path "$base_bin")
+    fi
+    if [ -z "$base_listener_bin" ]; then
+      base_listener_bin="$work/bin/envoy-listener-base"
+      build_listener_bin "$b_tree" "$base_commit" "$base_listener_bin"
+    else
+      base_listener_bin=$(abs_path "$base_listener_bin")
+    fi
+    if [ -z "$base_apihost_bin" ]; then
+      base_apihost_bin="$work/bin/apihost-harness-base"
+      prepare_apihost "$b_tree" "$base_commit" "$base_apihost_bin" 1
+    else
+      base_apihost_bin=$(abs_path "$base_apihost_bin")
+      prepare_apihost "$b_tree" "$base_commit" "$base_apihost_bin" 0
+    fi
+    b_apihost_src_sha=$prepared_apihost_src_sha
+    b_apihost_rev=$prepared_apihost_rev
+    if [ -z "$base_cli" ]; then
+      base_cli="$b_tree/packages/envoy-client/bin/dispatch.ts"
+    fi
+  fi
+  [ -r "$base_cli" ] || fail "BASE_CLI=$base_cli is not readable"
+  base_cli=$(abs_path "$base_cli")
+fi
+
+if [ "$mode" = "complete" ] || [ "$mode" = "warning-only" ]; then
+  resolve_tree "warning" "$warning_commit" "$work/trees/warning"
+  w_tree=$resolved_tree
+  w_archive_sha=$resolved_archive_sha
+  w_tree_id=$resolved_tree_id
+  source_tree_of warning "$warning_commit" "$w_tree"
+  w_src_dir=$source_tree_dir
+  if [ -z "$warning_bin" ]; then
+    warning_bin="$work/bin/envoy-dispatch-warning"
+    build_dispatch_bin "$w_tree" "$warning_commit" "$warning_bin"
+  else
+    warning_bin=$(abs_path "$warning_bin")
+  fi
+  if [ -z "$warning_listener_bin" ]; then
+    warning_listener_bin="$work/bin/envoy-listener-warning"
+    build_listener_bin "$w_tree" "$warning_commit" "$warning_listener_bin"
+  else
+    warning_listener_bin=$(abs_path "$warning_listener_bin")
+  fi
+  if [ -z "$warning_apihost_bin" ]; then
+    warning_apihost_bin="$work/bin/apihost-harness-warning"
+    prepare_apihost "$w_tree" "$warning_commit" "$warning_apihost_bin" 1
+  else
+    warning_apihost_bin=$(abs_path "$warning_apihost_bin")
+    prepare_apihost "$w_tree" "$warning_commit" "$warning_apihost_bin" 0
+  fi
+  w_apihost_src_sha=$prepared_apihost_src_sha
+  w_apihost_rev=$prepared_apihost_rev
+  if [ -z "$warning_cli" ]; then
+    warning_cli="$w_tree/packages/envoy-client/bin/dispatch.ts"
+  fi
+  [ -r "$warning_cli" ] || fail "WARNING_CLI=$warning_cli is not readable"
+  warning_cli=$(abs_path "$warning_cli")
+fi
+
+if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
+  resolve_tree "prestage-seed" "$prestage_seed_commit" "$work/trees/prestage-seed"
+  prestage_tree=$resolved_tree
+  prestage_archive_sha=$resolved_archive_sha
+  prestage_tree_id=$resolved_tree_id
+  source_tree_of prestage-seed "$prestage_seed_commit" "$prestage_tree"
+  prestage_src_dir=$source_tree_dir
+  prestage_src_sha=$(go_package_source_sha256 "$prestage_tree" "./cmd/dispatch") ||
+    fail "hashing ./cmd/dispatch source at $prestage_seed_commit failed"
+  if [ -z "$prestage_seed_bin" ]; then
+    prestage_seed_bin="$work/bin/envoy-dispatch-prestage-seed"
+    build_dispatch_bin "$prestage_tree" "$prestage_seed_commit" "$prestage_seed_bin"
+  else
+    prestage_seed_bin=$(abs_path "$prestage_seed_bin")
+  fi
+  prestage_rev=$(apihost_version_m_revision "$prestage_seed_bin")
+fi
+
+if [ "$mode" = "production" ]; then
+  resolve_tree "warning-seed" "$warning_commit" "$work/trees/warning-seed"
+  prod_w_seed_tree_id=$resolved_tree_id
+  source_tree_of warning-seed "$warning_commit" "$resolved_tree"
+  prod_w_seed_src_dir=$source_tree_dir
+  if [ -z "$warning_apihost_bin" ]; then
+    warning_apihost_bin="$work/bin/apihost-warning"
+    prepare_apihost "$resolved_tree" "$warning_commit" "$warning_apihost_bin" 1
+  else
+    warning_apihost_bin=$(abs_path "$warning_apihost_bin")
+    prepare_apihost "$resolved_tree" "$warning_commit" "$warning_apihost_bin" 0
+  fi
+  prod_w_seed_src_sha=$prepared_apihost_src_sha
+  prod_w_seed_rev=$prepared_apihost_rev
+fi
+
+if [ "$mode" = "production" ]; then
+  resolve_tree "historical-base-seed" "$historical_base_seed_commit" "$work/trees/historical-base-seed"
+  historical_base_seed_tree=$resolved_tree
+  historical_base_seed_archive_sha=$resolved_archive_sha
+  historical_base_seed_tree_id=$resolved_tree_id
+  source_tree_of historical-base-seed "$historical_base_seed_commit" "$historical_base_seed_tree"
+  historical_base_seed_src_dir=$source_tree_dir
+  if [ -z "$historical_base_seed_bin" ]; then
+    historical_base_seed_bin="$work/bin/envoy-dispatch-historical-base-seed"
+    build_dispatch_bin "$historical_base_seed_tree" "$historical_base_seed_commit" "$historical_base_seed_bin"
+  else
+    historical_base_seed_bin=$(abs_path "$historical_base_seed_bin")
+  fi
+  if [ -z "$historical_base_seed_listener_bin" ]; then
+    historical_base_seed_listener_bin="$work/bin/envoy-listener-historical-base-seed"
+    build_listener_bin "$historical_base_seed_tree" "$historical_base_seed_commit" "$historical_base_seed_listener_bin"
+  else
+    historical_base_seed_listener_bin=$(abs_path "$historical_base_seed_listener_bin")
+  fi
+  if [ -z "$historical_base_seed_cli" ]; then
+    historical_base_seed_cli="$historical_base_seed_tree/packages/envoy-client/bin/dispatch.ts"
+  fi
+  [ -r "$historical_base_seed_cli" ] || fail "HISTORICAL_BASE_SEED_CLI=$historical_base_seed_cli is not readable"
+  historical_base_seed_cli=$(abs_path "$historical_base_seed_cli")
+
+  resolve_tree "historical-warning-seed" "$historical_warning_seed_commit" "$work/trees/historical-warning-seed"
+  historical_warning_seed_tree=$resolved_tree
+  historical_warning_seed_archive_sha=$resolved_archive_sha
+  historical_warning_seed_tree_id=$resolved_tree_id
+  source_tree_of historical-warning-seed "$historical_warning_seed_commit" "$historical_warning_seed_tree"
+  historical_warning_seed_src_dir=$source_tree_dir
+  if [ -z "$historical_warning_seed_bin" ]; then
+    historical_warning_seed_bin="$work/bin/envoy-dispatch-historical-warning-seed"
+    build_dispatch_bin "$historical_warning_seed_tree" "$historical_warning_seed_commit" "$historical_warning_seed_bin"
+  else
+    historical_warning_seed_bin=$(abs_path "$historical_warning_seed_bin")
+  fi
+  if [ -z "$historical_warning_seed_listener_bin" ]; then
+    historical_warning_seed_listener_bin="$work/bin/envoy-listener-historical-warning-seed"
+    build_listener_bin "$historical_warning_seed_tree" "$historical_warning_seed_commit" "$historical_warning_seed_listener_bin"
+  else
+    historical_warning_seed_listener_bin=$(abs_path "$historical_warning_seed_listener_bin")
+  fi
+  if [ -z "$historical_warning_seed_cli" ]; then
+    historical_warning_seed_cli="$historical_warning_seed_tree/packages/envoy-client/bin/dispatch.ts"
+  fi
+  [ -r "$historical_warning_seed_cli" ] || fail "HISTORICAL_WARNING_SEED_CLI=$historical_warning_seed_cli is not readable"
+  historical_warning_seed_cli=$(abs_path "$historical_warning_seed_cli")
+  warning_bin=$historical_warning_seed_bin
+  warning_listener_bin=$historical_warning_seed_listener_bin
+  warning_cli=$historical_warning_seed_cli
+  w_archive_sha=$historical_warning_seed_archive_sha
+  w_tree_id=$historical_warning_seed_tree_id
+  w_src_dir=$historical_warning_seed_src_dir
+  w_apihost_src_sha=$prod_w_seed_src_sha
+  w_apihost_rev=$prod_w_seed_rev
+elif [ "$mode" = "complete" ]; then
+  historical_base_seed_commit=$base_commit
+  historical_base_seed_tree=$b_tree
+  historical_base_seed_archive_sha=$b_archive_sha
+  historical_base_seed_tree_id=$b_tree_id
+  historical_base_seed_src_dir=$b_src_dir
+  historical_base_seed_bin=$base_bin
+  historical_base_seed_listener_bin=$base_listener_bin
+  historical_base_seed_cli=$base_cli
+  historical_warning_seed_commit=$warning_commit
+  historical_warning_seed_tree=$w_tree
+  historical_warning_seed_archive_sha=$w_archive_sha
+  historical_warning_seed_tree_id=$w_tree_id
+  historical_warning_seed_src_dir=$w_src_dir
+  historical_warning_seed_bin=$warning_bin
+  historical_warning_seed_listener_bin=$warning_listener_bin
+  historical_warning_seed_cli=$warning_cli
+fi
+
+if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
+  historical_base_seed_src_sha=$(go_package_source_sha256 "$historical_base_seed_tree" "./cmd/dispatch") ||
+    fail "hashing ./cmd/dispatch source at $historical_base_seed_commit failed"
+  historical_base_seed_listener_src_sha=$(go_package_source_sha256 "$historical_base_seed_tree" "./cmd/listener") ||
+    fail "hashing ./cmd/listener source at $historical_base_seed_commit failed"
+  historical_base_seed_rev=$(apihost_version_m_revision "$historical_base_seed_bin")
+  historical_base_seed_listener_rev=$(apihost_version_m_revision "$historical_base_seed_listener_bin")
+  historical_warning_seed_src_sha=$(go_package_source_sha256 "$historical_warning_seed_tree" "./cmd/dispatch") ||
+    fail "hashing ./cmd/dispatch source at $historical_warning_seed_commit failed"
+  historical_warning_seed_listener_src_sha=$(go_package_source_sha256 "$historical_warning_seed_tree" "./cmd/listener") ||
+    fail "hashing ./cmd/listener source at $historical_warning_seed_commit failed"
+  historical_warning_seed_rev=$(apihost_version_m_revision "$historical_warning_seed_bin")
+  historical_warning_seed_listener_rev=$(apihost_version_m_revision "$historical_warning_seed_listener_bin")
+  for pair in \
+    "HISTORICAL_BASE_SEED_BIN:$historical_base_seed_rev" \
+    "HISTORICAL_BASE_SEED_LISTENER_BIN:$historical_base_seed_listener_rev" \
+    "HISTORICAL_WARNING_SEED_BIN:$historical_warning_seed_rev" \
+    "HISTORICAL_WARNING_SEED_LISTENER_BIN:$historical_warning_seed_listener_rev"; do
+    [ "${pair#*:}" != "unavailable" ] ||
+      fail "${pair%%:*} has no go version -m revision or build flags"
+  done
+fi
+
+build_seconds=$((SECONDS - build_start))
+
+# Write immutable build & input manifest.
+manifest="$work/manifest.json"
+python3 - "$manifest" \
+  "$mode" "$compat_list_version" "$checkout_head" "$incorporated_main" "$dev_selector" "$base_equals_head_dev_mode" \
+  "$shard" "$head_commit" "$checkout_tree" "$work" "$expected_tested_main" "$recovery_image" "$recovery_index_digest" \
+  "$warning_commit" "$warning_bin" "$warning_listener_bin" "$warning_cli" "$w_archive_sha" "$w_tree_id" "$warning_apihost_bin" "$w_apihost_src_sha" "$w_apihost_rev" \
+  "$base_commit" "$base_bin" "$base_listener_bin" "$base_cli" "$b_archive_sha" "$b_tree_id" "$base_apihost_bin" "$b_apihost_src_sha" "$b_apihost_rev" \
+  "$dispatch_commit" "$dispatch_bin" "$listener_bin" "$dispatch_cli" "$h_archive_sha" "$h_tree_id" "$apihost_bin" "$h_apihost_src_sha" "$h_apihost_rev" \
+  "$prestage_seed_commit" "$prestage_archive_sha" "$prestage_tree_id" "$prestage_seed_bin" "$prestage_src_sha" "$prestage_rev" \
+  "$historical_base_seed_commit" "$historical_base_seed_archive_sha" "$historical_base_seed_tree_id" "$historical_base_seed_bin" "$historical_base_seed_src_sha" "$historical_base_seed_rev" \
+  "$historical_base_seed_listener_bin" "$historical_base_seed_listener_src_sha" "$historical_base_seed_listener_rev" "$historical_base_seed_cli" \
+  "$historical_warning_seed_commit" "$historical_warning_seed_archive_sha" "$historical_warning_seed_tree_id" "$historical_warning_seed_bin" "$historical_warning_seed_src_sha" "$historical_warning_seed_rev" \
+  "$historical_warning_seed_listener_bin" "$historical_warning_seed_listener_src_sha" "$historical_warning_seed_listener_rev" "$historical_warning_seed_cli" \
+  "$apihost_harness_src" "$issuer_bin" "$build_seconds" "$go_test_timeout" "$difference_inventory" \
+  "$w_src_dir" "$b_src_dir" "$h_src_dir" "$prestage_src_dir" "$historical_base_seed_src_dir" "$historical_warning_seed_src_dir" <<'PY'
+import hashlib, json, os, sys
+
+def sha(path):
+    if not path or not os.path.isfile(path):
+        return ""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+(out, mode, compat, head, inc_main, dev_sel, base_eq_head,
+ shard, head_commit, checkout_tree, work_dir, expected_main, recovery_image, recovery_index,
+ w_c, w_d, w_l, w_cli, w_arch, w_tree, w_ah, w_ah_src, w_ah_rev,
+ b_c, b_d, b_l, b_cli, b_arch, b_tree, b_ah, b_ah_src, b_ah_rev,
+ h_c, h_d, h_l, h_cli, h_arch, h_tree, h_ah, h_ah_src, h_ah_rev,
+ pre_c, pre_arch, pre_tree, pre_bin, pre_src, pre_rev,
+ hb_c, hb_arch, hb_tree, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli,
+ hw_c, hw_arch, hw_tree, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli,
+ ah_harness_src, issuer, build_s, go_timeout, diff_inventory,
+ w_src_dir, b_src_dir, h_src_dir, pre_src_dir, hb_src_dir, hw_src_dir) = sys.argv[1:]
+
+harness_sha = sha(ah_harness_src)
+
+def role_obj(commit, dbin, lbin, cli, arch, tree, src_dir, ah_bin, ah_src_sha, ah_rev):
+    if not commit or not dbin:
+        return None
+    return {
+        "commit": commit,
+        "archive_source": arch,
+        "source_tree": tree,
+        "source_tree_dir": src_dir,
+        "dispatch_bin": dbin,
+        "dispatch_sha256": sha(dbin),
+        "listener_bin": lbin,
+        "listener_sha256": sha(lbin),
+        "cli_path": cli,
+        "cli_sha256": sha(cli),
+        "apihost_harness": {
+            "label": f"api-host harness against revision {commit} (not cmd/dispatch, not serving image)",
+            "source_sha256": ah_src_sha,
+            "harness_bytes_sha256": harness_sha,
+            "executable_path": ah_bin,
+            "executable_sha256": sha(ah_bin),
+            "go_version_m_revision": ah_rev,
+        },
+    }
+
+def prestage_seeder_obj():
+    if not pre_bin:
+        return None
+    return {
+        "label": f"pre-first-stage seeding build (normal cmd/dispatch at {pre_c}; isolated fixture DB writer only, not W/B/H/P, not serving proof)",
+        "commit": pre_c,
+        "archive_source": pre_arch,
+        "source_tree": pre_tree,
+        "source_tree_dir": pre_src_dir,
+        "source_sha256": pre_src,
+        "harness_bytes_sha256": None,
+        "executable_path": pre_bin,
+        "executable_sha256": sha(pre_bin),
+        "go_version_m_revision": pre_rev,
+    }
+
+def native_seeder_obj(name, commit, arch, tree, src_dir, dbin, src, rev, listener, listener_src, listener_rev, cli):
+    if not dbin:
+        return None
+    return {
+        "label": f"historical {name} native seeding build (normal cmd/dispatch at {commit}; isolated fixture DB writer only, not a compared role, not serving proof)",
+        "commit": commit,
+        "archive_source": arch,
+        "source_tree": tree,
+        "source_tree_dir": src_dir,
+        "package": "./cmd/dispatch",
+        "source_sha256": src,
+        "harness_bytes_sha256": None,
+        "executable_path": dbin,
+        "executable_sha256": sha(dbin),
+        "go_version_m_revision": rev,
+        "native_listener": {
+            "commit": commit,
+            "archive_source": arch,
+            "source_tree": tree,
+            "package": "./cmd/listener",
+            "source_sha256": listener_src,
+            "executable_path": listener,
+            "executable_sha256": sha(listener),
+            "go_version_m_revision": listener_rev,
+        },
+        "cli": {
+            "commit": commit,
+            "path": cli,
+            "sha256": sha(cli),
+        },
+    }
+
+doc = {
+    "mode": mode,
+    "non_proof_dev_selector": dev_sel,
+    "base_equals_head_dev_mode": base_eq_head == "true",
+    "w_to_b_compatibility_list": compat,
+    "checkout_head": head,
+    "head_commit": head_commit,
+    "checkout_tree": checkout_tree,
+    "incorporated_main": inc_main,
+    "expected_tested_main": expected_main or None,
+    "shard": shard or None,
+    "work_dir": work_dir,
+    "build_seconds": int(build_s),
+    "go_test_timeout": go_timeout,
+    "difference_inventory": diff_inventory or None,
+    "recovery": {
+        "image": recovery_image or None,
+        "index_digest": recovery_index or None,
+    },
+    "apihost_harness_bytes_sha256": harness_sha,
+    "issuer_sha256": sha(issuer),
+    "roles": {
+        "W": role_obj(w_c, w_d, w_l, w_cli, w_arch, w_tree, w_src_dir, w_ah, w_ah_src, w_ah_rev),
+        "B": role_obj(b_c, b_d, b_l, b_cli, b_arch, b_tree, b_src_dir, b_ah, b_ah_src, b_ah_rev),
+        "H_or_P": role_obj(h_c, h_d, h_l, h_cli, h_arch, h_tree, h_src_dir, h_ah, h_ah_src, h_ah_rev),
+    },
+    "seeding_builds": {
+        "pre_first_stage_dispatch": prestage_seeder_obj(),
+        "historical_base_dispatch": native_seeder_obj("base", hb_c, hb_arch, hb_tree, hb_src_dir, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli),
+        "historical_warning_dispatch": native_seeder_obj("warning", hw_c, hw_arch, hw_tree, hw_src_dir, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli),
+    },
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(doc, f, indent=2, sort_keys=True)
+    f.write("\n")
+PY
+note "build completed in ${build_seconds}s; manifest sha256=$(file_sha256 "$manifest")"
+pass
+
+begin tests
+test_start=$SECONDS
+log=$work/go-test.log
+status=0
+if [ -n "$dev_selector" ]; then
+  run=$dev_selector
+else
+  run="^TestIdentifierRefusalsLive\$"
+fi
+# A record left from an earlier run would take this run's verdict.
+[ -z "$evidence_dir" ] || rm -f "$evidence_dir/$shard_record_name"
+
+(
+  export_test_database_url() {
+    local -
+    set +x
+    export DISPATCH_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
+  }
+  export_test_database_url
+  IDENTIFIER_REFUSALS_E2E_MODE="$mode" \
+    IDENTIFIER_REFUSALS_E2E_DISPATCH_BIN="$dispatch_bin" \
+    IDENTIFIER_REFUSALS_E2E_DISPATCH_COMMIT="$dispatch_commit" \
+    IDENTIFIER_REFUSALS_E2E_DISPATCH_CLI="$dispatch_cli" \
+    IDENTIFIER_REFUSALS_E2E_BASE_BIN="$base_bin" \
+    IDENTIFIER_REFUSALS_E2E_BASE_COMMIT="$base_commit" \
+    IDENTIFIER_REFUSALS_E2E_BASE_CLI="$base_cli" \
+    IDENTIFIER_REFUSALS_E2E_WARNING_BIN="$warning_bin" \
+    IDENTIFIER_REFUSALS_E2E_WARNING_COMMIT="$warning_commit" \
+    IDENTIFIER_REFUSALS_E2E_WARNING_CLI="$warning_cli" \
+    IDENTIFIER_REFUSALS_E2E_LISTENER_BIN="$listener_bin" \
+    IDENTIFIER_REFUSALS_E2E_BASE_LISTENER_BIN="$base_listener_bin" \
+    IDENTIFIER_REFUSALS_E2E_WARNING_LISTENER_BIN="$warning_listener_bin" \
+    IDENTIFIER_REFUSALS_E2E_W_APIHOST_BIN="$warning_apihost_bin" \
+    IDENTIFIER_REFUSALS_E2E_B_APIHOST_BIN="$base_apihost_bin" \
+    IDENTIFIER_REFUSALS_E2E_H_APIHOST_BIN="$apihost_bin" \
+    IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_BIN="$prestage_seed_bin" \
+    IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_COMMIT="$prestage_seed_commit" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_BIN="$historical_base_seed_bin" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_COMMIT="$historical_base_seed_commit" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_LISTENER_BIN="$historical_base_seed_listener_bin" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_CLI="$historical_base_seed_cli" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_BIN="$historical_warning_seed_bin" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_COMMIT="$historical_warning_seed_commit" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_LISTENER_BIN="$historical_warning_seed_listener_bin" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_CLI="$historical_warning_seed_cli" \
+    IDENTIFIER_REFUSALS_E2E_HEAD_TREE="$h_src_dir" \
+    IDENTIFIER_REFUSALS_E2E_HEAD_TREE_ID="$h_tree_id" \
+    IDENTIFIER_REFUSALS_E2E_BASE_TREE="$b_src_dir" \
+    IDENTIFIER_REFUSALS_E2E_BASE_TREE_ID="$b_tree_id" \
+    IDENTIFIER_REFUSALS_E2E_WARNING_TREE="${w_src_dir:-$prod_w_seed_src_dir}" \
+    IDENTIFIER_REFUSALS_E2E_WARNING_TREE_ID="${w_tree_id:-$prod_w_seed_tree_id}" \
+    IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_TREE="$prestage_src_dir" \
+    IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_TREE_ID="$prestage_tree_id" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_TREE="$historical_base_seed_src_dir" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_TREE_ID="$historical_base_seed_tree_id" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_TREE="$historical_warning_seed_src_dir" \
+    IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_TREE_ID="$historical_warning_seed_tree_id" \
+    IDENTIFIER_REFUSALS_E2E_ISSUER_BIN="$issuer_bin" \
+    IDENTIFIER_REFUSALS_E2E_EVIDENCE_DIR="${evidence_dir:-$work/evidence}" \
+    IDENTIFIER_REFUSALS_E2E_MANIFEST="$manifest" \
+    IDENTIFIER_REFUSALS_E2E_DEV_SELECTOR="$dev_selector" \
+    IDENTIFIER_REFUSALS_E2E_SHARD="$shard" \
+    IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY="$difference_inventory" \
+    IDENTIFIER_REFUSALS_PRIVATE_ANSWERS="$private_answers" \
+    TMPDIR="$work/tmp" \
+    go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout "$go_test_timeout" -run "$run" ./cmd/dispatch
+) 2>&1 | tee "$log" || status=$?
+
+test_seconds=$((SECONDS - test_start))
+failed=$(sed -n 's/^ *--- FAIL: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
+skipped=$(sed -n 's/^ *--- SKIP: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
+passed_count=$(grep -c '^  *--- PASS: ' "$log" || true)
+
+if [ -n "$difference_inventory" ]; then
+  if [ -f "$difference_inventory/summary.json" ]; then
+    note "difference inventory summary sha256=$(file_sha256 "$difference_inventory/summary.json")"
+    python3 - "$difference_inventory/summary.json" <<'PY'
+import json, sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    s = json.load(f)
+groups = s.get("difference_groups") or []
+print(f"   difference inventory: {s['w_to_b_comparisons']} W-to-B comparisons, {s['unexplained_differences']} unexplained differences in {len(groups)} groups; "
+      f"{s['cases_compared']} cases compared, {s['cases_not_compared']} not compared {json.dumps(s['not_compared_by_reason'], sort_keys=True)}")
+print(f"   uncompared areas: {s['cases_with_uncompared_areas']} cases; "
+      f"cases by area={json.dumps(s['cases_by_uncompared_area'], sort_keys=True)}; "
+      f"comparisons by area={json.dumps(s['comparisons_by_uncompared_area'], sort_keys=True)}; "
+      "these areas are not no-difference evidence")
+for g in groups[:40]:
+    left, right = g["left"], g["right"]
+    print(f"   difference group count={g['count']} cases={g['case_count']} area={g['area']} kind={g['kind']} location={g['location_group']} detail={g['detail']!r} "
+          f"W={left.get('class', '-')}/{left.get('type', '-')} B={right.get('class', '-')}/{right.get('type', '-')}")
+PY
+  else
+    note "difference inventory wrote no summary.json (the test ended before its last cleanup); differences.jsonl and cases.jsonl hold the records written before the stop"
+  fi
+fi
+
+[ -z "$failed" ] || fail "tests failed (go test exited $status)"
+[ -z "$skipped" ] || fail "subtests were skipped, so their steps were not proved"
+missing=$(go_tests_passed "$log" "${tests[@]}") ||
+  fail "$missing printed no --- PASS line (go test exited $status)"
+[ "$status" -eq 0 ] || fail "go test exited $status with no subtest failed"
+pass
+run_end

@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T18-s2-group-name-crlf.body",
+    "sha256": "81a1ebcdd0162dbe338c78210363c25d0a64dcfc7cdeffce857f7261ef0af011"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "SESSION_IN_GROUP",
+  "fixture": "replayed-refusal-T18-s2-group-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "replayed-refusal-T18-s2-group-name-crlf.headers",
+    "sha256": "42606d324a4a37798bc708e46d321bf83f5a6dec76e9dae5f6a5667e0eaaf2a7"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T18-s2-group-name-crlf",
+  "request": {
+    "bytes": 132,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T18-s2-group-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/delivery/session-groups",
+    "sha256": "a4e5d88e1effdaae7ae119b36670e9221b25bc180ae76f399fa2c6f6c775e8da",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/delivery/session-groups",
+  "seconds": 0.060892759,
+  "shape": {
+    "code": "SESSION_IN_GROUP",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "%q (the stored name of the group that holds the session)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t18-78-d9fda6ae6385"
+  },
+  "template": "T18",
+  "variant": "s2-group-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

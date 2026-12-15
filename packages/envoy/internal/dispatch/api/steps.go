@@ -290,8 +290,9 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if input.FixCheck != nil {
-		warnOfALoneCR(r, "fix_check", *input.FixCheck)
+	if err := loneCRFixCheckRefusal(input.FixCheck); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	write := input.identityWrite()
 	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck
@@ -377,14 +378,17 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 // (isIssueDaemon). That writer is the session of its project's Legion daemon, on a credential that
 // acts for no person or on the daemon's own broker token, or the session of another project's
 // daemon that the request's broker token proves while it holds legion-status. It refuses any other
-// writer 403 STEP_WRITER, naming what record and whose, and what credential writes it.
+// writer 403 STEP_WRITER, naming what record and whose, and what credential writes it. A body
+// actor.id that holds a lone carriage return is no daemon's session either, so it is refused so
+// too, as the warning build refused it.
 func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supplied *model.Actor, record string) (model.Actor, string, bool) {
-	actor, ok := s.requireActor(w, r, supplied)
-	if !ok {
+	key := r.PathValue("key")
+	actor, err := s.actorFrom(r, supplied)
+	if err != nil && !errors.Is(err, errLoneCRActorID) {
+		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, "", false
 	}
-	key := r.PathValue("key")
-	if !s.isIssueDaemon(r, actor, key) {
+	if err != nil || !s.isIssueDaemon(r, actor, key) {
 		writeError(w, r, apicode.StepWriter, fmt.Sprintf(
 			"only a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
 			record, key, legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus))

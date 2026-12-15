@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T7-r1-name-lone-cr.body",
+    "sha256": "72aee8d8d99dcf48a2e0a8623540e339c1950ee858aef52abb31ad70008e971a"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "DECISIONS_ARE_NODES",
+  "fixture": "replayed-refusal-T7-r1-name-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "replayed-refusal-T7-r1-name-lone-cr.headers",
+    "sha256": "2c3d4f2522dd1f0cff77c17aa77d78ea387e96b7e41b038da679bd50b15f45c7"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T7-r1-name-lone-cr",
+  "request": {
+    "bytes": 110,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T7-r1-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KABR-1/artifacts",
+    "sha256": "d62d8247e7870c7f2204d55d1ae29659561ccd684a903e28dabb754be2d3a89a",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.05735377,
+  "shape": {
+    "code": "DECISIONS_ARE_NODES",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slot 1 %q (request name whose slug is decisions-md)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t7-43-83276e2151d7"
+  },
+  "template": "T7",
+  "variant": "r1-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

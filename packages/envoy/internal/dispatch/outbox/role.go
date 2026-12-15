@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -117,7 +118,7 @@ func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution,
 	resolution, err := roles.ResolveHolder(ctx, deps.RoleClaims, deps.Sessions, role)
 	if err == nil && resolution.State == roles.Lapsed {
 		slog.Info("dispatch outbox: a role's holder is not answering", "role", role,
-			"holder", resolution.Holder, "holder_state", resolution.HolderState,
+			"holder", lonecr.Diagnostic(resolution.Holder), "holder_state", resolution.HolderState,
 			"last_seen", resolution.LastSeen, "claim_released", false)
 	}
 	return resolution, err
@@ -537,7 +538,7 @@ func holdsTheForwardAsARow(ctx context.Context, deps Deps, event *batchEvent, de
 	comment := mentionComment{ctx: ctx, deps: deps, event: event.event, id: payloadString(event.event.Payload, "id")}
 	if err := comment.holdFallbackCopy(sessionMentions, forward.holder, dest.subject); err != nil {
 		slog.Warn("dispatch outbox: a role forward past its mention bound could not be held as a row",
-			"event", event.event.ID, "destination", dest.subject, "holder", forward.holder, "error", err)
+			"event", event.event.ID, "destination", lonecr.Diagnostic(dest.subject), "holder", lonecr.Diagnostic(forward.holder), "error", err)
 		dest.waiting = true
 		event.mentionPending = true
 		return true
@@ -705,14 +706,14 @@ func forwardOf(role string, item contracts.Envelope, resolution roles.Resolution
 	case roles.Lapsed:
 		if resolution.LastSeen == 0 {
 			return &roleForward{holder: holder, heldState: heldStateUndated, resolvedAt: resolvedAt, err: fmt.Errorf(
-				"the role's holder %s has no session record and nothing dates it", holder)}
+				"the role's holder %s has no session record and nothing dates it", lonecr.Diagnostic(holder))}
 		}
 		if resolution.HolderState == session.Gone {
 			return keptOrSkipped(role, "the role's holder is gone", resolvedAt)
 		}
 		return &roleForward{holder: holder, heldState: string(resolution.HolderState), resolvedAt: resolvedAt, err: fmt.Errorf(
 			"the role's holder %s is %s: it has not heartbeated since %s",
-			holder, resolution.HolderState, time.UnixMilli(resolution.LastSeen).UTC().Format(time.RFC3339))}
+			lonecr.Diagnostic(holder), resolution.HolderState, time.UnixMilli(resolution.LastSeen).UTC().Format(time.RFC3339))}
 	}
 	if item.SourceSession != "" && item.SourceSession == holder {
 		return &roleForward{holder: holder, skip: "the role's holder is the event's actor", resolvedAt: resolvedAt}

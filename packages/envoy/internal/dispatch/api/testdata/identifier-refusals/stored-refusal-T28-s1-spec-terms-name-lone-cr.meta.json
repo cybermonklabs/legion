@@ -1,0 +1,54 @@
+{
+  "body": {
+    "file": "stored-refusal-T28-s1-spec-terms-name-lone-cr.body",
+    "sha256": "aaaad61c753386078dd03bd71b662ba375b46229aeb7a8d7d0c16ba32333afb7"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "VERSION_NOT_FOUND",
+  "fixture": "stored-refusal-T28-s1-spec-terms-name-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "stored-refusal-T28-s1-spec-terms-name-lone-cr.headers",
+    "sha256": "fb000efbaf96692cb26d7e59e9af164ee4cdf75afa0d61a7c3d1910ec522e0d5"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T28-s1-spec-terms-name-lone-cr",
+  "request": {
+    "bytes": 61,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T28-s1-spec-terms-name-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/c10689db-1a5e-48e6-811b-679ae0675d8c/approval-requests",
+    "sha256": "b6108b9ca9ad0bf0a2c759c83673418d1d222e8917245bc93be160d01003cc60",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/artifacts/{id}/approval-requests",
+  "seconds": 0.076796048,
+  "seed": "a person's approval through the warning build, then a direct update of the review's version to one the document does not have",
+  "shape": {
+    "code": "VERSION_NOT_FOUND",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 404
+  },
+  "slot": "slot 1 %s (the stored name of an approved document under the root, spec_terms.go)",
+  "spec_roots": "SPEC-1",
+  "status": 404,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t28-140-6f5246e4aa85"
+  },
+  "template": "T28",
+  "variant": "s1-spec-terms-name-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

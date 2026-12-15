@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T8-r1-s3-name-backslash-r.body",
+    "sha256": "7693f02c814b03ac57026cf8fb07f7ecefd1886f646b0b2f06b49615e1ff2603"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_KIND_MISMATCH",
+  "fixture": "replayed-refusal-T8-r1-s3-name-backslash-r",
+  "form": "a literal backslash and r inside the value (%s keeps it, %q writes \\\\r)",
+  "headers": {
+    "file": "replayed-refusal-T8-r1-s3-name-backslash-r.headers",
+    "sha256": "97d2c7a7c2e54603e1cf8fac2fe4be1075eb447e985ba2524cb33d5d1ea621ac"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T8-r1-s3-name-backslash-r",
+  "request": {
+    "bytes": 113,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T8-r1-s3-name-backslash-r.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KABC-1/artifacts",
+    "sha256": "e07d3ddfec0e2167e8b7efc138d3912f4f954c077ce67b4a85c568aec10f2fd7",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.05810526,
+  "shape": {
+    "code": "ARTIFACT_KIND_MISMATCH",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "slot 1 %q (request name) and slot 3 %s (the stored name it finds)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t8-28-977f041d28c8"
+  },
+  "template": "T8",
+  "variant": "r1-s3-name-backslash-r",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

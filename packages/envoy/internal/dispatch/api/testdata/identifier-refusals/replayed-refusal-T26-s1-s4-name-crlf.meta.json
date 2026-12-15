@@ -1,0 +1,54 @@
+{
+  "body": {
+    "file": "replayed-refusal-T26-s1-s4-name-crlf.body",
+    "sha256": "9316a24050717395825d893d31a715316a791327347a4f715e1a68ecbddbf34b"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "NOT_PLAN_DOCUMENT",
+  "fixture": "replayed-refusal-T26-s1-s4-name-crlf",
+  "form": "a CR LF inside the value",
+  "headers": {
+    "file": "replayed-refusal-T26-s1-s4-name-crlf.headers",
+    "sha256": "c2478bda7f98ef3b43733c42df8cae771c313380f07f52128c0ade10cf3dbbfa"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T26-s1-s4-name-crlf",
+  "request": {
+    "bytes": 72,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T26-s1-s4-name-crlf.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/artifacts/89bd0662-c044-4d45-b2b9-0227f323fcc5/plan-reviews",
+    "sha256": "1e8379a05f7373a638927ae89d4a6e94c2623e929ee15494d02e51feff8f9e82",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "POST /api/v1/artifacts/{id}/plan-reviews",
+  "seconds": 0.052247251,
+  "seed": "a picture through the warning build, then a direct update of its slug to plan-md: the upload refuses a file under a role's slug",
+  "shape": {
+    "code": "NOT_PLAN_DOCUMENT",
+    "error_holds_backslash_r": false,
+    "error_holds_cr": true,
+    "error_holds_crlf": true,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 409
+  },
+  "slot": "slots 1 and 4 %s (the stored name of a picture at the plan's slug)",
+  "status": 409,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t26-98-90d16495f5cb"
+  },
+  "template": "T26",
+  "variant": "s1-s4-name-crlf",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

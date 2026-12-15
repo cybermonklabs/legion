@@ -1,0 +1,52 @@
+{
+  "body": {
+    "file": "stored-refusal-T10-r1-name-backslash-lone-cr.body",
+    "sha256": "2c64e30c151333e2aa34b2f353d3e56142d4c8d660923f9dc2306dad618a678f"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "ARTIFACT_ROLE_NAME",
+  "fixture": "stored-refusal-T10-r1-name-backslash-lone-cr",
+  "form": "a literal backslash then a lone CR inside the value, which %q writes as \\\\\\r",
+  "headers": {
+    "file": "stored-refusal-T10-r1-name-backslash-lone-cr.headers",
+    "sha256": "e1a889add16bcda1b096b0d319feffbb93306eadba42b0339c7a6bd09f23f8cd"
+  },
+  "idempotency_key_echoed": true,
+  "pair": "replayed-refusal-T10-r1-name-backslash-lone-cr",
+  "request": {
+    "bytes": 81,
+    "content_type": "",
+    "credential": "person",
+    "file": "requests/stored-refusal-T10-r1-name-backslash-lone-cr.request",
+    "idempotency_key": true,
+    "method": "POST",
+    "path": "/api/v1/issues/KABY-1/artifacts",
+    "sha256": "16cb0423e0fb9568eca1afcb085347451326a945965b6444d6f2bd00f7f594d0",
+    "user_agent": false
+  },
+  "role": "stored",
+  "route": "POST /api/v1/issues/{key}/artifacts",
+  "seconds": 0.058860309,
+  "shape": {
+    "code": "ARTIFACT_ROLE_NAME",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%q (request name of a blank create whose slug is plan-md)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "a personal token (dsp_) the warning build minted for capture-person@example.test with scopes person and approve; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t10-50-58645b82b259"
+  },
+  "template": "T10",
+  "variant": "r1-name-backslash-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

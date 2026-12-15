@@ -1,0 +1,1184 @@
+//go:build e2e
+
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+)
+
+func init() {
+	for _, name := range []string{
+		"first-fetch", "own-cache", "other-process", "known-title", "uncached", "drain",
+		"late-loser", "winner-read-failure", "store-failure", "pre-H-row", "ttl", "silence",
+		"refill", "cancel", "lifetime", "shared-name", "layout", "exact-members", "transient-subscriber",
+	} {
+		registerR4Case(r4Case{
+			Name: "roster/" + name, PRow: "P15", DRows: []string{"D24", "D38"},
+			Run: func(t *testing.T, h *identifierRefusalsHarness) { r4PreparedRoster(t, h, name) },
+		})
+	}
+}
+
+// r4PreparedRosterSession is one native registration a roster case makes: the four members P15
+// prepares (title, dir, window name, layout) and the exact members it must leave alone.
+type r4PreparedRosterSession struct {
+	id, host, title, dir         string
+	socket, serverPID, tmuxName  string
+	windowID, windowName, paneID string
+	layout                       string
+	capabilities                 []string
+	// late sessions register in the middle of the case rather than before it.
+	late bool
+}
+
+func (s r4PreparedRosterSession) fields() map[string]any {
+	return map[string]any{
+		"title": s.title, "dir": s.dir, "host": s.host, "capabilities": s.capabilities,
+		"tmux_place": map[string]any{
+			"socket": s.socket, "server_pid": s.serverPID, "session_name": s.tmuxName,
+			"window_id": s.windowID, "window_index": 1, "window_name": s.windowName,
+			"pane_id": s.paneID, "pane_index": 0, "layout": s.layout, "zoomed": false,
+		},
+	}
+}
+
+func (s r4PreparedRosterSession) prepared() []string {
+	return []string{s.title, s.dir, s.windowName, s.layout}
+}
+
+func r4PreparedRosterSessions(name string) []r4PreparedRosterSession {
+	place := func(id, host, title, dir, window, layout string, pane int) r4PreparedRosterSession {
+		return r4PreparedRosterSession{
+			id: id, host: host, title: title, dir: dir,
+			socket: "/tmp/r4-tmux/default", serverPID: "4242", tmuxName: "r4-tmux",
+			windowID: fmt.Sprintf("@%d", pane), windowName: window, paneID: fmt.Sprintf("%%%d", pane),
+			layout: layout, capabilities: []string{"aside"},
+		}
+	}
+	sessions := []r4PreparedRosterSession{
+		place("r4p-roster-lone", "r4-host", "R4ROSTERA\rR4ROSTERB", "/work/R4DIRA\rR4DIRB", "R4WINA\rR4WINB", "bb62,80x24,0,0\r,1", 1),
+		place("r4p-roster-mixed", "r4-host", "R4MIXA\r\r\nR4MIXB", "/work/R4MIX\r\r\ndir", "R4MIXWIN\r\r\nX", "bb62,80x24,0,0\r\r\n,2", 2),
+		place("r4p-roster-plain", "r4-host", "R4 plain title", "/work/r4-plain", "r4-plain", "bb62,80x24,0,0,3", 3),
+		place("r4p-roster-lf", "r4-host", "R4LFA\nR4LFB", "/work/R4LF\ndir", "R4LFWIN\nX", "bb62,80x24,0,0\n,4", 4),
+		place("r4p-roster-crlf", "r4-host", "R4CRLFA\r\nR4CRLFB", "/work/R4CRLF\r\ndir", "R4CRLFWIN\r\nX", "bb62,80x24,0,0\r\n,5", 5),
+		place("r4p-roster-literal", "r4-host", `R4LITA\rR4LITB`, `/work/R4LIT\rdir`, `R4LITWIN\rX`, `bb62,80x24,0,0\r,6`, 6),
+	}
+	// Each exact member holds a lone CR in a session of its own, so the listener's admission or
+	// refusal of one member leaves the others exercised. Each holds a distinctive token on each
+	// side of its lone CR, which the stop scan matches (r4PreparedRosterProtected).
+	exact := func(id string, pane int, set func(*r4PreparedRosterSession)) r4PreparedRosterSession {
+		session := place(id, "r4-host", "R4 "+id, "/work/"+id, id, fmt.Sprintf("bb62,80x24,0,0,%d", pane), pane)
+		set(&session)
+		return session
+	}
+	sessions = append(sessions,
+		exact("r4p-roster-exact-host", 7, func(s *r4PreparedRosterSession) { s.host = "R4HOSTA\rR4HOSTB" }),
+		exact("r4p-roster-exact-socket", 8, func(s *r4PreparedRosterSession) { s.socket = "/tmp/R4SOCKA\rR4SOCKB" }),
+		exact("r4p-roster-exact-server-pid", 9, func(s *r4PreparedRosterSession) { s.serverPID = "R4PIDA\rR4PIDB" }),
+		exact("r4p-roster-exact-session-name", 10, func(s *r4PreparedRosterSession) { s.tmuxName = "R4TSESSA\rR4TSESSB" }),
+		exact("r4p-roster-exact-window-id", 11, func(s *r4PreparedRosterSession) { s.windowID = "@R4WIDA\rR4WIDB" }),
+		exact("r4p-roster-exact-pane-id", 12, func(s *r4PreparedRosterSession) { s.paneID = "%R4PANEA\rR4PANEB" }),
+		exact("r4p-roster-exact-capability", 13, func(s *r4PreparedRosterSession) { s.capabilities = []string{"aside", "R4CAPA\rR4CAPB"} }),
+	)
+	switch name {
+	case "shared-name":
+		sessions = append(sessions,
+			place("r4p-roster-shared-cr", "r4-shared-host", "R4 shared cr", "/work/R4SHARED\rdir", "r4-shared-cr", "bb62,80x24,0,0,20", 20),
+			place("r4p-roster-shared-lf", "r4-shared-host", "R4 shared lf", "/work/R4SHARED\ndir", "r4-shared-lf", "bb62,80x24,0,0,21", 21))
+	case "layout":
+		jsonForm := func(separator string, pane int) string {
+			return fmt.Sprintf(`{"V":2,%s"L":{"t":"p","w":80,"h":24,"x":0,"y":0,"I":"%%%d"}}`, separator, pane)
+		}
+		for index, form := range []struct{ name, separator string }{
+			{"lone", "\r"}, {"mixed", "\r\r\n"}, {"lf", "\n"}, {"crlf", "\r\n"}, {"literal", `\r`}, {"plain", ""},
+		} {
+			pane := 30 + index
+			sessions = append(sessions, place("r4p-roster-json-"+form.name, "r4-layout-host", "R4 json "+form.name, "/work/r4-json-"+form.name, "r4-json-"+form.name, jsonForm(form.separator, pane), pane))
+		}
+	case "late-loser":
+		late := place("r4p-roster-late", "r4-host", "R4LATEA\rR4LATEB", "/work/R4LATE\rdir", "R4LATEWIN\rX", "bb62,80x24,0,0\r,40", 40)
+		late.late = true
+		sessions = append(sessions, late)
+	}
+	return sessions
+}
+
+// r4PreparedRosterIDForms are session ids the native listener is asked to register: a lone CR
+// and its controls. Each admission or refusal is compared; an admitted id is an exact member.
+var r4PreparedRosterIDForms = []struct{ label, id string }{
+	{"id-lone", "R4RIDA\rR4RIDB"},
+	{"id-crlf", "r4p-roster-id\r\ncrlf"},
+	{"id-lf", "r4p-roster-id\nlf"},
+	{"id-literal", `r4p-roster-id\rliteral`},
+}
+
+// r4PreparedRosterHook is every roster case's hook on the stack's listener proxy: it counts
+// Dispatch's session-list reads and hands each request to the case's current hook.
+type r4PreparedRosterHook struct {
+	mu    sync.Mutex
+	inner func(w http.ResponseWriter, r *http.Request) bool
+	reads atomic.Int64
+}
+
+func r4PreparedIsSessionList(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == "/v1/sessions"
+}
+
+func (h *r4PreparedRosterHook) serve(w http.ResponseWriter, r *http.Request) bool {
+	if r4PreparedIsSessionList(r) {
+		h.reads.Add(1)
+	}
+	h.mu.Lock()
+	inner := h.inner
+	h.mu.Unlock()
+	return inner != nil && inner(w, r)
+}
+
+func (h *r4PreparedRosterHook) set(inner func(w http.ResponseWriter, r *http.Request) bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.inner = inner
+}
+
+// holdAll holds every session-list read until release or the read's own end, signalling each on
+// held as it arrives, and on ended where its own end, before release, lets it go.
+func (h *r4PreparedRosterHook) holdAll() (held, ended <-chan struct{}, release func()) {
+	heldCh, endedCh := make(chan struct{}, 8), make(chan struct{}, 8)
+	releaseCh := make(chan struct{})
+	var once sync.Once
+	h.set(func(w http.ResponseWriter, r *http.Request) bool {
+		if !r4PreparedIsSessionList(r) {
+			return false
+		}
+		heldCh <- struct{}{}
+		select {
+		case <-releaseCh:
+		case <-r.Context().Done():
+			endedCh <- struct{}{}
+			return true
+		}
+		return false
+	})
+	return heldCh, endedCh, func() {
+		once.Do(func() {
+			close(releaseCh)
+			h.set(nil)
+		})
+	}
+}
+
+// holdFirstAnswered takes the listener's answer to the first session-list read at once, from
+// target, and holds that answer until release, so the read's candidate is the list as it was
+// when the read was made. Later reads pass.
+func (h *r4PreparedRosterHook) holdFirstAnswered(target string) (<-chan struct{}, func()) {
+	held := make(chan struct{})
+	releaseCh := make(chan struct{})
+	var first, once sync.Once
+	h.set(func(w http.ResponseWriter, r *http.Request) bool {
+		if !r4PreparedIsSessionList(r) {
+			return false
+		}
+		taken := false
+		first.Do(func() { taken = true })
+		if !taken {
+			return false
+		}
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target+r.URL.RequestURI(), nil)
+		if err != nil {
+			close(held)
+			w.WriteHeader(http.StatusBadGateway)
+			return true
+		}
+		req.Header = r.Header.Clone()
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			close(held)
+			w.WriteHeader(http.StatusBadGateway)
+			return true
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		close(held)
+		select {
+		case <-releaseCh:
+		case <-r.Context().Done():
+			return true
+		}
+		for key, values := range resp.Header {
+			w.Header()[key] = values
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(body)
+		return true
+	})
+	return held, func() {
+		once.Do(func() {
+			close(releaseCh)
+			h.set(nil)
+		})
+	}
+}
+
+// r4PreparedRosterRun is one program's observation of one roster case.
+type r4PreparedRosterRun struct {
+	t        *testing.T
+	obs      *r4Observation
+	hook     *r4PreparedRosterHook
+	admitted []string
+}
+
+func r4PreparedRosterAdmission(status int, body []byte) map[string]any {
+	var refusal struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+		Field string `json:"field"`
+	}
+	if status != http.StatusOK {
+		_ = json.Unmarshal(body, &refusal)
+	}
+	return map[string]any{
+		"status": json.Number(strconv.Itoa(status)), "error": refusal.Error, "code": refusal.Code, "field": refusal.Field,
+	}
+}
+
+func (r *r4PreparedRosterRun) register(s *r4PreparedStack, label, id string, fields map[string]any) {
+	window := beginR4Window(r.t, s.Pool, r.obs.Role+" native registration")
+	ans := r4PreparedTryRegister(r.t, s, id, fields)
+	r4ObserveWindow(r.obs, "register:"+label, window.end(r.t))
+	r4PreparedObserveRow(r.obs, "admission", "register:"+label, r4PreparedRosterAdmission(ans.status, ans.body))
+	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native registration %s status=%d code=%s", r.obs.Role, label, ans.status, ans.code()))
+	if ans.status == http.StatusOK {
+		r.admitted = append(r.admitted, id)
+	}
+}
+
+func (r *r4PreparedRosterRun) claim(s *r4PreparedStack, label, sessionID, role string) {
+	window := beginR4Window(r.t, s.Pool, r.obs.Role+" native role claim")
+	ans := doHTTPRequest(r.t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/roles/set"), "",
+		http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}, "Content-Type": {"application/json"}},
+		r4PreparedJSON(r.t, map[string]any{"session_id": sessionID, "role": role}))
+	r4ObserveWindow(r.obs, "role:"+label, window.end(r.t))
+	r4PreparedObserveRow(r.obs, "admission", "role:"+label, r4PreparedRosterAdmission(ans.status, ans.body))
+	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native role claim %s status=%d code=%s", r.obs.Role, label, ans.status, ans.code()))
+}
+
+// r4PreparedRosterMachineID is the machine id of a second native listener a roster case starts on
+// the stack's NATS: the listener names every row it registers with its own machine id, so only a
+// listener configured with such an id can put a lone CR in a roster row's machine_id.
+const r4PreparedRosterMachineID = "R4MACHA\rR4MACHB"
+
+// r4PreparedRosterLoneRole is the role a roster case asks the native listener to set with a lone CR.
+const r4PreparedRosterLoneRole = "R4ROLEA\rR4ROLEB"
+
+// r4PreparedRosterProtected is the side tokens of every exact member a roster case seeds with a
+// lone CR: the identifiers the listener and Dispatch keep byte for byte, which each enforcement
+// build's stop scans its stderr for. The prepared members (title, dir, window name, layout) are
+// display text H gives its lone CR as LF, so their tokens are no leak.
+func r4PreparedRosterProtected(sessions []r4PreparedRosterSession) []identifierSideTokenPair {
+	var tokens []identifierSideTokenPair
+	add := func(field, value string) {
+		tokens = append(tokens, r4NativeLoneCRTokens(field, value)...)
+	}
+	for _, s := range sessions {
+		add("session_id", s.id)
+		add("host", s.host)
+		add("tmux_place.socket", s.socket)
+		add("tmux_place.server_pid", s.serverPID)
+		add("tmux_place.session_name", s.tmuxName)
+		add("tmux_place.window_id", s.windowID)
+		add("tmux_place.pane_id", s.paneID)
+		for _, capability := range s.capabilities {
+			add("capabilities[]", capability)
+		}
+	}
+	for _, form := range r4PreparedRosterIDForms {
+		add("session_id", form.id)
+	}
+	add("role", r4PreparedRosterLoneRole)
+	add("machine_id", r4PreparedRosterMachineID)
+	return tokens
+}
+
+// TestIdentifierRosterExactMembersReachTheStopScan holds the tokens a roster case protects to the
+// stop scan with no stack: H's stop fails on a late line holding any exact member's token and
+// passes a prepared member's title with its lone CR given as LF.
+func TestIdentifierRosterExactMembersReachTheStopScan(t *testing.T) {
+	rig := &identifierSharedRig{}
+	rig.protectTokens(r4PreparedRosterProtected(r4PreparedRosterSessions("exact-members"))...)
+	for _, token := range []string{"R4HOSTA", "R4SOCKB", "R4PIDA", "R4TSESSB", "R4WIDA", "R4PANEB", "R4CAPA", "R4RIDB", "R4ROLEA", "R4MACHB"} {
+		late := `time=2026-12-15T10:00:01.000Z level=WARN msg="dispatch: roster read" member="` + token + `"`
+		if identifierStopFailures(t, "H", rig, identifierExitedProcess(late)) == 0 {
+			t.Errorf("H's stop passed a late line holding the exact member token %s", token)
+		}
+	}
+	prepared := `time=2026-12-15T10:00:01.000Z level=INFO msg="dispatch: roster read" title="R4ROSTERA\nR4ROSTERB"`
+	if failures := identifierStopFailures(t, "H", rig, identifierExitedProcess(prepared)); failures != 0 {
+		t.Errorf("H's stop failed %d check(s) on a prepared member's title, which H gives as LF", failures)
+	}
+}
+
+// machineListener starts the role's native listener with r4PreparedRosterMachineID on the stack's
+// NATS, records whether it comes up or exits, and when it comes up registers a session through it,
+// so the stack's own listener lists that row with the lone-CR machine id.
+func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, binary string) {
+	r.t.Helper()
+	bustest.ProvisionURL(r.t, s.NATSURL, 1)
+	held := cmdtest.HoldPort(r.t)
+	home := r.t.TempDir()
+	cmd := exec.Command(binary)
+	cmd.Dir = home
+	cmd.Env = []string{
+		"HOME=" + home, "PORT=" + strconv.Itoa(held.Port), "ENVOY_LISTEN_HOST=127.0.0.1",
+		"ENVOY_MACHINE_ID=" + r4PreparedRosterMachineID, "NATS_URLS=" + s.NATSURL,
+		"ENVOY_API_TOKEN=" + idRefListenerAPIToken, "ENVOY_OIDC_ISSUER=" + s.harness.Rig.issuerURL,
+		"ENVOY_OIDC_AUDIENCE=" + idRefListenerAudience, "ENVOY_DISPATCH_PRINCIPAL=" + idRefDispatchPrincipal,
+		"ENVOY_UNPLACEABLE_RETRY_WINDOW=0s", "ENVOY_CONSUMER_NAMES=fixed",
+	}
+	held.Pass(cmd, "ENVOY_LISTEN_FD")
+	proc := &nativeListenerProcess{Process: cmdtest.Start(r.t, "envoy-listener-r4-machine-"+r.obs.Role, cmd), port: held.Port}
+	client := &http.Client{Timeout: 2 * time.Second}
+	state, exit := "", 0
+	r4PreparedPoll(r.t, r.obs.Role+" lone-CR machine-id listener starting or exiting", r4PreparedWait, func() (string, bool) {
+		select {
+		case <-proc.Exited:
+			state, exit = "exited", proc.Cmd.ProcessState.ExitCode()
+			return "", true
+		default:
+		}
+		resp, err := client.Get(proc.url("/healthz"))
+		if err != nil {
+			return err.Error(), false
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		hz, err := parseNativeListenerHealthz(body)
+		if resp.StatusCode == http.StatusOK && err == nil && hz.Status == "healthy" && hz.SessionCacheReady {
+			state = "healthy"
+			return "", true
+		}
+		return fmt.Sprintf("healthz status=%d", resp.StatusCode), false
+	})
+	r4PreparedObserveRow(r.obs, "admission", "machine-id-listener", map[string]any{"state": state, "exit": json.Number(strconv.Itoa(exit))})
+	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native listener with lone-CR machine id state=%s exit=%d", r.obs.Role, state, exit))
+	if state != "healthy" {
+		return
+	}
+	r.t.Cleanup(func() { proc.Terminate(r.t) })
+	const sessionID = "r4p-roster-exact-machine"
+	body := map[string]any{
+		"session_id": sessionID, "dir": "/work/" + sessionID, "host": "r4-host", "title": "R4 " + sessionID,
+		"topics": []string{"notifications.agent." + sessionID}, "capabilities": []string{"aside"},
+		"delivery": map[string]bool{"consumer": true},
+	}
+	window := beginR4Window(r.t, s.Pool, r.obs.Role+" machine-id registration")
+	ans := doHTTPRequest(r.t, s.DirectHTTP, http.MethodPost, proc.url("/v1/interests/subscribe"), "",
+		http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, r4PreparedJSON(r.t, body))
+	r4ObserveWindow(r.obs, "register:"+sessionID, window.end(r.t))
+	r4PreparedObserveRow(r.obs, "admission", "register:"+sessionID, r4PreparedRosterAdmission(ans.status, ans.body))
+	if ans.status == http.StatusOK {
+		r.admitted = append(r.admitted, sessionID)
+	}
+}
+
+func (r *r4PreparedRosterRun) read(step string, s *r4PreparedStack, path string) httpAnswer {
+	r.t.Helper()
+	before := r.hook.reads.Load()
+	win := identifierTimeWindow{Start: time.Now()}
+	ans, effects := s.windowedCall(r.t, credPersonalPerson, http.MethodGet, path, "", nil)
+	win.End = time.Now()
+	r4PreparedObserveAnswer(r.obs, step, http.MethodGet, ans, win)
+	r4ObserveWindow(r.obs, step, r4PreparedWindowSettings(effects, s))
+	r.obs.Probes[step+"|listener_session_reads"] = r.hook.reads.Load() - before
+	return ans
+}
+
+// async starts one agents read whose answer the case collects once done closes, and opens its R4
+// window; the case closes the window with end once the read and every write the case waits for
+// after it are done, and the window's rows go on the read's answer.
+func (r *r4PreparedRosterRun) async(step string, s *r4PreparedStack, path string, ctx context.Context) (done <-chan struct{}, end func()) {
+	closed := make(chan struct{})
+	req := r4PreparedRequest(r.t, s, http.MethodGet, path).WithContext(ctx)
+	window := beginR4Window(r.t, s.Pool, r.obs.Role+" held agents read")
+	identifierRecordPresentation(req.URL.String(), req.Header)
+	win := identifierTimeWindow{Start: time.Now()}
+	go func() {
+		defer close(closed)
+		resp, err := s.DirectHTTP.Do(req)
+		if err != nil {
+			r4PreparedObserveAnswer(r.obs, step, http.MethodGet, httpAnswer{}, identifierTimeWindow{Start: win.Start, End: time.Now()})
+			return
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		r4PreparedObserveAnswer(r.obs, step, http.MethodGet, httpAnswer{status: resp.StatusCode, header: resp.Header, body: body}, identifierTimeWindow{Start: win.Start, End: time.Now()})
+	}()
+	return closed, func() { r4ObserveWindow(r.obs, step, r4PreparedWindowSettings(window.end(r.t), s)) }
+}
+
+func (r *r4PreparedRosterRun) rows(table string, s *r4PreparedStack) {
+	r4PreparedObserveRows(r.t, r.obs, table, []string{"id"}, s, `
+		select row_to_json(r)::text from (
+			select id, answered, sessions, sent_at,
+			       case when answered then (expires_at - sent_at)::text end as lifetime,
+			       reason, retry_after, reason_sent_at = sent_at as reason_current
+			from route_roster
+		) r`)
+}
+
+// reads is one step's every copy of the roster: the v1 and v2 agents lists, the v1 and v2 agent
+// states of every admitted session, and the stored route_roster row after them.
+func (r *r4PreparedRosterRun) reads(step string, s *r4PreparedStack) {
+	r.read(step+"|v1", s, "/api/v1/agents")
+	r.read(step+"|v2", s, "/api/v2/agents")
+	query := url.Values{}
+	for _, id := range r.admitted {
+		query.Add("id", id)
+	}
+	r.read(step+"|states", s, "/api/v2/agents/states?"+query.Encode())
+	r.read(step+"|states-v1", s, "/api/v1/agents/states?"+query.Encode())
+	r.rows(step+"|route_roster", s)
+}
+
+func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
+	roles := r4PreparedRolesOf(h)
+	sessions := r4PreparedRosterSessions(name)
+	h.Rig.protectTokens(r4PreparedRosterProtected(sessions)...)
+
+	var wObs, bObs *r4Observation
+	if roles.Warning != nil {
+		wObs = r4PreparedRosterObserve(t, h, *roles.Warning, *roles.Warning, name, sessions)
+	}
+	if roles.Base != nil {
+		bObs = r4PreparedRosterObserve(t, h, *roles.Base, *roles.Base, name, sessions)
+	}
+	writer := roles.Head
+	if name == "pre-H-row" && roles.Base != nil {
+		writer = *roles.Base
+	}
+	hObs := r4PreparedRosterObserve(t, h, roles.Head, writer, name, sessions)
+
+	r4PreparedRosterCheckModels(t, name, wObs, bObs, hObs)
+	for _, obs := range []*r4Observation{wObs, bObs, hObs} {
+		r4PreparedRosterCheckETags(t, name, obs)
+	}
+
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left, leftMachine := bObs, "B"
+	if left == nil {
+		left, leftMachine = wObs, "W"
+	}
+	var permitted []r4PermittedTransform
+	members := []string{"title", "dir", "window_name", "layout"}
+	for _, session := range sessions {
+		for index, value := range session.prepared() {
+			for _, permit := range r4PreparedPermitCopies("P15-"+members[index], left, value) {
+				if r4PreparedRosterPrepares(permit.Location) {
+					permitted = append(permitted, permit)
+				}
+			}
+		}
+	}
+	if writer.Name != roles.Head.Name {
+		// B stored the roster row the head's reader serves and then refreshes.
+		permitted = r4PreparedWithoutStoredImages(permitted, "route_roster")
+	}
+	// Each listener names its rows with the machine id its stack configured from the writer's role
+	// (startNativeListenerProcess), so the programs' machine ids are known before any answer.
+	machineOf := func(writerRole string) string {
+		return "idref-" + strings.ToLower(writerRole+"-roster-"+name)
+	}
+	wToB, bToH := r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted}
+	for _, pair := range []struct {
+		cfg                       *r4ComparisonConfig
+		left, right               *r4Observation
+		leftMachine, rightMachine string
+	}{
+		{&wToB, wObs, bObs, machineOf("W"), machineOf("B")},
+		{&bToH, left, hObs, machineOf(leftMachine), machineOf(writer.Name)},
+	} {
+		if pair.left == nil || pair.right == nil {
+			continue
+		}
+		if err := r4PreparedRosterBindGenerated(pair.cfg, pair.left, pair.right, pair.leftMachine, pair.rightMachine); err != nil {
+			t.Errorf("roster/%s: %s-to-%s generated values do not pair: %v", name, pair.left.Role, pair.right.Role, err)
+		}
+	}
+	if bObs == nil {
+		for answerName, answer := range hObs.Answers {
+			if r4PreparedRosterPrepares(r4JSONLocation(answerName, "$")) && r4PreparedRosterPreparedHoldsLoneCR(answer.Body) {
+				t.Errorf("roster/%s: P answer %s serves a prepared member with a raw lone CR", name, answerName)
+			}
+		}
+	}
+	r4PreparedCompare(t, "roster/"+name, wObs, nil, bObs, hObs, wToB, bToH)
+}
+
+// r4PreparedRosterTagged names the agents answers the conditional-read layer may tag.
+func r4PreparedRosterTagged(answerName string) bool {
+	return strings.HasSuffix(answerName, "|v1") || strings.HasSuffix(answerName, "|v2") || strings.HasSuffix(answerName, "|states") || strings.HasSuffix(answerName, "|states-v1")
+}
+
+// r4PreparedBodyTag is the tag Dispatch's conditional-read layer derives for an answer: the quoted
+// hex SHA-256 of the bytes it sends (api/conditional_reads.go, taggingWriter.finish and quotedTag),
+// which are after any content coding and exclude HTTP chunk framing.
+func r4PreparedBodyTag(body []byte) string {
+	sum := sha256.Sum256(body)
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// r4PreparedRosterCheckETags holds every tagged agents answer of obs to the tag derived from its own
+// held bytes, whether or not another program's tag is equal, so a body a preparation changed must
+// carry its own body's tag. The client asks for no content coding, so the observed body is the
+// sent bytes. An answer other than a 200 carries neither a tag nor the tagged Cache-Control, since
+// the layer holds and tags only a 200 JSON answer and these routes set no tag of their own.
+func r4PreparedRosterCheckETags(t *testing.T, name string, obs *r4Observation) {
+	t.Helper()
+	if obs == nil {
+		return
+	}
+	for answerName, answer := range obs.Answers {
+		if !r4PreparedRosterTagged(answerName) {
+			continue
+		}
+		tag := answer.Header.Get("ETag")
+		if answer.Status != http.StatusOK {
+			if tag != "" || answer.Header.Get("Cache-Control") != "" {
+				t.Errorf("roster/%s %s on %s: status %d carries ETag %q and Cache-Control %q", name, answerName, obs.Role, answer.Status, tag, answer.Header.Get("Cache-Control"))
+			}
+			continue
+		}
+		if tag == "" {
+			r4PreparedEvidence(t, []string{"D24"}, fmt.Sprintf("case=%s role=%s answer=%s untagged 200", name, obs.Role, answerName))
+			continue
+		}
+		if want := r4PreparedBodyTag(answer.Body); tag != want {
+			t.Errorf("roster/%s %s on %s: ETag %s is not the SHA-256 of the answer's own body (%s)", name, answerName, obs.Role, tag, want)
+		}
+	}
+}
+
+// tagStates reads each agents route of one step again in the layer's other answer
+// states and holds each state to its own derivation: a conditional read that names the plain tag
+// answers 304 with that tag, the tagged Cache-Control and no body, Content-Type, Content-Encoding
+// or Content-Length; a gzip read's tag is the hash of its gzip bytes, which decode to the plain
+// body; a HEAD read carries the plain body's tag and no body. An untagged route is recorded and its
+// tag states are left unexercised.
+func (r *r4PreparedRosterRun) tagStates(s *r4PreparedStack) {
+	t := r.t
+	t.Helper()
+	query := url.Values{}
+	for _, id := range r.admitted {
+		query.Add("id", id)
+	}
+	for _, route := range []struct{ name, path string }{
+		{"v1", "/api/v1/agents"}, {"v2", "/api/v2/agents"}, {"states", "/api/v2/agents/states?" + query.Encode()},
+		{"states-v1", "/api/v1/agents/states?" + query.Encode()},
+	} {
+		plain := s.call(t, credPersonalPerson, http.MethodGet, route.path, "", nil)
+		tag := plain.header.Get("ETag")
+		if plain.status != http.StatusOK || tag == "" {
+			r4PreparedEvidence(t, []string{"D24"}, fmt.Sprintf("role=%s route=%s status=%d tagged=%t: conditional, gzip and HEAD states unexercised", r.obs.Role, route.name, plain.status, tag != ""))
+			continue
+		}
+		if want := r4PreparedBodyTag(plain.body); tag != want {
+			t.Errorf("%s %s plain: ETag %s is not the hash of its body (%s)", r.obs.Role, route.name, tag, want)
+		}
+		conditional := s.call(t, credPersonalPerson, http.MethodGet, route.path, "", http.Header{"If-None-Match": {tag}})
+		if conditional.status != http.StatusNotModified || len(conditional.body) != 0 || conditional.header.Get("ETag") != tag ||
+			conditional.header.Get("Cache-Control") != "private, no-cache" ||
+			conditional.header.Get("Content-Type") != "" || conditional.header.Get("Content-Encoding") != "" || conditional.header.Get("Content-Length") != "" {
+			t.Errorf("%s %s conditional: status=%d body=%d etag=%q cache-control=%q type=%q encoding=%q length=%q", r.obs.Role, route.name,
+				conditional.status, len(conditional.body), conditional.header.Get("ETag"), conditional.header.Get("Cache-Control"),
+				conditional.header.Get("Content-Type"), conditional.header.Get("Content-Encoding"), conditional.header.Get("Content-Length"))
+		}
+		gzipped := s.call(t, credPersonalPerson, http.MethodGet, route.path, "", http.Header{"Accept-Encoding": {"gzip"}})
+		coding := gzipped.header.Get("Content-Encoding")
+		if want := r4PreparedBodyTag(gzipped.body); gzipped.header.Get("ETag") != want {
+			t.Errorf("%s %s gzip: ETag %s is not the hash of its %q bytes (%s)", r.obs.Role, route.name, gzipped.header.Get("ETag"), coding, want)
+		}
+		if coding == "gzip" {
+			reader, err := gzip.NewReader(bytes.NewReader(gzipped.body))
+			decoded, readErr := io.ReadAll(reader)
+			if err != nil || readErr != nil || !bytes.Equal(decoded, plain.body) {
+				t.Errorf("%s %s gzip: the gzip bytes do not decode to the plain body (err=%v read=%v)", r.obs.Role, route.name, err, readErr)
+			}
+		}
+		head := s.call(t, credPersonalPerson, http.MethodHead, route.path, "", nil)
+		if head.status != http.StatusOK || len(head.body) != 0 || head.header.Get("ETag") != tag {
+			t.Errorf("%s %s HEAD: status=%d body=%d etag=%q, want 200, no body and the plain tag %s", r.obs.Role, route.name, head.status, len(head.body), head.header.Get("ETag"), tag)
+		}
+		r4PreparedEvidence(t, []string{"D24"}, fmt.Sprintf("role=%s route=%s tag states exercised: plain 200, conditional 304, gzip (coding=%q), HEAD", r.obs.Role, route.name, coding))
+	}
+}
+
+// r4PreparedRosterPrepares reports whether a location is a copy P15 prepares: a roster the
+// program fetched from the listener itself. A row that B wrote and its copies (steps named
+// stored...), the native admissions and the transient subscriber list, which reads the listener
+// directly, stay exact. A row a window changed goes by the answer whose window it is, a row the
+// case read by its table.
+func r4PreparedRosterPrepares(location r4Location) bool {
+	name := location.Answer
+	if name == "" {
+		name = location.Table
+	}
+	return name != "admission" && !strings.HasPrefix(name, "stored") && !strings.HasPrefix(name, "subscribers")
+}
+
+func r4PreparedRosterPreparedHoldsLoneCR(body []byte) bool {
+	var rows []map[string]any
+	if json.Unmarshal(body, &rows) != nil {
+		var page struct {
+			Items []map[string]any `json:"items"`
+		}
+		if json.Unmarshal(body, &page) != nil {
+			return false
+		}
+		rows = page.Items
+	}
+	for _, row := range rows {
+		title, _ := row["title"].(string)
+		dir, _ := row["dir"].(string)
+		place, _ := row["tmux_place"].(map[string]any)
+		window, _ := place["window_name"].(string)
+		layout, _ := place["layout"].(string)
+		for _, value := range []string{title, dir, window, layout} {
+			if r4PreparedHoldsLoneCR(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func r4PreparedRosterBindGenerated(cfg *r4ComparisonConfig, left, right *r4Observation, leftMachine, rightMachine string) error {
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	if cfg.TableIDPaths == nil {
+		cfg.TableIDPaths = map[string]string{}
+	}
+	var walk func(path string, l, r any, ids map[string]string) error
+	walk = func(path string, l, r any, ids map[string]string) error {
+		switch lv := l.(type) {
+		case map[string]any:
+			rv, ok := r.(map[string]any)
+			if !ok {
+				return nil
+			}
+			for key, member := range lv {
+				other, ok := rv[key]
+				if !ok {
+					continue
+				}
+				ls, lsok := member.(string)
+				rs, rsok := other.(string)
+				if key == "machine_id" && lsok && rsok && ls != rs {
+					if ls != leftMachine || rs != rightMachine {
+						return fmt.Errorf("%s.machine_id is not the two listeners' configured machine ids", path)
+					}
+					ids[path+"."+key] = "listener ENVOY_MACHINE_ID"
+					if err := cfg.IDBinder.BindPair(ls, rs, "listener ENVOY_MACHINE_ID"); err != nil {
+						return err
+					}
+					continue
+				}
+				if err := walk(path+"."+key, member, other, ids); err != nil {
+					return err
+				}
+			}
+		case []any:
+			rv, ok := r.([]any)
+			if !ok {
+				return nil
+			}
+			for index := range min(len(lv), len(rv)) {
+				if err := walk(fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index], ids); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	for name, leftAnswer := range left.Answers {
+		rightAnswer, ok := right.Answers[name]
+		if !ok {
+			continue
+		}
+		lb, lerr := decodeStrictJSON(leftAnswer.Body)
+		rb, rerr := decodeStrictJSON(rightAnswer.Body)
+		if lerr != nil || rerr != nil {
+			continue
+		}
+		answerCfg := cfg.AnswerConfigs[name]
+		if answerCfg.IDPaths == nil {
+			answerCfg.IDPaths = map[string]string{}
+		}
+		if err := walk("$", lb, rb, answerCfg.IDPaths); err != nil {
+			return fmt.Errorf("answer %s: %w", name, err)
+		}
+		cfg.AnswerConfigs[name] = answerCfg
+	}
+	for table, leftRows := range left.Tables {
+		rightRows := right.Tables[table]
+		for index := range min(len(leftRows), len(rightRows)) {
+			root := fmt.Sprintf("table:%s[%s]", table, leftRows[index].Key)
+			for column, value := range leftRows[index].Columns {
+				if err := walk(root+"."+column, value, rightRows[index].Columns[column], cfg.TableIDPaths); err != nil {
+					return fmt.Errorf("table %s: %w", table, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, writer r4PreparedRole, name string, sessions []r4PreparedRosterSession) *r4Observation {
+	t.Helper()
+	obs := r4PreparedNewObservation(role.Name)
+	env := map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROUTE_ROSTER_TTL": "1h"}
+	switch name {
+	case "uncached":
+		env["DISPATCH_TEST_ROSTER_UNCACHED"] = "1"
+	case "ttl":
+		env["DISPATCH_TEST_ROUTE_ROSTER_TTL"] = "2s"
+	}
+	a := r4PreparedStart(t, h, writer, r4PreparedStackOptions{Listener: true, Env: env, Label: "roster-" + name})
+	defer a.stop(t)
+	// Each Dispatch process of the case by the part it plays, which names its log streams.
+	processes := map[string]*r4PreparedStack{"process": a}
+	hook := &r4PreparedRosterHook{}
+	a.Hook.Set(hook.serve)
+	run := &r4PreparedRosterRun{t: t, obs: obs, hook: hook}
+
+	issueKey := ""
+	if name == "transient-subscriber" {
+		issueKey = r4PreparedCreateIssue(t, a, "R4 roster subscriber")
+	}
+	for _, session := range sessions {
+		if session.late {
+			continue
+		}
+		fields := session.fields()
+		if issueKey != "" && session.id == "r4p-roster-lone" {
+			fields["topics"] = []string{"notifications.agent." + session.id, "notifications.dispatch.issue." + issueKey + ".>"}
+		}
+		run.register(a, session.id, session.id, fields)
+	}
+	for _, form := range r4PreparedRosterIDForms {
+		run.register(a, form.label, form.id, map[string]any{"title": "R4 id form " + form.label})
+	}
+	run.claim(a, "clean", "r4p-roster-plain", "r4-roster-role")
+	run.claim(a, "lone-cr", "r4p-roster-plain", r4PreparedRosterLoneRole)
+	if name == "exact-members" {
+		run.machineListener(a, writer.Input.ListenerBin)
+	}
+	ctx := context.Background()
+
+	switch name {
+	case "first-fetch", "shared-name", "layout":
+		run.reads("first", a)
+		if name == "first-fetch" {
+			run.tagStates(a)
+		}
+	case "exact-members":
+		run.reads("first", a)
+		for _, id := range run.admitted {
+			run.read("known|"+strconv.Itoa(len(id))+"|"+r4PreparedDigest(id)[:12], a, "/api/v1/agents/known?id="+url.QueryEscape(id))
+		}
+	case "own-cache":
+		run.reads("fetch", a)
+		run.reads("own", a)
+	case "other-process":
+		second := r4PreparedStart(t, h, role, r4PreparedStackOptions{Peer: a, Label: "roster-other"})
+		defer second.stop(t)
+		processes["other"] = second
+		run.reads("fetch", a)
+		run.reads("other", second)
+	case "known-title":
+		run.reads("fetch", a)
+		for _, session := range sessions {
+			run.read("known|"+session.id, a, "/api/v1/agents/known?id="+url.QueryEscape(session.id))
+		}
+	case "uncached":
+		run.reads("uncached", a)
+		run.read("uncached-again|v1", a, "/api/v1/agents")
+	case "drain":
+		held, _, release := hook.holdAll()
+		defer release()
+		done, end := run.async("drain|v1", a, "/api/v1/agents", ctx)
+		<-held
+		// The read's shared fetch is held; the drain asks the listener on the read's own request,
+		// which this hook no longer holds.
+		hook.set(nil)
+		a.Process.Terminate(t)
+		<-done
+		release()
+		a.Process.WaitExit(t, "roster drain stop")
+		end()
+	case "late-loser":
+		second := r4PreparedStart(t, h, role, r4PreparedStackOptions{Peer: a, Label: "roster-winner"})
+		defer second.stop(t)
+		processes["winner"] = second
+		held, release := hook.holdFirstAnswered(a.Probes.ListenerProxy.URL())
+		defer release()
+		done, end := run.async("late|v1", a, "/api/v1/agents", ctx)
+		<-held
+		for _, session := range sessions {
+			if session.late {
+				run.register(a, session.id, session.id, session.fields())
+			}
+		}
+		// The other process's fetch starts after the held one and stores first, so the held
+		// fetch's candidate, the list before the late registration, loses on sent_at.
+		run.reads("winner", second)
+		release()
+		<-done
+		end()
+		run.rows("late|route_roster", a)
+	case "winner-read-failure":
+		held, _, release := hook.holdAll()
+		defer release()
+		done, end := run.async("candidate|v1", a, "/api/v1/agents", ctx)
+		<-held
+		// A newer row whose one session cannot decode: the held fetch loses the sent_at race, and
+		// its read of that winner fails, so it serves its own candidate. The row expires as the
+		// product stores an answered row, its sent_at plus the stack's TTL (bindRosterExpiry).
+		ttl, err := identifierSettingDuration(a.env, identifierRouteRosterTTLSetting, identifierRouteRosterTTL)
+		if err != nil {
+			t.Fatalf("roster/%s TTL setting: %v", name, err)
+		}
+		if _, err := a.Pool.Exec(ctx, `
+			insert into route_roster (answered, sessions, sent_at, expires_at)
+			values (true, '[{"session_id":123}]'::jsonb, now(), now() + make_interval(secs => $1::float8))
+			on conflict (id) do update set answered = true, sessions = excluded.sessions,
+				sent_at = excluded.sent_at, expires_at = excluded.expires_at`, ttl.Seconds()); err != nil {
+			t.Fatalf("seed unreadable winner: %v", err)
+		}
+		release()
+		<-done
+		end()
+		run.rows("candidate|route_roster", a)
+	case "store-failure":
+		if _, err := a.Pool.Exec(ctx, `
+			create or replace function r4p15_refuse_roster() returns trigger language plpgsql as $$
+			begin raise exception 'r4p15 roster store refused'; end $$;
+			create trigger r4p15_refuse_roster_tr before insert or update on route_roster
+				for each row execute function r4p15_refuse_roster();`); err != nil {
+			t.Fatalf("install roster store refusal: %v", err)
+		}
+		second := r4PreparedStart(t, h, role, r4PreparedStackOptions{Peer: a, Label: "roster-store-fail-other"})
+		defer second.stop(t)
+		processes["other"] = second
+		run.reads("refused", a)
+		run.read("refused-again|v1", a, "/api/v1/agents")
+		run.reads("refused-other", second)
+	case "pre-H-row":
+		// The writer is B, or the role itself where no B runs: it stores the row the reader, a
+		// process of the role under test on the same database, serves until the row's refresh.
+		run.reads("stored-by-writer", a)
+		reader := r4PreparedStart(t, h, role, r4PreparedStackOptions{Peer: a, Label: "roster-reader"})
+		defer reader.stop(t)
+		processes["reader"] = reader
+		run.reads("stored", reader)
+		if _, err := a.Pool.Exec(ctx, `update route_roster set expires_at = sent_at`); err != nil {
+			t.Fatalf("expire stored roster: %v", err)
+		}
+		run.reads("refresh", reader)
+	case "ttl":
+		run.reads("fetch", a)
+		r4PreparedPoll(t, "stored roster expiry", r4PreparedWait, func() (string, bool) {
+			var expired bool
+			_ = a.Pool.QueryRow(ctx, `select expires_at < now() from route_roster`).Scan(&expired)
+			return "not expired", expired
+		})
+		run.reads("refresh", a)
+	case "silence", "refill":
+		hook.set(func(w http.ResponseWriter, r *http.Request) bool {
+			if !r4PreparedIsSessionList(r) {
+				return false
+			}
+			if name == "refill" {
+				w.Header().Set("Retry-After", "7")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"the session list is refilling","code":"refilling"}`))
+				return true
+			}
+			w.WriteHeader(http.StatusBadGateway)
+			return true
+		})
+		run.reads("silent", a)
+	case "cancel":
+		held, _, release := hook.holdAll()
+		cancelCtx, cancel := context.WithCancel(ctx)
+		done, end := run.async("cancelled|v1", a, "/api/v1/agents", cancelCtx)
+		<-held
+		cancel()
+		<-done
+		release()
+		r4PreparedPoll(t, "cancelled read's fetch storing the roster", r4PreparedWait, func() (string, bool) {
+			var stored bool
+			_ = a.Pool.QueryRow(ctx, `select exists (select 1 from route_roster)`).Scan(&stored)
+			return "no stored roster", stored
+		})
+		// The cancelled read has no answer of its own to compare; its window's rows are compared.
+		delete(obs.Answers, "cancelled|v1")
+		end()
+		run.rows("cancelled|route_roster", a)
+		run.reads("after", a)
+	case "lifetime":
+		// The case tests a process stopped while its read is held: the read is seen held at the
+		// hook before the stop, and let go only once the stop has ended it there.
+		held, ended, release := hook.holdAll()
+		defer release()
+		done, end := run.async("lifetime|v1", a, "/api/v1/agents", ctx)
+		select {
+		case <-held:
+		case <-time.After(r4PreparedWait):
+			t.Fatalf("roster/lifetime setup: %s's agents read was not seen held at the listener hook before the stop", role.Name)
+		}
+		a.Process.Terminate(t)
+		select {
+		case <-ended:
+		case <-time.After(r4PreparedWait):
+			t.Fatalf("roster/lifetime setup: %s's stop did not end its held read", role.Name)
+		}
+		release()
+		<-done
+		a.Process.WaitExit(t, "roster lifetime stop")
+		end()
+		run.rows("lifetime|route_roster", a)
+	case "transient-subscriber":
+		run.reads("fetch", a)
+		run.read("subscribers|v1", a, "/api/v1/issues/"+url.PathEscape(issueKey)+"/subscribers")
+		run.read("subscribers|v2", a, "/api/v2/issues/"+url.PathEscape(issueKey)+"/subscribers")
+	default:
+		t.Fatalf("unknown roster case %s", name)
+	}
+	for part, s := range processes {
+		lines := map[string]string{}
+		for stream, msg := range r4PreparedRosterLines {
+			lines[part+"|"+stream] = msg
+		}
+		r4PreparedObserveLines(t, obs, s, 0, lines)
+	}
+	r4PreparedObserveSources(t, obs, a)
+	return obs
+}
+
+// r4PreparedRosterLines are the lines Dispatch logs as it reads and stores the route roster
+// (api/issue_route_status.go) and as a roster read fails its handler (api/handler_errors.go).
+var r4PreparedRosterLines = map[string]string{
+	"roster-store":   "dispatch: store the listener's answer; this process alone reads it",
+	"routes-unknown": "dispatch: routes read unknown",
+	"handler-fault":  "dispatch: API handler failed",
+}
+
+// r4PreparedRosterCheckModels runs the web app's own machine-page and Agents-filter functions over
+// every v1 agents answer: the machine list, each machine's address, Agents link, filter, grouping
+// (sharedName among it), window choices and each layout's parse. H's model must be the model of
+// B's answer (W's in production mode, which runs no B) with the four prepared members written as
+// the preparation writes them, except where the answer served a row B stored; W's must be B's.
+func r4PreparedRosterCheckModels(t *testing.T, name string, w, b, h *r4Observation) {
+	t.Helper()
+	left := b
+	if left == nil {
+		left = w
+	}
+	for answerName, hAnswer := range h.Answers {
+		// The subscribers list is not an agents list; the machine pages never read it.
+		if !strings.HasSuffix(answerName, "|v1") || strings.HasPrefix(answerName, "subscribers") || hAnswer.Status != http.StatusOK {
+			continue
+		}
+		base, baseRole := hAnswer.Body, h.Role
+		if left != nil {
+			lAnswer, ok := left.Answers[answerName]
+			if !ok || lAnswer.Status != http.StatusOK {
+				continue
+			}
+			base, baseRole = lAnswer.Body, left.Role
+			if b != nil && w != nil {
+				if wAnswer, ok := w.Answers[answerName]; ok && wAnswer.Status == http.StatusOK {
+					wModel, bModel := r4PreparedMachineModel(t, wAnswer.Body), r4PreparedMachineModel(t, lAnswer.Body)
+					if !bytes.Equal(wModel, bModel) {
+						t.Errorf("roster/%s %s: the machine pages' model of W's agents (sha=%s) is not B's (sha=%s)", name, answerName, r4PreparedDigest(string(wModel))[:16], r4PreparedDigest(string(bModel))[:16])
+					}
+				}
+			}
+		}
+		want := base
+		if r4PreparedRosterPrepares(r4JSONLocation(answerName, "$")) {
+			want = r4PreparedRosterPrepareAgents(t, base)
+		}
+		got, wantModel := r4PreparedMachineModel(t, hAnswer.Body), r4PreparedMachineModel(t, want)
+		if !bytes.Equal(got, wantModel) {
+			t.Errorf("roster/%s %s: the machine pages' model of %s's agents (sha=%s) is not the model of %s's agents with the prepared members (sha=%s)", name, answerName, h.Role, r4PreparedDigest(string(got))[:16], baseRole, r4PreparedDigest(string(wantModel))[:16])
+		}
+		r4PreparedEvidence(t, []string{"D24"}, fmt.Sprintf("case=%s answer=%s machine model", name, answerName), "model_sha="+r4PreparedDigest(string(got)))
+	}
+}
+
+// r4PreparedRosterPrepareAgents is a v1 agents answer with each row's title, dir, window name and
+// layout as H stores them, each lone CR written as LF.
+func r4PreparedRosterPrepareAgents(t *testing.T, body []byte) []byte {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	var rows []map[string]any
+	if err := decoder.Decode(&rows); err != nil {
+		t.Fatalf("decode agents answer: %v", err)
+	}
+	for _, row := range rows {
+		for _, member := range []string{"title", "dir"} {
+			if value, ok := row[member].(string); ok {
+				row[member] = r4PreparedLineFeeds(value)
+			}
+		}
+		if place, ok := row["tmux_place"].(map[string]any); ok {
+			for _, member := range []string{"window_name", "layout"} {
+				if value, ok := place[member].(string); ok {
+					place[member] = r4PreparedLineFeeds(value)
+				}
+			}
+		}
+	}
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+const r4PreparedMachineModelScript = `
+import { chosenWindowId, machineGrouping, machineList, windowChoice } from "%[1]s/packages/dispatch/web/src/features/machines/machine-model.ts";
+import { parseTmuxLayout } from "%[1]s/packages/dispatch/web/src/features/machines/tmux-layout.ts";
+import { buildMachinePath, parseMachinePath } from "%[1]s/packages/dispatch/web/src/features/refs/routes.ts";
+import { agentsAddress, matchesFilters } from "%[1]s/packages/dispatch/web/src/features/agents/agent-search.ts";
+
+const agents = JSON.parse(await Bun.stdin.text());
+const machines = machineList(agents).map((summary) => {
+  const grouping = machineGrouping(agents, summary.host);
+  const path = buildMachinePath(summary.host);
+  return {
+    summary,
+    path,
+    parsedPath: parseMachinePath(path) ?? null,
+    agentsLink: agentsAddress({ machines: [summary.host] }),
+    filtered: agents
+      .filter((agent) => matchesFilters(agent, "live", { groups: [], machines: [summary.host], roles: [] }, [], []))
+      .map((agent) => agent.session_id),
+    sharedName: grouping.sharedName,
+    noneInTmux: grouping.noneInTmux,
+    servers: grouping.servers.map((server) => ({
+      socket: server.socket,
+      serverPid: server.serverPid,
+      showPid: server.showPid,
+      sessions: server.sessions.map((session) => ({
+        name: session.name,
+        windows: session.windows.map((window) => {
+          const choice = windowChoice(server.socket, server.serverPid, window.windowId);
+          return {
+            windowId: window.windowId,
+            windowName: window.windowName,
+            layout: window.layout ?? null,
+            parsed: window.layout === undefined ? null : parseTmuxLayout(window.layout) ?? null,
+            choice,
+            chosen: chosenWindowId(choice, server.socket, server.serverPid) ?? null,
+            panes: window.panes.map((pane) => ({
+              paneId: pane.paneId,
+              session: pane.session.session_id,
+              others: pane.otherSessions.map((other) => other.session_id),
+            })),
+          };
+        }),
+      })),
+    })),
+  };
+});
+const layouts = agents.map((agent) => ({
+  session: agent.session_id,
+  parsed: agent.tmux_place?.layout === undefined ? null : parseTmuxLayout(agent.tmux_place.layout) ?? null,
+}));
+console.log(JSON.stringify({ machines, layouts }));
+`
+
+// r4PreparedMachineModel is the web app's machine-page model of one v1 agents answer, computed by
+// the app's own modules under Bun.
+func r4PreparedMachineModel(t *testing.T, agents []byte) []byte {
+	t.Helper()
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatalf("bun runs the web app's machine-page model: %v", err)
+	}
+	root := r4PreparedRepoRoot(t)
+	script := filepath.Join(t.TempDir(), "machine-model.ts")
+	if err := os.WriteFile(script, []byte(fmt.Sprintf(r4PreparedMachineModelScript, root)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bun, script)
+	cmd.Dir = root
+	cmd.Stdin = bytes.NewReader(agents)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("machine-page model: %v\n%s", err, stderr.String())
+	}
+	return bytes.TrimSpace(out)
+}
+
+func r4PreparedRepoRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "packages/dispatch/web/src/features/machines/machine-model.ts")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("no repository root above the test's directory holds the web app")
+		}
+		dir = parent
+	}
+}
+
+func r4PreparedRequest(t *testing.T, s *r4PreparedStack, method, path string) *http.Request {
+	t.Helper()
+	req, err := http.NewRequest(method, s.Process.url(path), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = idRefCanonicalHost
+	for key, values := range s.credentialHeaders(t, credPersonalPerson, method, path) {
+		req.Header[key] = values
+	}
+	req.Header.Set("User-Agent", s.harness.nextUserAgent("r4p-roster-"+s.Role))
+	return req
+}

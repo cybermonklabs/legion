@@ -1,0 +1,1 @@
+{"code":"ARTIFACT_KIND_MISMATCH","error":"\"capture-t8\\rpicture.png\" names artifact capture-t8-picture-png (capture-t8\rpicture.png), whose kind is image; this upload's kind is doc, so it cannot be its next version: give it another name"}

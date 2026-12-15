@@ -1,0 +1,53 @@
+{
+  "body": {
+    "file": "replayed-refusal-T45-r1-session-lone-cr.body",
+    "sha256": "8f6976a6e677ca8eda4143fdb17f11cd189c325cfccfb714f81a9f3dde1492a9"
+  },
+  "content_type": "application/json",
+  "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
+  "expected_code": "STEP_INPUT",
+  "fixture": "replayed-refusal-T45-r1-session-lone-cr",
+  "form": "a lone CR inside the value",
+  "headers": {
+    "file": "replayed-refusal-T45-r1-session-lone-cr.headers",
+    "sha256": "57cd10fa159e4967e5f075eb4832b5cac2bb2950ab9cce2f57537fc7c91b1461"
+  },
+  "idempotency_key_echoed": true,
+  "idempotency_replayed": "?1",
+  "pair": "stored-refusal-T45-r1-session-lone-cr",
+  "request": {
+    "bytes": 260,
+    "content_type": "",
+    "credential": "agent",
+    "file": "requests/stored-refusal-T45-r1-session-lone-cr.request",
+    "idempotency_key": true,
+    "method": "PUT",
+    "path": "/api/v2/issues/KAEE-1/steps/ccfca2b1-8191-4443-b77a-784ecca3d384",
+    "sha256": "529d130899ed2b2645b5cec35370405cbba49c469f4bdaf6653e9fc9665c2612",
+    "user_agent": false
+  },
+  "role": "replayed",
+  "route": "PUT /api/v2/issues/{key}/steps/{id}",
+  "seconds": 0.03536397,
+  "shape": {
+    "code": "STEP_INPUT",
+    "error_holds_backslash_r": true,
+    "error_holds_cr": false,
+    "error_holds_crlf": false,
+    "members": {
+      "code": "string",
+      "error": "string"
+    },
+    "status": 400
+  },
+  "slot": "%q (the request's session)",
+  "status": 400,
+  "substitutions": {
+    "CAPTURE_AUTH": "the warning build's shared agent token (DISPATCH_AGENT_TOKEN), a random synthetic value; value not recorded",
+    "CAPTURE_BASE_URL": "http://127.0.0.1:64795 (the isolated loopback warning process)",
+    "CAPTURE_KEY": "l3242-t45-160-6e8477c82109"
+  },
+  "template": "T45",
+  "variant": "r1-session-lone-cr",
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // Extracted is the texts of The Spec in one document, its term lines, and the count of each
@@ -71,7 +72,7 @@ type UnreadableError struct {
 }
 
 func (e *UnreadableError) Error() string {
-	return fmt.Sprintf("read %s version %d: %v", e.Document, e.Version, e.Err)
+	return fmt.Sprintf("read %s version %d: %v", lonecr.Diagnostic(e.Document), e.Version, e.Err)
 }
 
 func (e *UnreadableError) Unwrap() error { return e.Err }

@@ -1,0 +1,22 @@
+{
+  "content_type": "text/plain; slog text lines",
+  "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
+  "fixture": "access.stderr",
+  "identifier_warnings": 1,
+  "private_raw": "private/access.stderr.raw",
+  "private_raw_sha256": "d10340443911c89d605ffdf3011801267fb0bb51e0763cd72c3005fc533002c0",
+  "process_exit_status_in": "capture-index.json timings.exit_status",
+  "requests": [
+    {
+      "request": "lone-cr-follower-path",
+      "status": 204
+    }
+  ],
+  "sha256": "1d634a5da60e2c1d028c875be144125268aaf1e84b3e858d5f48e96710efb5f6",
+  "substitutions": {
+    "127.0.0.1:64795": "127.0.0.1:CAPTURE_PORT",
+    "http://127.0.0.1:64795": "http://127.0.0.1:CAPTURE_PORT",
+    "l3242-capture-lone-cr-follower-path-67e1a9124696": "l3242-capture-lone-cr-follower-path-UA"
+  },
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+}

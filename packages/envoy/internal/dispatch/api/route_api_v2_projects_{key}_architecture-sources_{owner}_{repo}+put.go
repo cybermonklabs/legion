@@ -24,6 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: putArchitectureSourceInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.ArchitectureSource{}},
 		Scope: scopeProject, ProjectOf: projectPathProject,
+		LoneCRs:  loneCRV2BodyActorRule(func(in putArchitectureSourceInput) *model.Actor { return in.Actor }),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, sourceInputRefusal, sourceUnreadableRefusal},
 	}
 })
