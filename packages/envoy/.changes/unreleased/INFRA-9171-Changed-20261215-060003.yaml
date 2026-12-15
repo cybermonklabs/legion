@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The personal token APIs grant no `issue-create`: a mint or a scope change that names it is
+  `400 TOKEN_SCOPES_INPUT`, and a token whose row already holds it keeps it. Settings draws no
+  Create issues box on a personal token. A Settings page of an earlier release cannot draw the
+  word and dropped it from every token whose scopes it saved. Dispatch sign-ins still receive
+  `issue-create` where their person approves it.
+time: 2026-12-15T06:00:03Z
+custom:
+  Issue: INFRA-9171

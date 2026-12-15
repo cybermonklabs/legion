@@ -49,8 +49,9 @@ import { outage } from "./http-status";
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
  *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
  *  permits it, and every existing access, P0 and parent rule still applies.
- *  A browser sign-in holds them all. A personal token holds `p0` or `issue-create` only where its
- *  maker gave it, and may hold either alone: no mint gives either scope by default. A credential
+ *  A browser sign-in holds them all. A personal token holds `p0` only where its maker gave it, and
+ *  may hold it alone: no mint gives `p0` by default. No token API grants `issue-create`
+ *  (`DISPATCH_TOKEN_SCOPES`); a personal token whose row holds it already keeps it. A credential
  *  holding `approve` holds `person` too. Of the broker-issued tokens, only a Dispatch sign-in's
  *  holds `p0`, where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds
  *  `issue-create` where its person approved it too, and so does a project controller's own token
@@ -78,16 +79,19 @@ export const DISPATCH_SIGN_IN_SCOPES = [
 ] as const satisfies readonly DispatchScope[];
 export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
 
-/** The scope words the personal token APIs accept: `person`, `approve`, `p0`, `issue-create`
- *  and `read`. A token that holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`): a personal
- *  token holds it alone or beside `person`, never beside `approve`, `p0` or `issue-create`.
- *  Default mints omit both `p0` and `issue-create`, leaving `person` and `approve` for a browser.
- *  `read` is a mark on the token and not a scope a credential acts under, so no act records it.
+/** The scope words the personal token APIs accept: `person`, `approve`, `p0` and `read`. They
+ *  grant no `issue-create`, though `GET /api/v1/whoami` names it for a person at a browser:
+ *  a Settings page that does not know the word sends a token's whole set without it on the
+ *  token's next change, so a token holding it would lose it there. Readers keep the
+ *  `issue-create` a token's row already holds. A token that holds `read` is read-only
+ *  (`DISPATCH_READ_ONLY_TOKEN`): a personal token holds it alone or beside `person`, never beside
+ *  `approve` or `p0`. No mint gives `p0` by default. `read` is a mark on the token and not a
+ *  scope a credential acts under, so no act records it.
  *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
  *  broker token, which holds it alone (`WhoamiResponse`): it proves that token for the daemon's
  *  step records, its plans and its role-holder publications, so no act records it either, and
  *  no personal token can hold it. */
-export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "issue-create", "read"] as const;
+export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "read"] as const;
 
 /**
  * How long an issue claim is held for a holder the Envoy registry calls `unresponsive`: a

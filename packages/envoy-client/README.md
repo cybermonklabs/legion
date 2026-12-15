@@ -1948,8 +1948,9 @@ scopes on Dispatch's machine-login page, which offers only the requested scopes 
 Dispatch and works on Envoy as its own session within its person's projects. `person` adds
 acting as the person, and `p0` adds making work P0: setting P0, or moving, clearing or filing work
 under a P0 issue. `--scope issue-create` asks only for issue creation within existing project
-access, without acting as the person on other routes. The machine-login page and personal-token
-APIs can grant `issue-create` whether `DISPATCH_ISSUE_CREATE_SCOPE` is on or off.
+access, without acting as the person on other routes. The machine-login page can grant
+`issue-create` whether `DISPATCH_ISSUE_CREATE_SCOPE` is on or off; the personal-token APIs grant it
+to no token.
 The setting controls enforcement, not grants, and is off by default.
 With it on, issue creation requires `person` or `issue-create`; with it off, existing create behavior
 remains. Neither scope bypasses P0 or parent rules.

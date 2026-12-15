@@ -5,9 +5,9 @@ import {
 
 import type { DispatchTokenScope } from "../../api/types";
 
-/** A word a personal token's scopes can hold, as its checkbox reads it: what the reader ticks, and
- *  the line under it saying what a token holding it may do. */
-export interface DispatchScopeChoice<Id extends DispatchTokenScope> {
+/** A word a personal token's scopes or a Dispatch sign-in's can hold, as its checkbox reads it:
+ *  what the reader ticks, and the line under it saying what a credential holding it may do. */
+export interface DispatchScopeChoice<Id extends DispatchTokenScope | DispatchSignInScope> {
   readonly id: Id;
   readonly label: string;
   readonly allows: string;
@@ -46,6 +46,8 @@ export const SET_P0: DispatchScopeChoice<"p0"> = {
   label: "Set P0",
 };
 
+/** A Dispatch sign-in's `issue-create`, on the consent page alone: no token API grants a personal
+ *  token that scope, so Settings draws no box for it. */
 export const ISSUE_CREATE: DispatchScopeChoice<"issue-create"> = {
   allows:
     "Creates Dispatch issues within your existing project access, without acting as you on other routes.",

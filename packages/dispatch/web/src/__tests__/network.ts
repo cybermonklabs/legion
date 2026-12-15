@@ -56,10 +56,12 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ code: "NO_IDENTITY", error: "no identity" }, { status: 401 })
   ),
   // Settings reads the scopes Dispatch says the signed-in person's own credential holds, and offers
-  // Set P0 and Create issues boxes only where they name those scopes, so every test that renders
-  // Settings makes this read without being about scopes. The answer is the server's own for a
-  // person at a browser, who holds every scope of a person's own credential. A test about an
-  // older build, a read still out, or a failed read answers this route itself.
+  // the Set P0 box only where they name p0 (`features/settings/AgentTokensSection.tsx`), so every
+  // test that renders Settings makes this read without being about scopes. The answer is the
+  // server's own for a person at a browser, who holds every scope of a person's own credential,
+  // p0 and issue-create among them; Settings draws no box for issue-create, which no token API
+  // grants. A test about another answer - a build before p0, a read still out, a failed read -
+  // answers this route itself.
   http.get("/api/v1/whoami", () =>
     Response.json({
       kind: "user",

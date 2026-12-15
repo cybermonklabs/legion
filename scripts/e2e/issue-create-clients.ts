@@ -81,6 +81,10 @@ let cookie = "";
 let browser: Browser | undefined;
 let context: BrowserContext | undefined;
 let page: Page | undefined;
+// The Dispatch sign-in the consent section approved holding issue-create alone: the credential
+// the authority-boundary section holds to its bounds, since no token API grants a personal token
+// issue-create.
+let consented: BrokerTokenClient | undefined;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const exact = (a: readonly string[] | undefined, b: readonly string[]) =>
   same(a?.slice().sort(), b.slice().sort());
@@ -790,6 +794,7 @@ async function consent() {
     { cli: ran, lookup: lookedUp, approval: decided, introspection: granted }
   );
   if (client) {
+    consented = client;
     await whoami("consented-issue-create-only-whoami", client, ["issue-create"]);
     for (const version of ["v1", "v2"])
       await create(`consented-${version}-creates-once`, client, version, "clients-consented", 201, {
@@ -797,126 +802,121 @@ async function consent() {
       });
   }
 }
-async function tokenSequence(version: string) {
+// No token API grants a personal token issue-create: a Settings page that does not know the word
+// sends a token's whole set without it on the token's next change. A mint naming it, alone or
+// beside person, and a change of a token's scopes to a set naming it, are 400 TOKEN_SCOPES_INPUT
+// and write nothing. The mint of person and approve beside them is the control that the route
+// mints at all.
+async function grantRefusals(version: string) {
+  for (const [name, scopes] of [
+    ["issue-create-only", ["issue-create"]],
+    ["person-issue-create", ["person", "issue-create"]],
+  ] as [string, string[]][]) {
+    const before = await stored();
+    const answer = await person("POST", `/api/${version}/me/agent-tokens`, {
+      name: `API ${version} ${name}`,
+      scopes,
+    });
+    const after = await stored();
+    const wire = refusal(answer);
+    record(
+      `api-${version}-mint-${name}-refuses`,
+      answer.status === 400 && wire.code === "TOKEN_SCOPES_INPUT" && same(before, after),
+      { ...wire, before: before.counts, after: after.counts, lists: await tokenLists() }
+    );
+  }
   const token = await mint(
     version,
     `API ${version}`,
-    ["issue-create"],
-    `api-${version}-mint-issue-create-only`
+    ["person", "approve"],
+    `api-${version}-mint-person-approve`
   );
   need(token, `api-${version}-real-mint-prerequisite`);
-  await whoami(`api-${version}-issue-create-only-whoami`, token.token, ["issue-create"]);
-  for (const issueVersion of ["v1", "v2"])
-    await create(
-      `api-${version}-initial-${issueVersion}-creates-once`,
-      token.token,
-      issueVersion,
-      `clients-api-${version}`,
-      201
-    );
-  const removed = await person("PATCH", `/api/${version}/me/agent-tokens/${token.id}`, {
-    scopes: [],
+  const changed = await person("PATCH", `/api/${version}/me/agent-tokens/${token.id}`, {
+    scopes: ["person", "issue-create"],
   });
-  await storedToken(token.id, [], `api-${version}-remove-stored`, removed);
-  for (const issueVersion of ["v1", "v2"])
-    await create(
-      `api-${version}-removed-${issueVersion}-refuses`,
-      token.token,
-      issueVersion,
-      `clients-api-${version}`,
-      403,
-      { code: "ISSUE_CREATE_SCOPE_REQUIRED" }
-    );
-  const restored = await person("PATCH", `/api/${version}/me/agent-tokens/${token.id}`, {
-    scopes: ["issue-create"],
-  });
-  await storedToken(token.id, ["issue-create"], `api-${version}-restore-stored`, restored);
-  for (const issueVersion of ["v1", "v2"])
-    await create(
-      `api-${version}-restored-${issueVersion}-creates-once`,
-      token.token,
-      issueVersion,
-      `clients-api-${version}`,
-      201
-    );
+  const wire = refusal(changed);
+  record(
+    `api-${version}-change-to-issue-create-refuses`,
+    changed.status === 400 && wire.code === "TOKEN_SCOPES_INPUT",
+    wire
+  );
+  await storedToken(
+    token.id,
+    ["person", "approve"],
+    `api-${version}-change-to-issue-create-stored`
+  );
 }
+// Settings draws no Create issues box, on the mint form or on a token's row, though whoami names
+// issue-create for the person at the browser: a box drawn would be a refusal waiting to happen. A
+// real click on the row's Approve still saves the token's whole set, which names no issue-create.
 async function settings() {
   need(page, "browser-cookie-context-for-settings");
   const token = await mint(
     "v1",
-    "Settings preservation",
-    ["issue-create"],
-    "settings-mint-issue-create-only"
+    "Settings writer",
+    ["person", "approve"],
+    "settings-mint-person-approve"
   );
   need(token, "settings-real-token-prerequisite");
   await page.goto("/settings");
-  const createBox = page.getByRole("checkbox", {
-    name: "Create issues (Settings preservation)",
-    exact: true,
-  });
-  const personName = "Act as you (Settings preservation)";
+  const named = await person("GET", "/api/v1/whoami");
+  const scopes = z.object({ scopes: z.array(z.string()) }).safeParse(named.data);
+  const approveName = "Approve and control credentials (Settings writer)";
+  // Set P0 is drawn once whoami has answered naming p0, so the count below reads a settled page.
+  await page.getByRole("checkbox", { name: "Set P0 (Settings writer)", exact: true }).waitFor();
+  await page.getByRole("checkbox", { name: "Set P0 (new token)", exact: true }).waitFor();
+  const offered = await page.getByRole("checkbox", { name: /^Create issues/ }).count();
+  const cell = page
+    .getByRole("cell")
+    .filter({ has: page.getByRole("checkbox", { name: approveName, exact: true }) });
+  await screenshot("settings-without-create-issues", cell);
+  record(
+    "settings-offers-no-create-issues",
+    named.status === 200 &&
+      scopes.success &&
+      scopes.data.scopes.includes("issue-create") &&
+      offered === 0,
+    {
+      whoami_status: named.status,
+      whoami_scopes: scopes.success ? scopes.data.scopes : null,
+      create_issues_boxes: offered,
+    }
+  );
+  const response = page.waitForResponse(
+    (answer) =>
+      new URL(answer.url()).pathname === `/api/v1/me/agent-tokens/${token.id}` &&
+      answer.request().method() === "PATCH"
+  );
+  // The box is controlled by the saved token: it shows the new state only once the PATCH
+  // answers, so the click is a person's real click and the wait below reads the saved state.
+  await page.getByRole("checkbox", { name: approveName, exact: true, checked: true }).click();
+  const answered = await response;
+  const data: unknown = await answered.json();
+  await capture(data);
+  const sent = z.object({ scopes: z.array(z.string()) }).parse(answered.request().postDataJSON());
+  const parsed = tokenSchema.safeParse(data);
   await page
-    .getByRole("checkbox", {
-      name: "Create issues (Settings preservation)",
-      exact: true,
-      checked: true,
-    })
+    .getByRole("checkbox", { name: approveName, exact: true, checked: false })
+    .and(page.locator(':not([aria-disabled="true"])'))
     .waitFor();
-  await page.getByRole("checkbox", { name: personName, exact: true, checked: false }).waitFor();
-  const cell = page.getByRole("cell").filter({ has: createBox });
-  await screenshot("settings-before", cell);
-  for (const [ticked, expected, name] of [
-    [true, ["person", "issue-create"], "tick-person"],
-    [false, ["issue-create"], "untick-person"],
-  ] as const) {
-    const response = page.waitForResponse(
-      (answer) =>
-        new URL(answer.url()).pathname === `/api/v1/me/agent-tokens/${token.id}` &&
-        answer.request().method() === "PATCH"
-    );
-    // The box is controlled by the saved token: it shows the new state only once the PATCH
-    // answers, so the click is a person's real click and the wait below reads the saved state.
-    await page.getByRole("checkbox", { name: personName, exact: true, checked: !ticked }).click();
-    const answered = await response;
-    const data: unknown = await answered.json();
-    await capture(data);
-    const sent = z.object({ scopes: z.array(z.string()) }).parse(answered.request().postDataJSON());
-    const parsed = tokenSchema.safeParse(data);
-    await page
-      .getByRole("checkbox", { name: personName, exact: true, checked: ticked })
-      .and(page.locator(':not([aria-disabled="true"])'))
-      .waitFor();
-    const stillChosen = await createBox.isChecked();
-    record(
-      `settings-${name}-real-patch`,
-      answered.status() === 200 &&
-        exact(sent.scopes, expected) &&
-        parsed.success &&
-        exact(parsed.data.scopes, expected) &&
-        stillChosen,
-      {
-        status: answered.status(),
-        sent_scopes: sent.scopes,
-        returned_scopes: parsed.success ? parsed.data.scopes : null,
-        create_issues_checked: stillChosen,
-      }
-    );
-    await storedToken(token.id, [...expected], `settings-${name}-stored`, {
+  record(
+    "settings-untick-approve-real-patch",
+    answered.status() === 200 &&
+      exact(sent.scopes, ["person"]) &&
+      parsed.success &&
+      exact(parsed.data.scopes, ["person"]),
+    {
       status: answered.status(),
-      data,
-      challenge: "",
-    });
-    await screenshot(`settings-${name}`, cell);
-  }
-  await whoami("settings-final-issue-create-only-whoami", token.token, ["issue-create"]);
-  for (const version of ["v1", "v2"])
-    await create(
-      `settings-final-${version}-creates-once`,
-      token.token,
-      version,
-      "clients-settings",
-      201
-    );
+      sent_scopes: sent.scopes,
+      returned_scopes: parsed.success ? parsed.data.scopes : null,
+    }
+  );
+  await storedToken(token.id, ["person"], "settings-untick-approve-stored", {
+    status: answered.status(),
+    data,
+    challenge: "",
+  });
 }
 async function invalidMint(version: string) {
   const before = await stored();
@@ -933,26 +933,24 @@ async function invalidMint(version: string) {
     { ...wire, before, after, lists }
   );
 }
+// The Dispatch sign-in the consent section approved holding issue-create alone creates within its
+// bounds and no further: P0, a child under a P0 parent and a mint are refused, a project that does
+// not exist is not found, and an ordinary child is created.
 async function boundaries() {
-  const token = await mint(
-    "v1",
-    "Boundary writer",
-    ["issue-create"],
-    "boundary-mint-issue-create-only"
-  );
-  need(token, "boundary-real-token-prerequisite");
-  await whoami("boundary-issue-create-only-whoami", token.token, ["issue-create"]);
+  const token = consented;
+  need(token, "boundary-consented-issue-create-prerequisite");
+  await whoami("boundary-issue-create-only-whoami", token, ["issue-create"]);
   for (const version of ["v1", "v2"]) {
     await create(
       `issue-create-only-${version}-p0-refuses`,
-      token.token,
+      token,
       version,
       "clients-boundaries",
       403,
       { code: "OAUTH_SCOPE_REQUIRED", extra: { priority: 0 } }
     );
     const before = await stored();
-    const answer = await authenticated(token.token, "POST", `/api/${version}/me/agent-tokens`, {
+    const answer = await authenticated(token, "POST", `/api/${version}/me/agent-tokens`, {
       name: `Forbidden delegation ${version}`,
       scopes: ["issue-create"],
     });
@@ -969,15 +967,15 @@ async function boundaries() {
   for (const version of ["v1", "v2"]) {
     await create(
       `issue-create-only-${version}-ordinary-child`,
-      token.token,
+      token,
       version,
       "clients-boundaries",
       201,
-      { extra: { parent: parents.normal } }
+      { extra: { parent: parents.normal }, proven: true }
     );
     await create(
       `issue-create-only-${version}-p0-parent-refuses`,
-      token.token,
+      token,
       version,
       "clients-boundaries",
       403,
@@ -985,7 +983,7 @@ async function boundaries() {
     );
     await create(
       `issue-create-only-${version}-missing-project-refuses`,
-      token.token,
+      token,
       version,
       "clients-boundaries",
       404,
@@ -1027,7 +1025,7 @@ try {
     await section("browser-sign-in", signIn);
     await section("browser-cli-consent", consent);
     for (const version of ["v1", "v2"])
-      await section(`api-${version}-mint-remove-restore`, () => tokenSequence(version));
+      await section(`api-${version}-grants-no-issue-create`, () => grantRefusals(version));
     await section("browser-settings", settings);
     for (const version of ["v1", "v2"])
       await section(`api-${version}-invalid-mint`, () => invalidMint(version));

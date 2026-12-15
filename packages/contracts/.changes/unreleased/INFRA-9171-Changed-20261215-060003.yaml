@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `DISPATCH_TOKEN_SCOPES` is `person`, `approve`, `p0` and `read`, and the published
+  `CreateAgentTokenInput` and `UpdateAgentTokenScopesInput` no longer name `issue-create`: the
+  personal token APIs grant it to no token. `DISPATCH_SIGN_IN_SCOPES` keeps it.
+time: 2026-12-15T06:00:03Z
+custom:
+  Issue: INFRA-9171
