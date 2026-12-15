@@ -585,10 +585,18 @@ func TestADeliveryPriorityFromAnIssueTheCallerDoesNotSeeAnswersNone(t *testing.T
 	}
 }
 
+// orgSeenBlockedTitle is the title of the SEEN issue the board seed reports admitted and held by a
+// blocker link on HIDDEN's P0 issue and on orgUnheldBlocker, a key no issue holds.
+const (
+	orgSeenBlockedTitle = "Seen work a private issue blocks"
+	orgUnheldBlocker    = "SEEN-9999"
+)
+
 // seedSeenTreeAndBoard gives SEEN what its architecture read and its Legion board read of the
 // SEEN issue under HIDDEN's P0 issue (seedHiddenOrgChain): an architecture source whose one
 // component that issue names, and a Legion daemon whose read reports the issue implementing in a
-// slot, written as the read records it (seedLegionBoard).
+// slot, and a second SEEN issue admitted and blocked on HIDDEN's P0 issue and on a key no issue
+// holds, written as the read records it (seedLegionBoard).
 func seedSeenTreeAndBoard(t *testing.T, f *sightFixture) {
 	t.Helper()
 	underP0 := orgIssueKey(t, f, orgSeenUnderP0Title)
@@ -608,11 +616,14 @@ func seedSeenTreeAndBoard(t *testing.T, f *sightFixture) {
 		map[string]any{"state_url": sightHiddenDaemon(t)}, "alice"); named.Code != http.StatusOK {
 		t.Fatalf("name SEEN's Legion daemon: %d %s", named.Code, named.Body.String())
 	}
+	blocked := seedPriorityIssue(t, f.rig.handler, sightSeen, orgSeenBlockedTitle, "", "", nil)
 	at := time.Now().UTC().Add(-time.Hour)
 	seedLegionObservation(t, f.rig.database, sightSeen, underP0, legion.FieldPhase, `"implementing"`, at)
 	seedLegionObservation(t, f.rig.database, sightSeen, underP0, legion.FieldSlot, `0`, at)
+	seedLegionObservation(t, f.rig.database, sightSeen, blocked, legion.FieldPhase, `"admitted"`, at)
 	seedLegionObservation(t, f.rig.database, sightSeen, legion.AdmissionKey, legion.FieldAdmission,
-		`{"cap": 4, "active": [`+strconv.Quote(underP0)+`], "waiting": [], "blocked": []}`, at)
+		`{"cap": 4, "active": [`+strconv.Quote(underP0)+`], "waiting": [], "blocked": [{"issue": `+strconv.Quote(blocked)+
+			`, "blockedBy": [`+strconv.Quote(orgIssueKey(t, f, orgPrivateP0Title))+`, `+strconv.Quote(orgUnheldBlocker)+`]}]}`, at)
 	seedLegionRead(t, f.rig.database, sightSeen, time.Now().UTC(), "")
 }
 
@@ -620,13 +631,18 @@ func seedSeenTreeAndBoard(t *testing.T, f *sightFixture) {
 // Legion board and the merge bot's ranks answer the priority of the SEEN issue under HIDDEN's P0
 // issue (seedHiddenOrgChain) as the delivery reads do (priorityFromSeen): P0 from HIDDEN's issue to
 // sightControl, and no priority and no source to sightOutsider, whom each read of SEEN otherwise
-// serves, and the tree names no parent of the issue to the outsider either.
+// serves, and the tree names no parent of the issue to the outsider either. The board's card of a
+// SEEN issue blocked on HIDDEN's P0 issue names that blocker, in its blockers, needs and waiting
+// lists, to the control alone, and a blocker key no issue holds to both.
 //
 // Controls, each a scratch change that fails the test:
-//   - in priorityFromSeen, return resolved, from first: every subtest fails at "... answers the
-//     outsider 0 from HIDDEN-...";
+//   - in priorityFromSeen, return resolved, from first: the tree, board and merge bot subtests
+//     fail at "... answers the outsider 0 from HIDDEN-...";
 //   - in getArchitectureTree, delete the call of treeIssuesSeen: the tree subtest fails;
-//   - in getLegionBoard, delete the call of legionBoardCardsSeen: the board subtest fails;
+//   - in getLegionBoard, delete the call of legionBoardCardsSeen: both board subtests fail;
+//   - in legionBoardCardsSeen, make seenKeys return keys as they are: the blockers subtest fails
+//     at "the board's card of SEEN-... names the outsider the blockers [HIDDEN-... SEEN-9999],
+//     want no HIDDEN-...";
 //   - in holdMergeBotPrioritySources, return nil first: the merge bot subtest fails.
 func TestAPriorityFromAnIssueTheCallerDoesNotSeeAnswersNoneOnEveryReader(t *testing.T) {
 	t.Parallel()
@@ -692,6 +708,32 @@ func TestAPriorityFromAnIssueTheCallerDoesNotSeeAnswersNoneOnEveryReader(t *test
 			}
 			card := legionCard(t, decodeBody[legionBoardResponse](t, response), underP0)
 			requireSource(t, "the board's card of "+underP0, login, card.ResolvedPriority, card.PriorityFrom)
+		}
+	})
+
+	t.Run("the Legion board's blockers", func(t *testing.T) {
+		blocked := orgIssueKey(t, f, orgSeenBlockedTitle)
+		for _, login := range []string{sightControl, sightOutsider} {
+			response := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/projects/"+sightSeen+"/legion/board", nil, login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET SEEN's board as %s answered %d %s", login, response.Code, response.Body.String())
+			}
+			card := legionCard(t, decodeBody[legionBoardResponse](t, response), blocked)
+			if login == sightControl && !slices.Contains(card.BlockedBy, p0) {
+				t.Errorf("the board's card of %s names the control the blockers %v, want %s among them", blocked, card.BlockedBy, p0)
+			}
+			lists := map[string][]string{"blockers": card.BlockedBy, "needs": card.Needs}
+			if card.Waiting != nil {
+				lists["waiting blockers"], lists["waiting needs"] = card.Waiting.BlockedBy, card.Waiting.Needs
+			}
+			for what, keys := range lists {
+				if login == sightOutsider && slices.Contains(keys, p0) {
+					t.Errorf("the board's card of %s names the outsider the %s %v, want no %s", blocked, what, keys, p0)
+				}
+			}
+			if !slices.Contains(card.BlockedBy, orgUnheldBlocker) {
+				t.Errorf("the board's card of %s names %s the blockers %v, want %s, which no issue holds, kept", blocked, login, card.BlockedBy, orgUnheldBlocker)
+			}
 		}
 	})
 

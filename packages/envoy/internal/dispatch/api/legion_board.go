@@ -471,31 +471,66 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 }
 
 // legionBoardCardsSeen holds the cards of p to the caller of r (callerViewer), after the read and
-// before the compute, since the live hub shares both and holds its own subscribers: a card whose
-// resolved priority comes from an issue of a project the caller does not see answers none, its
-// source with it (priorityFromSeen), as the issue read answers that issue. The sight gate has held
-// the caller to the project; the source is a value the card's chain climbs into any project for. A
-// caller who sees every row reads the cards as they are, and pays no read.
+// before the compute, since the live hub shares both and holds its own subscribers. The sight gate
+// has held the caller to the project; these are the values of a card that name an issue of any
+// project. A card whose resolved priority comes from an issue of a project the caller does not see
+// answers none, its source with it (priorityFromSeen), as the issue read answers that issue; and
+// the issues that hold a card (blocked_by, needs, and waiting's two lists, which placeCards made
+// from the same blocker links) name no issue of such a project, as the issue read names none of
+// its blockers, so a card waits on those it names alone. A caller who sees every row reads the
+// cards as they are, and pays no read.
 func (s *server) legionBoardCardsSeen(r *http.Request, p *legionBoardPopulation) error {
 	viewer, err := s.callerViewer(r)
 	if err != nil || viewerSeesEveryRow(viewer) {
 		return err
 	}
-	sources := []string{}
+	named := []string{}
 	for _, cards := range p.cards {
 		for _, card := range cards {
 			if card.PriorityFrom != nil {
-				sources = append(sources, *card.PriorityFrom)
+				named = append(named, *card.PriorityFrom)
+			}
+			named = append(append(named, card.BlockedBy...), card.Needs...)
+			if card.Waiting != nil {
+				named = append(append(named, card.Waiting.BlockedBy...), card.Waiting.Needs...)
 			}
 		}
 	}
-	seen, err := issueKeysSeenBy(r.Context(), s.deps.Store.Pool, viewer, sources)
+	hidden, err := issueKeysHiddenFrom(r.Context(), s.deps.Store.Pool, viewer, named)
 	if err != nil {
 		return err
 	}
+	// A priority's source is an issue the database holds, so the caller sees it where it is not
+	// hidden.
+	seen := make(map[string]bool, len(named))
+	for _, key := range named {
+		seen[key] = !hidden[key]
+	}
+	// seenKeys is keys without each that names an issue hidden from the caller, a new slice so a
+	// list two fields share is not written through, and nil where keys is. A key no issue holds,
+	// which the daemon may list, stays, as it stays for every caller.
+	seenKeys := func(keys []string) []string {
+		if keys == nil {
+			return nil
+		}
+		kept := make([]string, 0, len(keys))
+		for _, key := range keys {
+			if !hidden[key] {
+				kept = append(kept, key)
+			}
+		}
+		return kept
+	}
 	for _, cards := range p.cards {
 		for index := range cards {
-			cards[index].ResolvedPriority, cards[index].PriorityFrom = priorityFromSeen(cards[index].ResolvedPriority, cards[index].PriorityFrom, seen)
+			card := &cards[index]
+			card.ResolvedPriority, card.PriorityFrom = priorityFromSeen(card.ResolvedPriority, card.PriorityFrom, seen)
+			card.BlockedBy, card.Needs = seenKeys(card.BlockedBy), seenKeys(card.Needs)
+			if card.Waiting != nil {
+				waiting := *card.Waiting
+				waiting.BlockedBy, waiting.Needs = seenKeys(waiting.BlockedBy), seenKeys(waiting.Needs)
+				card.Waiting = &waiting
+			}
 		}
 	}
 	return nil
