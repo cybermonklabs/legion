@@ -327,7 +327,9 @@ func (e *Engine) queuedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwners,
 	}
 	owners := phaseOwners{issues: issues, running: record.RunningRoots(issues, facts)}
 	for _, issue := range issues {
-		if len(OpenStepsOf(issue)) == 0 || record.OutOfWorkflow(issue.Status) {
+		// An issue a move to backlog paused wants no agents until its pause ends (R36): a todo
+		// brings it back through the line, whose promotion starts its claims (ResumeFromBacklog).
+		if len(OpenStepsOf(issue)) == 0 || record.OutOfWorkflow(issue.Status) || issue.Backlog != nil {
 			continue
 		}
 		root, ok := byKey[issue.Tree]
