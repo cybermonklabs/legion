@@ -132,8 +132,8 @@ func sortOpenRecords(open []openRecord) {
 }
 
 // scanOpenRecords reads every record of this sweeper's hook and returns the deliveries, newest
-// first, whose record is open (neither Delivered nor Expired) and which
-// this sweep has not decided already from its listing. A refused request adds no attempt to
+// first, whose record is open (neither Delivered nor Expired); the sweep acts on those its listing
+// did not decide (Sweep). A refused request adds no attempt to
 // GitHub's log, and a failed attempt leaves the listing long before 72 hours have passed, so once a
 // delivery's failed attempts are older than the listing, its record is all that brings it back:
 // to be asked again when it is due, expired, or closed when the listing shows GitHub delivered it.
@@ -156,15 +156,12 @@ func sortOpenRecords(open []openRecord) {
 // watch, has returned (kvwatch.ScanStops): `envoy-dispatch redeliver-webhooks` closes its NATS
 // client as soon as its one sweep has reported, and a delete still in flight would then lose to
 // that close. The scan's context never ends, so nats.go cannot unsubscribe the watch before it.
-func (s *Sweeper) scanOpenRecords(decided map[string]bool) ([]openRecord, error) {
+func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 	var open []openRecord
 	var stops kvwatch.ScanStops
 	prefix := s.key(recordPrefix)
 	_, err := kvwatch.ScanExistingKeys(stops.Context(context.Background()), s.state, prefix+"*", "webhook redelivery records", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
 		guid := strings.TrimPrefix(entry.Key, prefix)
-		if decided[guid] {
-			return nil
-		}
 		var current record
 		if err := json.Unmarshal(entry.Value, &current); err != nil {
 			return fmt.Errorf("decode the redelivery record of %s: %w", githubapp.ShownBody(guid), err)

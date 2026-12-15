@@ -390,10 +390,10 @@ func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T)
 	}
 }
 
-// The same when the sweep then fails to read its records: a sweep given a window whose cap stops it
-// part way through its first page, and whose scan of its records then fails, still keeps its whole
-// window. Here the cap is one request, two deliveries failed, and a record the scan cannot decode
-// fails it.
+// The same when the sweep fails to read its records: a sweep given a window reads its records
+// before its listing, so a scan that fails stops it before its first page, and it still keeps its
+// whole window. Here a record the scan cannot decode fails it, and two deliveries failed; the cap
+// of one request is never reached.
 func TestASweepGivenAWindowWhoseRecordScanFailsKeepsItsWindow(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -413,7 +413,7 @@ func TestASweepGivenAWindowWhoseRecordScanFailsKeepsItsWindow(t *testing.T) {
 	h.clock.Advance(30 * time.Minute)
 	h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)})
 	if got, want := h.requests(), []int64{newer.ID, older.ID}; !slices.Equal(got, want) {
-		t.Fatalf("requests %v, want %v: the one the capped sweep made, then the failure its window still owed", got, want)
+		t.Fatalf("requests %v, want %v: both failures the failed sweep's window still owed, newest first", got, want)
 	}
 }
 

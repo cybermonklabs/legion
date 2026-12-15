@@ -432,27 +432,32 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 			run.report.Complete = false
 		}
 	}
+	// The deliveries the listing may not name are read before it, so every bucket read the sweep
+	// makes comes before the head's first write: a write the head loses with its connection leaves
+	// the sweep incomplete and nothing more to read through that connection, and the next sweep
+	// decides the delivery again. The running sweep reads the records the index says are due in
+	// its window; a sweep given a window of its own reads every record of its hook, since an
+	// operator asking what the sweep would do with a delivery must be answered for one not due for
+	// an hour too. They are acted on after the head, which decides the newest deliveries first,
+	// less those it decided.
+	var unlisted []openRecord
+	if run.continuous {
+		unlisted, run.report.IndexEntries, err = s.openDue(floor, now, opts.DryRun)
+	} else {
+		unlisted, err = s.scanOpenRecords()
+	}
+	if err != nil {
+		run.keepProgress()
+		return run.report, err
+	}
 	if limited, err := run.read(head); limited || err != nil {
 		run.keepProgress()
 		return run.report, err
 	}
-	// The running sweep reads the records the index says are due in its window; a sweep given a
-	// window of its own reads every record of its hook, since an operator asking what the sweep
-	// would do with a delivery must be answered for one not due for an hour too.
-	var unlisted []openRecord
-	if run.continuous {
-		unlisted, run.report.IndexEntries, err = s.openDue(run.decided, floor, now, opts.DryRun)
-		if err != nil {
-			run.keepProgress()
-			return run.report, err
-		}
-	} else {
-		if unlisted, err = s.scanOpenRecords(run.decided); err != nil {
-			run.keepProgress()
-			return run.report, err
-		}
-	}
 	for _, open := range unlisted {
+		if run.decided[open.guid] {
+			continue
+		}
 		if run.halted() || run.atDecisionCap() {
 			run.report.Complete = false
 			break

@@ -141,8 +141,8 @@ func minute(at time.Time) time.Time { return at.UTC().Truncate(time.Minute) }
 const strayMargin = cursorOverlap + time.Minute
 
 // openDue returns the open deliveries of this sweeper's hook that the index says need a sweep in
-// the window from floor to now, newest first, and how many entries its watch delivered. One this
-// sweep decided already from its listing is left out, and an entry a record disowns is deleted as
+// the window from floor to now, newest first, and how many entries its watch delivered; the sweep
+// acts on those its listing did not decide (Sweep). An entry a record disowns is deleted as
 // it is read: a sweeper that died between its index write and its record write, or between a
 // record write and the delete of the entry before it, leaves one stray entry, and the sweep that
 // reads it repairs it. A record disowns an entry by being closed, by being gone, or by naming an
@@ -173,7 +173,7 @@ const strayMargin = cursorOverlap + time.Minute
 // holds, and fails otherwise; a sweep that read some of its due entries and called itself complete
 // would advance its cursor past the rest, and nothing would ever bring those deliveries back. That
 // is the one way this design could lose a delivery.
-func (s *Sweeper) openDue(decided map[string]bool, floor, now time.Time, dryRun bool) ([]openRecord, int, error) {
+func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int, error) {
 	// An entry's value is empty and its record is read by its own key, so the watch asks for no
 	// value, and the keys are taken first: a Get for each inside the watch's loop would hold the
 	// watch open for as long as the records take to read.
@@ -218,9 +218,6 @@ func (s *Sweeper) openDue(decided map[string]bool, floor, now time.Time, dryRun 
 			continue
 		}
 		seen[guid] = true
-		if decided[guid] {
-			continue
-		}
 		open = append(open, openRecord{guid: guid, record: current, revision: revision})
 	}
 	sortOpenRecords(open)
@@ -290,7 +287,7 @@ func (s *Sweeper) backfillIndex(now time.Time, dryRun, olderBuild bool) (bool, e
 			return true, nil
 		}
 	}
-	open, err := s.scanOpenRecords(nil)
+	open, err := s.scanOpenRecords()
 	if err != nil {
 		return false, err
 	}
