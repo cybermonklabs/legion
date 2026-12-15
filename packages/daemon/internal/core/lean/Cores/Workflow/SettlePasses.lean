@@ -64,7 +64,8 @@ def HeldReleased (B C : Stepping) : Prop :=
 
 /-- doc.go's first pass from `st`: the settle of the attestations, as `settle_moves` states it, keeping the event's
 time, the open runs and the settings the later passes read. Each task does what its rule says (`AttestRule`): made
-done where its attestation is complete, sent back to its first attesting place, or moved on. -/
+done where its attestation is complete, sent back to its first attesting place, or moved on; and the pass is the chain
+of its tasks' steps from the tasks the rounds leave (`SettleAttest.SettleStep`). -/
 def AttestationsSettled (st A : Stepping) : Prop :=
   SettleKeeps.Kept st A ∧
   ((st.s.attests = false ∨ st.s.lingers = true) → A = st) ∧
@@ -76,15 +77,18 @@ def AttestationsSettled (st A : Stepping) : Prop :=
           ((A.s.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
-    (st.s.attests = true → st.s.lingers = false → ∀ j, j < st.s.tasks.length →
-      SettleAttest.AttestRule st j (A.s.tasks.getD j default) m)
+    (st.s.attests = true → st.s.lingers = false →
+      (∀ j, j < st.s.tasks.length → SettleAttest.AttestRule st j (A.s.tasks.getD j default) m) ∧
+      ∃ X : Nat → Stepping, SettleAttest.Keeps3 st.s (X 0).s ∧ (X 0).s.tasks = SettleAttest.finishedTasks st.s ∧
+        X (SettleAttest.finishedTasks st.s).length = A ∧
+        ∀ k, k < (SettleAttest.finishedTasks st.s).length → SettleAttest.SettleStep st k (X k) (X (k + 1)))
 
 /-- The settle that does nothing does not settle `completeCase`: its passed task's attestation is complete, and the
 rule makes it done. -/
 theorem identity_does_not_settle :
     ¬ AttestationsSettled SettleAttest.completeCase SettleAttest.completeCase := by
   rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-  have hA := (hr rfl rfl 0 (by decide)).1 rfl (by decide +kernel)
+  have hA := ((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
   have h1 := congrArg Task.state hA
   exact absurd h1 (by decide)
 

@@ -2132,11 +2132,14 @@ theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
-      (st.s.attests = true → st.s.lingers = false → ∀ j, j < st.s.tasks.length →
-        AttestRule st j (out.s.tasks.getD j default) m) := by
+      (st.s.attests = true → st.s.lingers = false →
+        (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
+        ∃ X : Nat → Stepping, Keeps3 st.s (X 0).s ∧ (X 0).s.tasks = finishedTasks st.s ∧
+          X (finishedTasks st.s).length = out ∧
+          ∀ k, k < (finishedTasks st.s).length → SettleStep st k (X k) (X (k + 1))) := by
   intro out
   obtain ⟨h1, h2, h3, h4, m, hm, hall⟩ := settle_moves_frame st hN
-  refine ⟨h1, h2, h3, h4, m, hm, hall, fun ha hl j hj => ?_⟩
+  refine ⟨h1, h2, h3, h4, m, hm, hall, fun ha hl => ⟨fun j hj => ?_, settle_chain st hN ha hl⟩⟩
   obtain ⟨m', hm', hr⟩ := settle_rule st hN ha hl
   rw [hm] at hm'
   have := List.append_cancel_left hm'
