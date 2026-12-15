@@ -1952,6 +1952,149 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                   exact (passAttested_held hxl hb).1
                 · rw [hb] at hb'; exact Bool.noConfusion hb'
 
+/-! ## The ancestry read the rounds ask -/
+
+/-- doc.go lines 320-322, the ancestry read of `t`'s head: its Task, join Attempt, and the Position and Entry of its
+step's latest run. -/
+def readOf (s : State) (t : Task) : ReadInputs :=
+  { task := t.id, attempt := t.joinAttempt, position := t.«at», entry := (latestRunAt s.runs t.id t.«at»).1.entry }
+
+/-- doc.go lines 320-322 and 569-570: the ancestry read `t`'s attestation waits for is due where its needs are done,
+no read proves its own head yet (a joined head, its join current, the attesters' heads held, its own head covered),
+and its step has run. -/
+def ReadDue (s : State) (t : Task) : Prop :=
+  inputsDone s.tasks t = true ∧
+    ¬ (t.joinedHead ≠ "" ∧ joinedCurrent s.tasks t = true ∧ containsAttestationHeads s t = true ∧
+        ownHeadCovered t true = true) ∧
+    (latestRunAt s.runs t.id t.«at»).2 = true
+
+instance (s : State) (t : Task) : Decidable (ReadDue s t) := by unfold ReadDue; infer_instance
+
+/-- The effects `effs` ask `t`'s ancestry read. -/
+def AsksRead (s : State) (t : Task) (effs : List Effect) : Prop :=
+  ∃ f ∈ effs, f.kind = EffectReadInputs ∧ f.inputs = readOf s t
+
+theorem AsksRead.grow {s : State} {t : Task} {a b : Stepping} (h : AsksRead s t a.effects) (hg : Grows a b) :
+    AsksRead s t b.effects := by
+  obtain ⟨f, hf, h1, h2⟩ := h
+  obtain ⟨m, hm⟩ := hg
+  exact ⟨f, by rw [hm]; exact List.mem_append_left _ hf, h1, h2⟩
+
+theorem grows_queue (x : Stepping) (s : State) (T : Task) : Grows x (queueAttestationRead x s T) := by
+  unfold queueAttestationRead
+  dsimp only
+  repeat' split
+  all_goals first | exact Grows.refl _ | exact grows_emit _ _
+
+theorem queue_reads (x : Stepping) (s : State) (T : Task) (h : ReadDue s T) :
+    AsksRead s T (queueAttestationRead x s T).effects := by
+  obtain ⟨h1, h2, h3⟩ := h
+  have hc : (!inputsDone s.tasks T || T.joinedHead != "" && joinedCurrent s.tasks T && containsAttestationHeads s T &&
+      ownHeadCovered T true) = false := by
+    simp only [h1, Bool.not_true, Bool.false_or, Bool.and_eq_false_iff, bne_eq_false_iff_eq]
+    by_cases a : T.joinedHead = ""
+    · exact Or.inl (Or.inl (Or.inl a))
+    · cases b : joinedCurrent s.tasks T
+      · exact Or.inl (Or.inl (Or.inr rfl))
+      · cases c : containsAttestationHeads s T
+        · exact Or.inl (Or.inr rfl)
+        · cases d : ownHeadCovered T true
+          · exact Or.inr rfl
+          · exact absurd ⟨a, b, c, d⟩ h2
+  unfold queueAttestationRead
+  simp only [hc, Bool.false_eq_true, ↓reduceIte]
+  generalize hr : latestRunAt s.runs T.id T.«at» = p at h3
+  obtain ⟨run, ok⟩ := p
+  dsimp only at h3 ⊢
+  subst h3
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  have hread : ({ task := T.id, attempt := T.joinAttempt, position := T.«at», entry := run.entry } : ReadInputs) =
+      readOf s T := by unfold readOf; rw [hr]
+  split
+  · rename_i ha
+    obtain ⟨f, hf, hfk⟩ := List.any_eq_true.mp ha
+    simp only [Bool.and_eq_true, beq_iff_eq] at hfk
+    exact ⟨f, hf, hfk.1, hfk.2.trans hread⟩
+  · exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, hread⟩
+
+/-- The first round asks the ancestry read of each passed task whose read is due in the settle's input. -/
+theorem finishPass_reads (st : Stepping) :
+    ∀ k, k < st.s.tasks.length → (st.s.tasks.getD k default).state = TaskPassed →
+      ReadDue st.s (st.s.tasks.getD k default) →
+      AsksRead st.s (st.s.tasks.getD k default) (finishPass st).effects := by
+  let P := fun n (p : Stepping × Nat) => p.2 = n ∧
+    ∀ k, k < n → (st.s.tasks.getD k default).state = TaskPassed → ReadDue st.s (st.s.tasks.getD k default) →
+      AsksRead st.s (st.s.tasks.getD k default) p.1.effects
+  unfold finishPass
+  intro k hk
+  refine (forIn_pos (P := P) _ _ _ ⟨rfl, fun k hk => absurd hk (Nat.not_lt_zero _)⟩ ?_).2 k hk
+  rintro n hn ⟨x, i⟩ ⟨hi, hpre⟩
+  dsimp only at hi hpre ⊢
+  subst hi
+  split
+  · rename_i hnp
+    refine ⟨_, rfl, rfl, fun k hk hp hd => ?_⟩
+    by_cases hki : k = i
+    · subst hki; exact absurd hp (by simpa using hnp)
+    · exact hpre k (by omega) hp hd
+  · have hg := grows_queue x st.s (st.s.tasks.getD i default)
+    split
+    · refine ⟨_, rfl, rfl, fun k hk hp hd => ?_⟩
+      by_cases hki : k = i
+      · subst hki; exact queue_reads _ _ _ hd
+      · exact (hpre k (by omega) hp hd).grow hg
+    · refine ⟨_, rfl, rfl, fun k hk hp hd => ?_⟩
+      by_cases hki : k = i
+      · subst hki; exact queue_reads _ _ _ hd
+      · exact (hpre k (by omega) hp hd).grow hg
+
+theorem grows_rejoin (x : Stepping) (n : Nat) : Grows x (rejoinAttester x n) := by
+  unfold rejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Grows.refl _
+  · exact ((grows_mootOwed _ _ _).trans (grows_with_tasks _ _)).trans (grows_emit _ _)
+
+theorem settleBody_grows (settled : State) (t : Task) (x : Stepping) :
+    ∀ y, settleBody settled t x = ForInStep.yield y → Grows x y := by
+  intro y hy
+  unfold settleBody at hy
+  dsimp only [Id.run, pure, bind] at hy
+  repeat' split at hy
+  all_goals (injection hy with hy; subst hy)
+  all_goals first
+    | exact Grows.refl _
+    | exact grows_rejoin _ _
+    | (obtain ⟨m, hm, -⟩ := keeps_moveOn 0 x _ _ _ _; exact ⟨m, hm⟩)
+
+theorem grows_settleAt (st : Stepping) (j : Nat) : Grows (finishAttested st) (settleAt st j) := by
+  unfold settleAt
+  suffices ∀ (l : List Task) (x : Stepping), Grows (finishAttested st) x →
+      Grows (finishAttested st) (l.foldl (fun x t => settleStep (finishAttested st).s t x) x) from
+    this _ _ (Grows.refl _)
+  intro l
+  induction l with
+  | nil => intro x h; exact h
+  | cons t l ih => intro x h; exact ih _ (h.trans (settleBody_grows _ _ _ _ (settleBody_yield _ _ _)))
+
+theorem grows_finish (st : Stepping) : Grows (finishPass st) (finishAttested st) := by
+  unfold finishAttested finishRounds
+  dsimp only
+  split
+  · exact Grows.refl _
+  · exact grows_of_frame (finishRounds_frame _ _)
+
+/-- The settle asks the ancestry read of each passed task whose read is due in its input. -/
+theorem settle_reads (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
+    (hlin : st.s.lingers = false) :
+    ∀ j, j < st.s.tasks.length → (st.s.tasks.getD j default).state = TaskPassed →
+      ReadDue st.s (st.s.tasks.getD j default) →
+      AsksRead st.s (st.s.tasks.getD j default) (settleAttestations st).effects := by
+  intro j hj hp hd
+  have hL := settle_loop st hN ha hlin
+  rw [hL.2.2.2.2.1]
+  exact (finishPass_reads st j hj hp hd).grow ((grows_finish st).trans (grows_settleAt st _))
+
 /-- doc.go lines 651-660 for the task `T` at index `j` of the settle's input `st`, left as `outT` with `m` the effects
 added: made done where it passed and its attestation is complete; back at its first attesting place, running, its
 Pass and JoinAttempt raised and its join asked, where it implements nothing and its join is no longer current, passed
@@ -1964,8 +2107,9 @@ doc.go lines 562-569 read the gate on the issue at `T`'s move, after the moves t
 ends with its row's claim and record; where the gate is read and shut there, `T` still waits for attestation, not
 passed.
 
-The last clause is the making done read whole: the rounds of lines 651-652 repeated until a round makes none
-(`finishedTasks`), a task one of them makes done is that done task at the end.
+The fifth clause is the making done read whole: the rounds of lines 651-652 repeated until a round makes none
+(`finishedTasks`), a task one of them makes done is that done task at the end. The last is the ask of lines 320-322
+and 569-570: a passed task whose ancestry read is due has that read asked in the step.
 
 "A step's work stands" is doc.go:653's rule (`WorkStandsDoc`), which the copy follows since LEGION's `81211bb4`;
 `Witnesses/WorkStandsGap.lean` records the old guard. -/
@@ -1979,7 +2123,8 @@ def AttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop 
     EndsStep s T m ∧ MovedOn st j outT (st.effects ++ m)) ∧
   (MovesOn s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
     outT.wait = WaitAttestation ∧ outT.state ≠ TaskPassed) ∧
-  (((finishedTasks s).getD j default).state = TaskDone → outT = (finishedTasks s).getD j default)
+  (((finishedTasks s).getD j default).state = TaskDone → outT = (finishedTasks s).getD j default) ∧
+  (T.state = TaskPassed → ReadDue s T → AsksRead s T (st.effects ++ m))
 
 /-- The settle of the attestations as a chain of steppings: it starts from the input with the tasks the rounds of
 doc.go lines 651-652 leave (the rest kept but for told messages and effect ids), each task of that list, in order,
@@ -2004,7 +2149,8 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   have hlen : (finishAttested st).s.tasks.length = st.s.tasks.length :=
     length_of_ids (whole_finishAttested st).1.2.2.1
   obtain ⟨m, hm, -⟩ := hL.1.1.2.2.2
-  refine ⟨m, hm, fun j hj => ⟨fun hp hc => ?_, fun c hok => ?_, fun c hg => ?_, fun c g1 g2 => ?_, fun hd => ?_⟩⟩
+  refine ⟨m, hm, fun j hj => ⟨fun hp hc => ?_, fun c hok => ?_, fun c hg => ?_, fun c g1 g2 => ?_, fun hd => ?_,
+    fun hp hd => ?_⟩⟩
   · have hS := finishAttested_done st hj hp hc
     rw [hL.2.1 j (by rw [hS])]
     exact hS
@@ -2021,6 +2167,8 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   · exact ((hL.2.2.2.1 j (by rw [hlen]; exact hj)).2 c).2 g1 g2
   · rw [← finishAttested_tasks] at hd ⊢
     exact hL.2.1 j hd
+  · rw [← hm]
+    exact settle_reads st hN ha hlin j hj hp hd
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
