@@ -258,14 +258,18 @@ func (k sightEndingKind) start(ctx context.Context, stream liveStreamer, sub str
 // holds the hub's lock, so the move it brings next, HOME turned private and the access change
 // heard, stops at the hub's end of pipe, having installed the viewer; a second hub frame of pipe
 // comes in that window, as one the hub sent before the move took its lock would. Once the
-// subscription's end has queued behind its events, the writer is let go: the page's next frame is
-// that end, and once the hub's lock is let go, pipe's end, with nothing after them but the
-// marker's refusal.
+// subscription's end has queued behind its events, the writer is let go. Whichever queue its pick
+// takes first, both hub frames come before any stream frame: a stream frame picked while the hub's
+// queue holds one waits behind it (write's taken). So the page's next frame is the subscription's
+// end, and once the hub's lock is let go, pipe's end, with nothing after them but the marker's
+// refusal.
 //
-// Controls: the generation moving only after the hub's end (installing the viewer with no mark)
-// sends the first hub frame first; the hub's queue written with no stale check sends it too; a
-// frame stamped with the moving generation counted current (stale testing only gen below the
-// generation) sends the second; and the stream written with no stale check sends the three events.
+// Controls, each of which writes a frame ahead of the subscription's end, whatever the pick: the
+// generation moving only after the hub's end (takeSight installing the viewer with no mark) writes
+// the first hub frame; write's hub-queue case writing its frame with writeFrame, not through
+// writeAdmitted, writes it too; stale counting a frame stamped with the moving generation current
+// (gen >= the generation) writes the second; write's stream case writing its frame with writeFrame
+// writes an event; and writeAdmitted with no stale check writes the first hub frame.
 func TestNoFrameReadBeforeAMoveReachesThePage(t *testing.T) {
 	t.Parallel()
 	const queued = 3

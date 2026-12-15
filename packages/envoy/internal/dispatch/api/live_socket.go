@@ -736,81 +736,82 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			socket.close(gws.CloseTryAgainLater, "")
 			return
 		}
+		// Every frame from the queues goes out through the one write below (writeAdmitted), so none
+		// reaches the page by a path that skips the stale check.
+		var frame any
+		var gen uint64
 		if taken.from != nil && len(socket.queue) == 0 {
 			queued := taken
 			taken = liveStreamFrame{}
 			if queued.from.stopped.Load() {
 				continue // its subscription has stopped, and what replaced it may already have written
 			}
-			if !socket.writeAdmitted(queued.frame, queued.from.gen) {
-				return
-			}
-			continue
-		}
-		// While a frame waits on the hub's queue, the stream waits, and so does a frame taken from it.
-		stream := socket.stream
-		if len(socket.queue) > 0 || taken.from != nil {
-			stream = nil
-		}
-		if socket.beforePick != nil {
-			socket.beforePick(socket, stream != nil)
-		}
-		var frame any
-		var gen uint64
-		select {
-		case <-readerDone:
-			return
-		case <-socket.full:
-			continue
-		case <-socket.shut:
-			socket.close(socket.shutCode, socket.shutReason)
-			return
-		case <-aged:
-			socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
-			return
-		case <-lifetime:
-			socket.close(gws.CloseServiceRestart, "")
-			return
-		case <-ctx.Done():
-			if errors.Is(context.Cause(ctx), errCredentialExpired) {
-				socket.close(contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
-			} else {
-				socket.close(gws.ClosePolicyViolation, "")
-			}
-			return
-		case <-ticker.C():
-			ticker.Took()
-			signal(socket.recheck)
-			beat, err := socket.ping(pings)
-			if err != nil {
-				socket.endReads(0)
-				return
-			}
-			if !socket.writeFrame(beat) {
-				return
-			}
-			ticker.Next()
-			continue
-		case held := <-socket.queue:
-			frame, gen = held.frame, held.gen
-		case queued := <-stream:
-			if queued.taken != nil {
-				// A mark carries no frame: the stream is first in, first out, so every frame queued
-				// before it has gone out to the page or been passed over.
-				close(queued.taken)
-				continue
-			}
-			// The look above found the hub's queue empty, but a hub frame can arrive before the pick,
-			// and the pick then chooses between the two at random. One queued before this frame goes
-			// first, so this one waits until the hub's queue is empty.
-			if len(socket.queue) > 0 {
-				taken = queued
-				continue
-			}
-			if queued.from.stopped.Load() {
-				continue // its subscription has stopped, and what replaced it may already have written
-			}
 			frame, gen = queued.frame, queued.from.gen
+		} else {
+			// While a frame waits on the hub's queue, the stream waits, and so does a frame taken from
+			// it.
+			stream := socket.stream
+			if len(socket.queue) > 0 || taken.from != nil {
+				stream = nil
+			}
+			if socket.beforePick != nil {
+				socket.beforePick(socket, stream != nil)
+			}
+			select {
+			case <-readerDone:
+				return
+			case <-socket.full:
+				continue
+			case <-socket.shut:
+				socket.close(socket.shutCode, socket.shutReason)
+				return
+			case <-aged:
+				socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
+				return
+			case <-lifetime:
+				socket.close(gws.CloseServiceRestart, "")
+				return
+			case <-ctx.Done():
+				if errors.Is(context.Cause(ctx), errCredentialExpired) {
+					socket.close(contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
+				} else {
+					socket.close(gws.ClosePolicyViolation, "")
+				}
+				return
+			case <-ticker.C():
+				ticker.Took()
+				signal(socket.recheck)
+				beat, err := socket.ping(pings)
+				if err != nil {
+					socket.endReads(0)
+					return
+				}
+				if !socket.writeFrame(beat) {
+					return
+				}
+				ticker.Next()
+				continue
+			case held := <-socket.queue:
+				frame, gen = held.frame, held.gen
+			case queued := <-stream:
+				if queued.taken != nil {
+					// A mark carries no frame: the stream is first in, first out, so every frame queued
+					// before it has gone out to the page or been passed over.
+					close(queued.taken)
+					continue
+				}
+				// The look above found the hub's queue empty, but a hub frame can arrive before the
+				// pick, and the pick then chooses between the two at random. One queued before this
+				// frame goes first, so this one waits until the hub's queue is empty.
+				if len(socket.queue) > 0 {
+					taken = queued
+					continue
+				}
+				if queued.from.stopped.Load() {
+					continue // its subscription has stopped, and what replaced it may already have written
+				}
+				frame, gen = queued.frame, queued.from.gen
+			}
 		}
 		if !socket.writeAdmitted(frame, gen) {
 			return
