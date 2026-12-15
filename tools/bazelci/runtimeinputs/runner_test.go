@@ -4,9 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -171,6 +174,46 @@ var censusPrograms = []string{
 	"ps", "psql", "quint", "readelf", "realpath", "rmdir", "setpriv", "setsid", "shasum", "sleep",
 	"split", "ssh-keygen", "stat", "sudo", "tac", "tail", "taskset", "tee", "timeout", "tmux", "touch",
 	"tr", "true", "uniq", "unshare", "wc", "yq", "zsh",
+}
+
+// runner_tools.txt holds one program name to a line, each line ended by a newline. runner.go
+// splits it on any white space and setup-bazel's warm-up reads it a line at a time, dropping a last
+// line with no newline; only this format gives both the same names.
+func TestRunnerToolsListHoldsOneNameALine(t *testing.T) {
+	if err := oneNameALine(runnerToolsList); err != nil {
+		t.Errorf("runner_tools.txt: %v", err)
+	}
+	for _, planted := range []string{
+		"awk\nbase64 basename\n",
+		"awk\n# the shared wrappers\n",
+		"awk\n\nbash\n",
+		"awk\n bash\n",
+		"awk\nbash",
+		"awk\nawk\n",
+	} {
+		if oneNameALine(planted) == nil {
+			t.Errorf("%q passed", planted)
+		}
+	}
+}
+
+var programName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+
+func oneNameALine(list string) error {
+	if !strings.HasSuffix(list, "\n") {
+		return errors.New("the last line has no newline")
+	}
+	seen := map[string]bool{}
+	for i, line := range strings.Split(strings.TrimSuffix(list, "\n"), "\n") {
+		if !programName.MatchString(line) {
+			return fmt.Errorf("line %d, %q, is not one program name", i+1, line)
+		}
+		if seen[line] {
+			return fmt.Errorf("line %d, %q, repeats a name", i+1, line)
+		}
+		seen[line] = true
+	}
+	return nil
 }
 
 func sha256Hex(contents string) string {
