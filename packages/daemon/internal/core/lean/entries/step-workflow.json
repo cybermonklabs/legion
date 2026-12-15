@@ -1428,6 +1428,12 @@
       "refutes": "TestStepAgreesWithLean"
     },
     {
+      "id": "go-run-end-skips-second",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_run_end_skips_second",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
       "id": "go-started-waiter-kept",
       "kind": "go",
       "test": "TestStepAgreesWithLean_PlantedFault/go_started_waiter_kept",

@@ -3334,6 +3334,41 @@ func resentFlagDropped(s workflow.State, e workflow.Event) (workflow.State, []wo
 	return next, effects
 }
 
+// runEndSkipsSecond is the Go step with the run-end defect co-b2-core 1b1dd497 fixed: a settle before a
+// start ends only the first over run of the starting place, so the second keeps its run open.
+func runEndSkipsSecond(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	if e.Kind != workflow.EventSettleStart {
+		return next, effects
+	}
+	ends := 0
+	for i, f := range effects {
+		if f.Kind != workflow.EffectEndStep {
+			continue
+		}
+		if ends++; ends == 2 {
+			kept := s.OpenRuns[slices.IndexFunc(s.OpenRuns, func(o workflow.OpenRun) bool { return o.Claim == f.Step.Claim })]
+			next.OpenRuns = append(slices.Clone(next.OpenRuns), kept)
+			next.LastEffect--
+			return next, slices.Delete(slices.Clone(effects), i, i+1)
+		}
+	}
+	return next, effects
+}
+
+// gen0Start is LEGION's settle_gen0_test.go: task a at its one testing step, with two open runs of
+// that place of the issue's generation 0.
+func gen0Start() workflow.State {
+	return workflow.State{Issue: genIssue, Tree: genTree, Owner: genOwner,
+		Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning,
+			Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)}}}},
+		OpenRuns: []workflow.OpenRun{
+			{Task: "a", Place: 1, Role: workflow.Tester, Claim: "t"},
+			{Task: "a", Place: 1, Role: workflow.Tester, Claim: "u"},
+		},
+	}
+}
+
 func agentWaitSinceDropped(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 	next, effects := workflow.Step(s, e)
 	effects = slices.Clone(effects)
@@ -3414,6 +3449,10 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	if d, err := compareWithLean(leancopy.Copy, goWorkflow, recordedStart, recordedEvents, nil); err != nil || d != nil {
 		t.Fatalf("Go and the copy disagree on the planted Recorded fault's events before any fault: %v %v", d, err)
 	}
+	settleStart := []workflow.Event{workflow.NewSettleStart(300, "a", 1)}
+	if d, err := compareWithLean(leancopy.Copy, goWorkflow, gen0Start(), settleStart, nil); err != nil || d != nil {
+		t.Fatalf("Go and the copy disagree on the settle before a start before any fault: %v %v", d, err)
+	}
 	cases := stepCases()
 	resentCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "stale_entry_resent_without_open" })]
 	mergeCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "merged_pull_taken" })]
@@ -3444,6 +3483,8 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 			"effects[1].Owe.FromAgentWait"},
 		{"go_started_waiter_kept", leancopy.Copy, goCore{startedWaiterKept, workflow.Recorded}, agentWaitStart(), available, 0,
 			"State.AgentWaiters[0]"},
+		{"go_run_end_skips_second", leancopy.Copy, goCore{runEndSkipsSecond, workflow.Recorded}, gen0Start(), settleStart, 0,
+			"State.LastEffect"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
