@@ -56,6 +56,9 @@ on:
       LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
     inputs:
+      merge-bot-staging:
+        type: string
+        default: 'false'
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -134,16 +137,17 @@ jobs:
       # after this step neither of the two fetches a commit, and no pooled command of this job
       # fetches with a depth. It writes no output: each of the two still reads its own base, and
       # neither takes it from here.
-      # Its condition admits a merge group; the job itself skips a pull request.
+      # A staging dispatch takes the base from the changes job; the job itself skips a pull request.
       # The checkout keeps no credentials, so the fetch is anonymous.
       - name: Fetch the base commits the daemon API contract check and ShellCheck read
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || inputs.merge-bot-staging == 'true' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || steps.base.outputs.sha }}
+          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
         run: |
           shas=()
           if [[ -n $BASE ]]; then shas+=("$BASE"); fi
-          if [[ $GITHUB_EVENT_NAME != merge_group ]]; then
+          if [[ $GITHUB_EVENT_NAME != merge_group && $MERGE_BOT_STAGING != true ]]; then
             commit=$(git cat-file commit HEAD)
             parents=()
             while IFS= read -r line && [[ -n $line ]]; do
@@ -179,10 +183,8 @@ jobs:
       # multi-line script is the body of a shell function, pooled_<entry>, which the step exports
       # and queues under `bash -e`, as GitHub runs a step's own script: nothing of it expands before
       # the pool runs it, and actionlint's ShellCheck reads it as code.
-      # Only on a merge group, the one event this job runs on that has a base to compare with
-      # (the job skips a pull request): this job also runs on the bypass check's dispatched run at
-      # main's tip, where the change has already merged. The condition reads the event and the
-      # changes job's pull_request output, never its selection.
+      # A staging dispatch checks the same range as the merge group, using the base resolved by
+      # the changes job from migration-base.
       # The fetch step above brings the base each half compares with, one commit deep and without
       # blobs, and the contract check reads a base file's blob, where a rule needs it, through
       # git's lazy fetch of that partial clone, which passes no depth. On a merge group each half
@@ -202,7 +204,7 @@ jobs:
       # --norc and no -x make each file's result depend on that file alone, so a change to one file
       # cannot add an error to another.
       - name: "Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number; then every shell file the change adds or edits with ShellCheck at error severity"
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || inputs.merge-bot-staging == 'true' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
         env:
           JOB_STATUS: ${{ job.status }}
           BASE: ${{ github.event.pull_request.base.sha || github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || steps.base.outputs.sha }}

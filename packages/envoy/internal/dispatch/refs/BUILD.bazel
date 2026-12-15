@@ -29,6 +29,7 @@ go_library(
         "item_blocks.go",
         "pending.go",
         "prefix.go",
+        "pull_request_lock.go",
         "question_blocks_cache.go",
         "question_map.go",
         "reasoning_nodes.go",

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "doc.go",
         "index.go",
+        "listing.go",
         "state.go",
         "sweep.go",
     ],
@@ -31,7 +32,10 @@ go_test(
         "callers_loss_recovery_test.go",
         "export_test.go",
         "filtered_scan_stop_test.go",
+        "hook_test.go",
         "index_test.go",
+        "listing_resume_test.go",
+        "listing_window_test.go",
         "main_test.go",
         "parallel_rule_test.go",
         "sweep_backoff_test.go",

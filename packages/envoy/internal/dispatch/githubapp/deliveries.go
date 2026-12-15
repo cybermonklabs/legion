@@ -13,8 +13,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/go-github/v93/github"
-
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 )
@@ -34,52 +32,93 @@ type Delivery struct {
 	RepositoryID int64  `json:"repository_id"`
 }
 
-// Deliveries lists every attempt the App webhook made at or after since, newest first, whatever
-// its status: GitHub's own redelivery script needs them all, since a GUID with an OK attempt is
+// DeliveryPage is one page of the App webhook's attempts, newest first, and the link of the page
+// after it, empty at the last page.
+type DeliveryPage struct {
+	Attempts []Delivery
+	Next     string
+}
+
+// deliveriesPath is the App webhook's listing, under the client's API base.
+const deliveriesPath = "/app/hook/deliveries"
+
+// deliveriesPerPage is GitHub's largest page of the listing.
+const deliveriesPerPage = 100
+
+// ErrPageLink is a page link DeliveryPage does not follow: one it cannot parse, one that names
+// anything but the deliveries listing at the client's own API origin, or one that names no cursor.
+var ErrPageLink = errors.New("not a link to this API's webhook delivery listing")
+
+// DeliveryPage reads one page of up to 100 attempts the App webhook made, newest first, whatever
+// their status: GitHub's own redelivery script needs them all, since a GUID with an OK attempt is
 // delivered whatever its failures, and GitHub's status=failure filter takes only status codes from
-// 400 to 599, which leaves out an attempt that got no HTTP answer. It follows the Link header's
-// cursor from page to page and stops at the first attempt older than since. GitHub keeps three
-// days of attempts; nothing older is listed whatever since says. A rate-limited answer is a
-// *RateLimitError. before, when set, runs ahead of each page's request, and its error ends the
-// listing: the sweep uses it to check a shared rate limit before every request.
-func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() error) ([]Delivery, error) {
+// 400 to 599, which leaves out an attempt that got no HTTP answer. It reads the first page when
+// link is empty, and otherwise the page at the cursor link names, as an earlier page's Next gave
+// it. A caller may have kept the link since, and the page is read with the App's JWT, so a link
+// that names anything but the deliveries listing at the client's API origin, or names no cursor, is
+// refused as ErrPageLink before any request. The request is never the link itself: it is the
+// listing's own path with the link's cursor, as every listing reads the page a Link names. Next is
+// that request for the cursor of the next page GitHub's Link names. GitHub keeps three days of
+// attempts. A rate-limited answer is a *RateLimitError, and any other answer but 200 a
+// *StatusError, so a caller tells GitHub's refusal of a link from a failure of the network.
+func (c *Client) DeliveryPage(ctx context.Context, link string) (DeliveryPage, error) {
 	if c == nil {
-		return nil, ErrNoAppKey
+		return DeliveryPage{}, ErrNoAppKey
 	}
-	var listed []Delivery
-	err := c.walkPages("/app/hook/deliveries", pageWalk{perPage: 100, cursor: true}, func(target string, _ int) (*github.Response, bool, error) {
-		if before != nil {
-			if err := before(); err != nil {
-				return nil, false, err
-			}
-		}
-		jwt, err := c.appJWT()
-		if err != nil {
-			return nil, false, err
-		}
-		body, status, _, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: c.appScope}, nil)
-		if err != nil {
-			return nil, false, err
-		}
-		if status != http.StatusOK {
-			return nil, false, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
-		}
-		var page []Delivery
-		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, false, fmt.Errorf("decode webhook deliveries: %w", ShownErr(err))
-		}
-		for _, delivery := range page {
-			if delivery.DeliveredAt.Before(since) {
-				return response, true, nil
-			}
-			listed = append(listed, delivery)
-		}
-		return response, false, nil
-	})
+	target, q, err := c.pageTarget(deliveriesPath, deliveriesPerPage)
 	if err != nil {
-		return nil, err
+		return DeliveryPage{}, err
 	}
-	return listed, nil
+	if link != "" {
+		cursor, err := c.deliveriesCursor(link)
+		if err != nil {
+			return DeliveryPage{}, err
+		}
+		q.Set("cursor", cursor)
+	}
+	target.RawQuery = q.Encode()
+	jwt, err := c.appJWT()
+	if err != nil {
+		return DeliveryPage{}, err
+	}
+	body, status, _, response, err := c.readListPage(ctx, jwt, target.String(), restOptions{scope: c.appScope}, nil)
+	if err != nil {
+		return DeliveryPage{}, err
+	}
+	if status != http.StatusOK {
+		return DeliveryPage{}, fmt.Errorf("GET %s: %w", ShownBody(target.String()), &StatusError{Status: status, Body: string(body)})
+	}
+	var page DeliveryPage
+	next, err := c.checkPageRelation(response.Header, "next")
+	if err != nil {
+		return DeliveryPage{}, err
+	}
+	if next {
+		if response.Cursor == "" {
+			return DeliveryPage{}, errors.New("the next page link names no cursor")
+		}
+		q.Set("cursor", response.Cursor)
+		target.RawQuery = q.Encode()
+		page.Next = target.String()
+	}
+	if err := json.Unmarshal(body, &page.Attempts); err != nil {
+		return DeliveryPage{}, fmt.Errorf("decode webhook deliveries: %w", ShownErr(err))
+	}
+	return page, nil
+}
+
+// deliveriesCursor is the cursor link names, refused as ErrPageLink naming the link unless the
+// link names the deliveries listing at the client's API origin and base path, and a cursor.
+func (c *Client) deliveriesCursor(link string) (string, error) {
+	parsed, err := url.Parse(link)
+	if err != nil || !c.isAPIOrigin(parsed) || parsed.Path != strings.TrimSuffix(c.apiOrigin.Path, "/")+deliveriesPath {
+		return "", fmt.Errorf("%w: %q", ErrPageLink, ShownBody(link))
+	}
+	cursor := parsed.Query().Get("cursor")
+	if cursor == "" {
+		return "", fmt.Errorf("%w: %q names no cursor", ErrPageLink, ShownBody(link))
+	}
+	return cursor, nil
 }
 
 // ErrNoDelivery is GitHub's 404 for a redelivery request: it no longer has the delivery (GitHub

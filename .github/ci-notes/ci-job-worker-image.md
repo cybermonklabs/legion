@@ -10,12 +10,11 @@ A value's own arithmetic stays beside the value.
 
 The job calls worker-image.yaml, which builds packages/daemon/docker/worker.Dockerfile.
 The Dockerfile's last step runs `legion probe-image` on the image it built, so a build that ends is a probed image.
-Its `if:` is `(github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule') && needs.changes.outputs.worker_image == 'true'`.
-It runs on the first attempt of a selected merge group and on every selected daily full-run attempt on `main`.
+It runs on the first attempt of a selected merge group, a selected merge-bot staging dispatch, and every selected daily full-run attempt on `main`.
 It needs `changes` alone, and no job but `ci-ok` needs it, so the build runs beside the suites and adds nothing to a group's wait but its own time.
-The `worker_image` output reports the configured population for `//packages/daemon:worker_image` and `//.github/ci/jobs:worker-image_steps`; merge groups and schedules request the full eligible population.
-The daily run selects every eligible configured unit, so it also runs the steps "Set up Bazel" and "Build the image target with Bazel".
-Both CI calls pass `publish: false`: they build and probe, push and attest nothing, and leave the image outputs empty.
+The `worker_image` output reports the configured population for `//packages/daemon:worker_image` and `//.github/ci/jobs:worker-image_steps`; merge groups, staging dispatches and schedules request the full eligible population.
+Each selects the image target, so the steps "Set up Bazel" and "Build the image target with Bazel" also run.
+Each CI call passes `publish: false`: it builds and probes, pushes and attests nothing, and leaves the image outputs empty.
 The daily run can save the Actions layer cache because it runs on `refs/heads/main`; that saves build layers, not a published image.
 
 The final probe runs the image's own `legion`, both Oh My Pi plugins and the Claude lane.
@@ -370,7 +369,7 @@ The Envoy listener measured 136.8 MB a run with `mode=min` against 1.6 GB with `
 `.github/ci/configurations.json` declares `worker-image/worker-image`, whose targets are the image target `//packages/daemon:worker_image` and the job's step files `//.github/ci/jobs:worker-image_steps`.
 The changes job sets the `worker_image` output from that configured population ([its section](#why-the-job-runs-on-merge-groups-and-the-daily-full-run)).
 The image target runs the same build as the build step (the context, the Dockerfile, the platform, the four build arguments) with no output, and its data hold every file the build copies, so the change that reached it is the one the build step built.
-The steps "Set up Bazel" and "Build the image target with Bazel" run only where the changes job's `bazel_units` output lists that unit, which `ci.yaml`'s merge-group and daily calls pass in `ci-ok-changes`; `release.yaml`'s calls and a dispatch run no Bazel.
+The steps "Set up Bazel" and "Build the image target with Bazel" run only where the changes job's `bazel_units` output lists that unit, which `ci.yaml` passes in `ci-ok-changes`; `release.yaml`'s calls run no Bazel.
 They run after the build step, on the job's builder (`--test_env=HOME`, where setup-buildx-action left it), so the target reads that build's cache, and the unit hands it the build arguments the build step computed (`--test_env`).
 The build step stays the image's build: its provenance, metadata and cache settings guard what a release pins.
 

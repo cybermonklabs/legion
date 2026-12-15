@@ -136,6 +136,19 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 				return c.ListWorkflowRunArtifacts(ctx, "acme", "widgets", 7, "", 100, nil, decode)
 			})
 		}},
+		{"repository artifacts", repoPath + "/actions/artifacts", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
+			return countActionsItems(func(decode ActionsPageDecode) error {
+				return c.ListRepositoryArtifacts(ctx, "acme", "widgets", "main-record", 100, nil, decode)
+			})
+		}},
+		{"CheckRunsAt", commitPath + "/check-runs", `{"total_count":2,"check_runs":[{"id":1,"name":"ci-ok","head_sha":"c0ffee"}]}`, `{"total_count":2,"check_runs":[{"id":2,"name":"ci-ok","head_sha":"c0ffee"}]}`, func(c *Client) (int, error) {
+			runs, err := c.CheckRunsAt(ctx, "test-installation-token", "acme", "widgets", "c0ffee", "ci-ok")
+			return len(runs), err
+		}},
+		{"CheckRunAnnotationMessages", repoPath + "/check-runs/7/annotations", `[{"message":"one"}]`, `[{"message":"two"}]`, func(c *Client) (int, error) {
+			messages, err := c.CheckRunAnnotationMessages(ctx, "test-installation-token", "acme", "widgets", 7)
+			return len(messages), err
+		}},
 		{"pull request commits", repoPath + "/pulls/7/commits", `[{"commit":{"message":"one"}}]`, `[{"commit":{"message":"two"}}]`, func(c *Client) (int, error) {
 			items, _, err := c.PullRequestCommitMessages(ctx, "acme", "widgets", 7, 5, 16<<20, func() (string, error) { return "token", nil }, nil)
 			return len(items), err
@@ -145,8 +158,12 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			return len(result.Required), err
 		}},
 		{"webhook deliveries", "/app/hook/deliveries", fmt.Sprintf(`[{"id":1,"delivered_at":%q}]`, now.Format(time.RFC3339)), fmt.Sprintf(`[{"id":2,"delivered_at":%q}]`, now.Format(time.RFC3339)), func(c *Client) (int, error) {
-			items, err := c.Deliveries(ctx, now.Add(-time.Hour), nil)
-			return len(items), err
+			first, err := c.DeliveryPage(ctx, "")
+			if err != nil {
+				return len(first.Attempts), err
+			}
+			second, err := c.DeliveryPage(ctx, first.Next)
+			return len(first.Attempts) + len(second.Attempts), err
 		}},
 		{"ListIssueCommentsSince", repoPath + "/issues/7/comments", `[{"id":1,"body":"one"}]`, `[{"id":2,"body":"two"}]`, func(c *Client) (int, error) {
 			items, err := c.ListIssueCommentsSince(ctx, "test-installation-token", "acme", "widgets", 7, now)
@@ -287,9 +304,9 @@ func TestALinkWhosePageGoGitHubCannotReadFailsTheListing(t *testing.T) {
 		{name: "a next link in a second Link header", path: comments, refusal: "the next page link names no page number",
 			first: []string{`<{origin}` + comments + `?page=9>; rel="last"`, `<{origin}` + comments + `?page=2>; rel="next"`}, body: `[{"id":1}]`, list: listComments},
 		{name: "a delivery next link with no cursor", path: deliveries, refusal: "the next page link names no cursor",
-			first: []string{`<{origin}` + deliveries + `?page=2>; rel="next"`}, body: fmt.Sprintf(`[{"id":1,"delivered_at":%q}]`, now.Format(time.RFC3339)),
+			first: []string{`<{origin}` + deliveries + `?page=2>; rel="next"`}, body: `[{"id":1}]`,
 			list: func(c *Client) error {
-				_, err := c.Deliveries(ctx, now.Add(-time.Hour), nil)
+				_, err := c.DeliveryPage(ctx, "")
 				return err
 			}},
 		{name: "a last page that is no number", path: events, refusal: "the last page link names no page number",

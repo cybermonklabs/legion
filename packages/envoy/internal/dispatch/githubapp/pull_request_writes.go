@@ -109,11 +109,15 @@ func (c *Client) ClosePullRequest(ctx context.Context, token, owner, repo string
 }
 
 // writeRepositoryJSON sends payload as JSON to path with method under the token's installation
-// scope. It returns the body for the expected status and an error otherwise.
+// scope, and no body where payload is nil. It returns the body for the expected status and an
+// error otherwise.
 func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("encode %s %s: %w", method, path, err)
+	var encoded []byte
+	if payload != nil {
+		var err error
+		if encoded, err = json.Marshal(payload); err != nil {
+			return nil, fmt.Errorf("encode %s %s: %w", method, path, err)
+		}
 	}
 	target := c.base + path
 	body, status, _, _, err := c.readRESTResponse(ctx, method, target, token,

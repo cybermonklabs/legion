@@ -477,7 +477,7 @@ jobs:
     steps:
       - run: echo changes
   private-names:
-    name: \${{ $2 && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    name: \${{ $2 && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || ${4:-}'private-names (not run)' }}
     if: $3
     runs-on: ubuntu-latest
     steps:
@@ -520,6 +520,17 @@ for drift in widened merge-group-only; do
     "$(has_text "$out" ".github/workflows/ci.yaml: job 'private-names' is named private-names, a check main's ruleset requires, where \`$merge_group_if\` holds, and private-names (schedule) where \`github.event_name == 'schedule'\` holds, and runs where \`$drift_if\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$merge_group_job_if\`")"
   check "refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 done
+
+echo "case: staging has a separate name without exposing a skipped required check"
+root=$(fixture merge-group-check-staging)
+staging_if="github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true'"
+merge_group_file "$root" "$merge_group_if" "$merge_group_job_if || ($staging_if)" "$staging_if && 'private-names (dispatch)' || "
+run_check "$root"
+check "the staging arm passes" "$(is "$status" 0)"
+root=$(fixture merge-group-check-staging-skipped)
+merge_group_file "$root" "$merge_group_if" "$merge_group_job_if" "$staging_if && 'private-names (dispatch)' || "
+run_check "$root"
+check "a skipped staging arm is refused" "$(is "$status" 1)"
 
 echo "case: a job of another workflow that can carry the private-names name"
 posting_file() {

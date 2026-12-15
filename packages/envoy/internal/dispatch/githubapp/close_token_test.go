@@ -80,7 +80,8 @@ func closeMintGitHub(t *testing.T, granted map[string]string, response map[strin
 			}
 			fmt.Fprint(w, `{"id":5,"status":"in_progress"}`)
 		case "GET /repos/acme/web/actions/workflows/ci.yaml/runs", "GET /repos/acme/web/actions/runs/5/jobs",
-			"GET /repos/acme/web/actions/runs/5/attempts/1/jobs", "GET /repos/acme/web/actions/runs/5/artifacts":
+			"GET /repos/acme/web/actions/runs/5/attempts/1/jobs", "GET /repos/acme/web/actions/runs/5/artifacts",
+			"GET /repos/acme/web/actions/artifacts":
 			if r.Header.Get("Authorization") != "Bearer "+closeTestReadToken {
 				t.Error("an Actions listing did not use the read token")
 			}
@@ -202,7 +203,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	nonMinters := map[string]bool{
 		"AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
 		"BranchRuleChecks": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
-		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "Deliveries": true, "DeliveryPermissions": true,
+		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "DeliveryPage": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "GraphQL": true, "HasCommit": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
@@ -210,6 +211,8 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"PullRequestCommitMessages": true, "ScanCommitCheckRuns": true,
 		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
+		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "DispatchWorkflow": true, "MergeBase": true,
+		"DispatchStagingWorkflow": true, "CancelWorkflowRun": true, "CheckRunAnnotationMessages": true,
 	}
 	noActionsItems := func([]byte) (int, int, error) { return 0, 0, nil }
 	minting := []struct {
@@ -237,8 +240,16 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			_, _, err := c.RepositoryChecksToken(ctx, "acme", "web")
 			return err
 		}},
+		{"RepositoryActionsWriteToken", "actions", "write", func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryActionsWriteToken(ctx, "acme", "web")
+			return err
+		}},
 		{"RepositoryContentsToken", "contents", "read", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryContentsToken(ctx, "acme", "web")
+			return err
+		}},
+		{"RepositoryContentsWriteToken", "contents", "write", func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryContentsWriteToken(ctx, "acme", "web")
 			return err
 		}},
 		{"CheckSource", "", "", func(ctx context.Context, c *Client) error {
@@ -264,6 +275,9 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"ListWorkflowRunArtifacts", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunArtifacts(ctx, "acme", "web", 5, "", 100, nil, noActionsItems)
+		}},
+		{"ListRepositoryArtifacts", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListRepositoryArtifacts(ctx, "acme", "web", "main-record", 100, nil, noActionsItems)
 		}},
 		{"ListPullRequestFiles", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 1, nil, func([]byte) error { return nil })

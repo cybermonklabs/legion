@@ -24,6 +24,98 @@ func ListMergeGroupRuns(ctx context.Context, waits pageClock, client *githubapp.
 	})
 }
 
+// ListStagingRuns lists ci.yaml push runs at the exact staging commit.
+func ListStagingRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
+	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
+		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", "push", headSHA, pageRetry(waits), decode)
+	})
+}
+
+// MainRecordArtifact adds the publication time needed to bound a record's cutoff.
+type MainRecordArtifact struct {
+	FetchedArtifact
+	CreatedAt time.Time
+}
+
+// ListMainRecordArtifacts keeps failed, incomplete and expired publications in
+// the census; the consumer must compare their cutoffs before deciding permission.
+func ListMainRecordArtifacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string) ([]MainRecordArtifact, error) {
+	return readActionsItems(decodeMainRecordArtifactsPage, func(decode githubapp.ActionsPageDecode) error {
+		return client.ListRepositoryArtifacts(ctx, owner, repo, "main-record", artifactsPageSize, pageRetry(waits), decode)
+	})
+}
+
+// decodeMainRecordArtifactsPage decodes one page of a repository's artifacts listing: its
+// artifacts with their publication times, and how many the listing has in all.
+func decodeMainRecordArtifactsPage(body []byte) ([]MainRecordArtifact, int, error) {
+	var payload struct {
+		Total     int `json:"total_count"`
+		Artifacts []struct {
+			ID        int64     `json:"id"`
+			Name      string    `json:"name"`
+			Size      int64     `json:"size_in_bytes"`
+			Digest    string    `json:"digest"`
+			Expired   bool      `json:"expired"`
+			CreatedAt time.Time `json:"created_at"`
+			Run       struct {
+				ID int64 `json:"id"`
+			} `json:"workflow_run"`
+		} `json:"artifacts"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, 0, err
+	}
+	artifacts := make([]MainRecordArtifact, len(payload.Artifacts))
+	for i, a := range payload.Artifacts {
+		artifacts[i] = MainRecordArtifact{FetchedArtifact: FetchedArtifact{ID: a.ID, Name: a.Name, SizeInBytes: a.Size, Digest: a.Digest, Expired: a.Expired, RunID: a.Run.ID}, CreatedAt: a.CreatedAt}
+	}
+	return artifacts, payload.Total, nil
+}
+
+// RecordProducer binds a publication to the code its workflow actually ran.
+type RecordProducer struct {
+	ID                                           int64
+	Workflow, Branch, HeadRepository, Conclusion string
+}
+
+func FetchRecordProducer(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, run int64) (RecordProducer, error) {
+	token, err := client.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		return RecordProducer{}, err
+	}
+	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d", url.PathEscape(owner), url.PathEscape(repo), run)
+	body, status, header, err := readGitHubPage(ctx, waits, client, token, path)
+	if err != nil {
+		return RecordProducer{}, err
+	}
+	if err := checkActionsAnswer(status, header, body, ErrRunNotFound); err != nil {
+		return RecordProducer{}, err
+	}
+	var payload struct {
+		ID             int64  `json:"id"`
+		Path           string `json:"path"`
+		Branch         string `json:"head_branch"`
+		Conclusion     string `json:"conclusion"`
+		HeadRepository struct {
+			FullName string `json:"full_name"`
+		} `json:"head_repository"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return RecordProducer{}, err
+	}
+	if payload.ID != run {
+		return RecordProducer{}, fmt.Errorf("record producer answered another run")
+	}
+	return RecordProducer{ID: payload.ID, Workflow: payload.Path, Branch: payload.Branch, HeadRepository: payload.HeadRepository.FullName, Conclusion: payload.Conclusion}, nil
+}
+
+// ListDispatchRunsAt lists ci.yaml workflow dispatches at the exact commit.
+func ListDispatchRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
+	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
+		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", "workflow_dispatch", headSHA, pageRetry(waits), decode)
+	})
+}
+
 // FetchMergeGroupAttempt reads one historical attempt using the same decoding
 // and response checks as FetchWorkflowRun.
 func FetchMergeGroupAttempt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, run int64, attempt int) (FetchedRun, error) {
@@ -69,6 +161,7 @@ func decodeWorkflowRunsPage(body []byte) ([]FetchedRun, int, error) {
 type PullRequestEnd struct {
 	Head         string
 	Merged       bool
+	Closed       bool
 	MergedAt     *time.Time
 	ChangedFiles int
 }
@@ -85,7 +178,7 @@ func FetchPullRequestEnd(ctx context.Context, waits pageClock, client *githubapp
 	if err != nil {
 		return PullRequestEnd{}, err
 	}
-	return PullRequestEnd{Head: payload.Head.SHA, Merged: payload.Merged || payload.MergedAt != nil, MergedAt: payload.MergedAt,
+	return PullRequestEnd{Head: payload.Head.SHA, Merged: payload.Merged || payload.MergedAt != nil, Closed: payload.State == "closed", MergedAt: payload.MergedAt,
 		ChangedFiles: payload.ChangedFiles}, nil
 }
 

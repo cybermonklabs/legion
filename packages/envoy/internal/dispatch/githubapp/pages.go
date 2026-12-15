@@ -23,7 +23,6 @@ type PageRetry func(context.Context, func(context.Context) ([]byte, int, http.He
 type pageWalk struct {
 	perPage, maxPages int
 	capped            error
-	cursor            bool
 	consecutive       bool // Cancellation refuses a next link that skips or repeats a page.
 }
 
@@ -38,7 +37,7 @@ func (c *Client) pageTarget(path string, perPage int) (*url.URL, url.Values, err
 }
 
 // walkPages keeps the original request path and filters. GitHub's Link may use a
-// repository number instead of its name; only the SDK's page number or cursor is needed.
+// repository number instead of its name; only the SDK's page number is needed.
 // A zero cap is unlimited; a nil capped error takes the pages read up to the cap.
 // A callback may stop without an SDK response when it handles a terminal status itself.
 func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*github.Response, bool, error)) error {
@@ -46,9 +45,7 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 	if err != nil {
 		return err
 	}
-	if !walk.cursor {
-		q.Set("page", "1")
-	}
+	q.Set("page", "1")
 	for count := 1; ; count++ {
 		target.RawQuery = q.Encode()
 		response, stop, err := read(target.String(), count)
@@ -73,17 +70,10 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 				return fmt.Errorf("the Link after page %d names page %d", count, response.NextPage)
 			}
 		}
-		if walk.cursor {
-			if response.Cursor == "" {
-				return errors.New("the next page link names no cursor")
-			}
-			q.Set("cursor", response.Cursor)
-		} else {
-			if response.NextPage == 0 {
-				return errors.New("the next page link names no page number")
-			}
-			q.Set("page", strconv.Itoa(response.NextPage))
+		if response.NextPage == 0 {
+			return errors.New("the next page link names no page number")
 		}
+		q.Set("page", strconv.Itoa(response.NextPage))
 		if walk.maxPages > 0 && count == walk.maxPages {
 			return walk.capped
 		}
@@ -292,6 +282,15 @@ func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo strin
 		path += "?name=" + url.QueryEscape(name)
 		what += fmt.Sprintf(" named %q", name)
 	}
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, retry, decode)
+	return err
+}
+
+// ListRepositoryArtifacts lists the artifacts of owner/repo named name, of every run, and
+// requires a whole listing.
+func (c *Client) ListRepositoryArtifacts(ctx context.Context, owner, repo, name string, perPage int, retry PageRetry, decode ActionsPageDecode) error {
+	path := RepoPath(owner, repo) + "/actions/artifacts?name=" + url.QueryEscape(name)
+	what := fmt.Sprintf("artifacts of %s/%s named %q", owner, repo, name)
 	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, retry, decode)
 	return err
 }

@@ -281,6 +281,16 @@ const tablesIfPresent = [
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
+  // Staging state is optional for older schemas; list dependent rows before stagings.
+  "merge_bot_staging_prefixes",
+  "merge_bot_staging_pushes",
+  "merge_bot_staging_cancels",
+  "merge_bot_staging_left",
+  "merge_bot_tells",
+  "merge_bot_staging_claims",
+  "merge_bot_tree_claims",
+  "merge_bot_tree_checks",
+  "merge_bot_stagings",
 ];
 
 // `tables`, `rowLocked` and `kept` also cover older server builds. A version in
