@@ -3,6 +3,7 @@ package claudebridge
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,9 +42,10 @@ const (
 // one assistant line of n tool calls, for which the bridge queues n frames for the shim at once;
 // splitresult:<gate> writes the result result:self:1 writes in two writes, as Claude Code's line
 // reaches a pipe the bridge has stopped reading: its first half, recording "half a result", and the
-// rest with its newline once the test releases gate; and once plays the rest of the script the
-// first time Claude Code reads msg, and a plain turn of msg each later time, as a frame the bridge
-// hands over again runs.
+// rest with its newline once the test releases gate; and once[:<steps>] plays the rest of the
+// script the first time Claude Code reads msg's message, and each later time steps, ";" between
+// them, or else a plain turn of msg, as a frame the bridge hands over again under a row id of its
+// own runs.
 func playCancelScript(spec string, msg fakeClaudeInput, emit func(any), released func(string), read func() (fakeClaudeInput, error)) bool {
 	held := ""
 	answer := func(id string, cancelled bool) {
@@ -57,9 +59,13 @@ func playCancelScript(spec string, msg fakeClaudeInput, emit func(any), released
 		name, arg, _ := strings.Cut(step, ":")
 		switch name {
 		case "once":
-			played := "played " + msg.UUID
+			played := fmt.Sprintf("played %x", sha256.Sum256(msg.Message))
 			if raw, err := os.ReadFile(os.Getenv("FAKE_CLAUDE_RECORD")); err == nil && strings.Contains(string(raw), played) {
-				return playScript("queued,started,init,echo,assistant,result:self:1,completed", msg, emit, released, read)
+				again := "queued,started,init,echo,assistant,result:self:1,completed"
+				if arg != "" {
+					again = strings.ReplaceAll(arg, ";", ",")
+				}
+				return playScript(again, msg, emit, released, read)
 			}
 			if fakeRecord(played) != nil {
 				return false
@@ -1723,66 +1729,219 @@ func TestAStopsCardIntentDecidesNothingDuringItsWait(t *testing.T) {
 	}
 }
 
-// A person's Send F the bridge handed over, which Claude Code holds queued behind a turn of its
-// own: the stop cancels F and Claude Code drops it unrun, but the turn has no result by the stop's
-// bound. Claude Code may drop F before the bound, answering the cancel true; after it, answering a
-// held cancel true late; or after it, at F's dispatch, reporting F cancelled with no started state
-// though it answered the cancel false, before or after its turn's result, as Claude Code drops a
-// line it dequeues for the next turn. Either way the stop did not take, so F goes back to the queue
-// and, once the turn ends, is handed over again, before G, which came after it: each runs once
-// more in that order, and nothing withdraws F. A restart after F's second handover decides F by
-// that handover, withdrawing nothing. A head that withdraws F late leaves it unrun; one that holds
-// nothing while F's released record is pending hands G over first where F is dropped after the
-// turn's result.
+// rehanded is a person's Send of the current claude-envoy, whose line is marked rehand_uuid: the
+// plugin can take it handed over again under a row id of the bridge's own.
+func rehanded(id, uuid, content string) map[string]any {
+	line := marked(id, uuid, content)
+	line["rehand_uuid"] = true
+	return line
+}
+
+// rehandReceipts opens the receipts connection the current claude-envoy opens, whose opening line
+// lists the transcript_unread and rehand lines it reads.
+func (r *rig) rehandReceipts(id string) *inboxClient {
+	r.t.Helper()
+	c := r.dialInbox()
+	c.writeLine(map[string]any{"kind": "receipts", "id": id, "reads": []string{codeTranscriptUnread, "rehand"}})
+	return c
+}
+
+// wireLine is a line the bridge writes the plugin, an answer or a receipts line, as the plugin
+// reads it.
+type wireLine struct {
+	Kind    string `json:"kind"`
+	ID      string `json:"id"`
+	UUID    string `json:"uuid"`
+	RowUUID string `json:"row_uuid"`
+	OK      bool   `json:"ok"`
+	Code    string `json:"code"`
+	Error   string `json:"error"`
+}
+
+// lineFor is c's next line, which must come within five seconds, a bound far past the milliseconds
+// the bridge takes, so a head that never writes it fails at once; what names it in that failure.
+func (c *inboxClient) lineFor(what string) wireLine {
+	c.t.Helper()
+	if err := c.conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		c.t.Fatal(err)
+	}
+	data, err := c.answers.ReadBytes('\n')
+	if err != nil {
+		c.t.Fatalf("no line within 5s for %s: %q, %v", what, data, err)
+	}
+	var line wireLine
+	if err := json.Unmarshal(data, &line); err != nil {
+		c.t.Fatalf("the bridge wrote %q for %s: %v", data, what, err)
+	}
+	return line
+}
+
+// rehandLine reads c's receipts lines, past every other one, until the rehand line of the Send id,
+// uuid, and answers the row id it names, which must be none of the Send's own.
+func (c *inboxClient) rehandLine(id, uuid string) string {
+	c.t.Helper()
+	for {
+		line := c.lineFor("the rehand line of " + id)
+		if line.Kind != "rehand" {
+			continue
+		}
+		if line.ID != id || line.UUID != uuid || line.RowUUID == "" || line.RowUUID == uuid {
+			c.t.Fatalf("the rehand line %+v, want one of %s/%s that names a row id of its own", line, id, uuid)
+		}
+		return line.RowUUID
+	}
+}
+
+// handedAgain reads the rehand line of the Send id, uuid, on receipts, holds that Claude Code read
+// nothing under the row id it names, and acknowledges it, as the plugin does once its turn file
+// holds that id. It answers the row id.
+func handedAgain(t *testing.T, r *rig, receipts *inboxClient, id, uuid string) string {
+	t.Helper()
+	row := receipts.rehandLine(id, uuid)
+	if n := r.writes(row); n != 0 {
+		t.Fatalf("Claude Code read %s under row %s %d times before the plugin acknowledged that row:\n%s", id, row, n, claudeRead(r.recorded()))
+	}
+	receipts.writeLine(map[string]string{"kind": "ack", "id": id, "uuid": uuid, "of": "rehand"})
+	return row
+}
+
+// takenUnder reads the answer to the Send id on inbox as the plugin takes a take under row: taken
+// naming row, or take_unrecorded and then its settled line naming row on receipts (settledUnder).
+func takenUnder(t *testing.T, r *rig, inbox, receipts *inboxClient, id, row string) {
+	t.Helper()
+	switch got := inbox.lineFor("the answer of " + id); {
+	case got.ID == id && got.OK && got.RowUUID == row:
+	case got.ID == id && !got.OK && got.Code == codeTakeUnrecorded:
+		settledUnder(t, r, receipts, id, row)
+	default:
+		t.Fatalf("%s got %+v, want taken naming row %s, or %s and then its settled line naming it; the bridge logged:\n%s", id, got, row, codeTakeUnrecorded, r.log)
+	}
+}
+
+// settledUnder reads receipts, past every other line, until the settled line of the Send id, which
+// must name row, and acknowledges it.
+func settledUnder(t *testing.T, r *rig, receipts *inboxClient, id, row string) {
+	t.Helper()
+	for {
+		line := receipts.lineFor("the settled line of " + id)
+		if line.Kind != JournalAckSettled || line.ID != id {
+			continue
+		}
+		if line.RowUUID != row {
+			t.Fatalf("the settled line of %s is %+v, want it to name row %s; the bridge logged:\n%s", id, line, row, r.log)
+		}
+		receipts.writeLine(map[string]string{"kind": "ack", "id": id, "uuid": line.UUID, "of": JournalAckSettled})
+		return
+	}
+}
+
+// ranOnceUnder fails t unless Claude Code's transcript holds one row of the Send uuid, under row, the
+// row id the bridge handed it over again under, and none under uuid itself.
+func ranOnceUnder(t *testing.T, r *rig, uuid, row string) {
+	t.Helper()
+	if own, again := ownRows(t, rigTranscript(r), uuid), ownRows(t, rigTranscript(r), row); own != 0 || again != 1 {
+		t.Fatalf("Claude Code's transcript holds %d rows of the Send under its own uuid and %d under row %s, want none and one", own, again, row)
+	}
+}
+
+// restoredFrom has the next bridge of r's session start from a restore of r's transcript as it is
+// now.
+func restoredFrom(t *testing.T, r *rig) func(*Config) {
+	t.Helper()
+	rows, err := os.ReadFile(rigTranscript(r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(cfg *Config) {
+		writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), string(rows))
+	}
+}
+
+// droppedAtCancel is the ways Claude Code drops F, a frame the bridge handed over that it holds
+// queued behind a turn of its own, at a stop's cancel, where the turn has no result by the stop's
+// bound: each script plays F's first read, and a plain turn of F each later read (once), and after
+// is the gates the test releases once the stop is answered.
+var droppedAtCancel = []struct {
+	name   string
+	script string
+	after  []string
+}{
+	{name: "cancelled before the bound", script: "cancelscript once,queued,init,line:F-queued,cancel:true,waitinterrupt,gate:no-result,aborted",
+		after: []string{"no-result"}},
+	{name: "cancelled after the bound", script: "cancelscript once,queued,init,line:F-queued,cancel:hold,waitinterrupt,gate:late-cancel,answercancel,gate:no-result,aborted",
+		after: []string{"late-cancel", "no-result"}},
+	{name: "cancel false, dropped unstarted after the bound", script: "cancelscript once,queued,init,line:F-queued,cancel:false,waitinterrupt,gate:late-cancel,cancelled,gate:no-result,aborted",
+		after: []string{"late-cancel", "no-result"}},
+	{name: "cancel false, dropped unstarted after the result", script: "cancelscript once,queued,init,line:F-queued,cancel:false,waitinterrupt,gate:no-result,aborted,cancelled",
+		after: []string{"no-result"}},
+}
+
+// stopGivesBack presses a stop of turn whose step has no result by its bound, as droppedAtCancel's
+// row script has F's turn end, and releases its gates once the stop is answered not_taken.
+func stopGivesBack(t *testing.T, r *rig, clock *stopClock, turn string, after []string) {
+	t.Helper()
+	t.Cleanup(func() {
+		for _, gate := range after {
+			_ = os.WriteFile(filepath.Join(filepath.Dir(r.record), gate), nil, 0o600)
+		}
+	})
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	cancelledBeforeInterrupt(t, r, cancelF)
+	r.waitFor("Claude Code to answer the interrupt", func() bool { return strings.Contains(r.recorded(), "interrupt observed") })
+	clock.raise(stopBound)
+	stop.stopAnswer("stop", "not_taken")
+	for _, gate := range after {
+		r.release(gate)
+	}
+}
+
+// A person's Send F of the current claude-envoy, whose line is marked rehand_uuid, that the bridge
+// handed over and Claude Code holds queued behind a turn of its own: the stop cancels F and Claude
+// Code drops it unrun, but the turn has no result by the stop's bound. Claude Code may drop F before
+// the bound, answering the cancel true; after it, answering a held cancel true late; or after it, at
+// F's dispatch, reporting F cancelled with no started state though it answered the cancel false,
+// before or after its turn's result, as Claude Code drops a line it dequeues for the next turn.
+// Either way the stop did not take, so F goes back to the queue, ahead of G, which came after it.
+// Claude Code skips a line whose uuid it has read, answering it with its echo alone, so the bridge
+// announces a row id of its own for F on the plugin's receipts connection and, once the plugin
+// acknowledges it, hands F over again under that id: F's turn runs once, under that id, and F is
+// answered taken naming it; then G, and N, which comes after the stop, run in that order. Nothing
+// withdraws F, and a restart after F's take takes F by that row and hands nothing over again. A head
+// that hands F over again under its own uuid leaves F unrun, answered by its echo alone, and G and N
+// waiting behind it; one that withdraws F late leaves it unrun; one that holds nothing while F's
+// released record is pending hands G over first where F is dropped after the turn's result.
 func TestAStopWithNoResultByItsBoundHandsOverAgainAFrameItsCancelDropped(t *testing.T) {
-	for _, row := range []struct {
-		name   string
-		script string
-		after  []string
-	}{
-		{name: "cancelled before the bound", script: "cancelscript once,queued,init,line:F-queued,cancel:true,waitinterrupt,gate:no-result,aborted",
-			after: []string{"no-result"}},
-		{name: "cancelled after the bound", script: "cancelscript once,queued,init,line:F-queued,cancel:hold,waitinterrupt,gate:late-cancel,answercancel,gate:no-result,aborted",
-			after: []string{"late-cancel", "no-result"}},
-		{name: "cancel false, dropped unstarted after the bound", script: "cancelscript once,queued,init,line:F-queued,cancel:false,waitinterrupt,gate:late-cancel,cancelled,gate:no-result,aborted",
-			after: []string{"late-cancel", "no-result"}},
-		{name: "cancel false, dropped unstarted after the result", script: "cancelscript once,queued,init,line:F-queued,cancel:false,waitinterrupt,gate:no-result,aborted,cancelled",
-			after: []string{"no-result"}},
-	} {
+	for _, row := range droppedAtCancel {
 		t.Run(row.name, func(t *testing.T) {
 			files, clock := &journalFiles{}, &stopClock{}
 			r := cancelRig(t, clock, func(cfg *Config) { cfg.journalFile = files.open })
-			t.Cleanup(func() {
-				for _, gate := range row.after {
-					_ = os.WriteFile(filepath.Join(filepath.Dir(r.record), gate), nil, 0o600)
-				}
-			})
-			_, turn, _ := queueBehindOwnTurn(t, r, marked("f", cancelF, row.script))
+			_, turn, fc := queueBehindOwnTurn(t, r, rehanded("f", cancelF, row.script))
 			g := r.dialInbox()
-			g.writeLine(marked("g", cancelG, "say G ran"))
+			g.writeLine(rehanded("g", cancelG, "say G ran"))
 			r.logged("Envoy delivery g waits for the next step")
-			stop := r.requestStop("stop", turn)
-			r.waitInterrupts(1)
-			cancelledBeforeInterrupt(t, r, cancelF)
-			r.waitFor("Claude Code to answer the interrupt", func() bool { return strings.Contains(r.recorded(), "interrupt observed") })
-			clock.raise(stopBound)
-			stop.stopAnswer("stop", "not_taken")
-			for _, gate := range row.after {
-				r.release(gate)
-			}
-			r.waitFor("Claude Code to read F again and then G", func() bool { return r.writes(cancelF) == 2 && r.writes(cancelG) == 1 })
-			recorded := r.recorded()
-			if strings.LastIndex(recorded, `"uuid":"`+cancelF+`"`) > strings.Index(recorded, `"uuid":"`+cancelG+`"`) {
-				t.Fatalf("Claude Code read G before F's second handover:\n%s", claudeRead(recorded))
-			}
+			receipts := r.rehandReceipts("receipts")
+			stopGivesBack(t, r, clock, turn, row.after)
+			fRow := handedAgain(t, r, receipts, "f", cancelF)
+			takenUnder(t, r, fc, receipts, "f", fRow)
+			r.takenOnceSynced(g, "g")
+			n := r.dialInbox()
+			n.writeLine(rehanded("n", cancelN, sendScript))
+			r.takenOnceSynced(n, "n")
+			writtenInOrder(t, r, cancelF, fRow, cancelG, cancelN)
+			ranOnceUnder(t, r, cancelF, fRow)
 			if r.journalHolds(JournalReleased, cancelF) == nil {
 				t.Fatalf("a stop that did not take left F's withdrawal or intent standing in the journal:\n%+v", r.journal())
 			}
-			again := r.crashed(files, nil, nil)
+			again := r.crashed(files, nil, restoredFrom(t, r))
+			within(t, again, "the restart to take F by its row", func() bool {
+				return strings.Contains(again.log.String(), "the restart takes attempt "+cancelF+": the journal holds a take of it, and the restored transcript holds it")
+			})
 			if testwait.Holds(time.Second, 5*time.Millisecond, func() bool {
-				return strings.Contains(again.log.String(), "attempt "+cancelF+" over no more") || strings.Contains(again.log.String(), "withdraws attempt "+cancelF)
+				l := again.log.String()
+				return strings.Contains(l, "attempt "+cancelF+" over no more") || strings.Contains(l, "withdraws attempt "+cancelF) || userWritesIn(again.recorded()) != 0
 			}) {
-				t.Fatalf("the restart withdrew F, which a stop that did not take gave back:\n%s", again.log)
+				t.Fatalf("the restart withdrew F or handed a frame over again, though F ran under its row:\n%s\nClaude Code read:\n%s", again.log, claudeRead(again.recorded()))
 			}
 		})
 	}
