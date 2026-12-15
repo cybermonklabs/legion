@@ -26,6 +26,7 @@ import (
 // Control: drop one trigger of the migration (for example session_projects_answer_names_insert):
 // the write it follows announces nothing, and its line fails with the marker read in its place.
 func TestEveryWriteThatMovesAnAnswerNameAnnouncesIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	conn, err := database.Pool.Listener(ctx)
