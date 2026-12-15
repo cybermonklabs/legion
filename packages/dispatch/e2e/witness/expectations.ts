@@ -6,10 +6,11 @@
  *  Old typists carry nothing (D1). A new page promoter removes matching duplicate runs (R2);
  *  an API beside an old page, with no new page promoter, leaves AA1 and AA2 (D6).
  *
- *  mainResults keeps #8471's recorded losses, separate from knownLoss's skip list. Unmeasured
- *  compatibility variants assert typed-word loss and record the rest. Merge-base mode asserts
- *  recorded losses, doubled headers, deliberate deletes and the typed-word loss of the marker-only
- *  producer's page-before-api rows; every other row records and passes.
+ *  mainResults keeps the losses the witness child recorded at main, separate from knownLoss's
+ *  skip list. Unmeasured compatibility variants assert typed-word loss and record the rest.
+ *  Merge-base mode asserts recorded losses, doubled headers, deliberate deletes and the
+ *  typed-word loss of the marker-only producer's page-before-api rows; every other row records
+ *  and passes.
  *  The README gives the run commands and the full topology/expectation table. */
 
 import { binaryB, harnessProcessCount } from "../harness-processes";
@@ -25,9 +26,9 @@ import {
   typistOf,
 } from "./run-plan";
 
-/** What `main` did in one case and order on one process count, as the witness child recorded it
- *  (cybermonklabs/legion#8471, dispatch://LINUX-3300): the words it lost on every surface the
- *  record judged, or the header cells both promotions wrote, `AA1` and `AA2`, with no word lost. */
+/** What `main` did in one case and order on one process count, as the witness child recorded it:
+ *  the words it lost on every surface the record judged, or the header cells both promotions
+ *  wrote, `AA1` and `AA2`, with no word lost. */
 export interface MainResult {
   readonly lost: readonly string[];
   readonly doubled: boolean;

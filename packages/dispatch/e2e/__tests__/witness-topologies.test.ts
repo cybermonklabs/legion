@@ -43,7 +43,7 @@ function misplaced(tree: DocumentJSON, wanted: RowExpectation) {
   return placementOf(tree, wanted.placement);
 }
 
-/** Promote the actual table fixture, once or with the A prefix #8471 measured. */
+/** Promote the actual table fixture, once or with the A prefix the witness child measured. */
 function promoted(twice = false): DocumentJSON {
   const tree = fixture("witness-T-header-delete-type").pm_json;
   const [intro, table] = tree.content ?? [];
