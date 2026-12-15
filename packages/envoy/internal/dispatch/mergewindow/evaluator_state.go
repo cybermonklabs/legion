@@ -520,14 +520,18 @@ func recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head str
 		}
 	}
 	latest := observed.latest
+	// A run with a higher id than GitHub's latest makes the head's run uncertain, as the check of the
+	// posted row after this says too; the row says so from this commit on, so no write that fails
+	// after it leaves the head confirmed.
+	latest.confirmed = observed.highestID <= latest.id
 	latest.postedAt = now
 	if adopt {
 		if _, err := tx.Exec(ctx, `
 			insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
-			values ($1,$2,$3,$4,$5,$6,$7,true)
+			values ($1,$2,$3,$4,$5,$6,$7,$8)
 			on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
 				title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`,
-			repo, head, latest.id, latest.conclusion, latest.title, latest.summary, latest.postedAt); err != nil {
+			repo, head, latest.id, latest.conclusion, latest.title, latest.summary, latest.postedAt, latest.confirmed); err != nil {
 			return nil, err
 		}
 	}

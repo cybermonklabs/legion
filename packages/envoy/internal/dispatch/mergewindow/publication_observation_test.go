@@ -450,3 +450,39 @@ func TestALostCreateAndTheNextPassMakeOneRun(t *testing.T) {
 		t.Fatalf("P's unresolved check writes = %d (%v), want the lost create's attempt retired", unresolved, err)
 	}
 }
+
+// GitHub orders filter=latest by completed_at, so a lost create's run can be GitHub's latest while
+// another run of the App at the head has a higher id. The adoption then writes the run unconfirmed
+// in its own transaction, so a failed write after it cannot leave the head confirmed: the pass
+// makes its conservative failure again. Here the write that would unconfirm the row afterwards
+// fails; adopting the run confirmed makes no new run, and the test fails.
+func TestARunAdoptedBesideAHigherRunIsNotConfirmed(t *testing.T) {
+	x := newPair(t)
+	h := x.h
+	h.Approve(2, x.q)
+	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "failure", LoseResponse: true})
+	h.Pass()
+	lost := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+	// A request GitHub took after the lost create, completed an hour earlier.
+	other := h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{time.Now().UTC().Add(-time.Hour)}}))
+	token, _, err := other.RepositoryChecksToken(t.Context(), "o", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	higher, err := other.CreateCheckRun(t.Context(), token, "o", "r", githubapp.CheckRunPost{
+		Name: mergewindow.CheckRunName, HeadSHA: x.p, Conclusion: "failure", Title: "Held by #2", Summary: "An earlier request."})
+	if err != nil || higher <= lost.ID {
+		t.Fatalf("the higher run = %d (%v), want an id above the lost create's %d", higher, err, lost.ID)
+	}
+	publicationSQL(t, h, `create function refuse_unconfirm() returns trigger language plpgsql as $$
+		begin raise exception 'injected failure to unconfirm the posted run'; end $$;
+		create trigger refuse_unconfirm before update on merge_window_verdicts for each row
+		when (old.check_run_id = new.check_run_id and old.confirmed and not new.confirmed) execute function refuse_unconfirm()`)
+	h.Clock.Advance(time.Minute)
+	logged := logJSON(h.Evaluator)
+
+	h.Pass()
+
+	again := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+	requireCreatedLines(t, logged, createdLine(x.p, "posted run not confirmed", again.ID))
+}
