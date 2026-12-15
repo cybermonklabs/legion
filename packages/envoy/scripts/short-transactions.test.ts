@@ -31,7 +31,6 @@ import {
   admitsLaterPass,
   beginAttempt,
   blockIndexPasses,
-  bootDatabaseNamesApplication,
   bootServer,
   boundedCase,
   boundedShutdownEvidence,
@@ -16288,16 +16287,7 @@ test("R11c-2: a drain that does not finish ends the setup at once with its evide
   ]);
 }, 30_000);
 
-test("R11c-3: a boot database URL that names an application is refused, and a boot whose pool shows no backend of its own by its name fails", async () => {
-  for (const named of [
-    "postgres://u@127.0.0.1:5432/run?application_name=other",
-    "postgres://u@127.0.0.1:5432/run?options=-c%20application_name%3Dother",
-    "host=127.0.0.1 dbname=run application_name=other",
-  ])
-    expect(bootDatabaseNamesApplication(named)).toBe(true);
-  expect(bootDatabaseNamesApplication("postgres://u@127.0.0.1:5432/run?sslmode=disable")).toBe(
-    false
-  );
+test("R11c-3: a boot whose pool shows no outbox LISTEN connection of its own by its name fails", async () => {
   // A pool that took another name shows only the stopped server's backend, or none.
   const watch = (async () => [{ pid: 41 }]) as unknown as Parameters<typeof confirmCohort>[0];
   const failed = await confirmCohort(watch, "short-transactions-aux", 10, [41], 50).then(
@@ -16364,41 +16354,53 @@ st_reboot reboot
   }
 });
 
-test("R11d-2: a boot DSN is refused only for an application_name parameter or options assignment, never for the name in a value", () => {
-  for (const named of [
-    "postgres://u@127.0.0.1:5432/run?application_name=other",
-    "postgresql://u@127.0.0.1:5432/run?sslmode=disable&APPLICATION_NAME=other",
-    "postgres://u@127.0.0.1:5432/run?options=-c%20application_name%3Dother",
-    "postgres://u@127.0.0.1:5432/run?options=--application-name%3Dother",
-    "host=127.0.0.1 dbname=run application_name=other",
-    "host=127.0.0.1 dbname=run options='-c application_name=other'",
-    "host=127.0.0.1 dbname=run options='-capplication_name=other'",
-    "host=127.0.0.1 options='-c search_path=a\\ b -c Application_Name=other'",
-  ])
-    expect([named, bootDatabaseNamesApplication(named)]).toEqual([named, true]);
-  for (const valueOnly of [
-    "host=127.0.0.1 user=dispatch dbname=application_name_probe",
-    "host=127.0.0.1 user=dispatch dbname='application_name=x'",
-    "host=127.0.0.1 dbname=run options='-c search_path=application_name'",
-    withPassword(
-      "postgres://u@127.0.0.1:5432/application_name_db?sslmode=disable",
-      "application_name"
-    ),
-    "postgres://u@127.0.0.1:5432/run?options=-c%20search_path%3Dapplication_name",
-    "postgres://u@127.0.0.1:5432/run?sslmode=disable&target=application_name",
-  ])
-    expect([valueOnly, bootDatabaseNamesApplication(valueOnly)]).toEqual([valueOnly, false]);
-  expect(() => bootDatabaseNamesApplication("host=127.0.0.1 'loose'")).toThrow(
-    "the boot database conninfo cannot be read"
+test("R11d-2: a copy-rule boot whose LISTEN connection carries another name, as a DSN's application_name gives it over PGAPPNAME, fails at its boot and is stopped", async () => {
+  // pg_stat_activity as the boot's backends show it: its outbox's LISTEN connection under the
+  // name the DSN set, read by the same filters the recipe's reads send.
+  const backends = [
+    { pid: 61, app: "other", query: "listen dispatch_events; listen dispatch_duty_holds" },
+  ];
+  const watch = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const text = strings.join("$");
+    const named = text.includes("application_name =");
+    const listening = text.includes("query ~*");
+    const ping = values[named ? 2 : 1];
+    return backends
+      .filter(({ app }) => !named || app === values[0])
+      .filter(
+        ({ query }) => !listening || /\blisten\s+dispatch_events\b/i.test(query) || query === ping
+      )
+      .map(({ pid }) => ({ pid }));
+  }) as unknown as Parameters<typeof confirmCohort>[0];
+  const dir = join(work, `misnamed-aux-${runs++}`);
+  const standIn = cohortStandIn(dir);
+  const phase = {
+    bootScript: standIn.script,
+    gate: { url: "http://127.0.0.1:1" },
+    model: { url: "http://127.0.0.1:1" },
+    plan: { boot_reach_limit_s: 30, poll_ms: 10 },
+    watch,
+    aux: null,
+    natsUrl: "nats://127.0.0.1:1",
+    auxStarts: 0,
+  } as unknown as Parameters<typeof siteEndpoint>[0];
+  const parked = SITES.find((candidate) => candidate.id === "mention-queued-claim");
+  if (parked === undefined || parked.nats !== true) throw new Error("no NATS auxiliary site");
+  const c = { session: "s", login: "l", project: "P", otherProject: "Q", o: {} };
+  const failed = await withBootWork(dir, () =>
+    siteEndpoint(phase, parked, c).then(
+      () => "booted",
+      (error: Error) => error.message
+    )
   );
-});
-
-/** url with its password set to password, built so no URL with a password is written out. */
-function withPassword(url: string, password: string): string {
-  const parsed = new URL(url);
-  parsed.password = password;
-  return parsed.toString();
-}
+  expect(failed).toBe(
+    "the boot listened with no outbox LISTEN connection of its own named short-transactions-aux within 10000 ms, so its pool did not take that name and a drain could not see it"
+  );
+  expect(phase.aux).toBeNull();
+  // The stopped server's own backend ends its read 400 ms after the server exits.
+  await Bun.sleep(700);
+  expect(standIn.counted()).toEqual(["short-transactions-aux"]);
+}, 30_000);
 
 test("R11d-3: only a copy-rule boot confirms its name, by its outbox's LISTEN connection, which no pool's idle settings close", async () => {
   // pg_stat_activity as a boot's backends show it: a filter on the LISTEN statement or the ping
