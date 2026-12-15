@@ -3681,7 +3681,7 @@ func TestListenerDeliveryHandler_FanoutRefusesUnadvertisedDeliveryMode(t *testin
 	// consumer's to relay and the incapable one's is refused, so neither leaves a dedupe key
 	// behind (fanoutDelivery).
 	for _, target := range []string{capable, incapable} {
-		if harness.config.dedupeCache.Seen(item.DedupeKey, target) || harness.config.attemptCache.Seen(item.DedupeKey, target) {
+		if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) || harness.config.attemptCache.Seen(bus.MsgIDKey(item), target) {
 			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", target)
 		}
 	}
@@ -3835,7 +3835,7 @@ func TestListenerDeliveryHandler_FanoutAllowsUntaggedPayload(t *testing.T) {
 	}
 	noException(t, probe)
 	for _, target := range []string{firstTarget, nextTarget} {
-		if harness.config.dedupeCache.Seen(item.DedupeKey, target) || harness.config.attemptCache.Seen(item.DedupeKey, target) {
+		if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) || harness.config.attemptCache.Seen(bus.MsgIDKey(item), target) {
 			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", target)
 		}
 	}
@@ -3875,7 +3875,7 @@ func TestListenerDeliveryHandler_FanoutRefusesUnreadableOrAmbiguousDeliveryMode(
 			harness.coreHandler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
 
 			for _, target := range []string{firstTarget, nextTarget} {
-				if harness.config.dedupeCache.Seen(item.DedupeKey, target) {
+				if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) {
 					t.Fatalf("%s was given a message whose delivery mode cannot be read", target)
 				}
 			}
@@ -4073,8 +4073,8 @@ func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []s
 		t.Fatalf("open session registry: %v", err)
 	}
 	waitForSessions(t, sessions)
-	dedupeCache := dedupe.New(10 * time.Minute)
-	attemptCache := dedupe.New(5 * time.Minute)
+	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
+	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(dedupeCache.Stop)
 	t.Cleanup(attemptCache.Stop)
 	met := metrics.New()

@@ -720,7 +720,7 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 // that, so the answer never promises more than the walk keeps.
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
-	first := bus.KeptMsgID(bus.MsgIDKey(item), role)
+	first := bus.KeptMsgID(bus.MsgIDKey(item).String(), role)
 	msgID := first
 	for {
 		published := cfg.now()
@@ -1327,7 +1327,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 	// The record the role lane judges a forward against, read the same way here: what the holder
 	// already took, and what is already on its way to it. A walk with no holder judges nothing
 	// against it.
-	seen := func(key, recipient string) bool {
+	seen := func(key bus.MsgKey, recipient string) bool {
 		return cfg.dedupeCache.Seen(key, recipient) || cfg.attemptCache.Seen(key, recipient)
 	}
 	result := roleKeepDrainResult{}
@@ -1777,7 +1777,7 @@ type keptCopyVerdict struct {
 // copy, and the walk claims it again, for the forward or for the dead letter that judgement gives
 // it. Nor is a dead letter's claim on a copy owed no dead letter, which no walk writes. now is
 // called once per copy that decodes, whatever the verdict.
-func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, stored bus.StoredMessage, claim keptCopyClaim, now func() time.Time, seen func(key, recipient string) bool) keptCopyVerdict {
+func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, stored bus.StoredMessage, claim keptCopyClaim, now func() time.Time, seen func(key bus.MsgKey, recipient string) bool) keptCopyVerdict {
 	frame, err := readRoleFrame(stored.Data)
 	if err != nil {
 		return keptCopyVerdict{step: keptCopyEnd, report: func() {

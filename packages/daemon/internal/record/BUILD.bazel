@@ -160,6 +160,7 @@ go_test(
         "outbox_claim_validate_test.go",
         "outbox_due_plan_test.go",
         "outbox_first_publish_test.go",
+        "outbox_key_fixture_test.go",
         "outbox_lifecycle_index_test.go",
         "outbox_pause_index_test.go",
         "outbox_production_profile_test.go",
@@ -241,6 +242,7 @@ go_test(
     ],
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
+        "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/daemon:tree",  # keep
     ],
     embed = [":record"],

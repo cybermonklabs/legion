@@ -436,10 +436,22 @@ exports_files(
 exports_files(
     [
         "fixtures/daemon-api/plan-rating-cases.json",
-        "fixtures/dedupe-keys.json",
         "fixtures/dispatch-frame-verdicts.json",
     ],
     visibility = [
+        "//packages/envoy/internal/contracts:__pkg__",
+    ],
+)
+
+# The dedupe-key fixture's outbox_keys rows are read by both the listener's and the daemon's test
+# of the Legion daemon outbox key.
+# keep
+exports_files(
+    [
+        "fixtures/dedupe-keys.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/record:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
     ],
 )

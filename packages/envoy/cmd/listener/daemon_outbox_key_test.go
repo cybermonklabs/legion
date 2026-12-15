@@ -162,7 +162,7 @@ func TestADistinctRoleMessageUnderATakenOutboxKeyReachesTheHolder(t *testing.T) 
 	daemonLaunched := publish{"legion-outbox:3", "launched on LEGION-1", outboxLaunched}
 	daemonReleased := publish{"legion-outbox:3", "released on LEGION-1", outboxReleased}
 	crafted := publish{bus.MsgIDKey(contracts.Envelope{DedupeKey: daemonLaunched.key, PayloadSummary: daemonLaunched.message,
-		Payload: daemonLaunched.payload}), "released on LEGION-1", outboxReleased}
+		Payload: daemonLaunched.payload}).String(), "released on LEGION-1", outboxReleased}
 	for _, row := range []struct {
 		name          string
 		another       bool

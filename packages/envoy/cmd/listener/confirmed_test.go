@@ -59,9 +59,9 @@ func (h listenerDeliveryHarness) publishDeps(t *testing.T) *listenerDeps {
 
 // newConfirmedRecord is the publish route's own confirmation record as main makes it, stopped
 // when the test ends.
-func newConfirmedRecord(t *testing.T) *dedupe.Cache {
+func newConfirmedRecord(t *testing.T) *dedupe.Cache[bus.MsgKey] {
 	t.Helper()
-	confirmed := dedupe.New(10 * time.Minute)
+	confirmed := dedupe.New[bus.MsgKey](10 * time.Minute)
 	t.Cleanup(confirmed.Stop)
 	return confirmed
 }
@@ -88,9 +88,9 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 // one window with nothing to keep in step by hand.
 func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	t.Helper()
-	cache := dedupe.New(10 * time.Minute)
+	cache := dedupe.New[bus.MsgKey](10 * time.Minute)
 	t.Cleanup(cache.Stop)
-	attempts := dedupe.New(5 * time.Minute)
+	attempts := dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(attempts.Stop)
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
@@ -563,7 +563,7 @@ func TestPublishRouteDoesNotForwardARepeatKeyItsHolderConfirmed(t *testing.T) {
 	// repeat must find the first send's confirmation inside the record's ten minutes, and on the
 	// real clock a row slowed past them, which a run's deadline leaves room for, would forward the
 	// repeat again.
-	deps.confirmed = dedupe.NewWithClock(10*time.Minute, held.Now)
+	deps.confirmed = dedupe.NewWithClock[bus.MsgKey](10*time.Minute, held.Now)
 	t.Cleanup(deps.confirmed.Stop)
 	body := `{"topic":"` + contracts.RoleTopicPrefix + role + `","message":"once","idempotency_key":"repeat-1"}`
 
@@ -613,7 +613,7 @@ func TestDurableAcknowledgesAStoredForwardCopyAndDeliversNothing(t *testing.T) {
 	if info.Delivered.Consumer != 1 {
 		t.Fatalf("the durable delivered the copy %d times, want once", info.Delivered.Consumer)
 	}
-	if harness.config.dedupeCache.Seen(forwardCopy.DedupeKey, "ses_subscriber") {
+	if harness.config.dedupeCache.Seen(bus.MsgIDKey(forwardCopy), "ses_subscriber") {
 		t.Fatalf("the durable delivered the stored copy to the topic's subscriber, which is sent nothing for it")
 	}
 }

@@ -121,8 +121,8 @@ type listenerDeliveryHandlerConfig struct {
 	// is not open, and in a test config that runs no handover record.
 	known             *session.KnownSessions
 	machineID         string
-	dedupeCache       *dedupe.Cache
-	attemptCache      *dedupe.Cache
+	dedupeCache       *dedupe.Cache[bus.MsgKey]
+	attemptCache      *dedupe.Cache[bus.MsgKey]
 	logger            *logging.Logger
 	messagesReceived  *metrics.Counter
 	messagesDelivered *metrics.Counter
@@ -904,7 +904,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 	if !ok {
 		return roleForward{}, false
 	}
-	verdict := beforeForward(item, sessionID, holder, func(key, recipient string) bool {
+	verdict := beforeForward(item, sessionID, holder, func(key bus.MsgKey, recipient string) bool {
 		return cfg.dedupeCache.Seen(key, recipient) || cfg.attemptCache.Seen(key, recipient)
 	})
 	if verdict.kind != forwardAllowed {
@@ -1134,8 +1134,8 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 // and the attempt cache of what is already on its way to it.
 type followedTopicRules struct {
 	sessions     *session.SessionRegistry
-	dedupeCache  *dedupe.Cache
-	attemptCache *dedupe.Cache
+	dedupeCache  *dedupe.Cache[bus.MsgKey]
+	attemptCache *dedupe.Cache[bus.MsgKey]
 }
 
 func (cfg listenerDeliveryHandlerConfig) followedTopicRules() followedTopicRules {

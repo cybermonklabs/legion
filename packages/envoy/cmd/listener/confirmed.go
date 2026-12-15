@@ -159,7 +159,7 @@ func (d *listenerDeps) confirm(item contracts.Envelope, sessionID string, sequen
 // (bus.MsgIDKey) - so a repeat reads the forward of its own request and never one another sender,
 // or the same sender to another role, made under the same key.
 func forwardRequest(item contracts.Envelope) string {
-	return strings.Join([]string{item.Source, item.SourceSession, item.Topic, bus.MsgIDKey(item)}, "\x00")
+	return strings.Join([]string{item.Source, item.SourceSession, item.Topic, bus.MsgIDKey(item).String()}, "\x00")
 }
 
 // roleSend is one role message through the publish route. The route does not publish on the role

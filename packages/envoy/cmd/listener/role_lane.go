@@ -87,20 +87,18 @@ func (f roleForward) forwarded() contracts.Envelope {
 // msgID is the forward's Nats-Msg-Id on subject: the name under which the stream keeps one copy
 // of this message for this holder, however often it is forwarded - by a retry, or by each
 // listener of the machine groups an older grant leaves the lane in, which all forward the same
-// message. A forward whose envelope's own key names its event
-// (contracts.DedupeKeyNamesTheUpstreamEvent, asked of the message as it arrived: the forward's
-// prefix hides a webhook key's shape) or is a Legion daemon outbox key
-// (contracts.IsLegionOutboxKey) is named by the forward's dedupe key and the subject, as the
-// publish route's forwards are (bus.ForwardMsgID of bus.MsgIDKey, which adds a hash of an outbox
-// key's content), so a kept daemon notice the walk hands its holder and the route's forward of its
-// republish are one copy; a takeover's copy carries a key that names its event
-// (takenFrameDedupeKey). Any other key is its sender's choice and two distinct envelopes can share
-// one, so such a forward is named by its event id and the subject instead: a repeat of one message
-// is still stored once, and two messages under one key are two messages, which the stream stores
-// both of.
+// message. A forward whose envelope's own key names the message (bus.KeyNamesTheMessage, asked of
+// the message as it arrived: the forward's prefix hides a webhook key's shape) is named by the
+// forward's dedupe key and the subject, as the publish route's forwards are (bus.ForwardMsgID of
+// bus.MsgIDKey, which adds a hash of an outbox key's content), so a kept daemon notice the walk
+// hands its holder and the route's forward of its republish are one copy; a takeover's copy
+// carries a key that names its event (takenFrameDedupeKey). Any other key is its sender's choice
+// and two distinct envelopes can share one, so such a forward is named by its event id and the
+// subject instead: a repeat of one message is still stored once, and two messages under one key
+// are two messages, which the stream stores both of.
 func (f roleForward) msgID(subject string) string {
-	if contracts.DedupeKeyNamesTheUpstreamEvent(f.item) || contracts.IsLegionOutboxKey(f.item.DedupeKey) {
-		return bus.ForwardMsgID(bus.MsgIDKey(f.forwarded()), subject)
+	if bus.KeyNamesTheMessage(f.item) {
+		return bus.ForwardMsgID(bus.MsgIDKey(f.forwarded()).String(), subject)
 	}
 	return bus.ForwardMsgID(f.item.EventID, subject)
 }

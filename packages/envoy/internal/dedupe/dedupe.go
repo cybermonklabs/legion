@@ -1,6 +1,8 @@
 // Package dedupe provides a time-windowed cache for suppressing duplicate
-// envelope delivery. The cache is keyed by (DedupeKey, SessionID) so the same
-// envelope can be delivered to different sessions independently.
+// envelope delivery. The cache is keyed by (message key, SessionID) so the same
+// envelope can be delivered to different sessions independently. The message key's
+// type is the user's: the listener keys its caches by bus.MsgKey, which only
+// bus.MsgIDKey builds, so a caller cannot hand a cache an envelope's raw dedupe key.
 package dedupe
 
 import (
@@ -8,17 +10,17 @@ import (
 	"time"
 )
 
-// Key identifies a unique delivery: same envelope to same session.
-type Key struct {
-	DedupeKey string
+// Key identifies a unique delivery: same message to same session.
+type Key[K comparable] struct {
+	Message   K
 	SessionID string
 }
 
-// Cache tracks recently delivered (dedupe_key, session_id) pairs to prevent
+// Cache tracks recently delivered (message key, session_id) pairs to prevent
 // duplicate delivery during NATS retry storms. Thread-safe via sync.RWMutex.
-type Cache struct {
+type Cache[K comparable] struct {
 	mu      sync.RWMutex
-	entries map[Key]entry
+	entries map[Key[K]]entry
 	// forwards is, for each request key its recorder names (RecordForward), the newest stored
 	// copy that request's delivery made: the session it went to and the copy's sequence.
 	forwards map[string]stored
@@ -44,14 +46,14 @@ type stored struct {
 
 // New creates a dedupe cache with the given TTL and starts a background
 // cleanup goroutine that periodically removes expired entries.
-func New(ttl time.Duration) *Cache {
-	return NewWithClock(ttl, time.Now)
+func New[K comparable](ttl time.Duration) *Cache[K] {
+	return NewWithClock[K](ttl, time.Now)
 }
 
 // NewWithClock creates a dedupe cache with an injectable clock for testing.
-func NewWithClock(ttl time.Duration, clock func() time.Time) *Cache {
-	c := &Cache{
-		entries:  make(map[Key]entry),
+func NewWithClock[K comparable](ttl time.Duration, clock func() time.Time) *Cache[K] {
+	c := &Cache[K]{
+		entries:  make(map[Key[K]]entry),
 		forwards: make(map[string]stored),
 		ttl:      ttl,
 		clock:    clock,
@@ -61,44 +63,44 @@ func NewWithClock(ttl time.Duration, clock func() time.Time) *Cache {
 	return c
 }
 
-// Seen returns true if the (dedupeKey, sessionID) pair was delivered within
+// Seen returns true if the (message, sessionID) pair was delivered within
 // the TTL window. Does not modify state — call Record after successful delivery.
-func (c *Cache) Seen(dedupeKey, sessionID string) bool {
-	_, ok := c.Stored(dedupeKey, sessionID)
+func (c *Cache[K]) Seen(message K, sessionID string) bool {
+	_, ok := c.Stored(message, sessionID)
 	return ok
 }
 
-// Stored reports whether the (dedupeKey, sessionID) pair was delivered within the TTL window, and
+// Stored reports whether the (message, sessionID) pair was delivered within the TTL window, and
 // the stream sequence of the copy that delivery stored where RecordStored named one, else 0.
-func (c *Cache) Stored(dedupeKey, sessionID string) (uint64, bool) {
+func (c *Cache[K]) Stored(message K, sessionID string) (uint64, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	e, ok := c.entries[Key{DedupeKey: dedupeKey, SessionID: sessionID}]
+	e, ok := c.entries[Key[K]{Message: message, SessionID: sessionID}]
 	if !ok || c.clock().Sub(e.at) > c.ttl {
 		return 0, false
 	}
 	return e.sequence, true
 }
 
-// Record marks a (dedupeKey, sessionID) pair as delivered.
+// Record marks a (message, sessionID) pair as delivered.
 // Call only after successful delivery to preserve at-least-once semantics.
-func (c *Cache) Record(dedupeKey, sessionID string) {
-	c.RecordStored(dedupeKey, sessionID, 0)
+func (c *Cache[K]) Record(message K, sessionID string) {
+	c.RecordStored(message, sessionID, 0)
 }
 
-// RecordStored marks a (dedupeKey, sessionID) pair as delivered by the copy the stream holds at
+// RecordStored marks a (message, sessionID) pair as delivered by the copy the stream holds at
 // sequence, which Stored hands back to a later reader of the pair.
-func (c *Cache) RecordStored(dedupeKey, sessionID string, sequence uint64) {
+func (c *Cache[K]) RecordStored(message K, sessionID string, sequence uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[Key{DedupeKey: dedupeKey, SessionID: sessionID}] = entry{at: c.clock(), sequence: sequence}
+	c.entries[Key[K]{Message: message, SessionID: sessionID}] = entry{at: c.clock(), sequence: sequence}
 }
 
 // RecordForward records that the request request names, a key of its recorder's own that holds
 // everything that makes two requests the same request, was delivered to sessionID by the copy the
 // stream holds at sequence, which Forward hands back to a later reader of the request whichever
 // session it went to.
-func (c *Cache) RecordForward(request, sessionID string, sequence uint64) {
+func (c *Cache[K]) RecordForward(request, sessionID string, sequence uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.forwards[request] = stored{sessionID: sessionID, at: c.clock(), sequence: sequence}
@@ -106,7 +108,7 @@ func (c *Cache) RecordForward(request, sessionID string, sequence uint64) {
 
 // Forward reports the session the newest delivery of request recorded by RecordForward went to
 // within the TTL window, and the stream sequence of the copy it stored.
-func (c *Cache) Forward(request string) (sessionID string, sequence uint64, ok bool) {
+func (c *Cache[K]) Forward(request string) (sessionID string, sequence uint64, ok bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	s, ok := c.forwards[request]
@@ -117,25 +119,25 @@ func (c *Cache) Forward(request string) (sessionID string, sequence uint64, ok b
 }
 
 // Clear removes a recorded delivery so a retry can run after a failed attempt.
-func (c *Cache) Clear(dedupeKey, sessionID string) {
+func (c *Cache[K]) Clear(message K, sessionID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.entries, Key{DedupeKey: dedupeKey, SessionID: sessionID})
+	delete(c.entries, Key[K]{Message: message, SessionID: sessionID})
 }
 
 // Len returns the number of entries currently in the cache.
-func (c *Cache) Len() int {
+func (c *Cache[K]) Len() int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return len(c.entries)
 }
 
 // Stop halts the background cleanup goroutine.
-func (c *Cache) Stop() {
+func (c *Cache[K]) Stop() {
 	close(c.stop)
 }
 
-func (c *Cache) cleanup() {
+func (c *Cache[K]) cleanup() {
 	ticker := time.NewTicker(c.ttl)
 	defer ticker.Stop()
 	for {

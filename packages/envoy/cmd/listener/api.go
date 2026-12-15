@@ -769,7 +769,7 @@ type forwardVerdict struct {
 // repeat from being judged by the holder's current capabilities, which can have changed since the
 // original forward and would misreport a delivered message as failed — a false signal the Legion
 // daemon treats as cause to probe and potentially resume the worker.
-func beforeForward(item contracts.Envelope, holder string, entry session.SessionEntry, seen func(key, sessionID string) bool) forwardVerdict {
+func beforeForward(item contracts.Envelope, holder string, entry session.SessionEntry, seen func(key bus.MsgKey, sessionID string) bool) forwardVerdict {
 	if item.SourceSession != "" && item.SourceSession == holder {
 		return forwardVerdict{kind: forwardEcho}
 	}

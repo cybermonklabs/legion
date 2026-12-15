@@ -4337,6 +4337,16 @@ func ForwardMsgID(dedupeKey, subject string) string {
 	return dedupeKey + ":" + subject
 }
 
+// MsgKey is the key a Nats-Msg-Id of an envelope is made from where the id is made from its key
+// (MsgIDKey), and the key the listener's records of what a session took (its delivery caches and
+// the publish route's record) hold the envelope under. Its field is unexported, so only MsgIDKey
+// builds one: a record cannot be handed an envelope's raw dedupe key, which for a Legion daemon
+// outbox key would put two distinct messages under one key, or one message under two.
+type MsgKey struct{ key string }
+
+// String is the key's text, as a Nats-Msg-Id is made from it (ForwardMsgID, KeptMsgID).
+func (k MsgKey) String() string { return k.key }
+
 // MsgIDKey is the key a Nats-Msg-Id of item is made from where the id is made from item's key, not
 // its event id (ForwardMsgID, KeptMsgID), except a takeover's kept copy of a role forward and the
 // withdrawal mark of a late forward, whose id is made from the forward's dedupe key without its
@@ -4351,27 +4361,36 @@ func ForwardMsgID(dedupeKey, subject string) string {
 // its key, as a repeat. The daemon's republish of a row carries the row's bytes, so it meets the
 // id its first publish took. The summary's length goes first, so no other split of the same bytes
 // between the two fields gives the same digest.
-func MsgIDKey(item contracts.Envelope) string {
+func MsgIDKey(item contracts.Envelope) MsgKey {
 	if !contracts.IsLegionOutboxKey(item.DedupeKey) {
-		return item.DedupeKey
+		return MsgKey{key: item.DedupeKey}
 	}
 	content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
 	content = append(content, ':')
 	content = append(content, item.PayloadSummary...)
 	content = append(content, item.Payload...)
 	sum := sha256.Sum256(content)
-	return item.DedupeKey + "#" + hex.EncodeToString(sum[:])
+	return MsgKey{key: item.DedupeKey + "#" + hex.EncodeToString(sum[:])}
+}
+
+// KeyNamesTheMessage is whether a Nats-Msg-Id of item is made from its key (MsgIDKey) rather than
+// its event id: its dedupe key names its event (contracts.DedupeKeyNamesTheUpstreamEvent) or is a
+// Legion daemon outbox key (contracts.IsLegionOutboxKey). Any other key is its sender's choice,
+// which two distinct messages can share. It is the one rule both a publish on its own topic
+// (publishMsgID) and the listener's role forward (roleForward.msgID in cmd/listener) name their
+// stored copy by.
+func KeyNamesTheMessage(item contracts.Envelope) bool {
+	return contracts.DedupeKeyNamesTheUpstreamEvent(item) || contracts.IsLegionOutboxKey(item.DedupeKey)
 }
 
 // publishMsgID is the Nats-Msg-Id a stored publish of item on its own topic carries: ForwardMsgID
-// of MsgIDKey and the topic, for an envelope whose dedupe key names its event
-// (contracts.DedupeKeyNamesTheUpstreamEvent) or is a Legion daemon outbox key, and none for any
-// other, whose key is its sender's choice that two distinct messages can share.
+// of MsgIDKey and the topic, for an envelope whose key names the message (KeyNamesTheMessage), and
+// none for any other.
 func publishMsgID(item contracts.Envelope) string {
-	if !contracts.DedupeKeyNamesTheUpstreamEvent(item) && !contracts.IsLegionOutboxKey(item.DedupeKey) {
+	if !KeyNamesTheMessage(item) {
 		return ""
 	}
-	return ForwardMsgID(MsgIDKey(item), item.Topic)
+	return ForwardMsgID(MsgIDKey(item).String(), item.Topic)
 }
 
 // KeptMsgID is the Nats-Msg-Id of the kept copy of a role message whose dedupe key is dedupeKey:

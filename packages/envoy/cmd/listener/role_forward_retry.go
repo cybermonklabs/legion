@@ -100,12 +100,12 @@ type pastWithdrawn struct {
 
 func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string) (contracts.Envelope, string) {
 	if p.msgID == "" {
-		return forwarded, bus.ForwardMsgID(bus.MsgIDKey(forwarded), subject)
+		return forwarded, bus.ForwardMsgID(bus.MsgIDKey(forwarded).String(), subject)
 	}
 	if holder == p.holder {
 		return p.frame, p.msgID
 	}
-	return p.frame, bus.ForwardMsgID(bus.MsgIDKey(p.frame), subject)
+	return p.frame, bus.ForwardMsgID(bus.MsgIDKey(p.frame).String(), subject)
 }
 
 // standing reads back the forward the stream holds at seq on the holder's agent subject, which a
