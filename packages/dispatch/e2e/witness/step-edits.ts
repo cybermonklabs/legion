@@ -636,6 +636,25 @@ function editShapeShown(
         ? undefined
         : `the tree is not the one before with the box of ${edit.text} flipped: ${difference}`;
     }
+    case "typed-and-toggled": {
+      const typed = { edge: "after", kind: "typed", quote: edit.quote, text: edit.text } as const;
+      const why = typedWordsShown(typed, before, after);
+      if (why !== undefined) return why;
+      const was = itemPlaced(before, edit.toggled)?.node;
+      if (was === undefined) return `the tree before holds no item reading ${edit.toggled}`;
+      const box = boxOf(was);
+      if (box === null) return `the item reading ${edit.toggled} is no task`;
+      const wanted = replaced(
+        before,
+        new Map<DocumentJSON, DocumentJSON>([
+          [was, { ...was, attrs: { ...was.attrs, checked: !box } }],
+        ])
+      );
+      const difference = firstDifference(shapeOf(after, false), shapeOf(wanted, false));
+      return difference === undefined
+        ? undefined
+        : `the tree is not the one before with the box of ${edit.toggled} flipped: ${difference}`;
+    }
     case "untyped":
     case "character-deleted": {
       const typed =

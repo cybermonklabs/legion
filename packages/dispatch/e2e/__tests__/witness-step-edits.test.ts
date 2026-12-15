@@ -514,6 +514,21 @@ test("the API's move of a whole list qualifies only with that list right after t
   );
 });
 
+test("a page's typing and box check in one step qualify only together", () => {
+  const step = caseStep("K-api-move-list", "B");
+  const before = fixture("witness-K-two-lists").pm_json;
+  const typed = retext(before, "AFIRST", "AFIRSTKEPT");
+  const check = (tree: DocumentJSON) =>
+    rewrite(tree, (node) =>
+      node.type === "list_item" && textOf(node.content?.[0]) === "ASECOND"
+        ? { ...node, attrs: { ...node.attrs, checked: true } }
+        : node
+    );
+  expect(editShown(step, before, check(typed))).toBeUndefined();
+  expect(editShown(step, before, typed)).toContain("flipped");
+  expect(editShown(step, before, check(before))).toContain("KEPT");
+});
+
 test("a task toggle qualifies only when that task's checked attribute alone flips", () => {
   const step = caseStep("K-tab-toggle", "B");
   const before = fixture("witness-K-task-unchecked").pm_json;

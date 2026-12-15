@@ -151,6 +151,14 @@ export type StepEdit =
   | { readonly kind: "list-moved"; readonly text: string; readonly after: string }
   /** The box of the task item that reads `text` flipped, and nothing else changed. */
   | { readonly kind: "task-toggled"; readonly text: string }
+  /** `text` typed directly after the first `quote`, and then the box of the task item that reads
+   *  `toggled` flipped, in one held step: a page's two edits in two items of one list. */
+  | {
+      readonly kind: "typed-and-toggled";
+      readonly quote: string;
+      readonly text: string;
+      readonly toggled: string;
+    }
   /** `text`, which stood directly `edge` the text `quote`, gone, as an Undo of its typing takes
    *  it out, and nothing else changed. */
   | {
@@ -236,6 +244,7 @@ export const producers = {
   "keyboard-tab": { by: "page", makes: ["item-sunk"], programmatic: false },
   "keyboard-tab-type": { by: "page", makes: ["item-sunk-typed"], programmatic: false },
   "keyboard-type": { by: "page", makes: ["typed"], programmatic: false },
+  "keyboard-type-toggle": { by: "page", makes: ["typed-and-toggled"], programmatic: false },
   "keyboard-undo": { by: "page", makes: ["untyped", "item-restored"], programmatic: false },
   "list-selection-delete": { by: "page", makes: ["list-removed"], programmatic: false },
   "mod-slash-delete-row": { by: "page", makes: ["row-removed"], programmatic: false },
@@ -1309,32 +1318,26 @@ const apiMoveLongerList: WitnessStep = {
   writer: "api",
 };
 
-const typeKeptAfterAFirst: WitnessStep = {
+/** Page B's one held step on the list the API moves: KEPT typed into AFIRST and ASECOND's box
+ *  checked, both in items main's rewrite keeps. */
+const typeKeptAndCheckASecond: WitnessStep = {
   adds: [KEPT],
   deletes: deleting([]),
-  does: `types ${KEPT} at the end of AFIRST`,
-  edit: { edge: "after", kind: "typed", quote: "AFIRST", text: KEPT },
-  producers: ["keyboard-type"],
+  does: `types ${KEPT} at the end of AFIRST, then presses Mod-Enter in ASECOND, which checks its unchecked box`,
+  edit: { kind: "typed-and-toggled", quote: "AFIRST", text: KEPT, toggled: "ASECOND" },
+  producers: ["keyboard-type-toggle"],
+  toggles: [{ checked: false, words: ["ASECOND"] }],
   writer: "B",
 };
 
+/** Page A's one held step: KNEW typed into ATHIRD, the item main's rewrite writes again. */
 const typeNewAfterAThird: WitnessStep = {
   adds: ["KNEW"],
   deletes: deleting([]),
   does: "types KNEW at the end of ATHIRD",
   edit: { edge: "after", kind: "typed", quote: "ATHIRD", text: "KNEW" },
   producers: ["keyboard-type"],
-  writer: "B",
-};
-
-const toggleASecond: WitnessStep = {
-  adds: [],
-  deletes: deleting([]),
-  does: "presses Mod-Enter in ASECOND, which checks its unchecked box",
-  edit: { kind: "task-toggled", text: "ASECOND" },
-  producers: ["task-toggle"],
-  toggles: [{ checked: false, words: ["ASECOND"] }],
-  writer: "B",
+  writer: "A",
 };
 
 /** The list of AFIRST, ASECOND, ATHIRD with each item's text and box as given. */
@@ -1830,11 +1833,16 @@ const listScenarios: readonly Scenario[] = [
     seed: dropSeed,
     steps: [tabTargetByB, typeKeptInTargetByA, apiWordAfterDrop],
   }),
-  // The API moves a whole list past a shorter one while the page types into two of its items and
-  // checks a third's box. This first form asserts every edit kept in its own item; main's result
-  // is measured before the row asserts it.
+  // The API moves a whole list past a shorter one while page B types into one of its items and
+  // checks another's box and page A types into a third. This first form asserts every edit kept
+  // in its own item; main's result is measured before the row asserts it.
   listScenario({
     alone: {
+      A: {
+        item: "ATHIRD",
+        list: listA("AFIRST", item("ASECOND", false), "ATHIRDKNEW"),
+        words: [placed("ATHIRD"), placed("KNEW")],
+      },
       api: {
         item: "ATHIRD",
         list: listA("AFIRST", item("ASECOND", false), "ATHIRD"),
@@ -1842,8 +1850,8 @@ const listScenarios: readonly Scenario[] = [
       },
       B: {
         item: "ATHIRD",
-        list: listA("AFIRSTKEPT", item("ASECOND", true), "ATHIRDKNEW"),
-        words: [placed("ATHIRD"), placed("KNEW")],
+        list: listA("AFIRSTKEPT", item("ASECOND", true), "ATHIRD"),
+        words: [placed("ATHIRD")],
       },
     },
     id: "K-api-move-list",
@@ -1853,7 +1861,7 @@ const listScenarios: readonly Scenario[] = [
       words: [placed("ATHIRD"), placed("KNEW")],
     },
     seed: twoListsSeed,
-    steps: [apiMoveLongerList, typeKeptAfterAFirst, typeNewAfterAThird, toggleASecond],
+    steps: [apiMoveLongerList, typeKeptAndCheckASecond, typeNewAfterAThird],
   }),
   ...[deleteLastItem, apiDeleteLastItem].map((remove) =>
     listScenario({

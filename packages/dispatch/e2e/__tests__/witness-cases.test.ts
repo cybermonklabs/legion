@@ -246,11 +246,7 @@ test("line 6: each writer alone for each sequence of lines 1 to 5, and a whole-c
     ),
     ...witnessCases
       .filter((entry) => entry.line > 1)
-      .flatMap((entry) =>
-        [...new Set(entry.steps.map((step) => step.writer))].map(
-          (writer) => `control:${entry.id}:${writer}-alone`
-        )
-      ),
+      .flatMap((entry) => entry.steps.map((step) => `control:${entry.id}:${step.writer}-alone`)),
     ...KINDS.flatMap((kind) =>
       ["delete-item-node", "delete-item-api"].map(
         (control) => `control:A-${kind}-delete-p2:${control}`
@@ -267,11 +263,7 @@ test("line 6: each writer alone for each sequence of lines 1 to 5, and a whole-c
     const of = control?.control?.of;
     const original = byId.get(of ?? "");
     const actual = { id, line: control?.line, seed: control?.seed, steps: control?.steps.length };
-    const writer = control?.steps[0]?.writer;
-    const held = id.endsWith("-alone")
-      ? (original?.steps.filter((step) => step.writer === writer).length ?? 0)
-      : 1;
-    expect(actual).toEqual({ id, line: 6, seed: original?.seed, steps: held });
+    expect(actual).toEqual({ id, line: 6, seed: original?.seed, steps: 1 });
   }
   const whole = byId.get("control:L-checked-heading-only:delete-item-node")?.steps[0]?.deletes;
   expect(whole).toEqual({
@@ -625,6 +617,14 @@ const SCENARIOS = [
   "K-delete-last-item",
   "K-api-delete-last-item",
 ];
+
+test("every case and control holds at most one held step for each writer, the one step a run prepares for it", () => {
+  const doubled = [...witnessCases, ...witnessControls].flatMap((entry) => {
+    const writers = entry.steps.map(({ writer }) => writer);
+    return writers.length === new Set(writers).size ? [] : [entry.id];
+  });
+  expect(doubled).toEqual([]);
+});
 
 test("every new scenario has its corpus seed's expectation, a placement in every order on one process and two, no known loss and each writer's control alone", () => {
   expect(missing(SCENARIOS)).toEqual([]);

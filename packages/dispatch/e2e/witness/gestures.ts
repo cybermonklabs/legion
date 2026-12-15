@@ -789,6 +789,14 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
     await placeCaret(page, edge, quote);
     await page.keyboard.type(text);
   },
+  "keyboard-type-toggle": async ({ place, step }) => {
+    const { quote, text, toggled } = editOf(step, "typed-and-toggled");
+    const page = pageOf(place);
+    await placeCaret(page, "after", quote);
+    await page.keyboard.type(text);
+    await placeCaret(page, "after", toggled);
+    await page.keyboard.press("ControlOrMeta+Enter");
+  },
   "keyboard-undo": async ({ place }) => {
     await pageOf(place).keyboard.press("ControlOrMeta+z");
   },
