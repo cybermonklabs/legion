@@ -909,6 +909,16 @@ func TestAWorkflowEventAloneStartsNoSeries(t *testing.T) {
 		}
 		assertEvidenceAsk(t, s, o, true)
 	})
+	t.Run("a head only the build before recorded", func(t *testing.T) {
+		g, o := newLegacyGuardHead(t)
+		if err := g.store.RecordSuite(t.Context(), event(o)); err != nil {
+			t.Fatal(err)
+		}
+		if v, _, err := g.store.readEvidence(t.Context(), evidenceHead(o)); err != nil || v.Seq != 0 {
+			t.Fatalf("the event alone bridged the build before's record into the series %+v (%v), want none", v, err)
+		}
+		assertEvidenceAsk(t, g.store, o, false)
+	})
 	t.Run("a series that owes no read", func(t *testing.T) {
 		s, w, _ := evidenceRig(t)
 		o := capturedEvidenceRun(t)
