@@ -4,6 +4,8 @@ body: |-
     outbox request, including when resent; a mismatched episode or missing generation is rejected.
     Claim storage can retain that identity with a parked start across a daemon restart.
     Claim storage can record a sanitized failure against the exact live obligation and launch.
+    A real launch failure records against that episode and retries if the store is briefly down,
+    without blocking the next launch.
 time: 2026-12-15T01:28:11Z
 custom:
     Issue: INFRA-3570
