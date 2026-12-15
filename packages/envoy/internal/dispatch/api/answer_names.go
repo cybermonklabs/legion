@@ -171,10 +171,10 @@ func (a *AnswerNames) disconnected() {
 	a.listening = false
 }
 
-// knownSessionsStatement reads every session id the store knows, the same rule
+// everyKnownSessionStatement reads every session id the store knows, the same rule
 // hiddenSessionsStatement binds: a session_projects pair, a session_owners pair or a record of the
 // stored roster names it.
-const knownSessionsStatement = `
+const everyKnownSessionStatement = `
 	select session_id from session_projects
 	union
 	select session_id from session_owners
@@ -202,7 +202,7 @@ func (a *AnswerNames) knownSessions(ctx context.Context, pool store.Queryer) (ma
 	}
 	at := a.sequence
 	a.mu.Unlock()
-	rows, err := pool.Query(ctx, knownSessionsStatement)
+	rows, err := pool.Query(ctx, everyKnownSessionStatement)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the sessions the store knows: %w", err)
 	}
