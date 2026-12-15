@@ -21,7 +21,8 @@ import (
 )
 
 // edgeRun is what edgeRunGitHub's GitHub answers of deploy run 78 of acme/widgets when asked: a 500
-// while failing, and otherwise its attempt, completed and successful or still in progress.
+// while failing, and otherwise its attempt, none where attempt is 0, completed and successful or
+// still in progress.
 type edgeRun struct {
 	mu        sync.Mutex
 	attempt   int
@@ -61,6 +62,9 @@ func edgeRunGitHub(t *testing.T, run *edgeRun) *fakeGitHub {
 		}
 		if completed {
 			answer["status"], answer["conclusion"] = "completed", "success"
+		}
+		if attempt == 0 {
+			answer["run_attempt"] = nil
 		}
 		mustEncode(t, w, answer)
 	})
@@ -188,6 +192,65 @@ func TestAnOwedRunCompletionOutlivesALateRunningEventAndAnEarlierAttempt(t *test
 	}
 }
 
+// TestAnAnswerNamingNoAttemptLeavesTheOwedCompletionOwed: a `completed` delivery of attempt 2 of
+// run 78 is read while GitHub reports attempt 2 still running, so run 78 is stored as attempt 2
+// running and the completion is owed. GitHub then answers run 78 completed with no attempt named,
+// to a second `completed` delivery of attempt 2 and then to the reconcile's repair. That answer
+// cannot be ordered against the stored attempt, so the run's write leaves attempt 2 running
+// (UpsertRun), and the completion is stored nowhere: it stays owed after both reads, the repair's
+// counted on the row. Once GitHub reports attempt 2 completed, a replay of the second delivery
+// stores the completion and ends the owe, since the answer the row refused recorded no effect for
+// that delivery.
+// Negative controls: a read that settles on GitHub's answer alone deletes the owed completion while
+// run 78 still holds attempt 2 running; a refused write that records its delivery's effect has the
+// replay skip the write, and the completion stays owed.
+func TestAnAnswerNamingNoAttemptLeavesTheOwedCompletionOwed(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	run := &edgeRun{}
+	run.answer(2, false, false)
+	fake := edgeRunGitHub(t, run)
+	client, broker, attributor := fake.newTestClient(), events.NewBroker(), NewAttributor()
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, broker, loadedSettingsCache(t, ctx, pool), attributor))
+	awaitBoundDurable(t, natsClient)
+	pass, _ := leasedReconciles(t, ctx, pool, NewReconcile(pool, client, broker, attributor))
+	topic := contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "completed")
+	const (
+		attemptTwoRunning   = `select count(*) from delivery_runs where repo = 'acme/widgets' and run_id = 78 and run_attempt = 2 and completed_at is null`
+		attemptTwoCompleted = `select count(*) from delivery_runs where repo = 'acme/widgets' and run_id = 78 and run_attempt = 2 and completed_at is not null`
+		attemptTwoOwed      = edgeOwedCompleted + ` and run_attempt = 2`
+	)
+
+	publishDelivery(t, natsClient, topic, "delivery-running", edgeRunEnvelope(settings.DeployWorkflowPath, "completed", 2))
+	awaitAcknowledged(t, natsClient)
+	if running, owed := count(t, ctx, pool, attemptTwoRunning), count(t, ctx, pool, attemptTwoOwed); running != 1 || owed != 1 {
+		t.Fatalf("control: a completed delivery of attempt 2 GitHub answered running left %d rows of attempt 2 running and %d owed completions of it, want 1 and 1", running, owed)
+	}
+
+	run.answer(0, true, false)
+	publishDelivery(t, natsClient, topic, "delivery-completed", edgeRunEnvelope(settings.DeployWorkflowPath, "completed", 2))
+	awaitAcknowledged(t, natsClient)
+	if got := count(t, ctx, pool, attemptTwoRunning); got != 1 {
+		t.Fatalf("control: run 78 holds %d rows of attempt 2 running after GitHub answered it completed with no attempt, want 1: that answer was stored over the attempt it cannot be ordered against", got)
+	}
+	if got := count(t, ctx, pool, attemptTwoOwed); got != 1 {
+		t.Fatalf("attempt 2's completion is owed %d times after a delivery's read GitHub answered completed with no attempt, want 1: the read settled while run 78 still holds attempt 2 running", got)
+	}
+	pass()
+	if got := count(t, ctx, pool, attemptTwoOwed+` and reason = 'behind' and reads = 1`); got != 1 {
+		t.Fatalf("attempt 2's completion is owed as behind after one repair read %d times, want 1: the repair GitHub answered completed with no attempt either settled the owe or never read it", got)
+	}
+
+	run.answer(2, true, false)
+	publishDelivery(t, natsClient, topic, "delivery-completed", edgeRunEnvelope(settings.DeployWorkflowPath, "completed", 2))
+	awaitAcknowledged(t, natsClient)
+	if completed, owed := count(t, ctx, pool, attemptTwoCompleted), count(t, ctx, pool, edgeOwedRuns); completed != 1 || owed != 0 {
+		t.Errorf("a replay of delivery-completed once GitHub reported attempt 2 completed left %d completed rows of attempt 2 and %d owed reads of run 78, want 1 and 0: the answer the row refused recorded the delivery's run effect, and the replay skipped the write", completed, owed)
+	}
+}
+
 // TestALateRepairAnswerOfAnEarlierAttemptLeavesTheLaterAttemptStored: a `completed` delivery of
 // attempt 1 of run 78 is owed after GitHub fails its read, and the reconcile's repair reads it.
 // GitHub's answer to that read, attempt 1 completed, arrives only after a `completed` delivery of
@@ -310,12 +373,15 @@ func TestALateRepairAnswerOfAnEarlierAttemptLeavesTheLaterAttemptStored(t *testi
 // #42 is owed after GitHub fails its read. Two reads of #42 then overlap. The first, held, takes
 // GitHub's answer while #42 is labelled `task`, outside the population; #42 is relabelled
 // `non-task`, and the second reads it, stores its complete row and ends the owe. The held answer
-// then lands, and its read writes nothing, since a read that began after it took over the pull
-// request's write (takeMergeRead): #42 keeps the newer read's row, nothing stays owed, and no read
-// of #42 is left running. The late read is the reconcile's repair, with the `labeled` delivery's
-// read the newer one, and the other way round.
-// Negative control: a read that writes whichever read began later deletes the row the newer read
-// stored.
+// then lands, and its read writes nothing, since the newer read, which took a later ticket before
+// it asked GitHub, has written the row (takeMergeRead): #42 keeps the newer read's row. Where the
+// late read is the reconcile's repair, the `labeled` delivery's read ended the owe before it, and
+// nothing stays owed. Where it is the `labeled` delivery's read, the row as stored disagrees with
+// its answer, so it stays owed (mergeStoredAs), and the next repair, which reads #42 non-task, ends
+// it.
+// Negative controls: a read that writes whatever the order of the reads deletes the row the newer
+// read stored; a late read that finishes whatever the row holds leaves nothing owed after the
+// `labeled` delivery's late answer.
 func TestALateAnswerOfAMergeLeavesTheNewerReadsRowStored(t *testing.T) {
 	t.Parallel()
 	for _, late := range []string{"repair", "intake"} {
@@ -439,8 +505,19 @@ func TestALateAnswerOfAMergeLeavesTheNewerReadsRowStored(t *testing.T) {
 			if got := count(t, ctx, pool, pullRows); got != 1 {
 				t.Errorf("#42 has %d complete rows once the %s's late answer, #42 labelled task, landed, want the newer read's 1: the late answer deleted it", got, late)
 			}
-			if got := count(t, ctx, pool, owedMerge); got != 0 {
-				t.Errorf("#42's read is owed %d times once the %s's late answer landed, want none: the newer read finished it", got, late)
+			owed := count(t, ctx, pool, owedMerge)
+			if late == "repair" {
+				if owed != 0 {
+					t.Errorf("#42's read is owed %d times once the repair's late answer landed, want none: the newer read ended the owe before it", owed)
+				}
+				return
+			}
+			if owed != 1 {
+				t.Fatalf("#42's read is owed %d times once the intake's late answer landed, want 1: the row as stored disagrees with that answer, so its read stays owed for a read with a later ticket", owed)
+			}
+			pass()
+			if rows, owed := count(t, ctx, pool, pullRows), count(t, ctx, pool, owedMerge); rows != 1 || owed != 0 {
+				t.Errorf("the repair after the intake's late answer left %d complete rows and %d owed reads of #42, want 1 and 0", rows, owed)
 			}
 		})
 	}
@@ -450,10 +527,10 @@ func TestALateAnswerOfAMergeLeavesTheNewerReadsRowStored(t *testing.T) {
 // row, as the merged-PR search writes one, and the reconcile's completion of it reads #42 while
 // GitHub names it "feat: a widget". That answer reaches the completion only after #42 was renamed
 // "feat: a renamed widget" and a `closed` delivery's read stored its complete row under that title.
-// The completion's late answer then writes nothing, since the intake's read began after it took its
-// generation (takeMergeRead): #42 keeps the newer read's title, and no read of #42 is left running.
-// Negative control: a completion that writes whichever read began later stores the old title over
-// the newer read's row, which a complete row's upsert allows.
+// The completion's late answer then writes nothing, since the intake's read took a later ticket
+// before it asked GitHub and has written the row (takeMergeRead): #42 keeps the newer read's title.
+// Negative control: a completion that writes whatever the order of the reads stores the old title
+// over the newer read's row, which a complete row's upsert allows.
 func TestALatePartialCompletionLeavesTheNewerReadsRowStored(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -552,6 +629,488 @@ func TestALatePartialCompletionLeavesTheNewerReadsRowStored(t *testing.T) {
 	}
 	if got := count(t, ctx, pool, titled, "feat: a renamed widget"); got != 1 {
 		t.Errorf("#42 has %d complete rows under the newer read's title once the completion's late answer landed, want 1: the late answer wrote its old title over it", got)
+	}
+}
+
+// TestALateAnswerOfAMergeIsOrderedAgainstTheBackfill: merged pull request #42 is stored complete
+// with 1 addition and the body trailer ABC-1, an edit marked its inputs stale
+// (ForgetAttributionInputs), and a `closed` delivery of it is owed after GitHub fails its read. The
+// reconcile's repair reads #42, and GitHub's answer, 10 additions and the body as it stood, reaches
+// the repair only after the attribution backfill read #42. Where the body was edited to name ABC-2
+// first, the backfill stores ABC-2 and ends the stale mark, and the repair's late answer then
+// writes nothing, since the backfill's read began after it (takeMergeRead): #42 keeps ABC-2. Where
+// a second edit marks the row stale while the backfill reads its commits, the backfill's updated_at
+// guard voids its store, and a store that wrote nothing overtakes no read: the repair's late answer
+// is stored, and #42 holds its 10 additions. Where GitHub answers the backfill #42 gone, the
+// backfill stores the row's own ABC-1 back and ends the stale mark; that store carries no answer of
+// GitHub and takes no ticket, so the repair's late answer, the body edited to name ABC-2, is stored.
+// Each way the repair finishes, and nothing stays owed.
+// Negative controls: a backfill whose store takes no ticket leaves the repair's late answer to
+// write ABC-1 over ABC-2, and with the stale mark ended no later pass reads #42 again; a voided
+// store that keeps its ticket leaves the repair's answer unwritten, and #42 keeps 1 addition; a
+// store-back that claims a ticket leaves the repair's ABC-2 unwritten under the stale mark it
+// ended.
+func TestALateAnswerOfAMergeIsOrderedAgainstTheBackfill(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"applied", "voided", "gone"} {
+		t.Run("the backfill's store "+mode, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			var mu sync.Mutex
+			failing, gone, body, holdPull, holdCommits := true, false, "Dispatch: ABC-1", false, false
+			heldPull, releasePull := make(chan struct{}), make(chan struct{})
+			heldCommits, releaseCommits := make(chan struct{}), make(chan struct{})
+			var answered atomic.Bool
+			fake := newFakeGitHub(t)
+			// Registered after the fake's own close, so they run first: a held read never keeps the close waiting.
+			releaseRepair := sync.OnceFunc(func() { close(releasePull) })
+			t.Cleanup(releaseRepair)
+			releaseBackfill := sync.OnceFunc(func() { close(releaseCommits) })
+			t.Cleanup(releaseBackfill)
+			hold := func(held, release chan struct{}, r *http.Request) bool {
+				close(held)
+				select {
+				case <-release:
+					return true
+				case <-r.Context().Done():
+					return false
+				}
+			}
+			fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				fail, missing, text, held := failing, gone, body, holdPull
+				holdPull = false
+				mu.Unlock()
+				// GitHub's answer as the repair read it; it reaches the repair once the backfill has
+				// stored, or failed to store, #42's inputs.
+				if held && !hold(heldPull, releasePull, r) {
+					return
+				}
+				switch {
+				case fail:
+					w.WriteHeader(http.StatusInternalServerError)
+					fmt.Fprint(w, `{"message":"Server Error"}`)
+					return
+				case missing:
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"message":"Not Found"}`)
+					return
+				}
+				mustEncode(t, w, map[string]any{
+					"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+					"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
+					"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
+					"merge_commit_sha": fmt.Sprintf("%040x", 4242), "additions": 10, "deletions": 2, "body": text,
+					"head": map[string]any{"ref": "topic/widget"},
+				})
+				if held {
+					answered.Store(true)
+				}
+			})
+			fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				held := holdCommits
+				holdCommits = false
+				mu.Unlock()
+				// The backfill's read of the commits, held while a second edit marks the row stale.
+				if held && !hold(heldCommits, releaseCommits, r) {
+					return
+				}
+				if r.URL.Query().Get("page") == "2" {
+					mustEncode(t, w, []any{})
+					return
+				}
+				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+			})
+			answerGitHub(t, fake, nil)
+			client, broker, attributor := fake.newTestClient(), events.NewBroker(), NewAttributor()
+			natsClient := intakeTestClient(t)
+			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, broker, loadedSettingsCache(t, ctx, pool), attributor))
+			awaitBoundDurable(t, natsClient)
+			pass, _ := leasedReconciles(t, ctx, pool, NewReconcile(pool, client, broker, attributor))
+			const (
+				owedMerge = `select count(*) from delivery_reads_owed where repo = 'acme/widgets' and subject = 'merge' and number = 42`
+				trailered = `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42 and not partial and not attribution_inputs_stale and attribution_body_trailer_keys = $1::text[]`
+				added     = `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42 and not partial and additions = $1`
+			)
+
+			publishDelivery(t, natsClient, contracts.GithubResourceSubject("acme", "widgets", "pr", "42"), "delivery-merge", map[string]string{
+				"kind": "pr", "action": "closed", "merged": "true", "state": "closed", "repo": "acme/widgets", "number": "42",
+				"title": "feat: a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
+				"head_repo": "acme/widgets", "head_ref": "topic/widget", "base_ref": "main",
+				"head_sha": fmt.Sprintf("%040x", 4241), "merge_commit_sha": fmt.Sprintf("%040x", 4242),
+				"updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
+			})
+			awaitAcknowledged(t, natsClient)
+			if got := count(t, ctx, pool, owedMerge); got != 1 {
+				t.Fatalf("control: the merge's failed read left %d owed reads of #42, want 1", got)
+			}
+			merged := time.Date(2024, 1, 1, 2, 0, 0, 0, time.UTC)
+			created := merged.Add(-2 * time.Hour)
+			if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+				Repo: "acme/widgets", Number: 42, Title: "feat: a widget", URL: "https://github.com/acme/widgets/pull/42",
+				Author: "octocat", CreatedAt: &created, MergedAt: &merged, MergeCommitSHA: new(fmt.Sprintf("%040x", 4242)),
+				Additions: new(1), Attribution: &AttributionInputs{BodyTrailerKeys: []string{"ABC-1"}},
+			}); err != nil {
+				t.Fatalf("seed #42's complete row: %v", err)
+			}
+			if err := ForgetAttributionInputs(ctx, pool, "acme/widgets", 42); err != nil {
+				t.Fatal(err)
+			}
+
+			mu.Lock()
+			failing, holdPull = false, true
+			if mode == "gone" {
+				// The body as the edit left it, which the repair reads before GitHub answers #42 gone.
+				body = "Dispatch: ABC-2"
+			}
+			mu.Unlock()
+			passed := make(chan struct{})
+			go func() {
+				defer close(passed)
+				pass()
+			}()
+			select {
+			case <-heldPull:
+			case <-passed:
+				t.Fatal("control: the repair's pass ended without reading #42")
+			}
+			backfill := NewReconcile(pool, client, broker, attributor)
+			switch mode {
+			case "applied":
+				mu.Lock()
+				body = "Dispatch: ABC-2"
+				mu.Unlock()
+				err := backfill.reconcileAttributionInputs(ctx)
+				if got := count(t, ctx, pool, trailered, []string{"ABC-2"}); err != nil || got != 1 {
+					releaseRepair()
+					<-passed
+					t.Fatalf("control: the backfill of #42's edited body left %d complete rows naming ABC-2 with the stale mark ended, want 1 (error %v)", got, err)
+				}
+			case "voided":
+				mu.Lock()
+				holdCommits = true
+				mu.Unlock()
+				backfilled := make(chan error, 1)
+				go func() { backfilled <- backfill.reconcileAttributionInputs(ctx) }()
+				testwait.Receive(t, "the backfill's read of #42's commits", heldCommits)
+				if err := ForgetAttributionInputs(ctx, pool, "acme/widgets", 42); err != nil {
+					t.Fatal(err)
+				}
+				releaseBackfill()
+				err := testwait.Receive(t, "the backfill's end", backfilled)
+				if got := count(t, ctx, pool, added, 1); err != nil || got != 1 || count(t, ctx, pool, trailered, []string{"ABC-1"}) != 0 {
+					releaseRepair()
+					<-passed
+					t.Fatalf("control: the backfill an edit voided left %d complete rows of #42 with 1 addition, want 1, or ended the stale mark (error %v)", got, err)
+				}
+			case "gone":
+				mu.Lock()
+				gone = true
+				mu.Unlock()
+				err := backfill.reconcileAttributionInputs(ctx)
+				if got := count(t, ctx, pool, trailered, []string{"ABC-1"}); err != nil || got != 1 {
+					releaseRepair()
+					<-passed
+					t.Fatalf("control: the backfill GitHub answered #42 gone left %d complete rows naming ABC-1 with the stale mark ended, want 1: it did not store the row's own inputs back (error %v)", got, err)
+				}
+			}
+			releaseRepair()
+			<-passed
+
+			if !answered.Load() {
+				t.Fatal("control: GitHub never sent the repair's held answer")
+			}
+			switch mode {
+			case "applied":
+				if got := count(t, ctx, pool, trailered, []string{"ABC-2"}); got != 1 {
+					t.Errorf("#42 has %d complete rows naming the edited body's ABC-2 once the repair's late answer landed, want 1: the late answer wrote ABC-1 over the backfill's newer read", got)
+				}
+			case "voided":
+				if got := count(t, ctx, pool, added, 10); got != 1 {
+					t.Errorf("#42 has %d complete rows with the repair's 10 additions once its late answer landed, want 1: the backfill's voided store, which wrote nothing, overtook the repair's read", got)
+				}
+			case "gone":
+				if got := count(t, ctx, pool, trailered, []string{"ABC-2"}); got != 1 {
+					t.Errorf("#42 has %d complete rows naming the repair's ABC-2 once its late answer landed, want 1: the backfill's store-back, which carried no answer of GitHub, overtook the repair's read", got)
+				}
+			}
+			if got := count(t, ctx, pool, owedMerge); got != 0 {
+				t.Errorf("#42's read is owed %d times once the repair's late answer landed, want none: the row as stored agrees with that answer", got)
+			}
+		})
+	}
+}
+
+// edgePullRequest42 is GitHub's answer for merged pull request #42 of acme/widgets labelled label,
+// merged at merged.
+func edgePullRequest42(label, merged string) map[string]any {
+	return map[string]any{
+		"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+		"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": label}},
+		"created_at": "2024-01-01T00:00:00Z", "merged_at": merged,
+		"merge_commit_sha": fmt.Sprintf("%040x", 4242), "additions": 10, "deletions": 2, "body": "",
+		"head": map[string]any{"ref": "topic/widget"},
+	}
+}
+
+// edgeCommits42 answers #42's one commit.
+func edgeCommits42(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			mustEncode(t, w, []any{})
+			return
+		}
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+	}
+}
+
+// edgeClosed42 is the `closed` envelope of #42's merge at merged.
+func edgeClosed42(merged string) map[string]string {
+	return map[string]string{
+		"kind": "pr", "action": "closed", "merged": "true", "state": "closed", "repo": "acme/widgets", "number": "42",
+		"title": "feat: a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
+		"head_repo": "acme/widgets", "head_ref": "topic/widget", "base_ref": "main",
+		"head_sha": fmt.Sprintf("%040x", 4241), "merge_commit_sha": fmt.Sprintf("%040x", 4242),
+		"updated_at": merged, "merged_at": merged,
+	}
+}
+
+// TestAReplayedMergeWhoseRowWasDeletedStaysOwed: a `closed` delivery of merged pull request #42
+// stores its complete row, and a later read deletes it, as one that found #42 outside the
+// population would. A read of #42 that GitHub fails is then owed, and the first delivery comes
+// again, as the redelivery sweep brings one. Its write of #42 is an effect it applied already, so
+// it writes nothing, and no row of #42 is stored: its read stays owed (mergeStoredAs), and the
+// reconcile's repair stores #42's complete row.
+// Negative control: a read that finishes on its write alone ends the owe while no row of #42 is
+// stored, and nothing reads #42 again.
+func TestAReplayedMergeWhoseRowWasDeletedStaysOwed(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	var failing atomic.Bool
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
+		if failing.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Server Error"}`)
+			return
+		}
+		mustEncode(t, w, edgePullRequest42("non-task", "2024-01-01T02:00:00Z"))
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/42/commits", edgeCommits42(t))
+	answerGitHub(t, fake, nil)
+	client, broker, attributor := fake.newTestClient(), events.NewBroker(), NewAttributor()
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, broker, loadedSettingsCache(t, ctx, pool), attributor))
+	awaitBoundDurable(t, natsClient)
+	pass, _ := leasedReconciles(t, ctx, pool, NewReconcile(pool, client, broker, attributor))
+	topic := contracts.GithubResourceSubject("acme", "widgets", "pr", "42")
+	closed := edgeClosed42("2024-01-01T02:00:00Z")
+	const (
+		owedMerge = `select count(*) from delivery_reads_owed where repo = 'acme/widgets' and subject = 'merge' and number = 42`
+		pullRows  = `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42 and not partial`
+	)
+
+	publishDelivery(t, natsClient, topic, "delivery-merge", closed)
+	awaitAcknowledged(t, natsClient)
+	if got := count(t, ctx, pool, pullRows); got != 1 {
+		t.Fatalf("control: the merge's read left %d complete rows of #42, want 1", got)
+	}
+	read, err := takeMergeRead(ctx, pool, "acme/widgets", 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deletePullRequestAsRead(ctx, pool, read); err != nil {
+		t.Fatalf("delete #42 as a later read would: %v", err)
+	}
+	failing.Store(true)
+	publishDelivery(t, natsClient, topic, "delivery-merge-again", closed)
+	awaitAcknowledged(t, natsClient)
+	if rows, owed := count(t, ctx, pool, pullRows), count(t, ctx, pool, owedMerge); rows != 0 || owed != 1 {
+		t.Fatalf("control: a read GitHub failed after #42's row was deleted left %d complete rows and %d owed reads of it, want 0 and 1", rows, owed)
+	}
+
+	failing.Store(false)
+	publishDelivery(t, natsClient, topic, "delivery-merge", closed)
+	awaitAcknowledged(t, natsClient)
+	if got := count(t, ctx, pool, owedMerge); got != 1 {
+		t.Fatalf("#42's read is owed %d times after a replay of delivery-merge, whose write of #42 that delivery applied before, want 1: the replay ended the owe while no row of #42 is stored", got)
+	}
+	pass()
+	if rows, owed := count(t, ctx, pool, pullRows), count(t, ctx, pool, owedMerge); rows != 1 || owed != 0 {
+		t.Errorf("the repair after the replay left %d complete rows and %d owed reads of #42, want 1 and 0", rows, owed)
+	}
+}
+
+// TestALateSearchAnswerLeavesANewerDeletionStanding: the reconcile's merged-PR search finds merged
+// pull request #42 labelled `non-task`, and that answer reaches the pass only after #42 was
+// labelled `task` and a `closed` delivery's read, which began after the search, found it outside
+// the population and deleted its row. The search's partial row claims the ticket the pass took
+// before it searched, so it brings no row of #42 back.
+// Negative control: a partial row written under no ticket brings #42 back, and the pass's
+// completion of partial rows, which does not classify, stores it complete.
+func TestALateSearchAnswerLeavesANewerDeletionStanding(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	recent := time.Now().UTC().Add(-time.Minute).Truncate(time.Second).Format(time.RFC3339)
+	held, release := make(chan struct{}), make(chan struct{})
+	var searches, pullReads atomic.Int32
+	var answered atomic.Bool
+	fake := newFakeGitHub(t)
+	// Registered after the fake's own close, so it runs first: a held search never keeps the close waiting.
+	releaseHeld := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseHeld)
+	answerGitHub(t, fake, map[string]http.HandlerFunc{
+		"POST /graphql": func(w http.ResponseWriter, r *http.Request) {
+			// The search's first answer as GitHub gave it, #42 labelled non-task; it reaches the
+			// pass once the intake's read has deleted #42.
+			first := searches.Add(1) == 1
+			if first {
+				close(held)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			node := searchNodeJSON(42, "feat: a widget", "octocat", recent, recent)
+			node["labels"] = map[string]any{"nodes": []any{map[string]any{"name": "non-task"}}}
+			mustEncode(t, w, searchResponseJSON(1, []map[string]any{node}, false, ""))
+			if first {
+				answered.Store(true)
+			}
+		},
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
+		pullReads.Add(1)
+		mustEncode(t, w, edgePullRequest42("task", recent))
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/42/commits", edgeCommits42(t))
+	client, broker, attributor := fake.newTestClient(), events.NewBroker(), NewAttributor()
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, broker, loadedSettingsCache(t, ctx, pool), attributor))
+	awaitBoundDurable(t, natsClient)
+	pass, _ := leasedReconciles(t, ctx, pool, NewReconcile(pool, client, broker, attributor))
+	const pullRows = `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42`
+
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		pass()
+	}()
+	select {
+	case <-held:
+	case <-passed:
+		t.Fatal("control: the pass ended without searching")
+	}
+	publishDelivery(t, natsClient, contracts.GithubResourceSubject("acme", "widgets", "pr", "42"), "delivery-merge", edgeClosed42(recent))
+	awaitAcknowledged(t, natsClient)
+	if reads, rows := pullReads.Load(), count(t, ctx, pool, pullRows); reads == 0 || rows != 0 {
+		releaseHeld()
+		<-passed
+		t.Fatalf("control: the closed delivery's read of #42, labelled task, read GitHub %d times and left %d rows of #42, want at least once and 0", reads, rows)
+	}
+	releaseHeld()
+	<-passed
+
+	if !answered.Load() {
+		t.Fatal("control: GitHub never sent the search's held answer")
+	}
+	if got := count(t, ctx, pool, pullRows); got != 0 {
+		t.Errorf("#42 has %d rows once the search's late answer landed, want none: the search brought back the row a read that began after it deleted", got)
+	}
+}
+
+// TestASearchThatWritesNothingStillOrdersAnOlderDelete: merged pull request #42 is stored complete,
+// and a read of it is owed but not yet due. A `labeled` delivery reads #42 at once, since its read
+// is owed, and GitHub's answer, #42 labelled `task`, outside the population, is held. A reconcile
+// pass then runs: its merged-PR search, whose ticket is later, finds #42 labelled `non-task`, and
+// its partial row over the complete one changes nothing, but its claim stands. The held answer then
+// lands: its delete is refused, the row as stored disagrees with it, and the read stays owed.
+// Negative control: a search that claims nothing where its write changes nothing lets the older
+// answer delete #42 and end the owe, against the search's newer answer.
+func TestASearchThatWritesNothingStillOrdersAnOlderDelete(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	recent := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	held, release := make(chan struct{}), make(chan struct{})
+	var pullReads, searches atomic.Int32
+	var answered atomic.Bool
+	fake := newFakeGitHub(t)
+	// Registered after the fake's own close, so it runs first: a held read never keeps the close waiting.
+	releaseHeld := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseHeld)
+	answerGitHub(t, fake, map[string]http.HandlerFunc{
+		"POST /graphql": func(w http.ResponseWriter, _ *http.Request) {
+			searches.Add(1)
+			node := searchNodeJSON(42, "feat: a widget", "octocat", recent.Format(time.RFC3339), recent.Format(time.RFC3339))
+			node["labels"] = map[string]any{"nodes": []any{map[string]any{"name": "non-task"}}}
+			mustEncode(t, w, searchResponseJSON(1, []map[string]any{node}, false, ""))
+		},
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, r *http.Request) {
+		// The label's read, the first of #42: GitHub's answer as it gave it, #42 labelled task,
+		// reaches it once the pass has searched.
+		first := pullReads.Add(1) == 1
+		if first {
+			close(held)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		mustEncode(t, w, edgePullRequest42("task", recent.Format(time.RFC3339)))
+		if first {
+			answered.Store(true)
+		}
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/42/commits", edgeCommits42(t))
+	client, broker, attributor := fake.newTestClient(), events.NewBroker(), NewAttributor()
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, broker, loadedSettingsCache(t, ctx, pool), attributor))
+	awaitBoundDurable(t, natsClient)
+	pass, _ := leasedReconciles(t, ctx, pool, NewReconcile(pool, client, broker, attributor))
+	created := recent.Add(-time.Hour)
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		Repo: "acme/widgets", Number: 42, Title: "feat: a widget", URL: "https://github.com/acme/widgets/pull/42",
+		Author: "octocat", CreatedAt: &created, MergedAt: &recent, MergeCommitSHA: new(fmt.Sprintf("%040x", 4242)),
+		Attribution: &AttributionInputs{},
+	}); err != nil {
+		t.Fatalf("seed #42's complete row: %v", err)
+	}
+	if err := writeOwedRead(ctx, pool, owedRead{
+		owedReadKey: owedReadKey{repo: "acme/widgets", subject: OwedReadMerge, number: 42}, reason: OwedReadFailure, deliveryID: "delivery-merge",
+	}, time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatalf("owe #42's read for a day from now: %v", err)
+	}
+	const (
+		owedMerge = `select count(*) from delivery_reads_owed where repo = 'acme/widgets' and subject = 'merge' and number = 42`
+		pullRows  = `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42 and not partial`
+	)
+
+	labeled := edgeClosed42(recent.Format(time.RFC3339))
+	labeled["action"] = "labeled"
+	publishDelivery(t, natsClient, contracts.GithubResourceSubject("acme", "widgets", "pr", "42"), "delivery-label", labeled)
+	testwait.Receive(t, "the label's read of #42", held)
+	pass()
+	if got, rows := searches.Load(), count(t, ctx, pool, pullRows); got == 0 || rows != 1 {
+		releaseHeld()
+		awaitAcknowledged(t, natsClient)
+		t.Fatalf("control: the pass while the label's read was held searched %d times and left %d complete rows of #42, want at least once and 1", got, rows)
+	}
+	releaseHeld()
+	awaitAcknowledged(t, natsClient)
+
+	if !answered.Load() {
+		t.Fatal("control: GitHub never sent the label's held answer")
+	}
+	if rows, owed := count(t, ctx, pool, pullRows), count(t, ctx, pool, owedMerge+` and reason = 'behind'`); rows != 1 || owed != 1 {
+		t.Errorf("once the label's older answer, #42 labelled task, landed, #42 has %d complete rows and its read is owed as behind %d times, want 1 and 1: the search's claim was dropped, and the older answer deleted the row the search found in the population", rows, owed)
 	}
 }
 

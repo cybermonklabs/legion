@@ -769,7 +769,7 @@ func TestSearchMergedPullRequestsLeavesCompletingFieldsNil(t *testing.T) {
 // REST's identical pull_request.user.login for the same account is "sjawhar-agent[bot]" --
 // IsPopulationPR and delivery_settings.population_authors are both written and compared in
 // REST's form, so an un-normalized GraphQL result never matches and reconcile.reconcilePullRequest
-// calls DeletePullRequest on every bot-authored population PR the search finds.
+// deletes every bot-authored population PR the search finds (deletePullRequestAsRead).
 func TestSearchMergedPullRequestsNormalizesABotAuthorToRESTForm(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)

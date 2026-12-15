@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAttributionMatchesGitHubURLsWhateverTheirCase: GitHub spells an owner and a repository as
@@ -185,6 +187,58 @@ func TestAStoredPullRequestTitledAfterTwoOfItsOwnIssuesTakesTheFirst(t *testing.
 	}
 	if got := storedIssueKey(t, ctx, pool, "acme/widgets", 221); got != "ATTR-221" {
 		t.Fatalf("a title naming two issues of acme/widgets = %s, want ATTR-221, the first of them", got)
+	}
+}
+
+// TestAnAttributionBatchLeavesARowAWriteMovedMeanwhile: stored pull request #240 names ATTR-241 in
+// its title, and a batch credits it to ATTR-241. A write of its inputs, naming ATTR-242 and
+// crediting it, then holds the row while the next batch reads the row as it was and resolves
+// ATTR-241. That batch's update waits on the write's lock, and once the write commits it leaves
+// the row as the write left it, credited to ATTR-242.
+// Negative control: a batch update that holds to the row's key alone writes ATTR-241 back over the
+// inputs that name ATTR-242.
+func TestAnAttributionBatchLeavesARowAWriteMovedMeanwhile(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAttributionIssues(t, ctx, pool, []string{"ATTR-241", "ATTR-242"}, nil)
+	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+	pr := DeliveryPullRequest{
+		Repo: "acme/widgets", Number: 240, Title: "ATTR-241: the work", URL: "https://github.com/acme/widgets/pull/240",
+		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &AttributionInputs{TitleKeys: []string{"ATTR-241"}},
+	}
+	if err := UpsertPullRequest(ctx, pool, pr); err != nil {
+		t.Fatalf("seed the stored pull request: %v", err)
+	}
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, 100); err != nil {
+		t.Fatalf("attribute: %v", err)
+	}
+	if got := storedIssueKey(t, ctx, pool, "acme/widgets", 240); got != "ATTR-241" {
+		t.Fatalf("control: #240's issue = %s, want ATTR-241, which its title names", got)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	pr.Title, pr.IssueKey, pr.Attribution = "ATTR-242: the work", new("ATTR-242"), &AttributionInputs{TitleKeys: []string{"ATTR-242"}}
+	if err := writePullRequest(ctx, tx, pr); err != nil {
+		t.Fatalf("write #240's new inputs: %v", err)
+	}
+	batched := make(chan error, 1)
+	go func() {
+		_, err := NewAttributor().AttributePullRequests(ctx, pool, 100)
+		batched <- err
+	}()
+	storetest.WaitForLockWaiters(t, tx, 1)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit #240's new inputs: %v", err)
+	}
+	if err := testwait.Receive(t, "the batch behind the write", batched); err != nil {
+		t.Fatalf("attribute: %v", err)
+	}
+	if got := storedIssueKey(t, ctx, pool, "acme/widgets", 240); got != "ATTR-242" {
+		t.Errorf("#240's issue = %s once the batch that read it before the write ended, want ATTR-242, which the write's inputs name: the batch credited the row by the inputs the write replaced", got)
 	}
 }
 

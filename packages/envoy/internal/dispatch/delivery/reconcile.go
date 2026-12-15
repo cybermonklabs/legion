@@ -492,8 +492,9 @@ func (r *Reconcile) reconcileMergedPullRequests(ctx context.Context, settings De
 	var mu sync.Mutex
 	var failures []error
 	blocked := map[int64]bool{}
-	// One ticket for the whole search, taken before its first request: every answer it hands back is
-	// older than a direct read that began after it (reconcilePullRequest's delete).
+	// One ticket for the whole search, taken before its first request, which its deletes and its
+	// partial rows claim (reconcilePullRequest): a direct read that began after the search began
+	// and has written a pull request's row stands over the search's answer of it.
 	ticket, err := mergeReadTicket(ctx, r.pool)
 	if err != nil {
 		return fmt.Errorf("take a ticket for the merged pull requests' search: %w", err)
@@ -603,28 +604,30 @@ func (r *Reconcile) searchResultRepo(pr FetchedPullRequest) (string, error) {
 // later pass. now is the pass's moment (runOnce, on r.clock): the window the classification reads
 // ends an hour past it. The comparison uses the window's snapshot before any row is stored. ticket
 // is the search's (reconcileMergedPullRequests), which the delete of a pull request outside the
-// population holds to; the partial row needs none, since it never replaces a complete one.
+// population and the partial row of one in it both claim (mergeRead.claim), so neither replaces nor
+// brings back a row a direct read that began after the search wrote or deleted. The partial row
+// never replaces a complete one either (writePullRequest).
 func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliverySettings, repoFull string, pr FetchedPullRequest, now time.Time, window scanWindow, index int, ticket int64) error {
 	raw := RawPullRequest{Repo: repoFull, Number: pr.Number, Title: pr.Title, Author: pr.Author, Labels: pr.Labels, MergedAt: *pr.MergedAt}
 	isPopulation, err := IsPopulationPR(raw, settings, TimeWindow{Start: time.Unix(0, 0), End: now.Add(time.Hour)})
 	if err != nil {
 		return fmt.Errorf("classify: %w", err)
 	}
+	read := mergeRead{repo: repoFull, number: pr.Number, ticket: ticket}
 	if !isPopulation {
-		// The search's answer is older than any direct read that began after the search did, so
-		// its delete holds to the ticket the pass took before it searched (mergeRead.claim).
-		err := deletePullRequestAsRead(ctx, r.pool, mergeRead{repo: repoFull, number: pr.Number, ticket: ticket})
-		if errors.Is(err, errMergeReadOvertaken) {
-			return nil
-		}
-		return err
+		err = deletePullRequestAsRead(ctx, r.pool, read)
+	} else {
+		window.note(index, *pr.MergedAt, "repo", repoFull, "number", pr.Number)
+		err = upsertPullRequestAsRead(ctx, r.pool, DeliveryPullRequest{
+			Repo: repoFull, Number: pr.Number, Title: pr.Title, URL: pr.URL, Author: pr.Author,
+			CreatedAt: &pr.CreatedAt, MergedAt: pr.MergedAt, Rework: IsRework(pr.Title),
+			Partial: true, // the search response never carries MergeCommitSHA/Additions/Deletions/FirstCommitAt
+		}, read)
 	}
-	window.note(index, *pr.MergedAt, "repo", repoFull, "number", pr.Number)
-	return UpsertPullRequest(ctx, r.pool, DeliveryPullRequest{
-		Repo: repoFull, Number: pr.Number, Title: pr.Title, URL: pr.URL, Author: pr.Author,
-		CreatedAt: &pr.CreatedAt, MergedAt: pr.MergedAt, Rework: IsRework(pr.Title),
-		Partial: true, // the search response never carries MergeCommitSHA/Additions/Deletions/FirstCommitAt
-	})
+	if errors.Is(err, errMergeReadOvertaken) {
+		return nil
+	}
+	return err
 }
 
 // boundedFanOut runs fn(ctx, item) for every item in items, up to concurrency goroutines at
@@ -668,9 +671,9 @@ func boundedFanOut[T any](ctx context.Context, concurrency int, items []T, fn fu
 // against running too hot, not this number.
 const reconcilePartialConcurrency = 8
 
-// reconcilePartialPullRequests completes every stored partial row (written by intake when its
-// completing fetch failed, or by this reconcile's own merged-PR search, which never carries the
-// completing fields) with a single-pull-request fetch, via boundedFanOut
+// reconcilePartialPullRequests completes every stored partial row (written by this reconcile's own
+// merged-PR search, which never carries the completing fields) with a single-pull-request fetch,
+// via boundedFanOut
 // (SetLimit(reconcilePartialConcurrency)) -- see boundedFanOut's own doc comment for the shared
 // fan-out/cancellation mechanics. Each partial row is a distinct (repo, number) key, so
 // concurrent upserts never race each other. completePartialPullRequest below returns non-nil
@@ -825,6 +828,8 @@ func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 // readAttributionInputs is reconcileAttributionInputs' per-row body, run as its own boundedFanOut
 // goroutine: it reads only what the attribution needs (fetchAttributionFacts), since the row
 // already holds every other fact, and only when budget still covers the most that read can cost.
+// It takes a ticket before it reads (takeMergeRead), which its store claims, so a merge's read of
+// the pull request that began before it writes nothing over what it stored (StoreAttributionInputs).
 // Like completePartialPullRequest, it returns non-nil only for a *githubapp.RateLimitError, and it
 // logs and skips any other failure, leaving the row listed for a later pass. Where GitHub answers
 // the pull request or its repository gone, a row whose inputs were never read is marked
@@ -834,6 +839,12 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
 		slog.Warn("dispatch delivery: read attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
+		return nil
+	}
+	read, err := takeMergeRead(ctx, r.pool, pr.Repo, pr.Number)
+	if err != nil {
+		slog.Warn("dispatch delivery: read attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
+		githubreads.NoteFailuref(ctx, "take a read of the attribution inputs of %s PR #%d: %w", pr.Repo, pr.Number, err)
 		return nil
 	}
 	if !budget.reserve(maxAttributionCalls) {
@@ -847,10 +858,11 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 			return limited
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			// A row with stored inputs keeps them, and storing them back ends its read; a row whose
-			// inputs were never read has none to keep and is marked unfetchable.
+			// A row with stored inputs keeps them, and storing them back, which carries no answer of
+			// GitHub and so claims no ticket, ends its read; a row whose inputs were never read has
+			// none to keep and is marked unfetchable.
 			if pr.Attribution != nil {
-				if storeErr := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, *pr.Attribution, pr.Sessions, pr.IssueKey); storeErr != nil {
+				if storeErr := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, nil, pr.UpdatedAt, *pr.Attribution, pr.Sessions, pr.IssueKey); storeErr != nil {
 					slog.Warn("dispatch delivery: store back the attribution inputs of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", storeErr)
 				}
 				return nil
@@ -872,7 +884,7 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 		slog.Warn("dispatch delivery: resolve the issue of a backfilled pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
 	}
-	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, sessionTrailers(facts.CommitMessages), issueKey); err != nil {
+	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, &read, pr.UpdatedAt, inputs, sessionTrailers(facts.CommitMessages), issueKey); err != nil {
 		slog.Warn("dispatch delivery: store attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 	}
 	return nil

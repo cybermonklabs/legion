@@ -50,9 +50,12 @@ const (
 	// OwedReadUnlabeled: a pull request of the deploy repository carries neither task label, so
 	// whether it belongs to the population waits for its classifier (IsTaskPR).
 	OwedReadUnlabeled OwedReadReason = "unlabeled"
-	// OwedReadBehind: GitHub's answer for a run is behind what an envelope reported of it
-	// (runObligation.metBy): an earlier attempt than the envelope named, or the run still running
-	// after an envelope reported its attempt completed.
+	// OwedReadBehind: what is stored is behind what the read must find. For a run, GitHub's answer
+	// or the row it leaves is behind what an envelope reported of it (runObligation.metBy): an
+	// earlier attempt than the envelope named, or the run still running after an envelope reported
+	// its attempt completed. For a merge, the row as stored disagrees with GitHub's answer after a
+	// read that began later wrote it, or after the delivery applied its write before
+	// (mergeStoredAs).
 	OwedReadBehind OwedReadReason = "behind"
 )
 
@@ -294,8 +297,8 @@ func runAttemptOf(payload map[string]string) *int64 {
 }
 
 // errMergeReadOvertaken is the answer of a write of a merged pull request's row where a read of it
-// that began later has written the row already (mergeRead.claim): the row holds what GitHub
-// answered after this read began, so this read's answer is not stored, and the read is finished.
+// that began later has written the row already (mergeRead.claim): this read's answer is not
+// stored, and the read finishes only where the row as stored agrees with it (readMerge).
 var errMergeReadOvertaken = errors.New("a later read of the merged pull request has written it")
 
 // mergeRead is one read of a merged pull request, with the ticket it took before it asked GitHub
@@ -309,10 +312,10 @@ type mergeRead struct {
 // takeMergeRead takes a ticket for a read of merged pull request number of repo before the read
 // asks GitHub, so tickets rise with the moment a read began. The read writes or deletes the pull
 // request's delivery row only where no read that began after it has written that row
-// (mergeRead.claim): the intake's read, the repair's, the reconcile's completion of a partial row
-// and its merged-PR search can read one pull request at once, the answer of the one that began
-// first can land last, and the delivery row carries no order of its own, a read deleting it for a
-// pull request outside the population.
+// (mergeRead.claim): the intake's read, the repair's, the reconcile's completion of a partial row,
+// its merged-PR search and its attribution backfill can read one pull request at once, the answer
+// of the one that began first can land last, and the delivery row carries no order of its own, a
+// read deleting it for a pull request outside the population.
 func takeMergeRead(ctx context.Context, pool *store.Pool, repo string, number int) (mergeRead, error) {
 	ticket, err := mergeReadTicket(ctx, pool)
 	return mergeRead{repo: repo, number: number, ticket: ticket}, err
@@ -326,9 +329,12 @@ func mergeReadTicket(ctx context.Context, pool *store.Pool) (int64, error) {
 }
 
 // claim records, in q's transaction, that read writes its pull request's row, and answers
-// errMergeReadOvertaken where a read that began after it has written the row already. A read that
-// writes nothing, a failed one or a delivery's effect already applied (appliedInTx), claims
-// nothing, so it overtakes no read. The row lock it takes holds every other claim of the pull
+// errMergeReadOvertaken where a read that began after it has written the row already. A failed
+// read, a delivery's effect already applied (appliedInTx), a backfill's store its updated_at guard
+// voids (StoreAttributionInputs) and the backfill's store-back of a row's own inputs claim nothing,
+// so they overtake no read. The search's partial row over a complete one claims its ticket though
+// it changes nothing, since its answer still orders the pull request's membership in the
+// population (upsertPullRequestAsRead). The row lock it takes holds every other claim of the pull
 // request until the transaction ends.
 func (read mergeRead) claim(ctx context.Context, q dbWriter) error {
 	tag, err := q.Exec(ctx, `
@@ -346,7 +352,8 @@ func (read mergeRead) claim(ctx context.Context, q dbWriter) error {
 
 // deletePullRequestAsRead deletes the delivery row of read's pull request, outside the population,
 // where no read of it that began after read has written it (mergeRead.claim), and answers
-// errMergeReadOvertaken where one has.
+// errMergeReadOvertaken where one has. It deletes rather than flags the row: a pull request
+// outside the population is no row of the timeline, and a flag would be a second way of saying so.
 func deletePullRequestAsRead(ctx context.Context, pool *store.Pool, read mergeRead) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if err := read.claim(ctx, tx); err != nil {
@@ -362,12 +369,16 @@ func deletePullRequestAsRead(ctx context.Context, pool *store.Pool, read mergeRe
 // row of a pull request in the population (completePullRequest, with messages, its commit
 // messages where the caller has paged them, else nil), and none of one outside it, whose stored row
 // it deletes. It takes a ticket first (takeMergeRead), and where a read of the pull request that
-// began after it has written the row by the time it writes, it writes nothing and finishes, since
-// the row holds a later answer. It answers whether it stored the complete row and, where the read
-// did not finish, the reason it stays owed (OwedReadReason), with the read's error: a read GitHub
-// failed or refused, a pull request GitHub does not report merged, one of the deploy repository with
-// neither task label, and a write that failed. A rate limit is among the failures, and its
-// *githubapp.RateLimitError answers errors.As through the error.
+// began after it has written the row by the time it writes, it writes nothing. Tickets order the
+// moments reads began, not the answers GitHub gave, so the read is then held to the row as stored:
+// it finishes where the row agrees with its own answer (mergeStoredAs), and otherwise stays owed
+// (OwedReadBehind) for a read that takes a later ticket. The same holds where its delivery applied
+// the row's write before (appliedInTx), since a later read may have deleted that row since. It
+// answers whether it stored the complete row and, where the read did not finish, the reason it
+// stays owed (OwedReadReason), with the read's error: a read GitHub failed or refused, a pull
+// request GitHub does not report merged, one of the deploy repository with neither task label, a
+// row as stored that disagrees with GitHub's answer, and a write that failed. A rate limit is among
+// the failures, and its *githubapp.RateLimitError answers errors.As through the error.
 func (a *Attributor) readMerge(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, owner, repo, repoFull string, number int, messages []string) (bool, OwedReadReason, error) {
 	read, err := takeMergeRead(ctx, pool, repoFull, number)
 	if err != nil {
@@ -388,18 +399,49 @@ func (a *Attributor) readMerge(ctx context.Context, waits pageClock, pool *store
 		return false, OwedReadUnlabeled, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		if err := deletePullRequestAsRead(ctx, pool, read); err != nil && !errors.Is(err, errMergeReadOvertaken) {
-			return false, OwedReadFailure, fmt.Errorf("delete %s#%d, which is outside the population: %w", repoFull, number, err)
-		}
-		return false, "", nil
+		err = deletePullRequestAsRead(ctx, pool, read)
+	} else {
+		err = a.completePullRequest(ctx, waits, pool, github, owner, repo, repoFull, number, fetched, messages, read)
 	}
-	if err := a.completePullRequest(ctx, waits, pool, github, owner, repo, repoFull, number, fetched, messages, read); err != nil {
-		if errors.Is(err, errMergeReadOvertaken) {
-			return false, "", nil
-		}
+	switch {
+	case err == nil, errors.Is(err, errMergeReadOvertaken):
+	case !isPopulation:
+		return false, OwedReadFailure, fmt.Errorf("delete %s#%d, which is outside the population: %w", repoFull, number, err)
+	default:
 		return false, owedReasonOf(err), err
 	}
-	return true, "", nil
+	wrote := isPopulation && err == nil
+	behind, err := mergeStoredAs(ctx, pool, repoFull, number, isPopulation)
+	if err != nil {
+		return false, OwedReadFailure, err
+	}
+	if behind != nil {
+		return false, OwedReadBehind, behind
+	}
+	return wrote, "", nil
+}
+
+// mergeStoredAs reads repo#number's delivery row back after a read of it wrote, or wrote nothing,
+// and answers an error naming the disagreement where the row is not as GitHub's answer to that
+// read makes it: the complete row where GitHub answered the pull request in the population
+// (population), and no row where it answered it outside; and nil where it is.
+func mergeStoredAs(ctx context.Context, pool *store.Pool, repo string, number int, population bool) (behind error, err error) {
+	var partial bool
+	err = pool.QueryRow(ctx, `select partial from delivery_pull_requests where repo = $1 and number = $2`, repo, number).Scan(&partial)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		if population {
+			return fmt.Errorf("%s#%d: GitHub answers it in the population, and no row of it is stored", repo, number), nil
+		}
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("read %s#%d back: %w", repo, number, err)
+	case !population:
+		return fmt.Errorf("%s#%d: GitHub answers it outside the population, and a row of it is stored", repo, number), nil
+	case partial:
+		return fmt.Errorf("%s#%d: GitHub answers it in the population, and only a partial row of it is stored", repo, number), nil
+	}
+	return nil, nil
 }
 
 // readDeliveryRun reads run runID of repoFull (owner/repo) from GitHub and stores it as a run of
@@ -413,9 +455,11 @@ func (a *Attributor) readMerge(ctx context.Context, waits pageClock, pool *store
 // GitHub reports it for no delivery (withoutDeliveryID), so a later read of the same delivery, a
 // redelivery or a replay, still stores the completion GitHub reports by then. An answer that lands
 // after another read stored a later attempt, or this attempt completed, leaves that row as it is
-// (UpsertRun) and counts as stored, since the row holds what the answer reported or later. It
-// answers whether it stored the run, and, where the read did not finish, the reason it stays owed,
-// with the read's error, as readMerge does.
+// (UpsertRun) and counts as stored, since the row holds what the answer reported or later. The
+// read is held to the row its write leaves, not to GitHub's answer alone: an answer naming no
+// attempt leaves a row that names one as it is, and where that row is behind need the read stays
+// owed (OwedReadBehind). It answers whether it stored the run, and, where the read did not finish,
+// the reason it stays owed, with the read's error, as readMerge does.
 func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, kind DeliveryRunKind, production Production, runID int64, need runObligation) (bool, OwedReadReason, error) {
 	fetched, err := FetchWorkflowRun(ctx, waits, github, owner, repo, runID)
 	if err != nil {
@@ -434,6 +478,16 @@ func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, git
 	}
 	if err := UpsertRun(ctx, pool, StoredRun(repoFull, kind, fetched)); err != nil {
 		return false, OwedReadFailure, fmt.Errorf("upsert run %d: %w", runID, err)
+	}
+	var storedAttempt *int
+	var storedCompleted bool
+	if err := pool.QueryRow(ctx, `select run_attempt, completed_at is not null from delivery_runs where repo = $1 and run_id = $2`,
+		repoFull, runID).Scan(&storedAttempt, &storedCompleted); err != nil {
+		return false, OwedReadFailure, fmt.Errorf("read run %d back: %w", runID, err)
+	}
+	if !need.metBy(storedAttempt, storedCompleted) {
+		return false, OwedReadBehind, fmt.Errorf("run %d of %s: the stored row holds attempt %s, completed %t, behind the envelopes' attempt %s, completed %t, after GitHub reported attempt %s %q",
+			runID, repoFull, attemptText(storedAttempt), storedCompleted, attemptText(need.attempt), need.completed, attemptText(fetched.RunAttempt), fetched.Status)
 	}
 	if fetched.CompletedAt == nil {
 		return true, "", nil

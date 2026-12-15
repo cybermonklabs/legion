@@ -707,8 +707,12 @@ func TestDeletingAPullRequestLogsItsOldMergeTime(t *testing.T) {
 		t.Fatalf("UpsertPullRequest: %v", err)
 	}
 	before := latestChange(t, ctx, pool)
-	if err := DeletePullRequest(ctx, pool, "acme/widgets", 13); err != nil {
-		t.Fatalf("DeletePullRequest: %v", err)
+	read, err := takeMergeRead(ctx, pool, "acme/widgets", 13)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deletePullRequestAsRead(ctx, pool, read); err != nil {
+		t.Fatalf("delete #13: %v", err)
 	}
 	changes := changesAfter(t, ctx, pool, before)
 	if len(changes) != 1 || changes[0].Kind != "pull_request" || changes[0].Ref != "13" ||

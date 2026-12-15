@@ -29,9 +29,11 @@
 --                          GitHub not yet caught up; 'unmerged' where GitHub does not yet report
 --                          merged a pull request its event reported merged; 'unlabeled' where a pull
 --                          request of the deploy repository carries neither task label yet;
---                          'behind' where GitHub's answer for a run is behind what an envelope
---                          reported of it: an earlier attempt than it named, or still running after
---                          it reported that attempt completed.
+--                          'behind' where what is stored is behind what the read must find: for a
+--                          run, GitHub's answer or the row it leaves is an earlier attempt than an
+--                          envelope named, or still running after it reported that attempt
+--                          completed; for a merge, the pull request's row as stored disagrees with
+--                          GitHub's answer after a read that began later wrote it.
 --   delivery_id            the GitHub delivery (the envelope's source_event_id) that last owed the
 --                          read, empty where its envelope named none.
 --   reads                  how many reads of the repair left the row owed.

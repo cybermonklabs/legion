@@ -546,7 +546,7 @@ func attributionRowTerms() string {
 func attributionBatchQuery() string {
 	return `
 		with recursive batch as (
-			select repo, number, url, issue_key, attribution_title_keys, attribution_cited_issues,
+			select repo, number, url, issue_key, updated_at, attribution_title_keys, attribution_cited_issues,
 				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
 				attribution_commit_trailer_keys
 			from delivery_pull_requests
@@ -563,7 +563,7 @@ func attributionBatchQuery() string {
 			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key
 			from held order by pr_repo, pr_number, n, key collate "C"
 		), resolved as (
-			select src.repo, src.number, p.key, src.issue_key is distinct from p.key as changed
+			select src.repo, src.number, src.updated_at, p.key, src.issue_key is distinct from p.key as changed
 			from batch src
 			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
 		), written as (
@@ -572,7 +572,7 @@ func attributionBatchQuery() string {
 				updated_at = case when resolved.changed then now() else pr.updated_at end,
 				attribution_checked_at = now()
 			from resolved
-			where pr.repo = resolved.repo and pr.number = resolved.number
+			where pr.repo = resolved.repo and pr.number = resolved.number and pr.updated_at = resolved.updated_at
 			returning resolved.changed
 		)
 		select count(*) filter (where changed) from written
@@ -758,8 +758,15 @@ const AttributionResolveBatch = 1000
 // pull requests whose inputs have been read, those checked longest ago first, and writes each
 // one that changed: an issue that links a pull request, or cites one of its GitHub issues,
 // credits it here; one that no longer does, and one that has moved to another repository,
-// uncredits it. Every row it reads is marked checked now, so the next pass takes the rows after
+// uncredits it. Every row it writes is marked checked now, so the next pass takes the rows after
 // it. Answers how many rows it changed.
+//
+// It writes a row only while the row holds the updated_at the batch read it at. A write of the
+// row's inputs that lands between the batch's read and its update (writePullRequest,
+// StoreAttributionInputs, ForgetAttributionInputs) moves updated_at, and the update, which waits
+// on that write's lock and then reads the row as it left it, would otherwise credit the row by the
+// inputs the write replaced. Such a row stays as that write left it, its check time included, for a
+// later pass to resolve.
 //
 // One statement and one set-based update, whatever the batch's size: the candidates of every row
 // are collected first, then one repository walk resolves all of their issues together

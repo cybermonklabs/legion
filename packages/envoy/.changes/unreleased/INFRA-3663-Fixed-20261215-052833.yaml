@@ -5,14 +5,17 @@ body: |-
   read as owed (`delivery_reads_owed`) before it acknowledges the envelope. When the database
   cannot take that record, it hands the envelope back to NATS, with a delay that grows to one
   minute, until the database takes it. A run whose GitHub answer is behind its event, still
-  running or an earlier attempt, stays owed, and a later delivery of the same event still
-  stores the completion. A stored run never moves back to an earlier attempt, or from completed
-  to running, when an older answer of GitHub lands after a newer one, whichever read or listing
-  wrote it. When the intake and the reconcile read one merged pull request at once, an answer of
-  a read that began before another read wrote the row is not stored (`delivery_merge_reads`), so
-  an older answer never replaces or deletes a newer one. The delivery reconcile reads each owed row with a backoff from 10
-  minutes to 6 hours, including a run whose completion no listing would find and a pull request
-  whose task label arrives after its merge; a `labeled` event reads such a pull request at once.
+  running, an earlier attempt, or naming no attempt while the stored attempt is behind it, stays
+  owed, and a later delivery of the same event still stores the completion. A stored run never
+  moves back to an earlier attempt, from completed to running, or to an earlier start of one
+  attempt, when an older answer of GitHub lands after a newer one, whichever read or listing wrote
+  it. When the intake and the reconcile read one merged pull request at once, the merged-PR search
+  and the attribution backfill included, a read that began before another read wrote the row
+  writes nothing over it (`delivery_merge_reads`), and its read stays owed unless the stored row
+  agrees with GitHub's answer on whether the pull request belongs to the population. The delivery
+  reconcile reads each owed row with a backoff from 10 minutes to 6 hours, including a run whose
+  completion no listing would find and a pull request whose task label arrives after its merge; a
+  `labeled` event reads such a pull request at once.
   Each pass logs what the merged-PR search and the run listings stored that no event or owed
   read brought, at any age, with whether each scan finished, failed or was skipped, so the
   scans can be compared before they are removed.

@@ -924,10 +924,10 @@ const owedReadWriteTimeout = 5 * time.Second
 // obligation too. Where onlyOwed is set and no read is owed, it reads nothing. A read that finishes
 // deletes the row, only while the row still holds that state, so an owe a concurrent read or repair
 // made since stands (settleOwedRead). A read of a merge that a read of the pull request that began
-// later has written finishes too (readMerge), since the row holds that later answer. A read that
-// does not finish owes the read, with the reason read gave, the
-// delivery and the obligation read was given (writeOwedRead), on a context that ctx's end does not
-// end, since a read that ran out of the message's time is the one most in need of its owe. Where
+// later has written finishes only where the row as stored agrees with its answer (readMerge). A
+// read that does not finish owes the read, with the reason read gave, the delivery and the
+// obligation read was given (writeOwedRead), on a context that ctx's end does not end, since a read
+// that ran out of the message's time is the one most in need of its owe. Where
 // that write fails it answers the read's error joined with errDeliveryReadNotOwed, or with
 // errOwedReadRefused where Postgres refused the row itself, which deliver hands back. It answers
 // whether read stored the fact, and read's error, which deliver logs at WARN (`process event`) once
@@ -993,7 +993,8 @@ func (in *Intake) readOwing(ctx context.Context, owe owedRead, onlyOwed bool, re
 // head write does where no source above commit trailers names an issue — and nil when it has
 // not. A non-nil read spares this the same paginated call a second time. Its commit pages wait
 // between their tries on waits, the caller's clock (readGitHubPage). merge is the read of the pull
-// request the answer came from (takeMergeRead), whose generation the write holds to
+// request the answer came from (takeMergeRead), whose ticket the write claims: where a read that
+// began later has written the row, it writes nothing and answers errMergeReadOvertaken
 // (upsertPullRequestAsRead).
 func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, merge mergeRead) error {
 	messages := read
@@ -1103,7 +1104,7 @@ var errCommitPageUndecodable = errors.New("decode commits")
 // trailers (sessionTrailers) and its commit-message issue keys (AttributionInputs.CommitKeys) are
 // read from. Shared by Intake and Reconcile (both complete a PR the same way; reconcile must read
 // them itself rather than carrying forward whatever a stale row already had, see store.go's
-// UpsertPullRequest doc comment on why a partial row is never allowed to regress a complete one's
+// writePullRequest doc comment on why a partial row is never allowed to regress a complete one's
 // attribution). On an error it answers the messages of the pages it read. Each page waits between
 // its tries on waits (readGitHubPage).
 func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) ([]string, error) {
