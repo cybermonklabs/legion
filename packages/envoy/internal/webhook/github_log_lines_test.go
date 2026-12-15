@@ -3,12 +3,12 @@ package webhook
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -680,43 +680,78 @@ func TestGitHubDeliveryIdentityRequiresVerifiedJSON(t *testing.T) {
 }
 
 func TestGitHubDeliveryDigestMatchesPayloadBeyondInstallation(t *testing.T) {
-	logged := captureLog(t)
-	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
-	raw, err := os.ReadFile("../../scripts/fixtures/github/recorded/pull_request-synchronize.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatal(err)
-	}
-	digest := func(delivery string, installation int) string {
-		t.Helper()
-		logged.Reset()
-		postDelivery(t, handler, "pull_request", delivery, withInstallation(t, body, installation), appDelivery("101"))
-		lines := linesStarting(logged.String(), "github delivery identity ")
-		if len(lines) != 1 {
-			t.Fatalf("identity lines: %q", lines)
-		}
-		for _, field := range logFields(lines[0]) {
-			if value, ok := strings.CutPrefix(field, "payload_digest="); ok {
-				digest, err := strconv.Unquote(value)
-				if err != nil || len(digest) != 64 {
-					t.Fatalf("invalid payload digest %q: %v", value, err)
+	for _, tc := range []struct {
+		event, fixture string
+		path           []string
+		first, second  string
+	}{
+		{"check_run", "recorded/check_run-completed", []string{"check_run", "conclusion"}, "failure", "neutral"},
+		{"check_suite", "recorded/check_suite-completed", []string{"check_suite", "conclusion"}, "failure", "neutral"},
+		{"issues", "recorded/issues-edited", []string{"issue", "updated_at"}, "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"},
+		{"issue_comment", "recorded/issue_comment-created", []string{"comment", "updated_at"}, "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"},
+		{"merge_group", "recorded/merge_group-checks_requested", []string{"merge_group", "head_sha"}, "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"},
+		{"pull_request", "recorded/pull_request-opened", []string{"pull_request", "updated_at"}, "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"},
+		{"pull_request_review", "recorded/pull_request_review-submitted", []string{"review", "state"}, "approved", "changes_requested"},
+		{"pull_request_review_comment", "recorded/pull_request_review_comment-created", []string{"comment", "updated_at"}, "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"},
+		{"push", "recorded/push", []string{"after"}, "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"},
+		{"repository", "repository-example", []string{"repository", "updated_at"}, "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"},
+		{"status", "status-example", []string{"state"}, "failure", "error"},
+		{"workflow_run", "recorded/workflow_run-completed", []string{"workflow_run", "updated_at"}, "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			logged := captureLog(t)
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			body := githubFixture(t, tc.fixture)
+			deliver := func(delivery, target string, installation int) (string, []string) {
+				t.Helper()
+				logged.Reset()
+				postDelivery(t, handler, tc.event, delivery, withInstallation(t, body, installation), appDelivery(target))
+				lines := linesStarting(logged.String(), "github delivery identity ")
+				if len(lines) != 1 {
+					t.Fatalf("identity lines: %q", lines)
 				}
-				return digest
+				var digest string
+				var tuple []string
+				for _, field := range logFields(lines[0]) {
+					if value, ok := strings.CutPrefix(field, "payload_digest="); ok {
+						var err error
+						digest, err = strconv.Unquote(value)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					for _, key := range []string{"event=", "action=", "repository=", "object_id=", "change_key="} {
+						if strings.HasPrefix(field, key) {
+							tuple = append(tuple, field)
+						}
+					}
+				}
+				decoded, err := hex.DecodeString(digest)
+				if err != nil || len(decoded) != sha256.Size || strings.ToLower(digest) != digest || len(tuple) != 5 {
+					t.Fatalf("invalid digest or tuple: %q %q", digest, tuple)
+				}
+				return digest, tuple
 			}
-		}
-		t.Fatal("identity line has no payload digest")
-		return ""
-	}
-	first := digest("one", 101)
-	if second := digest("two", 202); second != first {
-		t.Fatalf("installation changed digest: %s != %s", second, first)
-	}
-	body["pull_request"].(map[string]any)["title"] = "a different edit"
-	if changed := digest("three", 202); changed == first {
-		t.Fatal("different edit with the same timestamp had the same digest")
+			first, tuple := deliver("one", "101", 1001)
+			copyDigest, copyTuple := deliver("copy", "202", 2002)
+			if copyDigest != first || !slices.Equal(tuple, copyTuple) {
+				t.Fatalf("App copies differ: %s %q vs %s %q", first, tuple, copyDigest, copyTuple)
+			}
+			setIdentityTestField(body, tc.path, tc.first)
+			changed, _ := deliver("two", "202", 2002)
+			setIdentityTestField(body, tc.path, tc.second)
+			changedAgain, _ := deliver("three", "202", 2002)
+			if first == changed || first == changedAgain || changed == changedAgain {
+				t.Fatalf("distinct changes share a digest: %s %s %s", first, changed, changedAgain)
+			}
+			if tc.event == "pull_request" {
+				setIdentityTestField(body, []string{"pull_request", "title"}, "a different edit")
+				edited, _ := deliver("four", "202", 2002)
+				if edited == changedAgain {
+					t.Fatal("a different edit with the same timestamp had the same digest")
+				}
+			}
+		})
 	}
 }
 
