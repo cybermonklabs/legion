@@ -176,8 +176,7 @@ type legionIssueWant struct {
 }
 
 // answerWaitMembers is each member of the daemon's waitingOn (WaitingOnView of
-// packages/daemon/internal/api/state.go) by the name the answer's waiting_on gives it
-// (dispatch://INFRA-4870's D3).
+// packages/daemon/internal/api/state.go) by the name the answer's waiting_on gives it.
 var answerWaitMembers = map[string]string{
 	"kind": "kind", "ask": "ask", "artifactId": "artifact_id", "gateVersion": "gate_version",
 	"since": "since", "answeredAt": "answered_at", "answeredBy": "answered_by",
@@ -196,8 +195,8 @@ func answerWaitOf(daemon map[string]any) map[string]any {
 }
 
 // daemonStateGoldenPath is the state document the Legion daemon's own code writes
-// (packages/daemon/internal/api/state_golden_test.go, fixture F1 of dispatch://INFRA-4870's
-// plan), so its waitingOn is the daemon's wire shape rather than a reading of it.
+// (packages/daemon/internal/api/state_golden_test.go), so its waitingOn is the daemon's wire shape
+// rather than a reading of it.
 func daemonStateGoldenPath() string {
 	return filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "daemon-api", "state.json")
 }
@@ -407,9 +406,9 @@ func legionCardDisagreements(card legionBoardCard, answer wireLegionIssue) []str
 // values of its seed. FULL is the full state: a daemon named, an admission row with a line of five,
 // a blocked issue and a parent in `awaiting_children` that the block names as held by its open
 // child, and a good newest read after an older failed one; FULL-5, FULL-6 and FULL-21 to FULL-27
-// wait on a person, each in one shape a stored waitingOn takes (dispatch://INFRA-4870's
-// b-c-wait-shape). FAILED's newest read failed after a good one; NOLINE recorded no admission row;
-// UNREAD's daemon never answered; NEVERREAD's was never read at all; and NODAEMON names no daemon,
+// wait on a person, each in one shape a stored waitingOn takes. FAILED's newest read failed after a
+// good one; NOLINE recorded no admission row; UNREAD's daemon never answered; NEVERREAD's was never
+// read at all; and NODAEMON names no daemon,
 // though an earlier one left its rows. Every answer of the first five is configured, and every one
 // of NODAEMON is not.
 func TestAnIssuesLegionRead(t *testing.T) {
@@ -525,7 +524,7 @@ func TestAnIssuesLegionRead(t *testing.T) {
 	// The blockers in an order that is not their sorted one, so a read that sorted them is told
 	// from one that keeps the daemon's order. The daemon lists a parent in awaiting_children as
 	// blocked on its open children, and in neither the active nor the waiting list, since it keeps
-	// no slot (dispatch://INFRA-3320, R11).
+	// no slot.
 	observe("FULL", legion.AdmissionKey, legion.FieldAdmission, `{
 		"cap": 4,
 		"active": ["FULL-1", "FULL-3", "FULL-15"],
@@ -608,8 +607,8 @@ func TestAnIssuesLegionRead(t *testing.T) {
 			phase: "admitted", since: hour(1), roles: []wireLegionRole{}, blockedBy: []string{"FULL-9", "FULL-7"},
 		})
 	})
-	// The wait's rows (dispatch://INFRA-4870's D3): each answer's waiting_on holds exactly the
-	// members its seed stored, under the API's names, and no member of another name.
+	// The wait's rows: each answer's waiting_on holds exactly the members its seed stored, under
+	// the API's names, and no member of another name.
 	waiting := legionIssueWant{phase: "awaiting_person", since: hour(1), roles: []wireLegionRole{}, blockedBy: []string{}}
 	waitingOn := func(wait map[string]any) legionIssueWant {
 		want := waiting
@@ -792,8 +791,8 @@ func TestAnIssuesLegionRead(t *testing.T) {
 
 // TestAnIssuesLegionReadLogsAWaitItCannotRead: a read whose stored waitingOn it answers null for,
 // one whose gateVersion is a string and one that names no kind (TestAnIssuesLegionRead's W-3 and
-// W-4), logs one warning that names the issue and holds no value of the object
-// (dispatch://INFRA-4870's D3): the daemon chooses those values, and a log is no place to keep them.
+// W-4), logs one warning that names the issue and holds no value of the object: the daemon chooses
+// those values, and a log is no place to keep them.
 func TestAnIssuesLegionReadLogsAWaitItCannotRead(t *testing.T) {
 	// Not parallel: it makes a recorder the default logger's handler (logtest.SetDefault), which
 	// every test of the process logs through.
