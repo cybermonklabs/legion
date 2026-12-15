@@ -20,12 +20,9 @@ import (
 // out sorted, so one pass reads the same set in the same order whatever order the records arrived
 // in.
 //
-// The open gate is what puts the start of the wait where the spec puts it: at the gate's
-// opening, before the architect's design-approved turn releases the wave. Before that opening a
-// root's architect is still writing the spec and its own first phase is nothing the line would
-// offer a slot to, so a root there waits for nothing and is told nothing; from the opening the
-// root and every released member of its tree are issues whose first phase the line does offer a
-// slot to, and each of them waits for whatever Dispatch still shows hanging under it.
+// The open gate starts this wait before the architect can start a child. Before it opens, the
+// root's first phase is not offered a slot; after it opens, each recorded member can wait for its
+// open children.
 func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string {
 	byKey := make(map[string]Issue, len(issues))
 	for _, issue := range issues {
@@ -234,13 +231,12 @@ func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 //	| triage                             | one that left the workflow                                         | no    |
 //	| todo, in_progress, testing, …      | none, or one that is no tree of its own                            | yes   |
 //
-// A child the architect has filed and not released yet — backlog or triage, with no record of its
-// own — is open, because it is work of the parent that has still to happen: the parent's wait
-// therefore begins at its gate's opening, before the design-approved turn releases the wave. The
-// same two statuses on a child some tree of the daemon records are the opposite case, a child a
-// tree ran and parked or finished, which holds nothing. Which tree recorded it does not come into
-// it: a parked child holds nothing wherever it was parked, and reading it as open because another
-// tree parked it would hold its parent on work no tree will do.
+// A child the architect has filed and not set todo yet — backlog or triage, with no record of its
+// own — is open, because it is work of the parent that has still to happen. The parent's wait
+// therefore begins at the gate's opening. The same statuses on a recorded child have the opposite
+// meaning: a child a tree ran and parked or finished holds nothing. Which tree recorded it does
+// not matter: reading a parked child as open because another tree parked it would hold its parent
+// on work no tree will do.
 //
 // A descendant that has become a tree of its own — an orphan admitted, or recorded under its own key as
 // its tree's root — is read by its own record whatever Dispatch shows: its run belongs to that

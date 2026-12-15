@@ -5,8 +5,8 @@
 -- The stop wrote two rows: a phase_ended message, which told the worker its phase ended, and a
 -- supervise row whose op is retire_task, which took back the task its claim held. This release
 -- decodes neither (record.OutboxKind, record.SuperviseRequest), so a queued one would fail every
--- attempt. No SQL names the kind or the op since 20261207062440_drop_outbox_kinds, so nothing else
--- changes.
+-- attempt. The older outbox_pause_due index also names phase_ended; its predicate still serves
+-- the remaining rows.
 --
 -- It carries no way back: the rows it deletes are messages and retirements of a stop of a worker
 -- that the release before had already ended, and that release runs without them.

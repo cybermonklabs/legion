@@ -34,7 +34,7 @@ type keptRoleMessage struct {
 	subject string
 	// who names the role in the end's clauses: "the implementer", "the role".
 	who string
-	// after names the moment the message's hour runs from: "the hook fired", "the phase ended".
+	// after names the moment the message's hour runs from, such as when a hook fired.
 	after string
 	// took names the message in the hour's clause: "it", "the message".
 	took    string

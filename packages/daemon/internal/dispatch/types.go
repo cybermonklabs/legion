@@ -65,7 +65,7 @@ type Client interface {
 	// SetStatusAt writes the issue's status as the daemon, fenced on the issue's sequence as the
 	// caller read it (issue.LastSeq), so a change Dispatch recorded since that read is refused
 	// ISSUE_CHANGED rather than written over. The daemon's own queued writes (the outbox's status
-	// row) and every route that writes a status for its caller (set_status, release_children,
+	// row) and every route that writes a status for its caller (set_status, set_child_todo,
 	// rerun_child) go through it; the todo that starts a next change goes marked
 	// (SetStatusMarked), and through it only where Dispatch does not serve that route.
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
