@@ -14,7 +14,8 @@ namespace Delivery.Faults.C5
 open Delivery Delivery.Witness
 
 instance (o : Core.Open) : Decidable (OpenShape o) := by unfold OpenShape; infer_instance
-instance (e : Event) (c : Core.Close) : Decidable (CloseAt e c) := by unfold CloseAt; infer_instance
+instance (s : State) (e : Event) (fx : List Effect) (c : Core.Close) : Decidable (CloseAt s e fx c) := by
+  unfold CloseAt DeliverHeld StartedBy; infer_instance
 
 /-- The worker told of and up. -/
 def upPrefix : List Event := [factsOf 1000 worker readyFacts, upOf 1000 worker]

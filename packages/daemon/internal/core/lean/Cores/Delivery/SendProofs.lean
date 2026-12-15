@@ -1,4 +1,4 @@
-import Cores.Delivery.Frame
+import Cores.Delivery.SendFrame
 
 /-!
 # `Delivery.SendProofs`: `send_not_held_by_other_claim` (L14) for the copy
@@ -6,8 +6,10 @@ import Cores.Delivery.Frame
 The dispatch of every step gives each session a send, in its turn, from whatever state the event
 left. A session's send writes only its own tasks, and no step of the dispatch, of the work it tells
 the sessions core or of its alarm changes whether an agent may be sent to. So after every step, an
-agent that may be sent to and holds a ready task has a send under way. The proof holds for every
-state, reachable or not, and every `Limits`.
+agent that may be sent to and holds a ready task has a send under way: the first clause. The other
+three, that a task leaves the queue only with its send's effect, waits only by a rule's time, and
+that told facts change only by their `facts` event, are `send_frame_by_any_state`
+(`Cores.Delivery.SendFrame`). The proof holds for every state, reachable or not, and every `Limits`.
 -/
 
 namespace Delivery
@@ -404,9 +406,12 @@ theorem send_not_held_by_any_state (l : Limits) (s : State) (e : Event) (a : Str
   rw [stuck_iff (((St.tellWork_same _).trans (St.updateAlarm_same _)).keeps a)]
   exact dispatch_done _ a
 
+/-- `send_not_held_by_other_claim` for the copy: the first clause by `send_not_held_by_any_state`, the
+other three by `send_frame_by_any_state`, each for every state and every `Limits`. -/
 theorem send_not_held_by_other_claim : SendNotHeld step := by
-  intro l s e a _ hf hr
-  exact Classical.byContradiction fun hin => send_not_held_by_any_state l s e a ⟨hf, hr, hin⟩
+  intro l s e _
+  exact ⟨fun a hf hr => Classical.byContradiction fun hin => send_not_held_by_any_state l s e a ⟨hf, hr, hin⟩,
+    send_frame_by_any_state l s e⟩
 
 /-- info: 'Delivery.send_not_held_by_other_claim' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms send_not_held_by_other_claim
