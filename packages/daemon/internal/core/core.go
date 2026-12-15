@@ -19,7 +19,6 @@ type EffectID int64
 type Bound string
 
 const (
-	// StartBound: a task is owed to a desired worker that has no running session.
 	StartBound Bound = "start"
 	// DeliverBound: a task is owed to a worker whose session runs, or whose own turn ended with the
 	// task still owed.
@@ -54,25 +53,18 @@ const (
 	Started   Outcome = "started"
 	Delivered Outcome = "delivered"
 	Advanced  Outcome = "advanced"
-	Woken     Outcome = "woken"
-	Task      Outcome = "task"
-	News      Outcome = "news"
-	NewWait   Outcome = "new_wait"
-	Saved     Outcome = "saved"
 )
 
-// ValidOutcome says whether outcome is a work outcome of kind. Notice obligations end by carriage,
-// not Close, and unknown kinds cannot be closed.
+// ValidOutcome says whether outcome is a work outcome of kind: the kinds the workflow core opens,
+// `start` and `step`. Notice obligations end by carriage, not Close. No core in this release opens
+// a `deliver` or a `wait` obligation, so a Close of either is refused like any unknown kind's; each
+// comes back with the core that opens it.
 func ValidOutcome(kind string, outcome Outcome) bool {
 	switch kind {
-	case "start", "deliver":
+	case "start":
 		return outcome == Started
 	case "step":
 		return outcome == Delivered || outcome == Advanced
-	case "wait":
-		return outcome == Woken || outcome == Task || outcome == News || outcome == NewWait
-	case "save":
-		return outcome == Saved
 	default:
 		return false
 	}

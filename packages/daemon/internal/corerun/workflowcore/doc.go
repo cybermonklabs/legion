@@ -16,8 +16,9 @@
 //     the issues row. Save writes MovedAt (MarkIssueMoved) and, where a task moved, the issue where
 //     its tasks put it with the status of the phase entered (Engine.PutTaskStanding), else a cleared
 //     MergerOwed through Engine.WriteIssue. The wait on children is the await_children carrier's.
-//   - Owner (record.ReadOwnerWalk), OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers),
-//     RoundCap (Engine.ReviewRoundCap), PlanRoles and Attests (the stored plan), CloseHeld
+//   - Owner (record.ReadOwnerWalk; none where the walk ends at a key that makes no claim token),
+//     OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers), RoundCap
+//     (Engine.ReviewRoundCap), PlanRoles and Attests (the stored plan), CloseHeld
 //     (Engine.CloseHeld: a link holds the close of a merge already made, or the boot is awaited).
 //   - Receipts: for a report, the newest receipt of its claim and commit (record.ReadMergerCompletion);
 //     Save marks each new one (record.MarkMergerCompletion).
@@ -36,8 +37,10 @@
 //     place, its state (held for its children, awaiting them), counts, needs, heads, joins, wait and
 //     own pull request, and the retro holds told for its retro's latest run. Save writes a move, a
 //     stop or a hold for children, the counts, the heads, the wait (a join at the core's attempt),
-//     and the retro marks. An issue with no plan rows is its one task "" on today's line at the
-//     phase the issue stands in, which has no task row to write.
+//     and the retro marks. A move past a task's last step starts, at the apply's settle, each task
+//     of the plan that waits and whose needs it made done (Engine.StartReady), as the engine's move
+//     past a task's last step does. An issue with no plan rows is its one task "" on today's line at
+//     the phase the issue stands in, which has no task row to write.
 //   - Runs: the run that raised each role's latest entry at each place (record.Store.EntryRuns), and
 //     for a report its claim's run as the engine's completion reads it, whatever its entry
 //     (record.Store.RunOfClaim); a run whose place a later plan left off its task's line reads at
