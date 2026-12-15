@@ -27,9 +27,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// evidenceWrites are the methods a handle of the evidence bucket writes it by: the KV writes and the
-// stream publishes.
-var evidenceWrites = []string{"Put", "PutString", "Create", "Update", "Delete", "Purge", "PublishMsg", "Publish", "PublishMsgAsync", "PublishAsync"}
+// evidenceWrites are the methods a handle of the evidence bucket writes it by, the KV writes and the
+// stream publishes, each with the place of its key among its arguments: after the context in a KV
+// write that takes one.
+var evidenceWrites = map[string]int{
+	"Put": 0, "PutString": 0, "Create": 0, "Update": 0, "Delete": 0, "Purge": 0,
+	"PutWithin": 1, "CreateWithin": 1, "UpdateWithin": 1, "DeleteWithin": 1, "DeleteAt": 1, "DeleteAtRead": 1,
+	"PublishMsg": 0, "Publish": 0, "PublishMsgAsync": 0, "PublishAsync": 0,
+}
 
 // fencedHeadWriter is the one function of the package that writes a head's state (changeHead's
 // publish); controlWriters are the functions that write the evidence bucket's control keys, each by a
@@ -98,7 +103,11 @@ func TestEveryEvidenceBucketWriteCarriesTheHeadFence(t *testing.T) {
 						return true
 					}
 					sel, ok := call.Fun.(*ast.SelectorExpr)
-					if !ok || !slices.Contains(evidenceWrites, sel.Sel.Name) {
+					if !ok {
+						return true
+					}
+					keyAt, ok := evidenceWrites[sel.Sel.Name]
+					if !ok {
 						return true
 					}
 					if id, ok := sel.X.(*ast.Ident); !reachesEvidenceHandle(sel.X) && (!ok || !handles[id.Name]) {
@@ -113,12 +122,12 @@ func TestEveryEvidenceBucketWriteCarriesTheHeadFence(t *testing.T) {
 							t.Errorf("%s writes a head with %s, want PublishMsg under the head's filter expectation", fn.Name.Name, args)
 						}
 					case slices.Contains(controlWriters, fn.Name.Name):
-						if len(call.Args) == 0 {
+						if len(call.Args) <= keyAt {
 							t.Errorf("%s calls %s with no key", fn.Name.Name, sel.Sel.Name)
 							break
 						}
-						if key, ok := call.Args[0].(*ast.Ident); !ok || !slices.Contains(controlKeys, key.Name) {
-							t.Errorf("%s writes %s, want a control key alone", fn.Name.Name, string(src[fset.Position(call.Args[0].Pos()).Offset:fset.Position(call.Args[0].End()).Offset]))
+						if key, ok := call.Args[keyAt].(*ast.Ident); !ok || !slices.Contains(controlKeys, key.Name) {
+							t.Errorf("%s writes %s, want a control key alone", fn.Name.Name, string(src[fset.Position(call.Args[keyAt].Pos()).Offset:fset.Position(call.Args[keyAt].End()).Offset]))
 						}
 					default:
 						t.Errorf("%s (%s) writes the evidence bucket with %s outside the head fence", fn.Name.Name, file, sel.Sel.Name)
@@ -129,6 +138,11 @@ func TestEveryEvidenceBucketWriteCarriesTheHeadFence(t *testing.T) {
 		}
 		if !writers[fencedHeadWriter] {
 			t.Errorf("found no head write in %s: the inventory reads nothing", fencedHeadWriter)
+		}
+		for _, writer := range controlWriters {
+			if !writers[writer] {
+				t.Errorf("found no write of a control key in %s: the inventory reads nothing of it", writer)
+			}
 		}
 	})
 
