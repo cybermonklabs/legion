@@ -134,11 +134,11 @@ func stepApplyCheck(t *testing.T, h *hub) {
 	h.topology(t, "apply", service("topology"), "").want(t, 0)
 }
 
-// stepDeclaredSettings reads, as the jsread service, the five streams and the two durables by their
+// stepDeclaredSettings reads, as the jsread service, the six streams and the two durables by their
 // names, and requires their settings. Those settings are literals here, not values read from
 // topology.Declared(), so a declaration that drifts from them fails this step. Only the revisions
 // stream's byte limit is the declared value, since it is sized from measured readings in
-// topology/testdata/revisions-measured.json. topology.Declared() must name exactly these five
+// topology/testdata/revisions-measured.json. topology.Declared() must name exactly these six
 // streams and these two durables, so a table that grows or shrinks fails here too.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string

@@ -89,6 +89,7 @@ async function checkCode(page: Page, scope: Locator): Promise<void> {
         ? 'pre:not([data-language]) > code, pre[data-language=""] > code'
         : `pre[data-language="${language}"] > code`;
     const code = scope.locator(selector);
+    await page.evaluate(() => navigator.clipboard.writeText("__not_a_code_sample__"));
     await code.evaluate((element) => {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       const selection = window.getSelection();
@@ -175,6 +176,57 @@ for (const surface of ["document", "version", "comment", "ask", "message", "agen
     expect((await getArtifactText(issue.primary_artifact_id)).markdown).toContain(samples[0][1]);
   });
 }
+
+// SLOW(>=2s): opens a version and copies a code selection before the editor reads its move.
+test("copy in a version uses a selection the editor has not read yet", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Copy code", spec: markdown });
+  await page.goto(`/issues/${issue.key}/artifact/spec?v=1`);
+  const version = page.getByRole("region", { name: "Document version 1" });
+  const first = version.locator('pre[data-language="lean"] > code');
+  const second = version.locator('pre[data-language="c"] > code');
+  await expect(first).toHaveText(samples[0][1]);
+  await expect(second).toHaveText(samples[1][1]);
+  await keepDocumentView(page, version.locator(".ProseMirror"));
+  await first.evaluate((element) => {
+    const selection = window.getSelection();
+    if (selection === null) throw new Error("the browser has no selection");
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await expect.poll(async () => (await readCarets(first)).proseMirror).toBe(samples[0][1].length);
+  await page.evaluate(() => navigator.clipboard.writeText("__not_a_code_sample__"));
+  await holdSelectionReads(page);
+  try {
+    const result = await second.evaluate((element) => {
+      const selection = window.getSelection();
+      const view = window.__unreadCaretView;
+      if (selection === null || view === undefined) throw new Error("missing selection or editor");
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const selected = selection.toString();
+      const editorHead = view.state.selection.head - view.posAtDOM(element, 0);
+      const copied = document.execCommand("copy");
+      return { selected, editorHead, copied, selectionAfter: selection.toString() };
+    });
+    expect(result.selected).toBe(samples[1][1]);
+    expect(result.editorHead).not.toBe(samples[1][1].length);
+    expect(result.copied).toBe(true);
+    expect(result.selectionAfter).toBe(samples[1][1]);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(samples[1][1]);
+  } finally {
+    await endSelectionHold(page);
+  }
+});
 
 // SLOW(>=2s): two document readers synchronize a typed edit and its saved version.
 test("typing highlighted code saves only the edit and sends it to another reader", async ({
@@ -359,6 +411,70 @@ async function holdHighlighterWorker(context: BrowserContext): Promise<() => voi
   });
   return releaseWorker;
 }
+
+// SLOW(>=2s): opens a version and releases held code colours over a reader's new selection.
+test("code colours keep a version's unread selection and its copied text", async ({
+  page,
+  context,
+}) => {
+  const releaseWorker = await holdHighlighterWorker(context);
+  try {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      title: "Select code while colours arrive",
+      spec: `\`\`\`lean\n${samples[0][1]}\n\`\`\`\n\n\`\`\`c\n${samples[1][1]}\n\`\`\`\n`,
+    });
+    await page.goto(`/issues/${issue.key}/artifact/spec?v=1`);
+    const version = page.getByRole("region", { name: "Document version 1" });
+    const first = version.locator('pre[data-language="lean"] > code');
+    const second = version.locator('pre[data-language="c"] > code');
+    await expect(first).toHaveText(samples[0][1]);
+    await expect(second).toHaveText(samples[1][1]);
+    await expect(second.locator(".proof-code-token")).toHaveCount(0);
+    await keepDocumentView(page, version.locator(".ProseMirror"));
+    await first.evaluate((element) => {
+      const selection = window.getSelection();
+      if (selection === null) throw new Error("the browser has no selection");
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await expect.poll(async () => (await readCarets(first)).proseMirror).toBe(samples[0][1].length);
+    await page.evaluate(() => navigator.clipboard.writeText("__not_a_code_sample__"));
+    await holdSelectionReads(page);
+    try {
+      const before = await second.evaluate((element) => {
+        const selection = window.getSelection();
+        const view = window.__unreadCaretView;
+        if (selection === null || view === undefined)
+          throw new Error("missing selection or editor");
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        return {
+          selected: selection.toString(),
+          editorHead: view.state.selection.head - view.posAtDOM(element, 0),
+        };
+      });
+      expect(before.selected).toBe(samples[1][1]);
+      expect(before.editorHead).not.toBe(samples[1][1].length);
+      releaseWorker();
+      await expect(second.locator(".proof-code-token").first()).toBeAttached();
+      expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(samples[1][1]);
+      await page.keyboard.press("Control+c");
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(samples[1][1]);
+    } finally {
+      await endSelectionHold(page);
+    }
+  } finally {
+    releaseWorker();
+  }
+});
 
 for (const [key, offset] of [
   ["End", 10],

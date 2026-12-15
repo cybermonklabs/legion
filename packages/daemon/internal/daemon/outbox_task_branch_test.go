@@ -1,10 +1,16 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -125,23 +131,111 @@ func (rig *taskBranchRig) branch(t *testing.T, id string) string {
 	return rig.task(t, id).BranchOf(taskBranchIssue.Key)
 }
 
-// run executes the task_branch row of task id, at the issue's first generation, and fails the
-// test where the executor answers an error.
+// run executes a new task_branch row of task id at the issue's first generation once, as a lane
+// does, as a later start of the task queues one, and fails the test where the executor answers an
+// error. The row it finishes is gone, so the next run is a row of its own.
 func (rig *taskBranchRig) run(t *testing.T, id string) {
 	t.Helper()
-	if err := rig.attempt(id); err != nil {
+	row, err := rig.queue(id)
+	if err != nil {
+		t.Fatalf("queue the branch row of task %s: %v", id, err)
+	}
+	if err := rig.execute(row); err != nil {
 		t.Fatalf("execute the branch row of task %s: %v", id, err)
 	}
 }
 
-// attempt executes the task_branch row of task id at the issue's first generation once, as a lane
-// does, and answers what the executor answered.
-func (rig *taskBranchRig) attempt(id string) error {
+// queue writes a task_branch row of task id at the issue's first generation into the outbox, as
+// the workflow queues one, and answers its id.
+func (rig *taskBranchRig) queue(id string) (int64, error) {
 	row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskBranch{Generation: taskBranchIssue.Generation, Task: id}, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	var rowID int64
+	err = store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		rowID, err = rig.records.EnqueueID(ctx, tx, row)
+		return err
+	})
+	return rowID, err
+}
+
+// rowLease is the lease each claim the rig makes takes on its row.
+const rowLease = time.Minute
+
+// execute claims outbox row id now, as a lane does, executes it once and settles it as a lane
+// does: a row the executor finished is removed, and any other gives its lease back, due again at
+// once, keeping what it wrote on itself. It answers what the executor answered.
+func (rig *taskBranchRig) execute(id int64) error {
+	return rig.executeAt(id, time.Now())
+}
+
+// executeAt is execute by a lane whose clock reads now: a now past the lease of a run that never
+// settled claims the row again.
+func (rig *taskBranchRig) executeAt(id int64, now time.Time) error {
+	row, ran, err := rig.runUnsettled(id, now)
 	if err != nil {
 		return err
 	}
-	return rig.runner.execute(context.Background(), row)
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if ran == nil {
+			return rig.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
+		}
+		return rig.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, now, ran.Error(), nil)
+	}); err != nil {
+		return err
+	}
+	return ran
+}
+
+// runUnsettled claims outbox row id at now, as a lane does, and executes it once, settling
+// nothing: the row keeps the claim's lease (rowLease), as a lane whose settle never committed
+// leaves it, so only a claim once that lease lapsed runs it again. It answers the row as claimed
+// and what the executor answered; err is a claim that failed.
+func (rig *taskBranchRig) runUnsettled(id int64, now time.Time) (row record.OutboxRow, ran, err error) {
+	ctx := context.Background()
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		claimed, ok, err := rig.records.ClaimRow(ctx, tx, id, now, rowLease)
+		if err == nil && !ok {
+			err = fmt.Errorf("outbox row %d could not be claimed", id)
+		}
+		row = claimed
+		return err
+	}); err != nil {
+		return record.OutboxRow{}, nil, err
+	}
+	return row, rig.runner.execute(ctx, row), nil
+}
+
+// serve points the executor at a fake GitHub that hands each request to intercept first: intercept
+// answers it and says so, or leaves it to the fake's repository. intercept runs on the fake's
+// goroutine, outside every transaction of the executor, so a failure there is reported, not fatal.
+func (rig *taskBranchRig) serve(t *testing.T, intercept func(w http.ResponseWriter, r *http.Request) bool) {
+	t.Helper()
+	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if intercept(w, r) {
+			return
+		}
+		if !rig.github.Handler(w, r) {
+			githubtest.Unexpected(t, w, r)
+		}
+	}})
+}
+
+// requestFields is the string fields of r's JSON body, read and left for the handler that answers
+// r. It runs on the fake's goroutine, so a failure is reported, not fatal.
+func requestFields(t *testing.T, r *http.Request) map[string]string {
+	t.Helper()
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Errorf("read the body of %s %s: %v", r.Method, r.URL.Path, err)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	fields := map[string]string{}
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Errorf("decode the body of %s %s: %v", r.Method, r.URL.Path, err)
+	}
+	return fields
 }
 
 // parents is the parents of commit in the fake's repository, in order.
@@ -232,20 +326,274 @@ func TestAJoinThatConflictsIsRecordedAndTheBranchStandsOnTheFirstNeed(t *testing
 	}
 }
 
-// A row that runs again, as an outbox row can, finds each need joined already: GitHub answers each
-// merge with 204, and no ref of the repository moves.
+// A row that runs again, as an outbox row does when a lane's settle of a run that succeeded never
+// commits, joins the heads its first run kept and finds each need joined already: GitHub answers
+// each merge with 204, and no ref of the repository moves.
 func TestARowThatRunsAgainMovesNoRef(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
 	rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
-	rig.run(t, "d")
+	row, err := rig.queue("d")
+	if err != nil {
+		t.Fatalf("queue task d's row: %v", err)
+	}
+	if _, ran, err := rig.runUnsettled(row, time.Now()); err != nil || ran != nil {
+		t.Fatalf("the row's first run = %v (claim: %v), want it to succeed", ran, err)
+	}
 	before := rig.refs(t)
 
-	rig.run(t, "d")
+	if err := rig.executeAt(row, time.Now().Add(rowLease)); err != nil {
+		t.Fatalf("the row's run again, once its unsettled first run's lease lapsed: %v", err)
+	}
 
 	if after := rig.refs(t); after != before {
 		t.Fatalf("the refs after the row ran again:\n%s\nwant them as they were:\n%s", after, before)
+	}
+}
+
+// GitHub's REST API takes no idempotency key, so a retry of a row whose first attempt ended at a
+// write must not join work pushed to a need since: the retry joins the heads the row kept. The
+// first attempt ends at one of two writes, and a commit is pushed to a need there. GitHub merges
+// task c's head into d's join branch and the answer is lost, then c moves; or the create of the
+// join branch fails before GitHub makes it, then a moves. The same row runs again, and d's branch
+// stands at the join of a's and c's first heads: no pushed commit, and the join branch made at
+// a's first head. The control: a new row, as a later start of the task queues, joins the moved
+// need as it stands then.
+func TestARetryJoinsTheHeadsItsRowKept(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// fails says whether a POST, with the string fields of its body, is the write the first
+		// attempt ends at: d's join branch join, and task c's branch c and its first head cHead.
+		fails func(r *http.Request, fields map[string]string, join, c, cHead string) bool
+		// need is the task whose branch a commit is pushed to as the first attempt ends.
+		need string
+		// made says whether GitHub makes that write before its answer is lost.
+		made bool
+	}{
+		{
+			name: "the merge of c is made and its answer lost, then c moves",
+			fails: func(r *http.Request, fields map[string]string, join, c, cHead string) bool {
+				return r.URL.Path == "/repos/acme/widgets/merges" && fields["base"] == join && (fields["head"] == c || fields["head"] == cHead)
+			},
+			need: "c",
+			made: true,
+		},
+		{
+			name: "the create of the join branch fails, then a moves",
+			fails: func(r *http.Request, fields map[string]string, join, c, cHead string) bool {
+				return r.URL.Path == "/repos/acme/widgets/git/refs" && fields["ref"] == "refs/heads/"+join
+			},
+			need: "a",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskBranchRig(t, twoNeeds...)
+			a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
+			c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+			join := rig.branch(t, "d") + ".join"
+			cBranch, needBranch := rig.branch(t, "c"), rig.branch(t, tc.need)
+			var mu sync.Mutex
+			var pushed string
+			rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method != http.MethodPost || pushed != "" || !tc.fails(r, requestFields(t, r), join, cBranch, c) {
+					return false
+				}
+				if tc.made {
+					made := httptest.NewRecorder()
+					rig.github.Handler(made, r)
+					if made.Code != http.StatusCreated {
+						t.Errorf("GitHub's write before the lost answer = %d %s, want 201", made.Code, made.Body.String())
+					}
+				}
+				var err error
+				if pushed, err = rig.github.TryCommit(needBranch, map[string]string{tc.need + "2.txt": tc.need + "2\n"}, tc.need+"2"); err != nil {
+					t.Errorf("push to %s as the first attempt ends: %v", tc.need, err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return true
+				}
+				w.WriteHeader(http.StatusBadGateway)
+				return true
+			})
+			row, err := rig.queue("d")
+			if err != nil {
+				t.Fatalf("queue task d's row: %v", err)
+			}
+			if err := rig.execute(row); err == nil {
+				t.Fatal("the attempt that ended at a write = nil, want its failure, retried")
+			}
+			mu.Lock()
+			moved := pushed
+			mu.Unlock()
+			if moved == "" {
+				t.Fatalf("the first attempt pushed nothing to %s, want it to end at the write the case names", tc.need)
+			}
+
+			if err := rig.execute(row); err != nil {
+				t.Fatalf("the row's retry: %v", err)
+			}
+
+			joined := rig.github.Head(t, rig.branch(t, "d"))
+			if parents := rig.parents(t, joined); !slices.Equal(parents, []string{a, c}) {
+				t.Fatalf("task d's branch stands at %s with parents %v after the retry, want the join of task a's head %s and task c's head %s: the retry joined %s, pushed to %s after the first attempt",
+					joined, parents, a, c, moved, tc.need)
+			}
+
+			rig.run(t, "d")
+			rejoined := rig.github.Head(t, join)
+			if parents := rig.parents(t, rejoined); !slices.Equal(parents, []string{joined, moved}) {
+				t.Fatalf("the join's head after a new row has parents %v, want the first join %s and %s's new head %s", parents, joined, tc.need, moved)
+			}
+			if head := rig.github.Head(t, rig.branch(t, "d")); !slices.Equal(rig.parents(t, head), []string{joined, rejoined}) {
+				t.Fatalf("task d's branch after a new row has parents %v, want the first join %s and the new join %s", rig.parents(t, head), joined, rejoined)
+			}
+		})
+	}
+}
+
+// A row that did not finish and runs again after a newer row of its task ran joins the needs as
+// they stand, never at the heads it kept before the newer row was queued, so it writes over the
+// newer row's conflicts only what a join of the needs as they stand finds. Task d needs a and c.
+// Row R1 reads a's and c's heads and fails at its first merge. A commit that conflicts with a's
+// work is pushed to c. R2, which a later start of d queues, records c's conflict. Then R1 runs
+// again, and d still records it. R2 is queued once R1 kept its heads, or between R1's read of the
+// heads and its keeping of them.
+func TestAnOlderRowRunAfterANewerRowJoinsTheNeedsAsTheyStand(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// inRead queues R2 while GitHub answers R1's read of c's head, before R1 keeps the heads.
+		inRead bool
+	}{
+		{name: "R2 queued after R1 kept its heads"},
+		{name: "R2 queued between R1's read of the heads and its keeping of them", inRead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskBranchRig(t, twoNeeds...)
+			rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"x.txt": "from a\n"}, "a")
+			rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+			readC := "/repos/acme/widgets/git/ref/heads/" + rig.branch(t, "c")
+			var mu sync.Mutex
+			var queuedInRead int64
+			failed := false
+			rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				if tc.inRead && queuedInRead == 0 && r.Method == http.MethodGet && r.URL.Path == readC {
+					var err error
+					if queuedInRead, err = rig.queue("d"); err != nil {
+						t.Errorf("queue R2 during R1's read of c's head: %v", err)
+					}
+				}
+				if !failed && r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/merges" {
+					failed = true
+					w.WriteHeader(http.StatusBadGateway)
+					return true
+				}
+				return false
+			})
+			older, err := rig.queue("d")
+			if err != nil {
+				t.Fatalf("queue R1: %v", err)
+			}
+			if err := rig.execute(older); err == nil {
+				t.Fatal("R1's first run = nil, want the failure of its first merge, retried")
+			}
+			rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"x.txt": "from c\n"}, "c conflicts with a")
+			mu.Lock()
+			newer := queuedInRead
+			mu.Unlock()
+			if !tc.inRead {
+				if newer, err = rig.queue("d"); err != nil {
+					t.Fatalf("queue R2: %v", err)
+				}
+			} else if newer == 0 {
+				t.Fatal("R2 was not queued during R1's read of c's head")
+			}
+			if err := rig.execute(newer); err != nil {
+				t.Fatalf("R2's run: %v", err)
+			}
+			if conflicts := rig.task(t, "d").JoinConflicts; !slices.Equal(conflicts, []string{"c"}) {
+				t.Fatalf("task d's join conflicts after R2 = %v, want [c]", conflicts)
+			}
+
+			if err := rig.execute(older); err != nil {
+				t.Fatalf("R1's run again: %v", err)
+			}
+
+			if conflicts := rig.task(t, "d").JoinConflicts; !slices.Equal(conflicts, []string{"c"}) {
+				t.Fatalf("task d's join conflicts after R1 ran again = %v, want [c]: R1 joined c at the head it read before R2 was queued", conflicts)
+			}
+		})
+	}
+}
+
+// A head GitHub answers for a need's branch that is no full commit id fails the run before the row
+// keeps it and before any write to GitHub. The outbox decodes a row's payload strictly, and refuses
+// a kept head that is no full commit id, so a row that kept one could never run again, and no run
+// could clear it. The fake answers c's head once in upper case; the row's next run, which reads it
+// as GitHub writes it, joins the needs.
+func TestAHeadThatIsNoCommitIDIsNeitherKeptNorSent(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, twoNeeds...)
+	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
+	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	cBranch := rig.branch(t, "c")
+	readC := "/repos/acme/widgets/git/ref/heads/" + cBranch
+	var mu sync.Mutex
+	upper := true
+	var writes []string
+	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method != http.MethodGet {
+			writes = append(writes, r.Method+" "+r.URL.Path)
+			return false
+		}
+		if !upper || r.URL.Path != readC {
+			return false
+		}
+		upper = false
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := fmt.Fprintf(w, `{"ref":"refs/heads/%s","object":{"type":"commit","sha":%q}}`, cBranch, strings.ToUpper(c)); err != nil {
+			t.Errorf("answer c's head in upper case: %v", err)
+		}
+		return true
+	})
+	row, err := rig.queue("d")
+	if err != nil {
+		t.Fatalf("queue task d's row: %v", err)
+	}
+
+	err = rig.execute(row)
+
+	if err == nil {
+		t.Fatal("the run that read c's head in upper case = nil, want its failure")
+	}
+	mu.Lock()
+	sent := slices.Clone(writes)
+	mu.Unlock()
+	if len(sent) != 0 {
+		t.Errorf("the run that read c's head in upper case sent %v to GitHub, want nothing", sent)
+	}
+	var payload []byte
+	if err := rig.pool.QueryRow(context.Background(), `select payload from outbox where id = $1`, row).Scan(&payload); err != nil {
+		t.Fatalf("read task d's row: %v", err)
+	}
+	decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row, Kind: record.OutboxKindTaskBranch, Issue: taskBranchIssue.Key, Payload: payload})
+	if err != nil || len(decoded.(record.TaskBranch).Heads) != 0 {
+		t.Fatalf("task d's row after the refused head = %s (%v), want it to decode with no head kept", payload, err)
+	}
+	if err := rig.execute(row); err != nil {
+		t.Fatalf("the row's next run: %v", err)
+	}
+	if head := rig.github.Head(t, rig.branch(t, "d")); !slices.Equal(rig.parents(t, head), []string{a, c}) {
+		t.Fatalf("task d's branch after the row's next run has parents %v, want task a's head %s and task c's head %s", rig.parents(t, head), a, c)
 	}
 }
 

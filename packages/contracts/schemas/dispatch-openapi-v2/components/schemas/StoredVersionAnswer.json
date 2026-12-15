@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "$ref": "#/components/schemas/Version"
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Expose dispatch merge-bot-staging --repo <owner/name> --day <YYYY-MM-DD>
+  through the Dispatch command and Codex tool. It reads staging history and
+  recovery state without changing GitHub; --json returns the complete wire report.
+time: 2026-12-12T03:27:29.794Z
+custom:
+  Issue: merge-bot-staging

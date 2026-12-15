@@ -2713,7 +2713,7 @@ that handling's own line from the eleven above.
 From the first failure the daemon keeps the whole message in its database, with the error of the
 last failure.
 
-The daemon gives the message up, and stops taking it, for one of five reasons, which the record
+The daemon gives the message up, and stops taking it, for one of six reasons, which the record
 keeps:
 
 - **`bound`**: JetStream has delivered the message 21 times, and its first failure is at least an
@@ -2729,6 +2729,13 @@ keeps:
   message within a few minutes. Its record keeps the error `the consumer moved past it without
   delivering it again`, so the error of its handling is in the earlier failure warnings (those
   that carry `retry_in` and `delivered`) with the same `stream_seq`.
+- **`gone`**: a review of a pull request the daemon did not record yet was kept, and when a path
+  recorded the pull request, GitHub answered the read of the review's body or of its author's
+  permission with 404 or 410. The recording gives the review up and records the pull request. The
+  record holds the review's message as the stream stored it, and its error names GitHub's answer;
+  the give-up line carries `answer` (the status) and `pull_request`. A replay reads GitHub again:
+  it applies the review once GitHub answers the read, and fails, leaving the record open, while
+  GitHub still answers 404 or 410. Discard the record if the review stays gone.
 
 A message given up is terminated: JetStream does not deliver it again, and its consumer counts it
 as handled and moves past it. The daemon writes one error line, `intake: a message was given up`,
@@ -3054,13 +3061,20 @@ tells nothing: that completion decides the issue.
     `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the
     field in `reason`, and the `sha`, `generation` and `snapshot` of the payload where each
     reads), `workflow: a checks settlement was dropped: no pull request is recorded
-    for it`, `workflow: a checks settlement stands for no head the record holds` (with
-    `recorded_head` and `head_run_open`), and `workflow: a checks settlement of the head was not
-    applied` (with `classification`, `stale` or `conflict`). The daemon gives up a settlement
-    envelope that it cannot decode at all, such as one whose source is not `github`, at its first
-    delivery ([A message the intake gave up](#a-message-the-intake-gave-up)). It keeps the message
-    in its database and writes the error line `intake: a message was given up`, with the reason
-    `undecodable` and the `subject`. The state counts the message in `intakeGiveUps`. While a
+    for it` (only for a settlement the daemon applies with no stream position), `workflow: a checks
+    settlement stands for no head the record holds` (with `recorded_head` and `head_run_open`), and
+    `workflow: a checks settlement of the head was not applied` (with `classification`, `stale` or
+    `conflict`). A settlement of a pull request the daemon does not record yet is kept, not
+    dropped: when the pull request is recorded, the daemon applies it and writes `intake: a pull
+    request was recorded, and the facts kept for it applied in stream order`, with the counts
+    `applied` and `older`. A settlement of a pull request no path records within the stream's
+    MaxAge (72 hours where the stream's MaxAge is 0) is deleted, and the deletion pass writes
+    `intake: kept facts of pull requests no path recorded were deleted after their bound` with the
+    count `deleted`. The daemon gives up a
+    settlement envelope that it cannot decode at all, such as one whose source is not `github`, at
+    its first delivery ([A message the intake gave up](#a-message-the-intake-gave-up)). It keeps the
+    message in its database and writes the error line `intake: a message was given up`, with the
+    reason `undecodable` and the `subject`. The state counts the message in `intakeGiveUps`. While a
     controller is registered, the `intake-gave-up` notice also counts it. A settlement delivered
     again after it applied writes no line.
 

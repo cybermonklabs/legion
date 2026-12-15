@@ -407,19 +407,11 @@ func (g *Guard) CurlGet(ctx context.Context, path, token string, source TokenSou
 	if ctx.Err() != nil {
 		return CurlResponse{}, ctx.Err()
 	}
-	var finish func(CurlResponse, error)
 	var output func(io.Writer) (io.Writer, func(int))
 	exit := -1
-	if g.opts.BeforeCurl != nil {
-		var err error
-		finish, err = g.opts.BeforeCurl(ctx, path)
-		if err != nil {
-			return CurlResponse{}, err
-		}
-		if finish != nil {
-			output = func(stderr io.Writer) (io.Writer, func(int)) {
-				return stderr, func(status int) { exit = status }
-			}
+	if g.opts.OnCurl != nil {
+		output = func(stderr io.Writer) (io.Writer, func(int)) {
+			return stderr, func(status int) { exit = status }
 		}
 	}
 	var stderr bytes.Buffer
@@ -437,9 +429,9 @@ func (g *Guard) CurlGet(ctx context.Context, path, token string, source TokenSou
 	if err != nil {
 		err = procgroup.Said(err, visibilityBody(printed)+"\n"+response.Stderr)
 	}
-	if finish != nil {
+	if g.opts.OnCurl != nil {
 		response.Exit = exit
-		finish(response, err)
+		g.opts.OnCurl(path, response)
 	}
 	if err != nil {
 		return CurlResponse{}, err
@@ -448,9 +440,9 @@ func (g *Guard) CurlGet(ctx context.Context, path, token string, source TokenSou
 }
 
 // CurlResponse is a GET through curl (Guard.CurlGet). Exit is curl's exit status, which is 0 for
-// any answer GitHub gave, whatever its HTTP status, since curl runs without --fail. The completion
-// callback of Options.BeforeCurl also receives an interrupted read: Exit is 128+<signal>, or -1
-// if curl never started, and Stdout retains any status and headers printed before the stop.
+// any answer GitHub gave, whatever its HTTP status, since curl runs without --fail.
+// Options.OnCurl also receives an interrupted read: Exit is 128+<signal>, or -1 if curl never
+// started, and Stdout retains any status and headers printed before the stop.
 // Stdout is the status line, headers and body as --include prints them; Stderr is curl's diagnostic.
 // Its methods read GitHub's answer with the same parse as the guard's visibility read.
 type CurlResponse struct {
