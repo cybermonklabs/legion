@@ -13,9 +13,11 @@ import type { SEARCH_RESULT_KINDS } from "./dispatch-api-constants";
 export type SearchResultKind = (typeof SEARCH_RESULT_KINDS)[number];
 
 /** The four paging fields a Dispatch that supports search paging always answers together:
- *  `total` is every match of every kind, and `reachable` is how many of `total` the pages can
- *  return — each kind lists only its best `SEARCH_KIND_DEPTH` (`dispatch-tools.ts`), so an
- *  offset at or past it returns no results. */
+ *  `total` is how many items match: a search of the present counts them up to `SEARCH_TOTAL_CAP`
+ *  (`dispatch-tools.ts` says what it counts) and adds the reachable hits that count leaves out,
+ *  and a search at a past time counts with no cap; `reachable` is how many
+ *  hits the pages can return — each kind lists only its best `SEARCH_KIND_DEPTH`
+ *  (`dispatch-tools.ts`), so an offset at or past it returns no results. */
 export type SearchResultsPage = Readonly<
   Pick<SearchResponse, "total" | "reachable" | "limit" | "offset">
 >;

@@ -1,0 +1,30 @@
+{
+  "generation": "3",
+  "session": "7f52adf1-afc0-4aa8-97cb-a7ecd7ab7bd6",
+  "env": {
+    "LEGION_ROLE": "implementer",
+    "LEGION_GENERATION": "3",
+    "LEGION_CLAUDE_SESSION_ID": "7f52adf1-afc0-4aa8-97cb-a7ecd7ab7bd6",
+    "CLAUDE_CONFIG_DIR": "/legion/scratch/state/implementer/claude",
+    "XDG_STATE_HOME": "/legion/scratch/state/implementer",
+    "LEGION_STALL_RESUME_MS": "7200000",
+    "LEGION_STALL_REMINDER_MS": "7200000",
+    "LEGION_STALL_WAITING_MS": "7200000",
+    "ANTHROPIC_BASE_URL": "http://172.19.0.4:35341",
+    "ANTHROPIC_MODEL": "claude-model",
+    "DISABLE_AUTOUPDATER": "1",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1"
+  },
+  "realClaude": "/legion/scratch/state/implementer/legion-claude-code/g3/node_modules/@anthropic-ai/claude-code-linux-x64/claude.real",
+  "realClaudeBytes": 291638640,
+  "realClaudeMode": 33261,
+  "addedArgv": [
+    "--debug",
+    "--debug-file",
+    "/legion/scratch/claude-plugin-layout/implementer/g3/debug.log"
+  ],
+  "debugLog": "/legion/scratch/claude-plugin-layout/implementer/g3/debug.log",
+  "debugBoundary": "generation-local-explicit-file",
+  "startedAt": "2026-12-13T16:21:52.381Z"
+}

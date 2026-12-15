@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -400,11 +401,12 @@ func TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords(t *testin
 	if term, _ := pickedTerm(picked, "walrus"); term.Surface != "Walruses" {
 		t.Fatalf("walrus's surface = %q, want the text's own 'Walruses'", term.Surface)
 	}
-	// The related q binds nothing of its own, so the body's own eight parameters are followed by
-	// the acting credential at $9.
-	rows, err := database.Pool.Query(context.Background(), relatedQOpener+searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", 9),
+	// The related q binds nothing of its own but the viewer, so the body's own eight parameters
+	// are followed by the acting credential at $9 and the viewer at $10.
+	const seen = 9
+	rows, err := database.Pool.Query(context.Background(), relatedQOpener(seen)+searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", seen),
 		picked.TSQuery, "CAST", searchMaxLimit, "", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
-		refs.VisibilityArg(model.Actor{}))
+		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer))
 	if err != nil {
 		t.Fatalf("run the keyword body under the related q: %v", err)
 	}

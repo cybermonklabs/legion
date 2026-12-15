@@ -691,9 +691,7 @@ func TestInputKeySameForColdAndAudit(t *testing.T) {
 			t.Errorf("%s: the cold run's key %s and the audit run's %s differ", label, coldKey, auditKey)
 		}
 	}
-	// The served run's spawn carries the same inputs, so a key computed from it would match too;
-	// the upload computes none for a served result, which no index row records, but the equality
-	// shows the cache flags leave the spawn's inputs alone.
+	// Equal cold and served keys show that the cache flags leave the spawn's inputs alone.
 	served := readFixture(t, "remote-hit")
 	if a, b := onlyKey(t, cold, "//:pass_test"), onlyKey(t, served, "//:pass_test"); a != b {
 		t.Errorf("//:pass_test: the cold run's key %s and the remote hit's %s differ", a, b)
@@ -848,8 +846,7 @@ func TestCutLogReadsWhatItHolds(t *testing.T) {
 	})
 }
 
-// OutputFiles gives each output's size, which the replay (tools/bazelci/cmd/bazel-replay) prices:
-// the baseline variant's //:datadir writes one file into its directory output, which
+// The baseline variant's //:datadir writes one file into its directory output, which
 // //:inputs_test reads through its runfiles, and the test's test.xml spawn writes test.xml.
 func TestOutputFilesCarryTheirDigests(t *testing.T) {
 	t.Parallel()

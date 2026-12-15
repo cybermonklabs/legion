@@ -93,6 +93,16 @@ func (kv *sweepRoleKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
 }
 
 func (kv *sweepRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) error {
+	if err := kv.deleting(key); err != nil {
+		return err
+	}
+	return kv.KeyValue.Delete(key, opts...)
+}
+
+// deleting counts a delete of key through this handle or its jetstream twin (sweepRoleJS), runs
+// beforeFirstDelete ahead of the first, and answers the failure failDelete names for key, nil for
+// none.
+func (kv *sweepRoleKeyValue) deleting(key string) error {
 	kv.mu.Lock()
 	kv.deletes[key]++
 	kv.deleteTotal++
@@ -103,10 +113,7 @@ func (kv *sweepRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) error 
 	if first && kv.beforeFirstDelete != nil {
 		kv.beforeFirstDelete(key)
 	}
-	if err := kv.failDelete[key]; err != nil {
-		return err
-	}
-	return kv.KeyValue.Delete(key, opts...)
+	return kv.failDelete[key]
 }
 
 // totals is how many Gets and Deletes the role bucket has taken through this handle.
@@ -157,11 +164,13 @@ func (kv sweepRoleWatchHandle) Watch(ctx context.Context, keys string, opts ...j
 // swapRoleBucketHandle installs the handle build returns over reg's role bucket handle for the
 // rest of the test, and puts the previous handle back when the test ends, so a case that shares
 // a registry with another leaves it as it found it. build is handed the bucket's own legacy
-// handle to wrap; the watch handle beside it is kept, and wrapWatch, when it is not nil, wraps
-// that one too. Keeping it is what leaves the case under test able to read the bucket at all: a
-// scan of it is a watch of all its keys (kvwatch.ScanExistingKeys), so a handle built without
-// that half would give a scan that silently delivers nothing, which is the very thing these
-// cases measure.
+// handle to wrap. Beside it goes the jetstream handle installed now, less any twin an earlier swap
+// put over it, with the wrapper's jetstream twin over it when the wrapper has one (watchHandleFor),
+// and wrapWatch, when it is not nil, then wraps that handle. Either way the reads still reach the
+// handle installed now, which is what leaves the case under test able to read the bucket at all: a
+// scan of it is a watch of all its keys (kvwatch.ScanExistingKeys), so a handle built without that
+// half would give a scan that silently delivers nothing, which is the very thing these cases
+// measure.
 //
 // The swap is made under the mutex that guards that handle (Registry.kvMu), which every reader
 // of it takes (Registry.roles), so a call in flight - a watcher's, or another case's release -
@@ -171,7 +180,7 @@ func swapRoleBucketHandle[H natsgo.KeyValue](t *testing.T, reg *Registry, build 
 	reg.kvMu.Lock()
 	previous := reg.roleKV
 	handle := build(previous.Legacy())
-	watch := previous.WatchHandle()
+	watch := watchHandleFor(handle, previous.WatchHandle())
 	if wrapWatch != nil {
 		watch = wrapWatch(watch, handle)
 	}

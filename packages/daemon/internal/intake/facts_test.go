@@ -1,16 +1,19 @@
 package intake
 
 import (
+	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// Every Legion role appends a footer to a pull-request review it submits, naming the session that
-// wrote it (skills/legion-worker/SKILL.md, prompts/roles/reviewer.md). LegionSession finds the
-// last one, since a review may quote an earlier footer (a reply, a reviewer's own draft) before
-// appending its own: workflow's byReviewer tells the reviewer's own review-App session from any
-// other's by it.
+// A Legion role appends a footer to a pull-request review it submits, naming the session that
+// wrote it. LegionSession finds the last one, since a review may quote an earlier footer
+// (a reply, a reviewer's own draft) before appending its own: workflow's byReviewer tells the
+// reviewer's own review-App session from any other's by it.
 func TestLegionSessionFindsTheLastFooterInAReviewsBody(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -225,6 +228,29 @@ func TestTheRuleOfWhoApprovedReadsDispatchsRecordNotTheReason(t *testing.T) {
 			}
 			if got := tc.review.PersonApproval(); got != tc.ownAndNew {
 				t.Errorf("PersonApproval() = %t, want %t: a person's own approval is one that opens and is no carry", got, tc.ownAndNew)
+			}
+		})
+	}
+}
+
+func TestApplyHandlersCarriesTheStartedRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		roles []claim.Role
+		want  claim.Role
+	}{
+		{name: "no start", roles: []claim.Role{"", ""}},
+		{name: "the first start survives later handlers", roles: []claim.Role{"", claim.RoleImplementer, "", claim.RoleTester}, want: claim.RoleImplementer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handlers := make([]Handler, len(tc.roles))
+			for i, role := range tc.roles {
+				handlers[i] = handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{Started: role}, nil })
+			}
+			got, err := ApplyHandlers(t.Context(), nil, HandoffComplete{}, handlers)
+			if err != nil || got.Started != tc.want {
+				t.Fatalf("ApplyHandlers = started %q, error %v; want %q and no error", got.Started, err, tc.want)
 			}
 		})
 	}

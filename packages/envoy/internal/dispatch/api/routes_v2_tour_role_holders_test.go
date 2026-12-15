@@ -233,10 +233,10 @@ func TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing(t *testing
 	holders := tourSessionHolders(issue)
 	stored := tour.publishRoleHolderSessionSet(t, issue, holders)
 	// The assertion below guards that the fold names the tester's works-step session, ses-tour-tester-a,
-	// over ses-tour-tester-z, which wins the session tie-break. The write and the no-op check both
-	// compute the fold with foldRoleHolders, so they agree and the republication writes nothing; a
-	// check whose fold differed from the write's, naming a session the stored fold does not, would
-	// read the stored fold as drifted and block on the held lock below.
+	// over ses-tour-tester-z, which wins the session tie-break. The write and the no-op check use
+	// foldRoleHolders, so this republication finds the legacy copy in step with the by-session
+	// set and answers without taking the write's owner lock. A check that computed a different
+	// fold would try to repair the copy and block on the held lock below.
 	if fold := readRoleHolders(t, tour.handler, issue.Key); len(fold.Holders) != 2 ||
 		fold.Holders[1].Role != "tester" || fold.Holders[1].Session != "ses-tour-tester-a" {
 		t.Fatalf("the fold names %+v, want implementer and the tester's works-step session ses-tour-tester-a", fold.Holders)

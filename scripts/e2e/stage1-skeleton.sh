@@ -159,15 +159,17 @@ readyz_200() {
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
 # A devbox's first tmux can be a wrapper script or a mise shim. mise runs it from the daemon's
-# working directory, under the daemon's tmux environment, which moves the XDG directories under the
-# state directory; this run's own HOME (pane_home, below) has the same effect. From a working
+# working directory, under this run's own HOME (pane_home, below) and its own XDG_STATE_HOME
+# (below), where mise holds no trust record of the operator's configs. From a working
 # directory under the operator's real HOME, mise then finds that HOME's config as a parent
 # directory's config with no trust record, so it exits 1. The daemon's boot scrubs its private tmux
 # server's environment (`tmux show-environment`) and reads that exit as a failure, not as no
 # server, so boot refuses.
-# So when the first tmux is a script or mise itself, the run's PATH, and so the daemon's, starts
-# with the real binary (lib/rig.sh, real_bin_path): the one mise names, else, where mise pins no
-# tmux, the first real tmux on PATH; any other failure of mise, and no real tmux, fail loudly.
+# So when the first tmux is a script or mise itself, the run's PATH starts with the real binary
+# (lib/rig.sh, real_bin_path): the one mise names, else, where mise pins no tmux, the first real
+# tmux on PATH; any other failure of mise, and no real tmux, fail loudly. Each daemon's PATH then
+# starts with its own launcher directory (legion_path, below), and that real binary stands right
+# behind it.
 # CI's tmux is the runner's apt binary, which this leaves alone. mise reads which configs are
 # trusted under XDG_STATE_HOME, so this runs before the run moves that.
 first_tmux=$(command -v tmux || true)
@@ -251,16 +253,21 @@ wrong_login="$pg_user:hunter2"
 # the Envoy entry's file to a manifest of that name) — says why anything else should never have
 # run. The gate's contract probe reads the pi-legion manifest where Oh My Pi finds it under the
 # pane's HOME and default profile: the daemon runs with HOME=$work/home and neither profile
-# variable, and the manifest there is the checkout's name and version with the `legion` block a
-# pack writes (lib/pack-plugin.sh), since the checkout's own manifest declares no contract: its
-# daemonApiVersion is the one scripts/daemon-contract.sh prints for the working tree, so it
-# declares the contract this checkout's daemon requires. The gate also asks the load probe for
+# variable. The stub manifest uses the checkout's name, version and computed contract. It has
+# no skill files: the probe below stands in for skill discovery, not an installed plugin.
+# The gate also asks the load probe for
 # the task agents and skills the role prompts name (LEGION_PROMPT_AGENTS, LEGION_PROMPT_SKILLS)
 # and whether each of those agents' models resolves (LEGION_AGENT_MODELS), and the stub answers
 # that they all resolve.
 (umask 077 && printf 'stage1-operator-%s\n' "$project" >"$work/operator-token")
 cat >"$work/omp" <<'EOF'
 #!/bin/sh
+# The tmux boot gate reads one `omp --help` for --resume-in-cwd, which every pane resume carries.
+if [ "$1" = --help ]; then
+  echo "      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file"
+  echo "      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it"
+  exit 0
+fi
 if [ "$1" = models ]; then
   echo LEGION_PLUGIN_LOADED=yes >&2
   echo "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" >&2
@@ -280,7 +287,7 @@ export LEGION_OMP_PATH="$work/omp"
 plugins="$work/home/.omp/plugins/node_modules/@sjawhar"
 mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
 contract=$(bash "$root/scripts/daemon-contract.sh")
-jq --argjson contract "$contract" '.legion.daemonApiVersion = $contract | {name, version, legion}' \
+jq --argjson contract "$contract" '{name, version, legion: {daemonApiVersion: $contract}}' \
   "$root/packages/pi-legion/package.json" >"$plugins/pi-legion/package.json"
 jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/package.json"
 # PATH is handed over by value, as the other e2e scripts hand theirs to the services they start
@@ -289,7 +296,13 @@ jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/
 # python3 shim, in a mise-activated environment, put that environment's PATH in front of the
 # entries put first, so the daemon held-port.py starts would find that environment's tmux before
 # the real one put first above.
-pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$PATH")
+# Each daemon's PATH leads with the launcher directory under that daemon's own state directory,
+# which boot holds every tmux daemon's PATH to (legion_path, lib/rig.sh): the directory is the
+# daemon's to write at its first boot, and nothing here makes it. Step 2's daemon and step 4's
+# second daemon each have a state directory of their own, so each has a PATH of its own.
+pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/state")")
+retry_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/retry-state")")
+second_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/second-state")")
 
 # Beyond what boot needs, the file plants what the state's `settings` must show and must not
 # (LEGION-791): a review_round_cap the default would not answer, a github_apps block whose
@@ -412,7 +425,7 @@ s#^port: .*#port: $retry_port#
 s#^postgres_dsn: .*#postgres_dsn: postgres://$pg_login@127.0.0.1:$proxy_port/$pg_database?sslmode=disable#
 s#^state_dir: .*#state_dir: $work/retry-state#
 EOF
-start_kept retry_daemon retry_keeper LEGION_LISTEN_FD -- "${pane_home[@]}" "$work/legion" start --config "$work/retry.yaml"
+start_kept retry_daemon retry_keeper LEGION_LISTEN_FD -- "${retry_home[@]}" "$work/legion" start --config "$work/retry.yaml"
 pid=$retry_daemon_pid
 # The two helpers read the daemon's port from $port; the assignment before each call names this
 # daemon's for that call alone.
@@ -563,7 +576,7 @@ sed -f /dev/stdin "$work/legion.yaml" >"$work/second.yaml" <<EOF
 s#^port: .*#port: $second_port#
 s#^state_dir: .*#state_dir: $work/second-state#
 EOF
-start_kept second_daemon second_keeper LEGION_LISTEN_FD -- "${pane_home[@]}" XDG_STATE_HOME="$work/second-xdg" \
+start_kept second_daemon second_keeper LEGION_LISTEN_FD -- "${second_home[@]}" XDG_STATE_HOME="$work/second-xdg" \
   "$work/legion" start --config "$work/second.yaml"
 # second_waited HOLDER succeeds once B's log holds a wait of the boot probe `project lock` whose
 # detail, the refusal's text (internal/store's ProjectHeldError), says another live daemon holds

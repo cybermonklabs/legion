@@ -515,7 +515,7 @@ func TestTheClientNamesItself(t *testing.T) {
 			if _, err := client.ListIssues(context.Background(), "LEGION", nil); err != nil {
 				t.Fatalf("list issues: %v", err)
 			}
-			if err := client.PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked."); err != nil {
+			if err := client.PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
 				t.Fatalf("post message: %v", err)
 			}
 			want := []string{"GET /api/v1/issues " + tc.want, "POST /api/v1/issues/LEGION-5/messages " + tc.want}
@@ -586,6 +586,33 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 	}
 	if _, err := client.WebhookAppInstalled(context.Background(), "acme/older"); !Missing(err) {
 		t.Fatalf("WebhookAppInstalled on a Dispatch without the route = %v, want a 404 Missing reports", err)
+	}
+}
+
+// A project's default repository is what Dispatch's project list carries for it, read by its key:
+// a project with none carries no default_repo and reads as "", and a project the list does not
+// hold is an error naming it.
+func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects" {
+			t.Errorf("request = %s %s, want GET /api/v1/projects", r.Method, r.URL.Path)
+		}
+		assertBearer(t, r)
+		writeJSON(t, w, []map[string]any{
+			{"key": "ACME", "name": "Acme", "default_repo": "acme/widgets", "open_asks": 0, "gated_steps": nil, "proven_sessions": false},
+			{"key": "BARE", "name": "Bare", "open_asks": 2, "gated_steps": []string{"spec"}, "proven_sessions": true},
+		})
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+
+	for project, want := range map[string]string{"ACME": "acme/widgets", "BARE": ""} {
+		if repo, err := client.ProjectDefaultRepo(context.Background(), project); err != nil || repo != want {
+			t.Fatalf("ProjectDefaultRepo(%s) = %q, %v; want %q", project, repo, err, want)
+		}
+	}
+	if _, err := client.ProjectDefaultRepo(context.Background(), "GONE"); err == nil || !strings.Contains(err.Error(), "GONE") {
+		t.Fatalf("ProjectDefaultRepo of a project Dispatch does not list = %v, want an error naming it", err)
 	}
 }
 
@@ -881,10 +908,13 @@ func TestGatedStepsPublishSendsTheListUnderTheDaemonSession(t *testing.T) {
 	}
 }
 
-func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
+func TestPostMessageWithoutAKeySendsTheBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-5/messages" {
 			t.Fatalf("request = %s %s, want POST /api/v1/issues/LEGION-5/messages", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get(IdempotencyKeyHeader); got != "" {
+			t.Fatalf("idempotency key = %q, want no header for an unkeyed post", got)
 		}
 		assertBearer(t, r)
 		var body map[string]json.RawMessage
@@ -897,7 +927,7 @@ func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
 			t.Fatalf("message body = %q, want Dispatch notice", message)
 		}
 		if _, ok := body["idempotency_key"]; ok {
-			t.Fatalf("message request = %s, want no unsupported idempotency key", mustJSON(t, body))
+			t.Fatalf("message request = %s, want no idempotency_key body field", mustJSON(t, body))
 		}
 		var actor struct {
 			Kind string `json:"kind"`
@@ -913,7 +943,7 @@ func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := New(server.URL, BearerTransport(dispatchToken, nil)).PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked."); err != nil {
+	if err := New(server.URL, BearerTransport(dispatchToken, nil)).PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
 		t.Fatalf("post message: %v", err)
 	}
 }
@@ -1971,7 +2001,7 @@ func clientWrites() []clientWrite {
 		{
 			method: "PostMessage", route: "POST /api/v1/issues/OTHER-7/messages",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PostMessage(ctx, "OTHER-7", "Pull request checks are blocked.")
+				return client.PostMessage(ctx, "OTHER-7", "Pull request checks are blocked.", "")
 			},
 			body: `{"body":"Pull request checks are blocked.","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
@@ -2068,7 +2098,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // the two lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
-		"WebhookAppInstalled", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "IssueEvent", "ProjectEvent",
+		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "IssueEvent", "ProjectEvent",
 		"MessageBodiesSince", "Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank"}
 	listed := map[string]string{}
 	for _, read := range reads {

@@ -25,10 +25,12 @@ import type {
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { ParserState } from "@milkdown/kit/transformer";
 import { $markAttr, $markSchema } from "@milkdown/kit/utils";
+import type { Info, State } from "mdast-util-to-markdown";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 
 import { generateMarkId } from "proof-sdk-upstream/src/formats/marks";
 import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
+import { spanMarkPeek, writeSpanMark } from "./proof-mark-writer";
 
 // ============================================================================
 // Public action-hook types (the CreateProofEditorOptions.onMarkAction contract)
@@ -533,17 +535,6 @@ function renderInlineNode(node: MdastNode): string {
       return typeof node.value === "string" ? node.value : "";
     case "dispatchMark":
       return renderDispatchMarkNode(node as MdastNode & DispatchMarkNode);
-    // A dispatchMark can nest inside a proofMark (e.g. an Ask anchored fully
-    // within a Comment's range). The reverse — a proofMark nested inside a
-    // dispatchMark's children — is handled here by delegating to upstream's
-    // exported `proofMarkHandler`, which is a public API, not an edit to
-    // remark-proof-marks.ts. The other direction (dispatchMark nested inside
-    // a proofMark's own inline renderer) cannot be fixed without editing that
-    // upstream file's switch statement; a dispatchAsk mark that is fully
-    // contained within a proofComment/proofSuggestion/etc. mark's range will
-    // lose its <span data-dispatch> wrapper on markdown serialization only
-    // (the ProseMirror doc and DOM rendering are unaffected). See the PR
-    // description for this known, documented limitation.
     case "proofMark":
       return proofMarkHandler.call({}, node as never);
     default:
@@ -566,16 +557,20 @@ function renderDispatchMarkNode(node: MdastNode & DispatchMarkNode): string {
   return `<span ${parts.join(" ")}>${content}</span>`;
 }
 
-/** Register on `remarkStringifyOptionsCtx.handlers.dispatchMark` alongside `proofMark: proofMarkHandler`. */
+/** Register on `remarkStringifyOptionsCtx.handlers.dispatchMark` alongside
+ *  `proofMark: proofMarkHandler` from `./proof-mark-writer`. */
 export function dispatchMarkHandler(
   this: unknown,
   node: MdastNode & DispatchMarkNode,
   _parent?: unknown,
-  _state?: unknown,
-  _info?: unknown
+  state?: State,
+  info?: Info
 ): string {
-  return renderDispatchMarkNode(node);
+  // The ask's text takes the writer's own escapes (./proof-mark-writer.ts).
+  if (!state || !info) return renderDispatchMarkNode(node);
+  return writeSpanMark(renderDispatchMarkNode({ ...node, children: [] }), node, state, info);
 }
+dispatchMarkHandler.peek = spanMarkPeek;
 
 // ============================================================================
 // Mutation helpers — plain ProseMirror mark add/remove/find, independent of

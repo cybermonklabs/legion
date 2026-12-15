@@ -4,12 +4,11 @@ package bus
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 )
@@ -53,29 +52,21 @@ func forcedProcess(t *testing.T, urls []string) *SessionConsumers {
 // forcedName is the name of the consumer a call answered as start, for sessionID.
 func forcedName(start SessionConsumerStart, _ string) string { return start.Name }
 
-// forcedPull pulls the consumer a call answered as start, for sessionID, once the server answers
-// that the consumer has a leader (consumerLed), or answers ctx's end, or forcedLed's when ctx has
-// no deadline. A registration whose create the server answered late settles it with an info,
-// which finds the candidate before its servers have applied its assignment, so the call can answer
-// a consumer that delivers nothing until it is led
-// (TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs).
-func forcedPull(ctx context.Context, consumers *SessionConsumers, start SessionConsumerStart, sessionID string) (*SessionPull, error) {
+// forcedPull pulls the consumer a call answered as start, for sessionID, once the consumer is ready
+// for a pull on the session consumers' connection (awaitPullReady), or answers ctx's end, or
+// forcedLed's when ctx has no deadline.
+func forcedPull(t *testing.T, ctx context.Context, consumers *SessionConsumers, start SessionConsumerStart, sessionID string) (*SessionPull, error) {
+	t.Helper()
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, forcedLed)
 		defer cancel()
 	}
-	for {
-		info, err := consumers.info(ctx, start.Name)
-		if err == nil && consumerLed(consumers, info) {
-			return consumers.Pull(ctx, sessionID, start.Name)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("consumer %s has no leader: %w (last read: %+v, %v)", start.Name, ctx.Err(), info, err)
-		case <-time.After(50 * time.Millisecond):
-		}
+	read := func(ctx context.Context) (*jetstream.ConsumerInfo, error) { return consumers.info(ctx, start.Name) }
+	if err := awaitPullReady(t, ctx, consumers.client.Connection, start.Name, read); err != nil {
+		return nil, err
 	}
+	return consumers.Pull(ctx, sessionID, start.Name)
 }
 
 // forcedLostState reports whether err refuses a call for lost selection state.

@@ -1,0 +1,93 @@
+{
+  "checks": [
+    {
+      "artifact_id": "00000000-0000-4000-8000-000000000001",
+      "block_id": "part",
+      "branches": [
+        "legion/ACME-1-p1"
+      ],
+      "compared_with": [
+        {
+          "commit": "0123456789abcdef0123456789abcdef01234567",
+          "kind": "pull_request",
+          "merged": true,
+          "pull_request": 1
+        }
+      ],
+      "issue_key": "ACME-1",
+      "negative_control": "",
+      "pass_stands": {
+        "answer": "yes",
+        "roles": [
+          "implementer"
+        ],
+        "subjects": [
+          {
+            "answer": "yes",
+            "basis": {
+              "commit": "0123456789abcdef0123456789abcdef01234567",
+              "kind": "pull_request",
+              "merged": true,
+              "pull_request": 1
+            },
+            "results": [
+              "00000000-0000-4000-8000-000000000002"
+            ],
+            "roles": [
+              "implementer"
+            ]
+          }
+        ]
+      },
+      "ref": "dispatch://ACME-1/artifact/verification-md#b-part",
+      "results": [
+        {
+          "actor": {
+            "id": "ses-implementer",
+            "kind": "session"
+          },
+          "check_artifact_id": "00000000-0000-4000-8000-000000000001",
+          "check_block_id": "part",
+          "check_issue_key": "ACME-1",
+          "check_sha256": "8012acb0adf027f18956f84323bdc597773ba80eceaf4de67f3bf5db7f44f41c",
+          "check_version": 2,
+          "check_words_moved": false,
+          "commit_sha": "0123456789abcdef0123456789abcdef01234567",
+          "commit_stands": {
+            "answer": "at_basis",
+            "basis": {
+              "commit": "0123456789abcdef0123456789abcdef01234567",
+              "kind": "pull_request",
+              "merged": true,
+              "pull_request": 1
+            }
+          },
+          "created_at": "2026-01-01T00:00:00Z",
+          "currency": "current",
+          "event_seq": 5,
+          "excluded": 0,
+          "failed": 0,
+          "id": "00000000-0000-4000-8000-000000000002",
+          "issue_key": "ACME-1",
+          "negative_control": "Broke what the check proves and the run failed.",
+          "observed": "",
+          "role": "implementer",
+          "run": "",
+          "screenshots": [],
+          "session": "ses-implementer",
+          "skipped": 0,
+          "surface": "",
+          "verdict": "pass"
+        }
+      ],
+      "run": "",
+      "sha256": "8012acb0adf027f18956f84323bdc597773ba80eceaf4de67f3bf5db7f44f41c",
+      "surface": "",
+      "text": "The server builds at the head.",
+      "version": 2,
+      "when": "before_merge"
+    }
+  ],
+  "issue": "ACME-1",
+  "verification_artifact_id": "00000000-0000-4000-8000-000000000001"
+}

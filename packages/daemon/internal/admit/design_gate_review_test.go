@@ -282,7 +282,7 @@ func TestAChangesRequestIsToldOnceWhicheverReadCarriesIt(t *testing.T) {
 // told changes request is not told again, an approval is not rolled back — and no wait starts,
 // since only the person's next act could answer one. Where that review is an approval, the
 // registration itself tells the architect nothing and writes nothing, so it runs no admission pass
-// (Admission.promoteWritten); every required step is open, so the next pass — the review's own,
+// (operation.promoteWritten); every required step is open, so the next pass — the review's own,
 // which the gate seeded here never ran, and the tick stands for — starts the root
 // (record.Waiting's LineFirstPhase): a root whose steps are all open never stays at admitted
 // waiting for a gate fact that has already happened.
@@ -397,7 +397,7 @@ func TestAReviewAnotherSupersededChangesNoGateState(t *testing.T) {
 		// The same late review on a root waiting on its gate from a later hand-back answers nothing:
 		// the person gave it before that wait began. A gate standing open answers the wait by
 		// itself (the question-wait slice's answerOpenGates), as its approval, never as this review.
-		// The late review writes nothing, so it runs no admission pass (Admission.promoteWritten);
+		// The late review writes nothing, so it runs no admission pass (operation.promoteWritten);
 		// the pass that reads the gate is the next one, which the tick stands for.
 		t.Run(tc.name+", the root waiting on its gate", func(t *testing.T) {
 			pool := migratedPool(t)

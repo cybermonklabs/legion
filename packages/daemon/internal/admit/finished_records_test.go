@@ -140,6 +140,9 @@ func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *t
 			if _, err := intake.ApplyFact(context.Background(), counted, tc.source, fmt.Sprintf("fact-%d", i), tc.fact, handlers...); err != nil {
 				t.Fatalf("apply %s: %v", tc.name, err)
 			}
+			// A fact that owes its pass (Apply's pass rule) is counted with the owed pass, which
+			// runs on the same counted pool.
+			settleOwedPasses(t, counted, admission)
 			costs[i] = cost{counter.sent.Load(), counter.rows.Load()}
 		}
 		return costs, pool

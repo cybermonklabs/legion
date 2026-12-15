@@ -10,15 +10,15 @@ import (
 
 // The notice of a pod no path can read goes to two recipients, each in a row of its own: the
 // owning architect as a Notice and the project's controller as a ControllerNotice of the same kind.
-// So the kind is on the architect's own list and is no controller-only kind, and each row decodes
-// back as the payload the daemon wrote. A kind on the controller's list alone would refuse the
-// architect's row, and one on neither would refuse both.
+// So the kind is on the architect's own list, the controller notice table classes it a wake, and
+// each row decodes back as the payload the daemon wrote. A kind on the controller's table alone
+// would refuse the architect's row, and one on neither would refuse both.
 func TestTheWorkspaceNoReaderNoticeIsTheArchitectsAndTheControllers(t *testing.T) {
 	if !validNoticeKind(WorkspaceNoReaderNotice) {
 		t.Fatalf("the %s kind is not on the architect's list, so the architect's row is refused", WorkspaceNoReaderNotice)
 	}
-	if controllerOnlyNoticeKind(WorkspaceNoReaderNotice) {
-		t.Fatalf("the %s kind is controller-only, so the architect is never told", WorkspaceNoReaderNotice)
+	if class, classed := ControllerNoticeClass(WorkspaceNoReaderNotice); !classed || class != ClassWake {
+		t.Fatalf("the %s kind is classed %q (%t), want a wake, so the controller's copy reaches the controller", WorkspaceNoReaderNotice, class, classed)
 	}
 	at := time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC)
 	reason := "The daemon keeps the pod of LEGION-209 (pod pod-uid). No path of the pod can read its workspace."

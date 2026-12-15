@@ -18,8 +18,8 @@ import (
 // the phase's resume task says to carry the existing phase work on, and the work of an entry
 // this claim was never given is work it does not have, so the resume would spend the turn on the
 // wrong prompt and the completion it answered with would be refused as behind that entry. A
-// silent claim level with its row is sent the phase's resume task at no entry, marked as the
-// resume, since it is on the entry its row names already. Neither start moves the row.
+// silent claim level with its row is sent the phase's resume task, with the row's entry as its
+// fence and a resend mark. Its delivery carries entry zero. Neither start moves the row.
 func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -27,9 +27,8 @@ func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 		// given is the entry the silent claim was last given work of (record.RoleClaim.GivenEntry).
 		given int64
 		// want is the task the repair's start must carry, "" for the phase's resume task
-		// (phaseResumeTask), entry the entry that start must be of and resume whether it is marked the
-		// phase's resume task: the row's own entry and work for a claim behind it, and no entry with
-		// the resume for a claim level with it.
+		// (phaseResumeTask), entry the entry that start must carry, and resume whether it is marked
+		// the phase's resume task. Both carry the row's entry; the resume carries the resend mark.
 		want   string
 		entry  int64
 		resume bool
@@ -41,7 +40,7 @@ func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 			did: fmt.Sprintf("sends the work of phase entry %d its phase row names, which its claim, last given entry %d, never had",
 				silenceEntry, silenceEntry-1)},
 		{name: "level with the entry its row names", given: silenceEntry,
-			entry: 0, resume: true,
+			entry: silenceEntry, resume: true,
 			did: fmt.Sprintf("sends the phase's task again, on phase entry %d its phase row names", silenceEntry)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,8 +63,8 @@ func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 				want = phaseResumeTask(t, pool, engine, silenceIssue)
 			}
 			if start.Task != want || start.Entry != tc.entry || start.ResumeTask != tc.resume ||
-				start.ResendEntry || start.RuleResume || !start.NeedsSlot {
-				t.Fatalf("the silence of a claim given entry %d under a row at entry %d sent %q at entry %d, resume task %t, resend %t, rule resume %t, needs slot %t; want %q at entry %d, resume task %t, no resend, no rule resume, waiting for the slot",
+				start.ResendEntry != tc.resume || start.RuleResume || !start.NeedsSlot {
+				t.Fatalf("the silence of a claim given entry %d under a row at entry %d sent %q at entry %d, resume task %t, resend %t, rule resume %t, needs slot %t; want %q at entry %d, resume and resend %t, no rule resume, waiting for the slot",
 					tc.given, silenceEntry, start.Task, start.Entry, start.ResumeTask, start.ResendEntry, start.RuleResume, start.NeedsSlot,
 					want, tc.entry, tc.resume)
 			}

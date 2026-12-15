@@ -95,10 +95,12 @@ const convergeBase = "main"
 
 // The two heads the proof drives: the implementer's seeded head, which the tester's first entry
 // is for, and the head the implementer pushes once the tester has asked for the work back, which
-// the second testing entry is for and the record holds from then on.
+// the second testing entry is for and the record holds from then on. Each is a full commit ID, as
+// GitHub spells a head: the reviewer the last testing entry's pass starts is launched at the head
+// the record holds, which its launch refuses to read as anything else (readReviewBase).
 const (
-	convergeFirstHead  = "pe1"
-	convergeSecondHead = "pe2"
+	convergeFirstHead  = "ce10000000000000000000000000000000000000"
+	convergeSecondHead = "ce20000000000000000000000000000000000000"
 )
 
 // The reasons the two backward moves of the proof give, each of which the move posts on the issue
@@ -127,9 +129,8 @@ const (
 const convergeEntrySweep = 2 * time.Second
 
 // convergeOwedBound is how long a step waits for a task the daemon sends by itself. It outlasts
-// the longest wait either run can owe: the outbox's own retry backoff, which doubles to a minute
-// and is capped there (record.RetryBackoffMost), for a start row retry after run one's lock is
-// released, and one sweep period for run two.
+// the outbox's longest retry wait (64 seconds under fault.Backoff) for a start row retry after run
+// one's lock is released, and one sweep period for run two.
 const convergeOwedBound = 2 * time.Minute
 
 // phaseEntryConvergeLive is one run of the proof: the booted daemon, the one issue it drives, the

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -81,6 +82,14 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // author still. Each is read by the statement that reads the member's name, so none costs a
 // statement of its own.
 //
+// A member naming a document its delete marked is not gone, as a deleted post's member is not:
+// the document keeps its place, and unlike a post's body its name stays, so the member is named
+// by it, beside the delete's deleted_at and deleted_by (refs.TargetName, loadArtifactNodes). A
+// member naming a recorded block of it is not gone either: it carries the same deleted_at and
+// deleted_by, with no name and no text_tree (refs.DeletedDocumentBlockNames), until the restore
+// brings both back as they were; a block the document never held or the reader may not see stays
+// gone.
+//
 // A reference whose item id or block id is written short is read as GET /api/v1/references reads
 // its ?to= (wholeReferences): as the one item that carries the prefix among the items of the
 // owner that the reference names. A prefix that nothing carries leaves the reference as written,
@@ -137,7 +146,11 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under. trees is the request's own reader, nil for a caller that asked for no
 // tree, which then reads no block's text at all.
+//
+// Each reference names its target itself, so a recorded result one names is resolved as one
+// (refs.WithResultNodes): a reference to a result the reader may see answers it, not gone.
 func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]displaymodel.ReferenceTarget, error) {
+	ctx = refs.WithResultNodes(ctx)
 	if len(raw) == 0 {
 		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
 	}
@@ -173,13 +186,27 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	if err != nil {
 		return nil, err
 	}
+	var unresolved []refs.DocumentBlockAddress
+	var unresolvedAnswers []int
 	for index, target := range named {
 		if name, found := names[target]; found {
 			answer := &answers[index]
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
+		} else if target.Kind == "block" {
+			document, block, _ := strings.Cut(target.ID, "#")
+			unresolved = append(unresolved, refs.DocumentBlockAddress{Document: document, Block: block, Pin: parsed[index].Pin})
+			unresolvedAnswers = append(unresolvedAnswers, index)
 		}
+	}
+	deleted, err := refs.DeletedDocumentBlockNames(ctx, s.deps.Store.Pool, who, unresolved)
+	if err != nil {
+		return nil, err
+	}
+	for index, mark := range deleted {
+		answer := &answers[unresolvedAnswers[index]]
+		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
 	}
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
@@ -215,7 +242,7 @@ func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool
 // wholeReferences writes, in place, the whole id into each of references whose item id or block
 // id is written short, by the rules that GET /api/v1/references and GET /api/v2/references read
 // one ?to= by (wholeReference). The owner that the prefix is resolved within is read from the
-// reference (refs.PrefixScope), and only an id that text.IsIDPrefix accepts is resolved. The one
+// reference (refs.PrefixScope), and only an id that mentions.IsIDPrefix accepts is resolved. The one
 // item that carries the prefix gives the reference its whole id, and a prefix that nothing
 // carries leaves the reference as written. A prefix that two items or more carry leaves the
 // reference as written too, and ambiguous is true at that reference's index, so that the caller
@@ -232,8 +259,8 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 	var asked []refs.ShortID
 	for index, ref := range references {
 		block := ref.Kind == "block" && ref.Item == ""
-		kind, scope, written, ok := refs.PrefixScope(text.Prefix{Ref: ref, Block: block})
-		if ok && text.IsIDPrefix(written) {
+		kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
+		if ok && mentions.IsIDPrefix(written) {
 			short[index] = refs.ShortID{Kind: kind, Scope: scope, Prefix: written}
 			asked = append(asked, short[index])
 		}
@@ -284,7 +311,9 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // is handed to calledFootnotes, which reads its document for them; every other block registers its
 // text as it stands.
 // A block of a comment's or a message's body is read in the body mode its post is read in, and a
-// document's block, a part of an ask and a finding in the latest mode (blockTextMode).
+// document's block, a part of an ask and a finding in the latest mode (blockTextMode). A block of
+// a document or of a comment's or a message's body is a piece of the text it is cut from, and a
+// part of an ask and a finding are whole texts (blockTextIsAPiece, blockTreeSource.piece).
 //
 // A document's block that stands in a list item, a quote or a footnote definition, a list or a
 // quote among them, has the prefix its containers write before each of its lines after the
@@ -337,10 +366,9 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // of the ambiguous and the unplaced blocks they hold, once the call is done
 // (footnoteDocuments.warnUnread).
 //
-// A block is read only for a member that is not gone, and a member is not gone only where
-// refs.TargetNames named its target for the request's reader. refs.BlockTexts binds no
-// visibility predicate of its own, so that test is what keeps the text of a block the reader may
-// not see out of the answer: such a block is gone, and no text of it is read.
+// A block is read only for a live member that refs.TargetNames named for the reader.
+// refs.BlockTexts binds no visibility predicate of its own, so a gone member or one
+// carrying a deleted document's mark must not reach it.
 //
 // answers must have stopped growing: what is registered is a pointer into each member.
 func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, trees *displayTreeReader) error {
@@ -350,7 +378,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	var blocks []refs.Target
 	seen := map[refs.Target]struct{}{}
 	for index, target := range named {
-		if answers[index].Kind != "block" || answers[index].Gone {
+		if answers[index].Kind != "block" || answers[index].Gone || answers[index].DeletedAt != nil {
 			continue
 		}
 		if _, duplicate := seen[target]; !duplicate {
@@ -419,8 +447,10 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 		contents[target] = blockTextContent(whole, target.Kind == "block", prefixes[target])
 	}
 	for index, target := range named {
-		if answers[index].Kind == "block" && !answers[index].Gone {
-			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], called[target])
+		if answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
+			source := called[target]
+			source.piece = blockTextIsAPiece(target)
+			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], source)
 		}
 	}
 	return nil
@@ -434,6 +464,18 @@ func blockTextMode(target refs.Target) pmdoc.DisplayMode {
 		return texttrees.ModeOfKind(string(item))
 	}
 	return pmdoc.DisplayLatest
+}
+
+// blockTextIsAPiece reports whether the text of block target is cut from inside a whole text: a
+// document's block (the target kind "block"), cut from its document's markdown, and a block of a
+// comment's or a message's body (itemBodyBlock). A part of an ask, its question, an option or its
+// answer whole, and a finding of a lens, whose node id names no item, are whole texts.
+func blockTextIsAPiece(target refs.Target) bool {
+	if target.Kind == "block" {
+		return true
+	}
+	item, _, _, ok := refs.ParseItemBlockNode(target.ID)
+	return ok && itemBodyBlock(item)
 }
 
 // blockTextContent is the markdown a block's text_tree is read from, given the block's whole
@@ -478,7 +520,11 @@ func blockTextMode(target refs.Target) pmdoc.DisplayMode {
 // several, that end a code block which ends the content, an indented block or a fenced one its
 // own fence does not close, wherever the opening line stands, though the item's own parse holds
 // them in the code. A first line `---` is written `***`, the same rule: at the start of a
-// document of its own, `---` opens front matter, which it does not in the block.
+// document of its own, `---` opens front matter, which it does not in the block. And content
+// that starts with U+FEFF is written with one line feed before it (pmdoc.PieceMarkdown): the
+// content never stands at its text's start, so the character is content there, where a read of
+// the cut as a whole text would drop it as a byte order mark at its first byte. The two cannot
+// both hold, since a first line `---` starts with no U+FEFF.
 //
 // The text is cut only where its last line is a fence and the text, a document's with its
 // containers' prefix off, reads back as one typed block (pmdoc.ParseRendering). The parse checks
@@ -493,10 +539,12 @@ func blockTextMode(target refs.Target) pmdoc.DisplayMode {
 // a rendering of the block's content does (blockContent), and it is the same bytes except in
 // lines that read as nothing or as the same text: an escape that keeps a line from closing the
 // block, the blank line of an empty code block, the blank lines a rendering writes for the empty
-// paragraph an ask holds ahead of a list. One shape reads otherwise. In a footnote definition, a
-// blank line of code is written without the definition's indentation, and the prefix taken off
-// cannot tell those columns from the code's, so such a line can keep other spaces than the
-// document reads in it (withoutPrefix).
+// paragraph an ask holds ahead of a list, and the start of content that starts with U+FEFF: the
+// cut writes a line feed before that character, where the rendering writes it as `&#xFEFF;`, and
+// both read it as the first character of the content's first line. One shape reads otherwise. In
+// a footnote definition, a blank line of code is written without the definition's indentation,
+// and the prefix taken off cannot tell those columns from the code's, so such a line can keep
+// other spaces than the document reads in it (withoutPrefix).
 func blockTextContent(whole string, document bool, prefix string) string {
 	whole = withoutPrefix(whole, prefix)
 	opening, rest, _ := strings.Cut(whole, "\n")
@@ -524,9 +572,9 @@ func blockTextContent(whole string, document bool, prefix string) string {
 	}
 	content := withoutBlankEnds(columnsOff(inner, columns))
 	if first, _, _ := strings.Cut(content, "\n"); strings.TrimRight(first, " \t") == "---" {
-		return "***" + content[len("---"):]
+		content = "***" + content[len("---"):]
 	}
-	return content
+	return pmdoc.PieceMarkdown(content)
 }
 
 // columnsOff is lines with columns columns of indentation taken off each line, as the item's own

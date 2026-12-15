@@ -31,11 +31,14 @@ import (
 // holds the registry to the node kinds the store itself resolves, in both directions at once,
 // and holds every read of the graph to predicates the registry rendered.
 //
-// The kinds it compares against are read from the store and from no list in Go: the kinds
-// `graph_nodes` holds, and the node kinds the `graph_edges` view states as literals, read out of
-// the view's own definition in the catalogue. A node kind a later migration adds to either is a
-// kind this test asks the registry for the day that migration lands, and one the registry holds
-// that neither names is a predicate nothing can bind.
+// The kinds it compares against are read from the store and from no list in Go: in one query,
+// every kind `graph_nodes` holds a row of together with every `to_kind` a row of the
+// `graph_edges` view answers over the seeded store - a recorded result, which a lens's part_of
+// tuple names at its far end and no `graph_nodes` row holds, among them - and then the node kinds
+// the view states as literals, read out of the view's own definition in the catalogue. A node
+// kind a later migration adds to any of them is a kind this test asks the registry for the day
+// that migration lands, and one the registry holds that none names is a predicate nothing can
+// bind.
 //
 // The reads it holds to the registry are every exported function of this package that reads
 // the graph for a viewer, and the test reads that list out of the package's own source, so a
@@ -84,9 +87,11 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	}
 
 	// The document BlockLinks reads is written before any read runs: the reads share the
-	// seeded database, and none of them writes to it.
+	// seeded database, and none of them writes to it. Every read runs opted in to result nodes
+	// (WithResultNodes), so the result loader sends the statement the census holds to the
+	// registry; a read that has not opted in sends none for a result.
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(ctx, database, linked)
+	families := graphReads(WithResultNodes(ctx), database, linked)
 	// Each family of reads runs in a subtest of its own, on a recorder of its own, beside the
 	// other families and beside the parse of the package's source (storeReads). The group
 	// returns once every one of them has, and each hands what it read to the checks after it.
@@ -175,7 +180,6 @@ const (
 // readsWithoutAViewer names each exported read of the store that takes no acting person, with
 // the reason it binds no predicate (storeReads lists them from the package's source).
 var readsWithoutAViewer = map[string]string{
-	"AskPartIDs":           nodeDetail,
 	"BlockChanges":         nodeDetail,
 	"BlockEmbeddingStates": nodeDetail,
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
@@ -192,7 +196,6 @@ var readsWithoutAViewer = map[string]string{
 	"CurrentItemBlockText": nodeDetail,
 	"DecisionFacts":        serverWork + " - a version write's read phase reads what the store and the asks rows hold of the version's decisions, readings and ask blocks",
 	"DocumentCopiedFrom":   serverWork + " - a settlement's read phase reads which blocks of its document hold a copied_from, to retract it from each that is no longer an ask block",
-	"DocumentIsCited":      noNode,
 	"DocumentsOwedWindows": serverWork,
 	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
 	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
@@ -202,19 +205,18 @@ var readsWithoutAViewer = map[string]string{
 		"holds - and a rule that skipped an issue it may not see would let a cycle through that issue, route an event short " +
 		"of its root or leave an ancestor out of work above an issue in work; the status change's plan names the ancestors " +
 		"it will move to the caller who asked to move them, in its dry run, its answer and its 403 PROJECT_SCOPE",
-	"IssueDescendantRows": "every caller is a rule of a write - a status change's plan, which moves or unlinks every open " +
-		"issue under the parent so that the parent status rule (R24) holds, and the move check of who writes a Legion-run " +
-		"issue's spec, which judges each issue of the moved subtree that Legion runs - and a plan that skipped an issue it " +
-		"may not see would leave that issue open under a done parent, and a move check that skipped one would let a writer " +
-		"take that issue by moving the issue above it; the plan names the issues it will move or unlink to the caller who " +
-		"asked to move or unlink them, in its dry run, its answer and its 403 PROJECT_SCOPE",
+	"IssueDescendantRows": "its caller is a rule of a write - a status change's plan, which moves or unlinks every open " +
+		"issue under the parent so that the parent status rule (R24) holds - and a plan that skipped an issue it may not " +
+		"see would leave that issue open under a done parent; the plan names the issues it will move or unlink to the " +
+		"caller who asked to move or unlink them, in its dry run, its answer and its 403 PROJECT_SCOPE",
 	"IssueInheritingDescendantRows": "every caller is a rule of a write - the issues whose resolved priority a write of " +
 		"an issue's own priority or its parent moves, each of which takes its priority from that issue in whatever project " +
 		"it is in - and a set that skipped an issue its writer may not see would leave that issue's resolved priority, to " +
 		"every reader that keeps one from its events, as it was before the write; it names none of them to the writer",
-	"IssueRepository":  noNode,
-	"ItemBlockAt":      nodeDetail,
-	"ItemsOwedWindows": serverWork,
+	"IssueRepository":     noNode,
+	"ItemBlockAt":         nodeDetail,
+	"ItemIndexRead.Index": serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
+	"ItemsOwedWindows":    serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
 		"read through OwedBlockNode, read off the index's row of that block",
 	"ListOwed":         serverWork,
@@ -244,19 +246,22 @@ var readsWithoutAViewer = map[string]string{
 	"PlanReplace":       serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
 	"PreventionRetractions": serverWork + " - the index pass, a retirement and the backfill read the prevented_by tuples at the checks " +
 		"they end, under those checks' owner lock, to retract each; its writer signs the retractions and views nothing",
-	"QueueAskPartIDs":    nodeDetail,
-	"ReadBlockIndex":     serverWork + " - a version write's read phase reads the document's block index it plans against",
-	"ReadIndexedVersion": serverWork + " - a version write's read phase reads the document's address and the version's writer",
-	"ReadItemIndex":      serverWork + " - a write's read phase reads the item's block index it plans against",
+	"QueueAskPartIDs":     nodeDetail,
+	"QueueHeldTargets":    serverWork + " - HeldTargets' read, queued in a write's read phase with its other reads",
+	"QueueItemIndex":      serverWork + " - ReadItemIndex's first read, queued in a write's read phase with its other reads",
+	"QueueWholeItemIndex": serverWork + " - ReadItemIndex's reads, queued in a write's read phase with its other reads",
+	"ReadBlockIndex":      serverWork + " - a version write's read phase reads the document's block index it plans against",
+	"ReadIndexedVersion":  serverWork + " - a version write's read phase reads the document's address and the version's writer",
+	"ReadItemIndex":       serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
 	"RecordExcerpts":   serverWork,
 	"RemovedBlockNode": nodeDetail,
 	"ScopeSources":     serverWork,
 	"SourceText":       serverWork,
-	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
-		"gone with all that stands beneath it, those its caller may not see included",
-	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"StillOwed":        serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"Unstamped": serverWork + " - a late index pass reads, inside the transaction that then stamps, whether its stamp has rows of the " +
+		"source to fill; it answers a yes or no and no node",
 	"VersionTexts.BlockText": nodeDetail + " - the text, at the owed version, of a block of a document whose block index is owed, " +
 		"which its caller read through OwedBlockNode, cut from that version's stored markdown",
 }
@@ -279,26 +284,27 @@ var SeedStoreThroughItsWriters func(t *testing.T, ctx context.Context, database 
 var viewNodeKind = regexp.MustCompile(`'([a-z_]+)'::text AS (?:from_kind|to_kind)`)
 
 // storeNodeKinds is the node kinds the store resolves, read from the store: every kind
-// `graph_nodes` holds a row of, and every kind the `graph_edges` view names as the from or the
-// to end of one of its arms.
+// `graph_nodes` holds a row of and every `to_kind` a row of the `graph_edges` view answers, in one
+// `union` - a kind a tuple names only at its far end, such as a recorded result, among them - and
+// every kind the view's definition names as a literal from or to end of one of its arms.
 func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []string {
 	t.Helper()
 	held := map[string]struct{}{}
-	rows, err := database.Pool.Query(ctx, `select distinct kind from graph_nodes`)
+	rows, err := database.Pool.Query(ctx, `select kind from graph_nodes union select to_kind from graph_edges`)
 	if err != nil {
-		t.Fatalf("read the kinds graph_nodes holds: %v", err)
+		t.Fatalf("read the kinds graph_nodes and graph_edges hold: %v", err)
 	}
 	for rows.Next() {
 		var kind string
 		if err := rows.Scan(&kind); err != nil {
 			rows.Close()
-			t.Fatalf("scan a kind graph_nodes holds: %v", err)
+			t.Fatalf("scan a kind graph_nodes or graph_edges holds: %v", err)
 		}
 		held[kind] = struct{}{}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the kinds graph_nodes holds: %v", err)
+		t.Fatalf("read the kinds graph_nodes and graph_edges hold: %v", err)
 	}
 	var definition string
 	if err := database.Pool.QueryRow(ctx,
@@ -670,6 +676,15 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	family("IssueDescendants", func(recorder *recordingQueryer, record recordCall) {
 		record("IssueDescendants", "IssueDescendants of CORE-1", func() error {
 			_, err := IssueDescendants(ctx, recorder, who, "CORE-1")
+			return err
+		})
+	})
+	family("DeletedDocumentBlockNames", func(recorder *recordingQueryer, record recordCall) {
+		record("DeletedDocumentBlockNames", "DeletedDocumentBlockNames of current and pinned blocks", func() error {
+			_, err := DeletedDocumentBlockNames(ctx, recorder, who, []DocumentBlockAddress{
+				{Document: "CORE-1/spec", Block: "no-such-block"},
+				{Document: "CORE-1/spec", Block: "no-such-block", Pin: 1},
+			})
 			return err
 		})
 	})

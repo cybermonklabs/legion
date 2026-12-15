@@ -16,10 +16,12 @@
 #                         test`: Bun gives the flags to the script's last command), as
 #                         .github/scripts/bun_test_run.py appends it in CI's steps today
 #   --tmpdir-left-empty   fail when the command leaves anything in its own $TMPDIR
+#   --output-file PATH    keep this file, relative to the command's directory, in Bazel's
+#                         $TEST_UNDECLARED_OUTPUTS_DIR after the command, pass or fail; repeatable
 #   --checkout            run in the checkout itself, with no copy and no install: for a target
 #                         tagged no-sandbox that reads git's index of the whole tree (its data is
 #                         //:tree), which no copy holds; the checkout is where //:bazel_pins'
-#                         .bazelrc runfile links to
+#                         .bazelversion runfile links to
 #   --git-index           make the copy a git repository whose index holds each copied file that
 #                         the checkout's own index holds: for tests that ask git which files the
 #                         checkout tracks (`git ls-files`), where a copy is no repository
@@ -40,10 +42,20 @@ tmpdir_left_empty=false
 checkout=false
 git_index=false
 store_in_copy=false
+output_files=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
     --junit) junit=true ;;
     --tmpdir-left-empty) tmpdir_left_empty=true ;;
+    --output-file)
+      [ "$#" -gt 1 ] || { echo "runner.sh: --output-file needs a path" >&2; exit 2; }
+      shift
+      if [[ -z "$1" || "$1" = /* || "/$1/" = */../* ]]; then
+        printf 'runner.sh: --output-file needs a relative file path with no .. component: %s\n' "$1" >&2
+        exit 2
+      fi
+      output_files+=("$1")
+      ;;
     --checkout) checkout=true ;;
     --git-index) git_index=true ;;
     --store-in-copy) store_in_copy=true ;;
@@ -54,9 +66,16 @@ done
 [ "$#" -gt 1 ] || { echo "runner.sh: no command after --" >&2; exit 2; }
 shift
 
+checkout_root() {
+  # readlink -e fails on a missing runfile, where -f would answer the runfiles tree itself.
+  local pins
+  pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "runner.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
+  dirname "$pins"
+}
+
 if [ "$checkout" = true ]; then
   [ "$deps_manifest" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
-  ws=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
+  ws=$(checkout_root)
 else
   ws="$TEST_TMPDIR/ws"
   mkdir -p "$ws"
@@ -64,8 +83,8 @@ else
 fi
 
 if [ "$git_index" = true ]; then
-  # The checkout is where the .bazelrc runfile links to; its index is read, never written.
-  tracked_by=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
+  # The checkout is where the .bazelversion runfile links to; its index is read, never written.
+  tracked_by=$(checkout_root)
   git -C "$ws" init -q
   git -C "$tracked_by" ls-files -z |
     (cd "$ws" && while IFS= read -r -d '' path; do
@@ -150,6 +169,20 @@ fi
 cd "$ws/$directory"
 status=0
 "${command[@]}" || status=$?
+
+for output_file in "${output_files[@]}"; do
+  if [ -z "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+    echo "runner.sh: --output-file requires TEST_UNDECLARED_OUTPUTS_DIR" >&2
+  elif [ ! -f "$output_file" ] || [ ! -r "$output_file" ]; then
+    printf 'runner.sh: requested output file is missing or unreadable: %s\n' "$output_file" >&2
+  elif ! mkdir -p -- "$(dirname -- "$TEST_UNDECLARED_OUTPUTS_DIR/$output_file")" ||
+    ! cp -T -- "$output_file" "$TEST_UNDECLARED_OUTPUTS_DIR/$output_file"; then
+    printf 'runner.sh: could not retain output file: %s\n' "$output_file" >&2
+  else
+    continue
+  fi
+  [ "$status" -ne 0 ] || status=1
+done
 
 if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$TMPDIR/")" ]; then
   echo "runner.sh: the command left these in its TMPDIR ($TMPDIR):" >&2

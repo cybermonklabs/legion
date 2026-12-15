@@ -6,6 +6,9 @@
     "last_activity_at": {
       "type": "string"
     },
+    "replaced_session": {
+      "type": "string"
+    },
     "replies": {
       "items": {
         "$ref": "#/components/schemas/CommentWithTrees"

@@ -59,6 +59,7 @@ import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
 import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
+import { standingValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
 
@@ -196,7 +197,7 @@ const SURFACES: readonly Surface[] = [
     question: "Which orders work for the next batch?",
     async open(page, seed) {
       await wide(page);
-      await page.goto("/?type=reply");
+      await page.goto("/?type=question");
       await inboxRow(page, replyRowId(seed.records.thread)).locator("time").first().click();
       return ask(inboxPane(page).locator('[data-inbox-thread-body="ask"]'), seed.records.thread);
     },
@@ -504,9 +505,10 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
         ...options,
         other,
         body.locator(ANSWER),
-        button(body, surface.changing ? "Save answer" : "Answer"),
-        // The split button's chevron, whose menu holds Ask back and Decline to answer;
-        // a change of a recorded answer is saved or cancelled alone.
+        // Every surface's ask offers options and none is picked, so its action asks back in one
+        // press; a change of a recorded answer is saved or cancelled alone.
+        button(body, surface.changing ? "Save answer" : "Ask back"),
+        // The split button's chevron, whose menu holds Decline to answer and the hand-on.
         button(body, surface.changing ? "Cancel" : "More actions"),
       ]);
 
@@ -628,7 +630,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     name: "the Inbox's reply-thread card",
     async open(page, seed) {
       if (!isPhone(page)) await wide(page);
-      await page.goto("/?type=reply");
+      await page.goto("/?type=question");
       await selectRow(page, replyRowId(seed.records.thread));
       return {
         asker: seed.plannerName,
@@ -1080,24 +1082,29 @@ function markedCard(root: Locator): Locator {
 }
 
 async function expectUnclippedInCard(words: Locator): Promise<void> {
-  const unclipped = await words.evaluate((element, cardSelector) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    const last = [...range.getClientRects()].at(-1);
-    if (last === undefined) return false;
-    for (let parent: Element | null = element; parent !== null; parent = parent.parentElement) {
-      const style = getComputedStyle(parent);
-      if (style.webkitLineClamp !== "none" || style.textOverflow === "ellipsis") return false;
-      if (
-        /hidden|clip/.test(style.overflowY) &&
-        last.bottom > parent.getBoundingClientRect().bottom + 1
-      ) {
-        return false;
+  // The card can draw its decision text again after the text shows, and a node read after that
+  // has left the page and has no box. Such a read answers nothing, so the text is found again.
+  const unclipped = await standingValue("the card's decision text", () =>
+    words.evaluate((element, cardSelector) => {
+      if (!element.isConnected) return null;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const last = [...range.getClientRects()].at(-1);
+      if (last === undefined) return false;
+      for (let parent: Element | null = element; parent !== null; parent = parent.parentElement) {
+        const style = getComputedStyle(parent);
+        if (style.webkitLineClamp !== "none" || style.textOverflow === "ellipsis") return false;
+        if (
+          /hidden|clip/.test(style.overflowY) &&
+          last.bottom > parent.getBoundingClientRect().bottom + 1
+        ) {
+          return false;
+        }
+        if (parent.matches(cardSelector)) return true;
       }
-      if (parent.matches(cardSelector)) return true;
-    }
-    return false;
-  }, CARD);
+      return false;
+    }, CARD)
+  );
   expect(unclipped, "the card clips its decision text").toBe(true);
 }
 async function expectDecision(
@@ -1532,7 +1539,7 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   }
   await measure("reading pane");
 
-  await page.goto("/?type=reply");
+  await page.goto("/?type=question");
   await inboxRow(page, replyRowId(seeded.thread)).locator("time").first().click();
   const thread = ask(inboxPane(page).locator('[data-inbox-thread-body="ask"]'), seeded.thread);
   await thread.getByText(ASK_TODAY.reply, { exact: true }).waitFor({ state: "visible" });

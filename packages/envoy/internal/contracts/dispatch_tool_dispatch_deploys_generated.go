@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_deploys = dispatchToolEntry{
-	next: &tool_dispatch_results,
+	next: &tool_dispatch_merge_bot_shadow,
 	tool: DispatchTool{
 		Name:        "dispatch_deploys",
 		Description: "Read the current deploy of each program in a repository, in program order, with its commit, deployment time, source and URL. --json prints the complete wire answer, including the writer and a known workflow attempt or null for an unknown attempt.",

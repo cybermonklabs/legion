@@ -198,6 +198,7 @@ function StepReason({ entry }: { entry: StepEntry }): ReactNode {
         surface="approval-review-reason"
         tree={approval.reason_tree}
         variant="inline"
+        wholeText
       />
     );
   return (

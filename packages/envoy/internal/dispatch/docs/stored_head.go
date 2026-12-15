@@ -13,7 +13,7 @@ import (
 
 // The stored head - the greatest version a document's stored history holds - is what this
 // process's view of a document is judged against while another envoy-dispatch process writes the
-// same document: what a read compares a resident room's cursor against (readStoredHead,
+// same document: what a read compares a resident room's cursor against (readStoredHeadAndDeletes,
 // roomHoldsHead, docTree), what a write's fork is read against under the document's lock, which
 // its transaction takes with that head and holds to its end (readFork, roomBehindHead), what a
 // committed write's lost operations are judged on (lostAtStoredHead), what a published write's
@@ -31,46 +31,56 @@ import (
 // (ErrQuoteNotFound), rather than writing into a paragraph that is gone.
 //
 // What the wait holds, and why it cannot deadlock: the calling transaction's own connection
-// (tx, through which it reads the members, so it takes no second connection of the pool), and no
-// lock of this document - not its owner row, not its writer slot, not its advisory lock. The query
-// goes through the process's NOTIFY sender, its own connection, and is delivered at once, not at
-// tx's commit. What a member's flush waits on is its room's appends, which take this document's
-// advisory lock and a key-share lock on its artifact row, neither of which the caller holds. A
-// caller holding the advisory lock is a mistake in the lock order the flush depends on; the query
-// reads that from the database and skips the flush rather than wait out every member
-// (roomQueries.ask).
-func (s *Service) flushOtherRooms(ctx context.Context, tx store.Queryer, artifactID string) error {
-	_, _, err := s.roomQueries.ask(ctx, tx, artifactID, roomQueryFlush)
+// (ledger.tx, through which it reads the members, so it takes no second connection of the pool),
+// and no lock of this document - not its owner row, not its writer slot, not its advisory lock.
+// The query goes through the process's NOTIFY sender, its own connection, and is delivered at
+// once, not at the transaction's commit. What a member's flush waits on is its room's appends,
+// which take this document's advisory lock and a key-share lock on its artifact row, neither of
+// which the caller holds. A caller holding the advisory lock is a mistake in the lock order the
+// flush depends on; the query reads that from the database and skips the flush rather than wait
+// out every member (roomQueries.ask). The members, and that read, are the ones the transaction's
+// copies read read ahead of the write where it did (blockWriteReads), which this takes rather
+// than reading them again.
+func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) error {
+	// kept for one release: roll-window-attributes
+	// kept for one release: stored-ask-state
+	if read, ahead := ledger.takeMembersAhead(artifactID); ahead {
+		_, _, _, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
+		return err
+	}
+	_, _, err := s.roomQueries.ask(ctx, ledger.tx, artifactID, roomQueryFlush)
 	return err
 }
 
-// readStoredHead is the stored head a read of artifactID compares a resident room's cursor
-// against (roomHoldsHead): the greatest stored version, as the gate and a version capture read it
-// (currentUpdateCursor). It reads through the caller's transaction when there is one, since a
-// second connection of the shared pool taken under it is what deadlocks the pool
+// readStoredHeadAndDeletes is the stored head a read of artifactID compares a resident room's
+// cursor against (roomHoldsHead): the greatest stored version, as the gate and a version capture
+// read it (currentUpdateCursor), and the document's count of deletes (artifact_deletions.delete_count) in
+// the same statement (currentHeadAndDeletes), which the read judges the room's instance by
+// (residentRoomAt). It reads through the caller's transaction when there is one, since a second
+// connection of the shared pool taken under it is what deadlocks the pool
 // (store.ErrNestedAcquire), and otherwise on the pool that owns loads, as a cold read reads the
 // store's stamp (PgVersioned.DocumentStamp), so a caller holding a pooled connection it did not
 // join, settlement's transaction, takes no second one either. It takes no lock and waits for
 // nothing. It is the one place a read learns the head.
-func (s *Service) readStoredHead(ctx context.Context, artifactID string) (int64, error) {
+func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID string) (head, deletes int64, err error) {
 	var q store.Queryer
 	if tx, joined := txFromContext(ctx); joined {
 		q = tx
 	} else {
 		rooms, err := s.store.Pool.Rooms()
 		if err != nil {
-			return 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+			return 0, 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 		}
 		q = rooms
 	}
-	head, err := currentUpdateCursor(ctx, q, artifactID)
+	head, deletes, err = currentHeadAndDeletes(ctx, q, artifactID)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return 0, ctxErr
+			return 0, 0, ctxErr
 		}
-		return 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		return 0, 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
-	return head, nil
+	return head, deletes, nil
 }
 
 // roomHoldsHead reports whether live, a resident room, holds every stored update through head:
@@ -160,11 +170,12 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 
 // lostAtStoredHead is write's lost operations on the document at its stored head: this process's
 // room - caught up through rooms first when others says another process may have stored what it
-// lacks - or the stored document when no room is resident here or its catch-up did not bring it
-// to the head.
+// lacks - or the stored document when no room is resident here, the one that is, is stale, or its
+// catch-up did not bring it to the head. The room is asked for through the one door
+// (residentRoomAt), by the count the write's read found (liveWrite.deletes).
 func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, write *liveWrite, others bool) ([]int, error) {
 	room := write.artifactID
-	if live := s.srv.GetDoc(room); live != nil {
+	if live := s.residentRoomAt(room, write.deletes); live != nil {
 		current := true
 		if others {
 			outcome, err := s.catchUpRoom(ctx, rooms, room, live)

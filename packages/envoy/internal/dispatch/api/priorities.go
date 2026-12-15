@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -212,7 +213,12 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 	if !ok {
 		return
 	}
-	input.Title = strings.TrimSpace(input.Title)
+	// The description is markdown every reader is shown as the tree the server reads it into, so
+	// it is stored with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
+	input.Description = pmdoc.LineFeeds(input.Description)
+	// The title and the owner are stored with line feeds alone too, as every text a write stores
+	// is, each read so before it is trimmed.
+	input.Title = strings.TrimSpace(pmdoc.LineFeeds(input.Title))
 	if input.Title == "" {
 		writeError(w, r, apicode.PriorityInput, "title is required")
 		return
@@ -220,7 +226,7 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 	if refusePriorityTitle(w, r, input.Title) {
 		return
 	}
-	input.Owner = strings.TrimSpace(input.Owner)
+	input.Owner = strings.TrimSpace(pmdoc.LineFeeds(input.Owner))
 	id := strings.TrimSpace(input.ID)
 	if id == "" {
 		id = priorityIDFromTitle(input.Title)
@@ -390,9 +396,11 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	if !ok {
 		return
 	}
+	// The title, the description and the owner are stored with line feeds alone (pmdoc.LineFeeds),
+	// as a create stores them.
 	patch := prioritystore.AttributesPatch{Description: input.Description}
 	if input.Title != nil {
-		title := strings.TrimSpace(*input.Title)
+		title := strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
 		if title == "" {
 			writeError(w, r, apicode.PriorityInput,
 				"title is required: a write renames a priority or leaves its name alone")
@@ -403,8 +411,13 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		}
 		patch.Title = &title
 	}
+	if input.Description != nil {
+		description := pmdoc.LineFeeds(*input.Description)
+		input.Description = &description
+		patch.Description = &description
+	}
 	if input.Owner != nil {
-		owner := strings.TrimSpace(*input.Owner)
+		owner := strings.TrimSpace(pmdoc.LineFeeds(*input.Owner))
 		patch.Owner = &owner
 	}
 	expected, refusal := patchExpected(input)
@@ -513,6 +526,12 @@ func patchExpected(input patchPriorityInput) (map[string][]string, string) {
 			refusals = append(refusals, fmt.Sprintf("expected.%s is the %s an edit started from, and this write writes no %s",
 				attribute.name, attribute.name, attribute.name))
 		default:
+			// A title and a description are stored with line feeds alone (patchPriorityFrom), so
+			// each value either may go over is read the same way: a writer's own earlier write of a
+			// lone carriage return, which the store holds as a line feed, still matches.
+			for index, value := range values {
+				values[index] = pmdoc.LineFeeds(value)
+			}
 			expected[attribute.name] = values
 		}
 	}
@@ -527,10 +546,12 @@ const priorityChangedQuoteMax = 200
 // priorityChangedRefusal answers why a patch's expected refuses it, or "" when the value stored
 // now of each attribute it names is one of the values it names. Each attribute stored as none of
 // them is named with its value now, quoted and cut past priorityChangedQuoteMax characters with a
-// trailing "…", so the writer reads what the write would have gone over. The title is compared
-// with the stored title exactly: the route stores a title trimmed, and every read answers it as
-// stored, so a writer sends the title it read. The description is stored as written and compared
-// exactly too.
+// trailing "…", so the writer reads what the write would have gone over. The title and the
+// description are each compared with line feeds alone on both sides (pmdoc.LineFeeds;
+// patchExpected reads the expected values so), and otherwise exactly. The route stores a title
+// trimmed, and every read answers it as stored, so a writer sends the title it read; a title or a
+// description stored before the route wrote line feeds may hold a CR LF or a lone carriage return,
+// and a writer who read it and names it is going over that same text.
 func priorityChangedRefusal(id string, stored prioritystore.Node, expected map[string][]string) string {
 	var changed []string
 	for _, field := range [...]struct{ name, value string }{
@@ -541,7 +562,7 @@ func priorityChangedRefusal(id string, stored prioritystore.Node, expected map[s
 		if !named {
 			continue
 		}
-		if !slices.Contains(values, field.value) {
+		if !slices.Contains(values, pmdoc.LineFeeds(field.value)) {
 			changed = append(changed, fmt.Sprintf("its %s is now %s", field.name, priorityChangedQuote(field.value)))
 		}
 	}

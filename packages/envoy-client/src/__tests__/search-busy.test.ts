@@ -5,7 +5,11 @@ import { DISPATCH_WRITE_RETRY, DispatchClient, DispatchServiceError } from "../d
 
 function busyResponse(): Response {
   return Response.json(
-    { code: "SEARCH_BUSY", error: "Search is busy. Try again in 1 second." },
+    {
+      code: "SEARCH_BUSY",
+      error:
+        "every meaning-search slot was held, so the meaning half of this search never ran, and a search by keywords alone found nothing: its result is unknown, and this is not an empty result",
+    },
     { headers: { "Retry-After": "1" }, status: 503 }
   );
 }

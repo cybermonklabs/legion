@@ -457,7 +457,7 @@ func (r *statusRecorder) ReleaseClaim(context.Context, string) error {
 	return errors.New("the architect routes release no claim")
 }
 
-func (r *statusRecorder) PostMessage(_ context.Context, key, _ string) error {
+func (r *statusRecorder) PostMessage(_ context.Context, key, _, _ string) error {
 	r.taken = append(r.taken, "PostMessage "+key)
 	return nil
 }
@@ -650,6 +650,10 @@ func (r *statusRecorder) UploadArtifactOver(_ context.Context, key, name, _, _ s
 func (r *statusRecorder) PutRoleHolders(_ context.Context, key string, _ []dispatch.RoleHolder) error {
 	r.taken = append(r.taken, "PutRoleHolders "+key)
 	return nil
+}
+
+func (r *statusRecorder) ForwardMerges(context.Context, string, string, string, string) (dispatch.ForwardMergeAnswer, error) {
+	panic("the architect API does not read forward merges")
 }
 
 var _ dispatch.Client = (*statusRecorder)(nil)
@@ -1383,7 +1387,7 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 		t.Fatalf("Dispatch writes after refusals = %#v, want only the rerun", statuses.writes)
 	}
 	wantFacts := []intake.Fact{intake.DispatchIssue{Key: want.issue, Seq: 5, Type: "issue.updated", Status: want.status, DaemonActor: true,
-		Requester: claim.RoleArchitect, StatusMove: true, ClaimKnown: true}}
+		Requester: claim.RoleArchitect, StatusMoveSeq: 5, ClaimKnown: true}}
 	if got := facts.recorded(); !reflect.DeepEqual(got, wantFacts) {
 		t.Fatalf("facts = %#v, want the route's own write, as its event, and nothing for a refused write: %#v", got, wantFacts)
 	}

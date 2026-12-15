@@ -34,6 +34,9 @@ import { staleGitLockNote } from "./git-lock";
  * goes; the daemon refuses it `HANDOFF_STALE_ENTRY` when it is of an earlier phase entry, and
  * `HANDOFF_HEAD_MERGED_FORWARD` when it is of planning, testing or reviewing once a merge forward of the
  * issue's pull request has landed, since a completion naming no commit says nothing about a head.
+ * A role of the deployment or of the issue's plan writes no record and always reports `@-`
+ * (`completedPhase`), which the daemon refuses `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a
+ * merge forward replaced.
  *
  * While the issue stands in implementing, the phase the implementer works, its round is the
  * commit its workspace stands on, `@-`, so its record and its branch are held to that commit:
@@ -58,9 +61,8 @@ import { staleGitLockNote } from "./git-lock";
  * `HANDOFF_NO_PULL_REQUEST` (`packages/daemon/internal/api/handoff.go`,
  * `implementationPullRequest`). This deleted-branch exception completes the already merged work.
  * It does not resolve a next change that opened no own pull request and corrected only an external
- * record. That change follows
- * `skill://legion-worker/references/next-change-with-no-pull-request.md`, without a
- * completion claim. These checks hold in the phase the implementer works alone.
+ * record. That change takes the route the refusal's own message names, without a completion claim.
+ * These checks hold in the phase the implementer works alone.
  *
  * The left-phase rule, which every other comment of this module and its tests points at: a role
  * whose phase the issue has left never runs a workspace check, and where it holds a record of that
@@ -120,7 +122,7 @@ export interface HandoffReport {
 export interface HandoffReportInput {
   /** The issue's phase, from its record (`read_record`'s `phase`). */
   readonly phase: LegionPhase;
-  /** The session's claim role: one of Legion's six, or a role of the deployment. */
+  /** The session's claim role: one of Legion's six, a role of the deployment or a role of the issue's plan. */
   readonly role: LegionStepRole;
   /** The issue's pull request as the daemon's record of the issue holds it (`read_record`'s
    * `pullRequest`), absent where the record holds none. */
@@ -259,9 +261,14 @@ function pushedBranch(bookmark: string): string {
 }
 
 /** The head of `<bookmark>@origin` as the pane's jj reads it in `workspace`, and `""` when the
- * branch is not on the remote at all. */
+ * branch is not on the remote at all. It takes no snapshot of the working copy
+ * (`--ignore-working-copy`): a remote bookmark does not depend on it, and every role reads the
+ * issue's workspace, so a read by one role must not snapshot another role's unsaved work. */
 function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Promise<string> {
-  return jj(["log", "-r", pushedBranch(bookmark), "--no-graph", "-T", "commit_id"], workspace);
+  return jj(
+    ["log", "--ignore-working-copy", "-r", pushedBranch(bookmark), "--no-graph", "-T", "commit_id"],
+    workspace
+  );
 }
 
 /** The jj command that answers the commit the workspace stands on, `@-`. */
@@ -314,9 +321,9 @@ export async function findPushedBranchHead(input: {
  * (`phase.MovesBack(at, retro)`) and in verifying, where a merged issue's close waits, which
  * `phase.LeftBy` names beside it since verifying is outside `phase.Order`; and implementing
  * anywhere else; the architect leaves no phase, so its answer is the issue's; and every other
- * role, a role the deployment defines, works step alone, so step is its answer wherever the issue
- * stands (`phase.LeftBy`). Step ends with no handoff (`FILE_BACKED` holds none), so such a role's
- * completion goes with the commit the workspace stands on.
+ * role, a role the deployment or the issue's plan defines, works step alone, so step is its answer
+ * wherever the issue stands (`phase.LeftBy`). Step ends with no handoff (`FILE_BACKED` holds none),
+ * so such a role's completion goes with the commit the workspace stands on.
  */
 function completedPhase(role: LegionStepRole, at: LegionPhase): LegionPhase {
   switch (role) {

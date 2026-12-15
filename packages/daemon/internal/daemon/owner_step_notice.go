@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -91,20 +90,19 @@ func ownerStepOfRow(row record.OutboxRow) *record.NoticeStep {
 // The end is written only where the delete removed the row under the caller's lease
 // (record.Store.FinishLeasedOutbox): a worker whose lease expired, and whose row another worker
 // leased, published and finished since, deletes nothing and writes no end, so the end stays the
-// other worker's. The write is bound to the notice's run, so the late end of a notice of an earlier
-// run writes nothing.
+// other worker's. That lost lease is returned to the caller (record.ErrOutboxLeaseLost): finish
+// ignores it, and endRefused aborts its transaction so no refusal line is logged for a row this
+// worker did not remove. The write is bound to the notice's run, so the late end of a notice of an
+// earlier run writes nothing.
 //
-// Every end of an owner-step row reaches here, the telling and each end without one, since each
-// returns nil to the executor's caller, which finishes the row (settle's finish): a notice is never
-// a failure no retry repairs (permanentRefusal), so no owner-step row reaches finishRefused. A copy
-// a receipt_timeout answer queued (reholdNotice) is a row of its own and ends its notice again
-// when it finishes; while it is queued, the periodic pass tells the owner nothing (workflow's
-// owedOwnersStep).
+// Every end of an owner-step row reaches here, the telling and each end without one: an executor
+// that returns nil has its row finished by settle's finish; a notice the listener refuses for the
+// message itself (messageRefused, permanentRefusal) reaches finishRefused, which finishes it here
+// too, through endRefused, so its notice ends beside the delete either way. A copy a receipt_timeout
+// answer queued (reholdNotice) is a row of its own and ends its notice again when it finishes;
+// while it is queued, the periodic pass tells the owner nothing (workflow's owedOwnersStep).
 func (r *outbox) finishOwnerStep(ctx context.Context, tx pgx.Tx, row record.OutboxRow, step record.NoticeStep) error {
 	if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
-		if errors.Is(err, record.ErrOutboxLeaseLost) {
-			return nil
-		}
 		return err
 	}
 	return r.records.MarkOwnerStepEnded(ctx, tx, row.Issue, step, r.now())

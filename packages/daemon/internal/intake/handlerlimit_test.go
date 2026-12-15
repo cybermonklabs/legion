@@ -135,16 +135,17 @@ var reviewBoundedReads = map[string]string{
 	"ReviewPermission": "whether the review's author may write to the repository, which is what lets the review decide a round (resolveReviewPermission)",
 }
 
-// otherFactBoundedReads are the ConsumerSpec function fields some fact other than a review reads,
-// by field name, with the fact that makes the read and why that fact makes fewer of them than a
-// review does. They are bounded reads like the two above, and they are not counted, because
-// boundedReadsPerFact is the most any one fact makes and no fact here makes more than two: a
-// Dispatch fact's read-back and then its one preparation.
+// otherFactBoundedReads are the ConsumerSpec function fields the handling of some message other
+// than a review reads, by field name, with the message that makes the read and why its handling
+// makes fewer of them than a review's does. They are bounded reads like the two above, and they
+// are not counted, because boundedReadsPerFact is the most any one handling makes and no handling
+// here makes more than two: a Dispatch fact's read-back and then its one preparation.
 var otherFactBoundedReads = map[string]string{
 	"PrepareRepository":        "a DispatchIssue fact has the repository it resolves to readied before it is applied (prepareRepository); it is no pull request's event, so recordedPullRequest answers true with no read of the pool, and neither review resolver touches it: one read in all beside its read-back",
 	"PrepareArtifact":          "a DispatchArtifact fact has the issue its review is on readied before it is applied (prepareArtifact); it reaches the pool and GitHub through nothing else, for the same reason a DispatchIssue fact does not: one read in all beside its read-back",
 	"ReadDispatchEvent":        "a Dispatch fact is read back from Dispatch by its issue and id before anything else reads it (readDispatchFact), and then makes its one preparation (prepareRepository or prepareArtifact) of the stored fact: two windows in all, one fewer than a review's three",
 	"ReadDispatchProjectEvent": "a project rank cue reads one stored project event before it applies (readDispatchFact), instead of ReadDispatchEvent, and takes no preparation: one bounded window",
+	"WatchedRunReplaced":       "a failed run of a watched workflow is a GitHub workflow event, which decodes to no fact (decodeGitHubFact); consumeMessage handles it before the fact path, under a work context of its own, and reads whether a newer run replaced it only for a run that ended cancelled and names its number, branch and end (watchedRunAlert). The read is bounded at replacedReadBound, a fixed bound inside the limit's floor (defaultHandlerLimit), not at AckWait, and only the alert's publish (Alerts) follows it: one read in all, in a handling that makes none of a fact's",
 }
 
 // consumerSpecNotReads are the ConsumerSpec function fields that are no read at all, by field
@@ -171,9 +172,9 @@ const recordedPullRequestRead = 1
 // row reads ConsumerSpec's own function fields, the way
 // packages/daemon/internal/api/settings_test.go reads config.Config's
 // (settingsConfigTypes, TestSettingsOfClassifiesEveryConfigField), and holds every one of them to
-// exactly one of three tables: a bounded read a review makes, a bounded read some other fact
-// makes, or no read at all. A field in none of them fails this row by name, so whoever adds the
-// read has to say which it is and bring boundedReadsPerFact with them.
+// exactly one of three tables: a bounded read a review makes, a bounded read the handling of some
+// other message makes, or no read at all. A field in none of them fails this row by name, so
+// whoever adds the read has to say which it is and bring boundedReadsPerFact with them.
 func TestEveryConsumerSpecReadIsCountedInTheHandlerLimit(t *testing.T) {
 	t.Parallel()
 	tables := map[string]map[string]string{
@@ -185,8 +186,10 @@ func TestEveryConsumerSpecReadIsCountedInTheHandlerLimit(t *testing.T) {
 	seen := map[string]bool{}
 	for i := range spec.NumField() {
 		field := spec.Field(i)
-		// Only a function field can be a read: everything else the spec carries is a value the
-		// caller sets, which no handling waits on.
+		// Only a function field can be a read: every other field the spec carries is a value the
+		// caller sets. Alerts is the one of them a handling waits on, and it is a publish rather
+		// than a read: a failed watched run's alert, which alertline bounds itself, in the handling
+		// that makes the WatchedRunReplaced read.
 		if field.Type.Kind() != reflect.Func {
 			continue
 		}
@@ -200,10 +203,10 @@ func TestEveryConsumerSpecReadIsCountedInTheHandlerLimit(t *testing.T) {
 		switch len(in) {
 		case 1:
 		case 0:
-			t.Errorf("ConsumerSpec.%s is in none of reviewBoundedReads, otherFactBoundedReads and consumerSpecNotReads: decide whether a review's handling makes this read, whether some other fact's does, or whether it is no read at all, put it in one of the three tables, and have boundedReadsPerFact count it where it counts",
+			t.Errorf("ConsumerSpec.%s is in none of reviewBoundedReads, otherFactBoundedReads and consumerSpecNotReads: decide whether a review's handling makes this read, whether the handling of some other message does, or whether it is no read at all, put it in one of the three tables, and have boundedReadsPerFact count it where it counts",
 				field.Name)
 		default:
-			t.Errorf("ConsumerSpec.%s is in more than one table (%v): a read a review makes, a read another fact makes and no read at all are three different things for the limit", field.Name, in)
+			t.Errorf("ConsumerSpec.%s is in more than one table (%v): a read a review makes, a read another message makes and no read at all are three different things for the limit", field.Name, in)
 		}
 	}
 	for name, table := range tables {

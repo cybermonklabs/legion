@@ -192,7 +192,7 @@ func migrationKeyHeld(t *testing.T, store *Store) bool {
 // pgx's Close sends Terminate, closes the socket and returns, with no wait for the backend, so the
 // runner can go on and try the key while the server still holds it for a session whose client is
 // gone. A try refused that way arms lockMigrations' pause on the store's clock. On the real clock
-// that is one pause of migrationLockFirstPause; on a fake one the runner waits until the test moves
+// that is one pause of KeyPollFirstPause; on a fake one the runner waits until the test moves
 // the fake, and a test that never does hangs to the test binary's timeout. This wait gives up at
 // testwait's give-up instead, naming the key.
 func awaitTheMigrationKeyFree(t *testing.T, store *Store) {
@@ -211,15 +211,15 @@ func awaitTheMigrationKeyFree(t *testing.T, store *Store) {
 // the next migration tries (awaitTheMigrationKeyFree says when that is), and the runner then waits
 // in lockMigrations' pause on fake. No test can wait between two migrations of one run, so this
 // moves the fake past that pause instead: each time the fake shows it armed,
-// migrationLockFirstPause from the fake's moment, and pg_locks shows the key free, it moves the fake
+// KeyPollFirstPause from the fake's moment, and pg_locks shows the key free, it moves the fake
 // to it. The runner is in the pause and takes nothing, and no other session takes the key, so the
 // try the move starts is granted and no longer pause follows. No other timer of the runner's falls
 // due at that moment: the lock watch's tick is a 25th of the watched wait's lock_timeout ahead
 // (200 ms for a migration's statements and 80 ms for the runner's first lock at production's
 // Timeout, 4 ms for each at shortLockTimeout, 12 s for a concurrent build at
-// pgmigrate.IndexBuildLockTimeout), the restore of a concurrent build's settings 1 s, the bounds of
-// a holder's diagnosis 5 s and 1 s, the pause between two attempts 2 s then 4 s; and each but the
-// last is armed while the runner holds the key, when this moves nothing. The one bound is
+// pgmigrate.IndexBuildLockTimeout), the restore of a failed concurrent build's settings 1 s, the
+// bounds of a holder's diagnosis 5 s and 1 s, the pause between two attempts 2 s then 4 s; and each
+// but the last is armed while the runner holds the key, when this moves nothing. The one bound is
 // testwait's give-up, whose failure names what was armed on the fake at the last reading and
 // whether the key was held.
 func receiveMovingPastTheKeyPauses(t *testing.T, store *Store, fake *clocktest.Fake, what string, returned <-chan error) error {
@@ -233,17 +233,17 @@ func receiveMovingPastTheKeyPauses(t *testing.T, store *Store, fake *clocktest.F
 		}
 		now := fake.Now()
 		armed := fake.Armed()
-		if !slices.ContainsFunc(armed, now.Add(migrationLockFirstPause).Equal) {
+		if !slices.ContainsFunc(armed, now.Add(KeyPollFirstPause).Equal) {
 			return fmt.Sprintf("the fake at %s, no pause of lockMigrations armed; armed: %v", now, armed), false
 		}
 		if migrationKeyHeld(t, store) {
 			return fmt.Sprintf("the fake at %s, lockMigrations' pause armed, and a session holds the key; armed: %v", now, armed), false
 		}
 		fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
-			pause := now.Add(migrationLockFirstPause)
+			pause := now.Add(KeyPollFirstPause)
 			return pause, slices.ContainsFunc(pending, pause.Equal)
 		})
-		return fmt.Sprintf("moved the fake past lockMigrations' pause at %s", now.Add(migrationLockFirstPause)), false
+		return fmt.Sprintf("moved the fake past lockMigrations' pause at %s", now.Add(KeyPollFirstPause)), false
 	})
 	return answer
 }
@@ -262,18 +262,19 @@ type keyRunner struct {
 //
 // While a runner has not returned and no session holds the key (migrationKeyHeld), the test moves
 // the fake to the earliest deadline armed on it, once one no further off than
-// migrationLockMaxPause is, so no runner waits a pause out on the wall clock. While a session holds
+// KeyPollMaxPause is, so no runner waits a pause out on the wall clock. While a session holds
 // the key the fake stays where it is: a try for the key would be refused then wherever it landed,
 // and the holder arms timers of its own on that clock while it holds the key - the lock watch's
 // tick, 200 ms off for a migration's statements at production's Timeout, which is the key's third
-// pause, and 80 ms off for the runner's first lock, and the bound on the restore of a concurrent
-// build's settings, 1 s, which is migrationLockMaxPause. A move past a tick only has the watch read
-// pg_locks; a move past the bound ends the restore's context while its statements run, and the
-// boot fails on it: moved so whatever held the key, each of 20 races of
-// TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock on the pod failed in a restore ("restore
-// session settings: timeout: context deadline exceeded", or the same of session_authorization or
-// role). A runner that takes the key between the reading of pg_locks and the move has armed no more
-// than its watch's first tick by then: the restore's bound is armed only once a build is over.
+// pause, and 80 ms off for the runner's first lock, and the bound on the restore of a failed
+// concurrent build's settings, 1 s, which is KeyPollMaxPause (a migration that succeeded restores
+// with no bound). A move past a tick only has the watch read pg_locks; a move past the bound ends
+// the restore's context while its statements run, and the boot fails on it: moved so whatever held
+// the key, each of 20 races of TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock on the pod
+// failed in a restore ("restore session settings: timeout: context deadline exceeded", or the same
+// of session_authorization or role). A runner that takes the key between the reading of pg_locks
+// and the move has armed no more than its watch's first tick by then: the restore's bound is armed
+// only once a build is over.
 // The one bound is testwait's give-up, whose failure names the runners that have not returned and
 // what was armed on the fake at the last reading.
 func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *clocktest.Fake, what string, runners []keyRunner) {
@@ -305,7 +306,7 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 			if len(pending) == 0 {
 				return now, false
 			}
-			return pending[0], pending[0].Sub(now) <= migrationLockMaxPause
+			return pending[0], pending[0].Sub(now) <= KeyPollMaxPause
 		})
 		return fmt.Sprintf("not returned: %s; no session holds the key; armed on the store's clock: %v", strings.Join(left, ", "), armed), false
 	})

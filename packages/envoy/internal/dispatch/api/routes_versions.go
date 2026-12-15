@@ -565,6 +565,10 @@ type apiRoute struct {
 	// may call for an approval request alone, on both versions: an approve-only token's keyed
 	// answer of any other ask is refused before its key is judged (gateApproveOnlyAskAnswer).
 	ApproveApprovalAsks bool
+	// storesNothing marks a computation that stores nothing: the mount of a row of kind
+	// kindComputation, at either version, and a /api/v1 route file whose successor is such a row
+	// (routes). Its answer names no write's recipients (reportsWriteRecipients).
+	storesNothing bool
 	// columns marks the mount of a routeRow, whose Query, Body and Authorities the decoder and the
 	// authority gate read and hold (apiRoute.decoded). A route file's declaration - a /api/v1
 	// route or a test hook - and a route a test builds by hand carry false: their facts are copied
@@ -578,6 +582,11 @@ type apiRoute struct {
 // Body.Arms (openAPIUnionArms, unionBody), so they leave Request nil here.
 func (route apiRoute) shape() routeShape {
 	shape := route.Shape
+	if reportsWriteRecipients(route) {
+		if shape.Status == http.StatusNoContent {
+			shape.Also = append(slices.Clone(shape.Also), routeAnswer{Status: http.StatusOK, Body: writeEmptyResponse{}})
+		}
+	}
 	if !route.columns {
 		return shape
 	}
@@ -667,7 +676,20 @@ func testHookRoutes(s *server, hook routeDecl) []apiRoute {
 	return []apiRoute{atV1, atV2}
 }
 
-// servedAt is the routes version serves, in the table's order.
+// servedAt is the routes version serves, in the table's order. It allocates for those routes
+// alone, since register asks it of each version for every server built.
 func servedAt(version apiVersion, routes []apiRoute) []apiRoute {
-	return slices.DeleteFunc(slices.Clone(routes), func(route apiRoute) bool { return route.Version != version })
+	count := 0
+	for index := range routes {
+		if routes[index].Version == version {
+			count++
+		}
+	}
+	served := slices.Grow(routes[:0:0], count)
+	for index := range routes {
+		if routes[index].Version == version {
+			served = append(served, routes[index])
+		}
+	}
+	return served
 }

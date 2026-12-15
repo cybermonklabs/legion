@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    `slack_post`'s `thread_ts` is optional: calls without it post new channel messages, while calls
+    with it reply in that thread as before. The broker reason names the thread only for a reply.
+time: 2026-12-06T15:46:55Z
+custom:
+    Issue: INFRA-7516

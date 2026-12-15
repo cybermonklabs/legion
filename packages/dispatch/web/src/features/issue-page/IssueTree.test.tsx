@@ -31,6 +31,7 @@ import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useStat
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
+import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
@@ -57,6 +58,7 @@ import type {
   IssueDetails,
   MessageRead,
 } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
@@ -326,7 +328,7 @@ function EditedDocument({
   const handlers = edited?.handlers ?? takesNoEditor;
   return edited === undefined ? null : (
     <DocumentStage artifactId={edited.artifactId}>
-      <EditorBox>
+      <EditorBox takesTyping>
         {typeof editor === "function" ? (
           editor(handlers)
         ) : (
@@ -1548,8 +1550,11 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
       if (block === null) throw new Error(`the focused row keeps no tab stop named "${name}"`);
       return block;
     };
-    const code = await waitFor(() => kept(CONTROL_LABELS.scrolls_code));
-    const link = kept(CONTROL_LABELS.scrolls_table).querySelector<HTMLElement>("a[href]");
+    // The block the keys go to is the one the page keeps once the highlighter has answered.
+    await waitFor(() => kept(SCROLLER_LABELS.code));
+    await codeHighlightsSettled(row);
+    const code = await waitFor(() => kept(SCROLLER_LABELS.code));
+    const link = kept(SCROLLER_LABELS.table).querySelector<HTMLElement>("a[href]");
     if (link === null) throw new Error("the table draws no link");
     /** The rows as drawn, each with whether it is open: what a move or a fold changes. */
     const drawn = (): string[] =>
@@ -8957,6 +8962,59 @@ test("a landing's late fallback leaves the focus where the reader moved it", asy
     expect(tree.writer()?.landing).toBeUndefined();
   } finally {
     realClock();
+  }
+});
+
+// The read that draws the reader's new row answers after the landing is set, and the landing waits
+// for it (`reachWritten`). A reader who acts in that wait - a press in another field, and words
+// typed there - has put the focus where they want it, and a read that took the focus to their new
+// row would leave the rest of their words there: the landing ends with the focus where they put
+// it, as the late fallback does. Here the read answers once the reader has typed, as a slow
+// server answers it.
+test("a reader who moves to another field before their written row is drawn in the outline keeps the focus and the words typed there", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const thread = (replies: TreeNode[]) =>
+    node({
+      children: [node({ children: replies, id: "comment-1", text: "A thread.", type: "comment" })],
+      id: KEY,
+      type: "issue",
+    });
+  const mine = node({
+    at: "2026-11-16T09:00:00Z",
+    author: { id: "alice", kind: "user" },
+    id: "comment-3",
+    text: "My reply.",
+    type: "comment",
+  });
+  const tree = renderPageTree(thread([]), "alice");
+  const { container } = tree.view;
+  const elsewhere = render(<input aria-label="Elsewhere" />).getByRole("textbox", {
+    name: "Elsewhere",
+  });
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+
+  const { result, unmount } = renderHook(() => useLeavingWatch());
+  const from = rowsFor(container, "comment-1")[0];
+  if (from === undefined) throw new Error("the first row was not drawn");
+  result.current.start(true, (node) => from.contains(node));
+  try {
+    await tree.land("comment-1", "newest", () => result.current.held() !== undefined);
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    await act(async () => tree.redraw(thread([mine])));
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the read that drew the reader's new row took the focus from the other field"
+    ).toBe(elsewhere);
+    expect(elsewhere).toHaveValue("ab");
+    expect(
+      tree.writer()?.landing,
+      "the landing outlived the read that drew its row"
+    ).toBeUndefined();
+  } finally {
+    unmount();
   }
 });
 

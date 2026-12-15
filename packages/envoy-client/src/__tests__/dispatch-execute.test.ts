@@ -40,8 +40,10 @@ import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type
 import { gatedWrite, uploadIsDocument } from "../askgate-marker";
 import { bearerCredential } from "../bearer";
 import { cliRefusals } from "../dispatch-cli";
+import { closeAccount } from "../dispatch-commands/failures";
 import { linkFor } from "../dispatch-commands/links";
 import { edgeLine, inboundWords } from "../dispatch-commands/render-graph";
+import { withWriteRecipients } from "../dispatch-commands/results";
 import type { ExecFn } from "../dispatch-cwd";
 import {
   type DispatchToolResult,
@@ -218,7 +220,7 @@ function executeAsk(args: Record<string, unknown>, fetchImpl: typeof fetch) {
 }
 
 const architectureComponentsGuidance =
-  'Project LEGION has an architecture model, but this issue is not linked to any of its current components. Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
+  "Project LEGION has an architecture model, but this issue is not linked to any of its current components. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.";
 
 /** A new issue's result as these fixtures' server answers it: the created line, then the
  *  not-made form a server that sends no related-item check result gets. */
@@ -228,7 +230,7 @@ const createdIssueLines = [
 ].join("\n");
 
 const architectureSourceUnavailableGuidance =
-  'Could not check whether project LEGION has an architecture model: architecture source network error. Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
+  "Could not check whether project LEGION has an architecture model: architecture source network error. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.";
 
 /** A project with no architecture source, as the list route answers it: `[]`. */
 function noSources(): Response {
@@ -837,7 +839,7 @@ describe("executeDispatchTool", () => {
         "- --body is required (string)",
         "- unknown flag --message",
         "- in_reply_to must be a full message id (uuid), a dispatch://KEY/message/<id> reference, or a block of one (dispatch://KEY/message/<id>#b-<block id>)",
-        "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --clear-images, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --help, --dry-run",
         "- Example: dispatch message --issue DSP-1 --body 'Implementation started.'",
       ].join("\n")
     );
@@ -2038,20 +2040,15 @@ describe("executeDispatchTool", () => {
     ).rejects.toThrow("it predates search paging and ignored offset 20");
   });
 
-  // A search Dispatch could not run now answers 503 SEARCH_TIMEOUT (its statement ran past the
-  // bound) or 503 SEARCH_BUSY (every meaning slot was held), and its text tells the caller to try
-  // again. Asking again at once costs the database the same load and finds nothing more, so
-  // `dispatch search` and a GET of a search route through `dispatch api` ask once, keep Dispatch's
-  // code, status and `Retry-After`, and replace its text: go on without the results rather than
-  // try again.
+  // The SEARCH_TIMEOUT fixture uses the current server's no-retry text. The SEARCH_BUSY fixture
+  // uses an older server's retry wording, which the client must strip.
   const notRun = [
     [
       "SEARCH_TIMEOUT",
-      "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+      "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
     ],
     ["SEARCH_BUSY", "Search is busy. Try again in 1 second."],
   ] as const;
-  // A search with a kind filter goes to /api/v1/search/results, which the same rewording covers.
   test.each([
     ...notRun.map(
       ([code, refusal]) =>
@@ -2108,6 +2105,7 @@ describe("executeDispatchTool", () => {
         retryAfterMs: 1000,
       });
       expect(messageFor(failure)).toStartWith(`${code}: `);
+      expect(messageFor(failure)).toContain("result is unknown, not empty.");
       expect(messageFor(failure)).not.toMatch(/try again/i);
       expect(messageFor(failure)).toMatch(/do not run this search again/i);
       expect(messageFor(failure)).toMatch(/continue without its results/i);
@@ -3023,12 +3021,11 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
 
-    // The Legion daemon owns the status of an issue it runs: Dispatch refuses a status this
-    // session writes where DISPATCH_LEGION_STATUS_SCOPE is on, and otherwise the daemon undoes
-    // it, so neither answer may send it to issue-update.
+    // The Legion daemon owns the status of an issue it runs and undoes a status this session
+    // writes, so neither answer may send it to issue-update.
     const claimed = await run({ issue: "DSP-1" });
     expect(claimed.text).toContain(
-      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone — where Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status written here from a credential without the person or legion-status scope (403 LEGION_STATUS_SCOPE_REQUIRED), but for done, backlog, icebox or triage from an architect of an issue above with its own broker token, and otherwise the daemon undoes it"
+      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone: the daemon undoes a status anyone else writes."
     );
     expect(claimed.text).not.toContain("issue-update");
     expect(claimed.text).toContain(
@@ -3037,7 +3034,7 @@ describe("executeDispatchTool", () => {
 
     const released = await run({ issue: "DSP-1", release: true });
     expect(released.text).toContain(
-      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone — where Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status written here from a credential without the person or legion-status scope (403 LEGION_STATUS_SCOPE_REQUIRED), but for done, backlog, icebox or triage from an architect of an issue above with its own broker token, and otherwise the daemon undoes it"
+      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone: the daemon undoes a status anyone else writes."
     );
     expect(released.text).not.toContain("issue-update");
     expect(released.text).not.toContain("now reach you directly");
@@ -3946,9 +3943,9 @@ describe("executeDispatchTool", () => {
     expect(failed).toContain("the coverage read failed");
   });
 
-  test("dispatch_doc_read --blocks prints a typed block's pointers, and not a value that reads like one", async () => {
+  test("dispatch_doc_read --blocks prints typed pointers and the issue scalar, not strings resembling references", async () => {
     const task =
-      ':::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="dispatch://DSP-8/artifact/plan-md#b-t1"}\nSort the asks.\n:::';
+      ':::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="dispatch://DSP-8/artifact/plan-md#b-t1" issue="dispatch://DSP-9"}\nSort the asks.\n:::';
     // A check's run is the command a tester types, which may quote a reference. The schema
     // declares it a string, so the listing reads it as text: only what the schema declares
     // block[] is a pointer.
@@ -4002,6 +3999,7 @@ describe("executeDispatchTool", () => {
                   value: "dispatch://DSP-8/artifact/plan-md#b-t1",
                   kind: "block[]",
                 },
+                { name: "issue", value: "dispatch://DSP-9", kind: "issue" },
               ],
             },
             {
@@ -4041,6 +4039,7 @@ describe("executeDispatchTool", () => {
         't2 plan_task (sha256:t2; 0 comments, 0 asks): :::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="…',
         "  serves: dispatch://DSP-8/spec#b-r1",
         "  needs: dispatch://DSP-8/artifact/plan-md#b-t1",
+        "  issue: dispatch://DSP-9",
       ].join("\n")
     );
     // The check's own pointer is printed, and nothing else of it: the line after its serves is
@@ -4464,7 +4463,7 @@ describe("executeDispatchTool", () => {
       text: [
         'Not created: "Global search across issues and documents" is a near copy of an open issue.',
         "LEGION-12 [triage] Global search across issues and documents → http://dispatch.test/issues/LEGION-12",
-        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://dispatch-first.",
+        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://using-dispatch.",
         "If none is, run dispatch issue again with --force, and write in the new issue's spec why it is not each issue named here.",
       ].join("\n"),
       details: { duplicates: candidates },
@@ -4668,7 +4667,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(
       [
         createdIssueLines,
-        'Could not check whether project LEGION has an architecture model: NOT_FOUND: not found. Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.',
+        "Could not check whether project LEGION has an architecture model: NOT_FOUND: not found. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.",
       ].join("\n")
     );
     expect(requests).toEqual([
@@ -10219,12 +10218,16 @@ describe("executeDispatchTool", () => {
     ],
   };
 
-  async function readResults(args: Record<string, unknown>, asked: string[] = []) {
+  async function readResults(
+    args: Record<string, unknown>,
+    asked: string[] = [],
+    wire: unknown = threeResults
+  ) {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       if (target.pathname === "/api/v1/issues/DSP-42/results") {
         asked.push(target.search);
-        return response(threeResults);
+        return response(wire);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -10240,25 +10243,100 @@ describe("executeDispatchTool", () => {
     });
   }
 
-  test("dispatch_results prints every result of a check with where its commit stands", async () => {
+  /** Each result `text` prints, in the order it prints: its own line, which starts `  - `, and
+   *  the lines under it. */
+  function printedResults(text: string): string[][] {
+    const results: string[][] = [];
+    for (const line of text.split("\n")) {
+      if (line.startsWith("  - ")) results.push([line]);
+      else if (line.startsWith("    ")) results[results.length - 1]?.push(line);
+    }
+    return results;
+  }
+
+  test("dispatch_results prints the recording sessions and where the results' commits stand", async () => {
     const read = await readResults({});
 
-    expect(read.text).toBe(
-      [
-        "Checks of DSP-42:",
-        "",
-        "- k1 (before_merge). Compared with the head of pull request #3530 at 1111111111111111111111111111111111111111 (Dispatch read it 2026-11-10T09:00:00Z). A pass stands: yes, from implementer.",
-        "  The check's words: Run bun test in packages/envoy-client and see every case pass.",
-        "  - fail by tester at 2222222222222222222222222222222222222222. That commit is none of the compared commits. The check's words moved after this result (result version 3, check version 4). Recorded 2026-11-10T11:30:00Z. Result res-3.",
-        `    Reading: ${longReading}`,
-        "  - pass by reviewer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:45:00Z. Result res-2.",
-        "    Retracted by user alice at 2026-11-10T12:00:00Z. The reason: The reviewer read the tester's run, not their own.",
-        "    Reading: bun test: 1598 pass, 0 fail.",
-        "  - pass by implementer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:00:00Z. Result res-1.",
-        "    Reading: bun test: 1598 pass, 0 fail.",
-      ].join("\n")
-    );
+    // Each result as it printed, in order: the id, the recording session and the commit its own
+    // line names, whether that line names pull request #3530, whose head the check compared with,
+    // and whether the retraction and which reading print under it.
+    const retraction = "The reviewer read the tester's run, not their own.";
+    const passReading = "bun test: 1598 pass, 0 fail.";
+    expect(
+      printedResults(read.text).map(([own = "", ...under]) => ({
+        id: ["res-1", "res-2", "res-3"].filter((id) => own.includes(id)),
+        session: ["session-1", "session-2", "session-3"].filter((id) => own.includes(id)),
+        commit: [headCommit, otherCommit].filter((sha) => own.includes(sha)),
+        atHead: own.includes("#3530"),
+        retracted: under.some((line) => line.includes(retraction)),
+        reading: [longReading, passReading].filter((reading) =>
+          under.some((line) => line.includes(reading))
+        ),
+      }))
+    ).toEqual([
+      {
+        id: ["res-3"],
+        session: ["session-3"],
+        commit: [otherCommit],
+        atHead: false,
+        retracted: false,
+        reading: [longReading],
+      },
+      {
+        id: ["res-2"],
+        session: ["session-2"],
+        commit: [headCommit],
+        atHead: true,
+        retracted: true,
+        reading: [passReading],
+      },
+      {
+        id: ["res-1"],
+        session: ["session-1"],
+        commit: [headCommit],
+        atHead: true,
+        retracted: false,
+        reading: [passReading],
+      },
+    ]);
     expect(read.details).toMatchObject({ issue: "DSP-42", checks: 1, results: 3 });
+  });
+
+  test("dispatch_results explains why an unscoped check is not due and a scoped check has no head", async () => {
+    const [base] = threeResults.checks;
+    const read = await readResults({}, [], {
+      ...threeResults,
+      checks: [
+        {
+          ...base,
+          block_id: "whole",
+          compared_with: [],
+          compared_nothing: "not_yet_due",
+          pass_stands: { answer: "no", reason: "not_yet_due" },
+          results: [],
+        },
+        {
+          ...base,
+          block_id: "part",
+          branches: ["acme/widgets:legion/ACME-1-p1", "legion/ACME-1-p2"],
+          compared_with: [],
+          compared_nothing: "no_pull_request_on_branches",
+          pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
+          results: [],
+        },
+      ],
+    });
+    const heads = read.text.split("\n").filter((line) => line.startsWith("- "));
+    expect(heads).toHaveLength(2);
+    const [whole = "", part = ""] = heads;
+    expect(whole.startsWith("- whole (before_merge).")).toBe(true);
+    expect(whole).not.toContain("legion/ACME-1-p");
+    expect(part).toContain("acme/widgets:legion/ACME-1-p1");
+    expect(part).toContain("legion/ACME-1-p2");
+    expect(whole.slice(whole.indexOf(". "))).not.toBe(part.slice(part.indexOf(". ")));
+    for (const code of ["not_yet_due", "no_pull_request_on_branches"]) {
+      expect(read.text).not.toContain(code);
+    }
   });
 
   // A basis in a repository the issue links a pull request in and does not resolve to carries
@@ -10357,19 +10435,29 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(read.text.split("\n")).toEqual([
-      "Checks of DSP-42:",
-      "",
-      `- k1 (before_merge). Compared with the head of pull request #9 at ${headCommit}, the head of acme/tools#7 at ${linkedCommit}. A pass stands: yes, from tester.`,
-      "  The check's words: The check's words.",
-      `  - pass by tester at ${linkedCommit}. That commit is the head of acme/tools#7. The check's words did not move after this result (result version 1, check version 1). Recorded 2026-11-10T10:00:00Z. Result res-1.`,
-      "    The role recorded no reading.",
-      "",
-      "- k4 (after_merge). Compared with branch main. A pass stands: yes, from tester.",
-      "  The check's words: The check's words.",
-      `  - pass by tester at ${mergeCommit}. That commit is on branch main of acme/tools. The check's words did not move after this result (result version 1, check version 1). Recorded 2026-11-10T10:00:00Z. Result res-2.`,
-      "    The role recorded no reading.",
-    ]);
+    // The linked pull request prints as GitHub names it in the head line and in the line of the
+    // result at its head, and the linked branch names its repository in the line of the result on
+    // it; the issue's own pull request and branch name none. Each result's line names the session
+    // that recorded it.
+    const heads = read.text.split("\n").filter((line) => line.startsWith("- "));
+    expect(heads).toHaveLength(2);
+    const [pullRequests = "", branch = ""] = heads;
+    expect(pullRequests).toContain("acme/tools#7");
+    expect(pullRequests.match(/\S*#9\b/g)).toEqual(["#9"]);
+    expect(branch).toContain("main");
+    expect(branch).not.toContain("acme/tools");
+    const [atLinkedHead = "", onLinkedBranch = ""] = printedResults(read.text).map(
+      ([own = ""]) => own
+    );
+    expect(atLinkedHead).toContain("acme/tools#7");
+    expect(onLinkedBranch).toContain("acme/tools");
+    for (const [own, commit] of [
+      [atLinkedHead, linkedCommit],
+      [onLinkedBranch, mergeCommit],
+    ] as const) {
+      expect(own).toContain(commit);
+      expect(own).toContain("session-1");
+    }
   });
 
   // A result whose commit is taken to be of a repository the issue links a pull request in is
@@ -10597,27 +10685,27 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  // A check CI proves prints as one line: its derived result, or why it has none, in the sentence
-  // Dispatch wrote. Whether a pass of it stands follows, from the same pass_stands and in the same
-  // words as a recorded check, so the gate reads both kinds alike. The pull-request body line
-  // Dispatch wrote for it follows, since the implementer copies that line. A recorded result
-  // beside it prints exactly as it always has.
+  // A check CI proves prints as one line: the check with its derived result, or with why it has
+  // none in the sentence Dispatch wrote, and then the check's words. Whether a pass of it stands
+  // follows, then the pull-request body line Dispatch wrote for it, whole, since the implementer
+  // copies that line, then the derived result's reading. A recorded check beside it prints its one
+  // result, naming the session that recorded it and the head it stands at.
   test("dispatch_results prints a check CI proves as one line, whether a pass stands and its pull request line", async () => {
     const recorded = threeResults.checks[0];
     const derived = {
       ...recorded,
       block_id: "k5",
       ref: "dispatch://DSP-42/artifact/verification-md#b-k5",
-      text: "The contracts job passes at the head.",
+      text: "The Go test job passes at the head.",
       run: "",
-      ci_check: "contracts",
+      ci_check: "go-checks",
       pass_stands: { answer: "yes", roles: ["ci"] },
       ci: {
-        run: "contracts",
+        run: "go-checks",
         state: "pass",
         case: "success",
-        detail: `CI run contracts concluded success at ${headCommit}, the head of owner/repo#3530.`,
-        line: `- Check k5 (before_merge): pass at ${headCommit}, from CI run contracts. The contracts job passes at the head.`,
+        detail: `CI run go-checks concluded success at ${headCommit}, the head of owner/repo#3530.`,
+        line: `- Check k5 (before_merge): pass at ${headCommit}, from CI run go-checks. The Go test job passes at the head.`,
       },
       results: [
         {
@@ -10637,7 +10725,7 @@ describe("executeDispatchTool", () => {
             basis: { kind: "pull_request", commit: headCommit, pull_request: 3530 },
           },
           surface: "the test run",
-          run: "contracts",
+          run: "go-checks",
           observed:
             "conclusion: success\nAll checks passed\nhttps://github.com/owner/repo/actions/runs/7/job/9001",
           negative_control: "Break one case and see the run fail.",
@@ -10705,29 +10793,54 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(read.text).toBe(
-      [
-        "Checks of DSP-42:",
-        "",
-        "- k1 (before_merge). Compared with the head of pull request #3530 at 1111111111111111111111111111111111111111 (Dispatch read it 2026-11-10T09:00:00Z). A pass stands: yes, from implementer.",
-        "  The check's words: Run bun test in packages/envoy-client and see every case pass.",
-        "  - pass by implementer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:00:00Z. Result res-1.",
-        "    Reading: bun test: 1598 pass, 0 fail.",
-        "",
-        "- k5 (before_merge): pass at 1111111111111111111111111111111111111111 by ci (CI run contracts, success), that commit is the head of pull request #3530. The contracts job passes at the head.",
-        "  A pass stands: yes, from ci.",
-        "  Pull request line: - Check k5 (before_merge): pass at 1111111111111111111111111111111111111111, from CI run contracts. The contracts job passes at the head.",
-        "  Reading: conclusion: success\\nAll checks passed\\nhttps://github.com/owner/repo/actions/runs/7/job/9001",
-        "",
-        "- k6 (before_merge): no result: CI run e2e is in_progress at 1111111111111111111111111111111111111111, the head of owner/repo#3530, and has not concluded. The e2e job passes at the head.",
-        "  A pass stands: no.",
-        "  Pull request line: - Check k6 (before_merge): CI run e2e has no result (not_completed)",
-        "",
-        "- k7 (before_merge): no result: GitHub could not be read for the check runs of owner/repo at 1111111111111111111111111111111111111111: 500 Internal Server Error. The lint job passes at the head.",
-        "  A pass stands: not known.",
-        "  Pull request line: - Check k7 (before_merge): CI run lint has no result (github_unreadable)",
-      ].join("\n")
-    );
+    // The output's parts, apart: its title, the recorded check and the three checks CI proves.
+    const [, recordedCheck = "", ...proven] = read.text.split("\n\n");
+    const results = printedResults(recordedCheck);
+    expect(results).toHaveLength(1);
+    const [own = "", ...under] = results[0] ?? [];
+    for (const fact of ["res-1", "session-1", headCommit, "#3530"]) {
+      expect(own).toContain(fact);
+    }
+    expect(under.some((line) => line.includes("bun test: 1598 pass, 0 fail."))).toBe(true);
+    // Each check CI proves, apart. The derived pass: its line names the check, the verdict, the
+    // commit, the producer, the run and that run's case at the commit, and the pull request whose
+    // head that commit is; whether a pass stands names the producer; the reading keeps one line.
+    expect(proven).toHaveLength(3);
+    const [goChecks = [], e2e = [], lint = []] = proven.map((check) => check.split("\n"));
+    const [passed = "", passStands = "", passLine = "", ...reading] = goChecks;
+    expect(passed.startsWith(`- ${derived.block_id} `)).toBe(true);
+    expect(passed).toMatch(/\bpass\b/);
+    expect(passed).toMatch(/\bci\b/);
+    for (const fact of [headCommit, derived.ci.run, derived.ci.case, "#3530"]) {
+      expect(passed).toContain(fact);
+    }
+    expect(passed.endsWith(derived.text)).toBe(true);
+    expect(passStands).toMatch(/\byes\b.*\bci\b/);
+    expect(passLine).toContain(derived.ci.line);
+    expect(reading).toHaveLength(1);
+    for (const fact of [
+      "conclusion: success",
+      "All checks passed",
+      "https://github.com/owner/repo/actions/runs/7/job/9001",
+    ]) {
+      expect(reading[0]).toContain(fact);
+    }
+    // A check the run did not decide: its line names the check, no verdict, the sentence Dispatch
+    // wrote and the check's words; whether a pass stands, no or not known; its pull request line;
+    // and no reading.
+    for (const [lines, check, standing] of [
+      [e2e, unconcluded, /\bno\b/],
+      [lint, unread, /\bnot known\b/],
+    ] as const) {
+      const [own = "", stands = "", line = "", ...rest] = lines;
+      expect(own.startsWith(`- ${check.block_id} `)).toBe(true);
+      expect(own).not.toMatch(/\b(pass|fail)\b/);
+      expect(own).toContain(check.ci.detail);
+      expect(own.endsWith(check.text)).toBe(true);
+      expect(stands).toMatch(standing);
+      expect(line).toContain(check.ci.line);
+      expect(rest).toEqual([]);
+    }
     expect(read.details).toMatchObject({ issue: "DSP-42", checks: 4, results: 2 });
   });
 
@@ -20553,12 +20666,10 @@ describe("executeDispatchTool", () => {
     }
   });
 
-  // The controller's weekly audit counts the week's overrides with `dispatch read --issue <KEY>`
-  // and reads them off the `issue.created` line of its `Events:` block
-  // (`skills/legion-controller/references/weekly-audit.md`, "The week's forced creates"). The
-  // issues the refusal named ride on that event as `forced.past`, so the line has to name them:
-  // without them the count the audit reports cannot be made from the commands it gives, and no
-  // other command of the CLI prints the field.
+  // A count of forced creates can read the overrides from the `issue.created` line of
+  // `dispatch read --issue <KEY>`'s `Events:` block. The issues the refusal named ride on that
+  // event as `forced.past`, so the line has to name them: no other command of the CLI prints
+  // the field.
   test("names the issues a forced create went past on its issue.created line", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
@@ -20616,11 +20727,9 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  // A forced create whose near-copy check never answered carries `forced` with an empty `past`,
-  // and the weekly audit reports those apart from the overrides
-  // (`skills/legion-controller/references/weekly-audit.md`, "The week's forced creates"). It is
-  // the only record of such a create, so the line says so in words: printing the plain status
-  // line would make it read as a create nobody forced, and the audit's count cannot be made.
+  // A forced create whose near-copy check never answered carries `forced` with an empty `past`.
+  // It is the only record of such a create, so the line says so in words: printing the plain
+  // status line would make it read as a create nobody forced.
   test("tells a forced create whose near-copy check did not answer from an unforced one", async () => {
     const createdLine = async (forced: { past: string[] } | undefined): Promise<string> => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -20764,6 +20873,20 @@ describe("executeDispatchTool", () => {
               diff_truncated: false,
             },
           },
+          {
+            seq: 10,
+            type: "artifact.removed",
+            actor: { kind: "session", id: "s1" },
+            created_at: "2026-09-09T00:10:00Z",
+            payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
+          },
+          {
+            seq: 11,
+            type: "artifact.restored",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:11:00Z",
+            payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -20792,9 +20915,82 @@ describe("executeDispatchTool", () => {
         "- #7 comment.anchor_refreshed · user sami · 2026-09-09T00:07:00Z · Anchor moved after the document edit.",
         `- #8 ask.anchor_refreshed · user sami · 2026-09-09T00:08:00Z · ${reopenQuestion}`,
         "- #9 artifact.human_edited · user person@example.com · 2026-09-09T00:09:00Z · spec.md v4 to v7, edited by person@example.com",
+        "- #10 artifact.removed · session s1 · 2026-09-09T00:10:00Z · design.md",
+        "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
       ].join("\n"),
       details: { issue: "DSP-42" },
     });
+  });
+
+  test("reads attribution moves on both issues with the full deciding reason and retained events", async () => {
+    // A long trailer must retain the deciding key, not only its prefix.
+    const reason = `the body's trailer "Dispatch: ${"x".repeat(200)} DSP-43"`;
+    const retained = {
+      repo: "acme/widgets",
+      number: 41,
+      url: "https://github.com/acme/widgets/pull/41",
+      from: "DSP-42",
+      to: "DSP-43",
+      source: "title_body",
+    };
+    for (const key of ["DSP-42", "DSP-43"]) {
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        if (target.pathname === `/api/v1/issues/${key}`) {
+          return response({
+            key,
+            title: "Attribution move",
+            status: "open",
+            route: null,
+            open_asks: [],
+            children: [],
+            last_seq: 3,
+          });
+        }
+        if (target.pathname === `/api/v1/issues/${key}/events`) {
+          return response(
+            [
+              retained,
+              {
+                ...retained,
+                number: 42,
+                url: "https://github.com/acme/widgets/pull/42",
+                reason,
+              },
+            ].map((payload, index) => ({
+              seq: index + 2,
+              type: "issue.pull_request_attribution_changed",
+              actor: { kind: "system", id: "delivery-attribution" },
+              created_at: "2026-09-09T00:02:00Z",
+              payload,
+            }))
+          );
+        }
+        throw new Error(`unexpected request: ${target.pathname}`);
+      };
+      const result = await executeDispatchTool({
+        tool: "dispatch_read",
+        args: { ref: `dispatch://${key}/log` },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      const prefix =
+        "issue.pull_request_attribution_changed · system delivery-attribution · 2026-09-09T00:02:00Z · Pull request acme/widgets";
+      const movement = "moved from DSP-42 to DSP-43, decided by title_body";
+      expect(result).toEqual({
+        text: [
+          `Key: ${key}`,
+          "Events:",
+          `- #2 ${prefix}#41 ${movement}`,
+          `- #3 ${prefix}#42 ${movement}: ${reason}`,
+        ].join("\n"),
+        details: { issue: key },
+      });
+    }
   });
 
   test("reads each review of a document from a Dispatch log reference, with its version, reviewer and reason", async () => {
@@ -24115,5 +24311,225 @@ describe("positionText", () => {
         ],
       })
     ).toBe("bullet_list[7] › list_item[0] › paragraph[0]");
+  });
+});
+
+describe("write recipients", () => {
+  for (const row of [
+    { name: "absent field from an older server", audience: undefined, line: undefined },
+    {
+      name: "known empty audience",
+      audience: { known: true, items: [], event_ids: [] },
+      line: "Recipients: nobody.",
+    },
+    {
+      name: "unanswered listener",
+      audience: { known: false, items: [], event_ids: [] },
+      line: "Recipients: unknown.",
+    },
+    {
+      name: "unreadable audience is not nobody",
+      audience: { known: true, items: null },
+      line: "Recipients: unknown.",
+    },
+    {
+      name: "concrete people and addressed roles",
+      audience: {
+        known: true,
+        event_ids: [17],
+        items: [
+          { kind: "person", id: "josé@example.test", state: "inbox" },
+          { kind: "session", id: "receiver", state: "subscribed" },
+          { kind: "role", id: "reviewer", session_id: "receiver", state: "routed" },
+        ],
+      },
+      line: "role:reviewer (holder session:receiver, routed)",
+    },
+  ]) {
+    test(row.name, async () => {
+      const result = await executeDispatchTool({
+        tool: "dispatch_message",
+        args: { issue: "DSP-1", body: "A concrete delivery." },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "sender",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: answering({
+          id: "message-recipient",
+          ...(row.audience === undefined ? {} : { write_recipients: row.audience }),
+        }) as typeof fetch,
+      });
+      if (row.line === undefined) expect(result.text).not.toContain("Recipients:");
+      else expect(result.text).toContain(row.line);
+      expect(result.text).not.toContain("notifications.dispatch.");
+      if (row.name === "concrete people and addressed roles") {
+        expect(result.text).toContain("person:josé@example.test (inbox)");
+        expect(result.text.match(/session:receiver/g)).toHaveLength(1);
+      }
+    });
+  }
+
+  test("recorded mention states are not reported as delivered", async () => {
+    const result = await executeDispatchTool({
+      tool: "dispatch_message",
+      args: { issue: "DSP-1", body: "A recorded delivery." },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: answering({
+        id: "message-recipient",
+        write_recipients: {
+          known: true,
+          event_ids: [18],
+          items: [
+            {
+              kind: "role",
+              id: "reviewer",
+              state: "attempted",
+              attempts: [
+                {
+                  target: "role:reviewer",
+                  session_id: "receiver",
+                  state: "pending",
+                  attempt: 1,
+                  delivery: "steer",
+                  kept: false,
+                },
+              ],
+            },
+          ],
+        },
+      }) as typeof fetch,
+    });
+    expect(result.text).toContain("attempt 1: pending, steer");
+    expect(result.text).not.toContain("attempt 1: sent");
+  });
+
+  test("a failed close keeps the closing reason's known recipients", () => {
+    const text = closeAccount(new Error("connection lost"), {
+      id: "closing-reason",
+      ref: "dispatch://DSP-1/message/closing-reason",
+      answer: {
+        write_recipients: {
+          known: true,
+          event_ids: [30],
+          items: [{ kind: "session", id: "receiver-before-close", state: "routed" }],
+        },
+      },
+    });
+    expect(text).toContain("the reason already landed");
+    expect(text).toContain("session:receiver-before-close (routed)");
+    expect(text).toContain("Recipients: unknown");
+  });
+
+  test("an uncertain close never reports nobody from its empty closing reason", () => {
+    const text = closeAccount(new Error("connection lost"), {
+      id: "closing-reason",
+      ref: "dispatch://DSP-1/message/closing-reason",
+      answer: { write_recipients: { known: true, event_ids: [30], items: [] } },
+    });
+    expect(text).toContain("Recipients: unknown.");
+    expect(text).not.toContain("Recipients: nobody.");
+  });
+
+  test("a missing audience of one compound write never means nobody", () => {
+    const result = withWriteRecipients(
+      { text: "Changed the issue.", details: {} },
+      {
+        write_recipients: { known: true, items: [], event_ids: [32] },
+      },
+      { additional: [{}] }
+    );
+    expect(result.text).toContain("Recipients: unknown.");
+    expect(result.text).not.toContain("Recipients: nobody.");
+  });
+
+  test("a compound write keeps receivers of an earlier role holder", () => {
+    const result = withWriteRecipients(
+      { text: "Changed the issue.", details: {} },
+      {
+        write_recipients: {
+          known: true,
+          event_ids: [32],
+          items: [{ kind: "role", id: "reviewer", state: "routed", session_id: "receiver-now" }],
+        },
+      },
+      {
+        additional: [
+          {
+            write_recipients: {
+              known: true,
+              event_ids: [31],
+              items: [
+                { kind: "role", id: "reviewer", state: "routed", session_id: "receiver-before" },
+              ],
+            },
+          },
+        ],
+      }
+    );
+    expect(result.text).toContain("role:reviewer (holder session:receiver-now, routed)");
+    expect(result.text).toContain("session:receiver-before (routed)");
+    expect(result.text.match(/session:receiver-now/g)).toHaveLength(1);
+  });
+
+  test("large Unicode audiences are not truncated", async () => {
+    const items = Array.from({ length: 5000 }, (_, index) => ({
+      kind: "session",
+      id: `séance-雪-${index}`,
+      state: "subscribed",
+    }));
+    const result = await executeDispatchTool({
+      tool: "dispatch_message",
+      args: { issue: "DSP-1", body: "All subscribed sessions." },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: answering({
+        id: "message-recipient",
+        write_recipients: { known: true, items, event_ids: [19] },
+      }) as typeof fetch,
+    });
+    expect(result.text).toContain("session:séance-雪-0 (subscribed)");
+    expect(result.text).toContain("session:séance-雪-4999 (subscribed)");
+    expect(result.text.match(/\(subscribed\)/g)).toHaveLength(5000);
+  });
+
+  test("an audience id that holds a line break starts no line of its own", async () => {
+    const audience = {
+      known: true,
+      event_ids: [20],
+      items: [{ kind: "session", id: "reader\nFORGED_LINE", state: "subscribed" }],
+    };
+    const printed = await executeDispatchTool({
+      tool: "dispatch_message",
+      args: { issue: "DSP-1", body: "A delivery." },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: answering({
+        id: "message-recipient",
+        write_recipients: audience,
+      }) as typeof fetch,
+    });
+    expect(printed.text.split("\n").at(-1)).toBe(
+      "Recipients: session:reader\\nFORGED_LINE (subscribed)."
+    );
+    expect(printed.text.match(/FORGED_LINE/g)).toHaveLength(1);
+    expect(printed.details).toHaveProperty("write_recipients", audience);
+    const raw = withWriteRecipients(
+      { text: JSON.stringify({ write_recipients: audience }), details: {} },
+      { write_recipients: audience },
+      { json: true }
+    );
+    expect(JSON.parse(raw.text)).toHaveProperty("write_recipients", audience);
   });
 });

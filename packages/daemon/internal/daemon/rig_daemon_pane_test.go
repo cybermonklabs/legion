@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -533,7 +534,18 @@ func TestRigDaemonCaseWorkspace(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(origin, "objects", head[:2], head[2:])); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("origin copied head object locally (%v); want it borrowed through alternates", err)
 	}
-	if packs, err := filepath.Glob(filepath.Join(origin, "objects", "pack", "*.pack")); err != nil || len(packs) != 0 {
+	pack := filepath.Join(origin, "objects", "pack")
+	entries, err := os.ReadDir(pack)
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	var packs []string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".pack") {
+			packs = append(packs, filepath.Join(pack, entry.Name()))
+		}
+	}
+	if err != nil || len(packs) != 0 {
 		t.Errorf("origin has packs %v (%v); want none before any push", packs, err)
 	}
 	if got := git.Run(origin, "git", "rev-parse", "refs/heads/release/1"); got != base {
@@ -1338,7 +1350,7 @@ func TestTheRigPanesGhIsTheStandIn(t *testing.T) {
 	if err := execfile.Write(legion, []byte("#!/bin/sh\necho \"legion $*\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := workerbin.Install(stateDir, legion, os.Getenv("PATH")); err != nil {
+	if err := workerbin.Install(stateDir, legion, os.Getenv("PATH"), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(runDir, "bin"), 0o755); err != nil {

@@ -2421,3 +2421,39 @@ func TestTheClaimOnTheReviewersStepDecidesTheRoundByTheSessionOfItsOwnClaim(t *t
 		})
 	}
 }
+
+func TestASettlementOfAnUnrecordedHeadAsksAMergeStateRead(t *testing.T) {
+	t.Parallel()
+	for _, at := range []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging} {
+		for _, head := range []string{headOne, headTwo} {
+			t.Run(string(at)+"/"+head, func(t *testing.T) {
+				pool := migratedPool(t)
+				seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main",
+					GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Phase: at,
+					Generation: 1, Status: "in_progress", Rank: "U"})
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
+					Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: headOne})
+				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+				var asked []PullRequestKey
+				engine := New(record.NewStore(), Config{Project: "LEGION", Repositories: testRepositories,
+					ReadMergeState: func(pr PullRequestKey) { asked = append(asked, pr) }}, nil)
+				// Boot through the existing fixture before counting this settlement's commit hook.
+				bootBefore(t, pool, engine)
+				asked = nil
+				applyFacts(t, pool, engine)("checks-at-"+head, intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42,
+					HeadSHA: head, Generation: 1, Snapshot: "settled", Failing: []string{}, Cancelled: []string{},
+					CheckRuns: []record.AttemptRun{{Name: "unit", ID: 1, Head: head, Conclusion: record.RunSucceeded}}})
+				want := 0
+				if head != headOne {
+					want = 1
+				}
+				if len(asked) != want {
+					t.Fatalf("a settlement of %s in %s asked for %v, want %d reads", head, at, asked, want)
+				}
+				if want == 1 && (asked[0].Repo != "sjawhar/legion" || asked[0].Number != 42) {
+					t.Fatalf("the settlement asked for %+v, want sjawhar/legion#42", asked[0])
+				}
+			})
+		}
+	}
+}

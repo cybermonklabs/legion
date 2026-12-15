@@ -26,6 +26,7 @@ go_library(
         "legion_handoff.go",
         "listener_durable_names.go",
         "main.go",
+        "missing_buckets.go",
         "nats_start.go",
         "production_check_counters.go",
         "project_scope.go",
@@ -134,6 +135,7 @@ go_test(
         "chunked_left_out_test.go",
         "ci_verify_test.go",
         "claim_wiring_test.go",
+        "clean_stop_conditions_test.go",
         "conditional_role_claim_test.go",
         "confirmed_keep_unconfirmed_test.go",
         "confirmed_test.go",
@@ -188,6 +190,7 @@ go_test(
         "edge_withheld_log_test.go",
         "fanout_left_out_test.go",
         "fanout_refusal_reports_test.go",
+        "filtered_queries_property_test.go",
         "finished_role_handoff_test.go",
         "followed_topic_wake_test.go",
         "followed_wake_inventory_test.go",
@@ -197,7 +200,6 @@ go_test(
         "forced_order_test.go",
         "frame_fields_test.go",
         "full_stream_answer_test.go",
-        "grace_margin_doc_test.go",
         "healthz_hook_stall_test.go",
         "healthz_jetstream_stall_test.go",
         "healthz_readyz_gate_test.go",
@@ -218,6 +220,7 @@ go_test(
         "interest_subject_list_test.go",
         "interest_subject_query_test.go",
         "issuer_health_test.go",
+        "jetstream_twins_test.go",
         "key_taken_header_test.go",
         "known_session_handoff_test.go",
         "known_session_hook_test.go",
@@ -233,10 +236,22 @@ go_test(
         "listener_durable_naming_test.go",
         "listener_durable_owner_test.go",
         "listener_durable_removed_test.go",
+        "lookup_refusal_fields_test.go",
         "main_test.go",
         "marked_log_helpers_test.go",
         "marker_gate_test.go",
         "membership_held_test.go",
+        "missing_bucket_writes_test.go",
+        "missing_buckets_healthz_test.go",
+        "missing_buckets_known_grant_test.go",
+        "missing_buckets_open_test.go",
+        "missing_buckets_process_test.go",
+        "missing_buckets_reads_test.go",
+        "missing_buckets_split_test.go",
+        "missing_ci_state_test.go",
+        "missing_known_lost_test.go",
+        "missing_known_sessions_test.go",
+        "missing_known_wake_test.go",
         "narrowing_pending_test.go",
         "nats_user_test_helpers_test.go",
         "new_durable_replay_test.go",
@@ -255,13 +270,18 @@ go_test(
         "publish_in_process_reconnect_test.go",
         "publish_in_process_test.go",
         "publish_lanes_test.go",
+        "publish_payload_after_budget_test.go",
         "publish_refusal_answers_test.go",
         "publish_refusal_exception_test.go",
         "reap_copy_behind_test.go",
         "reaper_bench_test.go",
+        "recipients_bench_test.go",
         "recipients_copy_behind_test.go",
+        "recipients_daemon_test.go",
         "recipients_followable_test.go",
+        "recipients_followers_test.go",
         "recipients_lost_lane_test.go",
+        "recipients_main_counts_test.go",
         "recipients_shortcut_test.go",
         "recipients_test.go",
         "reconnect_held_handshake_test.go",
@@ -309,6 +329,7 @@ go_test(
         "role_keep_end_confirm_test.go",
         "role_keep_for_test.go",
         "role_keep_frames_test.go",
+        "role_keep_handover_report_test.go",
         "role_keep_handover_test.go",
         "role_keep_handover_warn_test.go",
         "role_keep_hour_test.go",
@@ -362,6 +383,7 @@ go_test(
         "role_window_unchanged_test.go",
         "roles_from_claims_test.go",
         "roll_window_topic_test.go",
+        "self_health_bind_shutdown_test.go",
         "self_health_role_lane_order_test.go",
         "self_health_role_lane_test.go",
         "send_maybe_stored_test.go",
@@ -418,9 +440,11 @@ go_test(
         "shutdown_test.go",
         "shutdown_wait_test.go",
         "silent_cut_test.go",
+        "single_node_compose_test.go",
         "slowbody_test.go",
         "soft_claim_copy_behind_test.go",
         "source_refusal_test.go",
+        "spent_proof_given_up_test.go",
         "start_credential_wait_test.go",
         "start_later_connects_test.go",
         "start_time_gauge_test.go",
@@ -441,7 +465,12 @@ go_test(
         "unplaceable_delivery_acceptance_test.go",
         "unread_record_handoff_test.go",
         "unsubscribe_filter_loss_test.go",
+        "wake_copies_test.go",
+        "wake_dual_publication_test.go",
+        "wake_fixture_test.go",
+        "wake_key_test.go",
         "wake_test.go",
+        "wake_without_project_test.go",
         "warning_cache_test.go",
         "webhook_auth_test.go",
         "webhook_frozen_bus_test.go",
@@ -456,8 +485,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
-        "//packages/envoy/infra:README.md",  # keep
-        "//packages/envoy/infra:docs/nats-hub.md",  # keep
+        "//packages/contracts:fixtures/legion-wake-envelopes.json",  # keep
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
@@ -533,7 +561,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
-        "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
@@ -547,6 +574,7 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_pires_go_proxyproto//:go-proxyproto",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
@@ -560,13 +588,4 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
-)
-
-# The listener's test files, which the build-tag test lister's harness lists the tagged tests of
-# (//.github/scripts:go_tagged_tests_test).
-# keep
-filegroup(
-    name = "test_files",
-    srcs = glob(["*_test.go"]),
-    visibility = ["//.github/scripts:__pkg__"],
 )

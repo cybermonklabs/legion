@@ -18,7 +18,7 @@
 
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { optionThatEnds, optionValueClasses, valuesTakenAt } from "../playwright-argv";
+import { listsRows, optionThatEnds, optionValueClasses, valuesTakenAt } from "../playwright-argv";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -164,4 +164,15 @@ test("a cluster that ends in a long option takes what that option takes", () => 
   // `--ui` and the separator take nothing.
   expect(valuesTakenAt(["-x-ui", "other-row"], 0)).toBe(0);
   expect(valuesTakenAt(["-x-", "--grep", "other-row"], 0)).toBe(0);
+});
+
+test("list mode reads clustered flags and separators without reading option values as flags", () => {
+  expect(listsRows(["-x-list"])).toBe(true);
+  expect(listsRows(["-x-", "--list"])).toBe(false);
+  expect(listsRows(["-xg", "--list"])).toBe(false);
+  expect(listsRows(["-x-output", "--list"])).toBe(false);
+  expect(listsRows(["--grep", "-x-list"])).toBe(false);
+  expect(listsRows(["--grep", "-x-", "--list"])).toBe(true);
+  expect(listsRows(["-xg--list"])).toBe(false);
+  expect(listsRows(["-xg--list", "--list"])).toBe(true);
 });

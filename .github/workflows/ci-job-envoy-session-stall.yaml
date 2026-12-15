@@ -4,18 +4,33 @@ name: CI job envoy-session-stall
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -41,12 +56,12 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -60,28 +75,7 @@ jobs:
       LEGION_E2E_ENVOY_STACK: "1"
       LEGION_E2E_DISPATCH_STACK: "1"
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-session-stall/envoy-session-stall
-      BAZEL_TARGETS: >-
-        //packages/contracts:build
-        //packages/pi-envoy:smoke_role_takeover
-        //packages/envoy-client:bun_test_nats_stall
-        //packages/envoy-client:bun_test_session_stall
-        //packages/claude-envoy:bun_test_stall
-        //packages/envoy-client:bun_test_ci_results
-        //packages/envoy-client:bun_test_nats_credential
-        //packages/envoy-client:bun_test_ci_report
-        //packages/envoy-client:bun_test_newer_subject_delivery
-        //packages/pi-envoy:bun_test_stall
-        //packages/envoy-client:bun_test_comment_mention
-        //packages/pi-envoy:bun_test_role_topics
-        //packages/envoy-client:bun_test_ci_result_refusal_log
-        //packages/envoy-client:bun_test_design_gate_advice
-        //packages/envoy-client:bun_test_dispatch_keyed_resend
-        //packages/envoy-client:bun_test_moved_approval_advice
-        //packages/envoy-client:bun_test_typed_block_insert
-        //packages/envoy-client:bun_test_retired_document_read
-        //packages/envoy-client:bun_test_result_role
-        //.github/ci/jobs:envoy-session-stall_steps
+      CONFIGURED_GROUP: envoy-session-stall/envoy-session-stall
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,9 +89,9 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy: the listener and natsd build below uses the same cache as envoy-e2e-local's
-      # e2e-local.sh.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # go-envoy: the listener, natsd and fixturebuckets build below uses the same cache as
+      # envoy-e2e-local's e2e-local.sh.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -115,38 +109,43 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
       # The Go commands of packages/envoy the suites below build that the go-envoy entry does not
-      # hold: the Dispatch server (the Dispatch suites), the NATS auth service (the broker
-      # credential tests), the secrets broker, the cluster token issuer, the airlock's authority
-      # and fronts and agent-secrets (the three CI-result suites), and ci-report and spec-check (the
-      # fixture CI job's suite). It compiles each once, before any suite starts, so that no suite compiles one
-      # beside rows that read real clocks; each suite then links what it builds from this run's
-      # build cache. A go build of more than one main package links each and writes no binary.
+      # hold: the Dispatch server (the Dispatch suites and the count-filters driver), the NATS
+      # auth service (the broker credential tests), the secrets broker, the cluster token issuer,
+      # the airlock's authority and fronts and agent-secrets (the three CI-result suites), and
+      # ci-report and spec-check (the fixture CI job's suite). It compiles each once, before any
+      # suite starts, so that no suite compiles one beside rows that read real clocks; each suite
+      # then links what it builds from this run's build cache. A go build of more than one main
+      # package links each and writes no binary.
       - name: Build once the Go commands the suites below build
         run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
         working-directory: packages/envoy
-      # Link natsd and the listener once before the suites start. The four Envoy-stack suites, the
-      # newer-subject delivery suite, the role topics suite and the role takeover smoke start both
-      # binaries from the same directory.
-      # Without `LEGION_ENVOY_STACK_BIN`, each stack builds its own binaries, which takes longer
-      # and uses CPU beside rows that read real clocks (packages/envoy-client/test/envoy-stack.ts).
-      - name: Build natsd and the listener the Envoy stacks start
+      # Link the Envoy stack binaries once before the suites start. Each stack uses fixturebuckets
+      # to provision its own natsd before starting the listener. The four Envoy-stack suites, the
+      # newer-subject delivery suite, the role topics suite and the role takeover smoke start the
+      # binaries from the same directory. Without LEGION_ENVOY_STACK_BIN, each stack links its own
+      # binaries beside suites that read real clocks.
+      - name: Build the Envoy stack binaries
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
-        run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
+        run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
         working-directory: packages/envoy
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-session-stall
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
       # Runs the reached session-stall Bun suites and role takeover smoke through Bazel (each
       # no-sandbox target reads the warmed Go build cache and this job's Postgres service).
-      # LEGION_ENVOY_STACK_BIN (--test_env) names the directory the step "Build natsd and the
-      # listener the Envoy stacks start" linked the two into, so the four stall suites, the
-      # newer-subject delivery suite, the role topics suite and the smoke start them and build
-      # neither.
+      # LEGION_ENVOY_STACK_BIN (--test_env) names the directory the step "Build the Envoy stack
+      # binaries" linked natsd, fixturebuckets and the listener into, so the four stall suites, the
+      # newer-subject delivery suite, the role topics suite and the smoke build none of them.
       #
       # The four stall suites' guards (envoy-client's NATS stall, the session state rig's,
       # claude-envoy's and pi-envoy's) each follow one rule: six times the worst reading, under the
@@ -251,7 +250,6 @@ jobs:
           job: envoy-session-stall
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-session-stall
-          flags: --test_timeout=900 --test_env=LEGION_E2E_ENVOY_STACK --test_env=LEGION_E2E_DISPATCH_STACK --test_env=LEGION_ENVOY_STACK_BIN
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

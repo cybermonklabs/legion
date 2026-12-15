@@ -151,3 +151,83 @@ func TestAStaleAddressWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *test
 		t.Fatalf("claim %+v after the stale observation, want the held suspension ended", claim)
 	}
 }
+
+// profileStale is the runtime finding the claim's process at the one address that leaves it
+// working, the role profile it was launched on (runtime.Observation.AfterTurn), as the Sandbox
+// runtime's address record and the controller keeper's claim_launches row report a switch of
+// `role_profile`.
+func profileStale(h *harness) RuntimeObservation {
+	return RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.StaleAddress, At: h.clock.Now(),
+		AfterTurn: true, Detail: "LEGION_ROLE_PROFILE legacy, now rebuilt"}}
+}
+
+// A process whose role profile alone moved keeps the turn it is in: the observation, and every
+// later one while the turn runs, changes nothing, takes no task back and relaunches nothing, and
+// the end of that turn relaunches it once, in its recorded session, charged nothing, as any stale
+// address is (holdRepoint, afterTurn). Every other stale address is replaced mid-turn
+// (TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing).
+func TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
+	h.must(StreamTurnStart{Claim: testToken})
+	stale := h.locator()
+
+	h.must(profileStale(h))
+	h.must(profileStale(h))
+
+	h.wantState(StateWorking)
+	h.wantCalls("Resume", 0)
+	h.wantCalls("Suspend", 0)
+	if p := h.pending(); p.Interrupted || p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending while the turn runs = %+v, want the task the turn confirmed, untouched", p)
+	}
+
+	h.must(StreamTurnEnd{Claim: testToken})
+
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
+	resume := h.wantCalls("Resume", 1)[0]
+	if resume.Previous == nil || *resume.Previous != stale || resume.Spec.ResumeSessionFile != sessionFile || resume.Spec.Generation != 2 {
+		t.Fatalf("resumed %+v from %+v, want the recorded session after the stale incarnation, at generation 2", resume.Spec, resume.Previous)
+	}
+	h.relaunched()
+	h.wantState(StateReady)
+}
+
+// A process whose role profile alone moved and that runs no turn is relaunched at once, as every
+// stale address is: nothing is left to wait for.
+func TestAStaleRoleProfileOutsideATurnRelaunchesAtOnce(t *testing.T) {
+	for _, state := range []ClaimState{StateReady, StateIdle} {
+		t.Run(string(state), func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(state)
+
+			h.must(profileStale(h))
+
+			h.wantState(StateLaunching)
+			h.wantBudgets(Budgets{})
+			h.wantCalls("Resume", 1)
+		})
+	}
+}
+
+// A claim whose process goes while its relaunch waits for the turn drops the hold with that
+// process (letGo): nothing relaunches for a profile the next launch is handed anyway.
+func TestAStaleRoleProfileHeldForATurnIsDroppedWithItsProcess(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
+	h.must(StreamTurnStart{Claim: testToken})
+	h.must(profileStale(h))
+	if h.m.turnRepoint == nil {
+		t.Fatal("no relaunch is held for the turn")
+	}
+
+	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+
+	if h.m.turnRepoint != nil {
+		t.Errorf("the relaunch still waits for a turn of a process the claim no longer runs: %+v", *h.m.turnRepoint)
+	}
+	h.wantCalls("Resume", 0)
+}

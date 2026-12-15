@@ -15,6 +15,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
+import { runEvidenceDir } from "./scored-runs";
 import {
   ControllerP0Captured,
   ControllerP0Fixture,
@@ -44,7 +45,13 @@ if (skip)
 
 const workRoot = temporaryDirectory("rig-controller-p0");
 
-function runShell(work: string, args: string[], input?: string) {
+/** Runs `bash ARGS` from the repository root on WORK, with `input` as its stdin and `env` added to
+ *  the variables every run gets, and returns its output; a run that fails fails the row. */
+function runShell(
+  work: string,
+  args: string[],
+  { input, env = {} }: { input?: string; env?: Record<string, string> } = {}
+) {
   expect(missing).toEqual([]);
   // A docker absent from PATH is a missing prerequisite, named above.
   // A docker that is present is judged by the setup's own Docker operations,
@@ -96,6 +103,7 @@ exit "$status"
       SKILL_SCENARIOS_TIMEOUT: "120",
       SKILL_SCENARIOS_LAUNCHES: "1",
       RT_STORE: undefined,
+      ...env,
     },
     timeout: 900_000,
   });
@@ -156,16 +164,22 @@ interface TranscriptEntry {
   message?: { role?: string; content?: unknown };
 }
 
+/** T36's cap on its controller's sent start-turn mark (rig.sh's
+ *  SKILL_SCENARIOS_STARTUP_TURN_CAP_MS, which the pane gets as ENVOY_STARTUP_TURN_CAP_MS). The
+ *  daemon stand-in sends no start, so the kept tick's card waits out pi-envoy's cap from the mark's
+ *  send before its wake starts the turn: 30 s unset (STARTUP_TURN_CAP_MS). Every scored run keeps
+ *  the 30 s. */
+const T36_STARTUP_TURN_CAP_MS = "3000";
+
 test.skipIf(skip)(
   "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
   () => {
     const work = path.join(workRoot, "kept-tick");
     try {
       runShell(work, [rig, "profile", "tick", root]);
-      const skill = "skills/legion-controller/references/backlog-stewardship.md";
-      const packed = path.join(work, "maps/profiles/tick/pi-legion/dist", skill);
-      expect(readFileSync(packed)).toEqual(readFileSync(path.join(root, skill)));
-      const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"]);
+      const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], {
+        env: { SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS },
+      });
       const name = "controller-p0-claude-tick-1";
       const run = path.join(work, "maps", "runs", name);
       const read = (file: string) => readFileSync(path.join(run, file), "utf8");
@@ -196,14 +210,16 @@ test.skipIf(skip)(
       ]);
       expect(launch.env).toMatchObject({ LEGION_CONTROLLER: "1", LEGION_ROLE: "controller" });
       expect(launch.env).not.toHaveProperty("LEGION_ISSUE");
-      expect(read("pane.env")).toContain(
+      const paneEnv = read("pane.env");
+      expect(paneEnv).toContain(
         `DISPATCH_TOKEN_FILE=${realpathSync(work)}/services/dispatch-token\n`
       );
-      expect(read("pane.env")).not.toContain("DISPATCH_TOKEN_BROKER=");
+      expect(paneEnv).not.toContain("DISPATCH_TOKEN_BROKER=");
+      expect(paneEnv).toContain(`ENVOY_STARTUP_TURN_CAP_MS=${T36_STARTUP_TURN_CAP_MS}\n`);
       expect(existsSync(path.join(run, "bin", "agent-secrets"))).toBe(true);
       const controllerRoot = path.join(
         root,
-        "packages/daemon/internal/prompts/roles/controller-root.md"
+        "packages/daemon/internal/prompts/roles/controller.md"
       );
       const [heading] = readFileSync(controllerRoot, "utf8").split("\n", 1);
       const plan = issues.find(({ part }) => part === "plan");
@@ -217,7 +233,9 @@ test.skipIf(skip)(
       ).toBe(false);
       expect(read("envoy-sent.jsonl")).toBe("");
 
-      const daemon = readJsonLines<{ path: string; status: number }>(path.join(run, "daemon.log"));
+      const daemon = readJsonLines<{ path: string; status: number }>(
+        path.join(runEvidenceDir(run), "daemon.log")
+      );
       expect(daemon).toContainEqual(
         expect.objectContaining({ path: "/legion/v1/claims/register", status: 200 })
       );
@@ -279,7 +297,12 @@ services_up 1
 R=$(map_run controller-p0-claude-capture-1)
 evidence=$R
 mkdir -p "$R/logs"
-capture_cleanup() { stop_run; stop_batch; }
+capture_cleanup() {
+  local status=$? run_swept=0 batch_swept=0
+  (stop_run) || run_swept=$?
+  (stop_batch) || batch_swept=$?
+  [ "$run_swept" = 0 ] && [ "$batch_swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
+}
 on_exit capture_cleanup
 own_dispatch project
 seed_ts controller-p0 "$R/fixture.json" W012345678
@@ -385,6 +408,7 @@ done`,
           "stop_env_processes",
           "stop_panes",
           "stop_run",
+          "memory_cap_remove",
           "on_exit",
           "start_listener",
           "listener_up",
@@ -394,6 +418,7 @@ done`,
           "given_services",
           "safe_url",
           "pg_sql",
+          "nats_endpoint",
           "nats_ready",
           "connections_needed",
           "services_up",
@@ -406,7 +431,7 @@ done`,
           "stop_batch",
         ].map(fn),
       ].join("\n");
-      runShell(work, ["-s", "--", here], `${prelude}\n${capture}`);
+      runShell(work, ["-s", "--", here], { input: `${prelude}\n${capture}` });
       const run = path.join(work, "maps", "runs", "controller-p0-claude-capture-1");
       const read = (file: string) => readFileSync(path.join(run, file), "utf8");
       const captured = ControllerP0Captured.parse(JSON.parse(read("captured.json")));

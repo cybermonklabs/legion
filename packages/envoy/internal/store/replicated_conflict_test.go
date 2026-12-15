@@ -23,11 +23,12 @@ import (
 // give-up (bustest.AnsweredOnTheWallClock): a start on a cluster reads again a read a member left
 // unanswered while its group changed, at a read limit that must pass by itself. Both buckets are
 // made at the copies Open makes them at, and member 0 is made the leader of each, before Open
-// starts the watchers, so no first read of a watcher is sent across a move of a leader.
+// starts the watchers, so no first read of a watcher is sent across a move of a leader. The
+// connection is a fixture's (bustest.Fixture), so EnsureKeyValue creates the copied buckets.
 func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Cluster, *Registry) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	conn := bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection()
+	conn := bustest.Fixture(bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection())
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -47,11 +48,13 @@ func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Clus
 }
 
 // raceRoles has the next conditional write of reg's role claims lose a race to a write of its key
-// still being replicated (testnats.Cluster.RaceKeyValue).
+// still being replicated (testnats.Cluster.RaceKeyValue), through the legacy handle and its
+// jetstream twin alike (withTwin), since a role claim write given its caller's context goes
+// through the jetstream handle.
 func raceRoles(t *testing.T, cluster *testnats.Cluster, reg *Registry) *testnats.RacedKeyValue {
 	t.Helper()
 	race := cluster.RaceKeyValue(t, reg.roleKV.Legacy(), 1)
-	reg.roleKV = bus.NewKeyValue(race, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(race, reg.roleKV)
 	return race
 }
 
@@ -226,7 +229,7 @@ func TestTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite
 	// openReplicatedRegistry, and starts no watcher; its clock and timer clock are one fake that
 	// nothing moves (Registry.now, Registry.timers).
 	cluster := testnats.StartCluster(t, 3)
-	conn := bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection()
+	conn := bustest.Fixture(bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection())
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)

@@ -7,11 +7,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
 // PostgreSQL's text and jsonb cannot hold U+0000, nor its text a byte sequence that is not UTF-8,
@@ -49,10 +51,10 @@ func unstorableText(field, value string) *apiError {
 
 // unstorableJSON refuses the first string of the JSON value data opens with - a member name or a
 // value, in the order data writes them - that holds U+0000, naming it as the caller wrote it under
-// prefix (text.NulInJSON, the one walk of a value's strings, which reads every copy of a repeated
+// prefix (nuljson.NulInJSON, the one walk of a value's strings, which reads every copy of a repeated
 // member and stops where data stops being JSON, which the route's own decoder refuses).
 func unstorableJSON(prefix string, data []byte) *apiError {
-	place, value, found := text.NulInJSON(prefix, data)
+	place, value, found := nuljson.NulInJSON(prefix, data)
 	if !found {
 		return nil
 	}
@@ -64,7 +66,7 @@ func unstorableJSON(prefix string, data []byte) *apiError {
 func unstorableForm(values map[string][]string) *apiError {
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		for _, value := range values[name] {
-			if refusal := unstorableText(text.NulEscaped(name), value); refusal != nil {
+			if refusal := unstorableText(nuljson.NulEscaped(name), value); refusal != nil {
 				return refusal
 			}
 		}
@@ -75,15 +77,32 @@ func unstorableForm(values map[string][]string) *apiError {
 // patternWildcard is a ServeMux pattern's {name} or {name...}.
 var patternWildcard = regexp.MustCompile(`\{([^}.$]+)(?:\.\.\.)?\}`)
 
+// wildcardsByPattern holds wildcardNames's answer for each pattern it has read. Every server of a
+// process mounts the same patterns, and patternWildcard's match allocates its backtracking state
+// on every call, so a match for each route of each server would be nearly half of what building a
+// server allocates.
+var wildcardsByPattern sync.Map
+
+// wildcardNames names the path parameters of a ServeMux pattern, in order: patternWildcard's
+// names. Every caller of one pattern shares the slice it answers, so no caller writes to it.
+func wildcardNames(pattern string) []string {
+	if wildcards, read := wildcardsByPattern.Load(pattern); read {
+		return wildcards.([]string)
+	}
+	var wildcards []string
+	for _, match := range patternWildcard.FindAllStringSubmatch(pattern, -1) {
+		wildcards = append(wildcards, match[1])
+	}
+	stored, _ := wildcardsByPattern.LoadOrStore(pattern, wildcards)
+	return stored.([]string)
+}
+
 // refuseUnstorableParameters serves handler only when none of the request's path or query
 // parameters holds text unstorableText refuses: a parameter reaches a query as text, where
 // PostgreSQL refuses it on a read as on a write. pattern is the route's ServeMux pattern, whose
 // wildcards name the path parameters.
 func (s *server) refuseUnstorableParameters(pattern string, handler http.HandlerFunc) http.HandlerFunc {
-	var wildcards []string
-	for _, match := range patternWildcard.FindAllStringSubmatch(pattern, -1) {
-		wildcards = append(wildcards, match[1])
-	}
+	wildcards := wildcardNames(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if refusal := unstorableParameter(r, wildcards); refusal != nil {
 			s.writeHandlerError(w, r, refusal)
@@ -114,7 +133,7 @@ func unstorableQuery(raw string) *apiError {
 	}
 	query, _ := url.ParseQuery(raw)
 	for _, name := range slices.Sorted(maps.Keys(query)) {
-		field := "query parameter " + text.NulEscaped(name)
+		field := "query parameter " + nuljson.NulEscaped(name)
 		if refusal := unstorableText(field, name); refusal != nil {
 			return refusal
 		}

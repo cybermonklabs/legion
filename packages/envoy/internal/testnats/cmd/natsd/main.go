@@ -4,6 +4,10 @@
 // runtime, so neither script can run the NATS image. e2e-refill.sh also stops, kills and restarts
 // it under a running listener, and a restart reads back the JetStream store the directory holds.
 //
+// With -envoy-stream it provisions ENVOY_NOTIFICATIONS with one replica and no byte limit
+// after NATS accepts connections. Wait for "natsd: provisioned ENVOY_NOTIFICATIONS" before
+// starting a client that needs the stream. -envoy-stream cannot be used with -callout-keys.
+//
 // With -callout-keys <dir> it runs the configuration testnats.StartWithCallout runs instead, on
 // options of its own, so it keeps nats-server's short first PING as a deployed hub does: every
 // client but the auth service's own user is sent to the auth service (packages/envoy/scripts/
@@ -48,6 +52,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // readyPace is how often the wait for the server to accept connections asks again; it bounds
@@ -66,11 +71,13 @@ func main() {
 }
 
 // run parses args as nats-server parses its own command line (-a for the address, -p for the
-// client port, -store_dir for the JetStream store), -callout-keys and -claim-for, starts the server
-// with JetStream and its log on stdout, and returns once a signal has shut it down.
+// client port, -store_dir for the JetStream store), -callout-keys, -claim-for and -envoy-stream.
+// It starts the server with JetStream and its log on stdout, and returns once a signal has shut
+// it down.
 func run(args []string) error {
 	flags := flag.NewFlagSet("natsd", flag.ContinueOnError)
 	calloutDir := flags.String("callout-keys", "", "run behind an auth callout whose keys are in (or are made in) this directory")
+	envoyStream := flags.Bool("envoy-stream", false, "provision the Envoy notification stream before reporting it ready")
 	claimFor := flags.Int("claim-for", 0, "with no -a, claim the address for this process id (a script's own, which outlasts a restart) rather than for natsd's own; the claim is free once that process exits, and a later claim sweeps its file")
 	help := func() { flags.PrintDefaults() }
 	opts, err := natsserver.ConfigureOptions(flags, args, help, help, help)
@@ -80,6 +87,9 @@ func run(args []string) error {
 	if opts == nil {
 		// -v, -h or -help_tls: ConfigureOptions has printed what was asked for.
 		return nil
+	}
+	if *envoyStream && *calloutDir != "" {
+		return errors.New("-envoy-stream cannot be used with -callout-keys")
 	}
 	host, release, err := listenHost(opts.Host, *claimFor)
 	if err != nil {
@@ -115,6 +125,9 @@ func run(args []string) error {
 	// while the server is still starting (JetStream reading back its store, say) does the same.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	defer srv.WaitForShutdown()
+	defer srv.Shutdown()
 	go srv.Start()
 	ready := make(chan struct{})
 	go func() {
@@ -129,13 +142,20 @@ func run(args []string) error {
 	}()
 	select {
 	case <-ready:
+		if *envoyStream {
+			config, err := testnatsstream.Provision([]string{srv.ClientURL()}, testnatsstream.Settings{
+				Replicas: 1, Environment: testnats.SeedOnly(""),
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Printf("natsd: provisioned %s\n", config.Name)
+		}
 		<-signals
 	case <-signals:
 	case <-stopped:
 		return fmt.Errorf("the server on %s:%d shut down before it accepted a connection", opts.Host, opts.Port)
 	}
-	srv.Shutdown()
-	srv.WaitForShutdown()
 	return nil
 }
 

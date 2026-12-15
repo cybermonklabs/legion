@@ -833,7 +833,8 @@ type Issue struct {
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
-	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment, which no
+	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
+	// the issue's plan, which no
 	// phase names, so the phase alone does not say who works the issue. Absent at every other
 	// phase, whose role the phase names (phase.RoleFor).
 	StepRole string `json:"stepRole,omitempty"`
@@ -1095,9 +1096,10 @@ type Issue struct {
 	Assignments []AssignmentView `json:"assignments,omitempty"`
 	// PodHold is the standing hold of the issue's pod: why the idle rule keeps that pod running
 	// past the idle period, from when, until which pass, and what holds it (PodHoldView). It is
-	// the streak of store's pod_holds that no pass has ended, read in this state's own snapshot
-	// (store.StandingPodHoldsTx). Absent for an issue whose pod no hold stands on: a pod the rule
-	// has not held, one it released, and one whose streak a later pass ended. Absent from every
+	// the streak of store's pod_holds that no pass has ended, read in the response's snapshot
+	// (store.StandingPodHoldsTx for state, store.StandingPodHoldTx for a record). Absent for an
+	// issue whose pod no hold stands on: a pod the rule has not held, one it released, and one
+	// whose streak a later pass ended. Absent from every
 	// issue of the body the route serves a caller below podHoldContract (shapeIssue,
 	// withoutPodHold).
 	PodHold *PodHoldView `json:"podHold,omitempty"`
@@ -1498,6 +1500,14 @@ type ClaimView struct {
 	// cause word the launch chooses, and this key says which check refused it, from the first
 	// refused try on.
 	LeakCheckCause string `json:"leakCheckCause,omitempty"`
+	// LaunchProfile is the role profile the claim's latest launch ran, `legacy` or `rebuilt`, as
+	// the claim_launches row of the highest generation that holds one names it
+	// (supervise.Claim.LaunchProfile), and absent where that row names none, a launch of the
+	// release before the profile, or the claim has no launch recorded. It is the launch's, written
+	// when the launch was recorded, never inferred at the read, so a reader places a
+	// session on the role catalog it was started on, the root architect's and the controller's
+	// among them, whose runs no step record covers.
+	LaunchProfile string `json:"launchProfile,omitempty"`
 }
 
 // ClaimFailureView is the failure record a claim carries as a claim view shows it: Cause is the
@@ -1593,6 +1603,7 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		UpdateHead:        c.UpdateHead,
 		UpdateReasons:     c.UpdateReasons,
 		ProviderErrorRun:  c.ProviderErrorRun,
+		LaunchProfile:     c.LaunchProfile,
 		PendingTask:       PendingTaskViewOf(c.Pending),
 		// What the daemon last saw this claim's agent do, which the stall backstop and an
 		// operator read alike; nil for a claim whose agent has not stepped (StepViewOf).
@@ -1739,8 +1750,9 @@ func (v *StartWaitView) UnmarshalJSON(data []byte) error {
 // PhaseView is one phase worker's claim, the handoff of its current phase — the commit its
 // completion reported, the Dispatch handoff record it named — and the three counts the phase
 // carries: the passes it has made through its stretch of the workflow, which every backward move
-// counts one of, the review rounds, which only a review that requested changes counts, and the
-// counts of the moves back, by kind, that made those passes.
+// counts one of, the review rounds, which a review that requested changes counts, and so does
+// the fail of a step of the type review whose agent is not the owner, and the counts of the moves
+// back, by kind, that made those passes.
 type PhaseView struct {
 	Claim         ClaimView          `json:"claim"`
 	HandoffCommit string             `json:"handoffCommit,omitempty"`

@@ -32,16 +32,20 @@
  *   the subpath, because a value import of the package index carries every module of that
  *   package into the chunk that imports it; the types leave nothing in the build;
  * - from `../../api/types`, the type of an actor;
+ * - from its sibling `check-facts.ts`, the check state label and comparison reasons shared with
+ *   today's Verification tab;
  * - from `../project/board-model`, the issue statuses and `statusLabel` and `statusText`, the
  *   board's word for a status, which `ISSUE_STATUS_WORDS` and `issueStatusWord` say;
  * - from `../refs/actor`, `ASK_RESOLUTION_WORDS`, the words a closed question is drawn in, and
  *   `isViewer`, whether an actor is the signed-in person;
  * - from `../refs/post-marks`, `POST_MARK_WORDS`, the words a deleted post's line and an edited
  *   post's mark say on every surface;
+ * - from `../../components/scroller-labels`, `HANDOFF_DATA_TEXT_LABEL`, the accessible name of
+ *   the box a handoff's JSON text is drawn in;
  * - from `../issue/due-date-words`, `DUE_DATE_REFUSAL_WORDS`, the sentences a refused due date
  *   says on both issue pages, which `DUE_DATE_REFUSALS` takes in.
  *
- * The last four are the module's links to files today's pages use.
+ * The last five are the module's links to files shared across the application.
  *
  * Each table here is joined with the words of each open part of the page. A part keeps its new
  * words in its own file, `page-words-<letter>.ts`. `joinWords` from `./page-words-parts` makes
@@ -67,12 +71,18 @@ import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legio
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
+import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
+import {
+  NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  NOT_YET_DUE_LABEL,
+  NOT_YET_DUE_REASON,
+} from "./check-facts";
 import {
   freeze,
   HELP_LINES,
@@ -160,9 +170,9 @@ export const BLOCK_TYPE_NAMES = joinWords("BLOCK_TYPE_NAMES", {
  * gives no state: a comment is not in a state, so the page has no word to draw for one, and an
  * entry holding an empty table would invite a row to draw a blank badge.
  *
- * The ask's three states are the `state` choices of the `ask` block (`blocks.json`). The
- * check's seven are `checkState`'s (`tree-drafts.ts`), and the page
- * must tell all seven apart, so each keeps a word of its own.
+ * The ask's three states are the `state` choices of the `ask` block (`blocks.json`).
+ * The check's states are `checkStanding`'s (`statement-rules.ts`).
+ * The page must tell them apart, so each keeps a word of its own.
  *
  * A decision's states are spec R2's, "wherever a decision is drawn": `waiting_review` is an
  * agent's decision that waits for a person's review, `kept` one a person kept as it reads now -
@@ -177,10 +187,10 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
   ask: {
     answered: "Answered",
     open: "Open",
-    // How an ask was closed rather than answered, in the words of `ASK_RESOLUTION_WORDS`: that
-    // table repeats the words `askResolutionBadge` (`features/refs/actor.ts`) draws on the card,
-    // and the test `each way a question is closed has one word on its card and in the list`
-    // holds the two equal. An ask whose `state` is `resolved` stands in the state its resolution
+    // How an ask was closed rather than answered, in the words of `ASK_RESOLUTION_WORDS`: the
+    // table `askResolutionBadge` (`features/refs/actor.ts`) draws the card's badge from, and the
+    // test `each way a question is closed has one word on its card and in the list` holds the two
+    // equal. An ask whose `state` is `resolved` stands in the state its resolution
     // names, so a declined question reads "Declined" on its row and "Declined" on its card.
     // `resolved` is both the block state the schema declares and the kind of a plain
     // resolution, under the one word.
@@ -189,6 +199,7 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
   check: {
     failed: "Failed",
     "no-result": "No result",
+    "not-yet-due": NOT_YET_DUE_LABEL,
     /** The newest result that stands does not stand at the commit the server names for the
      *  check: it was recorded against another commit, or against an older wording of the
      *  check, so it no longer speaks for the work as it stands, whatever it found. The check's
@@ -204,15 +215,20 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
      *  that was retracted reads the same word for the same reason, and `STATE_WORDS` holds
      *  the two to it. */
     retracted: "Retracted",
-    /** There is a result, and Dispatch cannot tell whether a pass of the check stands - it
-     *  could not read the repository, or could not place the commit a pass was recorded at -
-     *  so the page will not say that it passed. The word says Dispatch cannot tell, which "No
-     *  result" does not: there is a result to tell about. */
+    /** Dispatch cannot tell whether a pass of the check stands, so the page will not say that
+     *  it passed. For a check read at its basis there is a result, and Dispatch could not read
+     *  the repository or could not place the commit a pass was recorded at. For a check that
+     *  reads the current deploy of its program (`statement-rules.ts`'s `liveStanding`), the
+     *  server says it cannot tell with or without a result: there is no deploy of the program,
+     *  no result since its deploy, a program the check leaves unnamed, a deploy at a commit that
+     *  does not hold the merge, or a read that failed. The word says Dispatch cannot tell, which
+     *  "No result" does not: either there is a result to tell about, or what a result is read
+     *  against is not known. */
     unmarked: "Cannot tell",
     /** The payload carries no answer over the check's results at all, which is a server that
      *  does not send `pass_stands` - an older build behind the same load balancer as this
      *  one. The page says what is true of it, which is that it could not read how this check
-     *  stands: it is nothing the check did, so none of the six words above may be drawn for
+     *  stands: it is nothing the check did, so none of the other words may be drawn for
      *  it, and a page that guessed would be stating a verdict nobody recorded. */
     unreadable: "Could not read",
   },
@@ -650,6 +666,8 @@ export const PROGRESS_NOUNS = joinWords("PROGRESS_NOUNS", {
 export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
+  no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  not_yet_due: NOT_YET_DUE_REASON,
   /** What Details says of a GitHub link whose issue or pull request Dispatch cannot read, since
    *  it holds no GitHub token for the link's repository, which today's pages say in the link's
    *  tooltip (`features/issue/GitHubLink.tsx`). It is that tooltip's sentence without
@@ -690,6 +708,8 @@ export const STATE_LINES = joinWords("STATE_LINES", {
  * and names no schema token.
  */
 export const ANSWER_LINES = joinWords("ANSWER_LINES", {
+  /** A view switch acknowledges its destination before mounting that view's body. */
+  loading_view: "Opening view…",
   /** What a copy control says once the command is on the clipboard, and when the browser
    *  refused it; the toolbar's says what to do instead. */
   copied: "Copied",
@@ -1159,13 +1179,6 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   save_blocked_by: "Save what it waits on",
   save_parent: "Save parent",
   save_route: "Save route",
-  /** The names a focused row's scrollers carry while each keeps its tab stop, so a reader on the
-   *  keyboard can reach it and scroll it sideways (decision 317): a code block, a drawn diagram,
-   *  a table, and content of any other kind. */
-  scrolls_code: "Code, scrolls sideways",
-  scrolls_content: "Content, scrolls sideways",
-  scrolls_diagram: "Diagram, scrolls sideways",
-  scrolls_table: "Table, scrolls sideways",
   /** Sends the change a reader wrote against a decision, named apart from the conversation's
    *  own Send so a page drawing both offers two controls a reader can tell apart (R7). */
   send_change: "Send change",
@@ -1184,6 +1197,12 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  them again (the old conversation's handoff card, R19). */
   show_fields: "Show fields",
   hide_fields: "Hide fields",
+  /** What a handoff's opened fields call the box a list or an object of the session's data is
+   *  drawn in, and the box of its JSON text past the levels drawn as lists, while each runs past
+   *  its 16 rem and scrolls, a Tab stop of its own. The second is `HANDOFF_DATA_TEXT_LABEL`, which
+   *  today's pages may hold, as they may not hold this list (`web/scripts/today-chunks.ts`). */
+  handoff_data: "Handoff data",
+  handoff_data_text: HANDOFF_DATA_TEXT_LABEL,
   /** What the claim says of the moment another agent may take an unresponsive holder's issue,
    *  which is its last heartbeat plus the grace the server refuses a take until (R11, row
    *  four). The moment itself follows this word, drawn as a date and a time and never as an
@@ -1275,6 +1294,7 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   answer: "answer",
   answered_at: "answered at",
   answered_by: "answered by",
+  branches: "branches",
   /** The CI run whose conclusion at the pull request's head is a check's result, read in place
    *  of one a role records. "CI" keeps its capitals: it is an initialism, not a word. */
   ci_check: "CI check",
@@ -1285,10 +1305,13 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   copied_from_document: "copied from document",
   /** The author of a decision, which the server writes from who wrote the block. */
   decided_by: "decided by",
+  docs: "documents",
   /** The question an agent's decision settles. An ask is drawn as a question (R34). */
   from_ask: "from question",
   /** Why the block cannot be answered as written; "invalid" names a verdict, not the reason. */
   invalid: "problem",
+  /** The workflow supplying the task, not the issue whose page the reader has open. */
+  issue: "source workflow",
   /** The person who kept the decision as it reads; the server writes it. */
   kept_by: "kept by",
   /** The sum of the words that person kept, which the server compares with the words now. */
@@ -1316,6 +1339,8 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   serves: "serves",
   /** The spec blocks a decision, or the answer of an ask, shaped. */
   shaped: "shaped",
+  size: "size",
+  skills: "skills",
   state: "state",
   /** The steps of Legion a plan task runs, in their order. */
   steps: "steps",
@@ -1359,6 +1384,7 @@ export const NODE_FACT_LABELS = joinWords("NODE_FACT_LABELS", {
    *  check draws no such fact. */
   ci_unproved: "why no result",
   commit: "commit",
+  compared_nothing: "why no comparison",
   excluded: "excluded",
   failed: "failed",
   /** Why a result counts for nothing: the server's own reason (`CheckResult.not_counted`), drawn
@@ -1428,14 +1454,14 @@ export const FILE_WORDS = joinWords("FILE_WORDS", {
  * The `data-glyph` token of each shape the page draws: one per node type, one per state of the
  * three types that have states, and one per kind of author. No two types share a token and no
  * two states of one type's surface share one, so a reader who tells shapes apart tells the
- * nodes apart; a state's token carries its type, which keeps the check's seven states distinct
+ * nodes apart; a state's token carries its type, which keeps the check's states distinct
  * from the ask's own as well, including the `retracted` both of them hold.
  *
- * The four ways an ask is closed carry four tokens drawing the one closed shape
- * (`NodeGlyph.tsx`): to a reader a declined, a retracted, a withdrawn and a plainly resolved
- * question are all shut, and the word beside the shape is what tells them apart. The tokens
- * stay distinct because a shape carries its own accessible name, and a declined ask's shape
- * may not announce itself as a resolved one.
+ * The five ways an ask is closed carry five tokens drawing the one closed shape
+ * (`NodeGlyph.tsx`): to a reader a declined, a retracted, a withdrawn, one its document's delete
+ * withdrew and a plainly resolved question are all shut, and the word beside the shape is what
+ * tells them apart. The tokens stay distinct because a shape carries its own accessible name, and
+ * a declined ask's shape may not announce itself as a resolved one.
  *
  * `authors` holds one token per kind of author (R9), drawn beside the author's name: the shape
  * says what kind of author made the node, and the name beside it says who.
@@ -1450,6 +1476,7 @@ export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
     ask: {
       answered: "ask-answered",
       declined: "ask-declined",
+      document_deleted: "ask-document-deleted",
       open: "ask-open",
       resolved: "ask-resolved",
       retracted: "ask-retracted",
@@ -1458,6 +1485,7 @@ export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
     check: {
       failed: "check-failed",
       "no-result": "check-no-result",
+      "not-yet-due": "check-not-yet-due",
       older: "check-older",
       passed: "check-passed",
       retracted: "check-retracted",

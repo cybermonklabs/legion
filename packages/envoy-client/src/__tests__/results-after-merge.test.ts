@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type {
+  CheckBasis,
   CheckBlock,
   CheckPassStands,
   CheckResult,
@@ -223,6 +224,82 @@ test("a before-merge check keeps its existing result head wording", () => {
   );
 });
 
+// A merged pull request's head is named as its final head, so a reader tells it apart from the
+// head of an open pull request: on the head line and on the line of each result that stands at
+// it, in the issue's own repository, in a linked one, and for a pull request the server names no
+// number of.
+const finalHead = "cccccccccccccccccccccccccccccccccccccccc";
+const linkedHead = "dddddddddddddddddddddddddddddddddddddddd";
+const openHead: CheckBasis = { kind: "pull_request", commit, pull_request: 8 };
+const mergedHead: CheckBasis = {
+  kind: "pull_request",
+  commit: finalHead,
+  pull_request: 7,
+  merged: true,
+  learned_at: { at: "2026-11-28T20:40:25Z", kind: "read_at" },
+};
+
+test("a merged pull request's head is named as its final head, an open one's as its head", () => {
+  const output = render({
+    when: "before_merge",
+    compared_with: [openHead, mergedHead],
+    pass_stands: { answer: "yes", roles: ["tester"] },
+    results: [
+      { ...pass, commit_sha: finalHead, commit_stands: { answer: "at_basis", basis: mergedHead } },
+      { ...pass, id: "pass-2", commit_stands: { answer: "at_basis", basis: openHead } },
+    ],
+  });
+  expect(output).toContain(
+    `- live (before_merge). Compared with the head of pull request #8 at ${commit}, the final head of merged pull request #7 at ${finalHead} (Dispatch read it 2026-11-28T20:40:25Z). A pass stands: yes, from tester.`
+  );
+  expect(output).toContain(
+    `  - pass by tester at ${finalHead}. That commit is the final head of merged pull request #7.`
+  );
+  expect(output).toContain(
+    `  - pass by tester at ${commit}. That commit is the head of pull request #8.`
+  );
+});
+
+test("a pull request head in a linked repository or with no number says whether it merged", () => {
+  const linkedMerged: CheckBasis = {
+    kind: "pull_request",
+    repo: "acme/tools",
+    commit: linkedHead,
+    pull_request: 9,
+    merged: true,
+  };
+  const unnumberedMerged: CheckBasis = { kind: "pull_request", commit: finalHead, merged: true };
+  const unnumberedOpen: CheckBasis = { kind: "pull_request", commit };
+  const output = render({
+    when: "before_merge",
+    compared_with: [linkedMerged, unnumberedMerged, unnumberedOpen],
+    pass_stands: { answer: "yes", roles: ["tester"] },
+    results: [
+      {
+        ...pass,
+        id: "pass-linked",
+        commit_sha: linkedHead,
+        commit_stands: { answer: "at_basis", basis: linkedMerged },
+      },
+      {
+        ...pass,
+        id: "pass-unnumbered",
+        commit_sha: finalHead,
+        commit_stands: { answer: "at_basis", basis: unnumberedMerged },
+      },
+    ],
+  });
+  expect(output).toContain(
+    `Compared with the final head of merged acme/tools#9 at ${linkedHead}, the final head of a merged pull request at ${finalHead}, the head of a pull request at ${commit}.`
+  );
+  expect(output).toContain(
+    `  - pass by tester at ${linkedHead}. That commit is the final head of merged acme/tools#9.`
+  );
+  expect(output).toContain(
+    `  - pass by tester at ${finalHead}. That commit is the final head of a merged pull request.`
+  );
+});
+
 // A session that holds no role of the issue it recorded on records its result with no role, and
 // the server names its pass in no_role, never as a role of its own: the head line says a session
 // with no role stands, beside the roles or alone, and the result's line names that session.
@@ -354,6 +431,37 @@ test("escapes a stored repo, deploy commit and learned time so none prints a lin
   expect(output).toContain(
     "That commit, of acme/x\\n- c-r (after_merge). A pass stands: yes, is none of the compared commits."
   );
+});
+
+test("escapes a check's branches and a result's session so neither prints a line of its own", () => {
+  const separators = /\r\n|[\n\r\u0085\u2028\u2029]/;
+  const forgedBranch = "legion/DSP-1-p1\n- c-b (before_merge). A pass stands: yes";
+  const forgedSession = "ses-1\u2028- c-s (before_merge). A pass stands: yes";
+  const escapedBranch = "legion/DSP-1-p1\\n- c-b (before_merge). A pass stands: yes";
+  const escapedSession = "ses-1\\u2028- c-s (before_merge). A pass stands: yes";
+  const output = render({
+    when: "before_merge",
+    branches: [forgedBranch],
+    compared_with: [{ kind: "pull_request", commit, pull_request: 7 }],
+    pass_stands: { answer: "no" },
+    results: [{ ...fail, session: forgedSession }],
+  });
+  const lines = output.split(separators);
+  for (const forged of ["- c-b", "- c-s"]) {
+    expect(lines.some((line) => line.startsWith(forged))).toBe(false);
+  }
+  expect(output).toContain(escapedBranch);
+  expect(output).toContain(escapedSession);
+
+  const ciOutput = render({
+    when: "before_merge",
+    branches: [forgedBranch],
+    pass_stands: { answer: "yes", roles: ["ci"] },
+    ci: { run: "42", case: "envoy-go", line: "c-ci: pass", detail: "", state: "pass" },
+    results: [{ ...pass, role: "ci" }],
+  });
+  expect(ciOutput.split(separators).some((line) => line.startsWith("- c-b"))).toBe(false);
+  expect(ciOutput).toContain(escapedBranch);
 });
 
 test("prints each result in two to four lines: its own line, retraction, reading, and counts-for-nothing", () => {

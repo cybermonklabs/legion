@@ -5,9 +5,9 @@ go_test(
     srcs = [
         "artifact_test.go",
         "bep_test.go",
-        "bundle_test.go",
         "main_test.go",
         "prefix_test.go",
+        "report_test.go",
     ],
     data = [
         # The captured artifacts (testdata/artifacts) and Bazel's captured outputs
@@ -18,6 +18,8 @@ go_test(
         ":bep",
         "//tools/bazelci/execlog",
         "//tools/internal/testcheckout",
+        "@com_github_klauspost_compress//zstd",
+        "@org_golang_google_protobuf//encoding/protowire",
     ],
 )
 
@@ -26,7 +28,6 @@ go_library(
     srcs = [
         "artifact.go",
         "bep.go",
-        "bundle.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/bep",
     visibility = ["//visibility:public"],

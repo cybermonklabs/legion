@@ -99,13 +99,15 @@ func TestGuardTakesOutWhatAPodSetsAndKeepsTheTestsInputs(t *testing.T) {
 	})
 	pod := map[string]string{
 		"LEGION_WORKSPACE": "/legion/workspaces/acme/widgets/widgets-42", "GIT_DIR": "/legion/repos/x/.git",
-		"GIT_CONFIG_COUNT": "1", "JJ_USER": "a role", "GH_TOKEN": "a pod's token", "GITHUB_TOKEN": "a pod's token",
+		"LEGION_GO_JOB_ARTIFACTS_EXTRA": "not-a-test-input",
+		"GIT_CONFIG_COUNT":              "1", "JJ_USER": "a role", "GH_TOKEN": "a pod's token", "GITHUB_TOKEN": "a pod's token",
 		"SSH_AUTH_SOCK":            "/run/agent.sock",
 		"OMP_SESSION_SQL_DSN_FILE": "/legion/secrets/session-dsn", "OMP_SESSION_STORAGE": "sql",
 		"OMP_SESSION_SQL_DSN": "postgres://legion@postgres.legion:5432/sessions",
 	}
 	inputs := map[string]string{
 		"LEGION_TEST_PG_DSN": "postgres://test", "LEGION_E2E_REPO": "acme/widgets", "GITHUB_ACTIONS": "true",
+		"LEGION_GO_JOB_ARTIFACTS":    "/scratch/out/artifacts",
 		"LEGION_KEPT_BY_THE_PACKAGE": "1",
 	}
 	for name, value := range pod {

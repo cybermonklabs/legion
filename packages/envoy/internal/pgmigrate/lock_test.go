@@ -366,7 +366,8 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 					if got := attempts.Load(); got != n {
 						t.Fatalf("%d attempts ran before pause %d, want %d", got, n, n)
 					}
-					fake.Set(due)
+					// Forward only: the attempt the pause wakes moves the fake on (driveRetry).
+					fake.Advance(due.Sub(fake.Now()))
 					at = due
 				}
 				err := testwait.Receive(t, "the retry to give up after its last attempt", done)
@@ -508,7 +509,8 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 				if i == len(row.step1Pauses)-1 {
 					due = due.Add(row.step1LateWake)
 				}
-				fake.Set(due)
+				// Forward only: the attempt the last pause wakes moves the fake on (driveRetry).
+				fake.Advance(due.Sub(fake.Now()))
 				at = due
 			}
 			if row.step1GivesUp {
@@ -691,8 +693,13 @@ func driveRetry(t *testing.T, fake *clocktest.Fake, done <-chan error) (pauses [
 			return armed, len(armed) > 0
 		})
 		if !returned {
-			pauses = append(pauses, armed[0].Sub(fake.Now()))
-			fake.Set(armed[0])
+			pause := armed[0].Sub(fake.Now())
+			pauses = append(pauses, pause)
+			// Advance, never Set: the pause's timer wakes the retry before the move ends, and the
+			// attempt it wakes can move the fake on (a diagnosis, a wait). Set ends its move at its
+			// target whatever moved the fake meanwhile, so it would move the fake back under the
+			// retry, which then charges and arms from moments that never come again.
+			fake.Advance(pause)
 		}
 	}
 	return pauses, err
@@ -1201,12 +1208,12 @@ func TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish(t *testing.T) {
 	config.TLSConfig, config.Fallbacks = nil, nil
 	tracer := &stallAtTheCleanup{forwarder: forwarder}
 	config.Tracer = tracer
-	dial := func(ctx context.Context) (*pgx.Conn, error) {
+	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
 		conn, err := pgx.ConnectConfig(ctx, config)
 		if err == nil {
 			tracer.arm()
 		}
-		return conn, err
+		return conn, nil, err
 	}
 
 	// The bound the cleanup must keep: diagnosisCleanupTimeout's one second and two more, written
@@ -2759,22 +2766,21 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 			secondDial := make(chan struct{}, 1)
 			stopped := make(chan struct{})
 			var dialCount atomic.Int32
-			dial := func(ctx context.Context) (*pgx.Conn, error) {
+			dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
 				if dialCount.Add(1) == 1 {
 					dialStarted <- struct{}{}
 					<-ctx.Done()
 					dialCancelled <- ctx.Err()
-					return nil, ctx.Err()
+					return nil, nil, ctx.Err()
 				}
 				select {
 				case secondDial <- struct{}{}:
 				default:
 				}
-				// End the cutting dial on the watch's stop, not its own deadline, so this test
-				// controls when that dial returns.
+				// End the cutting dial on the watch's stop, not its own deadline.
 				<-stopped
 				<-ctx.Done()
-				return nil, context.Canceled
+				return nil, nil, context.Canceled
 			}
 			w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true)
 			// stop ends the watch's context before it lets the cutting dial return, so the dial ends
@@ -2819,7 +2825,7 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 		preDStalled := make(chan struct{}, 1)
 		postDDone := make(chan struct{}, 1)
 		var dials atomic.Int32
-		dial := func(ctx context.Context) (*pgx.Conn, error) {
+		dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
 			cfg := config.Copy()
 			if dials.Add(1) == 1 {
 				cfg.Host, cfg.Port = forwarder.addr.IP.String(), uint16(forwarder.addr.Port)
@@ -2836,7 +2842,8 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 						}
 					},
 				}
-				return pgx.ConnectConfig(ctx, cfg)
+				conn, err := pgx.ConnectConfig(ctx, cfg)
+				return conn, nil, err
 			}
 			cfg.Host, cfg.Port, cfg.TLSConfig, cfg.Fallbacks = directHost, directPort, directTLS, directFallbacks
 			cfg.Tracer = &watchQueryTracer{
@@ -2849,7 +2856,8 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 					}
 				},
 			}
-			return pgx.ConnectConfig(ctx, cfg)
+			conn, err := pgx.ConnectConfig(ctx, cfg)
+			return conn, nil, err
 		}
 		start := time.Unix(0, 0).UTC()
 		fake := clocktest.New(start)
@@ -2940,7 +2948,10 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 			running.Load().cancel()
 		}
 	}}
-	dial := func(ctx context.Context) (*pgx.Conn, error) { return pgx.ConnectConfig(ctx, config) }
+	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
+		conn, err := pgx.ConnectConfig(ctx, config)
+		return conn, nil, err
+	}
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	deadline := start.Add(time.Second)

@@ -328,7 +328,7 @@ func TestALiveSubscriptionIsSentAnEventWhileTransactionsThatWriteNoEventAreOpen(
 }
 
 // TestAnEventsSubscriptionOnARelayStillOnAReplacedLogWaitsForItsReset: after the log is reset
-// (e2e/seed.ts deletes its rows and restarts its ids between browser scenarios) the relay keeps the
+// (e2e/reset.ts deletes its rows and restarts its ids between browser scenarios) the relay keeps the
 // old log's cursor until its reset check has run, on the next read a notification or a subscriber
 // wakes, so a
 // subscription can take its relay subscription in between, on a published cursor above the new

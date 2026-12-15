@@ -28,15 +28,16 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 	})
 	limit := conn.MaxPayload()
 	payload := make([]byte, limit+1)
+	msg := &nats.Msg{Subject: "testbus.too-large", Data: payload}
 	// Get nats.go's own refusal before the write holds its lock, then format that refusal
 	// under the hold.
-	refusal := conn.Publish("testbus.too-large", payload)
+	refusal := conn.PublishMsg(msg)
 	if !errors.Is(refusal, nats.ErrMaxPayload) {
 		t.Fatalf("oversized publish returned %v, want ErrMaxPayload", refusal)
 	}
 	hold.HoldStalledWrite(t, conn)
 	got := testnats.AnswersWithin(t, time.Second, "the oversized-envelope diagnostic", func() error {
-		return client.refused(refusal, len(payload))
+		return client.refused(refusal, msg)
 	})[0]
 	testnats.RequireLockHeld(t, conn)
 	want := fmt.Sprintf("%v: an envelope of %d bytes against the server's max payload of %d bytes", ErrTooLarge, len(payload), limit)

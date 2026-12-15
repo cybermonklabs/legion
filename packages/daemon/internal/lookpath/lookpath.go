@@ -2,7 +2,8 @@
 // start with: a pod's or a daemon child's, not this binary's own. It is exec.LookPath's search
 // alone, without exec.LookPath's refusal to run what it found (the daemon never execs the result
 // itself in the same step that resolved it) and without its own-process PATH default, since every
-// caller here already has the PATH it means to search. It also lists every executable of a name
+// caller here already has the PATH it means to search. It also finds the first compiled
+// executable of a name on a PATH's absolute entries (CompiledOn), lists every executable of a name
 // on a PATH outside one directory, a wrapper's own (Others), reads what kind of program a file is
 // (Kind), and resolves the executable an agent's entry runs after its exec, through the installed
 // OMP wrapper to omp.real (ResolveSessionAgent).
@@ -32,6 +33,24 @@ func On(searchPath, name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// CompiledOn returns the first compiled executable named name on an absolute PATH entry.
+func CompiledOn(searchPath, name string) string {
+	for _, dir := range filepath.SplitList(searchPath) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+		if _, compiled, err := Kind(path); err == nil && compiled {
+			return path
+		}
+	}
+	return ""
 }
 
 // Found is one executable that Others found: the index of its entry in the PATH string, the path to

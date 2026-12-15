@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -154,13 +155,13 @@ func stepRecordOf() record.StepRecord {
 	started := time.Date(2026, 11, 16, 22, 0, 0, 0, time.UTC)
 	ended := started.Add(time.Hour)
 	session, model, result, report := "ses-reviewer", "anthropic/claude-opus-5", "failed", "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
-	setModel := "anthropic/claude-opus-5-5"
+	setModel, profile := "anthropic/claude-opus-5-5", "rebuilt"
 	startCommit, endCommit := "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	returnedTo := 2
 	return record.StepRecord{ID: stepRecordID, Task: "default", Step: 4, Kind: "step", Role: "reviewer", Type: "review",
 		Agent: "legion-legion-legion-1-reviewer", Generation: 1, Session: &session, Model: &model, SetModel: &setModel,
-		Answers:   &[]record.ModelCalls{{Model: "anthropic/claude-opus-5-5", Calls: 41}, {Model: "anthropic/claude-opus-5", Calls: 3}},
-		StartedAt: &started, EndedAt: &ended, Result: &result, ReturnedTo: &returnedTo, Report: &report,
+		Answers: &[]record.ModelCalls{{Model: "anthropic/claude-opus-5-5", Calls: 41}, {Model: "anthropic/claude-opus-5", Calls: 3}},
+		Profile: &profile, StartedAt: &started, EndedAt: &ended, Result: &result, ReturnedTo: &returnedTo, Report: &report,
 		StartCommit: &startCommit, EndCommit: &endCommit}
 }
 
@@ -200,7 +201,7 @@ func (r *stepRecordRig) run() {
 	if err := r.runner.RunOnce(context.Background()); err != nil {
 		r.t.Fatalf("drain the outbox: %v", err)
 	}
-	r.clock.advance(2 * record.RetryBackoffMost)
+	r.clock.advance(2 * fault.BackoffMost)
 }
 
 // left is how many rows the issue has left.
@@ -360,12 +361,13 @@ func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 	rig.run()
 	started, ended := time.Date(2026, 11, 16, 22, 0, 0, 0, time.UTC), time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)
 	session, model, result, report := "ses-reviewer", "anthropic/claude-opus-5", "failed", "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
-	setModel := "anthropic/claude-opus-5-5"
+	setModel, profile := "anthropic/claude-opus-5-5", "rebuilt"
 	returnedTo := 2
 	want := []stepPut{{Issue: stepIssue, ID: stepRecordID, Write: dispatch.StepWrite{Task: "default", Step: 4, Kind: "step",
 		Role: "reviewer", Type: "review", Agent: "legion-legion-legion-1-reviewer", Generation: 1, Session: &session,
 		Model: &model, SetModel: &setModel,
 		Answers:   &[]dispatch.ModelCalls{{Model: "anthropic/claude-opus-5-5", Calls: 41}, {Model: "anthropic/claude-opus-5", Calls: 3}},
+		Profile:   &profile,
 		StartedAt: &started, EndedAt: &ended, Result: &result, ReturnedTo: &returnedTo, Report: &report}}}
 	if !reflect.DeepEqual(landed, want) {
 		t.Fatalf("once the route was served the stand-in took %+v, want %+v", landed, want)

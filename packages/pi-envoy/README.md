@@ -204,26 +204,14 @@ messages to a role it holds, and every followed topic, in stream order.
 No session receives from any other NATS subscription.
 The session answers each frame `received` as it decodes.
 It answers `done` after writing the card or turn to the session file (`message_end`).
-It also answers `done` when it deliberately skips or suppresses the frame.
+It also answers `done` when it deliberately skips the frame.
 It answers `nak` when the host leaves the frame unwritten and unsettled.
 After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
-Each frame is shown once unless the session skips or suppresses it.
+Each frame is shown once unless the session skips it.
 A `notifications.team.<name>` topic is stored and delivered like any other followed topic.
 `packages/envoy/docs/architecture.md`, "Runtime shape", states the listener's side for every host
 (its "Session consumers" item).
-
-A Legion controller's role-owned watched default-branch workflow topics receive completed runs
-of the configured events.
-Before claiming a delivery or sending a card, the extension acknowledges an explicit
-`conclusion: "success"` in a GitHub envelope's JSON object payload with `done` and persists the
-consumer's resume point.
-That run creates no inbox entry, card, model turn or deferred wake.
-Only a completed default-branch workflow subject bound to the controller's role qualifies;
-ordinary subscriptions, including a controller's non-role-bound subscriptions, still deliver
-successful runs.
-Every other conclusion and every missing, unreadable or non-object payload keeps ordinary
-delivery, even when its summary says "success".
 
 A message published while the session's NATS connection was down, or while the session was not
 running, waits in that consumer: nothing has to be fetched back. It is shown once when the
@@ -439,9 +427,9 @@ with no sentence. The session file records each answers message a request sends,
 text, structured items, the kind/id identities actually printed and the message it followed.
 Every later request of the session, in the same process or in one that resumed the session,
 carries each of them again right after that
-message, with the same bytes unless Stop withdrew an item it contains. Stop filters message
-items by Dispatch id, not by matching words in the rendered prompt. A request otherwise changes
-no byte that an earlier request sent, with two exceptions: a request made while a compaction
+message, with the same bytes unless Stop withdrew an item it contains or the targeted-message
+take rule below removes one. Both rules match Dispatch ids, not words in the rendered prompt.
+A request otherwise changes no byte that an earlier request sent, with two exceptions: a request made while a compaction
 runs (below), and a message the session file did not record, because the host moved to another
 session while the read waited or the write failed. The session's next request does not carry such
 a message again, and adds the list anew after its own
@@ -460,6 +448,28 @@ An affected legacy list without structured items uses the current fresh or cache
 An explicit omission at a cut is no such source.
 If neither source exists, the request omits only that unsafe list and still carries the current list, the omission notice or the failure line.
 The plugin logs this exceptional legacy path once per session and never refuses the model request for it.
+
+A person's targeted Dispatch message is in a request's lists only once the session's file proves the session took it.
+Dispatch marks such a message `targeted` in the list: a direct message, a Send, an Aside, a BTW, a person's command, a message on an issue aimed at the session or at a role it holds, and a broadcast delivered to it.
+The rule goes by the message's Dispatch id, never by its words, and reads only the session's own file; outside mixed-version recovery below it adds no wait or network call.
+The proof is a message the host wrote: a typed turn whose tag names the message, or a card whose details name it.
+A local shell-report card can be written while its final reply POST is pending, so its details identify new input but prove no take.
+The plugin writes a take entry (`envoy-dispatch-message-taken`) for a `pi.sendUserMessage` turn, a BTW whose answer Dispatch took, a command whose final reply Dispatch took without an outcome, and a `/` command the host ran that printed nothing, which posts no reply: the host's answer that it handled the command is the command's end.
+The entry holds the session's id and the Dispatch message's id; a text turn's entry also holds its message key so new input is recognized after resume.
+A command whose outcome reads `ran`, `refused` or `not_sent` is taken whatever the file holds; `not_known` is also what a command still running reads, so it needs the entry.
+A handled attempt, a claim or a frame received proves nothing: a message the host still holds, one whose frame has not reached the plugin, as at a start or a resume, and one an older release took on a path that left no proof, are all left out until the session takes them or they leave the 72 hours.
+A request also leaves out every targeted message it carries as its new input, after its last reply, so the first request after the session's reply to it adds a list that holds it.
+A `task` subagent reads its parent's file, and carries none of its parent's conversation.
+Each list rendered again for this keeps its header, its window and its cut: the items it still prints keep their bytes, and its left-out line counts the same items, so no item the character cap left out takes a removed item's place.
+An answers message sent before that prints such a message, as an older release could send, is rebuilt the same way, by the target the current read names where its own items name none; an affected legacy list without structured items follows the legacy path above.
+An item Dispatch marks no target for, every item of an older Dispatch among them, stays as read.
+When the session's file cannot be read, targeted messages need a posted final command outcome; every other item stays and the log says why once.
+With differently released extension copies loaded together, this copy recovers a trailing legacy list from the same session and Dispatch URL's raw memory or disk cache only if its complete re-render matches.
+A matching cache without targeted metadata keeps the legacy bytes.
+If no cache matches, this copy uses its ordinary ordered read under the read's deadline, then applies the take rule.
+That mixed-version recovery is the only extra network-read path; the log says whether cache recovery or the ordered read ran.
+Already interleaved host lists are identified at their recorded anchors and rebuilt once from their structured records; ordinary quoted lists remain conversation.
+Take-aware extension copies share a separate decision marker and publish safe decisions to older copies too, so neither handler order can restore an unfiltered list.
 
 A request adds an answers message after its last message when its read gives a list or the
 failure line and the request holds no answers message. Otherwise it adds one only when the read
@@ -630,25 +640,28 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and the eleven skills it ships: the eight every session with Dispatch
-reads, `agent-secrets`, `asd-ste100`, `dispatch`, `dispatch-first`, `dispatch-writing-specs`,
-`envoy`, `outside-message` and `plain-words`; `approval-review`, which only a session judging an
-approval request reads; and the reviewer's pair, `thermonuclear-code-quality` and
-`thermonuclear-deep-review`, which ships here so one copy of each rubric reaches both harnesses.
-All eleven are staged from the repository's `skills/` at `dist/skills`. The manifest declares
-`omp.skills: ["dist/skills"]` alongside `omp.extensions`:
+`dist/THIRD_PARTY_NOTICES`, and ten skills staged from the repository's `skills/` at `dist/skills`.
+`using-dispatch` explains the work record, `asking-well` covers questions for a person, and
+`dispatch-writing-specs` covers specs and plans.
+The injected `dispatch-first` routes sessions to those skills.
+`envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
+The reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, ships here so
+one copy of each rubric reaches both harnesses.
+The manifest declares `omp.skills: ["dist/skills"]` alongside `omp.extensions`:
 OMP's own plugin discovery only reads `skill://`-resolvable skills from `<plugin root>/skills` or
 from directories a manifest's `omp.skills` array names, and this package ships skills at
 `dist/skills` (not the plugin root itself), so the field is required for every session to see them
 at all. `extensions/envoy.ts` reads `dist/skills/dispatch-first/SKILL.md` at load (in a repository
 checkout, the same file under `skills/`) for the `dispatch-first` context it injects, so a package
 without it fails to load naming the file. The Legion skills and the task agents Legion's prompts
-dispatch ship in `@sjawhar/pi-legion`; a link from one of its skills into `dispatch` is written
-`skill://dispatch/...`, which resolves by name once both are installed.
+dispatch ship in `@sjawhar/pi-legion`.
+Links between plugins use names such as `skill://using-dispatch`, which resolve once both are installed.
 
-`scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack` and the one place
-that says which skills each ships: it builds this package's one entry, writes the notices,
-stages this package's partition into `dist/skills`, and takes group and other write from every
+`scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack` and says which
+skills each ships: a new skill of this package joins its list there, and a Legion skill joins a
+row of `packages/pi-shared/src/role-skills.json`. It builds this
+package's one entry, writes the notices, stages this package's partition into `dist/skills`,
+and takes group and other write from every
 path the pack ships (each `files` entry, the manifest and the root's README and licence files),
 so the tarball's modes do not depend on the packer's umask. The published manifest exposes
 `dist/envoy.js` for `omp.extensions` (only `omp.skills` ships as committed, since `dist/skills` is
@@ -666,7 +679,7 @@ point OMP at an extension file it does not contain.
 
 The extension registers no Dispatch tool. Agents reach Dispatch through the `dispatch` command in
 their shell: `dispatch --help` lists its commands, `dispatch <command> --help` each one's flags and
-an example, and the `dispatch` skill teaches when to use each. The package ships `bin/dispatch`, a
+an example, and the `using-dispatch` skill teaches when to use each. The package ships `bin/dispatch`, a
 shim that runs the bundled `dist/dispatch.js` (built from `@legion/envoy-client`'s
 `bin/dispatch.ts`) with `bun`. The manifest's `omp.bin` names that `bin/`, so an Oh My Pi that
 supports the field puts it on `PATH` under the plugin's installed path, which keeps working when a
@@ -762,8 +775,10 @@ session may omit `--issue`: `LEGION_ISSUE` names its issue, and a bare issue num
 against the GitHub repository of the working directory. `dispatch doc-read` and `dispatch read`
 also accept `--ref` with a `dispatch://` reference, including `dispatch://PROJECT/artifact/<slug>`.
 `dispatch search` needs only `--query`. `dispatch edit-ask`, `dispatch resolve-ask` and
-`dispatch answer` instead identify an existing ask with `--ask`, and `dispatch resolve-comment` a
-comment with `--comment`;
+`dispatch answer` instead identify an existing ask with `--ask`, and `dispatch resolve-comment`,
+`dispatch reopen-comment`, `dispatch accept-suggestion` and `dispatch reject-suggestion` a comment
+with `--comment`; `dispatch artifact-rename` names its document as a document write does, with
+`--issue` or `--project` plus `--artifact`, and the new name with `--name`;
 `dispatch follow` and `dispatch unfollow` each take one of the two, `--ask` for an ask or
 `--comment` for the comment thread that comment is in. No result carries a subscription topic:
 opening an ask, or replying to one with `dispatch comment --reply-to-ask`, makes the session a
@@ -778,7 +793,16 @@ the thread's document or of the issue's spec. After it, a reply that mentions th
 reaches it, and the session's next comment in the thread rejoins it, as does
 `dispatch follow --comment <id>`. The session that holds the issue's claim keeps getting every
 reply until it releases the claim (`dispatch claim --release`), and a session the issue is routed
-to keeps getting them while the route names it.
+to keeps getting them while the route names it. `dispatch followers --comment <id>` lists each
+session that followed the thread with `dispatch follow --comment` (`explicit`), wrote a comment in
+it (`writer`), or is credited by the thread's document (`document`) or, while the issue has no
+route and no session claimant, by the issue's spec (`spec`), each once, under the first of these
+that names it. It does not list a session whose leave stands (`dispatch unfollow --comment`, and
+nothing written in the thread since). The claim holder, the route holder and a session a reply
+mentions are reached by their own rules and are not listed, and on an issue a session claims, a
+session the thread's document alone credits is still listed as `document`, though a person's
+comment does not reach it.
+`dispatch followers --issue <KEY>` lists the sessions subscribed to an issue.
 Whole-issue or whole-document subscription is the model's own `envoy_subscribe` of the topic a
 write result names (`notifications.dispatch.issue.<PROJECT>.<KEY>.>` or
 `notifications.dispatch.document.<PROJECT>.<SLUG>.>`), which it names only when none of the
@@ -829,9 +853,10 @@ An upload that names no token is taken for now, unchecked, since older `dispatch
 A first upload of a name replaces no version, so it names no token.
 
 `dispatch handoff-write --issue <KEY> --phase <phase> --body-file <path>` records a Legion phase
-handoff on its issue as this session: the file's text, one JSON object, is stored exactly as
-written, and each write is the phase's next version. Keep the file outside the workspace (such as
-`$TMPDIR/<KEY>-<phase>.json`), since jj snapshots every file in it.
+handoff on its issue as this session: the file's text, one JSON object, is stored as written,
+with each CR LF and lone CR of its whitespace written as a line feed, which leaves its JSON value
+unchanged, and each write is the phase's next version. Keep the file outside the workspace (such
+as `$TMPDIR/<KEY>-<phase>.json`), since jj snapshots every file in it.
 `dispatch handoff-read --issue <KEY> --phase <phase>` prints one line naming the record's version,
 id, session and time, then the body exactly as stored; `--version <n>` reads an earlier version.
 
@@ -1060,7 +1085,7 @@ In `warn` mode the CLI posts an unmatched write after it records it in the sessi
   An owner of another pid namespace whose store is gone counts as gone itself.
   A session no live record names needs
   no marker: a terminal, CI, Claude Code, a pod without pi-envoy, a session with no Dispatch and
-  one with `askgate.enabled: false`.
+  one whose envoy.json does not turn AskGate on.
 - **The cause note.** When a `bash` call outside the literal form holds a `dispatch` word and a
   gated subcommand, and its result holds the CLI's refusal (or warn-mode warning) of a write with
   no marker, the gate appends an `AskGate note:` to that result. It names the first cause it found
@@ -1091,25 +1116,26 @@ pi-envoy still writes the record, and the gate mints nothing.
 So every gated write that does reach the CLI, one outside the literal form or a subagent's literal one, is refused where the session set `OMP_ASKGATE=block`.
 At the warn default, such a write posts with a warning and an `unmarked` entry.
 
-**Where the gate binds.** AskGate binds only in a session that has Dispatch, judged at load from
-the session's own envoy.json and the variables over it (`DISPATCH_URL` and the other Dispatch
-variables), with a checkout's `.envoy/envoy.json` able to turn it on and never off: a checkout that
-names its own server and token gives the session a Dispatch, and one that turns off the Dispatch of
-its own directory leaves the gate bound, since a later command can still pass that with
+**Where the gate binds.** AskGate binds only in a session whose switch is on (below) and that has
+Dispatch, judged at load from the session's own envoy.json and the variables over it
+(`DISPATCH_URL` and the other Dispatch variables). A checkout's `.envoy/envoy.json` can give the
+session a Dispatch, and so bind the gate, but cannot unbind it: a checkout that names its own
+server and token gives the session a Dispatch, and one that turns off the Dispatch of its own
+directory leaves the gate bound, since a later command can still pass that with
 `DISPATCH_URL`. A session or a pod with no Dispatch has no write to review, so it gets no gate, no
 record and no refusal. The test runs once, at load: a session that turns Dispatch on afterwards has
 no gate until it is started again.
 
-**The switch.** In a session with Dispatch, AskGate runs unless the session's own envoy.json turns
-it off. Write this top-level section beside `dispatch`:
+**The switch.** AskGate is off unless the session's own envoy.json turns it on, since each review
+sends the session's context to a model. Write this top-level section beside `dispatch`:
 
 ```json
-{ "askgate": { "enabled": false } }
+{ "askgate": { "enabled": true } }
 ```
 
-No section, or `enabled: true`, keeps it on. A checkout's `.envoy/envoy.json` cannot set it, and a
+No section, or `enabled: false`, keeps it off. A checkout's `.envoy/envoy.json` cannot set it, and a
 checkout's `dispatch.enabled: false` does not turn it off. A section that does not parse keeps
-AskGate on, and the start notice names the file.
+AskGate off, and the start notice names the file.
 
 **The modes.** A model's revise verdict and the CLI's marker checks have separate defaults. A revise
 verdict blocks by default: the write does not post. `OMP_ASKGATE=warn`, or a session whose latest
@@ -1252,8 +1278,8 @@ why. The note reaches a headless session too:
 | `unmarked` (warn mode) | the CLI found no marker it could consume for a gated write: none was minted for that argument vector (a write sent in another form, a failed URL lookup, a URL the gate could not resolve), the marker expired, or the write's arguments or file bytes differ from what the gate reviewed |
 
 Where the mode that applies is `block` (the verdict's for `abandoned` and `shutdown`, the checks'
-for `unreadable` and `unmarked`), those outcomes refuse the call instead. Only
-`askgate.enabled: false`, and a session with no Dispatch, are silent. Each outcome after a failure
+for `unreadable` and `unmarked`), those outcomes refuse the call instead. Only AskGate's switch
+off, and a session with no Dispatch, are silent. Each outcome after a failure
 runs the agent's own command as written: a gate that fails breaks no valid write.
 
 **The time limit.** `OMP_ASKGATE_TIMEOUT_MS` sets the review's time limit. The default is 90 s. The
@@ -1355,9 +1381,8 @@ Such a write was sent outside the form the gate reads, or is a literal one whose
   `ruleTextMissing`, `ruleAsksCut`, `ruleAsksPartial`, `decision`, `outcome`, `verdictMode`,
   `asksCarried`, `ruleLatencyMs`, `charterLatencyMs` and the plugin's version. **No ask text and
   no quote leaves the session**, so nothing a person wrote travels with the counts.
-- **Which project.** `OMP_ASKGATE_RECORD_PROJECT`, else `LEGION_PROJECT` (a Legion pod has no
-  envoy.json, so its environment is the only setting it can carry), else no record at all and no
-  Dispatch call.
+- **Which project.** `OMP_ASKGATE_RECORD_PROJECT`, else `LEGION_PROJECT` (the project the Legion
+  daemon sets in each pod's environment), else no record at all and no Dispatch call.
 
 - **When.**
   Once the call has been answered: the gate appends the call's `advisor-gate` entry,

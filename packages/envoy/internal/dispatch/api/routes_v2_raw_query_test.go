@@ -22,7 +22,7 @@ import (
 var rawQueryReaders = map[string]string{
 	"api.v2Decoder.readQuery": "the decoder: the one reader of a /api/v2 route's query, which every handler behind it reads " +
 		"through v2Query",
-	"api.requestSession": "its fallback: the session a request names, decoded on a route the decoder reads and read off the " +
+	"api.requestSessionSent": "its fallback: the session a request names, decoded on a route the decoder reads and read off the " +
 		"raw query only on a route it does not read (a /api/v1 route, a test hook, a row of the INFRA-979 tree)",
 	"api.writeRequestFields": "the idempotency fingerprint, which holds the query whole, so a repeat with another query is " +
 		"another request (R4 lets it read the query whole)",

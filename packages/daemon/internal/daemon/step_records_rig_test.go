@@ -10,8 +10,10 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -72,6 +74,9 @@ type stepRecordsRig struct {
 	// (overrides.streamWaitBegan) before it answered: what a test reads to tell a request that
 	// waited for its agent's stream from one that applied at once.
 	waited bool
+	// logTo, where a test sets it, is where each later boot writes the daemon's own log, in the
+	// text form liveProof.log writes, in place of the file liveDaemonLogEnv names.
+	logTo io.Writer
 	// logs is the daemon's JSON log across every boot of the rig, which usedReads and emptyReads
 	// read.
 	logs *syncBuffer
@@ -85,6 +90,9 @@ type stepRecordsRig struct {
 	// spawnHold is the hold holdSpawns arms, which each boot's fake runtime runs at the start of
 	// every Spawn (fake.Runtime.OnSpawn). It is nil while none is armed.
 	spawnHold atomic.Pointer[func(ctx context.Context) error]
+	// resumeHold is the hold holdResumes arms, which each boot's fake runtime runs at the start of
+	// every Resume (fake.Runtime.OnResume). It is nil while none is armed.
+	resumeHold atomic.Pointer[func(ctx context.Context) error]
 	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
@@ -92,6 +100,9 @@ type stepRecordsRig struct {
 	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where a hold it
 	// reaches lapses only at a timer, as an adoption held for a turn's report does at its grace.
 	clock supervise.Clock
+	// environ is the environment each boot's daemon reads (overrides.environ), nil for the test
+	// process's own.
+	environ []string
 	// tune, when set, changes the overrides each boot hands the daemon, after the rig's own: the
 	// seams a run of a rig built on this one holds the daemon at (doneByChecksOptions.tune). nil
 	// boots the daemon with the rig's overrides alone.
@@ -166,10 +177,19 @@ func newStepRecordsRig(t *testing.T, issues int) *stepRecordsRig {
 // default repository and issues issues, seeds the daemon's store of proof with each issue at
 // admitted, its gate approved, on an open pull request of its own GitHub reports clean, boots the
 // daemon at Dispatch and registers each tree's architect. The admission pass then starts planning,
-// the first step of each walk. The walk's steps act on the first issue until on moves them.
+// the first step of each walk. The walk's steps act on the first issue until on moves them. The
+// project names no setting of its own, and the daemon reads the test process's environment
+// (newStepRecordsRigOn).
 func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int) *stepRecordsRig {
 	t.Helper()
-	return newStepRecordsRigSeeded(t, proof, dispatch, issues, func(r *stepRecordsRig, created createdIssue, spec string) bool {
+	return newStepRecordsRigOn(t, proof, dispatch, issues, nil)
+}
+
+// newStepRecordsRigOn is newStepRecordsRigWith with environ the environment every boot's daemon
+// reads (nil for the test process's own).
+func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string) *stepRecordsRig {
+	t.Helper()
+	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, environ, func(r *stepRecordsRig, created createdIssue, spec string) bool {
 		r.seed(created.Rank, created.LastSeq, spec)
 		return true
 	})
@@ -181,6 +201,14 @@ func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispa
 // architect's claim a launch the boot relaunches (seedArchitect), whose architect the rig then
 // registers.
 func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, seed func(*stepRecordsRig, createdIssue, string) bool) *stepRecordsRig {
+	t.Helper()
+	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, nil, seed)
+}
+
+// newStepRecordsRigOnSeeded is newStepRecordsRigOn whose seed of each issue is seed, as
+// newStepRecordsRigSeeded calls it.
+func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string,
+	seed func(*stepRecordsRig, createdIssue, string) bool) *stepRecordsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
@@ -196,7 +224,7 @@ func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDis
 		t.Fatal(err)
 	}
 	r := &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{},
-		waits: make(chan claim.Token, 16)}
+		waits: make(chan claim.Token, 16), environ: environ}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -349,7 +377,14 @@ func (r *stepRecordsRig) boot() {
 		}
 		return nil
 	}
+	r.rt.OnResume = func(ctx context.Context) error {
+		if hold := r.resumeHold.Load(); hold != nil {
+			return (*hold)(ctx)
+		}
+		return nil
+	}
 	o := fakeRuntime(r.rt, r.built)
+	o.environ = r.environ
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	o.streamWaitBegan = func(token claim.Token) {
@@ -383,7 +418,11 @@ func (r *stepRecordsRig) boot() {
 	if r.tune != nil {
 		r.tune(&o)
 	}
-	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
+	own := r.log()
+	if r.logTo != nil {
+		own = slog.New(slog.NewTextHandler(r.logTo, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	logger := slog.New(slog.NewMultiHandler(own.Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
 
@@ -429,6 +468,32 @@ func (r *stepRecordsRig) holdSpawns() (release func()) {
 		}
 	}
 	r.spawnHold.Store(&hold)
+	r.t.Cleanup(release)
+	return release
+}
+
+// holdResumes is holdSpawns for each Resume of the fake runtime, the relaunch of a claim that
+// records its session, but for the first refused of them, which the runtime refuses at once with
+// an error of its own: a launch failure the claim is charged, whose next try is held.
+func (r *stepRecordsRig) holdResumes(refused int) (release func()) {
+	let := make(chan struct{})
+	release = sync.OnceFunc(func() {
+		r.resumeHold.Store(nil)
+		close(let)
+	})
+	var calls atomic.Int32
+	hold := func(ctx context.Context) error {
+		if int(calls.Add(1)) <= refused {
+			return errors.New("the runtime refused the start of the relaunch")
+		}
+		select {
+		case <-let:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	r.resumeHold.Store(&hold)
 	r.t.Cleanup(release)
 	return release
 }
@@ -484,13 +549,17 @@ func (r *stepRecordsRig) restartWith(between func()) {
 // reboot boots the stopped daemon again on the same store, the same Dispatch and the same ports.
 // Each pane outlives the daemon, as a tmux pane does: the new daemon re-observes each live claim
 // rather than launching it again, and each pane's shim connects to it with the boot token it has
-// held since its launch, its turn and its session as they were.
+// held since its launch, its turn and its session as they were. A pane whose process exited
+// (exit) and that no later launch brought up (attach) has no shim, so it connects nothing: the
+// new daemon launches its claim again, and relaunched comes up in that launch.
 func (r *stepRecordsRig) reboot() {
 	r.t.Helper()
 	rebindHeldPorts(r.t, &r.cfg)
 	r.boot()
 	for _, c := range r.claims {
-		c.reconnect()
+		if !c.exited.Load() {
+			c.reconnect()
+		}
 	}
 }
 
@@ -883,12 +952,20 @@ func (r *stepRecordsRig) writeHandoff(session, word string) (string, int) {
 	return r.writeHandoffOf(r.key, session, word)
 }
 
-// writeHandoffOf writes issue's handoff record of word under session, as `dispatch handoff-write`
-// does with the agent's bearer (agent), and answers its id and version.
+// writeHandoffOf writes issue's handoff record of word under session, its body the record's
+// schema, phase, issue and a summary naming session (writeHandoffBodyOf), and answers its id and
+// version.
 func (r *stepRecordsRig) writeHandoffOf(issue, session, word string) (string, int) {
+	r.t.Helper()
+	body := fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
+	return r.writeHandoffBodyOf(issue, session, word, body)
+}
+
+// writeHandoffBodyOf writes issue's handoff record of word under session with body, as
+// `dispatch handoff-write` does with the agent's bearer (agent), and answers its id and version.
+func (r *stepRecordsRig) writeHandoffBodyOf(issue, session, word, body string) (string, int) {
 	t := r.t
 	t.Helper()
-	body := fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
 	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/"+word, map[string]any{
 		"actor": map[string]string{"kind": "session", "id": session}, "body": body,
 	})
@@ -1119,6 +1196,8 @@ type stepRecordRead struct {
 	// Answers is each model that answered the record, with its calls. It is nil where the record
 	// does not know them, and empty for a step with no call.
 	Answers *[]stepAnswerRead `json:"answers"`
+	// Profile is the role profile the record names of its agent's launches, "" for none.
+	Profile string `json:"profile"`
 	// Rating and RatingReason are the rating a retro's record gives the plan and its reason, nil
 	// where the record holds none.
 	Rating       *int    `json:"rating"`
@@ -1233,8 +1312,10 @@ type stepClaimant struct {
 	bootToken string
 	prompts   chan shimwire.Prompt
 	mu        sync.Mutex
-	// model is the model the agent's answers name, `<provider>/<model>`: stepRecordsModel until
-	// its test gives the agent another.
+	// model is the model the agent's answers name, as Oh My Pi's message_end names it: the model
+	// its launch's spec named (runtime.SpawnSpec.Model: a role of the deployment's own model, or the
+	// model a role of the issue's plan names), and stepRecordsModel for a launch that named none,
+	// until its test gives the agent another.
 	model string
 	// sh is the shim's connection to the daemon now running, which a restart replaces.
 	sh *shim
@@ -1247,8 +1328,8 @@ type stepClaimant struct {
 	// oldest first.
 	alone      []string
 	aloneTurns aloneTurnQueue
-	// setModel is the launch's set model, which each read of its totals reports. It is
-	// stepRecordsModel at creation, and serve reads it under mu.
+	// setModel is the launch's model, or stepRecordsModel where the spec named none.
+	// serve reads it under mu.
 	setModel string
 	// counts, outsideForm and overflowed are the launch's calls, counted by the shim's rule
 	// (count). read numbers the reads answered and the final totals. mu guards all four, and
@@ -1260,6 +1341,12 @@ type stepClaimant struct {
 	// holdReads, while true, has serve answer no read of the totals. serve still reads every
 	// frame.
 	holdReads atomic.Bool
+	// harnessExits, once set, has serve answer reads of the totals as the shim does once its harness
+	// has exited (shim's totals.exit): it refuses each read (shimwire.ModelTotalsExited), and after
+	// the first refusal it sends the final totals once, the read number raised by 1. finalSent,
+	// under mu, says it has.
+	harnessExits atomic.Bool
+	finalSent    bool
 	// hold is armed by holdTheSocket and spent by the next get_state, whose answer starts the
 	// socket hold (holdSocket).
 	hold atomic.Bool
@@ -1269,6 +1356,9 @@ type stepClaimant struct {
 	// cut is the last connection the test closed itself (closeConn). A write that fails on it
 	// fails no test.
 	cut atomic.Pointer[shim]
+	// exited is whether the pane's process has exited (exit) with no launch's pane come up since
+	// (attach), which a restart reconnects nothing of (reboot).
+	exited atomic.Bool
 }
 
 // worker is role's claimant on the walk's issue (workerOf).
@@ -1292,8 +1382,12 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
-		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+	model := launch.Model
+	if model == "" {
+		model = stepRecordsModel
+	}
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: model,
+		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -1343,6 +1437,7 @@ func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	c.sh, c.bootToken, c.secret, c.open, c.inTurn = sh, launch.BootToken, secret, nil, false
 	c.counts, c.outsideForm, c.overflowed, c.read = nil, 0, false, 0
 	c.mu.Unlock()
+	c.exited.Store(false)
 	d := c.r.d
 	sh.serve(func() { c.serve(sh, d) })
 	c.ready(launch.Generation)
@@ -1412,6 +1507,22 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 				return
 			}
 		case shimwire.ModelTotals:
+			if c.harnessExits.Load() {
+				reply(shimwire.ModelTotalsResult{ID: f.ID, Error: shimwire.ModelTotalsExited})
+				c.mu.Lock()
+				send := !c.finalSent
+				c.finalSent = true
+				var final shimwire.ModelTotalsFinal
+				if send {
+					c.read++
+					final.Totals = c.totalsLocked()
+				}
+				c.mu.Unlock()
+				if send {
+					reply(final)
+				}
+				continue
+			}
 			if !c.holdReads.Load() {
 				reply(c.readTotals(f.ID))
 			}
@@ -1708,13 +1819,18 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	}
 }
 
-// answer is the agent's model (c.model, `<provider>/<model>`) answering, which Oh My Pi's
-// message_end names as message.provider and message.model. It counts the call first, as the shim
-// counts each frame before the daemon reads it.
+// answer is the agent's model answering, as Oh My Pi's message_end names it: c.model, the model its
+// launch's spec named, as message.provider and message.model. A model that names no provider, as a
+// role's `model` setting may (checker-model) and a role of the issue's plan may (prober-model), is
+// message.model alone, which the daemon records as it is (superviseEvent).
+// It counts the call first, as the shim counts each frame before the daemon reads it.
 func (c *stepClaimant) answer() {
 	t := c.r.t
 	t.Helper()
-	provider, model, _ := strings.Cut(c.model, "/")
+	provider, model, named := strings.Cut(c.model, "/")
+	if !named {
+		provider, model = "", c.model
+	}
 	frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "provider": provider, "model": model}})
 	if err != nil {
 		t.Fatal(err)
@@ -1740,7 +1856,7 @@ func (c *stepClaimant) endTurn() {
 	c.mu.Unlock()
 	c.send(shimwire.AgentEnd{})
 	for _, id := range ended {
-		c.send(shimwire.PromptResult{ID: id, AgentInvoked: true})
+		c.send(shimwire.PromptResult{ID: id, AgentInvoked: true, Status: "completed"})
 	}
 }
 
@@ -1843,7 +1959,8 @@ func (c *stepClaimant) totalsLocked() shimwire.Totals {
 // totals unasked, the read number raised by 1. The fake then answers the next probe of this claim
 // gone (fake.Runtime.ScriptProbeOf), and the connection closes, so the claim's machine probes and
 // relaunches the claim. It returns once the daemon has launched the claim at a higher generation,
-// which relaunched connects.
+// which relaunched connects. Until then the pane is exited, which a restart reconnects nothing
+// of (reboot).
 func (c *stepClaimant) exit(final bool) {
 	t := c.r.t
 	t.Helper()
@@ -1858,6 +1975,7 @@ func (c *stepClaimant) exit(final bool) {
 	rt := c.r.rt
 	rt.ScriptProbeOf(c.token, fake.ProbeResult{Kind: runtime.Gone})
 	c.closeConn()
+	c.exited.Store(true)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("the launch of %s past generation %d", c.token, before), func() bool {
 		return slices.ContainsFunc(rt.Calls(), func(call fake.Call) bool {
 			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == c.token && call.Spec.Generation > before
@@ -1935,10 +2053,13 @@ func countingHello(bootToken string) shimwire.Hello2 {
 }
 
 // stepRecordsGitHub is GitHub's REST API as the walk's daemon reads it: every repository with
-// default branch main, the pull request of each issue's branch at stepRecordsHead, clean until it
-// merges, whose list of state open leaves the merged ones out, the person of the reviews with
-// write access, and a GraphQL root that knows no pull request. Every other route is a 404, so
-// nothing reaches github.com.
+// default branch main, the pull request of each issue's branch at its head (stepRecordsHead where
+// the walk names none), clean until it merges, whose list of state open leaves the merged ones
+// out, the person of the reviews with write access, and a GraphQL root that knows no pull request.
+// Every other route is a 404, so nothing reaches github.com. Where the walk serves liveRepo as a
+// real bare repository (serveRepository), that repository's githubtest.GitRepo.Handler answers
+// first each call it serves (the repository's read, the read and create of a branch's ref, a merge
+// and a compare), so the daemon's branch rows write real refs; every other route answers as above.
 type stepRecordsGitHub struct {
 	// t is the walk's test, which a merge of a pull request the walk never opened fails (merged).
 	t   *testing.T
@@ -1946,20 +2067,26 @@ type stepRecordsGitHub struct {
 	mu  sync.Mutex
 	// pulls is each pull request opened, in the order they were opened.
 	pulls []stepRecordsPull
+	// repository is liveRepo as a real bare repository, nil where the walk serves none
+	// (serveRepository). It is read under mu.
+	repository *githubtest.GitRepo
 }
 
 // stepRecordsPull is one pull request of the walk: its number, the branch it is open on, whether
 // GitHub has merged it, whether GitHub closed it without a merge, its repository, liveRepo where
-// empty, the base it merges into, main where empty, and when GitHub last updated it,
-// stepRecordsPullUpdated where the walk names no time.
+// empty, the base it merges into, main where empty, when GitHub last updated it,
+// stepRecordsPullUpdated where the walk names no time, its head, stepRecordsHead where empty, and
+// the commit GitHub's merge of it left on its base, merge-<head> where empty.
 type stepRecordsPull struct {
-	number  int
-	branch  string
-	merged  bool
-	closed  bool
-	repo    string
-	base    string
-	updated time.Time
+	number   int
+	branch   string
+	merged   bool
+	closed   bool
+	repo     string
+	base     string
+	updated  time.Time
+	head     string
+	mergeSHA string
 }
 
 // stepRecordsPullUpdated is when GitHub last updated a pull request the walk opened with no time
@@ -1970,6 +2097,9 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	t.Helper()
 	g := &stepRecordsGitHub{t: t}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if repository := g.servedRepository(); repository != nil && repository.Handler(w, r) {
+			return
+		}
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo)
 		pull, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/pulls/"), "/reviews")
 		answer, known := "", false
@@ -2017,6 +2147,21 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	return g
 }
 
+// serveRepository makes repository, liveRepo as a real bare repository, answer first every call
+// its Handler serves (stepRecordsGitHub). The walk calls it before the daemon boots.
+func (g *stepRecordsGitHub) serveRepository(repository *githubtest.GitRepo) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.repository = repository
+}
+
+// servedRepository is the repository serveRepository set, nil where it set none.
+func (g *stepRecordsGitHub) servedRepository() *githubtest.GitRepo {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.repository
+}
+
 // open is the pull request number of branch, open at stepRecordsHead.
 func (g *stepRecordsGitHub) open(branch string, number int) {
 	g.openAt(branch, number, stepRecordsPullUpdated)
@@ -2041,6 +2186,16 @@ func (g *stepRecordsGitHub) openOnto(branch string, number int, base string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, base: base, updated: stepRecordsPullUpdated})
+}
+
+// mergedBefore is pull request number of liveRepo from branch, which GitHub merged onto base (main
+// where empty) at head before the walk began, its merge leaving mergeSHA on base: the list of open
+// pull requests leaves it out, and a read of it answers it merged at head.
+func (g *stepRecordsGitHub) mergedBefore(branch string, number int, base, head, mergeSHA string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, merged: true, base: base, updated: stepRecordsPullUpdated,
+		head: head, mergeSHA: mergeSHA})
 }
 
 // closedUnmerged is GitHub's close of pull request number with no merge: every read from now on
@@ -2126,9 +2281,9 @@ func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 	return pull.answer(), true
 }
 
-// answer is the pull request as GitHub's REST API answers it: open at stepRecordsHead and clean
-// until it merges, closed and merged from then on, and closed and not merged once GitHub closed it
-// without a merge.
+// answer is the pull request as GitHub's REST API answers it: open at its head on stepRecordsBase
+// and clean until it merges, closed and merged from then on, and closed and not merged once GitHub
+// closed it without a merge.
 func (p stepRecordsPull) answer() string {
 	state, merged, mergeable := "open", false, "clean"
 	switch {
@@ -2144,6 +2299,8 @@ func (p stepRecordsPull) answer() string {
 	if p.base != "" {
 		base = p.base
 	}
-	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
-		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, repo, base, repo, p.updated.UTC().Format(time.RFC3339))
+	head := cmp.Or(p.head, stepRecordsHead)
+	mergeSHA := cmp.Or(p.mergeSHA, "merge-"+head)
+	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
+		p.number, state, merged, mergeSHA, mergeable, p.branch, head, repo, base, stepRecordsBase, repo, p.updated.UTC().Format(time.RFC3339))
 }

@@ -169,6 +169,47 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	})
 }
 
+// TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode drives serveAtCut with its real
+// reporter in server mode. A misnamed member must refuse the whole handler answer, not panic.
+func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T) {
+	// Not parallel: it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.
+	saved := misnamedAbsentPanics
+	misnamedAbsentPanics = false
+	defer func() { misnamedAbsentPanics = saved }()
+
+	const (
+		route    = "GET /api/v1/issues/{key}"
+		present  = "the route as it stands now"
+		internal = `{"code":"INTERNAL","error":"internal server error"}` + "\n"
+	)
+	cut := asof.CutAt(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/ASOA-1", nil)
+	func() {
+		defer func() {
+			if panicked := recover(); panicked != nil {
+				t.Fatalf("server mode panicked: %v", panicked)
+			}
+		}()
+		serveAtCut(response, request, route, cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
+			leaveOut(r.Context(), "/route_status", "/title")
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("ETag", `"the present answer"`)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"route_status":"` + present + `","title":"Name the cut"}`))
+		})
+	}()
+	body := response.Body.String()
+	if response.Code != http.StatusInternalServerError || body != internal {
+		t.Errorf("the answer is %d %q, want 500 %q with none of the handler's body", response.Code, body, internal)
+	}
+	for _, header := range []string{contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader, "ETag"} {
+		if value := response.Header().Get(header); value != "" {
+			t.Errorf("the 500 carries %s %q, which describes the refused answer", header, value)
+		}
+	}
+}
+
 // TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed drives the writer of a past-time
 // answer as a server runs it, where misnamedAbsent logs and does not panic: the test replaces the
 // writer's report of a misnamed member (pastAnswer.misnamed) with one that records each problem.
@@ -286,8 +327,9 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 // trees under the cut fails each time and logs a warning; the read stores nothing and logs
 // nothing. A tree is keyed by its text alone, so the present read stores it.
 func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	t.Parallel()
+	logs, logger := serverLog()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASTR", "name": "Trees at a cut"}, "alice")
 	issue := asOfIssue(t, handler, map[string]any{"project": "ASTR", "title": "A thread read with its trees"})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A comment whose **tree** no read stored."}, "alice")
@@ -298,15 +340,16 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 		t.Fatalf("forget the stored trees: %v", err)
 	}
 
-	logs := captureLogs(t)
+	// The read at the cut's lines are read from here on, as the writes before it stored trees.
+	mark := logs.Len()
 	target := "/api/v1/issues/" + issue.Key + "/comments"
 	answer := treesRequest(t, handler, withAsOf(t, target, cut), true)
 	if _, drawn := valueAt(t, answer, "0.body_tree"); !drawn {
 		t.Fatalf("GET %s as of the cut with Dispatch-Trees draws no tree: %s", target, answer.Body.String())
 	}
 	served.detached.Wait()
-	if strings.Contains(logs.String(), "store display trees failed") {
-		t.Errorf("the read at the cut tried to store its display trees:\n%s", logs.String())
+	if logged := logs.String()[mark:]; strings.Contains(logged, "store display trees failed") {
+		t.Errorf("the read at the cut tried to store its display trees:\n%s", logged)
 	}
 }
 

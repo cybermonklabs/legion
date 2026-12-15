@@ -3,7 +3,10 @@ package pmdoc
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // blockChange is a change to a document's top-level blocks, of a kind the test tallies, with the
@@ -148,9 +151,10 @@ func blockChangesOf(t *testing.T, doc *Node, mint func() string) []blockChange {
 
 // spliceGuardOf names the guard of Layout.Splice that covers change, a change to old whose whole
 // rendering layout records, or "" where none does. It reads the documents themselves, not what
-// Splice reads of them: which blocks hold a footnote definition, the list markers of each whole
-// document (otherListMarkers over it as written), and the whole render of the new document, with
-// the blocks whose tables that render records as charging span cells.
+// Splice reads of them: the whole render of the old document, with the bytes each kept block
+// starts with, which blocks hold a footnote definition, the list markers of each whole document
+// (otherListMarkers over it as written), and the whole render of the new document, with the blocks
+// whose tables that render records as charging span cells.
 func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 	next := change.next
 	switch {
@@ -160,6 +164,22 @@ func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 		return "G2: fewer than two blocks"
 	case next.Children[0].Type == "hr":
 		return "G3: a rule first"
+	}
+	if oldMarkdown, _, _, err := RenderWithLayout(old); err == nil {
+		for index, from := range change.from {
+			if from < 0 || change.changed[index] || (index == 0) == (from == 0) {
+				continue
+			}
+			// A U+FEFF of the text that starts the kept block is written as the reference in the
+			// first place and as itself elsewhere.
+			mark := text.ByteOrderMark
+			if from == 0 {
+				mark = leadingMarkReference
+			}
+			if strings.HasPrefix(oldMarkdown[layout.start(from):], mark) {
+				return "G9: a kept block starting with a content U+FEFF moved to or from the first place"
+			}
+		}
 	}
 	holdsDefinition := func(block *Node) bool {
 		return len(collect(block, func(n *Node) bool { return n.Type == "footnote_definition" })) > 0

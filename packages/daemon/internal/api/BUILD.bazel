@@ -37,8 +37,13 @@ go_library(
         "contract_20261129180443_test-postgres-disk.go",
         "contract_20261129202346_status-writes-name-their-reading.go",
         "contract_20261130013039_reviewer-own-clone.go",
+        "contract_20261130060630_controller-notice-read.go",
+        "contract_20261130065724_architect-escalation.go",
+        "contract_20261130090804_stall-stopped.go",
         "contract_20261130093045_owner-acts-task.go",
+        "contract_20261130223940_tmux-pane-environment.go",
         "contract_20261130235917_verifying.go",
+        "contract_20261201103851_review-shared-workspace.go",
         "contract_20261201105125_retro-beside-merge.go",
         "contract_20261201150105_start-waits-for-pod.go",
         "contract_20261202015637_task-branch-adoption.go",
@@ -48,6 +53,7 @@ go_library(
         "contract_20261202213731_decisions-step-gone.go",
         "contract_20261202220541_slots-reading.go",
         "contract_20261203014205_guard-agent-kills.go",
+        "contract_20261203034101_deployment-role-steps.go",
         "contract_20261203053525_defect-calls.go",
         "contract_20261203053527_defect-request-of-a-person.go",
         "contract_20261203092931_start-wait-token.go",
@@ -55,19 +61,29 @@ go_library(
         "contract_20261204221307_pull-requests.go",
         "contract_20261205030037_gh-session-rest-budget.go",
         "contract_20261205113131_operator-claims-page.go",
+        "contract_20261205154217_plan-roles.go",
         "contract_20261205161145_production-checks.go",
+        "contract_20261205194654_role-profile.go",
+        "contract_20261205222410_repository-role.go",
+        "contract_20261205232616_launch-profile.go",
         "contract_20261206024004_workspace-merged-heads.go",
+        "contract_20261206033633_working-holder-times.go",
         "contract_20261206051627_launch-due-and-failure-hour.go",
         "contract_20261207043452_workspace-release-confirmation.go",
         "contract_20261207092854_plan-stored-file.go",
         "contract_20261207105549_completion-phase.go",
         "contract_20261207143754_reviewer-no-auto-maintenance.go",
         "contract_20261208050656_unread-merger-completion.go",
+        "contract_20261209115026_watched-workflows-alert-route.go",
         "contract_20261209150614_retired-merger-retries.go",
+        "contract_20261211120656_retired-activity.go",
+        "contract_20261211144214_retired-owed-bridge.go",
         "contracts.go",
         "controller.go",
+        "controller_notice.go",
         "credentials.go",
         "defects.go",
+        "escalation.go",
         "fact_apply.go",
         "freshsession.go",
         "gate_basis.go",
@@ -88,9 +104,11 @@ go_library(
         "recordfields.go",
         "release_names.go",
         "requests.go",
+        "retired_reports.go",
         "server.go",
         "settings.go",
         "shaping.go",
+        "stall_stopped.go",
         "state.go",
         "state_route.go",
         "stepworker.go",
@@ -112,6 +130,7 @@ go_library(
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
@@ -164,6 +183,7 @@ go_test(
         "awaiting_children_narrow_test.go",
         "backward_entry_test.go",
         "backward_moves_test.go",
+        "backward_return_to_test.go",
         "cause_times_test.go",
         "check_role_retry_test.go",
         "child_status_record_test.go",
@@ -189,6 +209,9 @@ go_test(
         "contract_20261125181104_repository-correction_test.go",
         "contract_20261125182642_agent-actions_test.go",
         "contract_20261127202231_claim-left_test.go",
+        "contract_20261130060630_controller-notice-read_test.go",
+        "contract_20261130065724_architect-escalation_test.go",
+        "contract_20261130090804_stall-stopped_test.go",
         "contract_20261130235917_verifying_test.go",
         "contract_20261201150105_start-waits-for-pod_test.go",
         "contract_20261202200044_branch-refused_test.go",
@@ -226,6 +249,7 @@ go_test(
         "handoff_merger_legacy_test.go",
         "handoff_merger_merging_test.go",
         "handoff_merger_retry_test.go",
+        "handoff_plan_role_verdict_test.go",
         "handoff_rating_test.go",
         "handoff_rename_test.go",
         "handoff_retro_beside_merge_test.go",
@@ -255,6 +279,7 @@ go_test(
         "nul_test.go",
         "observed_contract_test.go",
         "operator_claim_test.go",
+        "operator_deployment_role_test.go",
         "operator_experiment_test.go",
         "operator_test.go",
         "own_write_asker_test.go",
@@ -266,6 +291,7 @@ go_test(
         "phase_entries_test.go",
         "plan_agent_numbering_test.go",
         "plan_give_test.go",
+        "plan_models_source_test.go",
         "plan_route_codes_test.go",
         "plan_test.go",
         "plan_version_nobody_gave_test.go",
@@ -290,7 +316,9 @@ go_test(
         "request_shapes_test.go",
         "rerun_child_one_read_test.go",
         "resume_rule_test.go",
+        "retired_reports_test.go",
         "rig_plan_test.go",
+        "role_profile_test.go",
         "round_report_test.go",
         "route_decisions_test.go",
         "server_test.go",
@@ -300,6 +328,7 @@ go_test(
         "shaped_answers_test.go",
         "slots_reading_test.go",
         "spawn_pod_wait_test.go",
+        "stale_plugin_read_test.go",
         "stale_plugin_test.go",
         "stall_record_test.go",
         "state_blocked_test.go",
@@ -316,6 +345,7 @@ go_test(
         "storable_text_test.go",
         "tree_runs_test.go",
         "tree_test.go",
+        "turn_outcome_retired_test.go",
         "turn_outcome_test.go",
         "update_test.go",
         "updatestate_test.go",
@@ -358,7 +388,10 @@ go_test(
     embed = [":api"],
     # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
     # the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    tags = [
+        "external",
+        "x86_64",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/apifixture",
@@ -430,7 +463,7 @@ go_test_part(
     ],
     # Its two tests read the contract entries and fixture files and open no database, so it takes
     # none of api_test's tags, and a pass of it may be reused.
-    tags = [],
+    tags = ["x86_64"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
@@ -460,17 +493,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "waiting_line_contract_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 

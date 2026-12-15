@@ -33,6 +33,10 @@ var (
 	reasonMissingRefusal         = apicode.Refusal{Condition: apicode.ReasonMissing, Code: apicode.ReasonRequired}
 	// queryProjectMalformedRefusal is the refusal of a project filter whose value is no project key.
 	queryProjectMalformedRefusal = apicode.Refusal{Condition: apicode.QueryProjectMalformed, Code: apicode.InvalidProject}
+	// documentDeletedRefusal is the 410 ARTIFACT_DELETED of a read or a write of a document its
+	// delete marked, or of an upload under the name or the slug that document holds
+	// (artifactDeletedError), which every /api/v2 row that answers it declares.
+	documentDeletedRefusal = apicode.Refusal{Condition: apicode.DocumentDeleted, Code: apicode.ArtifactDeleted}
 )
 
 // envoyListenerRefusals are the refusals of a route that needs the Envoy listener's list of
@@ -97,6 +101,7 @@ var (
 	markdownRefusedRefusal       = apicode.Refusal{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown}
 	askBlockRefusedRefusal       = apicode.Refusal{Condition: apicode.AskBlockRefused, Code: apicode.InvalidAskBlock}
 	ciCheckRuleBrokenRefusal     = apicode.Refusal{Condition: apicode.CICheckRuleBroken, Code: apicode.InvalidCICheck}
+	checkBranchesInvalidRefusal  = apicode.Refusal{Condition: apicode.CheckBranchesInvalid, Code: apicode.InvalidCheckBranches}
 	documentPastSizeBoundRefusal = apicode.Refusal{Condition: apicode.DocumentPastSizeBound, Code: apicode.CapExceededTooLarge}
 	targetMissingRefusal         = apicode.Refusal{Condition: apicode.TargetMissing, Code: apicode.TargetNotFound}
 	quoteAmbiguousRefusal        = apicode.Refusal{Condition: apicode.QuoteAmbiguous, Code: apicode.TargetAmbiguous}
@@ -107,13 +112,15 @@ var (
 // markdownWriteRefusals are the refusals of markdown a write puts into a document whole or in
 // part, after more, the route's own: markdown that is no Proof document or names a block it may
 // not, an ask block that does not read or an open one it changes, a check block breaking a rule
-// of a check CI proves, and a document past its size bound. POST /api/v2/issues, which seeds its
+// of a check CI proves or naming branches git does not take, and a document past its size bound.
+// POST /api/v2/issues, which seeds its
 // spec straight into the store, the rebuild,
 // and the markdown round trips, which write no document, declare them through this helper
 // and not documentContentRefusals; the edit route declares its own, since it answers a markdown
 // refusal as INVALID_OP.
 func markdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more, markdownRefusedRefusal, askBlockRefusedRefusal, ciCheckRuleBrokenRefusal, documentPastSizeBoundRefusal)
+	return append(more, markdownRefusedRefusal, askBlockRefusedRefusal, ciCheckRuleBrokenRefusal, checkBranchesInvalidRefusal,
+		documentPastSizeBoundRefusal)
 }
 
 // documentContentRefusals are the refusals of markdown a write puts into a document through the
@@ -125,12 +132,12 @@ func documentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 // anchorRefusals are the refusals of the anchor a comment or an ask writes on a document
 // (resolveAnchor), after more, the route's own: a quote the document does not hold or holds in
-// several places, a mark_id it does not hold when the wait ends, and marks past the document's
-// size bound. The ambiguous quote's body
+// several places, a mark_id it does not hold when the wait ends, marks past the document's size
+// bound, and a document its delete marked (loadAnchorArtifact). The ambiguous quote's body
 // is anchorRefusalAnswers'.
 func anchorRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return documentRefusals(append(more, targetMissingRefusal, quoteAmbiguousRefusal, documentPastSizeBoundRefusal,
-		apicode.Refusal{Condition: apicode.AnchorMarkMissing, Code: apicode.AnchorMissing})...)
+		apicode.Refusal{Condition: apicode.AnchorMarkMissing, Code: apicode.AnchorMissing}, documentDeletedRefusal)...)
 }
 
 // anchorRefusalAnswers are the refusal bodies richer than {code, error} of a write that anchors

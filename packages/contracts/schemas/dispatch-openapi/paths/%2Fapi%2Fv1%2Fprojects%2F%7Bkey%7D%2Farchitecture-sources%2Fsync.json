@@ -36,10 +36,32 @@
         "content": {
           "application/json": {
             "schema": {
-              "items": {
-                "$ref": "#/components/schemas/ArchitectureSource"
-              },
-              "type": "array"
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/ArchitectureSource"
+                  },
+                  "type": "array"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "items": {
+                        "$ref": "#/components/schemas/ArchitectureSource"
+                      },
+                      "type": "array"
+                    },
+                    "write_recipients": {
+                      "$ref": "#/components/schemas/WriteRecipients"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                }
+              ]
             }
           }
         }

@@ -90,7 +90,7 @@ func assertCell(t *testing.T, name string, got Cell, n int, median, p90 *float64
 	assertOptional(t, name+".success_rate", got.SuccessRate, rate)
 }
 
-// TestOutcome is test_pipeline.py:69-73, with each conclusion's class (githubapp.Conclusion.Class):
+// TestOutcome is test_pipeline.py:69-73, with each conclusion's class (cievidence.Conclusion.Class):
 // a time-out, a startup failure, a run that waits for a person and a stale run are failures, and a
 // result that is neither a pass, a fail nor cancelled (skipped, neutral, still running) is not
 // counted.

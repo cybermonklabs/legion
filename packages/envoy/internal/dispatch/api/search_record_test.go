@@ -417,9 +417,10 @@ func embeddingSignals(entered chan<- struct{}) func(context.Context) ([][]float3
 	}
 }
 
-// renameMessages takes messages away from the search's statements, so the keyword statement, whose
-// message arm reads it (holdKeywordStatements), fails with SQLSTATE 42P01 on this test's own
-// database: a failure of the statement that is no bound and no cancel.
+// renameMessages takes messages away from the search's statements, so a keyword search of the
+// present fails with SQLSTATE 42P01 on this test's own database: its bm25 read names messages to
+// leave out deleted posts (searchBM25OwnerFilter), and its keyword statement's message arm names it
+// too. It is a failure of a statement that is no bound and no cancel.
 func renameMessages(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `alter table messages rename to messages_taken_away`); err != nil {
@@ -803,7 +804,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	longestStatus := slices.MaxFunc(model.IssueStatuses, func(a, b string) int { return len(a) - len(b) })
 	parameters := searchParameters{text: exact, projects: projects, numberProject: "NUMBERPROJ", status: longestStatus,
-		author: author, since: &from, until: &to, kinds: kinds, limit: searchMaxLimit}
+		author: author, since: &from, until: &to, kinds: kinds, limit: searchMaxLimit, viewer: everyProjectViewer}
 	// 50 results of the longest kind, each under a uuid id, with a long title and a long snippet.
 	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, searchMaxLimit), Total: searchMaxLimit, Limit: searchMaxLimit}
 	for index := range answered.Results {
@@ -818,15 +819,19 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// once, so the measure bounds every row: each step a search records, the embedding's with the
 	// longest fallback reason and its time, the longest shape, a vector set beside it, a route's
 	// status and the whole time.
-	for _, step := range []string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepStatement, searchStepKeywordFallback,
-		searchStepRarestWords, searchStepBroadenedStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
+	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepStatement, searchStepKeywordFallback,
+		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
+		if step == searchStepIndexes {
+			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
+			continue
+		}
 		if step == searchStepEmbed {
 			trace.start(step).endEmbedding(searchFallbackEmbedCancelled)
 			continue
 		}
 		trace.start(step).end(searchOutcomeTimedOut)
 	}
-	trace.noteShape(searchShapeKeywordDegraded + searchShapeBroadened)
+	trace.noteShape(searchShapeMeaningAsOfScoped)
 	trace.noteVectorSet(embed.BedrockModel)
 	trace.settle(context.Background(), answered, nil)
 	status503 := http.StatusServiceUnavailable
@@ -873,7 +878,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	long := threeByte(2 * contracts.SearchQueryMax)
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", agent)
-	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"})(context.Background(), long); err != nil {
+	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(context.Background(), long); err != nil {
 		t.Fatalf("the answerer's search of %d units: %v", itemblocks.Units16(long), err)
 	}
 	served.detached.Wait()
@@ -1047,7 +1052,7 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 		t.Errorf("the refused route search stored %d records, want none: %+v", len(routed), routed)
 	}
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
-	search := served.goingSearch(searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{Kind: "user", ID: "alice"})
+	search := served.goingSearch(searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))
 	for _, row := range []struct{ name, start, rest string }{
 		{"a byte that is not UTF-8", "heron", "\xe9"},
 		{"a U+0000", "egret", "\x00"},
@@ -1365,9 +1370,9 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 // embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read beside the
 // meaning statement (runHedgedMeaningSearch), and its record lists the same steps.
 func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testing.T) {
-	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
+	// Not parallel: its hedged row's keyword read must answer inside the 75 ms the 100 ms bound
+	// leaves it after the hedge, a bound of the wall clock that the tests beside it can make it miss.
 	const bound = 100 * time.Millisecond
-	endSearchStatementsAt(t, bound)
 	for _, server := range []struct {
 		name       string
 		hedgeAfter time.Duration
@@ -1383,10 +1388,12 @@ func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testin
 }
 
 // requireTheKeywordFallbackRecorded is TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback
-// on a server whose Deps.SearchHedgeAfter is hedgeAfter, zero for none, under bound.
+// on a server whose Deps.SearchHedgeAfter is hedgeAfter, zero for none, under bound
+// (endSearchStatementsAt).
 func requireTheKeywordFallbackRecorded(t *testing.T, bound, hedgeAfter time.Duration) {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, searchHedgeAfter: hedgeAfter})
+	endSearchStatementsAt(t, served, bound)
 	// This test reads the fallback's record, not whether the keyword read meets a deadline.
 	// Keep its allowance past the run while the held meaning statement still runs out at bound.
 	served.searchFallbackBudget = pastTheRun
@@ -1553,9 +1560,9 @@ func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 
 // A search's record lists each step that ran, in order, each with its time and outcome: a full
 // search's embedding is a step, and its time is the record's embed_us; a keyword-only search has
-// no embedding; a query the words as typed match nothing of is run again over its rarest words; a
-// search at a cut reads what it leaves out of its asks; and a query of no lexeme runs the key and
-// numnode reads alone, and nothing for display. In each, the steps take no more than total_us.
+// no embedding; a search at a cut reads what it leaves out of its asks; and a query of no lexeme
+// runs the key and numnode reads alone, and nothing for display. In each, the steps take no more
+// than total_us.
 func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
@@ -1573,8 +1580,6 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
 			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
-		{"a broadened search", "claude-envoy/1.4.0 (steps-broadened)", url.Values{"q": {"lighthouse zebraquill"}, "keywords_only": {"true"}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepRarestWords, searchStepBroadenedStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, asOfParameter: {cut.String()}},
 			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
 		{"a query of no lexeme", "Bun/1.3.0", url.Values{"q": {"the of"}},
@@ -1624,7 +1629,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 // waited (canceled, 499, the access log's status for it). A search that failed after runSearch
 // answered keeps in its record what runSearch answered, though its own answer, a 500, is no page.
 func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
-	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createInteractionIssue(t, handler, "STATUS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	requireRecord := func(t *testing.T, words, status string, httpStatus int) storedSearchRecord {
@@ -1725,7 +1730,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 
 	t.Run("a statement its bound ended", func(t *testing.T) {
 		const agent = "codex-envoy/1.4.0 (route-statement-bound)"
-		endSearchStatementsAt(t, 100*time.Millisecond)
+		endSearchStatementsAt(t, served, 100*time.Millisecond)
 		release := holdKeywordStatements(t, database)
 		before := time.Now()
 		ended := serveSearch(handler, searchAs(keywords("lighthouse tide"), "alice", agent))
@@ -1767,7 +1772,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 // SEARCH_TIMEOUT); and one whose statement fails (failed). The two whose statement ended or failed
 // answered no hits, and their records hold none.
 func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
-	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
+	t.Parallel()
 	answerer := &scriptedAnswerer{searches: map[string][]string{
 		"is the lighthouse lit?":    {"lighthouse"},
 		"is the lighthouse late?":   {"lighthouse late"},
@@ -1796,7 +1801,7 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 		ask(t, "is the lighthouse lit?", "lighthouse", "dispatch/1.4.0 (answerer-answered)", searchOutcomeOK)
 	})
 	t.Run("a statement its bound ended", func(t *testing.T) {
-		endSearchStatementsAt(t, 100*time.Millisecond)
+		endSearchStatementsAt(t, served, 100*time.Millisecond)
 		release := holdKeywordStatements(t, database)
 		defer release()
 		ask(t, "is the lighthouse late?", "lighthouse late", "pi-envoy/1.4.0 (answerer-statement-bound)", searchOutcomeTimedOut)

@@ -877,14 +877,15 @@ const PRECONDITION_REQUIRED: KeptRefusal = {
 /** A read of `comment-1`'s body as another session left it, under the ETag a read answers now. */
 const changedRead = { ...bodyRead("Gamma"), etag: '"9"' };
 
-// A rollback took the save up in the build before this one. That build keeps no request headers,
-// so its Retry sent the PUT with no If-Match, which a server of this build refused 400
-// PRECONDITION_REQUIRED, and it wrote the record again as it keeps one: the edit with no If-Match,
-// which the request keeps beside the edit instead (`rewrittenByTheBuildBefore`). Another session
-// has changed the comment's body since. A page of this build loaded over the tab reads that
-// refusal as no verdict on the save, which this build never sent so, and makes the save again at
-// once, in its editor, held to the ETag the edit was made against and carrying the ids its press
-// carried, both as the record kept them: never the newer ETag a read of the comment answers.
+// A rollback took the save up in the build before this one. That build's API client sends no
+// If-Match with any write, so that build's Retry sent the PUT with none, which a server of this
+// build refused 400 PRECONDITION_REQUIRED. That build wrote the record again as it keeps one: its
+// keep spreads the kept request, so the If-Match the request keeps beside the edit stays, and it
+// builds the edit again as `{base, carried, id}`, with no If-Match (`rewrittenByTheBuildBefore`).
+// Another session has changed the comment's body since. A page of this build loaded over the tab
+// reads that refusal as no verdict on the save, which this build never sent so, and makes the save
+// again at once, in its editor, held to the ETag the edit was made against and carrying the ids its
+// press carried, both as the record kept them: never the newer ETag a read of the comment answers.
 // Dispatch refuses it 409 PRECONDITION_FAILED, the edit waits beside the newer body, and the
 // record is kept again as the build before lists it, its ETag beside the edit still.
 test("a save the build before wrote again after Dispatch refused its Retry for want of If-Match is made again by a reload, held to the ETag its edit was made against", async () => {

@@ -72,7 +72,7 @@ func TestTheExchangeChecksEachPodTokenByTheClusterItNames(t *testing.T) {
 	})
 	t.Run("a read entry's token of the first issuer is taken and only reads", func(t *testing.T) {
 		answer := f.introspected(t, f.exchanged(t, exchangeForm(podTokenOfIssuer(t, f.cluster, f.clusterKey, readAccount, "pod-uid-read"), oauthwire.SubjectTokenTypeKubernetes, ""), key))
-		want := oauthwire.Introspection{Active: true, Scope: oauthwire.ScopeRead, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: oauthwire.ProjectScopeNone, ExpiresAt: answer.ExpiresAt}
+		want := oauthwire.Introspection{Active: true, Scope: oauthwire.ScopeRead, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: oauthwire.ProjectScopeNone, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 		if !reflect.DeepEqual(answer, want) {
 			t.Fatalf("Introspect = %+v, want %+v", answer, want)
 		}

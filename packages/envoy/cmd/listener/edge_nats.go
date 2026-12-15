@@ -43,19 +43,20 @@ import (
 // an authorization error), are waited out; a stream the server does not hold, a read that timed
 // out (edgeStreamRead, on the start's clock), or any other error ends the start at once, naming
 // the stream. A try that failed closed its client, which stops everything it ran. Its grant
-// creates and raises no bucket's stream either, so each bucket is found at its open
-// (bus.EnsureKeyValue), and a bucket the server lacks, or holds at fewer copies than
-// ENVOY_NATS_REPLICAS, ends the open naming the create or raise the server refused; no keeper
-// raises a bucket after. Either client runs the consumer naming mode cfg read
-// (bus.WithConsumerNames), which the session consumers' connection takes from it
-// (connectSessionDelivery). The client is named envoy-listener and this listener's instance. In a
-// test build that set publishAckWaitBuild, the client, on either branch, waits that build's wait
-// for each stored publish's acknowledgement (publishAckWaitOptions); in every other build it waits
-// the bus's own bound. Through natsStart.options it takes storeRequestWaitBuild's wait as its
-// request wait, its start's hang guard and its bucket reads' bound, except that in a build whose
-// route budget is above production, listenerRequestWaitOptions' scaled request wait comes later in
-// start.extra and wins for the request wait; every deployed build keeps the bus's 10 s, 36 s and
-// 10 s.
+// creates and raises no bucket's stream either, and no listener creates a bucket it copies.
+// A copied bucket the server lacks holds the start (awaitCopiedBuckets), except the known-session
+// bucket (optionalCopiedBucket). A bucket held at fewer copies than ENVOY_NATS_REPLICAS, and a
+// bucket the listener does not copy that the server lacks, end the open, naming the raise or the
+// create the server refused (bus.EnsureKeyValue); no keeper raises a bucket later. Either client
+// runs the consumer naming mode cfg read (bus.WithConsumerNames), which the session consumers'
+// connection takes from it (connectSessionDelivery). The client is named envoy-listener and this
+// listener's instance. In a test build that set publishAckWaitBuild, the client, on either branch,
+// waits that build's wait for each stored publish's acknowledgement (publishAckWaitOptions); in
+// every other build it waits the bus's own bound. Through natsStart.options it takes
+// storeRequestWaitBuild's wait as its request wait, its start's hang guard and its bucket reads'
+// bound, except that in a build whose route budget is above production,
+// listenerRequestWaitOptions' scaled request wait comes later in start.extra and wins for the
+// request wait; every deployed build keeps the bus's 10 s, 36 s and 10 s.
 func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
 	name := bus.WithName("envoy-listener " + instance)
 	if edge == nil {
@@ -72,7 +73,7 @@ const edgeStreamRead = 10 * time.Second
 
 // edgeStreamPresent reads the stream's info within timeout on c and answers nil when the server
 // holds it. A stream the server does not hold is refused naming it: an edge listener may not create
-// one (natsgrant.Edge), and a shared listener or Dispatch, whose grants may, creates it. A read that
+// one (natsgrant.Edge), and a shared listener creates it. A read that
 // failed otherwise is refused naming the stream and the connection's last error, which is the
 // server's refusal when the grant did not let the listener read the answer: a subscription to its
 // own inboxes refused names the inbox prefix there. Both errors are wrapped, so the start's wait
@@ -91,7 +92,7 @@ func edgeStreamPresent(client *bus.Client, c clock.Timeouts, timeout time.Durati
 	case err == nil:
 		return nil
 	case errors.Is(err, nats.ErrStreamNotFound):
-		return fmt.Errorf("edge mode: the server holds no %s stream, and an edge listener may not create it: a shared listener or Dispatch creates it", bus.Stream)
+		return fmt.Errorf("edge mode: the server holds no %s stream, and an edge listener may not create it: a shared listener creates it", bus.Stream)
 	}
 	if last := client.Connection().LastError(); last != nil {
 		return fmt.Errorf("edge mode: read the %s stream: %w (the connection's last error: %w)", bus.Stream, err, last)

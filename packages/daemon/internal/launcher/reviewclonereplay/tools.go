@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/launcher"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // tools are the image's compiled git and jj, as role-init takes them (launcher.CompiledOnPath).
@@ -46,11 +45,10 @@ func searchPath(first ...string) string {
 	return strings.Join(dirs, string(os.PathListSeparator))
 }
 
-// harnessEnv is the environment of the harness's own git and jj: PATH; a home of the scenario's,
-// with jj's configuration, state and cache homes under it and JJ_CONFIG naming the empty file
-// there, as a review provision's jj has (workspace's reviewJJEnv); no global or system git
-// configuration and so none of the image's; the file transport alone; and an identity of the
-// harness's.
+// harnessEnv is the environment of the harness's own git and jj: PATH, a scenario-owned home
+// with jj's configuration, state and cache directories, and an empty JJ_CONFIG file.
+// It reads no global or system Git configuration, allows only file transport, and supplies
+// the fixture's author and committer identity.
 func harnessEnv(path, home string) []string {
 	return []string{
 		"PATH=" + path, "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
@@ -67,12 +65,28 @@ func harnessEnv(path, home string) []string {
 // lacks from its promisor remote, so a read of a commit the clone lacks answers that it lacks it.
 func inspectEnv(env []string) []string { return append(slices.Clone(env), "GIT_NO_LAZY_FETCH=1") }
 
-// provisionEnv is what a review provision's git reads besides its runner's pins (workspace's
-// reviewProvisionEnv), which legion-v26.106.2's refresh fetch ran under too: no global or system
-// configuration, the pack window settings, the reviewer's own pairs, and the file transport alone.
-// It sets no GIT_NO_LAZY_FETCH, so that fetch fetches lazily what it lacks.
+// provisionEnv preserves the clone-era fixture's Git configuration independently of production:
+// no global or system configuration, the four pack limits, no fsmonitor, hooks or automatic
+// maintenance, and file transport alone. GIT_NO_LAZY_FETCH stays unset so the legacy refresh
+// fetch can fetch missing objects lazily.
 func provisionEnv() []string {
-	return append(workspace.ReviewGitEnv(slices.Concat(workspace.PackWindowConfig(), workspace.ReviewGitConfig())), "GIT_ALLOW_PROTOCOL=file")
+	pairs := [...][2]string{
+		{"core.packedGitWindowSize", "32m"},
+		{"core.packedGitLimit", "256m"},
+		{"pack.windowMemory", "64m"},
+		{"core.deltaBaseCacheLimit", "64m"},
+		{"core.fsmonitor", "false"},
+		{"core.hooksPath", "/dev/null"},
+		{"gc.auto", "0"},
+		{"maintenance.auto", "false"},
+	}
+	env := make([]string, 0, 4+2*len(pairs))
+	env = append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_COUNT="+strconv.Itoa(len(pairs)))
+	for i, pair := range pairs {
+		index := strconv.Itoa(i)
+		env = append(env, "GIT_CONFIG_KEY_"+index+"="+pair[0], "GIT_CONFIG_VALUE_"+index+"="+pair[1])
+	}
+	return append(env, "GIT_ALLOW_PROTOCOL=file")
 }
 
 // run runs argv in dir under env and answers its standard output, trimmed. A failure names the

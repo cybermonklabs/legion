@@ -92,16 +92,17 @@ type Runtime struct {
 	dispatchURL                    string
 	dispatch                       DispatchCredential
 	listenerBroker                 bool
+	controllerOnlyExchange         bool
 	natsURLs                       []string
 	tools                          Tools
 	pod                            Pod
 	// issueRoles are the runtime's issue roles: Legion's six (claim.Roles), then each role the
-	// deployment defines, sorted by name (issueRolesOf over Options.DeploymentApps).
-	// deploymentApps is that map, the App each role of the deployment acts as. Both are set once
-	// in configureProber and only read after, and no package variable holds either: two runtimes
-	// of one process keep their own.
+	// deployment defines, sorted by name (issueRolesOf over Options.RoleApps.Deployed). roleApps
+	// is Options.RoleApps, whose Deployed holds the App each role of the deployment acts as. Both
+	// are set once in configureProber and only read after, and no package variable holds either:
+	// two runtimes of one process keep their own.
 	issueRoles      []claim.Role
-	deploymentApps  appauth.DeploymentApps
+	roleApps        appauth.RoleApps
 	roleConfigFiles map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
@@ -145,9 +146,6 @@ type Runtime struct {
 	// that serves the test database keeps the cluster on, nil while the cluster stays in the
 	// testpg emptyDir.
 	testPostgresDisk *resource.Quantity
-	// controllerWatchedWorkflows is Options.ControllerWatchedWorkflows as the controller's address
-	// record holds it (watchedWorkflowsValue), computed once; no variable carries it.
-	controllerWatchedWorkflows string
 	// prepushRepositories is Options.PrepushRepositories as every launcher role's Secret holds it
 	// under PrepushRepositoriesKey (ghconfig.RenderPrepushRepositories), rendered once: a launch
 	// writes it and a refresh holds the Secret to it.
@@ -223,6 +221,11 @@ type Runtime struct {
 	cacheConfig       RepositoryCache
 	cacheRepositories func() []ghrepo.Repository
 	cacheDial         func(ctx context.Context, network, address string) (net.Conn, error)
+	// gitBaseURL and gitCA are Options.GitBaseURL and Options.GitCA, which an issue pod's
+	// workspace-init and a repository cache's pod are given (gitOriginEnvironment,
+	// withGitOriginCA); "" and nil add nothing to either pod.
+	gitBaseURL string
+	gitCA      []byte
 
 	// lifetime is the informers' context; a read no single caller waits for
 	// (readLauncherCredential) ends with it.
@@ -465,6 +468,14 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("ListenerBroker is set but AgentSecrets names no exchange audience: with no Envoy bearer a role reaches the listener only by trading its pod's exchange identity, which no pod carries without one")
 	case opts.ListenerBroker && slices.Contains(opts.LaunchSecrets, envoyTokenKey):
 		return refuse("ListenerBroker is set but LaunchSecrets names %s: a daemon that holds no Envoy bearer hands no launch one", envoyTokenKey)
+	case opts.ControllerOnlyExchange && (opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
+		return refuse("ControllerOnlyExchange is set but AgentSecrets names no exchange audience: the setting gives that audience's identity to the controller's pod alone and names none of its own")
+	case opts.ControllerOnlyExchange && opts.Dispatch.Broker:
+		return refuse("ControllerOnlyExchange is set beside Dispatch.Broker: under the broker every pod carries the exchange identity and every role trades it already")
+	case opts.ControllerOnlyExchange && opts.Dispatch.Bearer == "":
+		return refuse("ControllerOnlyExchange is set with no Dispatch.Bearer: under the setting every launch but the controller's carries the shared bearer")
+	case opts.ControllerOnlyExchange && opts.ListenerBroker:
+		return refuse("ControllerOnlyExchange is set beside ListenerBroker: with no Envoy bearer every role reaches the listener by trading its pod's exchange identity, which no issue pod carries under the setting")
 	case poolSet:
 		return refuse("scheduling node selector sets %s=%q: Legion's pods share the cluster's general nodes, and the retired Legion pool's label would set them apart on nodes of their own",
 			poolKey, pool)
@@ -515,9 +526,9 @@ func configureProber(opts Options) (*Runtime, error) {
 			return refuse("agent secrets: the exchange audience is the Workload Identity pool's, %q, which the metadata endpoint's token holds; the cluster projects one volume per audience", workloadPool)
 		}
 	}
-	issueRoles := issueRolesOf(opts.DeploymentApps)
+	issueRoles := issueRolesOf(opts.RoleApps.Deployed)
 	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
-		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
+		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker, opts.ControllerOnlyExchange)); err != nil {
 		return refuse("%v", err)
 	}
 	for _, name := range opts.ProvidersSecrets {
@@ -556,12 +567,12 @@ func configureProber(opts Options) (*Runtime, error) {
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
-		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
-		pod: opts.Pod, issueRoles: issueRoles, deploymentApps: opts.DeploymentApps,
+		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, controllerOnlyExchange: opts.ControllerOnlyExchange, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
+		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
-		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels), controllerWatchedWorkflows: watchedWorkflowsValue(opts.ControllerWatchedWorkflows),
+		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
@@ -577,7 +588,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
 		slotFences:  map[slotKey]*slotFence{},
-		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories,
+		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
 	if len(r.agent) == 0 {
@@ -669,6 +680,9 @@ func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 // (patientDynamic, patientKube).
 func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	r.dyn, r.kube, r.lifetime = patientDynamic{c.requests.dyn, r}, patientKube{c.requests.kube, r}, ctx
+	// Kill reports outlive a launcher connection, but not the runtime that received them.
+	// No launcher can connect before startup has set this lifetime and wait clock.
+	r.launchers.memoryKills.ctx, r.launchers.memoryKills.clock = ctx, r.clock
 	sandboxes := c.informers.dyn.Resource(sandboxGVR).Namespace(r.namespace)
 	pods := c.informers.kube.CoreV1().Pods(r.namespace)
 	services := c.informers.kube.CoreV1().Services(r.namespace)
@@ -1352,23 +1366,23 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // record.IssueWorkspaceCheck.Claim). The answer names the pod the claim records
 // (runtime.WorkspaceWork.PodUID).
 //
-// A shim built before the read cannot make it (runtime.ErrShimCannotReadWorkspace), and the
-// reviewer is the one role whose shim does not work in the issue workspace: its
-// LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation), which holds none of
-// the other roles' working copy or local commits. For a read through a claim that holds the
-// reviewer's role — the idle release's and a left pod's close in reviewing, whose phase worker it
-// is, and a pod round's through its process — and for a read whose shim cannot make it, the read
-// goes to another reader of the same pod (podWorkspaceWork), with the same mergedHeads. Every
-// other error of the claim's shim is the answer, and the caller asks again later.
+// A shim built before the read cannot make it (runtime.ErrShimCannotReadWorkspace), and that read
+// goes to another reader of the same pod (podWorkspaceWork), with the same mergedHeads. The
+// reviewer's shim works in the ordinary issue workspace as every other role's does, so a
+// known-current reviewer (PluginContract equal to this daemon's contract) answers by its own read.
+// An already-running reviewer generation from an earlier own-clone deployment can still hold
+// LEGION_WORKSPACE pointed at its retired private clone, where a clean reply would hide uncommitted
+// work in the ordinary issue workspace: for a legacy or unrecorded-contract reviewer whose shim
+// reports no work, the read goes to another reader of the same pod (podWorkspaceWork), with the
+// same mergedHeads, before clean is answered. A shim read that finds work is the answer, without
+// counts read across stores, and every other error of the claim's shim is the answer, and the
+// caller asks again later.
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	conn, held, err := r.runningClaimConn(ctx, issue, token)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
 	pod := held.Locator.Sandbox.PodUID
-	if held.Role == claim.RoleReviewer {
-		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
-	}
 	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
 	switch {
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
@@ -1377,7 +1391,10 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
 	work.PodUID = pod
-	return work, nil
+	if held.Role != claim.RoleReviewer || work.HoldsWork() || (r.contracts.Daemon > 0 && held.PluginContract == r.contracts.Daemon) {
+		return work, nil
+	}
+	return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
 }
 
 // podWorkspaceWork is WorkspaceWork's read of the issue workspace in pod, the pod that the claim
@@ -1389,7 +1406,7 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 //
 //   - the launcher of pod whose hello said it reads a workspace, with the ordinary scope
 //     (launcherRead);
-//   - where no shim refused yet, as in a read through the reviewer, the shim of each other claim
+//   - where no shim refused yet, as after a legacy reviewer's clean answer, the shim of each other claim
 //     of the issue whose process is recorded in pod and whose role is not the reviewer's
 //     (podRoleConns), among the issue's claims as the store holds them then (Store.IssueClaims),
 //     in the order of the claims' tokens. A shim that reads, or whose read fails
@@ -1400,7 +1417,7 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 //   - noLauncherRead's answer for a pod with no launcher that reads a workspace, given the pod's
 //     silent launchers, shims and the claims whose shim podRoleConns could not ask: a
 //     *runtime.NoWorkspaceReaderError where it knows the pod has no reader, or an ordinary error
-//     where the runtime cannot tell yet. So a read through the reviewer, where no shim refused, is
+//     where the runtime cannot tell yet. So a read after a legacy reviewer's clean answer, where no shim refused, is
 //     no proof of a pod with no reader while another claim's process in pod has a shim the runtime
 //     cannot ask, for example one that has not connected again yet.
 //

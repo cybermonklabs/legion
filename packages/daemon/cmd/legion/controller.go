@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -12,10 +13,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/programfile"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
@@ -27,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -42,19 +46,6 @@ import (
 // and the session finds that file through the variable with "_FILE" appended, as every pane finds
 // a secret file.
 const controllerSecretVariable = "LEGION_CONTROLLER_SECRET"
-
-// controllerPersonTradeVar is the TypeScript broker client's setting that turns its person trade
-// off (PERSON_TRADE_VAR, packages/cipher-client/src/signins.ts), which controllerEnvironment sets
-// to "off" under every configuration. That client trades the controller's own Dispatch credential
-// under `dispatch_token_broker`, and its Envoy credential wherever no bearer names one, and on a
-// machine where the operator ran `agent-secrets login` it would trade that person's sign-in, which
-// the controller finds under the operator's HOME, the HOME it keeps: the controller would write
-// Dispatch and speak on Envoy in its operator's name. agent-secrets neither reads this variable
-// nor strips it (its name lies outside the AGENT_SECRETS_ prefix that the exec form drops from
-// its child: sessionIdentityVars and buildChildEnv, packages/envoy/cmd/cipher/main.go), so
-// the controller's own agent-secrets reads are signed exactly as they are without it, and a
-// `dispatch` command it runs under `agent-secrets NAME --` keeps the setting.
-const controllerPersonTradeVar = "PERSON_SIGNIN_TRADE"
 
 // stdinIsTerminal says whether this process's stdin is a terminal; a test replaces it.
 var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
@@ -234,7 +225,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// turns Dispatch off saying so when it can trade none (dispatch-config.ts, dispatchTarget).
 	// The same HOME holds the operator's `agent-secrets login` sign-in, which the client would
 	// trade for the controller's own Dispatch and Envoy credentials, so the set also carries
-	// PERSON_SIGNIN_TRADE=off under every configuration (controllerPersonTradeVar).
+	// PERSON_SIGNIN_TRADE=off under every configuration (runtime.PersonTradeVariable).
 	// The one difference between the probed and the launched
 	// environment is GH_CONFIG_DIR, which names
 	// the default owner's directory only once the credential fetch after the mint has named that
@@ -279,7 +270,11 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		return 0, err
 	}
 
-	if _, err := runtime.WriteSecretFile(stateDir, token, controllerSecretVariable, answer.Secret); err != nil {
+	// The zero Modes at every write this command makes: it keeps a state directory of its own,
+	// which under a pane user must not be the daemon's (docs/deployment.md), and the controller
+	// it starts runs as the operator who ran it. No file written here is a pane's to read, so
+	// each keeps the owner-only mode it has always had.
+	if _, err := runtime.WriteSecretFile(stateDir, token, controllerSecretVariable, answer.Secret, paneuser.Modes{}); err != nil {
 		return 0, fmt.Errorf("write the controller secret: %w", err)
 	}
 	stopGitHubRefresh, defaultOwner, reach, err := controllerStartGitHubCredential(ctx, cfg.DaemonURL, answer.Secret, stateDir, stderr)
@@ -294,8 +289,19 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err != nil {
 		return 0, fmt.Errorf("snapshot controller role prompts: %w", err)
 	}
-	controllerPrompts, err := composer.ControllerPromptPaths(false)
+	// The repository role file is read as the daemon read it (prompts.ParseRepositoryRole): its
+	// mode decides which of Legion's controller text the controller keeps, and its text comes after
+	// that. Its repository's skills go where the controller's Oh My Pi finds a repository's skills
+	// (writeRepositorySkills).
+	repositoryRole, err := prompts.ParseRepositoryRole(answer.RepositoryRole)
 	if err != nil {
+		return 0, fmt.Errorf("read the controller's repository role file the daemon answered: %w", err)
+	}
+	controllerPrompts, err := daemon.ControllerPromptPaths(composer, false, repositoryRole.Mode)
+	if err != nil {
+		return 0, err
+	}
+	if err := writeRepositorySkills(controllerDir, answer.RepositorySkills); err != nil {
 		return 0, err
 	}
 	executable, err := os.Executable()
@@ -304,7 +310,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	}
 	// The controller inherits the operator's PATH (controllerEnvironment), so Install reads its
 	// first git there to decide whether the launcher directory holds a git wrapper.
-	if err := workerbin.Install(stateDir, executable, os.Getenv("PATH")); err != nil {
+	if err := workerbin.Install(stateDir, executable, os.Getenv("PATH"), paneuser.Modes{}); err != nil {
 		return 0, err
 	}
 	instructionsFile := ""
@@ -314,8 +320,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		}
 	}
 	// The design-gate steps the daemon gates, then the owner accounts the controller's GitHub App
-	// is installed on, is the controller's addressing, the line its take comment reads before it
-	// promises anyone a design approval (skill://legion-controller). The owners are the ones the
+	// is installed on, is the controller's addressing. The owners are the ones the
 	// daemon has just answered with the controller's gh bundle (controllerStartGitHubCredential,
 	// controllerReach): the accounts it read the review App installed on, less any whose
 	// directory the bundle does not hold, and none where the daemon has no GitHub App to act as.
@@ -326,19 +331,15 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// holds its directories (daemon.RepositoriesClause). It is the sentence
 	// a daemon that launches its own controller writes from its own read of the installations
 	// (daemon.RepositoriesSentence), so the one controller prompt quotes one sentence.
-	// The project's watched workflows follow, when it names any, in the line the daemon tells its
-	// own controller (daemon.WatchedWorkflowsFragment), from the secret's answer: the system prompt
-	// is what a turn an Envoy card starts still reads after a compaction. The list this process
-	// starts with is the one its prompt names; a list changed since reaches the controller at its
-	// next start.
+	// The repository role file the daemon answered (api.ControllerSecretResponse.RepositoryRole)
+	// selects the controller composition by its mode, as it does for a daemon launch.
+	// An answer without it, including an older daemon's, adds none.
 	// The start message travels as LEGION_CONTROLLER_START_MESSAGE (controllerEnvironment) and the
 	// command line ends with the word daemon.ControllerStartCommand, whose doc says why.
 	addressing := daemon.DesignGateFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
-	if len(answer.WatchedWorkflows) > 0 {
-		addressing += " " + daemon.WatchedWorkflowsFragment(answer.WatchedWorkflows)
-	}
 	prompt, err := runtime.ComposePrompt(runtime.PromptParts{
 		RolePromptPaths:            controllerPrompts,
+		RepositoryRole:             repositoryRole.Text,
 		Addressing:                 addressing,
 		DeploymentInstructionsPath: instructionsFile,
 	})
@@ -351,7 +352,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// capability revokes the old), and a file both runs shared would be removed by the earlier
 	// run's exit, maybe before the later run's Oh My Pi had read it, which would then start with
 	// the path as its prompt and say nothing.
-	promptFile, err := runtime.WriteSystemPrompt(stateDir, token+"-"+rand.Text(), prompt)
+	promptFile, err := runtime.WriteSystemPrompt(stateDir, token+"-"+rand.Text(), prompt, paneuser.Modes{})
 	if err != nil {
 		return 0, err
 	}
@@ -387,7 +388,8 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 // environment: the controller marker and role, the daemon, project and state directory, the Envoy,
 // GitHub and Dispatch settings every pane carries, PI_SHELL_PREFIX, which keeps this state
 // directory's bin (the legion launcher, the gh wrapper and, where Install writes one, the git
-// wrapper) first in the agent's bash tool as on every pane, and
+// wrapper) first in the agent's bash tool as on every pane,
+// LEGION_ROLE_PROFILE=rebuilt, the launch metadata every launch carries, and
 // LEGION_CONTROLLER_START_MESSAGE, which the pi-legion extension's daemon.ControllerStartCommand,
 // the word on Oh My Pi's command line, sends as the session's first turn
 // (daemon.ControllerStartMessage). LEGION_GH_OWNERS_DIR names
@@ -405,7 +407,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 // resolves first — the controller would write Dispatch as the operator, which is the whole of
 // what this setting exists to stop. Set, no bearer of any source is read, and a machine that can
 // trade nothing turns Dispatch off saying so rather than falling back to a person's token. Under
-// every configuration PERSON_SIGNIN_TRADE=off (controllerPersonTradeVar) keeps every credential
+// every configuration PERSON_SIGNIN_TRADE=off (runtime.PersonTradeVariable) keeps every credential
 // the TypeScript client trades for the controller on this machine's identity and off the sign-in
 // the operator made, which the controller finds under the HOME it keeps. Later
 // pairs replace any inherited value of the same name.
@@ -414,6 +416,7 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 	env := [][2]string{
 		{"LEGION_CONTROLLER", "1"},
 		{"LEGION_ROLE", "controller"},
+		{runtime.RoleProfileVariable, runtime.RebuiltRoleProfile},
 		{"LEGION_DAEMON_URL", cfg.DaemonURL},
 		{"LEGION_PROJECT", cfg.Project},
 		{"LEGION_STATE_DIR", stateDir},
@@ -430,7 +433,7 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 		{"LEGION_GH_OWNERS_DIR", controllerGHDir(stateDir)},
 		{"LEGION_GH_PATH", gh},
 		{"LEGION_CONTROLLER_START_MESSAGE", daemon.ControllerStartMessage},
-		{controllerPersonTradeVar, "off"},
+		{runtime.PersonTradeVariable, runtime.PersonTradeOff},
 	}
 	if cfg.DispatchURL != "" {
 		env = append(env, [2]string{"DISPATCH_URL", cfg.DispatchURL})
@@ -452,12 +455,13 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 
 // controllerRealGH is the real gh the controller's `legion gh` runs, its LEGION_GH_PATH: the
 // operator's own LEGION_GH_PATH when set, which a start from inside a Legion pane inherits from
-// that pane, and otherwise the first gh on the operator's PATH that is not this state directory's
-// own wrapper (workerbin.LauncherDir), which would run itself, and that is no script
-// (daemon.RefuseScriptGH): a gh wrapper of the operator's machine there would answer in place of
-// the review App's token. Either is an executable file; a LEGION_GH_PATH that is relative, absent
-// or not executable, a script first on PATH, and no gh at all, are refused before the daemon is
-// asked for anything, since the mint that follows replaces the running controller's capability.
+// that pane, and otherwise the first gh on the operator's PATH past this state directory's own
+// wrapper directory (daemon.ToolPastLauncher, the rule the daemon's own boot resolves its gh,
+// git and jj by): the wrapper there would run itself, and a gh wrapper of the operator's machine
+// would answer in place of the review App's token. Either is an executable file; a
+// LEGION_GH_PATH that is relative, absent or not executable, a script first on PATH, and no gh
+// at all, are refused before the daemon is asked for anything, since the mint that follows
+// replaces the running controller's capability.
 func controllerRealGH(stateDir string) (string, error) {
 	if gh := os.Getenv("LEGION_GH_PATH"); gh != "" {
 		if !filepath.IsAbs(gh) {
@@ -472,20 +476,14 @@ func controllerRealGH(stateDir string) (string, error) {
 		}
 		return gh, nil
 	}
-	wrapper := workerbin.LauncherDir(stateDir)
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		if !filepath.IsAbs(dir) || filepath.Clean(dir) == wrapper {
-			continue
-		}
-		gh := filepath.Join(dir, "gh")
-		if info, err := os.Stat(gh); err == nil && executableFile(info) {
-			if err := daemon.RefuseScriptGH(gh); err != nil {
-				return "", err
-			}
-			return gh, nil
-		}
+	gh, err := daemon.ToolPastLauncher(os.Getenv("PATH"), stateDir, "gh")
+	if err != nil {
+		return "", err
 	}
-	return "", errors.New("gh is not on PATH: the controller's gh wrapper (legion gh) runs it; install gh or set LEGION_GH_PATH to an absolute executable path")
+	if gh == "" {
+		return "", errors.New("gh is not on PATH: the controller's gh wrapper (legion gh) runs it; install gh or set LEGION_GH_PATH to an absolute executable path")
+	}
+	return gh, nil
 }
 
 // executableFile says whether info is a regular file someone may execute.
@@ -575,9 +573,45 @@ func removeDirs(created []string) {
 	}
 }
 
+// writeRepositorySkills writes files, the skills of the controller's project's default repository
+// the daemon answered (api.ControllerSecretResponse.RepositorySkills), into dir, the controller's
+// working directory, at the paths they have in that repository, a file git holds executable 0700
+// and any other 0600, once it has removed what an earlier start wrote under those two directories
+// (api.RepositorySkillDirs). So the controller's Oh My Pi, which works no checkout, finds in its
+// own directory exactly the skills the repository holds, where it finds a checkout's, each with
+// the reference files beside its SKILL.md. A path under neither directory, or one that is not in
+// its clean form, is refused, naming it.
+func writeRepositorySkills(dir string, files []api.RepositorySkillFile) error {
+	for _, skills := range api.RepositorySkillDirs {
+		if err := os.RemoveAll(filepath.Join(dir, filepath.FromSlash(skills))); err != nil {
+			return fmt.Errorf("remove the skills an earlier controller start wrote under %s: %w", skills, err)
+		}
+	}
+	for _, file := range files {
+		under := slices.ContainsFunc(api.RepositorySkillDirs[:], func(skills string) bool { return strings.HasPrefix(file.Path, skills+"/") })
+		if !under || path.Clean(file.Path) != file.Path {
+			return fmt.Errorf("the daemon answered a repository skill file at %q, which is no clean path under %s", file.Path, strings.Join(api.RepositorySkillDirs[:], " or "))
+		}
+		target := filepath.Join(dir, filepath.FromSlash(file.Path))
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return fmt.Errorf("create the directory of the repository skill file %s: %w", file.Path, err)
+		}
+		mode := os.FileMode(0o600)
+		if file.Executable {
+			mode = 0o700
+		}
+		if err := programfile.Write(target, os.O_TRUNC, mode, bytes.NewReader(file.Content)); err != nil {
+			return fmt.Errorf("write the repository skill file %s: %w", file.Path, err)
+		}
+	}
+	return nil
+}
+
 // fetchControllerSecret is `POST /legion/v1/controller/secret` with the operator token as a
 // bearer and the plugin's daemon API contract in the body, answering the capability, the
-// design-gate steps the deployment gates and the project's watched workflows. A failed request
+// design-gate steps the deployment gates and, where there are any, the controller's repository
+// role file (`repositoryRole`) and its repository's skills
+// (`repositorySkills`), each absent for none. A failed request
 // names the daemon URL and never tries another address; a refusal quotes the daemon's `error`,
 // except a daemon from before contract 12, which refuses the contract field itself as unknown, so
 // the refusal names the side to upgrade instead.
@@ -586,10 +620,7 @@ func removeDirs(created []string) {
 // before contract 55, and one that names a step this release does not know is a daemon beyond
 // it: both are refused rather than guessed at, since the controller would otherwise promise, or
 // withhold, a design approval on an assumption. The empty list is not that case — it is a
-// deployment that gates no step, which the daemon answers as `[]`. An answer that names no
-// workflow list at all (`watchedWorkflows` absent or null) is a daemon from before the
-// watched-workflows entry, and is refused the same way rather than read as a project that watches
-// none, since the controller would then hear nothing the project names; `[]` is that project.
+// deployment that gates no step, which the daemon answers as `[]`.
 func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string, contract int) (api.ControllerSecretResponse, error) {
 	const route = "/legion/v1/controller/secret"
 	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(ctx, http.MethodPost, route, api.ControllerSecretRequest{PluginContract: contract})
@@ -622,9 +653,6 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 		if !step.Valid() {
 			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered design gate step %q, not %s; upgrade the daemon to this legion's release", daemonURL, route, step, record.StepWords())
 		}
-	}
-	if answer.WatchedWorkflows == nil {
-		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered no watched workflows (watchedWorkflows); upgrade the daemon to this legion's release", daemonURL, route)
 	}
 	return answer, nil
 }

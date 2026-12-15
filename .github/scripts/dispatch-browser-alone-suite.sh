@@ -1,48 +1,48 @@
 #!/usr/bin/env bash
-# One `-alone` leg of the Dispatch browser suite: the stack's binaries, the Playwright run of
-# one unsharded project one row at a time, the row count the merge job reads, and the memory and
+# One `-alone` leg of the Dispatch browser suite: the Playwright run of one unsharded project one
+# row at a time, the row count the merge job reads, and the memory and
 # CPU sampler this leg starts and reads back.
 #
 # Who runs it, and what it takes:
 #
-#   .github/scripts/dispatch-browser-alone-suite.sh <project> <connections>
+#   .github/scripts/dispatch-browser-alone-suite.sh <project>
 #
 # <project> is this leg's Playwright project, the alone job's `${{ matrix.project }}`, one of
 # the three `-alone` ones or `chromium-bus`: it is the `--project` the run takes, and it names the
 # blob report this leg writes, the row count file beside it and the title of the sampler's
-# readings. `chromium-bus`'s stack starts a natsd of its own, the one the binaries job built
-# into the DISPATCH_E2E_BROKER_BIN_DIR exported below (packages/dispatch/e2e/harness-bus.ts).
-# <connections> is the connection limit the stack's Postgres must allow, which the binaries job
-# reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
-# has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
-#
-# Both are arguments rather than keys of the step's `env:`, for the reason
+# readings. It is an argument rather than a key of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives.
+#
+# What Bazel built for the leg reaches it in the variables
+# .github/scripts/dispatch-browser-built-inputs.sh exports, which the target's command runs first:
+# the web dist, the server run-server.sh executes, the directory whose natsd the `chromium-bus`
+# stack starts (packages/dispatch/e2e/harness-bus.ts) and the connections the stack's Postgres
+# must allow. These projects select no row of broker-approval.e2e.ts, so this leg starts no
+# run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
 #
 # The step keeps its own `timeout-minutes` and its working directory, packages/dispatch, which
 # is the root the Playwright config path and the reporter path below are read from.
 #
 # It reads two variables the runner sets for every step: $RUNNER_TEMP, under which this leg's
 # reports, record and run directory are written, and $GITHUB_WORKSPACE, the checkout the sampler
-# and the stack's binaries are read from.
+# is read from.
 #
-# Run from packages/dispatch, with $RUNNER_TEMP and $GITHUB_WORKSPACE set:
-#   ../../.github/scripts/dispatch-browser-alone-suite.sh webkit-alone 100
+# Run from packages/dispatch, with $RUNNER_TEMP, $GITHUB_WORKSPACE and those variables set:
+#   ../../.github/scripts/dispatch-browser-alone-suite.sh webkit-alone
 # CI runs it in dispatch-browser.yaml's alone job, at the step "Browser-test dispatch dashboard
 # (${{ matrix.project }})".
 set -euo pipefail
 
 usage() {
-  echo "::error::dispatch-browser-alone-suite.sh takes this leg's Playwright project and the" \
-    "stack's connection limit: .github/scripts/dispatch-browser-alone-suite.sh <project>" \
-    "<connections>. It was given: $*"
+  echo "::error::dispatch-browser-alone-suite.sh takes this leg's Playwright project:" \
+    ".github/scripts/dispatch-browser-alone-suite.sh <project>. It was given: $*"
   exit 1
 }
 
-[ "$#" -eq 2 ] || usage "$@"
+[ "$#" -eq 1 ] || usage "$@"
 project=$1
-connections=$2
+: "${DISPATCH_E2E_PG_CONNECTIONS:?run the target command, which starts with dispatch-browser-built-inputs.sh}"
 
 # $RUNNER_TEMP holds everything this step writes, the run directory the stack pool
 # makes (mkdtempSync in os.tmpdir(), in e2e/harness-pool.ts's startPool) among it, which is what
@@ -65,14 +65,6 @@ trap 'kill "$sampler" 2>/dev/null || true' EXIT
 # binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
 # container has no docker to run the image provider's digest with.
 export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
-# Read in the binaries job, since this container has no Go (e2e/harness-postgres.ts).
-export DISPATCH_E2E_PG_CONNECTIONS=$connections
-# What the binaries job built, which this leg executes instead of building: run-server.sh
-# executes the server by its path, and harness-bus.ts executes the natsd of the chromium-bus leg
-# from the directory that holds it. These projects select no row of broker-approval.e2e.ts, so
-# this leg starts no run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
-export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
-export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"
@@ -105,7 +97,7 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
 # for the reason dispatch-browser-shard-suite.sh gives at length.
 rm -f "$RUNNER_TEMP/suite-status"
-{ bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
+{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
     echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
 status=0
 [ ! -f "$RUNNER_TEMP/suite-status" ] || status=$(cat "$RUNNER_TEMP/suite-status")

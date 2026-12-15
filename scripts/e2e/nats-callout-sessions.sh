@@ -78,6 +78,8 @@
 #                 `not admitted`, and each Codex probe row FAILs, its plugin's settings presenting
 #                 no credential; the Oh My Pi probe row, which trades with the broker variables
 #                 alone, passes. The run then exits 1.
+#                 In plugins mode, Claude waits only for MCP transport initialization, never ready:true,
+#                 so the control still reaches its receive and switch rows without an admitted identity.
 #   withhold-ack  (default mode) the Claude Code stand-in takes each delivery into its inbox and
 #                 never answers it, so the channel server never sends `done` and the listener never
 #                 acks: the first Claude Code receive FAILs `not acked` (the host shows it, its
@@ -566,7 +568,7 @@ if [ "$hosts" = plugins ]; then
 omp_home=$work/omp-home
 mkdir -p "$omp_home/cwd"
 jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" \
-  '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}, askgate: {enabled: false}}' \
+  '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
   >"$omp_home/envoy.json"
 client_fifo omp
 # Every client closes the ends this shell holds of every client's fifo (close_held_fifos), so it
@@ -596,6 +598,15 @@ claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
 client_fifo claude
 claude_flags=()
 ! withholds claude || claude_flags=(--withhold-inbox-answers true)
+# Seedless cannot obtain an admitted identity. Its distinct signal leaves the negative rows runnable.
+claude_startup=client_ready
+if [ "$told_nothing" = true ]; then
+  claude_flags+=(--startup-stage transport-initialized)
+  claude_transport_initialized() {
+    grep -q '"transportInitialized":true' "${client_out[$1]}" 2>/dev/null
+  }
+  claude_startup=claude_transport_initialized
+fi
 (close_held_fifos && cd -- "$root/packages/claude-envoy" &&
   exec env -i PATH="$PATH" HOME="$work/bun-home" TMPDIR="$scratch" \
     bun "$drivers/claude-client.ts" --server "$channel_server" --session "$claude_session" \
@@ -604,7 +615,7 @@ claude_flags=()
     "${claude_flags[@]}") \
   <"$work/claude.stdin" >"${client_out[claude]}" 2>"$work/logs/claude.err" &
 scenario_pids+=($!)
-wait_for 120 client_ready claude ||
+wait_for 120 "$claude_startup" claude ||
   refuse "the Claude Code client did not start: $(tail -n 10 "$work/logs/claude.err") $(tail -n 10 "$work/logs/claude-channel.err" 2>/dev/null)"
 else
   # Real Oh My Pi in RPC mode, this checkout's packed pi-envoy its one extension, told
@@ -612,7 +623,7 @@ else
   omp_home=$work/real/omp
   mkdir -p "$omp_home/home/.config/legion" "$omp_home/home/.omp" "$omp_home/cwd" "$omp_home/sessions" "$omp_home/tmp"
   jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" \
-    '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}, askgate: {enabled: false}}' \
+    '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
     >"$omp_home/home/.config/legion/envoy.json"
   [ ! -d "$natives" ] || ln -sfT "$natives" "$omp_home/home/.omp/natives"
   mkfifo "$omp_home/stdin"
@@ -657,8 +668,14 @@ else
     --arg data "$claude_home/config/envoy-plugin-data" \
     '{mcpServers: {legion: {command: $bun, args: [$entry], env: {CLAUDE_PLUGIN_DATA: $data}}}}' \
     >"$claude_home/config/mcp.json"
+  # The implementer's generated plugins (claudelaunch.RolePluginDirs), as LEGION_ROLE below says,
+  # where the build holds them.
   plugin_dirs=(--plugin-dir "$claude_plugin")
-  [ ! -d "$claude_plugin/legion" ] || plugin_dirs+=(--plugin-dir "$claude_plugin/legion")
+  if [ -d "$claude_plugin/legion/roles/implementer" ]; then
+    for plugin in legion superpowers compound-engineering; do
+      plugin_dirs+=(--plugin-dir "$claude_plugin/legion/roles/implementer/$plugin")
+    done
+  fi
   mkfifo "$claude_home/stdin"
   exec {claude_fd}<>"$claude_home/stdin"
   scenario_fds+=("$claude_fd")

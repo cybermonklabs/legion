@@ -15,7 +15,7 @@ import (
 
 // The tests in this file start nats-server containers through testnats, so they run only under the
 // natslive tag: a plain `go test ./...`, as a release job runs it, needs no Docker. The
-// envoy-infra-go job runs them through Bazel (`--config=natslive`, with go-tagged-tests.sh's
+// envoy-infra-go job runs them through Bazel (`--config=natslive`, with the configured plan's tag
 // `--test_filter` over //packages/envoy/infra/{core,seed,gcp}:*_test).
 
 // liveUsers is an authorization in the placeholder's shape with fresh keys, whose seeds the

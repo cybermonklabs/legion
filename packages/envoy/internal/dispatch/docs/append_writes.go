@@ -45,12 +45,17 @@ func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room s
 // which stores what the room took in time and leaves the refused rest queued, unstored and
 // unmarked, for its own call to meet the gate again, which refuses it and closes the room for its
 // issue.
+//
+// A run of an instance that has dropped an update the gate refused is refused whole
+// (errRoomDroppedRefusal, roomCursor.refusalDropped), and so is every other append of that
+// instance in the transaction, the update a write derived and a repair included.
 func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (persistence.Version, int, error) {
 	return p.appendUpdatesTx(ctx, tx, room, updates, appendBrowser, flush, true, true)
 }
 
 // appendUpdatesTx appends updates inside tx under the gate, at consecutive versions from the head
-// it reads: the document's advisory lock where the caller holds none (roomLocked), the gate's read
+// it reads: the document's advisory lock where the caller holds none (roomLocked) and the
+// transaction took none to read the head (headUnderDocumentLock), the gate's read
 // (readAppendGate), a crashed prune's recovery where one stands, the gate's verdict (gateAppend)
 // and the append's writes (appendWrites, owes saying whether they mark the document owing a
 // settlement), put on the transaction's write phase as one step (write). It answers the first
@@ -64,11 +69,26 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	// document's lock from that write's own read and knows the head its queue leaves
 	// (pendingRoom): the table holds none of those rows yet, so the head and the intact flag come
 	// from the queue (appendGateRead.after) and the rest of the verdict from this read, and the
-	// prune recovery is the first write's alone. Every other append takes the lock here, once:
-	// before the cursor the gate reads and before the gate's own read, and not again, since a
-	// second acquisition in the transaction that holds it grants what the transaction has and
+	// prune recovery is the first write's alone. A transaction that read the document's head
+	// under its lock before any such write holds the lock too, with the gate's read it made then
+	// (takeLockedRoom), which nothing has moved since: no other writer appends or prunes while
+	// the lock is held, and a write of this transaction's own to the history drops the read
+	// (recordPendingRoom). Its first append takes both rather than sending either again, and only
+	// a derived append takes the read as its gate's: a browser's run is gated on how long ago its
+	// issue closed as of the gate's own read (gateAppend). Every other append takes the lock here,
+	// once: before the cursor the gate reads and before the gate's own read, and not again, since
+	// a second acquisition in the transaction that holds it grants what the transaction has and
 	// costs the round trip every other writer of the document waits out.
 	pending := pendingRoomOf(ctx, tx, room)
+	var kept *appendGateRead
+	if pending == nil {
+		var locked bool
+		locked, kept = takeLockedRoom(ctx, tx, room)
+		roomLocked = roomLocked || locked
+		if kind != appendDerived {
+			kept = nil
+		}
+	}
 	if !roomLocked && pending == nil {
 		if err := lockDocumentRoom(ctx, tx, room); err != nil {
 			return 0, 0, err
@@ -78,8 +98,11 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	// crashed prune's recovery (recoverPruneTx) runs only where a checkpoint stands, and the gate
 	// is read again under the ceiling that recovery leaves, since its deletes of the rows above
 	// it are queued with the transaction's other writes.
-	read, err := readAppendGate(ctx, tx, room, nil)
-	if err != nil {
+	var read appendGateRead
+	var err error
+	if kept != nil {
+		read = *kept
+	} else if read, err = readAppendGate(ctx, tx, room, nil); err != nil {
 		return 0, 0, err
 	}
 	if pending == nil {
@@ -97,14 +120,14 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 				return 0, 0, err
 			}
 		}
-		pending = recordPendingRoom(ctx, tx, room, read.latest, recovered)
+		pending = recordPendingRoom(ctx, tx, room, read.latest, read.deletes, recovered)
 	}
 	read = read.after(pending)
-	through, gated := appendingThrough(ctx, room, flush)
+	cursor := appendingCursor(ctx, room, flush)
 	head, admitted := read.latest, len(updates)
-	if gated {
+	if cursor != nil {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, through, kind, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, cursor, kind, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			return 0, 0, err
 		}

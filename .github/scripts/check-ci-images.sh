@@ -17,7 +17,7 @@
 # no mode, or that names more than one, fails naming both.
 #
 #   tree     every refusal that reads the files of this tree alone. It makes no network read, so
-#            ci.yaml's lint job runs it, and lint runs on every non-draft run. A change that
+#            ci.yaml's lint-fast job runs it on pull requests and merge groups. A change that
 #            names a third-party registry again can touch any file of the tree, and an image
 #            job's targets hold few of those files, so this half must read every change.
 #   package  the two refusals that read the package, over the network. ci.yaml's ci-images job
@@ -166,9 +166,10 @@
 # it, and it fetches nothing`. An entry on a file that no longer names mirror.gcr.io fails too:
 # a ground that holds nothing any more is a ground nobody reads again. An entry naming a file
 # the tree does not hold admits nothing, and is left alone. The sweep walks the tree with
-# workflow_paths.walk, which skips .git, .jj, node_modules, .venv and vendor. This sweep skips
-# two more things itself: .legion (Legion's per-issue run data, which a working tree may still
-# carry) and this check's own two files, whose text names the registry to find it.
+# workflow_paths.walk, which skips .git, .jj, node_modules, .venv, vendor and .codegraph (the
+# launcher's CodeGraph index, which no check reads). This sweep skips two more things itself:
+# .legion (Legion's per-issue run data, which a working tree may still carry) and this check's
+# own two files, whose text names the registry to find it.
 #
 # Files are discovered by walking the tree, not by asking git, so an unsnapshotted change cannot
 # read green locally.
@@ -349,8 +350,9 @@ WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
 BUN_REPOSITORY = "oven/bun"
 GOLANG_REPOSITORY = "library/golang"
 MIRROR = "mirror.gcr.io"
-# The directories workflow_paths.walk skips (.git, .jj, node_modules, .venv, vendor) are every
-# directory this sweep skips but one, and this set holds that one.
+# The directories workflow_paths.walk skips (.git, .jj, node_modules, .venv, vendor and
+# .codegraph, the launcher's CodeGraph index, which no check reads) are every directory this
+# sweep skips but one, and this set holds that one.
 SWEEP_SKIP_DIRS = {".legion"}
 SELF = {".github/scripts/check-ci-images.sh", ".github/scripts/check-ci-images.test.sh"}
 ACCEPT = ",".join(
@@ -389,10 +391,13 @@ REACH = (
     "scripts/e2e/stage1-skeleton.sh",
     "packages/envoy/deploy/scripts/compose-2.12.2_test.sh",
     "scripts/e2e/issue-pod-start-kind.sh",
+    "scripts/e2e/automatic-upgrade-kind.sh",
+    "scripts/e2e/role-profile-kind.sh",
     "scripts/e2e/lib/kind-sandbox.sh",
     "scripts/e2e/tar-pin.sh",
-    # The quality report's two image constants, ShellCheckImage and SqruffImage, which the lint
-    # job's report runs with docker.
+    "scripts/e2e/broker-boot-recovery.sh",
+    # The quality report's two image constants, ShellCheckImage and SqruffImage, which the report
+    # runs with docker.
     "tools/quality/internal/tools/shellcheck.go",
     "tools/quality/internal/tools/sqruff.go",
 )
@@ -417,13 +422,30 @@ IMAGE_FROM = {
         ".github/ci-images.yaml by digest; that file is in the reach above, and this check reads "
         "the reference in it"
     ),
+    ("scripts/e2e/broker-boot-recovery.sh", "nginx_image"): (
+        "the script sets it to its default_image, which it assigns the nginx copy of "
+        ".github/ci-images.yaml by digest, and this check reads that assignment; only a run by "
+        "hand passes --nginx-image, and the hosted e2e workflow runs the script with no argument"
+    ),
+    ("scripts/e2e/role-profile-kind.sh", "kind_busybox"): (
+        "scripts/e2e/lib/kind-sandbox.sh, which the script sources, assigns it the busybox copy of "
+        ".github/ci-images.yaml by digest; that file is in the reach above, and this check reads "
+        "the reference in it"
+    ),
+    ("scripts/e2e/automatic-upgrade-kind.sh", "image"): (
+        "the worker image of the checkout under test: LEGION_E2E_IMAGE, else "
+        "kind_sandbox_worker_image of scripts/e2e/lib/kind-sandbox.sh, which resolves "
+        "ghcr.io/cybermonklabs/legion-worker:sha-<head> to its digest; worker-image.yaml builds it "
+        "from that commit, and .github/ci-images.yaml pins no copy of it to compare"
+    ),
     (".github/workflows/ci-job-envoy-smoke.yaml", "steps.base-images.outputs.images"): (
         "the base-images step reads the FROM arguments of packages/envoy/docker/Dockerfile, "
         "which this check reads in that file"
     ),
     (".github/workflows/ci-job-envoy-smoke.yaml", "ENVOY_SMOKE_IMAGE"): (
-        "the local tag the envoy-smoke job's own build loaded (the job sets it to "
-        "legion-envoy-smoke:<sha>); no registry holds it, so the run fetches nothing"
+        "the local tag the envoy-smoke job's own build loaded (a step of the job sets it to "
+        "legion-envoy-smoke:<the digest of the image target's declared inputs>); no registry holds "
+        "it, so the run fetches nothing"
     ),
 }
 

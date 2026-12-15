@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -24,8 +25,10 @@ import (
 // it but three, named below. It is written where a pull request is opened, reopened,
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
-// withdrawal (withdrawUnowed), its landing (mergeForwardLanded) and its clearing
-// (clearMergeForward) - and a write site added later would otherwise have to remember the mark.
+// withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
+// (clearMergeForward), and a forward-merge read's record and answer (PullRequest.ForwardRead,
+// readForwardMerge, forwardMergeComputed) - and a write site added later would otherwise have to
+// remember the mark.
 // Routing them through one function is what makes forgetting it hard rather than easy.
 //
 // The three exceptions write the row through the store themselves, and each says why where it
@@ -203,16 +206,18 @@ func (e *Engine) replacedPullRequest(ctx context.Context, tx pgx.Tx, repo string
 // that decides nothing). The same test holds that a merge-state read that only confirms what is
 // recorded moves no issue either.
 //
-// Two fields are left out because they are the daemon's bookkeeping of its own reads and asks, not
-// news of the pull request: the first conflicting read still waiting for its second
-// (record.PullRequest.ConflictRead) and the merge forward the daemon asked for (MergeForward). A
-// read that writes or releases the first read writes GitHub's verdict with it, which is named
-// above whenever it changed, and the confirmation writes the head the daemon holds conflicting,
-// which is named too; the ask is the daemon's own act on a conflict it already recorded, its
-// landing rides on the synchronize that moved the head, which is named above, its clearing on a
-// move of the issue or its leave, each a movement of its own, and the end of a second read that
-// decided nothing (workflow's conflictConfirmDone) is a note the daemon leaves itself, as
-// clearing BaseMoved is.
+// Three fields are left out because they are the daemon's bookkeeping of its own reads and asks,
+// not news of the pull request: the first conflicting read still waiting for its second
+// (record.PullRequest.ConflictRead), the merge forward the daemon asked for (MergeForward), and
+// its newest forward-merge observation and answer (ForwardRead). A read that writes or releases
+// the first read writes GitHub's verdict with it, which is named above whenever it changed, and
+// the confirmation writes the head the daemon holds conflicting, which is named too; the ask is
+// the daemon's own act on a conflict it already recorded, its landing and a pending forward-merge
+// read (readForwardMerge) ride on the synchronize or reopen that moved the head, which is named
+// above, its clearing rides on a move of the issue or its leave, each a movement of its own, and a
+// recorded forward-merge answer (forwardMergeComputed) and the end of a second read that decided
+// nothing (workflow's conflictConfirmDone) are notes the daemon leaves itself, as clearing
+// BaseMoved is.
 //
 // A field added to record.PullRequest later is not news to this test until it is named here. The
 // direction that costs something is this one — an unnamed field that is news leaves a tree
@@ -328,7 +333,14 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 		pr.HeadUpdatedAt = classify.LatestClock(recorded.HeadUpdatedAt, fact.UpdatedAt)
 		pr.MergeForward = recorded.MergeForward
+		// A close does not end the forward-read observation. A same-head reopen keeps it;
+		// readForwardMerge replaces it if the reopen observes a changed head in merging.
+		pr.ForwardRead = recorded.ForwardRead
 		reopened = true
+	}
+	if s.plan != nil {
+		// Queued reads need the same branch-derived task that the store's scanner assigns.
+		pr.Task, _ = s.plan.TaskOfBranch(*issue, pr.Repo, pr.Branch)
 	}
 	if err := e.logOpenedBeside(ctx, tx, pr); err != nil {
 		return intake.Result{}, err
@@ -348,6 +360,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// (pullRequestScope), as every fact of a pull request is.
 		if err := e.mergeForwardLanded(ctx, tx, s, &pr); err != nil {
 			return intake.Result{}, err
+		}
+		if recorded.HeadSHA != pr.HeadSHA {
+			if err := e.readForwardMerge(ctx, tx, s, &pr); err != nil {
+				return intake.Result{}, err
+			}
 		}
 		if err := e.askAtReopen(ctx, tx, s.issue, pr); err != nil {
 			return intake.Result{}, err
@@ -434,6 +451,12 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 // pull request that completion waited for, and a head it moves to at any other commit moves
 // nothing and is told to the architect (heldImplementationReady).
 //
+// A synchronize rebuilt by a read also names the head and HeadUpdatedAt its lookup found
+// (ReadHeadSHA and ReadHeadUpdatedAt). Both must still match here, in this transaction, or the
+// synchronize applies nothing. A webhook leaves these fields empty and uses the lifecycle
+// clock alone. GitHub's whole-second clock cannot distinguish a move away and back to the same
+// head within the recorded second; a later read follows GitHub again.
+//
 // A head that moves off the one a merge forward was asked of is that merge landing, in whatever
 // phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
 // head as the merge's, and the phase's worker is told. It is recorded before the phase's own
@@ -442,6 +465,12 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
 		return intake.Result{}, err
+	}
+	if fact.ReadHeadSHA != "" && (pr.HeadSHA != fact.ReadHeadSHA || !pr.HeadUpdatedAt.Equal(fact.ReadHeadUpdatedAt)) {
+		e.logOnCommit(ctx, "workflow: the record changed after a head read looked it up; the synchronize is dropped",
+			"issue", pr.Issue, "pullRequest", pr.Number, "readHead", fact.ReadHeadSHA, "readClock", fact.ReadHeadUpdatedAt,
+			"head", pr.HeadSHA, "clock", pr.HeadUpdatedAt)
+		return intake.Result{}, nil
 	}
 	prior := *pr
 	named := record.Named{Before: fact.Before, SHA: fact.HeadSHA, Sender: fact.Sender, At: fact.UpdatedAt}
@@ -473,6 +502,9 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	issue := &s.issue
 	if moved {
 		if err := e.mergeForwardLanded(ctx, tx, s, pr); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.readForwardMerge(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -1078,7 +1110,7 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // pr, the issue's merge. Only that task walks a merge (plan.Line), so a pull request of a task
 // another task needs never reaches it: its copy never stands in merging.
 //
-// It is the one function where the two conditions of a merged issue's move meet
+// Its take (takeMerge) is the one function where the two conditions of a merged issue's move meet
 // (dispatch://INFRA-5910 D4 and dispatch://INFRA-5580; the second change to land puts them
 // together), in this order. First the set's: while a pull request of the issue's set holds the
 // close (setHolds: a linked one still open, one whose read is still owed, or one whose repository
@@ -1131,18 +1163,28 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // boot has taken the links of the running issues (AwaitBoot), the merge moves the issue nowhere
 // either: it waits in merging, and the boot's sweep takes it. Its callers never
 // pass a merge recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase):
-// that merge is no merge of the issue, which stays where it stands. It first completes an
-// incomplete merge snapshot from pr (completeSnapshotFromRow), so every reading of the close at
-// this merge reads the merge the close will read.
+// that merge is no merge of the issue, which stays where it stands. The take itself is takeMerge's,
+// which the owning architect's done on a child held with its task stopped also makes
+// (stoppedMergeVerifies): such a child does not await its merge, so its merge moved it nowhere.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// An issue held from merging is awaiting its merge still (awaitsMerge, the one
 	// predicate written over that wait), and the move goes on from the phase itself, so every
-	// row below reads one shape.
+	// row takeMerge writes reads one shape.
 	if !awaitsMerge(s.issue) {
 		return nil, nil
 	}
-	// Only the copy in hand leaves the hold here: the task keeps its place, its merge, which a hold
-	// keeps too (moveTask), and the move below writes the move to verifying or done.
+	return e.takeMerge(ctx, tx, s, pr, applied)
+}
+
+// takeMerge takes the merge pr of s, whose task stands at its merge, as closeMerged says: the holds
+// of its set, the wait for this process's boot, the merge the close reads, and the move into
+// verifying or done. It first completes an incomplete merge snapshot from pr
+// (completeSnapshotFromRow), so every reading of the close at this merge reads the merge the close
+// will read.
+func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
+	// Only the copy in hand stands in merging with no hold: the task stands at its merge, which a
+	// hold from merging keeps (moveTask) and stoppedMergeVerifies sets on the walk, and the move
+	// below writes the move to verifying or done.
 	s.issue.Phase, s.issue.Hold = phase.Merging, nil
 	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
 		return nil, err
@@ -1255,10 +1297,11 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 // and is asked before anything is written, after the fences of a merged row and of a late clock
 // (earlierRunChange, decision dispatch://INFRA-5910/comment/79bdb032-dba3-46c4-9d5d-3571b2c0bf3e):
 // the pull request is no part of that run, so its row goes as a clear takes a row, and the close
-// itself moves nothing and tells nobody. The close fact carries GitHub's updated_at and no
-// closed_at; GitHub sets updated_at at the close, so the close is placed by it, as the read of a
-// link with no closed_at places it (linkReadChangedAt), and a close with no updated_at is of the
-// run.
+// itself moves nothing and tells nobody. The stored clock and the lateness fence take the close's
+// updated_at. The close's own moment, its closed_at where the fact carries one (a read's) and else
+// its updated_at (a webhook's), places it before the run (the link read places its close the same
+// way, linkReadChangedAt) and says whether it repeats the close the record holds. A close with no
+// clock is of the run.
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -1271,11 +1314,11 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, nil
 	}
 	if pr.State == record.PullRequestOpen {
-		if earlier, err := e.earlierRunChange(ctx, tx, *pr, "closed", fact.UpdatedAt); err != nil || earlier {
+		if earlier, err := e.earlierRunChange(ctx, tx, *pr, "closed", cmp.Or(fact.ClosedAt, fact.UpdatedAt)); err != nil || earlier {
 			return intake.Result{}, err
 		}
 	}
-	repeated := classify.RepeatedClose(*pr, fact.UpdatedAt)
+	repeated := classify.RepeatedClose(*pr, cmp.Or(fact.ClosedAt, fact.UpdatedAt))
 	if fact.HeadSHA != "" && fact.HeadSHA != pr.HeadSHA {
 		*pr = classify.AdvancePullRequestHead(*pr, classify.Arrival{}, fact.HeadSHA)
 	}
@@ -1303,11 +1346,12 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 // GitHub made at made, the rule of a pull request that GitHub merged or closed before the run of
 // its issue began, which is no part of that run (dispatch://INFRA-5910 D6, decision
 // dispatch://INFRA-5910/comment/79bdb032-dba3-46c4-9d5d-3571b2c0bf3e). made is GitHub's own time of
-// the change as its event carries it: a merge's merged_at, and a close's updated_at, which GitHub
-// sets at the close; zero where the event carries none. A change of no known time is of the run,
-// since nothing says it is older than the run, so where made is zero this applies nothing: a merge
-// event with no merged_at counts in the run, whatever the record holds of when GitHub last changed
-// the pull request (head_updated_at), which is a bound below the merge's time and not that time.
+// the change as its event carries it: a merge's merged_at, and a close's closed_at where the fact
+// carries one (a daemon read's or a link read's), else its updated_at; zero where the event carries
+// none. A change of no known time is of the run, since nothing says it is older than the run, so
+// where made is zero this applies nothing: a merge event with no merged_at counts in the run,
+// whatever the record holds of when GitHub last changed the pull request (head_updated_at), which is
+// a bound below the merge's time and not that time.
 // The handlers of that merge and that close (merged, closed) ask it before they write anything: the
 // close of a row the record holds open, a row a clear kept, whose close no fact brought since, whose
 // event GitHub delivers late; the merge of a row the record holds open, such a row, or closed, one

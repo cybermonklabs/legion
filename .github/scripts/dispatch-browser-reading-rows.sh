@@ -100,8 +100,7 @@ how_ended() {
 # The call writes $RUNNER_TEMP/jobs.json: the array of {id, name, conclusion, leg}
 # that both readings take. The jobs API also lists the jobs of the run's other callers and of
 # the outer workflow's own. The script therefore holds the
-# name to `<caller> / `, or `<outer> / <caller> / ` where ci.yaml is itself called (as
-# `.github/workflows/large-pr-lanes.yaml#approval` calls it), and to this lane's jobs. Only shard
+# name to `<caller> / `, or `<outer> / <caller> / ` under one outer caller, and to this lane's jobs. Only shard
 # and alone matrix rows have a leg; a failed producer remains identifiable by its job name.
 #
 # The route is `.../runs/<id>/attempts/<n>/jobs?per_page=30` and not `filter=all`.
@@ -187,7 +186,7 @@ while IFS= read -r leg; do
       cell=$printed
       ;;
   esac
-  if [ -f "$blobs/report-$leg.zip" ]; then
+  if [ -s "$blobs/report-$leg.zip" ]; then
     held=yes
   else
     missing="${missing:+$missing, }$leg"
@@ -314,8 +313,30 @@ fi
 # carries its status.
 mapfile -t shard_legs < <(grep -E '^shard-[0-9]+$' <<< "$legs" || true)
 lists=0
-if [ "${#shard_legs[@]}" -gt 0 ]; then
+for leg in "${shard_legs[@]}"; do
+  for list in selection ran; do
+    if [ ! -s "$counts/$leg.$list.jsonl" ]; then
+      echo "::error::$leg wrote no nonempty $list row list, so what it ran cannot be read"
+      lists=1
+    fi
+  done
+done
+if [ "${#shard_legs[@]}" -gt 0 ] && [ "$lists" -eq 0 ]; then
   bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${shard_legs[@]}" || lists=$?
+fi
+# A required count is missing even when the merge produced no report. Refuse it here
+# rather than letting the no-merged-report branch return success first.
+if [ -n "$unread_legs" ]; then
+  if [ "$report_state" = read ]; then
+    comparison="the merged report's $merged rows cannot be held against the legs' counts."
+  else
+    comparison="this reading cannot compare the legs' row counts."
+  fi
+  echo "::error::every leg's blob report is present, but this job read no row count of:" \
+    "$unread_legs, so $comparison" \
+    "A leg's count is the N of the last \"Running N tests\" line its own log printed;" \
+    "the log of each leg named here shows whether it printed one."
+  exit 1
 fi
 # Every owed blob arrived.
 case "$report_state" in
@@ -340,15 +361,6 @@ case "$report_state" in
     exit 1
     ;;
 esac
-# A leg whose count was not read leaves nothing to compare its rows with, so the comparison
-# below would read a short total as rows the merge dropped. It is named for what it is.
-if [ -n "$unread_legs" ]; then
-  echo "::error::every leg's blob report is present, but this job read no row count of:" \
-    "$unread_legs, so the merged report's $merged rows cannot be held against the legs'" \
-    "counts. A leg's count is the N of the last \"Running N tests\" line its own log printed;" \
-    "the log of each leg named here shows whether it printed one."
-  exit 1
-fi
 # Every owed blob arrived and every count was read, so the two counts are of the same rows and
 # must be equal: both count every row the legs ran, skipped rows included. A merged total under
 # the legs' is rows the merge dropped, and nothing else here would catch that - reading two and

@@ -61,7 +61,7 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	reconnects := conn.Stats().Reconnects
 
 	link.Freeze()
-	first, cancelFirst := context.WithCancelCause(forgedWait(t))
+	first, cancelFirst := context.WithCancelCause(rowWait(t))
 	t.Cleanup(func() { cancelFirst(nil) })
 	detached := make(chan error, 1)
 	go func() { detached <- pull.Detach(first) }()
@@ -93,7 +93,7 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	link.Restore()
 	// A PONG on the same connection follows the third delivery and the held UNSUB. The read loop
 	// has now processed that delivery without an inbox subscription, before Release can try a NAK.
-	if err := conn.FlushWithContext(forgedWait(t)); err != nil {
+	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush the restored connection after the inbox was removed: %v", err)
 	}
 	// Production handOverCtx has no deadline until a stop.

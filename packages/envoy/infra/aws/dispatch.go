@@ -83,6 +83,9 @@ type DispatchArgs struct {
 
 	ClusterArn pulumi.StringInput `pulumi:"clusterArn,optional"`
 
+	// EcsExec enables ECS Exec and its task-role policy.
+	EcsExec bool `pulumi:"ecsExec,optional"`
+
 	// Database: a server the operator runs, in which the bootstrap makes Dispatch's database and
 	// login; unset, the component makes an Aurora PostgreSQL Serverless v2 cluster.
 	ExistingDatabaseServer *DispatchDatabaseServerArgs `pulumi:"existingDatabaseServer,optional"`
@@ -90,6 +93,14 @@ type DispatchArgs struct {
 	DatabaseUser           string                      `pulumi:"databaseUser,optional"` // unset: dispatch
 	DatabaseMinCapacity    *float64                    `pulumi:"databaseMinCapacity,optional"`
 	DatabaseMaxCapacity    *float64                    `pulumi:"databaseMaxCapacity,optional"`
+	// DatabaseTls verifies RDS endpoints by default; require keeps encrypted, unverified connections.
+	DatabaseTls string `pulumi:"databaseTls,optional"`
+	// DatabaseMasterSecretProtection selects key-and-policy (default), policy, or none.
+	DatabaseMasterSecretProtection string `pulumi:"databaseMasterSecretProtection,optional"`
+	// DatabaseClientImage is the PostgreSQL client the database bootstrap and restore run.
+	// The restore runs apk add, so the image must be Alpine-based. Unset, postgresImage, by digest;
+	// postgres:16.11-alpine keeps the tag earlier versions ran.
+	DatabaseClientImage string `pulumi:"databaseClientImage,optional"`
 
 	// The way in: exactly one.
 	Listener *DispatchListenerArgs `pulumi:"listener,optional"`
@@ -108,19 +119,26 @@ type DispatchArgs struct {
 	SignIn                *DispatchSignInArgs `pulumi:"signIn,optional"`
 	Broker                *DispatchBrokerArgs `pulumi:"broker,optional"`
 	AlarmTopicArn         pulumi.StringInput  `pulumi:"alarmTopicArn,optional"`
-	BackupSchedule        string              `pulumi:"backupSchedule,optional"` // unset: cron(0 0 * * ? *)
+	// AlarmTopicEncryption is how the topic the component makes is encrypted: key (unset) under
+	// <N>-alarms-key, which the component makes and lets CloudWatch alarms of the account publish
+	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
+	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
+	// RunningTaskAlarm (unset: true) registers <N>-no-running-task on a tailnet, where nothing else
+	// watches Dispatch's one task. False keeps the earlier alarms; behind a listener,
+	// no-healthy-targets watches it.
+	RunningTaskAlarm *bool  `pulumi:"runningTaskAlarm,optional"`
+	BackupSchedule   string `pulumi:"backupSchedule,optional"` // unset: cron(0 0 * * ? *)
 	// The description of the backup schedule's boundary policy; unset, a Legion sentence. IAM
 	// replaces a policy whose description changes, so an adopted deployment passes its own.
 	BackupScheduleBoundaryDescription string `pulumi:"backupScheduleBoundaryDescription,optional"`
 	// The description of the task's security group; unset, a Legion sentence. EC2 replaces a group
 	// whose description changes, so an adopted deployment passes its own.
 	TaskSecurityGroupDescription string `pulumi:"taskSecurityGroupDescription,optional"`
-	CensusReportOnly             bool   `pulumi:"censusReportOnly,optional"`
-	// StartService (unset: true) registers Dispatch's service, its pre-deploy census and the
-	// backup's first run. False holds exactly those back, with the start command and the alarms on
-	// the service, and registers everything else, the sign-in client included: a deployment whose
-	// secrets the operator has not seeded yet, whose tasks would fail to start, applies once with
-	// it false, seeds them, and applies again with it true.
+	// StartService (unset: true) registers Dispatch's service and the backup's first run. False holds
+	// exactly those back, with the start command and the alarms on the service, and registers
+	// everything else, the sign-in client included: a deployment whose secrets the operator has not
+	// seeded yet, whose tasks would fail to start, applies once with it false, seeds them, and applies
+	// again with it true.
 	StartService *bool `pulumi:"startService,optional"`
 }
 
@@ -220,7 +238,6 @@ type Dispatch struct {
 	Url                          pulumi.StringOutput      `pulumi:"url"`
 	Image                        pulumi.StringOutput      `pulumi:"image"`
 	ServiceName                  pulumi.StringOutput      `pulumi:"serviceName"`
-	CensusReport                 pulumi.StringOutput      `pulumi:"censusReport"`
 	ClusterArn                   pulumi.StringOutput      `pulumi:"clusterArn"`
 	VpcId                        pulumi.StringOutput      `pulumi:"vpcId"`
 	SubnetIds                    pulumi.StringArrayOutput `pulumi:"subnetIds"`
@@ -252,8 +269,11 @@ type dispatchSettings struct {
 	backupBucket                           string // the backup bucket's name, "" for the derived one
 	metricNamespace, backupMetricNamespace string
 	databaseName, databaseUser, schedule   string
+	databaseClientImage                    string // the bootstrap's and the restore's PostgreSQL client
 	protect, scheduleBoundary, disposable  bool
 	startService                           bool
+	runningTaskAlarm                       bool
+	encryptAlarmTopic                      bool // makes its alarm topic encrypted under a key it makes
 	scheduleBoundaryDescription            string
 	taskGroupDescription                   string
 	minCapacity, maxCapacity               float64
@@ -283,6 +303,20 @@ var (
 // core.InputError naming its input, and returns the settings it builds from.
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
 	if err := seededPlainInput(*args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if args.DatabaseTls != "" && args.DatabaseTls != "verify" && args.DatabaseTls != "require" {
+		return dispatchSettings{}, core.InputErrorf("databaseTls", "databaseTls must be verify or require")
+	}
+	if args.DatabaseMasterSecretProtection != "" && args.DatabaseMasterSecretProtection != "key-and-policy" &&
+		args.DatabaseMasterSecretProtection != "policy" && args.DatabaseMasterSecretProtection != "none" {
+		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection must be key-and-policy, policy, or none")
+	}
+	if args.ExistingDatabaseServer != nil && args.DatabaseMasterSecretProtection != "" {
+		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection applies only to a database the component makes")
+	}
+	encryptAlarmTopic, err := alarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil)
+	if err != nil {
 		return dispatchSettings{}, err
 	}
 	if !dispatchImageShape.MatchString(args.Image) {
@@ -399,10 +433,13 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		databaseName:          cmp.Or(args.DatabaseName, "dispatch"),
 		databaseUser:          cmp.Or(args.DatabaseUser, "dispatch"),
 		schedule:              cmp.Or(args.BackupSchedule, "cron(0 0 * * ? *)"),
+		databaseClientImage:   cmp.Or(args.DatabaseClientImage, postgresImage),
 		protect:               args.DeletionProtection == nil || *args.DeletionProtection,
 		scheduleBoundary:      args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
 		disposable:            args.Disposable,
 		startService:          args.StartService == nil || *args.StartService,
+		runningTaskAlarm:      args.RunningTaskAlarm == nil || *args.RunningTaskAlarm,
+		encryptAlarmTopic:     encryptAlarmTopic,
 		taskGroupDescription:  cmp.Or(args.TaskSecurityGroupDescription, "The Fargate tasks of Dispatch "+args.NamePrefix+name),
 		scheduleBoundaryDescription: cmp.Or(args.BackupScheduleBoundaryDescription,
 			"The boundary of the role that starts Dispatch's nightly backup: it may run the backup task and pass its two roles, and nothing else."),
@@ -503,11 +540,10 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	// outputs: an optional output of a component plans as not known until apply under preview,
 	// which a consumer exporting it would see as a change on every preview.
 	held := pulumi.String("").ToStringOutput()
-	comp.ServiceName, comp.CensusReport = held, held
+	comp.ServiceName = held
 	comp.BackupTaskDefinitionArn, comp.BackupLogGroupName, comp.BackupAlarmName = held, held, held
 	if s.startService {
 		comp.ServiceName = b.service.Name
-		comp.CensusReport = b.census.Stdout
 		comp.BackupTaskDefinitionArn = b.backupTask.Arn
 		comp.BackupLogGroupName = b.backupLogs.Name
 		comp.BackupAlarmName = b.backupAlarm.Name

@@ -27,6 +27,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -260,10 +261,11 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	}
 
 	// Dispatch writes the line once its handler has returned, which can be just after the answer
-	// reached the client.
+	// reached the client, and a loaded machine can make that later still: the wait ends at the line,
+	// with its share of the test binary's deadline (testwait.Remaining) as its one bound.
 	path := "/api/v2/issues/" + issue
 	var line string
-	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
 		line = accessLogLine(served.String(), http.MethodGet, path)
 		return line != ""
 	}) {
@@ -481,12 +483,14 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 // event carries, and whether Dispatch says that body is only the first part of the message's.
 func messageCreatedEvent(t *testing.T, baseURL, token, issue string) (string, bool) {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/events?limit=200", nil)
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/events?limit=200", nil)
 	if err != nil {
 		t.Fatalf("create the events request: %v", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	response, err := scratchDispatchClient.Do(request)
 	if err != nil {
 		t.Fatalf("GET the issue's events: %v", err)
 	}
@@ -529,10 +533,9 @@ func startScratchDispatch(t *testing.T) (string, string) {
 }
 
 // startScratchDispatchWithNATS is startScratchDispatch with its events turned on: the same server,
-// publishing every issue event on natsURL, which is the NATS server the test holds
-// (testnats.URL). Dispatch reconciles the ENVOY_NOTIFICATIONS stream there on its first
-// connection, which it makes in the background once it starts, so the caller creates none — and
-// must take the NATS server before this call, since testnats.URL empties it of every stream.
+// publishing every issue event on natsURL. Take that server from testnats.URL first, since it
+// removes all streams; startScratchDispatchOn provisions ENVOY_NOTIFICATIONS before it boots
+// Dispatch.
 func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string) {
 	t.Helper()
 	if natsURL == "" {
@@ -570,6 +573,11 @@ type scratchDispatchOptions struct {
 	// for the run (scratchAppKey). The three settings go before env's, which may replace them.
 	// Empty runs the server with no App, so it reads no GitHub.
 	github string
+	// addressed, when set, is settings that name the server's own address, which the first start
+	// chooses: it is called once, with the base URL the server will serve at, before the server
+	// first starts, and its settings go after env's. A sign-in issuer's callback, which the issuer
+	// must know before the server reads the issuer, is one (architect_world_live_test.go).
+	addressed func(base string) []string
 }
 
 // scratchDispatch is a real Dispatch server a test runs: its binary, its own database, the
@@ -641,6 +649,18 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
+	if options.addressed != nil {
+		// The port is taken here rather than at the first start (start), so the settings that name
+		// the address can be made before the server reads them.
+		d.socket, d.port = ownPort(t)
+		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
+		d.env = append(d.env, options.addressed(d.base)...)
+	}
+	if d.natsURL != "" {
+		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {
+			t.Fatalf("provision scratch Dispatch's bus: %v", err)
+		}
+	}
 	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
@@ -690,10 +710,7 @@ func (d *scratchDispatch) start() {
 			command.Env = append(command.Env, entry)
 		}
 	}
-	// The bus is the one difference between the two forms, startScratchDispatch and
-	// startScratchDispatchWithNATS: NATS off, or the test's own server, whose ENVOY_NOTIFICATIONS
-	// stream Dispatch reconciles on its first connection there, which it makes in the background,
-	// so start can return before it.
+	// Run with NATS off, or use the test's bus that startScratchDispatchOn already provisioned.
 	bus := "DISPATCH_NATS_DISABLED=1"
 	if d.natsURL != "" {
 		bus = "NATS_URLS=" + d.natsURL
@@ -833,12 +850,17 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 	return file
 }
 
-// stop interrupts the running server and waits for it to exit, killing it after ten seconds, and
-// reports a failed exit or a kill as a test error; then it clears SO_REUSEADDR and takes the socket
-// out of listening (ownPort), unless the socket is closed already (below). It answers whether it
-// reported no error, which the template's boot reads (scratchDispatchTemplate.build). It returns
-// true at once when d.command is nil: before a start set it, after a start whose server exited
-// before it was ready, and after a stop.
+// stop interrupts the running server and waits for it to exit, and reports a failed exit as a test
+// error; then it clears SO_REUSEADDR and takes the socket out of listening (ownPort), unless the
+// socket is closed already (below). It answers whether it reported no error, which the template's
+// boot reads (scratchDispatchTemplate.build). How long the server takes to stop is no subject of
+// these tests, and Dispatch's own stop may take up to its stopGrace (30 s,
+// packages/envoy/cmd/dispatch's shutdown.go), so the wait sets no span of its own: it ends on the
+// exit, or at replyContext's end, replySpare before the test binary's deadline, where it kills the
+// server, so no Dispatch outlives its test. It reports with Errorf and never stops the goroutine it
+// runs on, since a seam's act calls it on one of the daemon's (stepRecordsRig.onSignOffStatusWrite).
+// It returns true at once when d.command is nil: before a start set it, after a start whose server
+// exited before it was ready, and after a stop.
 func (d *scratchDispatch) stop() bool {
 	if d.command == nil {
 		return true
@@ -847,16 +869,18 @@ func (d *scratchDispatch) stop() bool {
 	d.command = nil
 	clean := true
 	_ = command.Process.Signal(os.Interrupt)
+	giveUp, cancel := replyContext(d.t)
+	defer cancel()
 	select {
 	case err := <-d.exited:
 		if err != nil {
 			d.t.Errorf("scratch Dispatch stopped: %v\n%s", err, d.output.String())
 			clean = false
 		}
-	case <-time.After(10 * time.Second):
+	case <-giveUp.Done():
 		_ = command.Process.Kill()
 		<-d.exited
-		d.t.Error("scratch Dispatch did not stop after SIGINT")
+		d.t.Errorf("scratch Dispatch did not exit after SIGINT by %s before the test binary's deadline, and was killed:\n%s", replySpare, d.output.String())
 		clean = false
 	}
 	// At the test's end the socket is closed already, since ownPortSocket's cleanup runs before
@@ -875,23 +899,24 @@ func (d *scratchDispatch) stop() bool {
 
 // createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one
 // root issue of it carrying labels, as the person, and answers its key: an issue labelled legion
-// is one Legion runs, whose spec Dispatch lets only a person or an architect it names write.
+// is one Legion runs, whose status Dispatch hands to the Legion daemon.
 func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) string {
 	t.Helper()
-	client := &http.Client{Timeout: 10 * time.Second}
+	replies, cancel := replyContext(t)
+	defer cancel()
 	request := func(path string, body any) *http.Response {
 		t.Helper()
 		encoded, err := json.Marshal(body)
 		if err != nil {
 			t.Fatalf("encode %s: %v", path, err)
 		}
-		req, err := http.NewRequest(http.MethodPost, baseURL+path, bytes.NewReader(encoded))
+		req, err := http.NewRequestWithContext(replies, http.MethodPost, baseURL+path, bytes.NewReader(encoded))
 		if err != nil {
 			t.Fatalf("create %s request: %v", path, err)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Dispatch-User", "smoke")
-		response, err := client.Do(req)
+		response, err := scratchDispatchClient.Do(req)
 		if err != nil {
 			t.Fatalf("POST %s: %v", path, err)
 		}

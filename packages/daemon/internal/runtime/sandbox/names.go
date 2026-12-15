@@ -198,8 +198,8 @@ const (
 	// defaultAgent is Oh My Pi, by the path the image installs it at (LEGION_OMP_PATH).
 	defaultAgent = "/opt/omp/bin/omp"
 	// claudeBun is the bun a Claude role's one MCP server runs on; claudePluginDir is the
-	// claude-envoy package root the image carries, whose `legion/` directory is the generated
-	// Legion plugin and whose `dist/envoy-channel.js` is that server (claudelaunch). A Claude
+	// claude-envoy package root the image carries, whose `legion/` directory holds each role's
+	// generated plugins and whose `dist/envoy-channel.js` is that server (claudelaunch). A Claude
 	// role's launch names both — the first in its MCP document, the second there and in its agent
 	// command — so both are the image's own (imageOwnedPaths). claudeCodePin is the directory
 	// holding the package.json and package-lock.json that pin Claude Code
@@ -533,7 +533,10 @@ func roleSecretName(sandbox string, role claim.Role) string {
 	return sandbox + "-" + string(role) + "-boot"
 }
 
-func roleVolume(prefix string, role claim.Role) string { return prefix + "-" + string(role) }
+// roleVolume is the volume of prefix (claim.SlotVolumePrefixes) of the slot of role's agent.
+func roleVolume(prefix string, role claim.Role) string {
+	return claim.SlotVolume(prefix, claim.Agent(role))
+}
 
 // ProvidersSecretName is the Secret the operator keeps the provider keys in, the TypeScript
 // runtime's legion-<project>-providers (k8s-manifests.ts, providersSecretName), project being the
