@@ -87,14 +87,24 @@ const POD_NAMES: readonly string[] = [
   "session-writer",
 ];
 
-/** Whether a claim of an issue can be on `role`: each of Legion's six, each role a deployment
- * defines and each role an issue's plan defines, a name of `^[a-z][a-z0-9-]{0,31}$` that is none of
- * `POD_NAMES`. The controller is none: its claim holds no issue. The one definition of a role of the
- * step grammar. It takes `sub-owner`, the name the Go daemon reserves for a task's sub-owner, whose
- * `claim.IsRole` refuses that name besides the controller's and `POD_NAMES`, so the daemon builds no
- * token of it. */
+const SUB_OWNER = "sub-owner";
+
+function isSubOwnerAgent(name: string): boolean {
+  if (name.length > 32) return false;
+  if (name === SUB_OWNER) return true;
+  const number = /^sub-owner-([1-9][0-9]*)$/.exec(name)?.[1];
+  if (number === undefined) return false;
+  const n = BigInt(number);
+  return n >= 2n && n <= 9223372036854775807n;
+}
+
+/** Whether a name can be a plan or deployment role; sub-owner agent names are reserved. */
 export function isStepRole(role: string): boolean {
-  return role !== "controller" && !POD_NAMES.includes(role) && STEP_ROLE_PATTERN.test(role);
+  return role !== "controller" && !isSubOwnerAgent(role) && !POD_NAMES.includes(role) && STEP_ROLE_PATTERN.test(role);
+}
+
+function isAgentName(name: string): boolean {
+  return isStepRole(name) || (isSubOwnerAgent(name) && STEP_ROLE_PATTERN.test(name));
 }
 
 export function isLegionProjectToken(project: string): boolean {
@@ -172,7 +182,7 @@ export function parseRoleToken(
   const dispatchMatch = DISPATCH_ROLE_PART.exec(rest);
   if (!dispatchMatch) return undefined;
   const [, dispatchProject, numberPart, role] = dispatchMatch;
-  if (!dispatchProject || !numberPart || !role || !isStepRole(role)) return undefined;
+  if (!dispatchProject || !numberPart || !role || !isAgentName(role)) return undefined;
   return {
     project,
     issue: `${dispatchProject.toUpperCase()}-${numberPart}`,
@@ -180,19 +190,9 @@ export function parseRoleToken(
   };
 }
 
-/** The name the Go daemon reserves for a task's sub-owner, which `claim.IsRole` refuses, so a token
- * ends in it only by a fault; `tokenAgent` refuses it to match `claim.Token.Cut`. */
-const SUB_OWNER = "sub-owner";
-
-/** The agent a claim token names — everything after `legion-<project>-<issue project>-<number>-` — as
- * the Go daemon's `claim.Token.Cut` reads it, needing no project: `undefined` for a token of any other
- * shape (the controller's among them) and for one ending in a name no agent may take, which `Cut`
- * refuses through `claim.IsRole` — the sub-owner's and `POD_NAMES` included. It shares
- * `parseRoleToken`'s issue grammar (`DISPATCH_ROLE_PART`). The agent is the role of its first step,
- * which a keyed or numbered agent (`implementer-2`) ends in whatever role its step runs now, so a
- * reader compares it with the step's role to tell them apart. */
+/** The agent a claim token names, including a reserved sub-owner agent. */
 export function tokenAgent(token: string): string | undefined {
   const rest = /^legion-[a-z0-9]+-(.+)$/.exec(token)?.[1];
   const agent = rest === undefined ? undefined : DISPATCH_ROLE_PART.exec(rest)?.[3];
-  return agent !== undefined && agent !== SUB_OWNER && isStepRole(agent) ? agent : undefined;
+  return agent !== undefined && isAgentName(agent) ? agent : undefined;
 }

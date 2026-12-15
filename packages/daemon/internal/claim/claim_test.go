@@ -330,7 +330,7 @@ func TestATokenOfADeploymentRole(t *testing.T) {
 		}
 	}
 	for _, token := range []Token{
-		"legion-acme-acme-1-controller", "legion-acme-acme-1-sub-owner", "legion-acme-acme-1-Checker",
+		"legion-acme-acme-1-controller", "legion-acme-acme-1-Checker",
 		"legion-acme-acme-1", "legion-acme-acme-1-", "legion-LEGION-209-implementer",
 		"legion-acme-ACME-1-tester", "legion-acme-acme-x-tester", "other-acme-acme-1-tester",
 	} {

@@ -36,6 +36,10 @@ func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 	if read, why := runtime.ReadRoleIdentities(deployed); why != "" || read["checker"] != (runtime.GitIdentity{Name: "a", Email: "b"}) {
 		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want the checker's identity", deployed, read, why)
 	}
+	owner := map[claim.Role]runtime.GitIdentity{claim.RoleSubOwner: {Name: "review", Email: "review@x"}}
+	if read, why := runtime.ReadRoleIdentities(runtime.RoleIdentities(owner)); why != "" || !maps.Equal(read, owner) {
+		t.Fatalf("sub-owner identity = %v, %q; want %v", read, why, owner)
+	}
 
 	const notTable = "not a JSON object of each role's name and email"
 	for _, tc := range []struct{ value, want string }{

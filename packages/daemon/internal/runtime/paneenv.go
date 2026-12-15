@@ -190,6 +190,8 @@ func PaneVariableRefusal(name, value string) string {
 		return "every launch sets it (the identities of the issue's roles, which the push step reads)"
 	case name == RoleProfileVariable:
 		return "every launch sets it (the role catalog the agent runs)"
+	case name == OwnerRoleVariable:
+		return "the daemon sets the sub-owner's task role"
 	case name == GitBaseURLVariable:
 		return "the daemon tells every launch its git base URL itself (git_base_url in legion.yaml)"
 	}

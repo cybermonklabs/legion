@@ -186,7 +186,7 @@ describe("tokenAgent", () => {
       ["legion-other-legion-42-tester", "tester"],
       ["legion-omp-legion-42-controller", undefined],
       ["legion-omp-controller", undefined],
-      ["legion-omp-legion-42-sub-owner", undefined],
+      ["legion-omp-legion-42-sub-owner", "sub-owner"],
       ["legion-omp-legion-42-launcher", undefined],
       ["legion-omp-legion-42-", undefined],
       ["legion-omp-legion-42", undefined],
@@ -199,4 +199,24 @@ describe("tokenAgent", () => {
       expect(tokenAgent(token)).toBe(agent);
     }
   });
+});
+
+test("sub-owner claim tokens recover their issue and reserved agent", () => {
+  for (const agent of ["sub-owner", "sub-owner-2", "sub-owner-10"]) {
+    const token = `legion-omp-legion-42-${agent}`;
+    expect(tokenAgent(token)).toBe(agent);
+    expect(parseRoleToken("omp", token)).toEqual({ project: "omp", issue: "LEGION-42", role: agent });
+  }
+  expect(parseRoleToken("other", "legion-omp-legion-42-sub-owner")).toBeUndefined();
+});
+
+test("sub-owner agent names cannot be defined as step roles", () => {
+  for (const role of ["sub-owner", "sub-owner-2", "sub-owner-10"]) {
+    expect(isStepRole(role)).toBeFalse();
+    expect(() => roleToken("omp", "LEGION-42", role)).toThrow();
+  }
+  for (const role of ["checker", "sub-owner-0", "sub-owner-1", "sub-owner-02", "sub-owner-helper", "sub-owner-9223372036854775808"]) {
+    expect(isStepRole(role)).toBeTrue();
+    expect(tokenAgent(`legion-omp-legion-42-${role}`)).toBe(role);
+  }
 });

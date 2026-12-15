@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -133,5 +134,49 @@ func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAnOrdinaryStartKeepsItsLegacyStrictWireShape(t *testing.T) {
+	t.Parallel()
+	row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{
+		Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer,
+		Task: "Implement the task.", PlanTask: "f", Generation: 1, Phase: phase.Implementing,
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodeOld := func(payload string) error {
+		t.Helper()
+		var old struct {
+			Op         string `json:"op"`
+			Tree       string `json:"tree"`
+			Role       string `json:"role"`
+			Task       string `json:"task"`
+			PlanTask   string `json:"planTask"`
+			Generation uint64 `json:"generation"`
+			Phase      string `json:"phase"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(payload))
+		decoder.DisallowUnknownFields()
+		return decoder.Decode(&old)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(row.Payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if value, exists := fields["ownerRunId"]; exists {
+		t.Errorf("ordinary start carries ownerRunId %s; want the field absent", value)
+	}
+	if err := decodeOld(string(row.Payload)); err != nil {
+		t.Fatalf("the old strict decoder refused an ordinary start: %v", err)
+	}
+	fields["ownerRunId"] = json.RawMessage(`"owner-run-control"`)
+	control, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := decodeOld(string(control)); err == nil {
+		t.Fatal("the old strict decoder took a start carrying the new field")
 	}
 }

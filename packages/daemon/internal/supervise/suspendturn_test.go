@@ -527,3 +527,22 @@ func TestASuspensionThatIsNeverHeldIsRefusedMidTurnAndHoldsNothing(t *testing.T)
 	h.wantState(StateIdle)
 	h.wantCalls("Suspend", 0)
 }
+
+func TestAReplacedOwnerStopHeldForATurnDoesNotSuspend(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateWorking)
+	current := true
+	h.m.deps.OwnerStopHolds = func(context.Context, Claim, string) (bool, error) {
+		return current, nil
+	}
+	err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon, OwnerRunID: "old-run", StartFenceRow: 1})
+	if !errors.Is(err, ErrSuspendHeld) {
+		t.Fatalf("the current owner's stop = %v, want held", err)
+	}
+	current = false
+	h.must(StreamTurnEnd{Claim: testToken})
+	h.wantCalls("Suspend", 0)
+	if c := h.claim(); c.SuspensionHeld || c.State == StateSuspended {
+		t.Fatalf("the replaced owner stop still holds or suspends the claim: %+v", c)
+	}
+}

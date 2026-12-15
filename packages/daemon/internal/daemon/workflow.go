@@ -1885,8 +1885,12 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 	stands := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, c.Issue)
-		if err != nil || issue == nil {
+		if err != nil {
 			return err
+		}
+		if issue == nil {
+			stands = c.Role != claim.RoleSubOwner && d.OwnerRunID == ""
+			return nil
 		}
 		generation := d.Generation
 		switch {
@@ -1894,6 +1898,20 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 			generation = issue.Generation
 		case generation != issue.Generation:
 			stands = false
+			return nil
+		}
+		if c.Role == claim.RoleSubOwner || d.OwnerRunID != "" {
+			id, parseErr := record.ParseOwnerRunID(d.OwnerRunID)
+			if parseErr != nil || c.Role != claim.RoleSubOwner || d.Generation == 0 ||
+				id.Task().Issue() != c.Issue || id.Task().Generation() != generation || id.Task().String() != d.PlanTask {
+				stands = false
+				return nil
+			}
+			run, found, err := w.records.OwnerRunOfClaim(ctx, tx, c.Issue, generation, c.Token)
+			if err != nil {
+				return err
+			}
+			stands = found && run.ID == id && run.EndedAt == nil
 			return nil
 		}
 		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase); err != nil || !stands {

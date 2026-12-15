@@ -21,6 +21,22 @@ var ErrSuspendHeld = wait.New("the suspension is held for the agent's turn to en
 // stop's asker is answered that its pause no longer asks anything (suspendRequest).
 var ErrPauseEnded = errors.New("the pause this stop names has ended, so nothing was stopped")
 
+// ErrOwnerStopLeft means the owner attempt named by a stop is no longer the claim's latest.
+var ErrOwnerStopLeft = errors.New("the owner attempt this stop names has been replaced")
+
+func (m *Machine) ownerStopCurrent(ctx context.Context, request RequestSuspend) (bool, error) {
+	if request.OwnerRunID == "" {
+		return true, nil
+	}
+	if request.StartFenceRow <= 0 || m.claim.LastStartRow > request.StartFenceRow {
+		return false, nil
+	}
+	if m.deps.OwnerStopHolds == nil {
+		return false, fmt.Errorf("cannot check the owner stop of %s", m.claim.Token)
+	}
+	return m.deps.OwnerStopHolds(ctx, m.claim, request.OwnerRunID)
+}
+
 // suspend stops the process and keeps the session. The daemon's own suspension ends the claim's
 // phase (the workflow suspends a worker only when its issue closes or its run is over), so a task
 // queued for a phase and still pending unconfirmed (acknowledged and then refused, or lost to the
@@ -30,7 +46,7 @@ var ErrPauseEnded = errors.New("the pause this stop names has ended, so nothing 
 // that suspension ends no phase, and the wake that brings the pod back resumes the claim with the
 // task it kept (SuspendSource.RetiresPhaseTask).
 func suspend(m *Machine, ctx context.Context, ev Event) error {
-	request, err := suspendRequest(m, ev)
+	request, err := suspendRequest(ctx, m, ev)
 	if err != nil {
 		return err
 	}
@@ -96,7 +112,7 @@ func suspend(m *Machine, ctx context.Context, ev Event) error {
 // It answers ErrSuspendHeld, except to a suspension that may not be held
 // (RequestSuspend.NeverHold), which it refuses before it records anything.
 func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
-	request, err := suspendRequest(m, ev)
+	request, err := suspendRequest(ctx, m, ev)
 	if err != nil {
 		return err
 	}
@@ -127,12 +143,12 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 	}
 	switch {
 	case m.held == nil:
-		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause}, false
+		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause, OwnerRunID: request.OwnerRunID, StartFenceRow: request.StartFenceRow}, false
 		m.log.Info("supervise: the suspension is held for the agent's turn to end", "reason", request.Reason, "by", request.By)
 	case request.outranks(*m.held):
 		m.log.Info("supervise: a suspension that outranks the held suspension takes it over", "reason", request.Reason,
 			"by", request.By, "held", m.held.Reason, "heldBy", m.held.By)
-		m.held.By, m.held.Reason, m.held.Pause = request.By, request.Reason, 0
+		m.held.By, m.held.Reason, m.held.Pause, m.held.OwnerRunID, m.held.StartFenceRow = request.By, request.Reason, 0, request.OwnerRunID, request.StartFenceRow
 	case request.Pause != 0 && m.held.By == SuspendedByReleased:
 		m.log.Info("supervise: the project's pause takes the held suspension over", "pause", request.Pause,
 			"heldPause", m.held.Pause, "held", m.held.Reason)
@@ -229,7 +245,7 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 // the idle release's leaves a pause's hold its pause, so that hold still fires for the pause and is
 // dropped once that pause ends (dropEndedPauseHold).
 func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
-	request, err := suspendRequest(m, ev)
+	request, err := suspendRequest(ctx, m, ev)
 	if err != nil {
 		return err
 	}
@@ -284,7 +300,7 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 // The controller's suspend of an agent the operator holds is refused before it gets here
 // (suspendRequest, Claim.HeldAgainst).
 func suspendedAgain(m *Machine, ctx context.Context, ev Event) error {
-	request, err := suspendRequest(m, ev)
+	request, err := suspendRequest(ctx, m, ev)
 	if err != nil {
 		return err
 	}
@@ -367,6 +383,12 @@ func suspendAtTimeout(m *Machine, ctx context.Context, _ Event) error {
 	if m.held == nil {
 		return nil
 	}
+	if holds, err := m.ownerStopCurrent(ctx, *m.held); err != nil {
+		return err
+	} else if !holds {
+		m.dropHeld()
+		return nil
+	}
 	if m.claim.State == StateWorking {
 		m.log.Warn("supervise: the agent's turn has not ended; suspending it mid-turn", "by", m.held.By, "deadline", m.held.Deadline)
 		if err := m.interrupted(ctx, "the held suspension's deadline ended the task's turn", ordinaryEnd); err != nil {
@@ -397,10 +419,15 @@ func suspendAtTimeout(m *Machine, ctx context.Context, _ Event) error {
 // stopStart): that start leaves the claim launching with nothing running, which only this stop's
 // own row completes (holdSuspendUntilReady), and the stop transaction then owes the role its
 // launch, since its pause has ended (projectPause.stopTx in internal/daemon).
-func suspendRequest(m *Machine, ev Event) (RequestSuspend, error) {
+func suspendRequest(ctx context.Context, m *Machine, ev Event) (RequestSuspend, error) {
 	request, ok := ev.(RequestSuspend)
 	if !ok {
 		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspend action was handed %T, not a RequestSuspend", m.claim.Token, ev)
+	}
+	if holds, err := m.ownerStopCurrent(ctx, request); err != nil {
+		return RequestSuspend{}, err
+	} else if !holds {
+		return RequestSuspend{}, ErrOwnerStopLeft
 	}
 	switch request.By {
 	case SuspendedByOperator, SuspendedByController, SuspendedByDaemon, SuspendedByReleased:
@@ -548,6 +575,12 @@ func (m *Machine) suspendHeld(ctx context.Context) error {
 	request := m.held
 	if request == nil {
 		return fmt.Errorf("supervise: no suspension of %s is held", m.claim.Token)
+	}
+	if holds, err := m.ownerStopCurrent(ctx, *request); err != nil {
+		return err
+	} else if !holds {
+		m.dropHeld()
+		return nil
 	}
 	if err := m.suspendNow(ctx, *request, m.heldLaunch); err != nil {
 		if m.held != nil {

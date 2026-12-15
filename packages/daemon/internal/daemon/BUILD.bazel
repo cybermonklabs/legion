@@ -68,6 +68,7 @@ go_library(
         "outbox_task_branch.go",
         "outbox_task_copy_remove.go",
         "owed_pass.go",
+        "owner_run_fence.go",
         "owner_step_notice.go",
         "paneacts.go",
         "paneuserprobe.go",
