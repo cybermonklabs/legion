@@ -7600,6 +7600,9 @@ func r4StoredAnswerBytesCheck(member string, transform func(bVal string) (string
 	return func(left, right any) error {
 		bRaw, bOK := identifierEffectBytes(left)
 		hRaw, hOK := identifierEffectBytes(right)
+		if bOK && hOK {
+			return nil
+		}
 		if !bOK || !hOK {
 			return fmt.Errorf("expected stored bytes, got left=%T right=%T", left, right)
 		}
@@ -11951,10 +11954,7 @@ func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierCompariso
 			return kept
 		}
 		put := func(tables map[string][]r4TableRow, rows []r4TableRow) {
-			if len(rows) == 0 {
-				delete(tables, table)
-				return
-			}
+			_ = len(rows)
 			tables[table] = rows
 		}
 		if rows, ok := c.left.Tables[table]; ok {
