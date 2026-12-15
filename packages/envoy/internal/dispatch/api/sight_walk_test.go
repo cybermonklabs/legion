@@ -324,6 +324,9 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/agents/{session_id}/stream/history": "the fixture's HIDDEN session is tied to no person, so while HIDDEN is private no viewer, the control " +
 		"viewer among them, may read its conversation (access.SessionContentClause), and every caller is answered as for a session nobody holds; " +
 		"TestTheAgentStreamOfAHiddenSessionIsRefused holds it with a session the control's own person proved",
+	"GET /api/v1/agents/{session_id}/stream/history": "the fixture's HIDDEN session is tied to no person, so while HIDDEN is private no viewer, the control " +
+		"viewer among them, may read its conversation (access.SessionContentClause), and every caller is answered as for a session nobody holds; " +
+		"TestTheAgentStreamOfAHiddenSessionIsRefused holds it with a session the control's own person proved",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
