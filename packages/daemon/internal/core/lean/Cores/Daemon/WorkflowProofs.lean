@@ -250,14 +250,14 @@ theorem core_close_valid {si : Workflow.State} {ev : Workflow.Event} {f : Workfl
       simp [hkind, ho, validOutcome, Workflow.ObligationStep, Delivered, Advanced]
   · simp [hkind, hout, validOutcome, Started]
 
-/-- Each Moot the workflow core emits names a withdrawing event: a step's by task stopped or entry
-superseded, a held start's by a start withdrawal word. -/
+/-- Each Moot the workflow core emits names a withdrawing event: a step's by task stopped, entry superseded or
+run end, a held start's by a start withdrawal word. -/
 theorem core_moot {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectMoot) :
     withdrawing f.moot.by_ = true := by
   obtain ⟨hstep, hstart⟩ := Workflow.workflow_moot_reason si ev f hf hk
   rcases Workflow.workflow_moot_kind si ev f hf hk with hkind | hkind
-  · rcases hstep hkind with hb | hb <;> rw [hb] <;> decide
+  · rcases hstep hkind with hb | hb | hb <;> rw [hb] <;> decide
   · rcases hstart hkind with hb | hb | hb | hb | hb | hb | hb <;> rw [hb] <;> decide
 
 theorem work_deliver (l : Limits) : l.work DeliverBound = (l.workDeliver, true) := by

@@ -335,7 +335,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
     decide
   have hnoTake : ∀ g ∈ (step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2,
       g.kind ≠ EffectTakeMerge := by decide
-  obtain ⟨-, ⟨o, -, -, ⟨hb, -⟩ | ⟨_, hcause⟩⟩ | ⟨hs, -⟩⟩ :=
+  obtain ⟨-, ⟨o, -, -, ⟨hb, -⟩ | ⟨_, hcause⟩ | ⟨hb, -⟩⟩ | ⟨hs, -⟩⟩ :=
     h (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)
       ((step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2.getD 0 default)
       (by decide) (by decide)
@@ -347,6 +347,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
         simp [MergeBaseCause, EventPull, NewReport, EventReport, EventPullRequest, owing, auditing, at_,
           PullRequestOpen, PullRequestMerged]
       exact this hbase
+  · exact absurd hb (by decide)
   · exact absurd hs (by decide)
 
 /-- info: 'Workflow.Faults.MootAnyBy.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
