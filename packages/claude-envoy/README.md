@@ -934,12 +934,12 @@ a macOS `/Users/<name>/.claude` comes to 62 bytes and a Legion pod's `CLAUDE_CON
 where the id spelled out passed 100 on a macOS temp directory. A base whose path passes that bound
 is passed over for the next, and the server says on stderr which path it passed over and where
 the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
-`<state_dir>/claude/<claim token>`, passes the bound once the state directory is longer than about
-20 bytes, and its socket goes under its home's `.claude`. A session whose every base passes the
-bound gets no link, with the reason on stderr, never a base other users share. One link serves one
-mod: the first mod instance to name itself holds it, and a second Claude Code process booted on
-the same session id is refused and stops, so one conversation is in the live view and a person's
-Send has one place to go.
+`<state_dir>/claude/<claim token>`, passes the bound once the state directory and the claim token
+together are longer than 54 bytes, and its socket goes under its home's `.claude`. A session
+whose every base passes the bound gets no link, with the reason on stderr, never a base other
+users share. One link serves one mod: the first mod instance to name itself holds it, and a
+second Claude Code process booted on the same session id is refused and stops, so one
+conversation is in the live view and a person's Send has one place to go.
 
 The mod starts separate event and request workers from `session.start`.
 Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.

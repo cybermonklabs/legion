@@ -270,8 +270,9 @@ test("binds the path the mod computes, answers the liveness marker, and keeps th
 })
 
 // A Legion pane under tmux names `<state_dir>/claude/<claim token>` as its CLAUDE_CONFIG_DIR, and
-// gets no run directory under a pane user: with a state directory of more than about 20 bytes the
-// socket path under it passes the bound, and the link must still bind where the mod will look.
+// gets no run directory under a pane user: once its state directory and claim token together pass
+// 54 bytes, the socket path under it passes the bound, and the link must still bind where the mod
+// will look.
 test("a configuration directory too deep for its socket links under the home's .claude, says where, and carries the mod's rows", async () => {
   const home = await modSocketScratch("home-", "HOME")
   scratch.push(home)

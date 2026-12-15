@@ -88,7 +88,7 @@ test("a macOS session resolves under its configuration directory, inside the bou
 // (`claudeConfigDir`, `<role state home>/claude`, in
 // `packages/daemon/internal/runtime/sandbox/manifest.go`), and the role grammar bounds an agent's
 // name at 32 bytes (`roleGrammar`, `packages/daemon/internal/claim/token.go`), so no pod's
-// configuration directory passes the bound, and none moves.
+// configuration directory passes the bound.
 test("a Legion pod's configuration directory is inside the bound, whatever its agent's name", () => {
   const pane = "/legion/scratch/state/implementer/claude"
   expect(pane.length).toBe(40)
@@ -118,7 +118,7 @@ test("a configuration directory too deep for the socket gives way to the home's 
   const resolution = resolveModSocketPath(SESSION, { CLAUDE_CONFIG_DIR: config, HOME: home })
   expect(resolution.path).toBe(`${home}/.claude${file}`)
   expect(resolution.passedOver).toEqual([`${config}${file}`])
-  // The run directory still comes first where it fits, and the configuration directory next.
+  // The run directory comes first where it fits, and the configuration directory next.
   expect(
     modSocketPath(SESSION, {
       XDG_RUNTIME_DIR: "/run/user/1000",

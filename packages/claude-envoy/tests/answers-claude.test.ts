@@ -674,8 +674,8 @@ describe("over NATS", () => {
   }
 
   /** A session whose `CLAUDE_CONFIG_DIR` is too deep for the mod's socket and whose home's
-   *  `.claude` holds it, with no run directory: a Legion pane under tmux whose state directory is
-   *  longer than about 20 bytes. */
+   *  `.claude` holds it, with no run directory: a Legion pane under tmux whose state directory and
+   *  claim token together pass 54 bytes. */
   async function deepConfigSetUp(): Promise<RealClaudeSetup> {
     const setup = await realSetUp()
     const home = await modSocketScratch("claude-home-", "HOME")

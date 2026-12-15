@@ -176,9 +176,9 @@ function absoluteBase(value: string | undefined): string | undefined {
  *  then `CLAUDE_CONFIG_DIR`, then `<HOME>/.claude`. The home's `.claude` is Claude Code's
  *  configuration directory where `CLAUDE_CONFIG_DIR` names none, and the shorter base of the same
  *  user's own where the directory it names is too deep for the socket: a Legion pane under tmux
- *  names `<state_dir>/claude/<claim token>`, which passes the bound once the state directory is
- *  longer than about 20 bytes. A home is read only for the `.claude` inside it, never as a base of
- *  its own. */
+ *  names `<state_dir>/claude/<claim token>`, which passes the bound once that directory is longer
+ *  than 62 bytes: a state directory and claim token of more than 54 bytes together. A home is read
+ *  only for the `.claude` inside it, never as a base of its own. */
 function socketBases(env: Readonly<Record<string, string | undefined>>): readonly string[] {
   const bases: string[] = []
   const runtime = absoluteBase(env[MOD_SOCKET_RUNTIME_VARIABLE])
