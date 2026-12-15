@@ -197,6 +197,8 @@ test("a rehand line of a person's Send whose line waits for its answer is acknow
   }
   notifier.receipts?.bind(host)
   const sending = notifier.notification(SEND)
+  // Observed at once: a row that fails before its last line leaves no rejection to a later one.
+  void sending.catch(() => undefined)
   await until("the receipts connection of the waiting line", () => inbox.receipts[0])
   await inbox.announce(ROW)
   await until("the row id's save", () => rows.length > 0)
