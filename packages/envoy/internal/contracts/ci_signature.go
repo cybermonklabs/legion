@@ -68,13 +68,19 @@ func NewCISigner(key ed25519.PrivateKey) *CISigner {
 // MessageID is the Nats-Msg-Id the listener stores a CI-lane message for GitHub's delivery on
 // subject under: an HMAC of the subject and the delivery under a key derived from the signing key.
 // The stream's duplicate check keeps one copy of each delivery under it, as it would under the
-// envelope's dedupe key, but another client of the hub cannot compute it, so a record it stores
-// first cannot take the place of the listener's copy: the stream answers a later publish under a
-// message id it holds as a duplicate of the record it holds, whatever that record's bytes.
+// envelope's dedupe key, but another client of the hub cannot compute it before a copy exists. Once
+// one exists its headers show the id, so the publisher still reads the record a duplicate names
+// before it takes the duplicate as its copy (bus.Client.PublishCI).
 func (s *CISigner) MessageID(subject, delivery string) string {
 	mac := hmac.New(sha256.New, s.idKey)
 	mac.Write([]byte(subject + "\n" + delivery))
 	return "ci." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// Verify is VerifyCIMessage under the signer's own public key alone: whether a message stored on
+// subject is one this key signed.
+func (s *CISigner) Verify(subject string, header map[string][]string, data []byte) (CIVerified, error) {
+	return VerifyCIMessage(CIVerifyKeys{keys: map[string]ed25519.PublicKey{s.keyID: s.key.Public().(ed25519.PublicKey)}}, subject, header, data)
 }
 
 // ParseCISigningKey reads the listener's signing key from text, the 32-byte Ed25519 seed as

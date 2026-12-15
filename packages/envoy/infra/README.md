@@ -5069,12 +5069,15 @@ It captures `notifications.ci.>` alone, keeps limits retention, file storage and
 and discards new, so a full CI stream refuses CI events and nothing else.
 Other clients of the hub's account can still have bytes stored on it, through a reply subject or
 a republish (below); every reader refuses those, since they carry no signature of the listener's
-key (`contracts.VerifyCIMessage`), but they take its room. None can take the place of a delivery
-in the stream's duplicate check: the listener stores each one under a message id that its key
-derives from the subject and the delivery (`contracts.CISigner.MessageID`). A stream they fill
-refuses the listener's deliveries, each answered 503, which a redelivery asked of GitHub and the
-recovery sweep then cover, and the deployment's alert on the stream's stored bytes reports it
-filling. The stored bodies are not confidential from a set that may update a stream and read it:
+key (`contracts.VerifyCIMessage`), but they take its room. None stands in for the listener's copy
+of a delivery in the stream's duplicate check: the listener stores each one under a message id its
+key derives from the subject and the delivery (`contracts.CISigner.MessageID`), and takes a
+duplicate as its copy only once it reads the record and finds its own signature for that
+delivery; another record has the message published once more under an id bound to that record. A
+stream they fill refuses the listener's deliveries, each answered 503, which a redelivery asked of
+GitHub and the recovery sweep then cover, and the deployment's alert on the stream's stored bytes
+reports it filling. The stored bodies are not confidential from a set that may update a stream and
+read it:
 a source of `ENVOY_CI_EVENTS` added to the notification stream copies them there (below).
 Its age is 72 hours, so a restore of the event store from its nightly backup, a missed night
 included, replays from it, and its duplicate window is 2 minutes. Its byte limit, 75,504 MiB, is
@@ -6138,7 +6141,7 @@ shared session user, and `natsgrant.Session`, the grant of a session the auth se
 no stream call and no JetStream API request. On Dispatch's lane and GitHub's the gap stays open
 for a host's sessions until they connect through the auth service in place of the shared host
 user. On the CI lane every reader refuses such a message, which carries no signature of the
-webhook listener's key, and none takes a delivery's message id, so there such messages take the
+webhook listener's key, and none stands in for the listener's copy, so there such messages take the
 stream's room (`ENVOY_CI_EVENTS`, above). The same update reads the CI lane: a source of
 `ENVOY_CI_EVENTS` added to the notification stream copies its stored `workflow_job` bodies where
 these sets may read them.
@@ -6265,15 +6268,18 @@ keeps the base entries' deny of Dispatch's lane, GitHub's lane and the CI lane.
 `WebhookListenerHostPermissions(machineID)` is the grant of the user of the listener that
 receives GitHub's webhook, whose `ENVOY_WEBHOOKS` names `github`: `ListenerHostPermissions(machineID)`
 with GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, taken off its
-publish deny, and `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS` last in its publish. A `workflow_job`
+publish deny, and `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS` and `$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS` last in its publish. A `workflow_job`
 publish that draws "no responders" reads that stream's info: while the stream is there and
 captures the subject, as during its leader change, the publish is sent again within its 5 s bound,
 and while the stream is absent it is sent once and the route answers `503` after that send. A user
 refused the read, one whose grant lacks it, has the publish sent once too, and its connection logs
 the refusal as one ERROR line naming `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`: no send again can
 change a grant, so under such a user a leader change of the stream answers each delivery `503`.
-The read answers the stream's configuration and state, no message. The set still denies
-Dispatch's lane. A `gcp:NatsHub` user with `listenerMachineId` and `githubWebhook: true` holds it.
+The info read answers the stream's configuration and state, no message. A publish the stream
+answers as a duplicate reads the record the duplicate names (the stored-message read), and the
+listener takes it as its copy only when its own key signed it for the delivery; refused that read,
+such a delivery is answered `503`. The set still denies Dispatch's lane. A `gcp:NatsHub` user with
+`listenerMachineId` and `githubWebhook: true` holds it.
 The auth service answers such a listener, listed as a `webhook-listener` entry of
 `BROKER_NATS_SERVICES`, with the same grant in its `ListenerPermissions` form,
 `natsgrant.WebhookListener`. A listener that receives GitHub's webhook under any other set or
@@ -6529,10 +6535,10 @@ CI lane, `notifications.ci.>`, off as well, though Dispatch publishes nothing th
 grant stays the grant of the Dispatch releases before the CI lane, which the deployment's hold of
 the auth service to releases whose Dispatch grant contains every serving Dispatch build's
 requires. A CI-lane message this user stores carries no signature of the webhook listener's key,
-so every reader refuses it (`contracts.VerifyCIMessage`), and it takes no delivery's message id,
-only the stream's room (`ENVOY_CI_EVENTS`, above). It still denies GitHub's lane: its redelivery
-sweep asks GitHub to send a missed delivery to the webhook listener again. It also denies the
-listener's resume lane,
+so every reader refuses it (`contracts.VerifyCIMessage`), and it stands in for no copy of the
+listener's, only the stream's room (`ENVOY_CI_EVENTS`, above). It still denies GitHub's lane: its
+redelivery sweep asks GitHub to send a missed delivery to the webhook listener again. It also
+denies the listener's resume lane,
 `notifications.envoy.resume.>`, which holds each session's resume record: the floor its consumer
 starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A

@@ -41,8 +41,9 @@ func ListenerHostPermissions(machineID string) Permissions {
 // WebhookListenerHostPermissions is the grant of the user of the listener that receives GitHub's
 // webhook (its ENVOY_WEBHOOKS names github), as machine machineID (natsgrant.WebhookListenerHost):
 // ListenerHostPermissions with GitHub's lane and the CI lane taken off its publish deny, and the
-// CI events stream's info read ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS) last in its publish. The set
-// still denies Dispatch's lane. A gcp:NatsHub user with listenerMachineId and githubWebhook holds it.
+// CI events stream's info and stored-message reads ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS,
+// $JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS) last in its publish. The set still denies Dispatch's
+// lane. A gcp:NatsHub user with listenerMachineId and githubWebhook holds it.
 func WebhookListenerHostPermissions(machineID string) Permissions {
 	return rules(natsgrant.WebhookListenerHost(machineID))
 }

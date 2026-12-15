@@ -184,7 +184,7 @@ func TestListenerHostPermissions(t *testing.T) {
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish:   core.Rules{Allow: append(slices.Clone(listenerPublish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"), Deny: []string{"notifications.dispatch.>"}},
+		Publish:   core.Rules{Allow: append(slices.Clone(listenerPublish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS"), Deny: []string{"notifications.dispatch.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }

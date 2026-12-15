@@ -226,6 +226,21 @@ func TestTheCIMessageIDIsStableAndNeedsTheKey(t *testing.T) {
 	}
 }
 
+// The signer verifies a message its own key signed and refuses one another key signed, so the
+// publisher can tell its own copy from any other record held under the same message id.
+func TestTheSignerVerifiesItsOwnMessagesAlone(t *testing.T) {
+	t.Parallel()
+	signer, other := newTestCISigner(t), newTestCISigner(t)
+	subject := GithubCISubject("acme", "widgets", GithubWorkflowJob)
+	data := []byte(`{}`)
+	if got, err := signer.Verify(subject, signedCIMessage(t, signer, subject, "d", data), data); err != nil || got.Delivery != "d" {
+		t.Errorf("the signer's own message verifies as %+v, %v; want delivery d", got, err)
+	}
+	if _, err := signer.Verify(subject, signedCIMessage(t, other, subject, "d", data), data); !errors.Is(err, ErrCIMessageRefused) {
+		t.Errorf("another key's message = %v, want a refusal", err)
+	}
+}
+
 // A reader's refusal is one ERROR line whose message is the marker the deployment's alert matches,
 // naming the subject, the stream sequence and why.
 func TestARefusalIsLoggedAtErrorUnderItsMarker(t *testing.T) {

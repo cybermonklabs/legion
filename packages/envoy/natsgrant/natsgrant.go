@@ -670,9 +670,9 @@ func DispatchDurables() []string {
 // grant is the grant the Dispatch releases before the CI lane hold: the deployment holds the auth
 // service to releases whose Dispatch grant contains the grant of every Dispatch build that may
 // serve. A CI-lane message this user stores carries no signature of the webhook listener's key, so
-// every reader refuses it (contracts.VerifyCIMessage), and it cannot take the message id the
-// listener stores a delivery under (contracts.CISigner.MessageID): it takes the stream's room, as
-// one stored through a reply subject does. It still denies GitHub's lane, which Dispatch never
+// every reader refuses it (contracts.VerifyCIMessage), and it stands in for no copy of the
+// listener's (bus.Client.PublishCI reads the record a duplicate names): it takes the stream's room,
+// as one stored through a reply subject does. It still denies GitHub's lane, which Dispatch never
 // publishes: its redelivery sweep asks GitHub to send a missed delivery to the webhook listener
 // again. It also denies the listener's resume lane (resumeLane).
 //

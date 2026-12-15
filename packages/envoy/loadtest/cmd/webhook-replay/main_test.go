@@ -176,3 +176,38 @@ func TestAReplayBelowItsRateFails(t *testing.T) {
 		t.Fatalf("the listener took %d workflow_jobs, want some and fewer than the 15 scheduled", taken)
 	}
 }
+
+// A run too short to hold its rate in whole arrivals fails, though it issued every arrival its
+// rounded-down schedule held: 1.9 a second over one second schedules one, an achieved 1 a second.
+func TestAReplayBelowItsRateByRoundingFails(t *testing.T) {
+	t.Parallel()
+	listener := &receiver{secret: "listener-secret", status: http.StatusOK, ids: map[string][]string{}}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	secretFile, jobs, _ := replayInputs(t, "listener-secret")
+	var stdout bytes.Buffer
+	code := run(context.Background(), []string{"-url", server.URL, "-secret-file", secretFile, "-duration", "1s", "-jobs", jobs, "-job-rate", "1.9"},
+		&stdout, io.Discard, server.Client())
+	if code != 1 || !strings.Contains(stdout.String(), "incomplete: workflow_job achieved 1.00/s, below 1.90/s") {
+		t.Fatalf("exit %d with report\n%s\nwant 1 and the class named as below its rate", code, stdout.String())
+	}
+}
+
+// An arrival the replay reaches more than lateTolerance after it came due is missed, not sent: a
+// replay that stalled would otherwise send its backlog as one burst and count it as load at the
+// rate. Here the run's whole second came due before send began, so only the arrival due at its end
+// is on time.
+func TestALateArrivalIsMissedNotSent(t *testing.T) {
+	t.Parallel()
+	listener := &receiver{secret: "listener-secret", status: http.StatusOK, ids: map[string][]string{}}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	r := replay{url: server.URL, secret: "listener-secret", client: server.Client(), slots: make(chan struct{}, 32)}
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now())
+	defer cancel()
+	count := r.send(ctx, "workflow_job", []delivery{{event: "workflow_job", body: []byte(`{}`)}}, 10, 0, time.Second)
+	r.inflight.Wait()
+	if count.scheduled != 10 || count.issued > 1 || count.missed < 9 {
+		t.Fatalf("send counted %+v, want 10 scheduled, at most 1 issued and the rest missed as late", count)
+	}
+}

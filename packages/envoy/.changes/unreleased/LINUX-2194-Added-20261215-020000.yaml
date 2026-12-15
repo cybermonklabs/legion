@@ -10,8 +10,11 @@ body: |-
   provisioned). No session's consumer reads it, and a full CI stream refuses CI events alone. The
   listener signs each message it stores there with an Ed25519 key, `ENVOY_CI_SIGNING_KEY`, over
   its subject, delivery, event, signing time and a digest of its bytes, in `Envoy-CI-*` headers,
-  and stores it under a message id only that key derives from the subject and the delivery, so a
-  record another client stores first cannot stand in for it in the stream's duplicate check;
+  and stores it under a message id only that key derives from the subject and the delivery. A
+  publish the stream answers as a duplicate counts as stored only once the listener reads the
+  record it names (`$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS`, which the webhook listener's grant
+  holds) and finds its own signed copy of the delivery; any other record, stored first by another
+  client under that id, has the message published once more under an id bound to that record;
   every reader verifies it with `contracts.VerifyCIMessage` against the key ids it lists and logs
   each refusal as `ci lane message refused`, since other clients of the hub can still have bytes
   stored on the stream. Without the key the route stores no `workflow_job` and answers each one

@@ -50,8 +50,8 @@ import (
 // the gap stays open until each session of a host connects through the auth service with its own
 // broker token, holding Session in place of the host user it shares with the listener. On the CI
 // lane every reader refuses such a message, which carries no signature of the webhook listener's
-// key, and none can take the message id the listener stores a delivery under
-// (contracts.CISigner.MessageID); such messages still take the stream's room, and a stream they
+// key, and none stands in for the listener's copy of a delivery (bus.Client.PublishCI reads the
+// record a duplicate names); such messages still take the stream's room, and a stream they
 // fill refuses the listener's own publishes, each answered 503. The same update reads the CI lane:
 // a Sources entry naming ENVOY_CI_EVENTS copies its stored messages, raw workflow_job bodies
 // included, into the notification stream, which these grants may read.
@@ -81,16 +81,19 @@ func WebhookListenerHost(machineID string) Permissions {
 
 // webhookListener is grant, a listener's, as the listener that receives GitHub's webhook holds it:
 // GitHub's lane and the CI lane (githubLane, ciLane) taken off its publish deny, and the CI events
-// stream's info ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS) added last to its publish. A CI publish that
-// draws "no responders" reads that info (bus.Client.sendStored): a stream there whose subjects
-// capture the publish's, as during its leader change, has it sent again, and a stream that is gone
-// has it fail after that one send. Refused the read, the publish fails after that one send as
-// well, with the refusal logged as one ERROR line, and a leader change of the stream then fails
-// each delivery 503 rather than sending it again. The read answers the stream's configuration and
-// state, no message, and creates or changes nothing.
+// stream's info and stored-message read ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS,
+// $JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS) added last to its publish. A CI publish that draws "no
+// responders" reads that info (bus.Client.sendStored): a stream there whose subjects capture the
+// publish's, as during its leader change, has it sent again, and a stream that is gone has it fail
+// after that one send. Refused the read, the publish fails after that one send as well, with the
+// refusal logged as one ERROR line, and a leader change of the stream then fails each delivery 503
+// rather than sending it again. A CI publish the stream answers as a duplicate reads the record it
+// names (bus.Client.PublishCI), so a record another client stored under the delivery's message id
+// is not taken for the listener's copy; refused that read, each such delivery fails 503. Both
+// reads answer, create or change nothing else.
 func webhookListener(grant Permissions) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
-	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+bus.CIEventsStream)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+bus.CIEventsStream, jsAPI+"STREAM.MSG.GET."+bus.CIEventsStream)
 	return grant
 }
 

@@ -99,7 +99,8 @@
       "$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
       "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
       "$KV.envoy_session_consumers.>",
-      "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"
+      "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
+      "$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS"
     ],
     "deny": [
       "notifications.dispatch.>"

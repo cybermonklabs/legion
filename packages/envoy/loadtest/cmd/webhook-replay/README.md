@@ -22,10 +22,12 @@ answer.
 It prints, for each event and answer status, the count and the p50, p99 and largest answer time,
 then each send that failed, then for each class (`corpus`, `workflow_job`) its requested rate, the
 sends its schedule asked for over `-duration`, those it issued, those it missed and the rate it
-achieved. An arrival that finds all `-concurrency` slots taken is missed, not waited for, so a slow
-listener shows as missed load. It exits 0 only when every class issued its whole schedule and
-every delivery was answered 2xx; 1 when a class sent nothing or fell short of its schedule (an
-interrupt included), when a delivery was not answered 2xx, or when a send failed; and 2 on a usage
+achieved. An arrival that finds all `-concurrency` slots taken, or that the replay reaches more
+than 100 ms after it came due, is missed, not waited for or sent late, so a slow listener or a
+stalled replay shows as missed load rather than as a burst. It exits 0 only when every class
+issued its whole schedule at an achieved rate within 1% of the requested one and every delivery
+was answered 2xx; 1 when a class sent nothing, fell short of its schedule (an interrupt included)
+or of its rate, when a delivery was not answered 2xx, or when a send failed; and 2 on a usage
 error or an input it cannot read. Size `-concurrency` above the rate times the answer time.
 
 ## The staging run

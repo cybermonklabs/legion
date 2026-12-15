@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -29,22 +30,38 @@ var ErrCIStreamFull = errors.New("stream " + CIEventsStream + " is full")
 // (WithCISigner). Nothing is sent: a reader refuses every unsigned CI-lane message.
 var ErrCIUnsigned = errors.New("this client holds no CI signing key")
 
-// ErrCINotStored is wrapped by the error of a CI-lane publish whose acknowledgement names another
-// stream than CIEventsStream, or no sequence: no copy on that stream is known, whatever answered.
-var ErrCINotStored = errors.New("the acknowledgement names no copy " + CIEventsStream + " holds")
+// ErrCINotStored is wrapped by the error of a CI-lane publish for which no signed copy on
+// CIEventsStream is known: an acknowledgement that names another stream than CIEventsStream, or
+// no sequence, whatever answered; a duplicate whose held record could not be read; or a held
+// record that is still not the client's own copy of the delivery after the publish under the id
+// bound to the record it first found.
+var ErrCINotStored = errors.New("no signed copy " + CIEventsStream + " holds is known")
+
+// ciCopyAPI reads one message CIEventsStream holds, by sequence: the webhook listener's grant holds
+// it (natsgrant.WebhookListener), and it reads, creates or changes nothing else.
+const ciCopyAPI = "$JS.API.STREAM.MSG.GET." + CIEventsStream
 
 // PublishCI publishes item, a CI-lane envelope (contracts.GithubWorkflowJobEnvelope), on its own
 // topic to CIEventsStream, signed by the client's key (WithCISigner) for item's delivery (its
 // SourceEventID), under the message id the key derives for that subject and delivery
 // (contracts.CISigner.MessageID), and returns the stream's acknowledgement. Every CI-lane reader
 // trusts a message only through that signature (contracts.VerifyCIMessage), since a client of the
-// hub's account can have the server store bytes of its own on a CI subject; and no such client can
-// compute the message id, so no record it stores first is answered as a duplicate in place of this
-// copy, as one under the envelope's dedupe key would be.
-// The publish expects that stream (nats.go's expected-stream header),
-// so no other stream stores it, and a publish no stream answers fails rather than reaching a core
-// subscriber alone. An acknowledgement that still names another stream, or no sequence, fails
-// wrapping ErrCINotStored: such an answer comes from no copy on CIEventsStream. Its bound is the
+// hub's account can have the server store bytes of its own on a CI subject.
+//
+// The stream answers a publish under a message id it holds within its duplicate window as a
+// duplicate of the record it holds, whatever that record's bytes, and another client can hold the
+// id: it cannot compute it, but it can read it off an earlier copy (a source of the stream, a
+// stream made again). So a duplicate counts as stored only once the record it names is read
+// (ciCopyAPI) and is the client's own signed copy of the delivery on item's topic. When it is not,
+// the message is published once more under the id the key derives for that delivery and the
+// record's sequence, which no other client can compute before the copy exists, and that answer is
+// judged the same way; a duplicate whose record still fails, or that cannot be read, wraps
+// ErrCINotStored.
+//
+// The publish expects that stream (nats.go's expected-stream header), so no other stream stores it,
+// and a publish no stream answers fails rather than reaching a core subscriber alone. An
+// acknowledgement that still names another stream, or no sequence, fails wrapping ErrCINotStored:
+// such an answer comes from no copy on CIEventsStream. Its bound is the
 // stored path's: publishBound for the acknowledgement, within ctx. A send no stream answers is
 // followed by a read of CIEventsStream's info (sendStored), which the webhook listener's grant
 // holds (natsgrant.WebhookListener). Under a grant that lacks the read the server refuses it, the
@@ -81,14 +98,69 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 	for name, value := range signature {
 		header.Set(name, value)
 	}
-	ack, err := c.publishStoredData(ctx, item.Topic, data, c.ciSigner.MessageID(item.Topic, item.SourceEventID), header)
+	ack, err := c.publishCICopy(ctx, item, data, header, c.ciSigner.MessageID(item.Topic, item.SourceEventID))
+	if err != nil || !ack.Duplicate {
+		return ack, err
+	}
+	if own, err := c.heldCopyIsOwn(ctx, item, ack.Sequence); err != nil || own {
+		return ack, err
+	}
+	held := ack.Sequence
+	ack, err = c.publishCICopy(ctx, item, data, header, c.ciSigner.MessageID(item.Topic, item.SourceEventID+"@"+strconv.FormatUint(held, 10)))
+	if err != nil || !ack.Duplicate {
+		return ack, err
+	}
+	if own, err := c.heldCopyIsOwn(ctx, item, ack.Sequence); err != nil || own {
+		return ack, err
+	}
+	return StoredAck{}, fmt.Errorf("%w: the records at %d and %d under the delivery's ids are not this client's copies", ErrCINotStored, held, ack.Sequence)
+}
+
+// publishCICopy is PublishCI's one publish of data, signed in header, under id, with its
+// acknowledgement checked to name CIEventsStream at a sequence.
+func (c *Client) publishCICopy(ctx context.Context, item contracts.Envelope, data []byte, header nats.Header, id string) (StoredAck, error) {
+	ack, err := c.publishStoredData(ctx, item.Topic, data, id, header)
 	if err != nil {
 		return StoredAck{}, ciRefusal(err)
 	}
 	if ack.Stream != CIEventsStream || ack.Sequence == 0 {
-		return StoredAck{}, fmt.Errorf("%w: stream %q, sequence %d", ErrCINotStored, ack.Stream, ack.Sequence)
+		return StoredAck{}, fmt.Errorf("%w: the acknowledgement names stream %q, sequence %d", ErrCINotStored, ack.Stream, ack.Sequence)
 	}
 	return ack, nil
+}
+
+// heldCopyIsOwn reads the record CIEventsStream holds at seq and reports whether it is the client's
+// own signed copy of item's delivery on item's topic. A read that fails wraps ErrCINotStored.
+func (c *Client) heldCopyIsOwn(ctx context.Context, item contracts.Envelope, seq uint64) (bool, error) {
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
+	defer cancel()
+	request, err := json.Marshal(map[string]uint64{"seq": seq})
+	if err != nil {
+		return false, err
+	}
+	reply, err := c.requestConfirmed(ctx, ciCopyAPI, request)
+	if err != nil {
+		return false, fmt.Errorf("%w: read the record at %d: %w", ErrCINotStored, seq, err)
+	}
+	var answer struct {
+		Message *struct {
+			Subject string `json:"subject"`
+			Header  []byte `json:"hdrs"`
+			Data    []byte `json:"data"`
+		} `json:"message"`
+		Error *nats.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error != nil || answer.Message == nil {
+		return false, fmt.Errorf("%w: read the record at %d: %v %v", ErrCINotStored, seq, err, answer.Error)
+	}
+	header := nats.Header{}
+	if len(answer.Message.Header) > 0 {
+		if header, err = nats.DecodeHeadersMsg(answer.Message.Header); err != nil {
+			return false, nil
+		}
+	}
+	verified, err := c.ciSigner.Verify(answer.Message.Subject, header, answer.Message.Data)
+	return err == nil && answer.Message.Subject == item.Topic && verified.Delivery == item.SourceEventID, nil
 }
 
 // ciRefusal names the server's answer to a CI-lane publish. nats-server answers both a full

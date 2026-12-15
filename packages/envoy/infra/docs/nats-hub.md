@@ -156,9 +156,11 @@ It refuses:
   receives GitHub's webhook (its `ENVOY_WEBHOOKS` names `github`). That user is granted
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
   GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, and read the CI
-  events stream's info, `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`. Every other set denies both lanes,
-  so the server refuses every GitHub event a webhook listener publishes as a user without the
-  flag, its webhook deliveries, its `workflow_job` deliveries and its CI settlements alike.
+  events stream's info and its stored messages, `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS` and
+  `$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS`. Every other set denies GitHub's lane, and every other
+  set but Dispatch's denies the CI lane, so the server refuses every GitHub event a webhook listener
+  publishes as a user without the flag, its webhook deliveries, its `workflow_job` deliveries and
+  its CI settlements alike.
 - `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
@@ -958,11 +960,13 @@ The release that adds `$JS.API.STREAM.NAMES` to the listener grant adds that sub
 hub to it replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A
 clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds the CI lane, `notifications.ci.>`, adds it to the publish deny of every set
-built on the listener grant but `WebhookListenerHostPermissions`, which instead gains
-`$JS.API.STREAM.INFO.ENVOY_CI_EVENTS` last in its publish, and adds a subscribe deny of it to
-`HostPermissions`. That changes the rendered users of every hub with a `listener`, a `machineId`, a
-`listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it replaces its VM once,
-with the outage below, and a hub with none of them keeps its VM. A clustered hub reloads its users
+built on the listener grant but `WebhookListenerHostPermissions` and `DispatchPermissions`; the
+first instead gains `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS` and
+`$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS` last in its publish, and the second keeps the grant of the
+releases before it. It adds a subscribe deny of the lane to `HostPermissions`. That changes the
+rendered users of every hub with a `listener`, a `machineId` or a `listenerMachineId` user:
+upgrading such a hub to it replaces its VM once, with the outage below, and a hub with none of them
+keeps its VM. A clustered hub reloads its users
 instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
