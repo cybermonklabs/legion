@@ -294,7 +294,9 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 // (clearHandoff) just before that start, which this start makes again. The row this start raises
 // holds what was written on it during the wait: a person's decision of the round, which stands,
 // and no review-App review, which decides nothing for a step that waits for its agent
-// (earlierRound).
+// (earlierRound). A step whose wait the workflow core owns (record.PlanTask.AgentWaitEffect
+// positive) is the core's to start (workflow.NewAgentAvailable) and is skipped here; it stays in
+// AgentWaiters, so waitForAgent still holds a later legacy step of its agent behind it.
 func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -303,6 +305,9 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	s, err := e.scopeOf(ctx, tx, *issue, id)
 	if err != nil {
 		return err
+	}
+	if row, ok := s.plan.TaskOf(id); ok && row.AgentWaitEffect > 0 {
+		return nil
 	}
 	w := s.walk
 	agents, ok := stepAgentsAt(w)

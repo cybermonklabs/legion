@@ -1403,6 +1403,10 @@ type RunningStep struct {
 	Agent       claim.Agent
 	RunsAsAgent claim.Agent
 	Held        bool
+	// AgentWaitEffect is positive where the workflow core owns this step's wait for its agent
+	// (pods.RunningRow.AgentWaitEffect); the legacy hand-on skips such a step but keeps it as a
+	// FIFO blocker. Zero for a legacy wait or a step that waits for nothing.
+	AgentWaitEffect int64
 }
 
 // RunningOf is the running steps of an issue standing where stands says (Issue.Running) from the
@@ -1480,7 +1484,7 @@ var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 // row: the running steps (RunningOf), the step a stop ended (Postgres.StoppedStep) and the steps
 // that wait for their agent (Postgres.AgentWaiters) each read it.
 func stepOfRow(row pods.RunningRow) RunningStep {
-	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
+	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}, AgentWaitEffect: row.AgentWaitEffect}
 	switch row.Kind {
 	case PlaceRetro:
 		step.Phase = phase.Retro
