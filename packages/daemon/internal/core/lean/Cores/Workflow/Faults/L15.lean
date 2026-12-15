@@ -162,9 +162,11 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
     if row.record != "" then
-      st := (emit st { (default : Effect) with kind := EffectReportStep,
-        step := { (default : StepRecord) with task := entry.task, place := entry.place, role := r.role,
-          claim := row.claim, entry := entry.entry, record := row.record } }).2
+      st := (emit st { (default : Effect) with
+        kind := EffectReportStep
+        step := { (default : StepRecord) with
+          task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
+          record := row.record } }).2
     return Workflow.report.settleStep st
   let (ended, worked) := endingOf s t stands row entry
   let pr := s.pullRequest
@@ -226,6 +228,7 @@ theorem refutes : ¬ ValidReportAdvances step := by
   have hentry := h7.2.2.2.2.2.2 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
   obtain ⟨⟨last, hs⟩, _, _, _⟩ := hentry
   have htasks := congrArg State.tasks hs
+  dsimp only at htasks
   exact absurd htasks (by decide +kernel)
 
 /-- The faulted step refuses the case with the role's entry; the copy takes it and moves `a` on. -/
