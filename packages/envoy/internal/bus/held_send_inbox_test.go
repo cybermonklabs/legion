@@ -30,7 +30,7 @@ import (
 // the reply from it.
 //
 // On the commit before this fix the row fails at the count of the connection's subscriptions it
-// reads once the sender's goroutine has ended (:94): the sender owned the inbox and unsubscribed
+// reads once the sender's goroutine has ended: the sender owned the inbox and unsubscribed
 // it, so that count is the one the connection held before the inbox was subscribed rather than one
 // above it. Its read of the reply still answers, since the row holds the sender until after that
 // read; a caller whose sender is not held reads nats.ErrBadSubscription there instead, which is
