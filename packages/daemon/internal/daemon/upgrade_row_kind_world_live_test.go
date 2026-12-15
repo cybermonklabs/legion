@@ -824,8 +824,8 @@ func rowKRows(sends []*rowKSend, requests []rowKRequest, restored, newPod, final
 // rowKTable is the table as markdown, one line per Send.
 func rowKTable(rows []rowKRow) string {
 	lines := []string{
-		"| Send | purpose | reached-model count (answered/aborted), each request | most times in one context | in resumed context | restored transcript rows | new pod's rows | Dispatch: latest attempt; attempts; replies | verdict |",
-		"|---|---|---|---|---|---|---|---|---|",
+		"| Send | purpose | reached-model count (answered/aborted), each request | most times in one context | in resumed context | restored transcript rows | new pod's rows | final transcript rows | Dispatch: latest attempt; attempts; replies | verdict |",
+		"|---|---|---|---|---|---|---|---|---|---|",
 	}
 	said := func(value any) string {
 		if value == nil {
@@ -865,9 +865,9 @@ func rowKTable(rows []rowKRow) string {
 		if row.Latest != nil {
 			latest = said(row.Latest["state"])
 		}
-		lines = append(lines, fmt.Sprintf("| %s `%s` | %s | %d (%d/%d) %s | %d | %t | %s | %s | %s; %s; %s | %s |",
+		lines = append(lines, fmt.Sprintf("| %s `%s` | %s | %d (%d/%d) %s | %d | %t | %s | %s | %s | %s; %s; %s | %s |",
 			row.Label, row.Token, row.Purpose, row.ReachedModel, row.Answered, row.Aborted, strings.Join(requests, ", "),
-			row.MostTimesInOneContext, row.InResumedContext, rowRefs(row.RestoredRows), rowRefs(row.NewPodRows),
+			row.MostTimesInOneContext, row.InResumedContext, rowRefs(row.RestoredRows), rowRefs(row.NewPodRows), rowRefs(row.FinalRows),
 			latest, cmp.Or(strings.Join(attempts, "; "), "no attempt"), cmp.Or(strings.Join(replies, "; "), "no reply"), row.Verdict))
 	}
 	return strings.Join(lines, "\n") + "\n"

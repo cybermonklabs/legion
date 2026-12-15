@@ -845,7 +845,9 @@ func (r *rowKRun) verdict(s *rowKStep) {
 func (r *rowKRun) writeTable() []rowKRow {
 	var final, journal []byte
 	if r.session != "" {
-		if _, content, err := r.storedTranscript(); err == nil {
+		if _, content, err := r.storedTranscript(); err != nil {
+			r.t.Errorf("read the final transcript from the session store, so its transcript-row check cannot run: %v", err)
+		} else {
 			final = content
 			r.keep(filepath.Join("transcript", "final.jsonl"), final)
 		}
@@ -1004,7 +1006,9 @@ func (r *rowKRun) decline() *upgradeDecline {
 }
 
 // storedTranscript is the implementer's Claude Code transcript as the session store holds it now:
-// the newest row whose path ends in `/<session>.jsonl`, read as the launcher restores it.
+// the newest row whose path is a transcript of the session (claudelaunch.Transcript), read as the
+// launcher restores it. The head bridge's journal is stored under the same `<session>.jsonl` name
+// and is written after the transcript, so the name alone picks the journal at the end of the run.
 func (r *rowKRun) storedTranscript() (string, []byte, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 	defer cancel()
@@ -1014,16 +1018,26 @@ func (r *rowKRun) storedTranscript() (string, []byte, error) {
 	}
 	defer conn.Close(context.Background())
 	suffix := "/" + r.session + ".jsonl"
-	var path string
-	if err := conn.QueryRow(ctx, `select path from public.omp_session_files where right(path, $1) = $2 order by mtime_ms desc, path limit 1`,
-		len(suffix), suffix).Scan(&path); err != nil {
-		return "", nil, fmt.Errorf("find the row of %s: %w", suffix, err)
+	rows, err := conn.Query(ctx, `select path from public.omp_session_files where right(path, $1) = $2 order by mtime_ms desc, path`,
+		len(suffix), suffix)
+	if err != nil {
+		return "", nil, fmt.Errorf("find the rows of %s: %w", suffix, err)
 	}
-	content := r.storedFile(path)
-	if content == nil {
-		return path, nil, errors.New("the session store holds no content at " + path)
+	paths, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", nil, fmt.Errorf("read the rows of %s: %w", suffix, err)
 	}
-	return path, content, nil
+	for _, path := range paths {
+		if session, ok := claudelaunch.Transcript(path); !ok || session != r.session {
+			continue
+		}
+		content := r.storedFile(path)
+		if content == nil {
+			return path, nil, errors.New("the session store holds no content at " + path)
+		}
+		return path, content, nil
+	}
+	return "", nil, fmt.Errorf("the session store holds no Claude Code transcript among its rows of %s: %q", suffix, paths)
 }
 
 // storedFile is the session store's row at path, nil where it holds none or cannot be read.
