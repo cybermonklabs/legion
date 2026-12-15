@@ -802,3 +802,73 @@ func TestSavePodListingReadsLooseRefsBeforePackedRefs(t *testing.T) {
 		t.Fatalf("the listing holds the clone's refs in the order %q; want each loose ref, refs/heads/loose among them, before packed-refs", order)
 	}
 }
+
+// podLeakChecker reads the digest a pod runs its shared leak check under: its template's own
+// annotation where it records one, else, for a kept pod served a check later, the digest its
+// owning Sandbox recorded for that very pod's uid, and nothing where the Sandbox's record names
+// another pod, cannot be read, or is absent.
+func TestPodLeakCheckerReadsTheTemplateThenTheSandboxRecord(t *testing.T) {
+	t.Parallel()
+	const template, served = "aa11", "bb22"
+	pushed := func(pod, digest string) map[string]string {
+		return map[string]string{podLeakCheckPushedAnnotation: fmt.Sprintf(`{"pod":%q,"manifestSHA256":%q}`, pod, digest)}
+	}
+	for _, tc := range []struct {
+		name        string
+		annotations map[string]string
+		uid         string
+		sandbox     map[string]string
+		want        string
+	}{
+		{name: "the template's own digest", annotations: map[string]string{podLeakCheckerAnnotation: template}, uid: "pod-1", want: template},
+		{name: "the template wins over the Sandbox record", annotations: map[string]string{podLeakCheckerAnnotation: template}, uid: "pod-1", sandbox: pushed("pod-1", served), want: template},
+		{name: "the Sandbox record of this very pod", uid: "pod-1", sandbox: pushed("pod-1", served), want: served},
+		{name: "a Sandbox record of another pod names nothing", uid: "pod-1", sandbox: pushed("pod-2", served), want: ""},
+		{name: "a Sandbox record that cannot be read names nothing", uid: "pod-1", sandbox: map[string]string{podLeakCheckPushedAnnotation: "{"}, want: ""},
+		{name: "no annotation and no Sandbox record", uid: "pod-1", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := podLeakChecker(tc.annotations, tc.uid, tc.sandbox); got != tc.want {
+				t.Fatalf("podLeakChecker = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestKubectlPodsListReadsPushedCheckerFromOwningSandbox(t *testing.T) {
+	// Not parallel: it sets PATH and the kubectl fixture paths in the process environment.
+	bin := t.TempDir()
+	pods := filepath.Join(bin, "pods.json")
+	boxes := filepath.Join(bin, "sandboxes.json")
+	kubectl := filepath.Join(bin, "kubectl")
+	podJSON := `{"items":[{"metadata":{"name":"issue","uid":"pod-uid","labels":{"legion.dev/issue":"WID-1"},"ownerReferences":[{"kind":"Sandbox","name":"box","uid":"box-uid","controller":true}]},"status":{"phase":"Running"}}]}`
+	boxJSON := `{"items":[{"metadata":{"name":"box","uid":"box-uid","annotations":{"legion.dev/leak-check-pushed-manifest-sha256":"{\"pod\":\"pod-uid\",\"manifestSHA256\":\"digest\"}"}}}]}`
+	for path, body := range map[string]string{pods: podJSON, boxes: boxJSON, kubectl: "#!/bin/sh\nif [ \"$4\" = pods ]; then /bin/cat \"$PODS_JSON\"; else /bin/cat \"$BOXES_JSON\"; fi\n"} {
+		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PODS_JSON", pods)
+	t.Setenv("BOXES_JSON", boxes)
+	k := kubectlPods{namespace: "test", project: "widgets"}
+	got, err := k.list(context.Background())
+	if err != nil || len(got) != 1 || got[0].checker != "digest" {
+		t.Fatalf("list = %+v, %v; want the pushed checker", got, err)
+	}
+	f := newSaveFixture(t)
+	one := f.pod("legion-widgets-wid-1", "WID-1")
+	one.checker = got[0].checker
+	head := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "work.txt", "work\n")
+	one.asMounted(t)
+	code, stdout, stderr := f.run(f.daemon(true))
+	if code != 1 || !strings.Contains(stdout, "is not the one the deployment names") || f.originHas(head) {
+		t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s\nwant refusal under the pushed digest", code, stdout, stderr)
+	}
+	if err := os.WriteFile(boxes, []byte(`{"items":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.list(context.Background()); err == nil {
+		t.Fatal("a missing owning Sandbox must not be treated as a pod with no checker")
+	}
+}

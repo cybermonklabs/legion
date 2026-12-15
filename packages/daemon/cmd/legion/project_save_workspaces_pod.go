@@ -52,10 +52,13 @@ type projectPods interface {
 }
 
 // projectPod is one pod that carries the project's label: its name, the issue it holds ("" for a
-// pod that holds none, such as the controller's), its phase, and each claim it mounts.
+// pod that holds none, such as the controller's), its phase, each claim it mounts, and the
+// manifest digest of the shared leak check it runs (checker, "" for a pod that runs none), which a
+// push of its work holds its leak guard to.
 type projectPod struct {
 	name, issue, phase string
 	claims             []string
+	checker            string
 }
 
 // keptVolume is the claim of an issue's kept volume (a microVM pod's under keep_volume), by its
@@ -66,14 +69,43 @@ type keptVolume struct {
 }
 
 // The labels the daemon puts on each pod of a project (internal/runtime/sandbox's labelProject and
-// labelIssue) and on a kept volume's claim (its labelVolume, volumeKept), and the container whose
-// disk is mounted at sandbox.TreeRoot.
+// labelIssue) and on a kept volume's claim (its labelVolume, volumeKept), the container whose disk
+// is mounted at sandbox.TreeRoot, and the two annotations that record the shared leak check a pod
+// runs: the digest its template was built under (leakCheckerAnnotation), and, for a kept pod built
+// under no setting and served a check later, the digest the daemon pushed into that very pod,
+// recorded on its owning Sandbox by the pod's uid (leakCheckPushedAnnotation).
 const (
-	podProjectLabel = "legion.dev/project"
-	podIssueLabel   = "legion.dev/issue"
-	keptVolumeLabel = "legion.dev/volume=kept"
-	podContainer    = "roles"
+	podProjectLabel              = "legion.dev/project"
+	podIssueLabel                = "legion.dev/issue"
+	keptVolumeLabel              = "legion.dev/volume=kept"
+	podContainer                 = "roles"
+	podLeakCheckerAnnotation     = "legion.dev/leak-checker-manifest-sha256"
+	podLeakCheckPushedAnnotation = "legion.dev/leak-check-pushed-manifest-sha256"
 )
+
+// podLeakChecker is the manifest digest the pod runs its shared leak check under, as the runtime's
+// recordedLeakChecker reads it: the digest the pod's template records (podLeakCheckerAnnotation),
+// and otherwise the one the daemon pushed into this very pod, which the owning Sandbox records by
+// the pod's uid (podLeakCheckPushedAnnotation, a JSON {"pod":<uid>,"manifestSHA256":<digest>} that
+// applies only to the pod it names). sandbox is the owning Sandbox's own annotations, nil where the
+// pod names no Sandbox owner or it could not be read. "" is a pod that runs no shared check.
+func podLeakChecker(annotations map[string]string, uid string, sandbox map[string]string) string {
+	if digest, ok := annotations[podLeakCheckerAnnotation]; ok {
+		return digest
+	}
+	raw, ok := sandbox[podLeakCheckPushedAnnotation]
+	if !ok {
+		return ""
+	}
+	var pushed struct {
+		Pod            string `json:"pod"`
+		ManifestSHA256 string `json:"manifestSHA256"`
+	}
+	if err := json.Unmarshal([]byte(raw), &pushed); err != nil || pushed.Pod == "" || pushed.Pod != uid {
+		return ""
+	}
+	return pushed.ManifestSHA256
+}
 
 // kubectlPods reaches the pods through kubectl, under its current context or the one named.
 type kubectlPods struct {
@@ -102,31 +134,80 @@ func (k kubectlPods) get(ctx context.Context, kind, selector string, into any) e
 	return nil
 }
 
+// podListItem is one pod in kubectl's JSON: enough of it to list the project's pods and read the
+// shared leak check each runs.
+type podListItem struct {
+	Metadata struct {
+		Name            string            `json:"name"`
+		UID             string            `json:"uid"`
+		Labels          map[string]string `json:"labels"`
+		Annotations     map[string]string `json:"annotations"`
+		OwnerReferences []struct {
+			Kind       string `json:"kind"`
+			Name       string `json:"name"`
+			UID        string `json:"uid"`
+			Controller bool   `json:"controller"`
+		} `json:"ownerReferences"`
+	} `json:"metadata"`
+	Spec struct {
+		Volumes []struct {
+			PersistentVolumeClaim *struct {
+				ClaimName string `json:"claimName"`
+			} `json:"persistentVolumeClaim"`
+		} `json:"volumes"`
+	} `json:"spec"`
+	Status struct {
+		Phase string `json:"phase"`
+	} `json:"status"`
+}
+
+// sandboxOwner is the name of the Sandbox that owns the pod, or "" where no owner reference is a
+// Sandbox: the object that records the digest the daemon pushed into a kept pod served a check
+// later (podLeakCheckPushedAnnotation).
+func (item podListItem) sandboxOwner() (string, string) {
+	for _, ref := range item.Metadata.OwnerReferences {
+		if ref.Kind == "Sandbox" && ref.Controller {
+			return ref.Name, ref.UID
+		}
+	}
+	return "", ""
+}
+
 func (k kubectlPods) list(ctx context.Context) ([]projectPod, error) {
 	var listed struct {
-		Items []struct {
-			Metadata struct {
-				Name   string            `json:"name"`
-				Labels map[string]string `json:"labels"`
-			} `json:"metadata"`
-			Spec struct {
-				Volumes []struct {
-					PersistentVolumeClaim *struct {
-						ClaimName string `json:"claimName"`
-					} `json:"persistentVolumeClaim"`
-				} `json:"volumes"`
-			} `json:"spec"`
-			Status struct {
-				Phase string `json:"phase"`
-			} `json:"status"`
-		} `json:"items"`
+		Items []podListItem `json:"items"`
 	}
 	if err := k.get(ctx, "pods", podProjectLabel+"="+k.project, &listed); err != nil {
 		return nil, err
 	}
+	// A kept pod built under no setting but served a check later records the digest only on its
+	// owning Sandbox, by the pod's uid (podLeakCheckPushedAnnotation). Read the project's Sandboxes
+	// once, and only where a pod lacks the template annotation and names a Sandbox owner, so an
+	// all-template deployment makes no second kubectl call.
+	var sandboxes map[string]sandboxCheckerRecord
+	if slices.ContainsFunc(listed.Items, func(item podListItem) bool {
+		_, recorded := item.Metadata.Annotations[podLeakCheckerAnnotation]
+		return !recorded && item.Metadata.Labels[podIssueLabel] != ""
+	}) {
+		read, err := k.projectSandboxes(ctx)
+		if err != nil {
+			return nil, err
+		}
+		sandboxes = read
+	}
 	pods := make([]projectPod, 0, len(listed.Items))
 	for _, item := range listed.Items {
-		pod := projectPod{name: item.Metadata.Name, issue: item.Metadata.Labels[podIssueLabel], phase: item.Status.Phase}
+		var annotations map[string]string
+		if _, recorded := item.Metadata.Annotations[podLeakCheckerAnnotation]; !recorded && item.Metadata.Labels[podIssueLabel] != "" {
+			name, uid := item.sandboxOwner()
+			owner, found := sandboxes[name]
+			if name == "" || uid == "" || item.Metadata.UID == "" || !found || owner.uid != uid {
+				return nil, fmt.Errorf("pod %s: its owning Sandbox could not be identified, so its leak checker cannot be determined", item.Metadata.Name)
+			}
+			annotations = owner.annotations
+		}
+		pod := projectPod{name: item.Metadata.Name, issue: item.Metadata.Labels[podIssueLabel], phase: item.Status.Phase,
+			checker: podLeakChecker(item.Metadata.Annotations, item.Metadata.UID, annotations)}
 		for _, volume := range item.Spec.Volumes {
 			if volume.PersistentVolumeClaim != nil {
 				pod.claims = append(pod.claims, volume.PersistentVolumeClaim.ClaimName)
@@ -135,6 +216,31 @@ func (k kubectlPods) list(ctx context.Context) ([]projectPod, error) {
 		pods = append(pods, pod)
 	}
 	return pods, nil
+}
+
+type sandboxCheckerRecord struct {
+	uid         string
+	annotations map[string]string
+}
+
+func (k kubectlPods) projectSandboxes(ctx context.Context) (map[string]sandboxCheckerRecord, error) {
+	var listed struct {
+		Items []struct {
+			Metadata struct {
+				Name        string            `json:"name"`
+				UID         string            `json:"uid"`
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	if err := k.get(ctx, "sandboxes", podProjectLabel+"="+k.project, &listed); err != nil {
+		return nil, err
+	}
+	sandboxes := make(map[string]sandboxCheckerRecord, len(listed.Items))
+	for _, item := range listed.Items {
+		sandboxes[item.Metadata.Name] = sandboxCheckerRecord{uid: item.Metadata.UID, annotations: item.Metadata.Annotations}
+	}
+	return sandboxes, nil
 }
 
 func (k kubectlPods) keptVolumes(ctx context.Context) ([]keptVolume, error) {
@@ -1376,8 +1482,8 @@ type tip struct {
 	name, commit string
 }
 
-// tips is every commit the clone holds that a ref of it or jj names, but for what origin's own
-// refs and jj's keep refs name (refs/remotes/*, refs/jj/*): its own HEAD where that names a commit
+// tips is every commit the clone holds that a ref of it or jj names, but for what the
+// remote-tracking refs and jj's keep refs name (refs/remotes/*, refs/jj/*): its own HEAD where that names a commit
 // rather than a ref; each ref, a branch, a tag, refs/stash, refs/notes/* or any other; each ref of
 // a git worktree's own; the HEAD of each git worktree outside the workspaces layout
 // (outsideLayout); each entry of refs/stash's reflog; and each head jj shows (jjHeads). An

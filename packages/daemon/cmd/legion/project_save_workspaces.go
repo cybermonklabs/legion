@@ -53,11 +53,14 @@ description, the commits go up to that commit, so what jj snapshotted is saved t
 git HEAD is reported separately if origin lacks its work. A branch of that name counts only where
 a run in this --work-dir pushed its tip, and is moved only by a fast-forward from that tip, since
 it can be a task's branch. A push goes only to the repository the daemon's record of the pod's
-issue names, by commit id, after the leak guard clears it. The operator's machine must have a
-resolvable shared leak check, or the run withholds the push.
+issue names, by commit id, after the leak guard clears it. The guard runs the shared leak check
+the pod runs, held to the digest the pod carries: where the pod names a check the operator's
+machine cannot resolve, the run withholds the push, and where the pod runs none, the push runs no
+shared check and the report says so.
 
-Listed and not saved: each ref of a clone (a branch, a tag, refs/stash and the stashes before it,
-refs/notes, any other, a git worktree's own refs, the clone's HEAD) and each head jj shows whose
+Listed and not saved: each ref of a clone (its HEAD, and every ref but refs/remotes/* and
+refs/jj/*: a branch, a tag, refs/stash and the stashes before it, refs/notes, a ref of any other
+name, a git worktree's own refs) and each head jj shows whose
 commits origin lacks, which no saved copy holds and one of which has a change or a description;
 each tracked file that matches neither the copy's HEAD, nor its own bookmark's child of HEAD on
 origin, nor the jj working-copy commit origin holds; a clone of any other repository; a directory
@@ -388,12 +391,14 @@ type copySave struct {
 	err   error
 	// commits is how many commits under head origin lacks; branch, where they went; pushed, how
 	// the push went there; withheld, why they were not pushed; refusal, the leak guard's answer
-	// where it refused them, a line each.
-	commits  int
-	branch   string
-	pushed   string
-	withheld string
-	refusal  []string
+	// where it refused them, a line each. noSharedCheck is a push whose issue pod carries no
+	// checker digest, so no shared leak check gated it, only the operator's private-name rules.
+	commits       int
+	branch        string
+	pushed        string
+	withheld      string
+	refusal       []string
+	noSharedCheck bool
 	// changes are the tracked files that match neither head nor, where against names it, the
 	// copy's own bookmark on origin that is a child of head, which can be the commit jj made of the
 	// working copy: a file that matches that commit counts as saved, since origin holds it. gone is
@@ -618,7 +623,7 @@ func (r *saveRun) saveClone(ctx context.Context, pod projectPod, disk podDisk, c
 					}
 				}
 			}
-			r.push(ctx, pod.issue, origin, c)
+			r.push(ctx, pod.issue, pod.checker, origin, c)
 			if c.err == nil && c.withheld == "" {
 				held = append(held, cmp.Or(c.working, c.head))
 			}
@@ -676,8 +681,10 @@ func foreignClone(disk podDisk, clone *podClone, issue string, record ghrepo.Rep
 // push sends commits under c's head or jj's working-copy commit (c.working) that origin lacks to
 // the copy's branch, unless they change a workflow, the leak guard refuses them, or the branch is
 // one this work directory did not make. The operator's credential may push a workflow the agents'
-// App could not.
-func (r *saveRun) push(ctx context.Context, issue string, origin *originClone, c *copySave) {
+// App could not. checker is the manifest digest of the shared leak check the push's issue pod
+// carries ("" for a pod that runs none), under which the guard runs, so the save runs the very
+// check the pod's own push passes.
+func (r *saveRun) push(ctx context.Context, issue, checker string, origin *originClone, c *copySave) {
 	branch := legionclaim.IssueBranch(issue) + ".cutover-" + r.date
 	if c.part != "" {
 		branch += "." + c.part
@@ -702,7 +709,8 @@ func (r *saveRun) push(ctx context.Context, issue string, origin *originClone, c
 	case len(workflows) > 0:
 		c.withheld = fmt.Sprintf("its commits change %s, which the agents' App may not push, so read them and push them by hand", strings.Join(workflows, ", "))
 	default:
-		c.pushed, c.withheld, c.refusal, c.err = origin.save(ctx, target, branch)
+		c.noSharedCheck = checker == ""
+		c.pushed, c.withheld, c.refusal, c.err = origin.save(ctx, target, branch, checker)
 	}
 }
 
@@ -784,8 +792,8 @@ func (r *saveRun) origin(ctx context.Context, repo ghrepo.Repository) (*originCl
 	o, ok := r.origins[repo]
 	if !ok {
 		dir := filepath.Join(r.workDir, "clones", repo.Owner(), repo.Name()+".git")
-		o = &originClone{dir: dir, env: r.gitEnv, url: r.remote(repo),
-			guard: leakguard.New(leakguard.Options{Env: append(slices.Clip(r.guardEnv()), "GIT_DIR="+dir), RequireCheck: true, Curl: leakguardCurl, RoleState: ghRoleStateBase, Stderr: r.stderr})}
+		o = &originClone{dir: dir, env: r.gitEnv, url: r.remote(repo), stderr: r.stderr,
+			guardEnv: append(slices.Clip(r.guardEnv()), "GIT_DIR="+dir), guards: map[string]*leakguard.Guard{}}
 		r.origins[repo] = o
 	}
 	r.mu.Unlock()
@@ -813,16 +821,47 @@ func (r *saveRun) guardEnv() []string {
 }
 
 // originClone is a bare clone of a repository whose branches, tags and pull requests' heads are
-// origin's own: what it reaches, origin holds. url is origin's, and guard the leak guard of a push
-// there. Its git commands take turns.
+// origin's own: what it reaches, origin holds. url is origin's. Its git commands take turns.
+//
+// A push runs the leak guard under the checker digest the push's issue pod carries, so the save
+// runs the very check the pod's own pre-push hook runs: guardEnv is the guard's base environment
+// (git's in the clone, with GIT_DIR), and guardFor adds the checker to it and keeps one guard per
+// checker, since the clone and its fetch are the costly part and are shared.
 type originClone struct {
-	dir   string
-	env   []string
-	url   string
-	guard *leakguard.Guard
-	ready sync.Once
-	err   error
-	mu    sync.Mutex
+	dir      string
+	env      []string
+	url      string
+	guardEnv []string
+	stderr   io.Writer
+	ready    sync.Once
+	err      error
+	mu       sync.Mutex
+
+	guardMu sync.Mutex
+	guards  map[string]*leakguard.Guard
+}
+
+// guardFor is the leak guard that holds a push to the checker digest the push's issue pod carries,
+// "" for a pod that runs no shared check. Its environment is guardEnv with CheckerVar set to the
+// digest where there is one, so the guard resolves the operator's shared check and refuses the
+// push where it cannot resolve it, or runs none where the pod carries none. One guard is kept per
+// checker, so the clone and its fetch are not remade for each push.
+func (o *originClone) guardFor(checker string) *leakguard.Guard {
+	o.guardMu.Lock()
+	defer o.guardMu.Unlock()
+	if guard, ok := o.guards[checker]; ok {
+		return guard
+	}
+	env := slices.DeleteFunc(slices.Clone(o.guardEnv), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return key == leakguard.CheckerVar || key == leakguard.BytecodeCheckerVar
+	})
+	if checker != "" {
+		env = append(env, leakguard.CheckerVar+"="+checker)
+	}
+	guard := leakguard.New(leakguard.Options{Env: env, DeploymentCheckOnly: true, Curl: leakguardCurl, RoleState: ghRoleStateBase, Stderr: o.stderr})
+	o.guards[checker] = guard
+	return guard
 }
 
 // fetch makes the clone where there is none and brings its refs to origin's. It makes it with git
@@ -1093,7 +1132,7 @@ const pushedRefs = "refs/legion-pushed/heads/"
 // so a branch made or moved on origin since the run's fetch is refused, and none is a force in
 // effect: it creates the branch or fast-forwards it from that tip. The push names commit by its id,
 // so what goes is what the guard read.
-func (o *originClone) save(ctx context.Context, commit, branch string) (pushed, withheld string, refusal []string, err error) {
+func (o *originClone) save(ctx context.Context, commit, branch, checker string) (pushed, withheld string, refusal []string, err error) {
 	tip, err := o.ref(ctx, "refs/heads/"+branch)
 	if err != nil {
 		return "", "", nil, err
@@ -1121,7 +1160,7 @@ func (o *originClone) save(ctx context.Context, commit, branch string) (pushed, 
 			return "", fmt.Sprintf("origin's %s is at %s, which a run in this work directory pushed, and %s does not descend from it, so push the commits by hand to a branch of another name", branch, tip, commit), nil, nil
 		}
 	}
-	if err := o.leakCheck(ctx, commit, branch, tip); err != nil {
+	if err := o.leakCheck(ctx, commit, branch, tip, checker); err != nil {
 		return "", "the leak guard refused the push, so read its report and retry once it clears the commits", strings.Split(err.Error(), "\n"), nil
 	}
 	pushed, err = o.push(ctx, commit, branch, tip)
@@ -1134,10 +1173,12 @@ func (o *originClone) save(ctx context.Context, commit, branch string) (pushed, 
 	return pushed, "", nil, nil
 }
 
-// leakCheck uses the operator's shared check and private-name rules on this commit before pushing.
-// A missing shared check or a guard refusal prevents the push.
-func (o *originClone) leakCheck(ctx context.Context, commit, branch, expect string) error {
-	return o.guard.Push(ctx, leakguard.PushRequest{Dir: o.dir, Remote: "origin", URL: o.url, Updates: []leakguard.Update{{
+// leakCheck runs the leak guard held to checker, the manifest digest of the shared check the
+// push's issue pod carries ("" for a pod that runs none, which runs no shared check), over the
+// push of commit to branch while origin's branch is at expect. Its error is the guard's refusal,
+// or a shared check it could not resolve under a checker: either refuses the push.
+func (o *originClone) leakCheck(ctx context.Context, commit, branch, expect, checker string) error {
+	return o.guardFor(checker).Push(ctx, leakguard.PushRequest{Dir: o.dir, Remote: "origin", URL: o.url, Updates: []leakguard.Update{{
 		LocalRef: commit, LocalSHA: commit, RemoteRef: "refs/heads/" + branch, RemoteSHA: cmp.Or(expect, strings.Repeat("0", len(commit))),
 	}}})
 }
@@ -1482,7 +1523,11 @@ func (c copySave) commitWords() (string, bool) {
 	case c.pushed == branchHeldIt:
 		return fmt.Sprintf("%s that only %s holds on origin: %s", counted(c.commits, "commit", "commits"), c.branch, branchHeldIt), true
 	}
-	return fmt.Sprintf("%s, pushed to %s (%s)", commits, c.branch, c.pushed), true
+	note := ""
+	if c.noSharedCheck {
+		note = ", under no shared leak check (its pod runs none)"
+	}
+	return fmt.Sprintf("%s, pushed to %s (%s)%s", commits, c.branch, c.pushed, note), true
 }
 
 // changeWords is what the run read of the tracked files c's directory holds, and false where it

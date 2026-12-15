@@ -52,6 +52,12 @@ type saveFixture struct {
 	remote       func(ghrepo.Repository) string
 	gitEnv       []string
 	aroundBundle func(dir string, bundle func() ([]byte, error)) ([]byte, error)
+	// check is the stand-in shared leak check the operator's environment names (CheckVar), and
+	// checker its manifest digest, which the fixture's pods carry: the save holds a push's guard to
+	// it, so a push runs the very check the pod runs. A test that drives a deployment running no
+	// shared check clears the pod's checker and names no check in gitEnv.
+	check   string
+	checker string
 }
 
 func newSaveFixture(t *testing.T) *saveFixture {
@@ -64,9 +70,12 @@ func newSaveFixture(t *testing.T) *saveFixture {
 func newSaveFixtureOf(t *testing.T, format string) *saveFixture {
 	t.Helper()
 	base := realDir(t, t.TempDir())
+	checkDir := t.TempDir()
+	check := leakguardtest.Write(t, checkDir, leakguardtest.Passes)
+	leakguardtest.Companions(t, checkDir, leakguardtest.Program)
 	env := append(fixtureenv.Isolated(t.TempDir()), leakguard.RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()),
-		leakguard.CheckVar+"="+leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
-	f := &saveFixture{t: t, env: env, origin: filepath.Join(base, "origin.git"),
+		leakguard.CheckVar+"="+check)
+	f := &saveFixture{t: t, env: env, origin: filepath.Join(base, "origin.git"), check: check, checker: ghManifestOf(t, check),
 		work: realDir(t, t.TempDir()), pods: &fakeProjectPods{t: t}}
 	f.git(base, "init", "-q", "--bare", "--object-format="+format, "-b", "main", f.origin)
 	seed := filepath.Join(base, "seed")
@@ -132,7 +141,7 @@ func (f *saveFixture) legionBranches() string {
 // leaves one, and the working copies the test adds with copyOf.
 func (f *saveFixture) pod(name, issue string) *fakePod {
 	f.t.Helper()
-	p := &fakePod{name: name, issue: issue, phase: "Running", root: realDir(f.t, f.t.TempDir())}
+	p := &fakePod{name: name, issue: issue, phase: "Running", root: realDir(f.t, f.t.TempDir()), checker: f.checker}
 	f.git(p.root, "clone", "-q", "--no-hardlinks", f.origin, p.clone())
 	f.pods.add(p)
 	return p
@@ -243,10 +252,12 @@ func operatorPause(id int64, waitsOn ...api.PauseStopView) *api.PausedView {
 }
 
 // fakePod is an issue pod whose filesystem is the directory root: its disk is root/legion. claims
-// are the claims it mounts.
+// are the claims it mounts, and checker is the manifest digest of the shared leak check it runs
+// ("" for a pod that runs none), which the run holds a push of its work to.
 type fakePod struct {
 	name, issue, phase, root string
 	claims                   []string
+	checker                  string
 }
 
 func (p *fakePod) clone() string {
@@ -313,7 +324,7 @@ func (f *fakeProjectPods) list(context.Context) ([]projectPod, error) {
 	defer f.mu.Unlock()
 	listed := make([]projectPod, 0, len(f.pods))
 	for _, p := range f.pods {
-		listed = append(listed, projectPod{name: p.name, issue: p.issue, phase: p.phase, claims: p.claims})
+		listed = append(listed, projectPod{name: p.name, issue: p.issue, phase: p.phase, claims: p.claims, checker: p.checker})
 	}
 	return listed, nil
 }

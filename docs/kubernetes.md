@@ -7247,10 +7247,12 @@ a role writes the directories of its pod's disk, and could plant a clone of any 
 A clone of any other repository is neither fetched nor pushed.
 The run reports it as not read, and lists each working copy's HEAD and each ref and jj head of it that no remote-tracking ref of that clone names, for you to read and push by hand.
 Each push names its commit by id, after the leak guard (`internal/leakguard`) has cleared it, so what goes is what the guard read.
-The guard requires a shared public leak check resolvable on the operator's machine (`PUBLIC_LEAK_CHECK`, a `public-leak-check.sh` on `PATH`, or its pointer file).
-It also reads the private-name rules of the file `LEGION_PRIVATE_NAME_RULES_FILE` names or, where your environment names none, of the file the daemon's settings name (`private_name_rules_file`).
-A missing shared check or a rule file this machine cannot read refuses every push.
-The run does not establish that the resolved shared check is the one installed in the pod.
+The shared check is the one whose manifest digest the issue pod was given: the run reads that digest from the pod's annotation or, for a kept pod served a check later, its owning Sandbox's record.
+It resolves the check on the operator's machine (`PUBLIC_LEAK_CHECK`, a `public-leak-check.sh` on `PATH`, or its pointer file).
+If the pod was given a checker and the operator's machine cannot resolve that same checker, the guard refuses the push with the reason.
+If the pod was given no shared checker, the run uses no shared check and says so in the report.
+The guard also reads the private-name rules of the file `LEGION_PRIVATE_NAME_RULES_FILE` names or, where your environment names none, of the file the daemon's settings name (`private_name_rules_file`).
+A rule file this machine cannot read refuses every push.
 A copy whose commits the guard refuses is listed with the guard's report and not pushed.
 
 Beside the working copies, the run compares with origin each commit that a ref of a clone or jj names:
@@ -7279,7 +7281,7 @@ Something that is no directory where the layout has one, such as a file where a 
 Every git that reads the pod's raw objects runs in a container of the daemon's worker image with no network and no credential, which makes a bundle of what the pod holds and origin lacks.
 The clone in `--work-dir` reads the bundle's header itself and stores the bundle's objects only through `git index-pack --strict`, which checks each object, and each object it names, on any git; a fetch of a bundle checks them only from git 2.46.
 Of the pod's objects, git outside the container reads only those that check passed, and a malformed object refuses every working copy, ref and jj head whose commits that bundle was made to bring.
-So the machine that runs it needs `kubectl` with an operator's context that may also list the namespace's persistent volume claims, `docker`, and a `git` whose credential may push the repositories the daemon's records of the issues name.
+So the machine that runs it needs `kubectl` with an operator's context that may list the namespace's pods, Sandboxes and persistent volume claims and exec into the pods, `docker`, and a `git` whose credential may push the repositories the daemon's records of the issues name.
 
 `--work-dir` holds one bare clone of each repository a pod's issue's record names, cloned from GitHub in its object format and fetched at the run's start, the record of each branch a run pushed, and the last bundle made of each pod; the archive of a pod's objects is deleted once its bundle is stored.
 A later run reuses those clones, so it fetches and copies less; the directory holds the project's source and no credential, and you delete it when the move is done.

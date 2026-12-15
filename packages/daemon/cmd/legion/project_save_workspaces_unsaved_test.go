@@ -53,7 +53,7 @@ func jjPod(t *testing.T, f *saveFixture) (run func(dir string, args ...string) s
 		}
 		return strings.TrimSpace(string(out))
 	}
-	one = &fakePod{name: "legion-widgets-wid-1", issue: "WID-1", phase: "Running", root: realDir(t, t.TempDir())}
+	one = &fakePod{name: "legion-widgets-wid-1", issue: "WID-1", phase: "Running", root: realDir(t, t.TempDir()), checker: f.checker}
 	f.pods.add(one)
 	run(one.root, "git", "clone", "--quiet", "--colocate", f.origin, one.clone())
 	copied = filepath.Join(one.root, "legion", "workspaces", "acme", "widgets", "wid-1")
@@ -349,21 +349,87 @@ func TestProjectSaveWorkspacesWithholdsWorkflowOnlyOnPullRequestHead(t *testing.
 	}
 }
 
-// The save must not push when no shared leak check can be resolved.
-func TestProjectSaveWorkspacesRefusesWhenSharedCheckIsAbsent(t *testing.T) {
+// A pod carries the digest of a shared leak check the operator's machine resolves: the push runs
+// under that check and proceeds, with no "no shared leak check" note on its line.
+func TestProjectSaveWorkspacesPushesUnderThePodsResolvedChecker(t *testing.T) {
 	t.Parallel()
 	f := newSaveFixture(t)
 	one := f.pod("legion-widgets-wid-1", "WID-1")
 	head := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "work.txt", "work\n")
 	one.asMounted(t)
-	f.gitEnv = append(slices.Clone(f.env), "PATH=/usr/bin:/bin", leakguard.CheckVar+"=", "XDG_CONFIG_HOME="+t.TempDir())
+	// An operator's inherited digest must not override the issue pod's digest.
+	f.gitEnv = append(slices.Clone(f.env), leakguard.CheckerVar+"="+strings.Repeat("cd", 32))
 	code, stdout, stderr := f.run(f.daemon(true))
-	if code != 1 || !strings.Contains(stdout, leakguard.WhyNoCheck) {
-		t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s\nwant missing shared-check refusal", code, stdout, stderr)
+	wantLines(t, code, stdout, stderr, 0,
+		"  acme/widgets wid-1 at "+head+": 1 commit origin lacks, pushed to legion/WID-1.cutover-"+saveDate+" (new branch); no uncommitted change to a tracked file")
+	if !f.originHas(head) {
+		t.Fatalf("origin lacks %s after the push under the pod's checker", head)
 	}
-	if f.originHas(head) {
-		t.Fatalf("origin holds %s after the refused push", head)
+	if strings.Contains(stdout, "no shared leak check") {
+		t.Fatalf("the report notes no shared check, but the pod carries a resolvable checker:\n%s", stdout)
 	}
+}
+
+// A pod carries a checker the operator's machine cannot resolve to: the shared check it finds has
+// another manifest digest, so the guard refuses the push, names it, and origin does not hold the
+// commit.
+func TestProjectSaveWorkspacesRefusesWhenThePodsCheckerIsNotTheResolvedCheck(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("check_missing_%t", missing), func(t *testing.T) {
+			f := newSaveFixture(t)
+			one := f.pod("legion-widgets-wid-1", "WID-1")
+			one.checker = strings.Repeat("ab", 32)
+			head := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "work.txt", "work\n")
+			one.asMounted(t)
+			want := "is not the one the deployment names"
+			if missing {
+				f.gitEnv = append(slices.Clone(f.env), "PATH=/usr/bin:/bin", leakguard.CheckVar+"=", "XDG_CONFIG_HOME="+t.TempDir())
+				want = leakguard.WhyNoCheck
+			}
+			code, stdout, stderr := f.run(f.daemon(true))
+			if code != 1 || !strings.Contains(stdout, want) || f.originHas(head) {
+				t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s\nwant %q and no push", code, stdout, stderr, want)
+			}
+		})
+	}
+}
+
+// A pod with no checker skips the operator's check but still runs private-name rules.
+func TestProjectSaveWorkspacesPushesWithNoSharedCheckWhenThePodRunsNone(t *testing.T) {
+	t.Parallel()
+	for _, named := range []bool{false, true} {
+		t.Run(fmt.Sprintf("operator_check_named_%t", named), func(t *testing.T) {
+			f := newSaveFixture(t)
+			one := f.pod("legion-widgets-wid-1", "WID-1")
+			one.checker = ""
+			clean := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "work.txt", "work\n")
+			one.asMounted(t)
+			check := ""
+			if named {
+				check = leakguardtest.Write(t, t.TempDir(), leakguardtest.Refuses)
+			}
+			f.gitEnv = append(slices.Clone(f.env), leakguard.CheckVar+"="+check, "XDG_CONFIG_HOME="+t.TempDir())
+			code, stdout, stderr := f.run(f.daemon(true))
+			line := "  acme/widgets wid-1 at " + clean + ": 1 commit origin lacks, pushed to legion/WID-1.cutover-" + saveDate + " (new branch), under no shared leak check (its pod runs none); no uncommitted change to a tracked file"
+			wantLines(t, code, stdout, stderr, 0, line)
+			if !f.originHas(clean) {
+				t.Fatalf("origin lacks clean commit %s", clean)
+			}
+		})
+	}
+	t.Run("private rules still refuse", func(t *testing.T) {
+		f := newSaveFixture(t)
+		one := f.pod("legion-widgets-wid-1", "WID-1")
+		one.checker = ""
+		leaked := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "notes.md", "the build box is "+leakguardtest.RulesHost+"\n")
+		one.asMounted(t)
+		f.gitEnv = append(slices.Clone(f.env), leakguard.CheckVar+"=", "XDG_CONFIG_HOME="+t.TempDir())
+		code, stdout, stderr := f.run(f.daemon(true))
+		if code != 1 || !strings.Contains(stdout, leakguardtest.RulesHostClass) || f.originHas(leaked) {
+			t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s\nwant private-name refusal and no push", code, stdout, stderr)
+		}
+	})
 }
 
 // A commit the leak guard refuses is not pushed: the copy's line says the guard refused its commits

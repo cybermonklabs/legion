@@ -2545,12 +2545,12 @@ it for a task's copy. Where the copy is a jj workspace whose working-copy commit
 description, the run pushes that commit in the place of HEAD, so what jj snapshotted is saved too.
 That name can also be a task's branch, so the run creates such a branch, or takes one only where a
 run in the same `--work-dir` pushed its tip, and then moves it only by a fast-forward; any other
-branch of that name refuses the copy, even one that holds its commits. A push goes only to the
-repository the daemon's record of the pod's issue names, never to one a directory of the pod's
-disk names, and it names its commit by id once the leak guard has cleared it. A shared leak check
-must resolve on the operator's machine, or the run refuses every push; the resolved check is not
-necessarily the one in the pod. The guard also reads the private-name rules of
-`LEGION_PRIVATE_NAME_RULES_FILE`, or of the daemon's `private_name_rules_file` where you name none.
+branch of that name refuses the copy, even one that holds its commits.
+A push goes only to the repository the daemon's record of the pod's issue names, never to one a directory of the pod's disk names, and it names its commit by id once the leak guard has cleared it.
+The guard runs the shared leak check the pod runs, held to the digest the pod carries.
+If that check cannot be resolved on the operator's machine, the run withholds that pod's pushes.
+If the pod runs no shared check, the push runs none and the report says so.
+The guard also reads the private-name rules of `LEGION_PRIVATE_NAME_RULES_FILE`, or of the daemon's `private_name_rules_file` where you name none.
 
 The run saves commits alone. Each tracked file that matches neither the copy's HEAD, nor its own
 bookmark's child of HEAD on origin, nor the jj working-copy commit that origin holds, is listed with
@@ -2564,8 +2564,9 @@ no index, and is neither saved nor listed: to keep a pod's edits, carry them out
 [Carrying unpushed work out of an issue's pod](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#carrying-unpushed-work-out-of-an-issues-pod)
 says.
 
-Also listed and not pushed: each commit a clone's `HEAD`, a ref (a branch, a tag, `refs/stash` and
-the stashes before it, `refs/notes`, any other, a git worktree's own) or a head jj shows holds that
+Also listed and not pushed: each commit a clone's `HEAD`, a ref it keeps but a remote-tracking or
+jj ref (`refs/remotes/*`, `refs/jj/*`) — a branch, a tag, `refs/stash` and the stashes before it,
+`refs/notes`, a ref of any other name, a git worktree's own — or a head jj shows holds that
 origin lacks and no saved copy holds, where one of its commits has a change or a description; each
 commit that changes a file under `.github/workflows/`; each commit the leak guard refuses; and the
 working copies and refs of a clone of another repository than the issue's. A clone whose origin
@@ -2575,7 +2576,7 @@ changes nothing in the pods, and it exits 1 when it could not read something, di
 commit that origin lacks, or the pause did not hold until the last pod was read.
 
 The machine it runs on needs `kubectl` with an operator's context that may list the namespace's
-persistent volume claims, `docker`, and a `git` whose credential may push the repositories the
+persistent volume claims and Sandboxes, `docker`, and a `git` whose credential may push the repositories the
 daemon's records of the issues name; that git stores a pod's objects only once
 `git index-pack --strict` has checked each.
 [Saving every issue pod's unpushed work before a project moves](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#saving-every-issue-pods-unpushed-work-before-a-project-moves)
