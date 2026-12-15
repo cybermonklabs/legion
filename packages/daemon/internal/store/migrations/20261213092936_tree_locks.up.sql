@@ -313,7 +313,7 @@ begin
 end $$;
 
 -- A production check's tree column names the tree its issue was in when the check opened, and a
--- move leaves it stale, so the fence reads the row's issue instead (record's FenceClasses).
+-- move leaves it stale, so the fence reads the row's issue instead.
 drop trigger production_checks_tree_fence on production_checks;
 create trigger production_checks_tree_fence after insert or update or delete on production_checks for each row execute function legion_tree_fence('issue', 'issue');
 

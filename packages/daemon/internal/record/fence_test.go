@@ -364,6 +364,8 @@ var openTables = map[string]string{
 	"admission_rank":     "admission's rank decision, one row a project, which each write keeps by its version (M6)",
 	"schema_version":     "the migrator's record of the migrations it applied",
 	"consumer_positions": "each consumer's stream position, one row a consumer, until P1 replaces it",
+	"listener_reports": "the project's last ready report of the Envoy listener, kept by its greatest() upsert whatever the order " +
+		"of two reports; its one reader takes no barrier (store's 20261213092936_tree_locks)",
 }
 
 // Every table of the store either carries the write fence, a <table>_tree_fence trigger that calls

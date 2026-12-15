@@ -6,6 +6,7 @@ go_library(
     # puts it on them.
     testonly = True,
     srcs = [
+        "basestate.go",
         "classify.go",
         "parse_cgo.go",
         "parse_nocgo.go",
@@ -17,6 +18,7 @@ go_library(
         "//packages/daemon/internal/libpgquery",
         "//packages/daemon/internal/treelock",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
     ],
 )

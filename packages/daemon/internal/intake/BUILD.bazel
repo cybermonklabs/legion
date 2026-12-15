@@ -178,7 +178,6 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",
