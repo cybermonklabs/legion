@@ -74,7 +74,7 @@ test("keystrokes typed into a room whose process slept through its document's re
   }
   expect(removed).toBe(204);
 
-  for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; await sleep(250)) {
+  for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
     expect(
       await sql(
         `select (select count(*) from artifacts where id = '${id}')
@@ -82,6 +82,9 @@ test("keystrokes typed into a room whose process slept through its document's re
       ),
       "rows of the removed document the database holds"
     ).toBe("0");
+    // Nothing on the page says a held append landed, so the store is read again and again for
+    // WATCH_MS; a quarter second between reads keeps the read from flooding the database.
+    await sleep(250);
   }
   await expect(
     removedDocument(page)
