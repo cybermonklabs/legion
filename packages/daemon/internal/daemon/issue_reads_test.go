@@ -2,8 +2,11 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // A webhook GitHub never delivers leaves the record at a head GitHub has moved past, and every
@@ -302,5 +306,243 @@ func TestTheReadStampIsWhenGitHubAnsweredNotWhenTheHeadFollowEnded(t *testing.T)
 			"the stamp is the moment the follow ended, not the moment GitHub's answer was in hand",
 			pr.StateReadAt.UTC().Format(time.RFC3339Nano), pr.StateReadAt.Sub(followed), followed.UTC().Format(time.RFC3339Nano),
 			pr.StateReadAt.Sub(answered), answered.UTC().Format(time.RFC3339Nano))
+	}
+}
+
+// startComparison is the start read's comparison as its line logs it (startReadComparedLine):
+// whether GitHub answered every read it made, of one read at least; how many reads GitHub
+// answered, and how many of those found nothing the record lacked; each pull request whose head,
+// deciding review, opening, merge or close only the read found; and each read GitHub did not
+// answer. A pull request is named `<repository>#<number>`.
+type startComparison struct {
+	complete                               bool
+	read, matched                          int
+	heads, reviews, opened, merged, closed []string
+	unread                                 []string
+}
+
+// loggedComparison is the comparison line as startComparison, failing the test on a field of
+// another shape. A list the line leaves out or logs empty names nothing.
+func loggedComparison(t *testing.T, line map[string]any) startComparison {
+	t.Helper()
+	complete, ok := line["complete"].(bool)
+	if !ok {
+		t.Fatalf("the comparison logs complete %v, want true or false: %v", line["complete"], line)
+	}
+	count := func(field string) int {
+		n, ok := line[field].(float64)
+		if !ok {
+			t.Fatalf("the comparison logs %s %v, want a count: %v", field, line[field], line)
+		}
+		return int(n)
+	}
+	names := func(field string) []string {
+		listed, ok := line[field].([]any)
+		if !ok && line[field] != nil {
+			t.Fatalf("the comparison logs %s %v, want a list of pull requests: %v", field, line[field], line)
+		}
+		if len(listed) == 0 {
+			return nil
+		}
+		got := make([]string, len(listed))
+		for i, entry := range listed {
+			if got[i], ok = entry.(string); !ok {
+				t.Fatalf("the comparison logs %s %v, want a list of pull requests: %v", field, line[field], line)
+			}
+		}
+		return got
+	}
+	return startComparison{complete: complete, read: count("read"), matched: count("matched"),
+		heads: names("heads"), reviews: names("reviews"), opened: names("opened"), merged: names("merged"), closed: names("closed"),
+		unread: names("unread")}
+}
+
+// replayedSecondHead puts CAPTURE-2's pull request 87 where the replay of every delivery GitHub
+// made for it leaves it: at head pushed, mergeable, as newIssueReadStandIn answers it.
+func replayedSecondHead(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), "update pull_requests set head_sha = 'pushed', checked_head = 'pushed', mergeability = $1 where issue = 'CAPTURE-2'",
+		string(record.MergeabilityMergeable)); err != nil {
+		t.Fatalf("record CAPTURE-2's pull request as the replay leaves it: %v", err)
+	}
+}
+
+// The durable consumer replays what the notification stream holds, so a restart loses no event
+// the stream got, and the start read (readIssuesAtStart) is the backstop for a delivery the stream
+// never got. The broad start read can be dropped only once its finds, compared over many boots
+// with what the replayed events left in the record, show it recovers nothing else does
+// (dispatch://INFRA-3663, t-events-boot). So once it has made every read, the start read logs one
+// comparison, and asks GitHub nothing more for it (startComparison). A read GitHub did not answer
+// leaves the comparison incomplete, and so does a start read that had nothing to read: a
+// comparison of nothing is no clean one.
+//
+// The fault it catches is a start read whose finds cannot be told from a boot that found nothing,
+// a find put under the wrong pull request or kind, and a failed or empty start read that reads as
+// a clean comparison. Its controls are pull request 87, which the replay left complete and which
+// must count as matched and under no kind, and the two rows that must read as incomplete.
+func TestTheStartReadComparesWhatGitHubHoldsWithTheReplayedRecord(t *testing.T) {
+	t.Parallel()
+	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, log *slog.Logger) (*workflowRuntime, func() map[string]int)
+		want  startComparison
+		// calls is how often the start read asked GitHub for each path named, which the
+		// comparison adds nothing to; none named is no request at all.
+		calls map[string]int
+	}{
+		{
+			name: "a head only the read found, beside a pull request the replay left complete",
+			setup: func(t *testing.T, log *slog.Logger) (*workflowRuntime, func() map[string]int) {
+				pool := isolatedOutboxPool(t)
+				seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
+				seedSecondIssue(t, pool)
+				replayedSecondHead(t, pool)
+				github := newIssueReadStandIn(t, read)
+				return readRuntime(pool, github.URL, log), github.counts
+			},
+			want: startComparison{complete: true, read: 2, matched: 1, heads: []string{"acme/widgets#86"}},
+			calls: map[string]int{"/repos/acme/widgets/pulls/86": 1, "/repos/acme/widgets/pulls/86/reviews": 1,
+				"/repos/acme/widgets/pulls/87": 1, "/repos/acme/widgets/pulls/87/reviews": 1},
+		},
+		{
+			name: "a deciding review only the read found",
+			setup: func(t *testing.T, log *slog.Logger) (*workflowRuntime, func() map[string]int) {
+				pool := isolatedOutboxPool(t)
+				seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
+				captureHeadAt(t, pool, captureHead)
+				seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
+				approval := legionReview(5463503611, "APPROVED", captureHead, "2026-10-08T22:15:40Z", captureHead)
+				var reviews atomic.Int64
+				w := reviewReadRuntime(pool, reviewsStandIn(t, func() string { return "[" + approval + "]" }, &reviews).URL)
+				w.log = log
+				return w, func() map[string]int {
+					return map[string]int{"/repos/acme/widgets/pulls/86/reviews": int(reviews.Load())}
+				}
+			},
+			want:  startComparison{complete: true, read: 1, reviews: []string{"acme/widgets#86"}},
+			calls: map[string]int{"/repos/acme/widgets/pulls/86/reviews": 1},
+		},
+		{
+			name: "a read GitHub did not answer",
+			setup: func(t *testing.T, log *slog.Logger) (*workflowRuntime, func() map[string]int) {
+				pool := isolatedOutboxPool(t)
+				seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
+				seedSecondIssue(t, pool)
+				replayedSecondHead(t, pool)
+				github := newIssueReadStandIn(t, read)
+				api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/repos/acme/widgets/pulls/87" {
+						w.WriteHeader(http.StatusBadGateway)
+						_, _ = w.Write([]byte(`{"message":"Server Error"}`))
+						return
+					}
+					github.Config.Handler.ServeHTTP(w, r)
+				}})
+				return readRuntime(pool, api, log), github.counts
+			},
+			want: startComparison{read: 1, heads: []string{"acme/widgets#86"}, unread: []string{"acme/widgets#87"}},
+			calls: map[string]int{"/repos/acme/widgets/pulls/86": 1, "/repos/acme/widgets/pulls/86/reviews": 1,
+				"/repos/acme/widgets/pulls/87/reviews": 0},
+		},
+		{
+			name: "nothing to read",
+			setup: func(t *testing.T, log *slog.Logger) (*workflowRuntime, func() map[string]int) {
+				github := newIssueReadStandIn(t, read)
+				return readRuntime(isolatedOutboxPool(t), github.URL, log), github.counts
+			},
+			want: startComparison{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var logs testlog.Buffer
+			w, counts := tc.setup(t, slog.New(slog.NewJSONHandler(&logs, nil)))
+			w.readIssuesAtStart(context.Background())
+			asked := counts()
+			if len(tc.calls) == 0 && len(asked) != 0 {
+				t.Fatalf("the start read asked GitHub %v, want nothing", asked)
+			}
+			for path, want := range tc.calls {
+				if asked[path] != want {
+					t.Fatalf("the start read asked GitHub for %s %d times, want %d: GitHub was asked %v", path, asked[path], want, asked)
+				}
+			}
+			lines := loggedMessages(t, logs.String(), startReadComparedLine)
+			if len(lines) != 1 {
+				t.Fatalf("the start read logged %d comparisons, want one:\n%s", len(lines), logs.String())
+			}
+			if got := loggedComparison(t, lines[0]); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("the start read compared %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAStartReadWithNoRemainingPullRequestIsNotAComparison(t *testing.T) {
+	t.Parallel()
+	w := readRuntime(isolatedOutboxPool(t), "", quietLogger())
+	pull := pullRead{repo: "acme/widgets", number: 86}
+	_, found, err := w.readNumberedPullRequest(context.Background(), pull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compared startReadComparison
+	compared.add("acme/widgets#86", found, nil)
+	if compared.read != 0 || compared.matched != 0 || !slices.Equal(compared.unread, []string{"acme/widgets#86"}) {
+		t.Fatalf("a PR gone before the lookup counted as compared: %+v", compared)
+	}
+}
+
+// A full last page can acquire a next page without changing its contents.
+// Read it once per pass, unconditionally, rather than rereading the entire list.
+func TestARepeatReadRevalidatesThePullRequestsReviews(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		reviews int
+		// asked is the If-None-Match of each reviews request the two reads make, in order.
+		asked []string
+	}{
+		{name: "a list GitHub has not changed is answered by its 304", reviews: 2, asked: []string{"", `"reviews"`}},
+		{name: "a full last page must refresh its links", reviews: 100, asked: []string{"", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
+			listed := make([]string, tc.reviews)
+			for i := range listed {
+				listed[i] = listedReview(int64(i+1), "a-person", "COMMENTED", "code", "2026-10-08T22:15:40Z")
+			}
+			var mu sync.Mutex
+			var asked []string
+			api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/widgets/pulls/86":
+					_, _ = w.Write([]byte(`{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"clean"}`))
+				case "/repos/acme/widgets/pulls/86/reviews":
+					mu.Lock()
+					asked = append(asked, r.Header.Get("If-None-Match"))
+					mu.Unlock()
+					if r.Header.Get("If-None-Match") == `"reviews"` {
+						w.WriteHeader(http.StatusNotModified)
+						return
+					}
+					w.Header().Set("ETag", `"reviews"`)
+					_, _ = w.Write([]byte("[" + strings.Join(listed, ",") + "]"))
+				default:
+					http.NotFound(w, r)
+				}
+			}})
+			w := readRuntime(pool, api, quietLogger())
+			readCapture(t, w)
+			readCapture(t, w)
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(asked, tc.asked) {
+				t.Fatalf("the two reads asked for the reviews with If-None-Match %q, want %q", asked, tc.asked)
+			}
+		})
 	}
 }

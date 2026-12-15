@@ -41,7 +41,8 @@ type githubReview struct {
 // the workflow would hold as the newest had every webhook arrived (reviewToApply), as the
 // intake.PullRequestReview fact the webhook would have carried, which the workflow decides as it
 // decides the webhook's. One read costs one request per hundred of the pull request's reviews, on
-// the installation the rest of the read uses.
+// the installation the rest of the read uses (listReviews), and a page GitHub has not changed
+// since this process last read it costs that installation's rate limit nothing.
 //
 // It reads in every phase, not only while a review round is open, because the workflow records a
 // deciding review as the pull request's newest (record.PullRequest.ReviewSeen) whatever phase the
@@ -62,44 +63,50 @@ type githubReview struct {
 // ctx bounds the apply, and read the reads before it. It says whether the read must stop: ctx
 // ended, or GitHub answered the reviews read with its rate limit, which every later read on the
 // same installation meets. Any other failure is logged and applies nothing, and the next read of
-// the issue asks again.
-func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubrest.Client, pr record.PullRequest) bool {
-	reviews, err := githubrest.GetPages[githubReview](read, github, fmt.Sprintf("/pulls/%d/reviews", pr.Number))
+// the issue asks again. It says too what it found that pr lacked (readFinds): foundReview for a
+// deciding review the record had not seen, and readUnfinished for a read that failed or stopped.
+func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubrest.Client, pr record.PullRequest) (bool, readFinds) {
+	path := fmt.Sprintf("/pulls/%d/reviews", pr.Number)
+	reviews, err := githubrest.GetPages[githubReview](read, github.WithETags(w.etags), path)
 	if err != nil {
 		if ctx.Err() != nil {
-			return true
+			return true, readUnfinished
 		}
 		return w.logReadFailure(err,
 			"read a pull request's reviews: GitHub's rate limit; this read asks GitHub no more",
 			"read a pull request's reviews; a decision its webhook never delivered stays unread until a later read of the issue reads it",
-			"repo", pr.Repo, "pullRequest", pr.Number)
+			"repo", pr.Repo, "pullRequest", pr.Number), readUnfinished
 	}
 	review, ok, err := w.reviewToApply(read, github, pr, reviews)
 	if err != nil {
 		if ctx.Err() != nil {
-			return true
+			return true, readUnfinished
 		}
 		return w.logReadFailure(err,
 			"read what a pull request's listed reviews decide: GitHub's rate limit; this read asks GitHub no more",
 			"apply none of a pull request's reviews this read; a later read of the issue reads them again",
-			"repo", pr.Repo, "pullRequest", pr.Number)
+			"repo", pr.Repo, "pullRequest", pr.Number), readUnfinished
 	}
 	if !ok {
-		return false
+		return false, 0
 	}
 	// A deciding review the pull request's record had not seen when this read looked it up: its
 	// webhook was lost, or is still on its way, and whichever copy comes second records nothing. A
 	// review an earlier read applied is not applied again.
 	eventID := readEventID("review-read", w.dispatchProject, pr.Repo, pr.Number, strconv.FormatInt(review.ID, 10), clock(review.SubmittedAt))
-	if !w.unapplied(ctx, eventID) {
-		return false
+	unapplied, err := w.unapplied(ctx, eventID)
+	if err != nil {
+		return ctx.Err() != nil, readUnfinished
+	}
+	if !unapplied {
+		return false, 0
 	}
 	w.log.Warn("workflow: GitHub holds a deciding review the daemon has not recorded; applying it as its webhook would",
 		"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "review", review.ID, "author", review.Author, "state", review.State, "submitted_at", review.SubmittedAt)
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, review, w.handlers...); err != nil {
 		w.log.Warn("apply a review read from GitHub", "repo", pr.Repo, "pullRequest", pr.Number, "review", review.ID, "error", err)
 	}
-	return false
+	return false, foundReview
 }
 
 // reviewToApply is the review of reviews, GitHub's list of pr's, that the workflow would hold as

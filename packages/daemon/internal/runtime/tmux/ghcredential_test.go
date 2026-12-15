@@ -1078,9 +1078,9 @@ func TestAnOrphanSweepKeepsThePanesLaunchRoleForRefresh(t *testing.T) {
 }
 
 // One walk of the tracked panes builds one gh bundle per App role and repository
-// (appauth.Bundles): a bundle is that pair and no more, and each build opens with a live read
-// of every page of its App's installations under a fresh JWT (appauth.GitHubCredential), so
-// the panes of one issue running as one App cost the tick one read rather than one apiece. The
+// (appauth.Bundles): a bundle is that pair and no more, and the walk reads each App's
+// installations once, whatever repositories its panes are on (appauth.GitHubBundles), so the
+// panes running as one App cost the tick one read rather than one apiece. The
 // memo is the walk's own: the next walk builds afresh, which is what a bundle's directories
 // must rest on (INFRA-2543 R2). A build that fails is kept by nothing, so the walk's next pane
 // of that App asks again and its failure names its own claim.
@@ -1170,6 +1170,63 @@ func TestAWalkBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 	for _, pane := range []claim.Role{claim.RoleImplementer, claim.RoleMerger} {
 		if claim := string(token("LEGION-43", pane)); !strings.Contains(logs.String(), "claim="+claim) {
 			t.Errorf("the runtime logged %q, want the failure of %s named", logs.String(), claim)
+		}
+	}
+}
+
+// countedLeases is leaseTokens with every read of an App's installations counted by App.
+type countedLeases struct {
+	leaseTokens
+	mu    sync.Mutex
+	reads map[appauth.AppRole]int
+}
+
+func (c *countedLeases) InstalledOwners(ctx context.Context, app appauth.AppRole) ([]string, error) {
+	c.mu.Lock()
+	c.reads[app]++
+	c.mu.Unlock()
+	return c.leaseTokens.InstalledOwners(ctx, app)
+}
+
+// One walk reads each App's installations once, the controller's among them: the controller acts
+// as the review App, whose installations the walk reads for the reviewer's pane already, so its
+// bundle is built from that read and still holds its own read lease, defaulting to the owner its
+// pane records. The next walk reads them afresh.
+func TestAWalkReadsTheReviewAppsInstallationsOnceForTheControllerAndItsRoles(t *testing.T) {
+	ctx := context.Background()
+	leases := &countedLeases{reads: map[appauth.AppRole]int{}}
+	widgets := ghrepo.MustParse("acme/widgets")
+	r := &Runtime{
+		stateDir:             t.TempDir(),
+		newGitHubBundles:     appauth.GitHubBundles(leases, servesOneOf(widgets), ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.Default()),
+		controllerCredential: appauth.ControllerCredential(leases, servesOneOf(widgets), ghrepo.Renames{}, nil, nil, slog.Default()),
+		log:                  slog.New(slog.DiscardHandler),
+		tracked:              map[string]*trackedProcess{},
+		writeBundle:          ghconfig.WriteBundle,
+	}
+	reviewer, err := claim.NewToken("omp", "LEGION-43", claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := claim.ControllerToken("omp")
+	r.track(runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: reviewer, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}},
+		"LEGION-43", widgets, "acme", claim.RoleReviewer)
+	r.track(runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: controller, Incarnation: "4242:2", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%2"}},
+		"", ghrepo.Repository{}, "sjawhar", claim.RoleController)
+	for walk := 1; walk <= 2; walk++ {
+		leases.mu.Lock()
+		leases.reads = map[appauth.AppRole]int{}
+		leases.mu.Unlock()
+		r.refreshGitHubCredentials(ctx)
+		leases.mu.Lock()
+		got := maps.Clone(leases.reads)
+		leases.mu.Unlock()
+		if want := map[appauth.AppRole]int{appauth.Review: 1}; !maps.Equal(got, want) {
+			t.Errorf("walk %d read the Apps' installations %v times, want %v: once for the review App, the controller's among it", walk, got, want)
+		}
+		root := runtime.GHConfigDir(r.stateDir, controller)
+		if got := readHostsToken(t, ghconfig.Dir(root, "sjawhar")); got != "read-sjawhar" {
+			t.Errorf("walk %d: the controller's sjawhar hosts.yml holds %q, want its own read lease read-sjawhar", walk, got)
 		}
 	}
 }

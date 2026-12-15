@@ -57,17 +57,16 @@ func clock(t time.Time) string {
 // unapplied says whether processed_events holds no eventID under source "github"
 // (intake.Applied), read with no transaction and no fact lock: a fact an earlier read, another
 // boot or a webhook applied already costs that one read and no wait behind the GitHub consumer's
-// facts. A failed read is logged and says false, leaving the fact to a later read, as a failed
-// apply would.
-func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) bool {
+// facts. A failed lookup leaves the fact for a later read and the comparison incomplete.
+func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) (bool, error) {
 	applied, err := intake.Applied(ctx, w.pool, "github", []string{eventID})
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Warn("read whether a fact read from GitHub is applied; a later read applies it", "event", eventID, "error", err)
 		}
-		return false
+		return false, err
 	}
-	return !applied[eventID]
+	return !applied[eventID], nil
 }
 
 // githubPullRequest is one pull request as GitHub answers GET /pulls/{number} and lists it in

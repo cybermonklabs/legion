@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -149,6 +152,10 @@ type ghRequests struct {
 	Refused     int                      `json:"refused"`
 	CacheErrors int                      `json:"cache_errors"`
 	RESTPaths   map[string]ghRouteCounts `json:"rest_paths,omitempty"`
+	// ImmutableReads identifies the call's first ghImmutableListed immutable reads
+	// (ghCallRecord.immutableRead), in order; ImmutableUnlisted counts its others.
+	ImmutableReads    []string `json:"immutable_reads,omitempty"`
+	ImmutableUnlisted int      `json:"immutable_unlisted,omitempty"`
 }
 
 type ghRouteCounts struct {
@@ -171,6 +178,14 @@ const (
 	ghRESTKeyMax = 64
 )
 
+// ghImmutableListed bounds the identities a call lists, which keeps its line within one write
+// (ghLineMax) beside every other field at its longest, and its record's memory bounded where no
+// line is ever written. An identity is ghImmutableIDBytes of a digest, in hexadecimal.
+const (
+	ghImmutableListed  = 16
+	ghImmutableIDBytes = 8
+)
+
 func (r *ghRequests) addRoute(key string, counts ghRouteCounts) {
 	if counts == (ghRouteCounts{}) {
 		return
@@ -191,6 +206,16 @@ func (r *ghRequests) addRoute(key string, counts ghRouteCounts) {
 	r.RESTPaths[key] = r.RESTPaths[key].plus(counts)
 }
 
+// addImmutable lists id while fewer than ghImmutableListed are listed, and counts it past them. An
+// id of another length, which only a damaged hand-over file holds, is counted, never listed.
+func (r *ghRequests) addImmutable(id string) {
+	if len(r.ImmutableReads) < ghImmutableListed && len(id) == 2*ghImmutableIDBytes {
+		r.ImmutableReads = append(r.ImmutableReads, id)
+		return
+	}
+	r.ImmutableUnlisted++
+}
+
 func (r ghRequests) plus(other ghRequests) ghRequests {
 	sum := ghRequests{
 		REST: r.REST + other.REST, GraphQL: r.GraphQL + other.GraphQL, OtherHosts: r.OtherHosts + other.OtherHosts,
@@ -202,6 +227,13 @@ func (r ghRequests) plus(other ghRequests) ghRequests {
 	}
 	for key, counts := range other.RESTPaths {
 		sum.addRoute(key, counts)
+	}
+	sum.ImmutableUnlisted = r.ImmutableUnlisted + other.ImmutableUnlisted
+	for _, id := range r.ImmutableReads {
+		sum.addImmutable(id)
+	}
+	for _, id := range other.ImmutableReads {
+		sum.addImmutable(id)
 	}
 	return sum
 }
@@ -216,6 +248,9 @@ func (r ghRequests) minus(sent ghRequests) ghRequests {
 	for key, counts := range r.RESTPaths {
 		d.addRoute(key, counts.minus(sent.RESTPaths[key]))
 	}
+	// A call only appends identities, so sent's are the first of r's.
+	d.ImmutableReads = slices.Clone(r.ImmutableReads[min(len(sent.ImmutableReads), len(r.ImmutableReads)):])
+	d.ImmutableUnlisted = r.ImmutableUnlisted - sent.ImmutableUnlisted
 	return d
 }
 
@@ -241,6 +276,36 @@ func ghRESTKey(path string) string {
 		key = key[:ghRESTKeyMax]
 	}
 	return key
+}
+
+// ghImmutablePath says whether path names a resource whose content never changes: a job's log
+// (each run attempt's jobs have ids of their own), a run attempt's log, an artifact's zip archive
+// or a git blob. A run's latest log, which a rerun changes, is none.
+func ghImmutablePath(path string) bool {
+	var s [9]string
+	n := 0
+	for segment := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
+		if n == len(s) {
+			return false
+		}
+		s[n] = segment
+		n++
+	}
+	if n < 6 || s[0] != "repos" || s[1] == "" || s[2] == "" {
+		return false
+	}
+	id := func(segment string) bool { return segment != "" && strings.Trim(segment, "0123456789") == "" }
+	switch n {
+	case 6:
+		blob := s[5]
+		return s[3] == "git" && s[4] == "blobs" && (len(blob) == 40 || len(blob) == 64) &&
+			strings.Trim(blob, "0123456789abcdefABCDEF") == ""
+	case 7:
+		return s[3] == "actions" && id(s[5]) && ((s[4] == "jobs" && s[6] == "logs") || (s[4] == "artifacts" && s[6] == "zip"))
+	case 9:
+		return s[3] == "actions" && s[4] == "runs" && id(s[5]) && s[6] == "attempts" && id(s[7]) && s[8] == "logs"
+	}
+	return false
 }
 
 // newGhCall sets platform trust before any child or TLS work. Relays open sockets only on demand.
@@ -271,7 +336,39 @@ func (c *ghCallRecord) observe(kind ghCallKind, request *http.Request, response 
 			status = response.StatusCode
 		}
 		c.observeREST(kind, request.Method, request.URL.Path, status)
+		if id := c.immutableRead(request, status); id != "" {
+			c.gh.addImmutable(id)
+		}
 	}
+}
+
+// immutableRead is the identity of a GET of a resource whose content never changes
+// (ghImmutablePath), answered with that content (2xx) or a redirect to it (302), and "" for any
+// other request. A redirect counts as a read, not as proof that its job finished. The identity is
+// a digest of the exact path and the access context: for a call that runs as an App (appSlug),
+// that App and its installation owner, which the App's hourly new token keeps; for any other call,
+// a digest of the token its request carried, so two callers' tokens never share an identity.
+// c.mu is held.
+func (c *ghCallRecord) immutableRead(request *http.Request, status int) string {
+	answered := status == http.StatusFound || (status >= 200 && status < 300)
+	// The path is checked before the App and the owner are read: a guard's visibility read sets
+	// them while its relay may serve (guardRepository), and reads no immutable resource.
+	if request.Method != http.MethodGet || !answered || !ghImmutablePath(request.URL.Path) {
+		return ""
+	}
+	digest := sha256.New()
+	ghCacheKeyField(digest, "legion-gh immutable read v1")
+	if c.appSlug != "" {
+		ghCacheKeyField(digest, "app")
+		ghCacheKeyField(digest, c.appSlug)
+		ghCacheKeyField(digest, c.owner)
+	} else {
+		token := sha256.Sum256([]byte(request.Header.Get("Authorization")))
+		ghCacheKeyField(digest, "token")
+		_, _ = digest.Write(token[:])
+	}
+	ghCacheKeyField(digest, request.URL.Path)
+	return hex.EncodeToString(digest.Sum(nil)[:ghImmutableIDBytes])
 }
 
 // observeREST counts one attempted REST request and the HTTP status actually received, if any.
@@ -542,6 +639,7 @@ func (c *ghCallRecord) report(final bool, status int) {
 	c.mu.Lock()
 	gh := c.gh
 	gh.RESTPaths = maps.Clone(c.gh.RESTPaths)
+	gh.ImmutableReads = slices.Clone(c.gh.ImmutableReads)
 	guardREST, guardGraphQL := c.guardREST, c.guardGraphQL
 	c.mu.Unlock()
 	line := ghCallLine{

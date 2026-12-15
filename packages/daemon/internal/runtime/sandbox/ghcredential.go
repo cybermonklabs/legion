@@ -89,8 +89,9 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // tick, and a missing cache Secret is skipped in silence.
 // Each available token is written independently of the other. The gh bundles are built once per
 // App role and repository of the tick, through one memo the walk takes from the daemon's source
-// (Options.GitHubBundles), so a tick over an issue pod reads its two Apps' installations and not
-// each of its roles'.
+// (Options.GitHubBundles), which reads each App's installations once for the tick, whatever
+// repositories its pods are on, the controller pod's review App among them (writeSlotCredential),
+// and not once for each pod or role.
 func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	// mints memoizes this tick's provisioning leases by lower-cased repository — nothing here
 	// knows of a configured repository rename, which the daemon's adapter maps, so Acme/legion
@@ -519,7 +520,9 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 //
 // bundles is the tick's memo for a refresh and r.newGitHubBundles() for a launch. Slots of one
 // App and repository share a bundle within that memo. The controller's bundle is fetched by
-// owner outside the memo.
+// owner: at a refresh through the memo (appauth.Bundles.Controller), which builds it from the
+// tick's read of the review App's installations, and at a launch through the runtime's own
+// credential (Options.ControllerCredential).
 func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, repo ghrepo.Repository, bundles *appauth.Bundles, write slotWrite) (slotCredential, claim.Role, error) {
 	var role claim.Role
 	launcher := launcherOf(slot)
@@ -549,7 +552,11 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		minting, cancel := call(ctx)
 		var bundle ghconfig.Bundle
 		if launcher == claim.RoleController {
-			bundle, err = r.controllerCredential(minting, owner)
+			controller := r.controllerCredential
+			if write.launched == nil {
+				controller = bundles.Controller(controller)
+			}
+			bundle, err = controller(minting, owner)
 		} else {
 			bundle, err = bundles.Bundle(minting, secret.Annotations[annotationIssue], role, repo)
 		}

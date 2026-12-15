@@ -1673,10 +1673,8 @@ type PullRequestClosed struct {
 
 func (PullRequestClosed) namedIssue() (string, bool) { return "", false }
 
-// PullRequestDequeued is GitHub's pull_request action `dequeued`: the pull request left the merge
-// queue, and HeadSHA is the head it left the queue at. The listener relays GitHub's `reason` for
-// the removal, and the fact leaves it out: the merger reads the removal, its reason with it, on
-// GitHub (record.MergeQueueRemoval.Message).
+// PullRequestDequeued is a removal that needs a read to distinguish it from
+// a merge. A dequeue that confirms a merge decodes as PullRequestMerged.
 type PullRequestDequeued struct {
 	Repo    string
 	Number  int

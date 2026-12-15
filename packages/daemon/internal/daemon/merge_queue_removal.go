@@ -19,14 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// mergeQueueRead runs a merge-queue read (record.MergeQueueRead): the daemon's one read of a pull
-// request that GitHub reported leaving the merge queue at the row's head. The daemon reads no
-// reason for the removal from GitHub's event, and GitHub's merge queue reports a removal in the
-// same second as the merge it makes, so this read is what tells the merge from a removal once
-// GitHub reports the merge. A read made before GitHub reports it answers the pull request open,
-// and the merger is told of a removal that was the merge: step 1 of its role prompt reads the pull
-// request merged and goes on to report the merge, and the merge's own event applies it, so no
-// second read is made for it.
+// mergeQueueRead resolves a dequeue that did not confirm a merge. GitHub can
+// report the removal before the merge becomes visible. If this read still
+// finds the pull request open, the later merged event applies the merge.
 //
 // Each attempt first reads the issue, its tree's root and its pull request record, and finishes
 // the row without reading GitHub once the issue has left merging at the row's head (mergingAt,

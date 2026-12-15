@@ -76,12 +76,13 @@ type RoleCredential func(ctx context.Context, issue string, role claim.Role, rep
 // description (ControllerCredential, Tokens.ReadToken): the two callers differ in the lease they
 // ask for and not at all in the directories they hold.
 //
-// The owners the App is installed on are read at every bundle (source's InstalledOwners, through
-// installedLayout): under the App's JWT GitHub is asked each time, and in token mode the read is
+// The owners the App is installed on are read at every bundle of this form, and once per App by a
+// walk's memo (source's InstalledOwners, through installedLayout; GitHubBundles): under the App's
+// JWT GitHub is asked each time, and in token mode the read is
 // the App's token_command's release of every installation, which may be that of a run that
 // finished, with no caller waiting for it, up to finishedRunKeep before the bundle. The daemon
-// keeps no owner set of its own, so an account that installs the App is reachable at the first
-// bundle whose read began after the change, under the App's JWT the next one, and one that
+// keeps no owner set beyond one walk, so an account that installs the App is reachable at the
+// first walk whose read began after the change, under the App's JWT the next one, and one that
 // removes it stops minting there. A read that fails fails the bundle, naming the App: a bundle
 // built from a set the daemon could not read would narrow or widen a role's reach silently, and
 // failing closed is this rule's whole point (dispatch://INFRA-3136). What it read is recorded in
@@ -160,11 +161,43 @@ func mintAs(source Source, served func(ghrepo.Repository) bool, renames ghrepo.R
 // GitHubBundles is the daemon's source of every role's gh bundle for a runtime
 // (sandbox.Options.GitHubBundles, tmux.Options.GitHubBundles): each call is a fresh memo
 // (Bundles) that reads a role's App over apps and mints as that App, as GitHubCredential of these
-// arguments does. The runtime holds this one value, so the App a walk's memo keys a role by is the
-// App it mints that role as.
+// arguments does, from one read of that App's installations for the whole walk
+// (walkInstallations), and builds the controller's bundle of a refresh from that same read
+// (Bundles.Controller). The runtime holds this one value, so the App a walk's memo keys a role by
+// is the App it mints that role as.
 func GitHubBundles(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
 	installed *Installed, left *LeftOut, apps RoleApps, log *slog.Logger) func() *Bundles {
-	return memosOver(mintAs(source, served, renames, installed, left, log), apps)
+	return func() *Bundles {
+		walk := &walkInstallations{Source: source, read: map[AppRole][]string{}}
+		bundles := memosOver(mintAs(walk, served, renames, installed, left, log), apps)()
+		bundles.controller = ControllerCredential(walk, served, renames, installed, left, log)
+		return bundles
+	}
+}
+
+// walkInstallations is source with each App's installations read once a walk: an App's first
+// read that answers is every later build's of that App in the walk, whatever repository it is
+// for, since the owners an App is installed on say nothing of a repository. A read that fails is
+// kept by nothing, so the walk's next build of that App reads again. It belongs to one walk's
+// memo (GitHubBundles), so the next walk reads afresh, and to that walk's one goroutine, as
+// Bundles does.
+type walkInstallations struct {
+	Source
+	read map[AppRole][]string
+}
+
+// InstalledOwners answers app's owners from the walk's read of it, reading source the first
+// time and after every failure. The slice is shared: installedLayout only reads it.
+func (w *walkInstallations) InstalledOwners(ctx context.Context, app AppRole) ([]string, error) {
+	if owners, held := w.read[app]; held {
+		return owners, nil
+	}
+	owners, err := w.Source.InstalledOwners(ctx, app)
+	if err != nil {
+		return nil, err
+	}
+	w.read[app] = owners
+	return owners, nil
 }
 
 // BundlesOf is the source of memos over credential for a deployment that defines no role of its
@@ -197,25 +230,33 @@ func memosOver(mint appMint, apps RoleApps) func() *Bundles {
 // end (sandbox's refreshGitHubCredentials and gitHubBundles, tmux's refreshGitHubCredentials), and
 // one for each launch's mint of a tmux pane.
 //
-// It is worth having because a bundle is a function of two things and no more: the App role the
-// claim role runs as on its issue (RoleApps.Of, AppRoleFor) and the repository it is built for.
-// The six roles of an issue pod are therefore two bundles, and a role of the deployment or of the
-// issue's plan shares the bundle of its App's roles, where each build opens with a live read of
-// every page of its App's installations under a fresh JWT (mintAs) — the walk of a
-// twenty-pod project made 120 of those reads a minute where 40 answer every bundle it needs, and a
-// pod's launch made six serial round trips to GitHub before its first role could start.
+// The walk shares a successful installation listing across repositories for
+// each App role. Bundles remain separate by App role and repository because
+// each repository selects its own default owner. A failed read or build is
+// not kept. The next role retries it and a new walk starts with no answers.
 //
-// It is a memo of one walk and no cache: every walk reads GitHub for what its bundles hold, as
-// INFRA-2543 R2 asks, and what stops is one walk asking the same question four times. A build
-// that fails is not kept either, so the walk's next role of that App asks again and fails
-// naming its own role, exactly as it did when every role built its own.
-//
-// A controller's bundle is asked for by owner (ControllerCredential) and belongs here not at
-// all: a controller pod and a controller pane hold the one role.
+// A controller's bundle is asked for by owner (ControllerCredential), not by role and repository,
+// so it is held under no key here: a controller pod and a controller pane hold the one role. A
+// refresh builds it from the walk's read all the same (Controller).
 type Bundles struct {
 	mint  appMint
 	apps  RoleApps
 	built map[bundleKey]ghconfig.Bundle
+	// controller is ControllerCredential over the walk's read of the installations, for a memo of
+	// the daemon's own (GitHubBundles), and nil for one over a test's stub, which reads none.
+	controller runtime.ControllerCredential
+}
+
+// Controller is the controller's credential for a refresh in this walk: over a memo of the
+// daemon's own, ControllerCredential built from the walk's one read of each App's installations,
+// so the controller, which acts as the review App, reads none of its own where the walk read that
+// App already, and keeps its read lease, its default owner and its refusals as ever. Over a memo
+// of a test's stub (BundlesOf, BundlesOver) it is credential, the runtime's own.
+func (b *Bundles) Controller(credential runtime.ControllerCredential) runtime.ControllerCredential {
+	if b.controller == nil {
+		return credential
+	}
+	return b.controller
 }
 
 // bundleKey is what one bundle of a walk is held under: the App role it is minted as and the
@@ -253,7 +294,8 @@ func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, rep
 }
 
 // ControllerCredential is the controller's own bundle, and the one producer of it: a controller's
-// launch asks for it, and the API's controller route serves `legion controller start` from it
+// launch asks for it, a runtime's refresh asks for it over the walk's read (Bundles.Controller),
+// and the API's controller route serves `legion controller start` from it
 // (internal/api's controllerGitHubCredential). It is the review App's read-only lease for every
 // owner that App is installed on, each reaching every repository its installation holds, since a
 // controller's own gh writes to none and reads them all (the controller's two GitHub writes, a CI
@@ -397,11 +439,11 @@ func (l *LeftOut) left(dir string, roles []AppRole) bool {
 //
 // It is what it says and no more: the installations as the last bundle build of that App read
 // them, which may be a minute old and may have been read for another role of the same App.
-// That is what an honest comparison a pod is replaced on may use, while every bundle makes its
-// own read (InstalledOwners): a pod is a thing of the last launch, so comparing it against the
-// last read is the question the drift check asks, and the bundle a replacement pod is handed is
-// built on the read made for it. The boot's read is no such comparison: no mint has run at boot,
-// so nothing says which of its owners a bundle leaves out (LeftOut, which only a bundle's mint
+// That is what an honest comparison a pod is replaced on may use, while every walk makes its own
+// read (InstalledOwners, GitHubBundles): a pod is a thing of the last launch, so comparing it
+// against the last read is the question the drift check asks, and the bundle a replacement pod
+// is handed is built on the read made for it. The boot's read is no such comparison: no mint
+// has run at boot, so nothing says which of its owners a bundle leaves out (LeftOut, which only a bundle's mint
 // fills), and a set built from it would name an owner whose mint GitHub refuses and read every
 // pod as lacking that owner's directory. So the drift check reads the bundles' reads alone: a
 // role whose App no bundle has built for yet is recorded nothing there, and GitHubDirs then
@@ -465,9 +507,9 @@ func (i *Installed) RecordProof(role AppRole, owners []string) {
 // while no bundle of it has been built, when the boot proved its key (RecordProof), and whether
 // either has read it at all: what internal/daemon tells a launch its own App reaches
 // (daemon.RepositoriesClause), which may be a minute old and may have been read for another role
-// of the same App, as this record's own doc says. It is no set to mint from — a bundle makes its
-// own read at every build (GitHubCredential, InstalledOwners) — and the answer is the record's
-// own slice copied, so a caller that sorts or appends to it moves nothing here.
+// of the same App, as this record's own doc says. It is no set to mint from — every walk makes
+// its own read (GitHubBundles, InstalledOwners) — and the answer is the record's own slice
+// copied, so a caller that sorts or appends to it moves nothing here.
 func (i *Installed) Owners(role AppRole) ([]string, bool) {
 	if i == nil {
 		return nil, false

@@ -278,10 +278,9 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 }
 
 // One tick builds one gh bundle per App role and repository, however many of the pod's roles
-// run as that App (appauth.Bundles): a bundle is that pair and no more, and each build opens
-// with a live read of every page of its App's installations under a fresh JWT
-// (appauth.GitHubCredential), so a six-role issue pod asking for six cost four of those reads
-// for nothing. The memo is the tick's own: the next tick builds afresh, which is what a
+// run as that App (appauth.Bundles): a bundle is that pair and no more, and the tick reads each
+// App's installations once (appauth.GitHubBundles), so a six-role issue pod asking for six
+// builds two. The memo is the tick's own: the next tick builds afresh, which is what a
 // bundle's directories must rest on (INFRA-2543 R2). A build that fails is kept by nothing, so
 // the tick's next role of that App asks again and fails naming itself.
 func TestATickBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
@@ -333,6 +332,64 @@ func TestATickBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleMerger} {
 		if !strings.Contains(logs.String(), "role="+string(role)) {
 			t.Errorf("the runtime logged %q, want the failure of %s named", logs.String(), role)
+		}
+	}
+}
+
+// countingInstalls is installs with every read of an App's installations counted by App: the read
+// each role's bundle and each controller's bundle is built from (appauth.OwnerInstallations).
+type countingInstalls struct {
+	appauth.OwnerInstallations
+	mu    sync.Mutex
+	reads map[appauth.AppRole]int
+}
+
+func (c *countingInstalls) InstalledOwners(ctx context.Context, app appauth.AppRole) ([]string, error) {
+	c.mu.Lock()
+	c.reads[app]++
+	c.mu.Unlock()
+	return c.OwnerInstallations.InstalledOwners(ctx, app)
+}
+
+// read is the reads counted since the last read, by App, and starts the count again.
+func (c *countingInstalls) read() map[appauth.AppRole]int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	reads := c.reads
+	c.reads = map[appauth.AppRole]int{}
+	return reads
+}
+
+// One tick reads each App's installations once, the controller's among them: the controller acts
+// as the review App, whose installations the tick reads for the issue pod's review roles already,
+// so its bundle is built from that read and still holds its own read lease for its own default
+// owner. The next tick reads them afresh.
+func TestATickReadsTheReviewAppsInstallationsOnceForTheControllerAndItsRoles(t *testing.T) {
+	t.Parallel()
+	listed := func() []ghrepo.Repository { return []ghrepo.Repository{recordedSmoke} }
+	served := servesOneOf(listed)
+	installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
+	installs := &countingInstalls{OwnerInstallations: installedOnServed{repos: listed}, reads: map[appauth.AppRole]int{}}
+	apps := sourceOf(&namedLeases{}, installs)
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubBundles = appauth.GitHubBundles(apps, served, ghrepo.Renames{}, installed, left, appauth.RoleApps{}, nil)
+		o.ControllerCredential = appauth.ControllerCredential(apps, served, ghrepo.Renames{}, installed, left, nil)
+		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
+			return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, roles, repo)
+		}
+	}))
+	g.spawn(rootSpec(t))
+	g.spawn(controllerSpec(t))
+	controller := roleSecretName(SandboxName(controllerToken), claim.RoleController)
+	for tick := 1; tick <= 2; tick++ {
+		installs.read()
+		g.r.refreshGitHubCredentials(g.ctx)
+		if got, want := installs.read(), map[appauth.AppRole]int{appauth.Implement: 1, appauth.Review: 1}; !maps.Equal(got, want) {
+			t.Errorf("tick %d read the Apps' installations %v times, want %v: once for each App, the controller's among them", tick, got, want)
+		}
+		token, err := ghconfig.TokenFromHosts(g.secret(controller).Data[GitHubHostsKey("sjawhar")])
+		if want := leaseNamed(appauth.Review, "sjawhar", "read"); err != nil || token != want {
+			t.Errorf("tick %d: the controller's sjawhar directory holds %q (%v), want the review App's read lease %q", tick, token, err, want)
 		}
 	}
 }

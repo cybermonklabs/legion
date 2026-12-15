@@ -1312,23 +1312,26 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		sender, _ := rawString(raw, "sender")
 		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, Before: before, Sender: sender, HeadSHA: sha, Base: base, Body: body,
 			UpdatedAt: updatedAt}, nil
-	case "closed":
+	case "closed", "dequeued":
 		merged, _ := rawString(raw, "merged")
+		mergeSHA, _ := rawString(raw, "merge_commit_sha")
+		if action == "dequeued" {
+			if sha == "" {
+				return nil, nil
+			}
+			// GitHub can report a dequeue before the merge is visible. Without
+			// both the removal reason and a confirmed merge, keep the queue read.
+			if reason, _ := rawString(raw, "reason"); reason != "MERGE" || merged != "true" || mergeSHA == "" {
+				return PullRequestDequeued{Repo: repo, Number: number, HeadSHA: sha}, nil
+			}
+		}
 		if merged == "true" {
-			mergeSHA, _ := rawString(raw, "merge_commit_sha")
 			// A merged_at that is absent or does not parse is left zero (rawTimestamp).
 			mergedAt, _ := rawTimestamp(raw, "merged_at")
 			return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base, MergedAt: mergedAt}, nil
 		}
 		closedAt, _ := rawTimestamp(raw, "closed_at")
 		return PullRequestClosed{Repo: repo, Number: number, HeadSHA: sha, UpdatedAt: updatedAt, ClosedAt: closedAt}, nil
-	case "dequeued":
-		// A removal from the merge queue is told at the head it left the queue at. One the
-		// listener sends with no head names none, so it is no fact, as a synchronize with none is no fact.
-		if sha == "" {
-			return nil, nil
-		}
-		return PullRequestDequeued{Repo: repo, Number: number, HeadSHA: sha}, nil
 	case "review_requested", "review_request_removed":
 		// A review request opened or withdrawn moves what a `blocked` head's round waits on, and
 		// the read it asks for counts the requests; one with no head names none to read for.

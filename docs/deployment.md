@@ -433,14 +433,19 @@ A call with no agent session is not budgeted.
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
 `session`, `app_slug`, `owner`, `repository`, `guard` and `guard_source` are omitted when empty.
-`guard_rest`, `guard_graphql` and `unwritten` are omitted when zero; `visibility_read` appears only when true, on the line of its own that a separate `legion gh` writes for a guard's visibility read, or for the shared check's visibility read or fork-parent lookup, where no counts file names the call that runs the guard.
-`rest_paths` is omitted when no route has an outcome, and `status` appears only on the final line.
+`guard_rest`, `guard_graphql`, `immutable_unlisted` and `unwritten` are omitted when zero; `visibility_read` appears only when true, on the line of its own that a separate `legion gh` writes for a guard's visibility read, or for the shared check's visibility read or fork-parent lookup, where no counts file names the call that runs the guard.
+`rest_paths` is omitted when no route has an outcome, `immutable_reads` when the line lists no identity, and `status` appears only on the final line.
 `counted` is always `true`: the process accounts for requests directly, even when the call sends none.
 It does not indicate whether GitHub charged quota.
 `charged` records those REST outcomes.
 `rest` counts gh's upstream REST attempts; `guard_rest` and `guard_graphql` count the attempts of the guard's own visibility reads, and those of the shared check's visibility read and fork-parent lookup that a separate `legion gh` hands to the call that runs the guard.
 `charged` counts answered non-304 REST requests except GET /rate_limit; `revalidated` counts 304 answers; `refused` counts local budget refusals; `cache_errors` counts cache failures.
 These outcome totals and the routes include both caller and guard requests.
+`immutable_reads` lists one identity, 16 hexadecimal digits, for each GET answered 2xx or 302 of a job's log, a run attempt's log, an artifact's zip archive or a git blob, whose content never changes; a run's latest log, which a rerun changes, gets none.
+A 302 counts as a read, not as proof that the job finished.
+The identity is a digest of the exact request path and the access context: for a call that runs as an App, the App and its installation owner, which the App's hourly new token keeps; for any other call, a digest of the token the request carried, so two tokens never share an identity.
+It names no path, repository, URL or token; an identity that recurs among one pod's lines is a repeat read of one resource under one access context.
+A call lists at most 16 identities; `immutable_unlisted` counts its further such reads, which have none.
 Each `rest_paths` value is an object of nonzero `charged`, `revalidated` and `refused` counts.
 Repository routes use at most four path segments after the repository, or `repo` for the repository itself.
 Routes outside a repository retain a leading `/` and at most two segments, such as `/user/repos`.

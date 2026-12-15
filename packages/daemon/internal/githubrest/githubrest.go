@@ -294,6 +294,13 @@ func parseBase(api string) (*url.URL, error) {
 	return base, nil
 }
 
+// A full last page can gain a next link without changing its body. A 304
+// can omit that link. Keep validators for other pages, but always fetch
+// this boundary page once so we see a newly appended page.
+type pageItems[T any] []T
+
+func (p pageItems[T]) fullPage() bool { return len(p) == 100 }
+
 // getPage is GetPage, reading the page's items from the field of the object it answers when field
 // is not empty. It sends one GET, through pagedClient, which follows no redirect. A path that is
 // an absolute URL is a Next or Redirect an earlier page named, sent as it is; any other path is
@@ -312,7 +319,7 @@ func getPage[T any](ctx context.Context, c Client, base *url.URL, path, field st
 		}
 		target = c.API + path + separator + "per_page=100"
 	}
-	var page []T
+	var page pageItems[T]
 	var object map[string]json.RawMessage
 	var into any = &page
 	if field != "" {
@@ -467,13 +474,19 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 		return 0, "", "", response.Header, c.refusal(method, request.URL, response, answer)
 	}
 	next = nextPage(response.Header.Get("Link"))
+	if into != nil && response.StatusCode != http.StatusNoContent {
+		if err := decode(answer, into); err != nil {
+			return response.StatusCode, next, "", response.Header, err
+		}
+	}
 	if conditional {
-		c.ETags.keep(cacheKey, response.Header.Get("ETag"), answer, next)
+		etag := response.Header.Get("ETag")
+		if page, ok := into.(interface{ fullPage() bool }); ok && next == "" && page.fullPage() {
+			etag = ""
+		}
+		c.ETags.keep(cacheKey, etag, answer, next)
 	}
-	if into == nil || response.StatusCode == http.StatusNoContent {
-		return response.StatusCode, next, "", response.Header, nil
-	}
-	return response.StatusCode, next, "", response.Header, decode(answer, into)
+	return response.StatusCode, next, "", response.Header, nil
 }
 
 // redirectDrain is the most of a redirect's body exchange reads, and discards, before it closes

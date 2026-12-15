@@ -58,3 +58,36 @@ func TestDecodeMergedCarriesItsBase(t *testing.T) {
 		t.Fatalf("merged time = %q, want %q", got, mergedAt)
 	}
 }
+
+func TestDequeueProvesAMergeOnlyWithMatchingEvidence(t *testing.T) {
+	t.Parallel()
+	removed := PullRequestDequeued{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head-2"}
+	landed := PullRequestMerged{
+		Repo: "sjawhar/legion", Number: 42, HeadSHA: "head-2", MergeSHA: "merge-1", Base: "main",
+		MergedAt: time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC),
+	}
+	for _, tc := range []struct {
+		name, reason, merged, commit string
+		want                         Fact
+	}{
+		{"confirmed merge", "MERGE", "true", "merge-1", landed},
+		{"merge not yet visible", "MERGE", "false", "test-merge", removed},
+		{"unknown merge commit", "MERGE", "true", "", removed},
+		{"older listener", "", "true", "merge-1", removed},
+		{"another reason", "MANUAL", "true", "merge-1", removed},
+	} {
+		fields := map[string]any{
+			"kind": "pr", "action": "dequeued", "number": "42", "head_ref": "legion/LEGION-208",
+			"head_repo": "sjawhar/legion", "head_sha": "head-2", "base_ref": "main",
+			"merged": tc.merged, "merge_commit_sha": tc.commit, "merged_at": "2026-11-25T08:00:00Z",
+		}
+		if tc.reason != "" {
+			fields["reason"] = tc.reason
+		}
+		decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, nil,
+			githubEventEnvelope(t, "dequeued-"+tc.name, fields), nil)
+		if err != nil || !reflect.DeepEqual(decoded.Fact, tc.want) {
+			t.Errorf("%s: decoded %#v (%v), want %#v", tc.name, decoded.Fact, err, tc.want)
+		}
+	}
+}

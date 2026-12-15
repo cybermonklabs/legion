@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1054,4 +1055,170 @@ func TestGhFailedLogWriteKeepsCountsForTheNextLine(t *testing.T) {
 		t.Errorf("failed write consumed counts: %v", line)
 	}
 	wantRouteCounts(t, line, map[string]ghRouteCounts{"repo": {Charged: 1}})
+}
+
+// ghImmutableIdentity is the shape of an identity a line lists for an immutable read: a hex digest,
+// long enough that two resources seldom share one, and too short to spell out the path it is of.
+var ghImmutableIdentity = regexp.MustCompile(`^[0-9a-f]{16,64}$`)
+
+// ghImmutableReads is the identities a line lists under immutable_reads, each checked for its shape.
+func ghImmutableReads(t *testing.T, line map[string]any) []string {
+	t.Helper()
+	listed, _ := line["immutable_reads"].([]any)
+	ids := make([]string, 0, len(listed))
+	for _, value := range listed {
+		id, ok := value.(string)
+		if !ok || !ghImmutableIdentity.MatchString(id) {
+			t.Errorf("immutable read identity %v is no hex digest of 16 to 64 digits", value)
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// S2-8 of dispatch://INFRA-4192/artifact/finish-plan-md: before any cache of finished logs,
+// artifact archives and blobs, the lines show how often a pod reads one of them again. A charged,
+// successful GET of a resource whose answer never changes (a job's log, a run attempt's log, an
+// artifact's archive, a git blob) lists one identity on the line: the same for the same exact path
+// under the same App and installation owner, in any call and with any token, or, for a call that
+// runs as no App, under the same token, so a reader of the lines counts repeats; another for
+// another resource, App, owner or caller's token. A read that failed, went unanswered, was
+// revalidated or moved, or whose answer can change (a run's latest log, a job's record, an issue)
+// lists none. The line names neither the path nor the token.
+func TestGhLinesIdentifyImmutableReadsByPathAndAccess(t *testing.T) {
+	t.Parallel()
+	const job = "/repos/acme/widgets/actions/jobs/987654321/logs"
+	type read struct {
+		method, path string
+		status       int
+	}
+	identities := func(owner, app, token string, reads ...read) []string {
+		t.Helper()
+		record := ghCallForTest(t, nil)
+		record.owner, record.appSlug = owner, app
+		for _, r := range reads {
+			request := ghCountRequest(t, r.method, "api.github.com", r.path)
+			request.Header.Set("Authorization", "token "+token)
+			var response *http.Response
+			var err error
+			if r.status == 0 {
+				err = errors.New("no upstream answer")
+			} else {
+				response = &http.Response{StatusCode: r.status}
+			}
+			record.observe(ghKindRun, request, response, err)
+		}
+		line := ghReportLine(t, record, true)
+		// The clock's and the process's digits can hold any id's; the identities are checked for
+		// their shape alone.
+		shown := maps.Clone(line)
+		for _, key := range []string{"time", "started", "seconds", "pid", "immutable_reads"} {
+			delete(shown, key)
+		}
+		data, err := json.Marshal(shown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, private := range []string{"widgets", "98765432", "555012", "777012", "3f786850", token} {
+			if strings.Contains(string(data), private) {
+				t.Errorf("the line names %q of a path or a token: %s", private, data)
+			}
+		}
+		return ghImmutableReads(t, line)
+	}
+	blob := "/repos/acme/widgets/git/blobs/3f786850e387550fdab836ed7e6dc881de23001b"
+	first := identities("acme", "legion-implementer", "ghs_first",
+		read{"GET", job, http.StatusFound},
+		read{"GET", job, http.StatusFound},
+		read{"GET", "/repos/acme/widgets/actions/jobs/987654322/logs", http.StatusFound},
+		read{"GET", "/repos/acme/widgets/actions/runs/7770123/attempts/2/logs", http.StatusFound},
+		read{"GET", "/repos/acme/widgets/actions/artifacts/5550123/zip", http.StatusFound},
+		read{"GET", blob, http.StatusOK},
+		read{"GET", blob, http.StatusNotModified},
+		read{"GET", "/repos/acme/widgets/actions/artifacts/5550124/zip", http.StatusGone},
+		read{"GET", "/repos/acme/widgets/actions/jobs/987654323/logs", http.StatusNotFound},
+		read{"GET", "/repos/acme/widgets/actions/jobs/987654324/logs", 0},
+		read{"GET", "/repos/acme/widgets/actions/jobs/987654325/logs", http.StatusMovedPermanently},
+		read{"GET", "/repos/acme/widgets/actions/runs/7770123/logs", http.StatusFound},
+		read{"GET", "/repos/acme/widgets/actions/jobs/987654321", http.StatusOK},
+		read{"DELETE", "/repos/acme/widgets/actions/artifacts/5550123", http.StatusNoContent},
+		read{"GET", "/repos/acme/widgets/issues/1", http.StatusOK},
+	)
+	seen := map[string]int{}
+	for _, id := range first {
+		seen[id]++
+	}
+	repeated := ""
+	for id, n := range seen {
+		if n == 2 {
+			repeated = id
+		}
+	}
+	if len(first) != 6 || len(seen) != 5 || repeated == "" {
+		t.Fatalf("the line lists %v, want six identities of five resources, the job's log twice", first)
+	}
+	for _, row := range []struct {
+		name, owner, app, token string
+		same                    bool
+	}{
+		{"another call with another token", "acme", "legion-implementer", "ghs_second", true},
+		{"another App", "acme", "legion-reviewer", "ghs_first", false},
+		{"a caller's token", "acme", "", "ghs_first", false},
+		{"another installation owner", "other", "legion-implementer", "ghs_first", false},
+	} {
+		got := identities(row.owner, row.app, row.token, read{"GET", job, http.StatusFound})
+		if len(got) != 1 || (got[0] == repeated) != row.same {
+			t.Errorf("%s: the job's log is listed as %v, want one identity, equal to the first call's %s: %t",
+				row.name, got, repeated, row.same)
+		}
+	}
+	caller := identities("acme", "", "ghs_first", read{"GET", job, http.StatusFound}, read{"GET", job, http.StatusFound})
+	other := identities("acme", "", "ghs_other", read{"GET", job, http.StatusFound})
+	if len(caller) != 2 || caller[0] != caller[1] || len(other) != 1 || other[0] == caller[0] {
+		t.Errorf("one caller's token lists the job's log as %v and another's as %v, want one identity for each token",
+			caller, other)
+	}
+}
+
+// The identities a line lists are bounded, so a call of many immutable reads, with every other
+// field at its longest, still writes its line in one write (ghLineMax). The reads past the list
+// are counted on the line, so the listed and the counted add up to each read once, also after a
+// line the log did not take.
+func TestGhLinesBoundImmutableReadIdentitiesAndCountTheRest(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("<&\n", 256)
+	record := ghCallForTest(t, map[string]string{"LEGION_ROLE": text, "LEGION_ISSUE": text})
+	record.owner, record.repository, record.command, record.appSlug = text, text, text, text
+	for i := range 40 {
+		path := "/repos/acme/widgets/" + string(rune('a'+i/26)) + string(rune('a'+i%26)) + strings.Repeat("&", 60)
+		record.observe(ghKindRun, ghCountRequest(t, "GET", "api.github.com", path), &http.Response{StatusCode: http.StatusOK}, nil)
+	}
+	const reads = 300
+	for i := range reads {
+		path := "/repos/acme/widgets/actions/jobs/" + strconv.Itoa(900000000+i) + "/logs"
+		record.observe(ghKindRun, ghCountRequest(t, "GET", "api.github.com", path), &http.Response{StatusCode: http.StatusFound}, nil)
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = read.Close()
+	_ = write.Close()
+	record.sinkRead, record.sink = true, write
+	record.report(false, 0)
+	line := ghReportLine(t, record, true)
+	listed := ghImmutableReads(t, line)
+	distinct := map[string]bool{}
+	for _, id := range listed {
+		distinct[id] = true
+	}
+	unlisted := number(line, "immutable_unlisted")
+	if len(listed) == 0 || len(distinct) != len(listed) || len(listed)+unlisted != reads || number(line, "unwritten") != 1 {
+		t.Errorf("the line lists %d identities (%d distinct) and counts %d more after %d unwritten lines, want some, each distinct, adding up to %d after 1: %v",
+			len(listed), len(distinct), unlisted, number(line, "unwritten"), reads, line)
+	}
+	if last := ghReportLine(t, record, true); len(ghImmutableReads(t, last)) != 0 || number(last, "immutable_unlisted") > 0 {
+		t.Errorf("the reads were reported again: %v", last)
+	}
 }

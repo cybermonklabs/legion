@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+  A credential refresh lists each App's installations once per walk. Launches revalidate
+  the branch head and reuse role files and controller skills at the same commit. When a
+  dequeue event confirms a merge and identifies its commit, the daemon records the merge
+  without asking GitHub to read the pull request again.
+  Startup reads report differences from the recorded state. The GitHub CLI request
+  log identifies repeated downloads without recording the request paths.
+time: 2026-12-15T03:39:02Z
+custom:
+  Issue: INFRA-3663

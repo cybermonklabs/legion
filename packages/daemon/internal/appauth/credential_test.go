@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -338,6 +339,110 @@ func TestABundleFailsWhenTheAppsInstallationsCannotBeRead(t *testing.T) {
 	controller := ControllerCredential(sourceOf(countingTokens{minted: &minted}, installs), served, ghrepo.Renames{}, NewInstalled(), nil, quietBundleLog())
 	if _, err := controller(context.Background(), "acme"); err == nil || !strings.Contains(err.Error(), string(Review)) {
 		t.Errorf("the controller's bundle whose installations cannot be read = %v, want the read's failure naming the review App", err)
+	}
+}
+
+// installedByApp is installedOn for each App apart, so the two Apps can be installed on different
+// owners and each App's reads counted.
+type installedByApp map[AppRole]*installedOn
+
+func (i installedByApp) InstalledOwners(ctx context.Context, role AppRole) ([]string, error) {
+	return i[role].InstalledOwners(ctx, role)
+}
+
+// One walk reads each App's installations until a read answers, and builds every later bundle of
+// that App from that read, whatever repository it is for: the implement App's first read fails,
+// failing its bundle, and its second serves every implement bundle of the walk, the one that
+// failed among them. Each bundle is still its own: it defaults to its own repository's owner, and
+// each directory holds the lease of the role's own App on that owner. The two Apps are installed
+// on different owners, so a bundle built from the other App's read holds the wrong directories,
+// and coder acts as the App of the type its plan gives it at each ask, which the walk keeps no
+// record of.
+func TestAWalkReadsEachAppsInstallationsOnceTheyAnswer(t *testing.T) {
+	installs := installedByApp{Implement: installedOnOwners("acme", "sjawhar"), Review: installedOnOwners("acme", "globex")}
+	installs[Implement].fail = errors.New("GitHub App installation discovery failed (503)")
+	var coder plan.Type
+	apps := RoleApps{Plan: func(_ context.Context, _ string, role claim.Role) (Planned, error) {
+		return Planned{Defines: role == "coder", Type: coder}, nil
+	}}
+	walk := GitHubBundles(sourceOf(ownerTokens{}, installs), servesOneOf(), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, quietBundleLog())()
+	if _, err := walk.Bundle(context.Background(), "LEGION-43", claim.RoleImplementer, ghrepo.MustParse("acme/widgets")); err == nil {
+		t.Fatal("a bundle whose installation read failed was built")
+	}
+	installs[Implement].fail = nil
+	implement := map[string]string{"acme": "implement-token-for-acme", "sjawhar": "implement-token-for-sjawhar"}
+	review := map[string]string{"acme": "review-token-for-acme", "globex": "review-token-for-globex"}
+	for _, ask := range []struct {
+		role   claim.Role
+		coder  plan.Type
+		repo   string
+		def    string
+		tokens map[string]string
+	}{
+		{claim.RoleImplementer, "", "acme/widgets", "acme", implement},
+		{claim.RoleMerger, "", "sjawhar/legion", "sjawhar", implement},
+		{claim.RoleReviewer, "", "acme/widgets", "acme", review},
+		{"coder", plan.TypeImplementation, "acme/gadgets", "acme", implement},
+		{"coder", plan.TypeTesting, "globex/site", "globex", review},
+	} {
+		coder = ask.coder
+		bundle, err := walk.Bundle(context.Background(), "LEGION-43", ask.role, ghrepo.MustParse(ask.repo))
+		if err != nil {
+			t.Fatalf("the %s's bundle of %s: %v", ask.role, ask.repo, err)
+		}
+		if got := bundleTokens(t, bundle); bundle.Default != ask.def || !maps.Equal(got, ask.tokens) {
+			t.Errorf("the %s's bundle of %s = default %q holding %v, want %q holding %v", ask.role, ask.repo, bundle.Default, got, ask.def, ask.tokens)
+		}
+	}
+	if reads := []int{installs[Implement].reads, installs[Review].reads}; !slices.Equal(reads, []int{2, 1}) {
+		t.Errorf("the walk read the implement and the review App's installations %v times, want [2 1]: the read that failed, then one of each App", reads)
+	}
+}
+
+// Every walk reads the installations afresh: the next walk's bundles hold an owner the App was
+// installed on since the last walk read, and lose one it was removed from, with no clock moved.
+func TestTheNextWalkReadsTheInstallationsAfresh(t *testing.T) {
+	installs := installedOnOwners()
+	bundles := GitHubBundles(sourceOf(ownerTokens{}, installs), servesOneOf(), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), RoleApps{}, quietBundleLog())
+	for i, owners := range [][]string{{"acme", "gonelabs", "sjawhar"}, {"acme", "sjawhar", "thirdlabs"}} {
+		installs.owners = owners
+		walk := bundles()
+		for _, repo := range []string{"acme/widgets", "sjawhar/legion"} {
+			bundle, err := walk.Bundle(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse(repo))
+			if err != nil || !slices.Equal(bundle.DirNames(), owners) {
+				t.Errorf("walk %d: the bundle of %s holds %q (%v), want %q", i+1, repo, bundle.DirNames(), err, owners)
+			}
+		}
+		if installs.reads != i+1 {
+			t.Errorf("after walk %d the installations were read %d times, want %d: once a walk", i+1, installs.reads, i+1)
+		}
+	}
+}
+
+// In token mode a walk's read of the installations is the token_command's release of every
+// installation, which runs once a walk too, and again in the next walk.
+func TestATokenModeWalkReleasesEveryInstallationOnce(t *testing.T) {
+	now := time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC)
+	broker := newFakeBroker(t, []string{"acme", "sjawhar"}, now.Add(time.Hour))
+	tokens := tokenModeManager((&fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}).serve(t), broker, &now, &bytes.Buffer{})
+	t.Cleanup(tokens.Close)
+	bundles := GitHubBundles(tokens, servesOneOf(), ghrepo.Renames{}, nil, nil, RoleApps{}, quietBundleLog())
+	for walk := 1; walk <= 2; walk++ {
+		memo := bundles()
+		for _, repo := range []string{"acme/widgets", "sjawhar/legion"} {
+			if _, err := memo.Bundle(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse(repo)); err != nil {
+				t.Fatalf("walk %d: the bundle of %s: %v", walk, repo, err)
+			}
+		}
+		released := 0
+		for _, run := range broker.runs(t) {
+			if run == "|" {
+				released++
+			}
+		}
+		if released != walk {
+			t.Errorf("after walk %d every installation was released %d times, want %d: once a walk", walk, released, walk)
+		}
 	}
 }
 

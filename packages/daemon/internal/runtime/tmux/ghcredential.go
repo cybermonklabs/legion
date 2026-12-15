@@ -75,11 +75,12 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 //
 // The walk builds each bundle once: it takes one memo from the daemon's source
 // (Options.GitHubBundles), which answers from the App role the pane's claim role runs as on its
-// issue (appauth.RoleApps.Of) and the pane's repository alone, and each build opens with a live
-// read of every page of its App's installations under a fresh JWT (appauth.GitHubBundles' mint), so
-// the panes of one issue running as one App cost the tick one read rather than one apiece. The
-// memo is the walk's and is dropped at its end, so every tick reads GitHub for what its bundles
-// hold (INFRA-2543 R2).
+// issue (appauth.RoleApps.Of) and the pane's repository alone, and reads each App's installations
+// once for the walk, a live read of every page of them under a fresh JWT, whatever repositories
+// its panes are on, so the panes running as one App cost the tick one read rather than one apiece.
+// The controller's pane, which acts as the review App, is refreshed from that walk's read too
+// (appauth.Bundles.Controller), with its own read lease and default owner. The memo is the walk's
+// and is dropped at its end, so every tick reads GitHub for what its bundles hold (INFRA-2543 R2).
 //
 // A pane's bundle is asked for on its claim's issue, whose plan can define the pane's role and
 // then decides its App: the issue the launch recorded, or, for a pane this runtime adopted, the
@@ -89,6 +90,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		return
 	}
 	bundles := r.newGitHubBundles()
+	controller := bundles.Controller(r.controllerCredential)
 	for _, entry := range r.trackedProcesses() {
 		token := entry.locator.Claim
 		role, err := r.paneRole(ctx, entry)
@@ -113,7 +115,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		}
 		var bundle ghconfig.Bundle
 		if role == claim.RoleController {
-			bundle, err = r.controllerCredential(ctx, entry.ghDefault)
+			bundle, err = controller(ctx, entry.ghDefault)
 		} else {
 			issue := entry.issue
 			if issue == "" {
