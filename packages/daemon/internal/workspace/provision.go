@@ -180,19 +180,11 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err := excludeCodegraphDirectory(workspace.Clone); err != nil {
 		return Workspace{}, err
 	}
-	// The checkout writes the issue's working copy, every file of the tree, into the workspace the
-	// registration made with no files: past the shared clone's own clone, whose size-following
-	// steps share one CloneTimeout of their own (ensureRepoClone, above), it is the one step whose
-	// time follows the repository's size, and it writes nothing of the shared clone's, so it runs
-	// with the store lock let go, beside other issues' checkouts, holding one of the places the
-	// daemon bounds checkouts by.
-	//
-	// It is also the one command past those steps that no change of this repository's makes fit
-	// CommandTimeout's five minutes: one write of the largest repository a project then worked
-	// in took nine minutes in an issue pod (CheckoutTimeout), and the runner killing it there
-	// failed the whole provision and spent one of the claim's three launches. So this command
-	// alone takes CheckoutTimeout (request.checkoutBound), and every provisioning command but it
-	// and those steps keeps the runner's slow-command budget.
+	// The checkout of the issue's own workspace writes no file of the tree (noFilePattern): no agent
+	// session works in it, each making a copy of its own (ProvisionTask), which holds the tree. It
+	// writes nothing of the shared clone's either, so it runs with the store lock let go, beside
+	// other issues' checkouts, holding one of the places the daemon bounds checkouts by, under
+	// CheckoutTimeout (request.checkoutBound) as a whole checkout would.
 	store.unlock()
 	if marked {
 		if err := deleteResetAside(workspace.Dir, steps); err != nil {
@@ -201,7 +193,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	}
 	if checkout {
 		steps.Begin("checkout")
-		if err := finishCheckout(ctx, run, workspace, request.checkoutBound(), request.checkoutPlace); err != nil {
+		if err := finishCheckout(ctx, run, workspace, request.checkoutBound(), request.checkoutPlace, false); err != nil {
 			return Workspace{}, err
 		}
 	}
@@ -209,11 +201,11 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 }
 
 // CheckedOut is whether workspace's checkout finished: it holds at least one sparse pattern — the
-// whole tree (`.`) after Provision's checkout, or whatever narrower set an agent chose since,
-// which a launch must not undo. Provision registers a workspace with no pattern and no file (`jj
-// workspace add --sparse-patterns empty`) and checks it out after (`jj sparse reset`), so a
-// workspace whose checkout failed or was cut short holds no pattern until a provision checks it
-// out. A clone itself intentionally has no sparse pattern, so CheckedOut refuses it and directories
+// issue's own workspace noFilePattern after Provision's checkout, a session's copy the whole tree
+// (`.`) after ProvisionTask's, or whatever narrower set an agent chose since, which a launch must
+// not undo. Each registers a workspace with no pattern and no file (`jj workspace add
+// --sparse-patterns empty`) and checks it out after (finishCheckout), so a workspace whose checkout
+// failed or was cut short holds no pattern until a provision checks it out. A clone itself intentionally has no sparse pattern, so CheckedOut refuses it and directories
 // under its clone root rather than treating it as an unfinished workspace.
 func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, error) {
 	// A clone sits at <clone root>/<owner>/<name> (Location), so the root it sits in is its
@@ -688,7 +680,7 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 		}
 	}
 	if unfinished {
-		if err := finishCheckout(checkout, run, task, CheckoutTimeout, nil); err != nil {
+		if err := finishCheckout(checkout, run, task, CheckoutTimeout, nil, true); err != nil {
 			return Workspace{}, err
 		}
 	}

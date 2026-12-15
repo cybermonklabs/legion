@@ -39,13 +39,15 @@ type mergedFixture struct {
 // newMergedFixture provisions the issue's workspace on run's remote, from the issue's branch where
 // branchHead is not empty (the head pushRemoteBranch pushed there), so its working copy is an
 // empty commit on that head, as a role leaves it after its push, and from the default branch
-// otherwise.
+// otherwise. The workspace is checked out whole (checkOutWhole), so a file the case writes there is
+// work its reads count.
 func newMergedFixture(t *testing.T, run *recordingRunner, branchHead string) *mergedFixture {
 	t.Helper()
 	issue, err := Provision(context.Background(), run, provisionRequest(t))
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
+	checkOutWhole(t, issue.Dir)
 	runSetup(t, issue.Clone, "jj", "config", "set", "--repo", "remotes.origin.fetch-tags", "~*", "-R", issue.Clone)
 	if branchHead != "" {
 		if parent := commitOf(t, issue.Dir, "@-"); parent != branchHead {

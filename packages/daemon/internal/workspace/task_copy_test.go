@@ -3,7 +3,6 @@ package workspace
 import (
 	"context"
 	"errors"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -943,6 +944,7 @@ func TestAStaleIssuesWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewritte
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
+	checkOutWhole(t, issue.Dir)
 	const branch = "legion/WIDGETS-42.d"
 	head := pushRemoteBranch(t, run.remote, branch, "d.txt")
 	other, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, testAgent, req.Log)

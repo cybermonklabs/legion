@@ -469,8 +469,8 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// failed mint of it fails the launch. Every role's — Legion's six and each role the deployment
 	// defines — is the table the push step of `legion jj` reads to set the author of a commit a push
 	// sends from the role its Legion-Role trailer names, where the step's rules let it
-	// (runtime.RoleIdentitiesVariable): an issue's roles share one working copy, so a commit's author
-	// may be another role's App. The table is built with the claim's own identity for its own App's
+	// (runtime.RoleIdentitiesVariable): an agent session can push a commit another role's session made,
+	// so a commit's author may be another role's App. The table is built with the claim's own identity for its own App's
 	// roles and with one resolution of the other App's (roleIdentities); when the other App's
 	// identity cannot be resolved, the launch goes on with a table of its own App's roles alone, and
 	// a commit whose trailer names a role left out keeps its author. A launch whose context ended

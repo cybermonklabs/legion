@@ -1255,7 +1255,8 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_PROJECT` | sets | The project whose claim the pane holds. |
 | `LEGION_DAEMON_URL` | sets | Where the pane's plugin calls this daemon. |
 | `LEGION_STATE_DIR` | sets | The directory the pane writes its own files under: the daemon's state directory, or `<state_dir>/panes` under a pane user, which is the one of the two the pane user may write. |
-| `LEGION_WORKSPACE` | sets | The pane's own jj workspace, the directory its agent works in. |
+| `LEGION_WORKSPACE` | sets | The issue's jj workspace, the directory the pane starts in, beside which each agent session's own working copies lie. |
+| `LEGION_AGENT` | sets | The agent session the pane is, the name its claim token ends in, by which `legion working-copy` names the session's own working copies. |
 | `LEGION_BOOT_TOKEN_FILE` | sets | The file holding the claim's boot token, by which the pane's shim says hello on the worker stream. |
 | `LEGION_GH_OWNERS_DIR` | sets | The root of the launch's gh bundle, one directory per GitHub owner. |
 | `LEGION_GH_PATH` | sets | The real gh the pane's `legion gh` wrapper runs, resolved by the daemon so that no wrapper answers in its place. |
@@ -2216,7 +2217,7 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
-The reviewer's pane starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
+The reviewer's pane starts in the ordinary issue workspace that `LEGION_WORKSPACE` names, and reviews in its own working copy of the issue's branch, which its task's `legion working-copy` line makes.
 Fresh and resumed reviewers use the same workspace launch path as other issue roles.
 A resume uses the backend's ordinary session-resume path, with no reviewer-specific directory or flag check.
 The reviewer can inspect and edit tracked and untracked files, build, run tests and debug with normal tools.
