@@ -577,11 +577,13 @@ export function createInboxNotifier(
         acknowledge(socket, line)
         return
       }
-      const unreading = (hold.unread ??= unread(hold, line).catch((error: unknown) => {
-        hold.unread = undefined
-        throw error
-      }))
-      acknowledgeAfter(socket, line, unreading)
+      if (hold.unread === undefined) {
+        hold.unread = unread(hold, line).catch((error: unknown) => {
+          hold.unread = undefined
+          throw error
+        })
+      }
+      acknowledgeAfter(socket, line, hold.unread)
       return
     }
     const counted = `${key}\n${line.count}`
@@ -634,7 +636,9 @@ export function createInboxNotifier(
         if (hold.code === "frame_unrecorded" && hold.line !== undefined) resubmit(hold, hold.line)
       }
     })
-    socket.write(`${JSON.stringify({ kind: "receipts", id: randomUUID(), reads: RECEIPTS_READS })}\n`)
+    socket.write(
+      `${JSON.stringify({ kind: "receipts", id: randomUUID(), reads: RECEIPTS_READS })}\n`,
+    )
   }
 
   signal?.addEventListener("abort", () => {

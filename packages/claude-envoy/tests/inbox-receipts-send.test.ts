@@ -761,9 +761,7 @@ test("a Send the bridge's transcript_unread line names gets one write receipt at
 async function unreadAtBridge(session: Pane, inbox: Bridge): Promise<Line> {
   session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
   await until("the receipts connection", () => inbox.receipts[0])
-  expect(inbox.lines.find((line) => line.kind === "receipts")?.reads).toEqual([
-    "transcript_unread",
-  ])
+  expect(inbox.lines.find((line) => line.kind === "receipts")?.reads).toEqual(["transcript_unread"])
   const sent = inbox.send()
   if (sent === undefined) throw new Error("the bridge has no line of the Send")
   await inbox.unread()
