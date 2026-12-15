@@ -2132,6 +2132,10 @@ func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	// A handoff record is written for the session of the completing claim, which the write names,
 	// never for the session the client writes as (TestWriteHandoffWritesForTheSessionItNamesUnderItsKey).
 	listed["WriteHandoff"] = "the writes for a session they name"
+	// An outage write names no actor: Dispatch takes it as the proven daemon of the path's project,
+	// from the caller's credential alone (TestOutageWritesGoToTheDedicatedRouteUnderTheEffectKey).
+	listed["OutageJoin"] = "the writes Dispatch takes as the project's proven daemon"
+	listed["OutageEnd"] = "the writes Dispatch takes as the project's proven daemon"
 	for _, write := range clientWrites() {
 		listed[write.method] = "the table of writes"
 	}

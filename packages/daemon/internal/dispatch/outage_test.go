@@ -11,7 +11,9 @@ import (
 
 // The daemon sends each outage write to the dedicated route under the key of the effect that
 // raised it, with the obligation and its last start error for a join and nothing else for an end;
-// a retry of the same effect sends the same key and body, so Dispatch replays or recovers it.
+// a retry of the same effect sends the same key and body, so Dispatch replays or recovers it. No
+// write names an actor: Dispatch takes the writer as the proven daemon of the path's project from
+// the caller's credential, so a client made WritesAs a session sends the same bodies.
 func TestOutageWritesGoToTheDedicatedRouteUnderTheEffectKey(t *testing.T) {
 	t.Parallel()
 	type sent struct {
@@ -30,7 +32,7 @@ func TestOutageWritesGoToTheDedicatedRouteUnderTheEffectKey(t *testing.T) {
 		_, _ = w.Write([]byte(`{"project":"LEGION","item":3,"issue":"LEGION-77","ended":false}`))
 	}))
 	t.Cleanup(server.Close)
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, BearerTransport(dispatchToken, nil), WritesAs("legion-daemon:EXAMPLE"))
 	join := OutageJoin{Project: "LEGION", Item: 3, Effect: 41, Kind: "step", Subject: "LEGION-9/a/1/tester/1", Episode: 17, LastError: "no start error is recorded"}
 	for range 2 {
 		issue, err := client.OutageJoin(context.Background(), join)
@@ -50,6 +52,9 @@ func TestOutageWritesGoToTheDedicatedRouteUnderTheEffectKey(t *testing.T) {
 	}{{"core-outage:LEGION:3:41", "join"}, {"core-outage:LEGION:3:41", "join"}, {"core-outage:LEGION:3:42", "end"}} {
 		if got[i].path != "/api/v2/projects/LEGION/legion-outages" || got[i].key != want.key || got[i].body["action"] != want.action {
 			t.Fatalf("request %d = %s key %q action %v, want the dedicated route under %q, %s", i, got[i].path, got[i].key, got[i].body["action"], want.key, want.action)
+		}
+		if actor, has := got[i].body["actor"]; has {
+			t.Fatalf("request %d names the actor %v, want none: Dispatch takes the project's proven daemon from the credential", i, actor)
 		}
 	}
 	if got[0].body["last_error"] != join.LastError || got[0].body["subject"] != join.Subject || got[0].body["episode"] != float64(17) {
