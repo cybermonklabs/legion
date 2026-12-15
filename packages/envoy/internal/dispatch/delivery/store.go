@@ -715,24 +715,34 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 	return upsertRunJobs(ctx, pool, repo, runID, jobs, complete, nil, "")
 }
 
-// runJobsDigest hashes the stored delivery_run_jobs rows of the run under the delivery_runs alias
-// r, ordered by name under the C collation: each job's name, started_at, completed_at, conclusion,
-// apply_step and apply_step_conclusion, as JSON arrays, which tell a null from a string. It is null
-// for a run with no job row.
-const runJobsDigest = `(select sha256(convert_to(jsonb_agg(jsonb_build_array(
+// jobsDigest hashes job rows under the alias j, ordered by name under the C collation: each job's
+// name, started_at, completed_at, conclusion, apply_step and apply_step_conclusion, as JSON arrays,
+// which tell a null from a string. It is null over no row.
+const jobsDigest = `sha256(convert_to(jsonb_agg(jsonb_build_array(
 		j.name, extract(epoch from j.started_at), extract(epoch from j.completed_at),
-		j.conclusion, j.apply_step, j.apply_step_conclusion) order by j.name collate "C")::text, 'UTF8'))
-	from delivery_run_jobs j where j.repo = r.repo and j.run_id = r.run_id)`
+		j.conclusion, j.apply_step, j.apply_step_conclusion) order by j.name collate "C")::text, 'UTF8'))`
+
+// runJobsDigest (the run under the delivery_runs alias r) and listedJobsDigest (upsertRunJobs'
+// arrays $5 to $10) take one expression over the stored rows and over the jobs a write names, so the
+// two are equal exactly where the rows are the listing.
+const (
+	runJobsDigest    = `(select ` + jobsDigest + ` from delivery_run_jobs j where j.repo = r.repo and j.run_id = r.run_id)`
+	listedJobsDigest = `(select ` + jobsDigest + ` from unnest($5::text[], $6::timestamptz[], $7::timestamptz[], $8::text[], $9::text[], $10::text[])
+		as j (name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion))`
+)
 
 // upsertRunJobs is UpsertRunJobs, which also records the final listing of attempt finalAttempt
 // where that is not nil: the caller listed the jobs after it saw that attempt end, in one whole
 // listing every job of which that attempt ran (finalListingAttempt), and made the rows under rule
 // (jobsRule). The write records it, as jobs_final_attempt, jobs_final_rule and the digest of the
 // run's job rows as the write leaves them (jobs_final_digest, runJobsDigest), only where the listing
-// is complete and the stored run has ended at that same attempt: a re-run stored meanwhile, ended
-// or not, takes no proof from an earlier attempt's listing. The digest is taken in the write's
-// transaction, under the run's lock every jobs write takes first, so no other write of the run's
-// jobs lands between the two.
+// is complete, the stored run has ended at that same attempt, and the run's job rows are then
+// exactly the jobs the listing names. A re-run stored meanwhile, ended or not, takes no proof from
+// an earlier attempt's listing; nor does a listing whose write kept a row it did not name: a stored
+// job of an earlier attempt that has a completion time where the listing names that job with none
+// (a skipped job may have no times), or a row under a name the listing does not hold, since no
+// write deletes a job row. The digest is taken in the write's transaction, under the run's lock
+// every jobs write takes first, so no other write of the run's jobs lands between the two.
 func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, jobs []DeliveryRunJob, complete bool, finalAttempt *int, rule string) error {
 	if complete {
 		for _, job := range jobs {
@@ -820,7 +830,8 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 			return nil
 		}
 		if _, err := q.Exec(ctx, `update delivery_runs r set jobs_final_attempt = $3, jobs_final_rule = $4, jobs_final_digest = `+runJobsDigest+`
-			where r.repo = $1 and r.run_id = $2`, repo, runID, *finalAttempt, rule); err != nil {
+			where r.repo = $1 and r.run_id = $2 and `+runJobsDigest+` = `+listedJobsDigest,
+			repo, runID, *finalAttempt, rule, names, started, completed, conclusions, steps, stepConclusions); err != nil {
 			return fmt.Errorf("record the final listing of the jobs of run %d: %w", runID, err)
 		}
 		return nil

@@ -1,13 +1,16 @@
 -- 20261215033747_delivery_runs_jobs_final_listing.up.sql — the proof that a run's stored jobs are
 -- the whole listing of one ended attempt.
 --
--- INFRA-3663: a reconcile pass, and the runs backfill, read a concluded run's jobs again only where
--- no such proof stands (delivery.ListRunIDsSkippingJobs). jobs_final_attempt is the attempt whose
--- listing proved it: made after GitHub reported that attempt ended, whole (every page named one
--- total and the pages held that many jobs), each job named once, every job finished and run in
--- that attempt, as GitHub names on each job. jobs_final_digest is the digest of the run's
--- delivery_run_jobs rows as that listing's write left them, recorded in the write's transaction
--- (delivery.upsertRunJobs, delivery.runJobsDigest). jobs_final_rule is the part of the production
+-- A reconcile pass, and the runs backfill, read a concluded run's jobs again only where no such
+-- proof stands (delivery.ListRunIDsSkippingJobs). jobs_final_attempt is the attempt whose listing
+-- proved it: made after GitHub reported that attempt ended, whole (every page named one total and
+-- the pages held that many jobs), each job named once, every job finished and run in that attempt,
+-- as GitHub names on each job. jobs_final_digest is the digest of the run's delivery_run_jobs rows
+-- as that listing's write left them, recorded in the write's transaction (delivery.upsertRunJobs,
+-- delivery.runJobsDigest) only where those rows are exactly the jobs the listing names. A write
+-- that kept a row the listing did not name proves nothing: no write deletes a job row, and a job
+-- stored with a completion time keeps it where a later listing names that job with none, as one
+-- skipped may be. jobs_final_rule is the part of the production
 -- rule the rows were made under (delivery.jobsRule: the apply step and the jobs it is recorded on),
 -- since a row records the apply step's conclusion only under the rule it was read with. All three
 -- are null until such a listing is stored. A pass reuses the stored jobs only while GitHub lists
