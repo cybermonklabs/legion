@@ -33,10 +33,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The heads of cybermonklabs/legion whose GitHub answers testdata/github holds (its capture.txt):
-// the head of #2934, merged on 2026-11-07, thirty days before its capture; the head of #2560, closed,
-// which GitHub's list of the commit's pull requests names none of, with a pending commit status; and
-// the head of #8612, closed unmerged, which GitHub's list names none of either.
+// The heads of cybermonklabs/legion whose GitHub answers testdata/github holds (its capture.txt): a
+// merged head, merged on 2026-11-07, thirty days before its capture; a closed head, which GitHub's
+// list of the commit's pull requests names none of, with a pending commit status; and a head closed
+// unmerged, which GitHub's list names none of either.
 const (
 	capturedOwner        = "cybermonklabs"
 	capturedName         = "legion"
