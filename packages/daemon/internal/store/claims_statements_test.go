@@ -55,23 +55,23 @@ insert into project_pause_pod_holds (pause_id, project, issue, held_at)
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, confirmed_at) values
 	('legion-legion-legion-7-implementer', 'delivery-kept', 'the task', now(), now());
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
-	('LEGION-41', 0, 1, 'owner', 'doc-legion-41', 'legion-legion-legion-41-architect', now());
+	('LEGION-41', 1, 1, 'owner', 'doc-legion-41', 'legion-legion-legion-41-architect', now());
 insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, step_wait, step_wait_since) values
-	('LEGION-41', 0, 'a', 1, 'Build the part.', 'running', 'step', 1, '', null),
-	('LEGION-41', 0, 'b', 1, 'Test the part.', 'running', 'step', 1, 'agent', now()),
-	('LEGION-41', 0, 'c', 1, 'Ship the part.', 'running', 'step', 1, '', null);
+	('LEGION-41', 1, 'a', 1, 'Build the part.', 'running', 'step', 1, '', null),
+	('LEGION-41', 1, 'b', 1, 'Test the part.', 'running', 'step', 1, 'agent', now()),
+	('LEGION-41', 1, 'c', 1, 'Ship the part.', 'running', 'step', 1, '', null);
 insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
-	('LEGION-41', 0, 'a', 1, 'implementer', 'implementation', 'impl', 'implementer'),
-	('LEGION-41', 0, 'a', 2, 'acceptance', 'review', 'owner', ''),
-	('LEGION-41', 0, 'b', 1, 'implementer', 'implementation', 'impl', 'implementer'),
-	('LEGION-41', 0, 'b', 2, 'acceptance', 'review', 'owner', ''),
-	('LEGION-41', 0, 'c', 1, 'implementer', 'implementation', '', 'implementer-2'),
-	('LEGION-41', 0, 'c', 2, 'acceptance', 'review', 'owner', '');
-insert into plan_key_names (issue, name, agent_key, generation) values ('LEGION-41', 'implementer', 'impl', 0);
+	('LEGION-41', 1, 'a', 1, 'implementer', 'implementation', 'impl', 'implementer'),
+	('LEGION-41', 1, 'a', 2, 'acceptance', 'review', 'owner', ''),
+	('LEGION-41', 1, 'b', 1, 'implementer', 'implementation', 'impl', 'implementer'),
+	('LEGION-41', 1, 'b', 2, 'acceptance', 'review', 'owner', ''),
+	('LEGION-41', 1, 'c', 1, 'implementer', 'implementation', '', 'implementer-2'),
+	('LEGION-41', 1, 'c', 2, 'acceptance', 'review', 'owner', '');
+insert into plan_key_names (issue, name, agent_key, generation) values ('LEGION-41', 'implementer', 'impl', 1);
 insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
-	select 'LEGION-41', 0, r.task, 'step', 1, 1, 'legion-legion-legion-41-' || r.agent, timestamptz '2026-12-09T10:00:00Z', 'open',
-		jsonb_build_object('task', r.task, 'kind', 'step', 'step', 1, 'generation', 0), 0, 'legion/LEGION-41',
-		step_run_role('LEGION-41', 0, r.task, 'step', 1)
+	select 'LEGION-41', 1, r.task, 'step', 1, 1, 'legion-legion-legion-41-' || r.agent, timestamptz '2026-12-09T10:00:00Z', 'open',
+		jsonb_build_object('task', r.task, 'kind', 'step', 'step', 1, 'generation', 1), 0, 'legion/LEGION-41',
+		step_run_role('LEGION-41', 1, r.task, 'step', 1)
 	from (values ('a', 'implementer'), ('c', 'implementer-2')) r (task, agent);
 analyze claims;
 analyze issues;
