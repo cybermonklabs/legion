@@ -280,7 +280,7 @@ It carries:
 - WebKit's host libraries:
   the 56 Debian packages Playwright 1.64.1, the version `packages/dispatch` locks, names for WebKit on Debian 13, so a role runs the Dispatch browser suite's WebKit projects as the runtime user, which cannot run Playwright's `install-deps`.
   The image carries the libraries and not the browser, which `bun run e2e:install` downloads.
-  The build launches that Playwright's WebKit once ([The image is probed before it publishes](#the-image-is-probed-before-it-publishes)), so a Playwright bump whose WebKit needs a library the image lacks fails the `worker-image` job;
+  The build launches that Playwright's WebKit once ([The image is probed before it publishes](#the-image-is-probed-before-it-publishes)), so a Playwright bump whose WebKit needs a library the image lacks fails the test target `//packages/daemon:worker_image` in its merge group;
 
 - a generic toolchain for the repositories the workers work, specific to none of them:
   `uv` and `uvx`; `node`, `npm`, `npx` and `corepack` from Node 24 LTS, with `pnpm`, `pnpx`, `yarn` and `yarnpkg` linked to corepack's shims (the links `corepack enable` would write, which uid 1000 cannot);
@@ -1020,7 +1020,7 @@ The step checks `yq` with `--version` rather than `-v`, which is mikefarah's ver
 It reruns only when the toolchain or an earlier layer changes, so a commit that only rebuilds `legion` needs no package registry.
 A WebKit check runs in a build stage of its own, `webkit-check`, as `legion`, on the same base as the image.
 It downloads the WebKit build of the Playwright `packages/dispatch` locks, about 90 MB from Playwright's CDN, into a scratch directory it removes, and launches it once, headless, through Playwright's own host validation (`packages/daemon/docker/webkit-launch.mjs`).
-So a change that moves `packages/dispatch` to a Playwright whose WebKit needs a library the image lacks fails the `worker-image` job of its merge group.
+So a change that moves `packages/dispatch` to a Playwright whose WebKit needs a library the image lacks fails the test target `//packages/daemon:worker_image` in its merge group.
 Playwright checks that download against no hash, so nothing it writes may reach the image:
 only the launch's one line, `webkit: Playwright <version> launched WebKit <version>`, crosses, as a marker file the runtime stage binds, prints and checks right after the toolchain step and the Claude Code pin.
 That bind is what makes BuildKit build the stage at all.
@@ -1076,7 +1076,7 @@ Where the digest is published:
 
 - the job summary of every run that pushes the image or keeps the one its `sha-` tag already names:
   `release.yaml`'s run on `main` or a dispatched `Worker Image` run (Actions → the run → Summary);
-  the `worker-image` job of a merge group's `ci.yaml` run builds and probes the image, pushes nothing and records no digest;
+  the test target `//packages/daemon:worker_image` in a merge group's `ci.yaml` run builds and probes the image, pushes nothing and records no digest;
 
 - the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
 
@@ -1153,13 +1153,14 @@ a merge group's or a branch's build reads what main wrote and writes none, and G
 The image is pushed with the workflow's own `GITHUB_TOKEN`: no third-party builder, no project variable, no extra credential.
 It runs (1) from `release.yaml` on every `main` run (its push paths include every file the image builds from):
 a build-only call beside the `publish` job, linking the plugin pair `legion_build` decided, then an attest-only call after `publish`;
-(2) from the `worker-image` job of `ci.yaml` on the first attempt of a merge group and on the daily scheduled run, which request that job's Bazel targets (its `worker_image` output): the image target `//packages/daemon:worker_image`, whose data hold every file the build reads, and the job's step files, `//.github/ci/jobs:worker-image_steps`
-— building and probing the run's commit, and pushing and attesting nothing
-— and (3) by `gh workflow run worker-image.yaml --ref <ref>`, which builds that ref's head, pushes its `sha-` tag and attests it when no tag exists, or keeps the image an existing tag names and attests nothing, including on `main`.
+and (2) by `gh workflow run worker-image.yaml --ref <ref>`, which builds that ref's head, pushes its `sha-` tag and attests it when no tag exists, or keeps the image an existing tag names and attests nothing, including on `main`.
 `e2e.yaml`'s `head-worker-image` job makes that dispatch on the e2e run's branch before each kind proof that reads its own head's image.
-No pull request run builds the image (`.github/ci-notes/ci-job-worker-image.md`, "Why the job runs on merge groups and the daily full run").
 Builds of one commit share one concurrency group, and no run cancels a build that has started.
 `.github/ci-notes/ci-job-worker-image.md`, "Why the build is grouped by commit and never cancelled", says when a newer run replaces one that waits.
+`ci.yaml` does not call this workflow.
+CI builds the image as the test target `//packages/daemon:worker_image`, which builds the run's commit with `docker buildx build` for linux/amd64, probes it in the Dockerfile's last step, and pushes and attests nothing (`.github/ci-notes/ci-job-worker-image.md`, "Where CI builds the worker image").
+The target is tagged `merge-group-placement`, so no pull request run builds the image.
+It is also tagged `requires-network` (and `no-sandbox`), which makes it `external`: Bazel never serves its result from the cache, so a `test-x86_64` leg builds the image in every merge group, train and daily run, and on a dispatch of `main` or of `test-x86_64`, whatever the change.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
@@ -1171,14 +1172,10 @@ What a pod executes is part of the image's behaviour
 The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus `tools/go.mod`, `tools/go.sum`, `tools/moves/cmd` and `tools/moves/internal` for `legion-carry`.
 The context and the image target's data leave out tools' `_test.go` files, every `testdata` directory, and the test-only packages `tools/moves/internal/testrepo` and `tools/moves/internal/splittest`.
 The image compiles these binaries at `go.work`'s Go version, so a change that moves it past the build stage's Go fails its merge group rather than the next image build.
-`.github/scripts/check-image-trigger-paths.sh` (the lint-fast job of `ci.yaml`'s `lint` caller, on every pull request and merge group) parses the Dockerfile and fails when trigger (1)'s push paths or the data of trigger (2)'s image target miss a file it reads, so these lists cannot drift from it.
-It does not hold trigger (2) to the other direction, a file the build does not read (one the `.dockerignore` drops, or one no `COPY` names):
-it reads the `worker-image` job as one that does more than build an image, passes that direction over for it, and prints that it did.
-The image target's data name `packages/daemon`, `packages/envoy` and `packages/pi-legion` by their `context_tree` aggregates, and `packages/contracts` and each `tools/moves` package `legion-carry` builds from by its `context_files` filegroup, which leave out the Go test files and the `testdata` directories the `.dockerignore` drops, so a change to only those builds no image.
-Those aggregates still hold the other files the `.dockerignore` drops there, so a merge group that touches only one of them (under `packages/envoy/infra/`, or a changelog fragment) builds the image too: a run that costs runner time and misses no test.
-Trigger (2) selects by the change from main's commit under the merge group (the merge base that `ci.yaml`'s base step finds with `.github/scripts/edited-migrations-base.sh`) to the group's head, which holds the queued pull request's whole change and those of any entries ahead of it, so a pull request whose last push touched none of those files still gets the build.
-The `worker-image` job of `ci.yaml` grants the called workflow every scope it declares, `packages: write` among them, since GitHub refuses a caller that grants less, and a merge group's build pushes nothing with it.
-The `attest` job's `id-token` and `attestations` scopes reach a merge group's run only if a change drops that job's `if:`, and its attestation then names the queue's branch (`refs/heads/gh-readonly-queue/main/…`), which the verify command above refuses (`.github/ci-notes/ci-job-worker-image.md`, "Why the workflow declares these permissions").
+`.github/scripts/check-image-trigger-paths.sh` (one of the graph checks `.github/scripts/graph-checks.sh` runs once in each run of `ci.yaml` that selects tests, every ready pull request and merge group among them) parses the Dockerfile and fails when trigger (1)'s push paths miss a file the build reads, or when the image target's data miss a file the build reads or hold one it does not read, other than through the `context_tree` aggregate of a directory the build copies whole, so these lists cannot drift from it.
+The image target's data name `packages/daemon`, `packages/envoy` and `packages/pi-legion` by their `context_tree` aggregates, and `packages/contracts` and each `tools/moves` package `legion-carry` builds from by its `context_files` filegroup, which leave out the Go test files and the `testdata` directories the `.dockerignore` drops.
+No route selects the target by its data: a pull request leaves it out by its tag, and a merge group, train, daily run, or dispatch of `main` or of `test-x86_64` selects it whatever the change.
+No pull request or merge group run calls `worker-image.yaml`, so none holds the `packages: write`, `id-token` or `attestations` scopes its jobs declare (`.github/ci-notes/ci-job-worker-image.md`, "Why the workflow declares these permissions").
 
 The hosted build retries selected downloads without changing their integrity checks.
 If a required download still fails after its retries, the build fails.
@@ -2082,6 +2079,7 @@ Its Sandbox goes, and its volume and session go with it, so step 6 clears the se
      So no function, operator or table that another login planted in `public`, or in a schema named for the login, resolves in those statements; a view another login made at a table's own name fails the statement rather than runs in it, and the import refuses a relation at either name that is no table; and a row-security policy on the tables fails a read rather than runs in it.
      The pin covers name lookup and those relations alone: a trigger, a rule, a default or a constraint that the tables' owner attaches still runs as whoever writes.
      It is set in each transaction because a PgBouncer pool in transaction mode refuses `search_path` as a startup parameter and gives a server connection, with the session settings another client left on it, to the next client.
+     The message ends with `SAVEPOINT work`, after every value it sets, so an error in the transaction's work aborts only that subtransaction and each value holds until the client's `ROLLBACK`: a left `idle_in_transaction_session_timeout` cannot end the connection in between; a write that locks or changes a row takes two transaction IDs for it.
      When the server refuses the opening, refuses a statement with SQLSTATE `25006` or `42501`, or ends the connection before the client sent `COMMIT`, the client closes the connection with no `ROLLBACK`, so that the pool closes that server connection too, opens a new connection and runs the whole transaction again, at most 3 times; it runs nothing again once it sent `COMMIT`.
      A write under a read-only default of the login or the database (`default_transaction_read_only = on`) refuses and writes nothing.
 
@@ -7222,6 +7220,99 @@ Git makes that check of a bundle's objects from 2.46.0 on (`VERIFY_BUNDLE_FSCK`,
 `git push` refuses anything but a fast-forward of GitHub's branch; when it does, push to a branch of another name and merge from there.
 The pod's agents run while you copy, so finish steps 1 and 2 while it is still there, and repeat step 1 when step 2 refuses an archive or exits on a git error;
 step 2 starts in a fresh directory of the container each run.
+
+### Saving every issue pod's unpushed work before a project moves
+
+`legion project save-workspaces` saves the commits that a project's issue pods hold and GitHub lacks, for every issue pod at once, run from an operator's shell before the project moves to another database or another release.
+It is not the section above for every pod: it saves commits alone.
+It lists each tracked file a role edited and committed nowhere, and saves none of them, and it neither saves nor lists a new file that jj has not snapshotted yet, which is in no commit and not in the copy's git index.
+For a pod whose edits you want to keep, run [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) on it as well.
+It reads each working copy the daemon gave an issue or one of its tasks, pushes the commits under its HEAD that no branch, tag or pull request head on GitHub holds to a branch of its own, up to jj's working-copy commit where the copy is a jj workspace whose snapshot holds an edit, and lists what it did not save.
+A pull request's merge ref (`refs/pull/<n>/merge`) does not count: GitHub recomputes it, so a commit only that ref holds can vanish.
+
+```sh
+kubectl -n legion port-forward deploy/legion-<project>-daemon 13370:13370 &
+legion project pause --reason 'the move to the new engine' --port 13370 --operator-token-file operator-token
+legion state --port 13370 --operator-token-file operator-token   # its paused line must wait on no claim
+legion project save-workspaces --work-dir ~/legion-cutover --port 13370
+```
+
+The command refuses a project that is not paused, and one whose pause still waits on a role to stop, and reads no pod then:
+those agents can still change a working copy while it is read.
+A pause that waits on no claim is all the daemon can say, though: a process the runtime could not stop, whose claim the daemon then suspended or failed, is in no list the state serves.
+So the run checks twice more.
+It lists each pod's disk again once it has read the pod, and reports a pod whose clones' `HEAD`, refs, stash reflog, worktree records, jj operation log, or working copies' `.git` or `.jj` changed meanwhile as not read, naming what changed.
+Once every pod is read it reads the pause again, and its last line says whether the same pause still stands and waits on no claim.
+Those checks show that git's records on each disk did not change while the run read them, and that the daemon started no role meanwhile;
+they cannot show that a process nobody stopped left those records alone and edited a working file, or that nothing wrote after the run's last read.
+It finds the daemon as `legion state` does, through `--port`, `--config` or `LEGION_DAEMON_URL`, and reads the pause from the state route, which takes no bearer; it writes nothing to the daemon and so takes no `--operator-token-file`.
+`--kube-context` names the cluster's kubectl context, and kubectl's current context is the default.
+`--date` names the date the branches carry, today's in UTC by default.
+
+The commits of the issue's own working copy go to `legion/<KEY>.cutover-<YYYYMMDD>`, and a task's copy adds its own part: `legion/<KEY>.cutover-<YYYYMMDD>.<task>`.
+`legion/<KEY>.cutover-<YYYYMMDD>` is also the branch of a task of that issue whose slug is `cutover-<YYYYMMDD>`, which a person can delete with its task, so the run neither moves nor counts on a branch of that name that it did not make.
+Where origin has no such branch, the push creates it, and is refused where the branch appeared after the run fetched origin.
+Where origin has one, the run takes it only where its tip is one that a run in the same `--work-dir` pushed, which the clone there records under `refs/legion-pushed/heads/`:
+where that tip already holds the copy's commit, the run says so and moves nothing, and where the copy's commit descends from it, the run fast-forwards it.
+Any other tip refuses that copy, one that already holds its commits included, and you push its commits by hand to a branch of another name.
+Every push leases the tip the run read (`--force-with-lease`), so it creates the branch or fast-forwards it from that tip, and is never a force.
+So a second run of the same day in the same `--work-dir` adds what the first did not have.
+Commits that change a file under `.github/workflows/` and are not held by an origin branch or tag are listed and not pushed, because your own credential may push a workflow that the agents' App could not.
+A pull request head alone does not establish that the base repository has accepted its workflow.
+
+A working copy that is a jj workspace has a working-copy commit, which jj makes of the files it snapshotted.
+The run finds it in jj's view under the workspace's name, which Legion takes from the copy's directory.
+Where it holds an edit or a description, the run pushes it in the place of `HEAD`, with the commits under it, and a file that matches it counts as saved.
+An unrelated git `HEAD` is compared with origin separately, and work the run cannot save is listed.
+An empty working-copy commit with no description and no work above `HEAD` is not pushed.
+jj makes a new working-copy commit at each snapshot, so a run after an agent edited the copy again finds the copy's branch at an earlier working-copy commit that the new one does not descend from, and refuses the copy.
+
+A push goes only to the repository that the daemon's record of the pod's issue names (its `repo` in `legion state`), never to one the pod's disk names:
+a role writes the directories of its pod's disk, and could plant a clone of any repository your credential may push to.
+A clone of any other repository is neither fetched nor pushed.
+The run reports it as not read, and lists each working copy's HEAD and each ref and jj head of it that no remote-tracking ref of that clone names, for you to read and push by hand.
+Each push names its commit by id, after the leak guard (`internal/leakguard`) has cleared it, so what goes is what the guard read.
+The run reads the issue pod's recorded checker manifest digest from the pod's annotation or, for a kept pod served a check later, its owning Sandbox's record.
+It resolves a shared check on the operator's machine (`PUBLIC_LEAK_CHECK`, a `public-leak-check.sh` on `PATH`, or its pointer file), and holds it to that digest when one is recorded.
+If the named checker cannot be resolved or its digest differs, the guard refuses the push with the reason.
+If the pod records no checker digest, the report says so; the guard runs any shared check the operator's machine resolves without a digest comparison.
+If the pod's template records no checker digest and the Sandbox's push record names another pod, the run withholds that pod's pushes because it cannot determine the pod's checker.
+The guard also reads the private-name rules of the file `LEGION_PRIVATE_NAME_RULES_FILE` names or, where your environment names none, of the file the daemon's settings name (`private_name_rules_file`).
+A rule file this machine cannot read refuses every push.
+A copy whose commits the guard refuses is listed with the guard's report and not pushed.
+
+Beside the working copies, the run compares with origin each commit that a ref of a clone or jj names:
+the clone's own `HEAD`, every ref but `refs/remotes/*` and `refs/jj/*` (a branch, a tag, `refs/stash`, `refs/notes/*`, a ref of any other name), the older stashes in `refs/stash`'s reflog, each git worktree's own refs (`.git/worktrees/<id>/refs/`), and each head that jj shows as visible.
+It reads jj's visible heads from the operation log and the view in the clone's `.jj/repo` (`op_heads` and `op_store`, as jj 0.46 writes them), not from `refs/jj/keep/*`, which also holds the commits jj hid.
+Each of them whose commits origin lacks, which no saved working copy holds, and one of which has a description or a change is listed and not pushed, as `workspace.ReadAllWork` counts work before the daemon deletes a paused pod;
+so an empty working-copy commit that jj made with no description is not listed, and one with a change that the run did not push with its copy, such as one of a workspace no git worktree names, is listed as the working copy of its workspace.
+jj keeps visible the commits a role's fetch left behind when origin rewrote or deleted a branch, so the list can name other issues' rewritten commits too.
+Where jj's view cannot be read, or the clone holds `refs/jj/*` and no `.jj`, the clone counts as not read.
+So does a directory at `workspaces/<owner>/<repo>/<dir>` that holds a `.git` or a `.jj` and that no git worktree of a clone on the disk names, a working copy whose `.jj/repo` names another repository than its clone's, a clone whose origin could not be fetched, and each kept volume of the project ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)) that no running issue pod mounts, which the run finds by its `legion.dev/volume=kept` label.
+A git worktree whose record names a directory outside the workspaces, such as the scratch checkout that a pod's pre-push check makes below `TMPDIR` and a kill can leave the record of, is no working copy:
+nothing of it is pushed, its `HEAD` is compared with origin as a ref is, and its tracked files as a copy's are.
+
+A tracked file is listed when it matches neither the commit the copy's HEAD names, nor, where the copy's own bookmark on origin is a child of that commit, the bookmark's commit, nor jj's working-copy commit of the copy once the run pushed it or found origin holding it: a file that matches either of the last two counts as saved, since origin holds it.
+Each listed file has a status, as `git status` writes it where git has one:
+`M` for its content or executable bit, `D` for a file that is gone, `T` for one that is no longer a file of its kind, `A` for a file the index holds and no tree does (one `git add`ed, or one jj's working-copy commit added, which jj marks intent-to-add), `U` for an unmerged path, and `?` with a reason for a path the run could not compare, such as a submodule, whose own working copy the run does not read, or a directory it could not read.
+A working copy with a `?` path counts as not read.
+A file whose bytes differ from its commit only in line endings is listed as `M`, even where git normalizes those line endings.
+A file whose content is the Git LFS object its pointer names is clean.
+A file under another clean filter is listed as `M`.
+
+The run changes nothing on a pod's disk, and brings no credential into a pod.
+In the pod it runs `sh`, `tar` and `python3 -I` alone, which read no git or jj configuration, so no program a role wrote into the clone's configuration runs ([Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) says why that matters).
+`python3` lists the disk and compares each working copy's files, opening every directory below the disk's root without following a link, and a listing that hits a link where the layout has a directory, or any read error, fails that pod rather than reading as a smaller disk.
+Something that is no directory where the layout has one, such as a file where a clone's directory belongs, holds no clone or working copy and is passed over, and so is a ref, an index or a pointer that is no regular file.
+Every git that reads the pod's raw objects runs in a container of the daemon's worker image with no network and no credential, which makes a bundle of what the pod holds and origin lacks.
+The clone in `--work-dir` reads the bundle's header itself and stores the bundle's objects only through `git index-pack --strict`, which checks each object, and each object it names, on any git; a fetch of a bundle checks them only from git 2.46.
+Of the pod's objects, git outside the container reads only those that check passed, and a malformed object refuses every working copy, ref and jj head whose commits that bundle was made to bring.
+So the machine that runs it needs `kubectl` with an operator's context that may list the namespace's pods, Sandboxes and persistent volume claims and exec into the pods, `docker`, and a `git` whose credential may push the repositories the daemon's records of the issues name.
+
+`--work-dir` holds one bare clone of each repository a pod's issue's record names, cloned from GitHub in its object format and fetched at the run's start, the record of each branch a run pushed, and the last bundle made of each pod; the archive of a pod's objects is deleted once its bundle is stored.
+A later run reuses those clones, so it fetches and copies less; the directory holds the project's source and no credential, and you delete it when the move is done.
+The command exits 1 when a pod, a clone, a working copy or a kept volume could not be read, a pod's disk changed while it was read, a commit origin lacks was not pushed or is held by a ref or a jj head the run did not save, or the pause did not hold until the last pod was read.
+Its next-to-last line counts what it saved and what it could not, and its last line says whether the pause held.
 
 ### Running a workload in the cluster from a role
 

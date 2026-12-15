@@ -36,6 +36,7 @@ go_library(
         "source.go",
         "stream.go",
         "visibility.go",
+        "visibility_daemon.go",
         "visibility_transport.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/leakguard",
@@ -133,10 +134,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":leakguard"],
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_RUN_FUZZ_ITERS",
-    ],  # keep
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/fixtureenv",
@@ -193,13 +191,11 @@ go_test_part(
     env_inherit = [
         "LEGION_E2E_PG_DSN",
         "LEGION_PREPUSH_STRACE",
-        "LEGION_RUN_FUZZ_ITERS",
     ],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
         "x86_64",
     ],
 )

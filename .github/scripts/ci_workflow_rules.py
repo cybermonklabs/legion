@@ -258,7 +258,8 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
     check (workflow_paths.py), which another workflow posts on a pull request's head, the router
     ci.yaml holds the job that posts it on a group: a job of the check's id, named by
     merge_group_check_name's expression, with `if: MERGE_GROUP_CHECK_JOB_IF` (a group's first
-    attempt and the scheduled run), needing no job, and reading no secret, through the secrets
+    attempt, the scheduled run and the first attempt of the merge bot's dispatch), needing no job,
+    and reading no secret, through the secrets
     context or a `secrets:` key, since a merge group runs a pull request's own copy of this file.
     VERDICT_JOB does not need it: its own check run is the required check, so the job is outside
     ci-ok's accounting. A ci.yaml without ROUTER_JOB is held to none of this."""
@@ -286,8 +287,8 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
         if condition != MERGE_GROUP_CHECK_JOB_IF:
             problems.append(error(WORKFLOW, f"job {check} carries `if: {condition}`: give it "
                                             f"`if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name holds, so it "
-                                            f"runs on a merge group's first attempt and on a scheduled run, and "
-                                            f"nowhere else"))
+                                            f"runs on a merge group's first attempt, on a scheduled run and on the "
+                                            f"first attempt of the merge bot's dispatch, and nowhere else"))
         if job.get("needs"):
             problems.append(error(WORKFLOW, f"job {check} needs {job.get('needs')}: it needs no job, so no failure "
                                             f"or skip elsewhere in the run withholds the check {check} from a group"))

@@ -15,7 +15,6 @@ go_test(
         "//tools:bazelci_testdata",  # keep
     ],
     deadline = 900,  # keep
-    tags = ["slow"],  # keep
     deps = [
         ":bep",
         "//tools/bazelci/execlog",

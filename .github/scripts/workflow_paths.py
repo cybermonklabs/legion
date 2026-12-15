@@ -37,20 +37,26 @@ REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
 # The required checks another workflow posts on a pull request's head, each mapped to that
 # workflow, whose job of the check's own id is, with a ci.yaml job of that id, the only job that may
 # carry the check's name (check-workflow-files.sh, rule 9). A ci.yaml job of that id would run
-# where MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF) and on a
-# scheduled run (SCHEDULE_IF), and carry the name merge_group_check_name gives it, which is the
-# check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on a scheduled run: GitHub
+# where MERGE_GROUP_CHECK_JOB_IF holds: on a group's first attempt (MERGE_GROUP_CHECK_IF), on a
+# scheduled run (SCHEDULE_IF), and on the first attempt of the merge bot's dispatch (MERGE_BOT_IF,
+# the group route .github/scripts/ci-route.sh admits for the bot). It carries the name
+# merge_group_check_name gives it: the check where MERGE_GROUP_CHECK_IF holds, `<check> (schedule)`
+# on a scheduled run, and `<check> (dispatch)` on the bot's dispatch, which the bot reads; GitHub
 # evaluates no name for a job it skips, so every other run posts the expression's text and never
 # the check's name. ci_workflow_rules.py's rule 13 holds ci.yaml to that job.
 MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
 MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
 SCHEDULE_IF = "github.event_name == 'schedule'"
-MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF}"
+MERGE_BOT_IF = ("(github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && "
+                "(inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && "
+                "inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || "
+                "startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))")
+MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF} || {MERGE_BOT_IF}"
 
 
 def merge_group_check_name(check: str) -> str:
     return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {SCHEDULE_IF} && '{check} (schedule)' || "
-            f"'{check} (not run)' }}}}")
+            f"{MERGE_BOT_IF} && '{check} (dispatch)' || '{check} (not run)' }}}}")
 
 
 def walk(root: Path = Path(".")) -> list[str]:

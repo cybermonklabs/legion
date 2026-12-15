@@ -5,11 +5,10 @@ load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":web_build.bzl", "dispatch_web_build")
 
-# The package's `test` script is four `bun run`s, and each is a target of this file: the
-# contracts build (the harness lane's `before`), the web lane (bun_test), the sign-out file's lane
-# (bun_test_web_sign_out) and the harness lane (bun_test_harness). Each lane's `before` holds the
-# script to those four, so a command the script gains fails here rather than running in no
-# target.
+# The package's `test` script is four `bun run`s: the contracts build (the cached harness
+# target's `before`), the web lane (bun_test), the sign-out lane (bun_test_web_sign_out), and
+# the harness lane (bun_test_harness's two tests). Each lane's `before` holds the script to
+# those four commands, so a command the script gains fails here rather than running in no target.
 _TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx && bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx && bun run test:harness e2e/__tests__"
 
 _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
@@ -117,10 +116,18 @@ bun_test(
 # tsc does. stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy assembles it first (GEN_API).
+_BLACKHOLE_TESTS = [
+    "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
+    "e2e/__tests__/outside-path-reach-blackhole.test.ts",
+]
+
 bun_test(
-    name = "bun_test_harness",
+    name = "bun_test_harness_cached",
     timeout = "long",
-    srcs = glob(["e2e/**/*.test.ts"]),
+    srcs = glob(
+        ["e2e/**/*.test.ts"],
+        exclude = _BLACKHOLE_TESTS,
+    ),
     before = _SAME_TEST_SCRIPT + GEN_API + "\ncd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
@@ -146,6 +153,33 @@ bun_test(
     git_index = True,
     script = "test:harness",
     tags = ["cpu:8"],
+)
+
+# These rows need a network that drops TEST-NET-1. A refusal must fail this CI target,
+# rather than skipping the reach rows or exercising the edge row's immediate-refusal path.
+bun_test(
+    name = "bun_test_harness_blackhole",
+    timeout = "long",
+    srcs = _BLACKHOLE_TESTS,
+    before = _SAME_TEST_SCRIPT,
+    bun_args = [
+        "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
+        "e2e/__tests__/outside-path-reach-blackhole.test.ts",
+    ],
+    data = _LANE_DATA,
+    env = {"DISPATCH_REQUIRE_BLACKHOLE": "1"},
+    script = "test:harness",
+    tags = ["requires-network"],
+)
+
+# The harness lane's one label: Bazel's tests() expands it to both tests, leaving the rest of the
+# harness sandboxed and cacheable.
+test_suite(
+    name = "bun_test_harness",
+    tests = [
+        ":bun_test_harness_blackhole",
+        ":bun_test_harness_cached",
+    ],
 )
 
 # Job test-arm64: the dashboard's typecheck (`bun run typecheck`: contracts' gen-api.ts, then `tsc
@@ -359,7 +393,8 @@ filegroup(
 # the workflow's matrices and one a job of a single leg, each running that leg's step from this
 # directory of the checkout. Each shard owns its file store. Bazel builds the web bundle
 # and Go programs and the commands receive them from runfiles; the targets retain their own
-# graph identity and output directories.
+# graph identity and output directories. The full and pull-request shards key the job-supplied
+# browser runtime, so Bazel may reuse their results and reports.
 filegroup(
     name = "e2e_data",
     testonly = True,
@@ -422,8 +457,9 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 # The shard legs: six a lane, each running
 # .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <legs> with four
 # Playwright workers, whose own --shard=<shard>/<legs> splits the lane's rows, so a spec added
-# later lands in some leg with no edit here. The references lane's legs are targets of their own
-# (.github/ci-notes/dispatch-browser.md#the-third-lane-references).
+# later lands in some leg with no edit here. The loop below builds two lanes, full and
+# pull-request; the references lane has no target of its own, since the full lane's rows cover it
+# (and the pull-request lane's) on merge groups.
 _SHARDS = 6
 
 sh_binary(
@@ -463,6 +499,10 @@ sh_binary(
             lane,
             str(_SHARDS),
         ]],
+        cacheable = lane in [
+            "full",
+            "pull-request",
+        ],
         data = _FULL_BUILT_DATA if lane == "full" else _BUILT_DATA,
         deadline = 3600,
         env_inherit = _CI_IDENTITY + [
@@ -482,7 +522,6 @@ sh_binary(
             "e2e-lane:" + lane,
             "e2e-shard:%d" % shard,
             "exclusive",
-            "external",
             "no-sandbox",
         ] + (["merge-group-placement"] if lane == "full" else ["merge-group-excluded"]),
         test = ":e2e_shard_command",
@@ -549,6 +588,10 @@ sh_binary(
 # release, the retention build and the stall directory (RUNNER_TEMP reaches the target), it reads
 # theirs; otherwise it prepares all three under its own $TEST_TMPDIR, the previous release with
 # //packages/envoy/scripts:dispatch_build_prepare, so it needs no other test to run first.
+# leg-prepare:dispatch-host, on it and on each target below that runs Playwright on the host:
+# before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this package's Chromium
+# and pulls the pinned Postgres image (DISPATCH_E2E_PG_IMAGE) for it (the leg's dispatch_host fact,
+# which .github/scripts/ci-targets/targets.py reads from the tag).
 step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -569,6 +612,7 @@ step_test(
     ],
     tags = [
         "exclusive",
+        "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -610,6 +654,7 @@ step_test(
         ],
         tags = [
             "exclusive",
+            "leg-prepare:dispatch-host",
             "merge-group-placement",
             "no-sandbox",
             "release-comparison",
@@ -625,6 +670,46 @@ step_test(
         ),
     ]
 ]
+
+# Job test-x86_64: the multiprocess-witness rows, which main's dispatch-browser workflow ran as its
+# own job (the full lane), against the harness's Postgres in Docker: the two-process witness file's
+# rows outside witness mode (e2e/concurrent-witness.multiprocess.e2e.ts), with both processes
+# serving this tree's web app (:web_dist, which _BUILT exports). e2e/playwright.config.ts runs that
+# file only in a run that names it (DISPATCH_E2E_TWO_PROCESS_WITNESS=1) or in witness mode, so
+# :e2e_multiprocess leaves it out. "eternal", not "long": the rows take about 48 s each, so their
+# run can pass Bazel's 900 s. merge-group-placement keeps it off pull requests, as main held the
+# job back from them.
+step_test(
+    name = "e2e_multiprocess_witness",
+    timeout = "eternal",
+    command = [_RUN_IDENTITY] + _BUILT + [
+        "bash",
+        "-c",
+        "DISPATCH_E2E_TWO_PROCESS_WITNESS=1 " +
+        "bun run e2e:multiprocess:run -- concurrent-witness.multiprocess",
+    ],
+    data = _BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        ":e2e_data",
+    ],
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "DISPATCH_E2E_PG_IMAGE",
+        "GITHUB_WORKSPACE",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "RUNNER_TEMP",
+    ],
+    tags = [
+        "exclusive",
+        "leg-prepare:dispatch-host",
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
 
 # The embedder job (the full and pull-request lanes): "Browser-test the bar's two tiers against a
 # counting embedder", against the harness's Postgres in Docker.
@@ -653,6 +738,7 @@ step_test(
     ],
     tags = [
         "exclusive",
+        "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -682,6 +768,7 @@ step_test(
     ],
     tags = [
         "exclusive",
+        "leg-prepare:dispatch-host",
         "merge-group-excluded",
         "no-sandbox",
         "requires-network",
@@ -711,6 +798,7 @@ step_test(
     ],
     tags = [
         "exclusive",
+        "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
         "x86_64",

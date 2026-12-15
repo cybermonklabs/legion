@@ -11,6 +11,5 @@ go_test(
     name = "testgit_test",
     srcs = ["testgit_test.go"],
     deadline = 900,  # keep
-    tags = ["slow"],  # keep
     deps = [":testgit"],
 )

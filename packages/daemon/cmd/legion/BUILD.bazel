@@ -55,6 +55,8 @@ go_library(
         "probe_boot.go",
         "probe_image.go",
         "project.go",
+        "project_save_workspaces.go",
+        "project_save_workspaces_pod.go",
         "rank_readers.go",
         "review_read.go",
         "sessions.go",
@@ -133,6 +135,7 @@ go_library(
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@org_golang_google_protobuf//encoding/protowire",
         "@org_golang_x_net//http/httpproxy",
         "@org_golang_x_sys//unix",
         "@org_golang_x_term//:term",
@@ -240,6 +243,9 @@ go_test(
         "prepush_step_test.go",
         "probe_boot_test.go",
         "probe_image_test.go",
+        "project_save_workspaces_pod_test.go",
+        "project_save_workspaces_test.go",
+        "project_save_workspaces_unsaved_test.go",
         "project_test.go",
         "rank_readers_test.go",
         "release_list_test.go",
@@ -286,15 +292,11 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":legion_lib"],
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_RUN_FUZZ_ITERS",
-    ],  # keep
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
         "x86_64",
     ],  # keep
     deps = [

@@ -21,6 +21,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -552,8 +553,8 @@ type scratchDispatchOptions struct {
 	// root is the checkout whose packages/envoy the server runs in and whose
 	// packages/dispatch/web/dist it serves; empty is four directories above the working directory,
 	// which is this checkout when go test runs the package in its own directory. root does not
-	// choose the binary: unless binary is set, testbuild.EnvoyBinary builds the checkout
-	// testbuild.RootEnv names, else the one holding the working directory.
+	// choose the binary: unless binary is set, testbuild.EnvoyBinary supplies it from Bazel
+	// runfiles, the named prebuilt directory, or the checkout testbuild.RootEnv names.
 	root string
 	// binary is the executable of an archived checkout, or empty to build for this process.
 	binary string
@@ -769,18 +770,27 @@ func (d *scratchDispatch) start() {
 	}
 }
 
-// scratchAppKey is the private key of a scratch server's App, made for the run, as the base64 of
-// its PEM (DISPATCH_APP_PEM_B64). The server signs every App call with it, and a GitHub stand-in
-// checks no signature.
+// scratchAppKey is the private key of a scratch server's App, made once for the run
+// (scratchAppKeyOnce), as the base64 of its PEM (DISPATCH_APP_PEM_B64). The server signs every App
+// call with it, and a GitHub stand-in checks no signature, so every scratch server of the run holds
+// the one key.
 func scratchAppKey(t *testing.T) string {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := scratchAppKeyOnce()
 	if err != nil {
 		t.Fatalf("make the scratch Dispatch App's key: %v", err)
 	}
-	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	return base64.StdEncoding.EncodeToString(block)
+	return key
 }
+
+var scratchAppKeyOnce = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return base64.StdEncoding.EncodeToString(block), nil
+})
 
 // ownPort is a loopback port the kernel chooses, held until t ends by a TCP socket that each start
 // makes listen. The socket binds the port by number, because a socket bound by number keeps its

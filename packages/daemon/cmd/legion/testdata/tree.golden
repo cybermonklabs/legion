@@ -51,6 +51,7 @@ legion project
 legion project clear-p0-bound	--config string	--json bool	--operator-token-file string	--port int	--reason string
 legion project pause	--config string	--json bool	--operator-token-file string	--port int	--reason string
 legion project resume	--config string	--json bool	--operator-token-file string	--port int
+legion project save-workspaces	--config string	--date string	--kube-context string	--port int	--work-dir string
 legion project set-p0-bound	--bound int	--config string	--json bool	--none bool	--operator-token-file string	--port int	--reason string
 legion rank-readers	--config string	--dispatch-token-file string	--dispatch-url string	--since string
 legion restart

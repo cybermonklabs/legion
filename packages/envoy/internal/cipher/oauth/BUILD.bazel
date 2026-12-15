@@ -94,6 +94,7 @@ go_test(
     tags = [
         "external",
         "native-envoy-go",
+        "requires-network",
     ],  # keep
     deps = [
         "//packages/envoy/internal/cipher/answer",

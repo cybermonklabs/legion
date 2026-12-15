@@ -11,5 +11,4 @@ go_test(
     name = "xdgstate_test",
     srcs = ["xdgstate_test.go"],
     embed = [":xdgstate"],
-    tags = ["slow"],  # keep
 )

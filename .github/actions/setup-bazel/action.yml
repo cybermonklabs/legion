@@ -8,9 +8,10 @@ description: >-
   that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
 
   It then writes ~/.bazelrc, which each Bazel command a later step of the job runs reads, since
-  none passes --nohome_rc or --ignore_all_rc_files: a unit's tests and builds, `bazel run` steps,
-  the planner's queries, and bazel-diff's `info`, `query` and `mod` in the planner's worktree of
-  the base commit. Its first line holds a repository cache at
+  none passes --nohome_rc or --ignore_all_rc_files: a test leg's tests and builds, `bazel run`
+  steps, .github/scripts/ci-targets/targets.py's queries, and bazel-diff's `info`, `query` and
+  `mod` in .github/scripts/ci-targets/impacted.sh's worktree of the base commit. Its first line
+  holds a repository cache at
   /tmp/legion-bazel/repository-cache: one fixed path outside the runner's work directory, which a
   `container:` job's steps see as the same string as a bare job's, so a container job restores
   what a fill on a bare runner saved

@@ -41,14 +41,8 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":capabilities"],
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_RUN_FUZZ_ITERS",
-    ],  # keep
-    tags = [
-        "slow",
-        "x86_64",
-    ],
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/capabilities/capabilitiestest",

@@ -15,6 +15,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/architecture",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/duty",
@@ -59,6 +60,7 @@ go_test(
     tags = [
         "external",
         "native-envoy-go",
+        "requires-network",
     ],  # keep
     deps = [
         "//packages/envoy/internal/bus",
@@ -104,6 +106,6 @@ go_test_part(
     tags = [
         "exclusive",
         "external",
-        "slow",
+        "requires-network",
     ],
 )

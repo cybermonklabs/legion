@@ -1,19 +1,20 @@
 # Notes for test-x86_64
 
-The 15 legs run tests tagged `x86_64` without `browser`, using the [shared test-leg steps](ci-job-test-arm64.md).
+The legs, as many as the selection needs and at most 15 ([legs from the selection](ci-job-targets.md#legs-from-the-selection)), run tests tagged `x86_64` without `browser`, using the [shared test-leg steps](ci-job-test-arm64.md).
 The tag is for a machine requirement: a pinned tool or image with no arm64 build, the pinned linux-x64 Oh My Pi release, or Playwright using the runner's libraries.
 A source language alone is no reason to choose x86_64.
-Playwright preparation and the post-run shared-store check use .github/scripts/dispatch-e2e-prepare.sh.
+Playwright preparation is .github/scripts/dispatch-e2e-prepare.sh, which reads the leg's manifest facts and no label: `playwright` (a test reaches `//packages/dispatch:e2e_data`) builds the contracts bundle; `dispatch_host`, from the tag `leg-prepare:dispatch-host` on a Dispatch Playwright target that runs on the host, installs packages/dispatch's Chromium and pulls the pinned Postgres image; `docs_chromium`, from the tag `leg-prepare:docs-chromium` on `//docs/site:build`, installs docs/site's Chromium.
+A new target gets a preparation by declaring its tag; no list of names in a script decides it.
 
 ## Earlier Dispatch builds
 
-Each leg fetches main's history and release tags without their files. A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then resolves the previous, first-rollout and base builds with packages/envoy/scripts/dispatch-build-prepare.sh.
+Each leg with a test fetches main's history and release tags without their files. A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then resolves the previous, first-rollout and base builds with packages/envoy/scripts/dispatch-build-prepare.sh.
 It restores each build by its commit and the hash of packages/envoy/scripts/build-dispatch-build.sh.
 ci-caches.yaml's dispatch-builds job fills them on main, including after a release is tagged; test legs save none.
 Wrappers copy verified cache entries into private test directories rather than writing the shared restored directories.
 Other legs do not resolve or restore those builds.
 
-A release dispatch names `two-builds-previous` and starts `targets`, `smoke-image` and `test-x86_64`.
+A release dispatch names `two-builds-previous` and starts `targets` and `test-x86_64`.
 Only `release-comparison` targets run, with the input inherited as `TWO_BUILDS_PREVIOUS`.
 The same-build scenario has no release-comparison tag and is not selected by this route.
 The two-build work keeps `merge-group-placement`, so it runs on a reached group selection, schedule or applicable dispatch, not a pull request.
@@ -48,9 +49,22 @@ It runs when reached on a pull request, on scheduled full and on named `test-x86
 It is excluded from merge groups and authorized trains, and from full runs started by a dispatch of main, including the bypass check's dispatch.
 No new route or label override admits it there.
 
-## Image builds
+## The listener image
 
-The `smoke-image` job runs the listener image target once when selected tests need it and uploads the built image. Each consumer loads and verifies that artifact; the held-port image builds on the shared listener image.
+Where the selection holds a test that inherits `ENVOY_SMOKE_IMAGE` or `ENVOY_SMOKE_HELD_PORT_IMAGE`, every such test runs in the job's last leg, the image leg, and the other x86_64 tests pack into the legs before it (.github/scripts/ci-targets/targets.py), so the image leg exists on every selection that holds a reader.
+In `.github/ci/test-times.json` these readers are `//packages/envoy/internal/smoke:smoke_test` (77.9 s uncached), `//packages/envoy:smoke_image_notices` (1.4 s) and `//packages/envoy/infra/host:host_pulumilive_test` (353.5 s): one leg holds them.
+The image leg's prepare step (.github/scripts/ci-leg.sh) builds the listener image with its image target, `//packages/envoy:smoke_image`, under `--nocache_test_results`, since a cached result loads no image into the runner's Docker, and then the held-port image on it with `//packages/envoy/infra/host/heldportwrapper:heldport_image` where a test reads that.
+It then reads each image back with `docker image inspect` and fails the leg unless Docker holds it under its tag on linux/amd64.
+Both image targets carry `ci-shared-image`, so no route selects either as a test: the held-port target inherits both image variables, and selected, it would be built in prepare for itself and again in the ordinary run. A part that holds either fails prepare by name. The readers hold the image targets in their data, so a change to an image's inputs reaches them.
+No other leg builds the image, and no job waits for it. With no reader selected, the job has no image leg.
+A reader outside the x86_64 class refuses the selection, as the image is linux/amd64.
+
+A `smoke-image` job built the image before: after `targets`, and before any x86_64 or browser leg could start, since both jobs needed it for its artifact.
+It took 5.2 to 5.6 minutes in runs 49453248856 (cold) and 49459318325 (warm), both at c01806ec, as its build never takes a cached result, so those legs started about six minutes after the arm64 legs.
+No browser target reads the image.
+
+## Other image builds
+
 The worker image target keeps `merge-group-placement`; the real-cluster sandbox rigs that need a head-built image also retain their group and daily placement.
 It is not a pull-request image build.
 Other image targets use their graph inputs and any separately recorded slow hold rather than inheriting the worker image's placement.

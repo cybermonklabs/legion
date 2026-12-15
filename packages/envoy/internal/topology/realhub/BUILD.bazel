@@ -38,7 +38,6 @@ go_test(
         "exclusive",
         "no-sandbox",
         "requires-network",
-        "slow",
     ],  # keep
     # The test runs Linux release binaries of nats-server, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep

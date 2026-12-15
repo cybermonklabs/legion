@@ -31,17 +31,42 @@
 #                       go_test, whose test.log is that inner's output (bazel/go/defs.bzl,
 #                       .github/scripts/go_name_lists.py's rule). A package in no Go module of
 #                       the checkout is left out, as the action left it out.
+#   go-test-events/bazel/<job>-<leg>/bep.json and go-targets.txt
+#                       the rest of the run's Go ledger, where the run has one (the ledger form
+#                       below wrote it) and left a BEP: bep.json, a copy of the BEP, and
+#                       go-targets.txt, the labels of leg/go-tests the BEP configured (executed or
+#                       reused); with no leg/go-tests it says so and writes no go-targets.txt.
+# leg-evidence.sh ledger <job> <leg> <ordinary|fresh> <labels file>: the run's Go ledger before Bazel
+# starts, which .github/scripts/go_cpu_record.py (bazel_cache_evidence) reads from the run's
+# go-test-events/: bazel/invocations.jsonl names the one invocation, `{"name": "<job>-<leg>"}`, and
+# bazel/<job>-<leg>/ holds targets.txt, a copy of the labels file (the labels the run requests),
+# and an empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
 # This is the evidence copy the bazel-test action made beside its BEP, for one BEP and one
 # directory. A BEP line that is not JSON (a run cut off while writing its last event) is skipped,
 # so the events before it are still kept; the leg's verdict reads the BEP itself and calls such a
 # file incomplete. A run that left no BEP has nothing to keep: the script exits 0 and the leg's
 # verdict names the missing file. With no leg/go-tests it says so and converts nothing. An executed
 # Go result whose test.log is not on the runner, one with no attempt duration, no go on PATH, or a
-# conversion that fails exits 1, as the action's step did, after the rest is kept. A usage it does
-# not know exits 2.
+# conversion that fails exits 1, as the action's step did; the rest of the Go ledger is kept on
+# every exit after the usage is checked, and a failure to keep it exits 1. A usage it does not know
+# exits 2.
 set -euo pipefail
 
 usage='usage: leg-evidence.sh <job> <leg> <ordinary|fresh>'
+ledger_usage='usage: leg-evidence.sh ledger <job> <leg> <ordinary|fresh> <labels file>'
+temp="${RUNNER_TEMP:?RUNNER_TEMP must name the runner temporary directory}"
+if [ "${1:-}" = ledger ]; then
+  if [ "$#" -ne 5 ] || { [ "$4" != ordinary ] && [ "$4" != fresh ]; }; then
+    echo "::error::$ledger_usage" >&2
+    exit 2
+  fi
+  events="$temp/leg/$4/go-test-events/bazel"
+  mkdir -p "$events/$2-$3"
+  jq -nc --arg name "$2-$3" '{name: $name}' > "$events/invocations.jsonl"
+  cp -- "$5" "$events/$2-$3/targets.txt"
+  : > "$events/$2-$3/executed.jsonl"
+  exit 0
+fi
 if [ "$#" -ne 3 ]; then
   echo "::error::$usage" >&2
   exit 2
@@ -54,8 +79,48 @@ case "$run" in
     exit 2
     ;;
 esac
-out="${RUNNER_TEMP:?RUNNER_TEMP must name the runner temporary directory}/leg/$run"
+out="$temp/leg/$run"
 bep="$out/bep.json"
+gotests=$temp/leg/go-tests
+
+# The rest of the run's Go ledger (the header says what): 0 where it is kept or the run has no
+# ledger or no BEP, 1, naming the reason, where it cannot be written.
+keep_ledger() {
+  local ledger="$out/go-test-events/bazel/$job-$leg" configured
+  if [ ! -d "$ledger" ] || [ ! -f "$bep" ]; then
+    return 0
+  fi
+  if ! cp -- "$bep" "$ledger/bep.json"; then
+    echo "::error::leg-evidence.sh: $job leg $leg: copying the $run run's BEP into $ledger failed" >&2
+    return 1
+  fi
+  if [ ! -f "$gotests" ]; then
+    echo "leg-evidence.sh: $job leg $leg: no $gotests (ci-leg.sh prepare writes it), so the $run run's Go ledger holds no go-targets.txt" >&2
+    return 0
+  fi
+  if ! configured=$(jq -R -r --rawfile listed "$gotests" '
+    ($listed | split("\n") | map(select(length > 0))) as $go |
+    fromjson? | select(.id.targetConfigured) | .id.targetConfigured["label"] | ltrimstr("@@") |
+    select(. as $label | any($go[]; . == $label))' "$bep"); then
+    echo "::error::leg-evidence.sh: $job leg $leg: reading the $run run's BEP $bep for its Go targets failed" >&2
+    return 1
+  fi
+  if ! { [ -z "$configured" ] || LC_ALL=C sort -u <<<"$configured"; } > "$ledger/go-targets.txt"; then
+    echo "::error::leg-evidence.sh: $job leg $leg: writing $ledger/go-targets.txt failed" >&2
+    return 1
+  fi
+  echo "leg-evidence.sh: $job leg $leg: the $run run's Go ledger names $(wc -l < "$ledger/go-targets.txt") Go target(s) in $ledger"
+}
+# Every exit from here keeps the rest of the Go ledger, a failed evidence step's too, and exits 1
+# where the evidence passed and the ledger could not be kept.
+finish() {
+  local status=$?
+  trap - EXIT
+  keep_ledger || [ "$status" -ne 0 ] || status=1
+  exit "$status"
+}
+trap finish EXIT
+
 if [ ! -f "$bep" ]; then
   echo "leg-evidence.sh: $job leg $leg: the $run run left no $bep, so there is no evidence to keep"
   exit 0
@@ -95,7 +160,6 @@ while IFS= read -r uri; do
 done <<< "$logs"
 
 events=0
-gotests=$RUNNER_TEMP/leg/go-tests
 if [ ! -f "$gotests" ]; then
   echo "leg-evidence.sh: $job leg $leg: no $gotests (ci-leg.sh prepare writes it), so no $run Go test result is converted to test2json events" >&2
 else

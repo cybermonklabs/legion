@@ -472,6 +472,17 @@
 #                                 checkout's directory under it (load_label), so the original head
 #                                 read before the controls is not built again for `head`;
 #                                 scored-job.sh sets it
+#   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three e2e-tagged
+#                                 Go test executables, named workflow.test, daemon.test and api.test
+#   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executables were built from
+#   SKILL_SCENARIOS_PREBUILT_LISTENER, SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS,
+#   SKILL_SCENARIOS_PREBUILT_CONNECTIONS, SKILL_SCENARIOS_PREBUILT_DISPATCH,
+#   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST
+#                                 absolute executable paths for this checkout; historical
+#                                 Dispatch checkouts still build their own server
+#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds for the current checkout when its
+#                                 prebuilt is missing or its tree changed; historical checkouts
+#                                 still build their own code
 #   SKILL_SCENARIOS_SOURCE_FEATURES  the original source head's feature record, which
 #                                 `source-features` writes before any control's tree exists: it
 #                                 alone decides every arm's sets (owner-cases.ts ownerCasesSet),
@@ -606,6 +617,11 @@ done
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
+if [ -n "${SKILL_SCENARIOS_PREBUILT_TEXTS:-}" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; then
+  export RIG_TEXTS_PREBUILT_CHECKOUT="$root" RIG_TEXTS_PREBUILT_DIR="${SKILL_SCENARIOS_PREBUILT_TEXTS:-}"
+  export RIG_TEXTS_PREBUILT_KEY="${SKILL_SCENARIOS_PREBUILT_KEY:-}"
+  export RIG_TEXTS_REQUIRE_PREBUILT="${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}"
+fi
 # Each `rig.sh run`, `rig.sh batch`, `rig.sh batch-scored` and `rig.sh live-read` shell walks its
 # processes at its exit (stop_run, stop_batch), so each is a child subreaper, and every process it
 # starts stays below it (scripts/e2e/lib/subreaper.sh); the other commands walk no run's processes
@@ -1798,22 +1814,60 @@ services_postgres=$work/services/postgres-url
 start_listener() {
   ENVOY_API_TOKEN="$(<"$S/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_MACHINE_ID="$tag" NATS_URLS="$nats_url" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1 \
-    start_held listener envoy_port ENVOY_LISTEN_FD --env 'PORT={port}' -- "$S/envoy-listener"
+    start_held listener envoy_port ENVOY_LISTEN_FD --env 'PORT={port}' -- "$listener_binary"
   await_start listener "$listener_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
-# listener_up builds the Envoy listener and fixturebuckets from this checkout, provisions the
-# batch's NATS with every bucket a listener copies, makes the batch's two tokens, and starts the
-# listener (start_listener) on the NATS nats_url names. services_up sets nats_url and nats_at, the
-# host and port nats_endpoint read or the container's.
+# A prebuilt program belongs to one state of the current checkout, not a later changed tree.
+current_prebuilt() {
+  local key
+  if [ -z "${SKILL_SCENARIOS_PREBUILT_KEY:-}" ]; then
+    [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || { echo "skill-scenarios: SKILL_SCENARIOS_PREBUILT_KEY is missing" >&2; exit 1; }
+    return 1
+  fi
+  [ "$(cd "$1" && pwd -P)" = "$root" ] || return 1
+  key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$1") || {
+    [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || exit 1
+    return 1
+  }
+  if [ "$key" != "$SKILL_SCENARIOS_PREBUILT_KEY" ]; then
+    if [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; then
+      echo "skill-scenarios: current tree differs from SKILL_SCENARIOS_PREBUILT_KEY" >&2
+      exit 1
+    fi
+    return 1
+  fi
+}
+
+# rig_program ENV CHECKOUT OUTPUT PACKAGE [locked] prints a supplied current-checkout program,
+# or builds the checkout's own program. A supplied path must already be executable.
+rig_program() {
+  local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied
+  supplied=${!name:-}
+  if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
+    [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
+    printf '%s\n' "$supplied"
+  else
+    if [ "$locked" = locked ]; then
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "$pkg") || return 1
+    else
+      (cd "$checkout/packages/envoy" && go build -o "$output" "$pkg") || return 1
+    fi
+    printf '%s\n' "$output"
+  fi
+}
+
+# listener_up builds or selects the Envoy listener and fixturebuckets from this checkout, provisions
+# the batch's NATS, makes the batch's two tokens, and starts the listener.
 listener_up() {
-  (cd "$root/packages/envoy" && go build -o "$S/envoy-listener" ./cmd/listener &&
-    go build -o "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+  local fixture_binary
+  listener_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener)
+  fixture_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
   # No listener creates a bucket it copies: the batch provisions its own NATS with them before the
   # listener starts. A given NATS's URL can carry a password or a token, so fixturebuckets takes it
   # in its environment (FIXTUREBUCKETS_URL), out of the process list, the failure names the server
   # by its host and port, and fixturebuckets names it in its log without the URL's user info.
-  FIXTUREBUCKETS_URL=$nats_url "$S/fixturebuckets" >"$S/logs/fixturebuckets.log" 2>&1 ||
+  FIXTUREBUCKETS_URL=$nats_url "$fixture_binary" >"$S/logs/fixturebuckets.log" 2>&1 ||
     fail "fixturebuckets could not provision the NATS at $nats_at with the buckets a listener copies; see $S/logs/fixturebuckets.log"
   openssl rand -hex 24 | owner_only "$S/envoy-token"
   printf 'e2e-token\n' | owner_only "$S/dispatch-token"
@@ -1836,16 +1890,15 @@ listener_answers() {
 # the server serves on it, and the server reports it (`msg="dispatch: listening"
 # addr=127.0.0.1:<port>`), which sets dispatch_port. Each run has an evidence directory of its own,
 # and the log is emptied first, so the line read is this run's own start.
-# Build before the readiness wait: a cold Go build is not a running server, and can take longer
-# than a short scenario's service bound. run-server.sh executes this label's completed build.
+# Select or build before the readiness wait: a cold Go build is not a running server. run-server.sh
+# executes that checkout's completed build.
 start_dispatch() {
   local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log port=1
   local listener token_file nats driver binary server
   local RIG_DISPATCH_NATS_URL
   : >"$log"
-  (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch) >>"$log" 2>&1 ||
+  binary=$(rig_program SKILL_SCENARIOS_PREBUILT_DISPATCH "$checkout" "$checkout/packages/envoy/dispatch-e2e" ./cmd/dispatch locked 2>>"$log") ||
     fail "Dispatch's build failed; see $log"
-  binary=$checkout/packages/envoy/dispatch-e2e
   server=$binary
   if [ "${3:-}" = with-comments ]; then
     listener=$(service_value ENVOY_URL)
@@ -2013,10 +2066,30 @@ print(host, port)
 # which `store/cmd/connections -process` prints, and its needs, what parallel runs and the batch's
 # own queries open at once: per_run for each run and 20 more. It fails when no count is printed.
 connections_needed() {
-  per_run=$(cd "$root/packages/envoy" && go run ./internal/dispatch/store/cmd/connections -process) &&
-    [[ "$per_run" =~ ^[1-9][0-9]*$ ]] ||
+  if { [ -n "${SKILL_SCENARIOS_PREBUILT_CONNECTIONS:-}" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$root"; then
+    [ -x "${SKILL_SCENARIOS_PREBUILT_CONNECTIONS:-}" ] || fail "SKILL_SCENARIOS_PREBUILT_CONNECTIONS is missing or not executable"
+    per_run=$("$SKILL_SCENARIOS_PREBUILT_CONNECTIONS" -process) || per_run=''
+  else
+    per_run=$(cd "$root/packages/envoy" && go run ./internal/dispatch/store/cmd/connections -process) || per_run=''
+  fi
+  [[ "$per_run" =~ ^[1-9][0-9]*$ ]] ||
     fail "store/cmd/connections -process printed no count of one Dispatch server's connections: $per_run"
   needs=$((per_run * parallel + 20))
+}
+
+# Use the current tree's supplied loopbackhost when available; the shared release_nats_host
+# function still releases the same owner and address. Other trees use the normal host build.
+claim_rig_nats_host() {
+  if { [ -n "${SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST:-}" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$root"; then
+    nats_host_bin=${SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST:-}
+    [ -x "$nats_host_bin" ] || { echo "skill-scenarios: SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST is missing or not executable: $nats_host_bin" >&2; return 1; }
+    nats_host=$("$nats_host_bin" -owner "$$") || {
+      echo "nats-host.sh: no loopback address could be claimed" >&2
+      return 1
+    }
+  else
+    claim_nats_host "$1"
+  fi
 }
 
 # services_up [PARALLEL] brings up the batch's services: its Postgres and its NATS, the servers the
@@ -2136,7 +2209,7 @@ services_up() {
     # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/nats-image.sh disable=SC1091 # followed under shellcheck -x
     . "$root/scripts/e2e/lib/nats-image.sh"
-    claim_nats_host "$S" || fail "no loopback address could be claimed for NATS (above)"
+    claim_rig_nats_host "$S" || fail "no loopback address could be claimed for NATS (above)"
     # shellcheck disable=SC2154 # nats-image.sh assigns it
     docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a "$nats_host" -p -1 >>"$S/containers"
     until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Postgres to accept TCP connections" docker exec "$tag-pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres

@@ -9,10 +9,18 @@ The quality report runs in `pr-title`; the sections here describe checks that ou
 ## Where each check runs now
 
 Each lint check is a Bazel test selected by the build graph.
-Pull requests run every check their changes reach; merge groups run reached checks and Bazel's cache answers unchanged inputs.
+Pull requests run every check their changes reach, except a check tagged `slow` (one measured above 600 s uncached in `.github/ci/test-times.json`, as `//.github/scripts:shellcheck_changed` is); merge groups run reached checks and Bazel's cache answers unchanged inputs.
 The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), changed-file ShellCheck (`//.github/scripts:shellcheck_changed`), whole-tree Biome (`//.github/scripts:check_biome_tree`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
-Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools and skill-scenario Go files.
+Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
 The test inventory is a whole-graph check in the `targets` job or a test leg.
+
+`//scripts:check_comment_citations` refuses a comment line the change adds over its base, the commit
+LEGION_BASE_SHA names, that cites a Dispatch issue or a pull request of this repository
+(`scripts/check-comment-citations.ts`). with-legion-base.sh fetches that commit one commit deep
+without blobs where the checkout lacks it; a run with no change base (CI_COMPARISON_KIND=none)
+reads no added comment and passes. The check reads Go through go/scanner, with its helper under
+`go run` on the host go, and TypeScript and JavaScript through the TypeScript parser; shell is
+outside its scope. `//scripts:gofmt` holds the helper's formatting.
 
 ## Why every buildx step skips the builder's teardown
 

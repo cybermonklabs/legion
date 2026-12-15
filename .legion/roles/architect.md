@@ -19,9 +19,10 @@
 
 - **A change to the daemon API** (`packages/daemon/internal/api`) needs a contract entry: the spec names it, and the plan gives it a task.
 
-- **A check that CI proves** names the CI job of the pull request's run that runs it.
-  `.github/ci/pull-request-held-back.json` lists the held-back jobs, and `.github/workflows/ci.yaml` also keeps `worker-image` and `private-names` off pull requests; no label changes that.
-  A `before_merge` `ci_check` names none of the jobs or legs it lists, nor `worker-image` or `private-names`: for a held-back job, the check's `run` is that job's own commands for what the change reaches, as `CONTRIBUTING.md` says.
+- **A check that CI proves** names a check run of the pull request's run.
+  A pull request leaves out every test tagged `slow` or `merge-group-placement`, and `.github/workflows/ci.yaml` keeps `private-names` off pull requests; the merge group runs them, and no label changes that.
+  A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
+  So a `before_merge` `ci_check` names neither a leg's check run, such as `test-arm64 (3)`, nor `private-names`: for a test's own result, the check's `run` is `bazel test` on its label with its configuration, as `CONTRIBUTING.md` says.
 
 - **A live proof of a launch, a pod or the daemon's run** is a script of `scripts/e2e/`.
   Some of these scripts run only on a hosted runner.

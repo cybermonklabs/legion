@@ -1053,18 +1053,6 @@
       "uncached_seconds": 0.1,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/daemon/internal/textcheck/claimwalk:claimwalk_go_list_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384059347"]
-    },
-    "//packages/daemon/internal/textcheck/claimwalk:claimwalk_test": {
-      "uncached_seconds": 58.7,
-      "uncached_runs": ["49384059347"]
-    },
-    "//packages/daemon/internal/textcheck:textcheck_claims_walk_test": {
-      "uncached_seconds": 257.8,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/daemon/internal/textcheck:textcheck_go_list_test": {
       "uncached_seconds": 26.3,
       "uncached_runs": ["49384048764"]
@@ -1243,30 +1231,6 @@
     },
     "//packages/dispatch:e2e_pull_request_shard_6": {
       "uncached_seconds": 236.2,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_references_shard_1": {
-      "uncached_seconds": 73.8,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_references_shard_2": {
-      "uncached_seconds": 112.3,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_references_shard_3": {
-      "uncached_seconds": 73.8,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_references_shard_4": {
-      "uncached_seconds": 104,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_references_shard_5": {
-      "uncached_seconds": 74.3,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_references_shard_6": {
-      "uncached_seconds": 107.6,
       "uncached_runs": ["49384068897"]
     },
     "//packages/dispatch:e2e_visual": {

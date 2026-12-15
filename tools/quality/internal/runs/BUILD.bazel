@@ -22,7 +22,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":runs"],
-    tags = ["slow"],  # keep
     deps = [
         "//tools/quality/internal/textout",
     ] + select({

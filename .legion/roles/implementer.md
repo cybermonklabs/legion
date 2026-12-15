@@ -39,9 +39,10 @@
   Keep `Replaces #N` on a replacing pull request, `Superseded by #N` on a replaced one, and `Control:` on a control pull request.
 
 - **CI lanes.**
-  `.github/ci/pull-request-held-back.json` lists the held-back jobs, and `.github/workflows/ci.yaml` also keeps `worker-image` and `private-names` off pull requests; no label changes that.
-  A `before_merge` `ci_check` names none of the jobs or legs it lists, nor `worker-image` or `private-names`.
-  Check a held-back job's targets with its own commands, as `CONTRIBUTING.md` says, and start no whole `ci.yaml` run by hand.
+  A pull request leaves out every test tagged `slow` or `merge-group-placement`, and `.github/workflows/ci.yaml` keeps `private-names` off pull requests; the merge group runs them, and no label changes that.
+  A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
+  So a `before_merge` `ci_check` names neither a leg's check run, such as `test-arm64 (3)`, nor `private-names`.
+  Check a test the pull request leaves out as `CONTRIBUTING.md` says, and start no whole `ci.yaml` run by hand.
 
 - **No test of a prompt's words.**
   The size test of `packages/daemon/internal/prompts` reads sizes only: a change that grows a composed role text raises its ceiling there, in the same change.

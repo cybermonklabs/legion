@@ -14,15 +14,16 @@ symptoms:
   - "a new test never runs in CI"
   - "a test runs in CI on the wrong machine"
   - "a slow test holds up every pull request"
-  - "the targets job refuses the partition, naming a test the times table holds no row for"
+  - "the targets job refuses a slow tag on a test the times table measures at 600 s or less"
 ---
 
 # Join a Test to CI: Make It a Bazel Test Target
 
 `.github/workflows/ci.yaml` (name `CI`) is the one workflow every pull request and every
 merge-queue group runs, and the bypass check dispatches. No list in it names a test, and no path
-filter picks a job: its `targets` job asks the Bazel graph which tests the change reaches and
-splits each machine class across the legs of that class's test job
+filter picks a job: its `targets` job asks the Bazel graph which tests to run, the tests the change
+reaches on a pull request and every test on a merge group, and splits each machine class across
+the legs of that class's test job
 ([graph selection](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)). So a test joins
 CI by being a Bazel test target, and by nothing else.
 
@@ -30,7 +31,8 @@ CI by being a Bazel test target, and by nothing else.
 
 1. A test target. Gazelle writes the Go targets (`bazel run //:gazelle`); the Bun and shell
    macros (`bazel/bun/defs.bzl`, `bazel/sh/defs.bzl`) write the others. `bazel/test-inventory.sh`,
-   which the `targets` job runs, fails while a tracked test file is in no test target.
+   which `.github/scripts/graph-checks.sh` runs once in each run that selects tests, fails while a
+   tracked test file is in no test target.
 2. Its inputs as Bazel inputs: every file it reads in its `srcs`, `data` or `deps`. The graph
    reaches a test only through what its target declares, so a change to a file the test reads but
    does not declare does not run it.
@@ -38,19 +40,16 @@ CI by being a Bazel test target, and by nothing else.
    that runs in the browser image; a test with neither runs on arm64. The class picks the job:
    `test-arm64`, `test-x86_64` or `test-browser`.
 4. The tags that change where or when it runs:
-   - `slow`: a measured slow test runs on merge groups, the daily run and dispatches, not pull
-     requests. Its pull-request p90, read from pull-request runs before that placement, is above
-     600 s. The placement is not tied to a fix issue or an issue's state. The change that adds
-     the tag sets its row's `slow` to true in the times table, with that evidence. A change to the
-     placement removes the tag and sets `slow` to false together. After the first table,
-     `test-times` preserves each placement and its evidence; measurement does not change it.
-     A step of `targets` refuses a tag without its table placement, a table placement without its
-     tag, and a placement without its evidence.
+   - `slow`: left out of pull requests, and run on merge groups, the daily run and dispatches.
+     A test carries it only when the times table, `.github/ci/test-times.json`, measures its
+     uncached time (its row's `uncached_seconds`) above 600 s. The `targets` job's step "Check
+     test placement tags" (`targets.py slow`) refuses the tag on a test whose row is 600 s or
+     less, or that has no row. The placement is not tied to a fix issue or an issue's state.
    - `merge-group-placement`: left out of pull requests, and run on merge groups, the daily run and
-     dispatches, with no measured slow placement in the table: the work that ran only in the
-     merge group before the graph chose CI's work, which keeps that place (the two
-     dispatch-two-builds jobs' tests and the worker image's build). It is no hold, and a test
-     carries it or `slow`, never both.
+     dispatches, whatever its measured time: work that ran only in the merge group before the
+     graph chose CI's work and keeps that place, such as the full browser shards, the
+     dispatch-two-builds tests and the worker image's build. A test carries it or `slow`, never
+     both.
    - `native-envoy-go`: left out of every run, because the retained native `envoy-go-legs` or
      `envoy-go-race-docs` job runs every test of the target; the change that moves that job's
      tests to Bazel takes the tag off with the job.
@@ -62,17 +61,24 @@ CI by being a Bazel test target, and by nothing else.
    - `e2e-lane:<l>`, `e2e-shard:<n>` and `e2e-project:<p>`: a browser test's rows, which `ci-ok`'s
      row accounting reads.
 5. Its environment through Bazel: a test that reads history declares
-   `env_inherit = ["LEGION_BASE_SHA"]`, and the services' addresses reach a test through the leg's
-   runtime.bazelrc (`.github/scripts/ci-leg.sh`, its `service` step).
-6. A row in the times table, `.github/ci/test-times.json`: the partition refuses, by name, a test
-   the table holds no row for ([partitioning and measurements](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)).
+   `env_inherit = ["LEGION_BASE_SHA"]`. The job's server addresses reach only an `external` test,
+   or a service owner that names the server in `job_services`, through the `env_inherit` its
+   macro adds (`bazel/go/services.bzl`, `JOB_URLS`); the leg's runtime.bazelrc
+   (`.github/scripts/ci-leg.sh`, its `service` step) gives every test the services' identities.
+6. A row in the times table, `.github/ci/test-times.json`, which packs the legs by each test's
+   measured time. A test with no row still runs: it is packed at the 90th percentile of the
+   measured tests its job selected (or of the whole table's, or at 60 s), and the `targets` job names it in
+   a notice ([partitioning and measurements](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)).
+   `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from a run's leg
+   artifacts.
 
-## Listing the holds at a head
+## Listing the slow tests at a head
 
-The graph's holds and the table's name the same tests ([holds and placements](../../../.github/ci-notes/ci-job-targets.md#holds-and-placements)):
+The tests tagged `slow`, then the tests the table measures above 600 s, the only ones that may
+carry the tag ([slow tests and placements](../../../.github/ci-notes/ci-job-targets.md#slow-tests-and-placements)):
 
     bazel query 'attr(tags, "\bslow\b", tests(//...))'
-    jq -r '.targets | to_entries[] | select(.value.slow == true) | .key' .github/ci/test-times.json
+    jq -r '.targets | to_entries[] | select(.value.uncached_seconds > 600) | .key' .github/ci/test-times.json
 
 ## What a test does not need
 

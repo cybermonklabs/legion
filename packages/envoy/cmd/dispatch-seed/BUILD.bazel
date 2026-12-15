@@ -66,6 +66,7 @@ go_test(
         "decision_step_tick_test.go",
         "expert_press_test.go",
         "keyword_fill_test.go",
+        "meaning_partitions_test.go",
         "refusal_test.go",
         "report_test.go",
         "seed_shapes_test.go",
@@ -87,6 +88,7 @@ go_test(
     tags = [
         "external",
         "native-envoy-go",
+        "requires-network",
     ],  # keep
     deps = [
         "//packages/envoy/internal/ciphertoken",

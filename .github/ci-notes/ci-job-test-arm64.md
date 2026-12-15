@@ -1,18 +1,19 @@
 # Notes for test-arm64 and the shared test-leg steps
 
-The 12 `test-arm64` legs run the untagged machine class selected by `targets`.
+The `test-arm64` legs, as many as the selection needs and at most 12 ([legs from the selection](ci-job-targets.md#legs-from-the-selection)), run the untagged machine class selected by `targets`.
 The x86_64 and browser jobs reuse the same step bodies through YAML anchors and `.github/scripts/ci-leg.sh`.
 Their class-specific preparation is documented in [test-x86_64](ci-job-test-x86_64.md) and [test-browser](ci-job-test-browser.md).
 
 ## Manifest validation and preparation
 
 `validate` checks `selection.json`, the leg's part and `base.txt` before running a test.
-A missing, malformed or incomplete manifest, wrong run or head, future attempt, absent leg or differing part fails by name.
+A missing, malformed or incomplete manifest, wrong run or head, future attempt, a leg number the manifest does not hold, or a differing part fails by name.
 An earlier attempt of the same run and head is allowed: GitHub's rerun-failed-jobs can rerun a leg without rerunning `targets`.
 A validated empty part runs no tests and passes; the result reader itself refuses an empty requested set.
 
-`prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services. Tests that need the shared smoke image load it from the producer's artifact.
-No step condition reads a part file; preparation decisions stay inside the script.
+`restores`, the first step after the selection's download, validates the manifest and writes step outputs of the leg's own job: `empty=true` for an empty part, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload; and `go-envoy-infra`, on which the 1.2 GB infra restore runs only for a part that holds a test of the infra module.
+`prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
+No step condition reads a part file; every other preparation decision stays inside the script.
 The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before tests can write them.
 All legs use setup-bazel's shared repository cache and S3 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
@@ -48,6 +49,11 @@ The script records Bazel's exit status and continues so evidence can be kept and
 
 `evidence`, under `always()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
 It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
+Each executed result of a Go test becomes test2json events under `ordinary/go-test-events/`, the same layout main's `bazel-test` action wrote for `.github/scripts/go_cpu_record.py`.
+Before Bazel starts, `ordinary` writes that directory's pre-execution ledger: `bazel/invocations.jsonl`, which names the one invocation `<job>-<leg>`, and in `bazel/<job>-<leg>/` the requested labels as `targets.txt` and an empty `executed.jsonl`, so a missing or cut BEP never reads as a run that held nothing.
+`evidence` adds a copy of the BEP as `bep.json`, each executed result's events file to `executed.jsonl`, and `go-targets.txt`, the Go results the BEP configured, executed or reused.
+A Go result is a `go_test`'s, or a wrapper's whose data holds its ci-inner `go_test`, as a Go `service_test`'s does; a shell `service_test` is not one.
+A leg that runs no `bazel test` writes no ledger, and the daily fresh run keeps its own under `fresh/go-test-events/`.
 The upload, also under `always()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`.
 A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact.
 If validation fails before a new leg directory exists, no new artifact is uploaded, but the failed job still fails ci-ok.

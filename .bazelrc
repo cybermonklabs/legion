@@ -12,6 +12,10 @@ build --symlink_prefix=/
 
 # The Bazel server's heap is capped at 1 GiB, the startup option the race units ran with.
 startup --host_jvm_args=-Xmx1g
+# A network read is an undeclared input to an action. Deny it by default under linux-sandbox and
+# darwin-sandbox (except localhost); processwrapper-sandbox cannot enforce network isolation.
+build --nosandbox_default_allow_network
+
 # A test whose go_test starts services (bazel/go/defs.bzl) runs under rules_itest's svcinit, which
 # by default sets TMPDIR to TEST_TMPDIR for the test and its servers. With this flag it leaves the
 # TMPDIR the test was given (rules_itest's //:allow_configuring_tmpdir, which cmd/svcinit reads).

@@ -18,5 +18,4 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":checker"],
-    tags = ["slow"],  # keep
 )

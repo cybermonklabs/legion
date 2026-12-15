@@ -584,7 +584,7 @@ go_tagged_test(
     ],
 )
 
-# The storm's race build is held off pull requests separately from the other race tests.
+# The storm in the race build, in a part of its own: natscallout_test skips it (-test.skip).
 # keep
 go_test_part(
     name = "natscallout_storm_race_test",
@@ -598,7 +598,6 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 
@@ -618,6 +617,5 @@ go_test_part(
         "native-envoy-go",
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )

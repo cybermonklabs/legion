@@ -62,11 +62,12 @@
 #      has none, its job id, as GitHub names it: named so as a plain word while it carries an
 #      `if:` (where the `if:` skips it, its check run, of that name, reads as a pass); named so by
 #      a `<condition> && '<check>' || '<other>'` expression whose condition is not its own `if:`
-#      word for word, or by a `<condition> && '<check>' || <second condition> && '<other>' ||
-#      '<last>'` one whose `if:` is not `(<condition>) || <second condition>` word for word
+#      word for word, or by a `<condition> && '<check>' || <second condition> && '<other>' || ...
+#      || <last condition> && '<other>' || '<last>'` one, of any number of conditioned arms, whose
+#      `if:` is not `(<condition>) || <second condition> || ... || <last condition>` word for word
 #      (GitHub evaluates the name only where the job runs); named by an expression that can yield
-#      the check's name in any other form (in an arm between the first and the last, or in the
-#      first of four arms or more), which this rule cannot read; and, in its
+#      the check's name in any other form (in an arm between the first and the last), which this
+#      rule cannot read; and, in its
 #      file, each job that waits for nothing whose `if:` is not that job's. A job is selected by
 #      the name it can carry, not by its condition's text, so no drift of a condition, a name or
 #      an `if:` takes it out of the rule; an expression that yields the check's name only where
@@ -489,23 +490,23 @@ def check_one_condition(path: Path, jobs: dict) -> None:
             continue
         arms = name_arms(name)
         required = {i for i, (_, named) in enumerate(arms or []) if named in REQUIRED_CHECKS}
-        if arms is None or required - {0, len(arms) - 1} or (0 in required and len(arms) > 3):
+        if arms is None or required - {0, len(arms) - 1}:
             problem(path, f"{path}: job '{job_id}' carries `name: {name}`, which can evaluate to "
                           f"{', '.join(sorted(yields))}, a check main's ruleset requires, in a form "
                           f"this rule does not read. Write it as `${{{{ <if> && '<check>' || "
                           f"'<another name>' }}}}`, with the job's `if:` as its condition, or as "
                           f"`${{{{ <condition> && '<check>' || <second condition> && '<another name>' "
-                          f"|| '<another name>' }}}}` with `if: (<condition>) || <second condition>`."
+                          f"|| ... || '<another name>' }}}}` with `if: (<condition>) || <second condition> || ...`."
                           + limits(path))
             continue
         if 0 not in required:
             continue  # it yields the check only where its conditions fail (the header's rule 9)
-        (wanted, check), second = arms[0], (arms[1] if len(arms) == 3 else None)
+        (wanted, check), others = arms[0], arms[1:-1]
         if check == CI_VERDICT:
             verdict_named = True
-        runs = wanted if second is None else f"({wanted}) || {second[0]}"
+        runs = " || ".join([f"({wanted})", *(condition for condition, _ in others)]) if others else wanted
         if runs != own:
-            named_else = "" if second is None else f", and {second[1]} where `{second[0]}` holds"
+            named_else = "".join(f", and {other} where `{condition}` holds" for condition, other in others)
             problem(path, f"{path}: job '{job_id}' is named {check}, a check main's ruleset "
                           f"requires, where `{wanted}` holds{named_else}, and runs where "
                           f"{f'`{own}` holds' if own else 'nothing skips it (it has no `if:`)'}. "

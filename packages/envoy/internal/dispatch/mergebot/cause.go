@@ -74,10 +74,9 @@ const (
 //     workspace. They must cover `bazel query 'deps(<the group's failed targets>)' --output=streamed_jsonproto`
 //     at the job's checkout: each source file of the main repository in the target's transitive closure, and
 //     the BUILD file of each rule of the main repository in it; each symlink those paths cross and
-//     the file each ends at, and each file under a directory among them; the group's run_under
-//     wrapper; and the files of the runner of every group (bazel-shards, the wrapper .bazelrc runs
-//     each test under, setup-bazel and the configurations file), since a change there changes how
-//     the target runs.
+//     the file each ends at, and each file under a directory among them; and the files of the
+//     runner of every group (a test leg's .github/scripts/ci-leg.sh and .github/actions/setup-bazel),
+//     since a change there changes how the target runs.
 type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`

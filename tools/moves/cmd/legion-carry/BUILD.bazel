@@ -60,7 +60,6 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],  # keep
     deps = [
         "//tools/moves/internal/check",
