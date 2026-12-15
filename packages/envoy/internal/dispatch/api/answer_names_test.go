@@ -101,12 +101,19 @@ func TestEveryWriteThatMovesAnAnswerNameAnnouncesIt(t *testing.T) {
 // TestTheAnswerHoldKeepsWhatItDecidedUntilAWriteMovesIt drives the fast path's memory against a
 // live listener. A session of SEEN alone is visible to sightOutsider, and the answer that names it
 // is decided once: the next answer reads nothing. Then the session takes a pair in HIDDEN, a real
-// write whose trigger notifies, and once this process has handled it the next answer reads the
-// name again and masks it.
+// write whose trigger notifies, and once this process has heard it the next answer reads the name
+// again and masks it.
 //
-// Control: make AnswerNames.changedName return before it records the name (its first statement):
-// nothing is dropped, and the line "once the pair in HIDDEN is announced" fails with the session
-// still named.
+// The wait for that notification reads the hub's own delivery (runningAnswerNames' heard), not the
+// memory's record of handling it: a memory that drops nothing still reaches the line below, which
+// is what that line is for.
+//
+// Controls, each a scratch change that fails the test:
+//   - make AnswerNames.changedName return before it records the name (its first statement):
+//     nothing is dropped, and "once the pair in HIDDEN is announced" fails with the session still
+//     named;
+//   - make it return after the known set and the viewer memory are updated, before the loop that
+//     drops each sight's decision: the same line fails the same way.
 func TestTheAnswerHoldKeepsWhatItDecidedUntilAWriteMovesIt(t *testing.T) {
 	t.Parallel()
 	const session = "ses_answer_names_fresh"
@@ -124,7 +131,7 @@ func TestTheAnswerHoldKeepsWhatItDecidedUntilAWriteMovesIt(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	names, stop := runningAnswerNames(t, database)
+	names, heard, stop := runningAnswerNamesHeard(t, database)
 	defer stop()
 	counter := &storetest.StatementCounter{}
 	held := &server{deps: Deps{Store: &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}, AnswerNames: names}}
@@ -150,23 +157,41 @@ func TestTheAnswerHoldKeepsWhatItDecidedUntilAWriteMovesIt(t *testing.T) {
 		t.Errorf("the second answer sent %d statements, want none: the name was decided already", read)
 	}
 
-	at := answerNamesSequence(names)
 	if _, err := database.Pool.Exec(t.Context(),
 		`insert into session_projects (session_id, project_key) values ($1, $2)`, session, sightHidden); err != nil {
 		t.Fatalf("place the session in HIDDEN: %v", err)
 	}
-	awaitAnswerName(t, names, "s:"+session, at)
+	heard(t, "s:"+session)
 	if after := answer("the answer after the pair"); strings.Contains(after, session) {
 		t.Errorf("once the pair in HIDDEN is announced the answer is %s, want no name of the session", after)
 	}
 }
 
 // runningAnswerNames is an AnswerNames registered on a hub of its own, running on database until
-// the test ends, and the stop that ends it. It returns once the hub's first LISTEN stands, so what
-// follows runs with the memory live.
+// the test ends, and the stop that ends it, for a test that waits on no notification of its own.
 func runningAnswerNames(t *testing.T, database *store.Store) (*AnswerNames, func()) {
 	t.Helper()
+	names, _, stop := runningAnswerNamesHeard(t, database)
+	return names, stop
+}
+
+// runningAnswerNamesHeard is runningAnswerNames with a wait for one notification of the
+// answer-names channel. It returns once the hub's first LISTEN stands, so what follows runs with
+// the memory live.
+//
+// The wait reads a handler of the test's own, registered on the same hub beside the memory's
+// (pglisten.Hub.Handle takes several handlers for one channel, each called in registration
+// order), so it says that the hub delivered the payload, whatever the memory then did with it.
+func runningAnswerNamesHeard(t *testing.T, database *store.Store) (*AnswerNames, func(*testing.T, string), func()) {
+	t.Helper()
 	hub := &pglisten.Hub{Owner: "answer names test", Dial: database.Pool.Listener}
+	var delivered sync.Mutex
+	payloads := map[string]int{}
+	hub.Handle(answerNamesChannel, func(payload string) {
+		delivered.Lock()
+		defer delivered.Unlock()
+		payloads[payload]++
+	})
 	names := ListenForAnswerNames(hub)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
@@ -183,34 +208,25 @@ func runningAnswerNames(t *testing.T, database *store.Store) (*AnswerNames, func
 		stop()
 		t.Fatal("the listener hub did not connect")
 	}
-	return names, stop
-}
-
-// answerNamesSequence is how many notifications names has handled, which a test reads before a
-// write and waits past after it.
-func answerNamesSequence(names *AnswerNames) uint64 {
-	names.mu.Lock()
-	defer names.mu.Unlock()
-	return names.sequence
-}
-
-// awaitAnswerName waits until names has handled the notification payload, or a drop of
-// everything, past the sequence at.
-func awaitAnswerName(t *testing.T, names *AnswerNames, payload string, at uint64) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		names.mu.Lock()
-		handled := names.changed[payload] > at || names.dropped > at
-		names.mu.Unlock()
-		if handled {
-			return
+	// heard waits until the hub has delivered payload, or a drop of everything, which every
+	// handler of the channel sees alike.
+	heard := func(t *testing.T, payload string) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			delivered.Lock()
+			arrived := payloads[payload] > 0 || payloads[""] > 0
+			delivered.Unlock()
+			if arrived {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the notification %q did not reach this process", payload)
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the notification %q did not reach this process's memory", payload)
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
+	return names, heard, stop
 }
 
 // resolvedViewer is login's viewer, as the sight gate resolves one.
