@@ -275,11 +275,13 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 //
 // The change position and the open P0 issues are the server's own reads, which every view's marks
 // share and no one viewer's sight may narrow. A view read under a viewer (deliveryLiveSpec.viewer)
-// has its kind's read hold what it reads to that viewer, and its encoded body then passes the
-// answer hold under that viewer (holdAnswer), as a route's JSON answer to the same caller passes
-// it (holdAnswers). A body the hold changed is encoded again from the held bytes and revised by
-// their encoding, a Legion board's issues entries too: the board's own revisions are of the values
-// it built, which the hold may have blanked.
+// runs its kind's read on a context that carries that viewer (viewerKey), as a route's handler runs
+// behind the sight gate (requestViewer), so each helper a route and the hub share holds what it
+// reads as it does for that route's caller; the kind's read holds the rest to that viewer itself.
+// Its encoded body then passes the answer hold under that viewer (holdAnswer), as a route's JSON
+// answer to the same caller passes it (holdAnswers). A body the hold changed is encoded again from
+// the held bytes and revised by their encoding, a Legion board's issues entries too: the board's
+// own revisions are of the values it built, which the hold may have blanked.
 func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLiveSpec, epoch int64) (deliveryViewRead, error) {
 	ctx, pool := g.readContext(), h.server.deps.Store.Pool
 	classes := spec.classes()
@@ -316,10 +318,14 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		}
 	}
 	now := h.clock.Now()
+	viewed := ctx
+	if spec.viewer != nil {
+		viewed = context.WithValue(ctx, viewerKey{}, *spec.viewer)
+	}
 	// The kind's read times its own compute (deliveryLiveClasses.read), and the rest of its call
 	// is its reads; the hub's lock and note between the position and the call time as neither.
 	started = time.Now()
-	body, err := classes.read(h, ctx, spec, now, &read)
+	body, err := classes.read(h, viewed, spec, now, &read)
 	read.times.read += time.Since(started) - read.times.compute
 	if err != nil {
 		return read, err

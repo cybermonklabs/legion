@@ -7,16 +7,19 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // newHubSightRig is the sight fixture (sightFixtureOn) on a server that serves GET /ws/live behind
-// a real listener, with HIDDEN's Legion daemon named while HIDDEN is public, so its board exists.
+// a real listener, with HIDDEN's and SEEN's Legion daemons named while HIDDEN is public, so each
+// project's board and issue state exist.
 func newHubSightRig(t *testing.T) (*sightFixture, *liveSocketRig) {
 	t.Helper()
 	rig := newBrokerTokenRigOn(t, testServerOptions{})
@@ -26,6 +29,7 @@ func newHubSightRig(t *testing.T) (*sightFixture, *liveSocketRig) {
 	sockets := &liveSocketRig{handler: rig.handler, database: rig.database, served: rig.served, host: host, url: "ws://" + host + "/ws/live"}
 	fixture := sightFixtureOn(t, rig, func(f *sightFixture) {
 		nameLegionDaemon(t, f.rig.handler, sightHidden, "http://legion-hidden.internal.example:13370")
+		nameLegionDaemon(t, f.rig.handler, sightSeen, "http://legion-seen.internal.example:13370")
 	})
 	return fixture, sockets
 }
@@ -84,14 +88,35 @@ func hubSightGET(t *testing.T, handler http.Handler, target, login string) []byt
 	return response.Body.Bytes()
 }
 
+// seedSeenIssueWaitingOnHidden records SEEN's issue as a read of SEEN's daemon would: waiting on a
+// person for HIDDEN's ask, and blocked in the admission block on HIDDEN's issue, since a daemon runs
+// issues of more than one project and names them alike.
+func seedSeenIssueWaitingOnHidden(t *testing.T, f *sightFixture) {
+	t.Helper()
+	at := time.Now().UTC().Add(-30 * time.Minute)
+	seedLegionObservation(t, f.rig.database, sightSeen, f.seen.issue, legion.FieldPhase, `"awaiting_person"`, at)
+	seedLegionObservation(t, f.rig.database, sightSeen, f.seen.issue, legion.FieldWaitingOn,
+		`{"kind":"ask","ask":`+strconv.Quote(f.hidden.ask)+`,"since":"2026-11-20T08:30:00Z"}`, at)
+	seedLegionObservation(t, f.rig.database, sightSeen, legion.AdmissionKey, legion.FieldAdmission,
+		`{"cap": 4, "active": [], "waiting": [], "blocked": [{"issue": `+strconv.Quote(f.seen.issue)+
+			`, "blockedBy": [`+strconv.Quote(f.hidden.issue)+`]}]}`, at)
+}
+
 // TestADeliveryViewHoldsItsSubscriberToWhatItSees: while HIDDEN is private, sightRestricted is
 // refused each delivery view whose GET route serves no restricted member, in that route's code and
 // words. sightOutsider's view of HIDDEN's Legion board is refused as the board's GET route refuses
 // it, and as a view of a project nobody holds is; its view of HIDDEN's issue's Legion state is
-// refused as a view of an issue nobody holds is; and its timeline of a pull request of HIDDEN's
-// issue is the timeline its GET route answers it, which names no HIDDEN issue: no frame on its
-// socket names HIDDEN at all. sightControl, on HIDDEN's list, is sent HIDDEN's board and issue, and
-// a timeline that names HIDDEN's issue, also the body its GET route answers it.
+// refused as a view of an issue nobody holds is; its timeline of a pull request of HIDDEN's issue
+// is the timeline its GET route answers it, which names no HIDDEN issue; and its view of SEEN's
+// issue's Legion state, which SEEN's daemon recorded blocked on HIDDEN's issue and waiting on
+// HIDDEN's ask, is the state its GET route answers it, which names neither: no frame on its socket
+// names HIDDEN at all. sightControl, on HIDDEN's list, is sent HIDDEN's board and issue, a timeline
+// that names HIDDEN's issue, and SEEN's issue's state naming HIDDEN's issue and ask, each body its
+// GET route answers it too.
+//
+// Controls, each a scratch change that fails the test: in deliveryHub.read, hand the kind's read
+// ctx rather than viewed, and the outsider's view of SEEN's issue's state names HIDDEN's issue;
+// make sighted return spec as it is, and the outsider's timeline names HIDDEN's issue.
 func TestADeliveryViewHoldsItsSubscriberToWhatItSees(t *testing.T) {
 	t.Parallel()
 	f, sockets := newHubSightRig(t)
@@ -100,6 +125,9 @@ func TestADeliveryViewHoldsItsSubscriberToWhatItSees(t *testing.T) {
 	now := time.Now().UTC()
 	upsertPR(t, f.rig.database, prNaming(1, now.Add(-3*time.Hour), f.hidden.issue))
 	window := timelineRange(now.Add(-48*time.Hour), now, "")
+	seedSeenIssueWaitingOnHidden(t, f)
+	seenIssue := DeliveryLiveView{Kind: legionIssueView, Issue: issueMember(f.seen.issue)}
+	seenIssueGET := "/api/v1/issues/" + f.seen.issue + "/legion"
 
 	restricted := sockets.dialBuild(t, "dev", asUser(sightRestricted))
 	for _, view := range []DeliveryLiveView{window, measuresRange(now.Add(-48*time.Hour), now, ""), livePipelineView(nil)} {
@@ -147,6 +175,12 @@ func TestADeliveryViewHoldsItsSubscriberToWhatItSees(t *testing.T) {
 				sightOutsider, hidden.Code, hidden.Message, boardRefusal.Code, boardRefusal.Error)
 		}
 	}
+	outsider.send(t, deliverySubscribe("seen issue", seenIssue))
+	held := hubSightSnapshot(t, outsider, "seen issue", sightHidden)
+	if strings.Contains(string(held.Body), f.hidden.ask) {
+		t.Errorf("%s's Legion state of %s names HIDDEN's ask %s: %s", sightOutsider, f.seen.issue, f.hidden.ask, held.Body)
+	}
+	requireSameBody(t, sightOutsider+"'s Legion state of "+f.seen.issue, held.Body, hubSightGET(t, handler, seenIssueGET, sightOutsider))
 
 	control := sockets.dialBuild(t, "dev", asUser(sightControl))
 	control.send(t, deliverySubscribe("t", window))
@@ -164,4 +198,12 @@ func TestADeliveryViewHoldsItsSubscriberToWhatItSees(t *testing.T) {
 	if issue := hubSightSnapshot(t, control, "issue", ""); !strings.Contains(string(issue.Body), f.hidden.issue) {
 		t.Errorf("%s's Legion state of %s names another issue: %s", sightControl, f.hidden.issue, issue.Body)
 	}
+	control.send(t, deliverySubscribe("seen issue", seenIssue))
+	whole := hubSightSnapshot(t, control, "seen issue", "")
+	for _, named := range []string{f.hidden.issue, f.hidden.ask} {
+		if !strings.Contains(string(whole.Body), named) {
+			t.Errorf("%s's Legion state of %s names no %s: %s", sightControl, f.seen.issue, named, whole.Body)
+		}
+	}
+	requireSameBody(t, sightControl+"'s Legion state of "+f.seen.issue, whole.Body, hubSightGET(t, handler, seenIssueGET, sightControl))
 }
