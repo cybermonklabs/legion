@@ -31,7 +31,7 @@ export const CLOSED_ISSUE_DELETE_REFUSAL =
   "This issue is closed. Reopen it to delete this document.";
 
 /** What the delete's dialog says of a removal: it is for good, and promises no restore. */
-export const REMOVAL_IS_PERMANENT =
+const REMOVAL_IS_PERMANENT =
   "Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back.";
 
 /** What the Artifacts tab says when its list read failed, and what a delete's row says before
