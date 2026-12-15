@@ -254,6 +254,8 @@ and the few harnesses a Bazel run still runs as steps of their own (DIRECT_HARNE
 have a successful conclusion under their step's name and no failure in the job's log, even if
 every case from the base still passes. A base run may be from before the Bazel cutover, whose
 jobs' logs hold every verdict: kept reads those there, so a comparison across the cutover holds.
+For `.github/scripts/ci-bazel-jobs.test.sh`, the head run's cases are combined across lint and
+lint-fast, where the inventory cases run separately; either job's failure still fails the check.
 Invocation and test names match across runs despite generated filenames, UUIDs, a test name's
 reference to its own run's commit, and a loopback port (`127.0.0.1:<port>`) in a test's name; a
 changed shell harness case's words match despite a `mktemp` path (`/tmp/tmp.<10 characters>`).
