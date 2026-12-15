@@ -6,9 +6,10 @@
  * editor`'s `pending-edits.ts`) under each document's artifact id, which a removal frees the name
  * of, so this view is keyed by that id. Only the person's Discard removes one.
  *
- * Each row shows to the login that typed it. A row with no login, which a tab of v36.7.0 writes,
- * shows to whoever is signed in, once that person's read of its document succeeds or answers
- * `410`, or where the read says the document is gone, since no access can be checked for it then.
+ * Each row shows to the login that typed it, whatever its document's read answers. A row with no
+ * login, which a tab of v36.7.0 writes, shows to whoever is signed in, once that person's read of
+ * its document succeeds or answers `410`, or where the read says the document is gone, since no
+ * access can be checked for it then; a read that was refused or failed shows it to no one.
  */
 
 import type { KeptRow, PendingKey } from "@legion/proof-editor/pending-store";
@@ -19,7 +20,7 @@ import { addressPath, copyAddress } from "../../lib/page-address";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 
 /** What the signed-in person's by-id text read of a kept row's document answered. A read that
- *  failed any other way, or was refused, says nothing the view may show rows by (`unknown`). */
+ *  failed any other way, or was refused, says nothing of the document (`unknown`). */
 export type DocumentAnswer =
   | { readonly kind: "removed" }
   | { readonly kind: "deleted" }
@@ -27,7 +28,13 @@ export type DocumentAnswer =
   | { readonly kind: "unknown" };
 
 /** Why the page keeps a row it cannot send, each with the heading the panel draws over its rows. */
-export type KeptReason = "removed" | "deleted" | "before-delete" | "parked" | "read-only";
+export type KeptReason =
+  | "removed"
+  | "deleted"
+  | "before-delete"
+  | "parked"
+  | "read-only"
+  | "unread";
 
 export const KEPT_HEADINGS: Readonly<Record<KeptReason, string>> = {
   removed: "This document was removed",
@@ -36,6 +43,7 @@ export const KEPT_HEADINGS: Readonly<Record<KeptReason, string>> = {
   parked: "Saved edits that no longer fit this document",
   "read-only":
     "Saved edits waiting while this document is read-only. Some may already be stored in Dispatch.",
+  unread: "Saved edits of a document this page could not read",
 };
 
 /** The line the Inbox and a document's page show while the page keeps rows it cannot send. */
@@ -90,15 +98,21 @@ export async function readDocumentAnswer(artifactId: string): Promise<DocumentAn
  * The rows of one document the page keeps and cannot send, grouped by why, in the order the panel
  * draws the groups: every row of a removed or a deleted document; and of a live one, the rows
  * stamped below its count of deletes, the rows that park and, where `waitingReadOnly`, every other
- * row, which waits only because the document is read-only. A document the read said nothing of
- * shows none.
+ * row, which waits only because the document is read-only. Where the read said nothing of the
+ * document - it was refused, or failed - only the rows that name a login show: `rows` holds no
+ * other login's, so each is the signed-in person's own typing. A row that names no login waits for
+ * a read that succeeds or answers `410`.
  */
 export function keptGroups(
   rows: readonly KeptRow[],
   answer: DocumentAnswer,
   waitingReadOnly: boolean
 ): { reason: KeptReason; rows: KeptRow[] }[] {
-  if (answer.kind === "unknown" || rows.length === 0) {
+  if (answer.kind === "unknown") {
+    const own = rows.filter((row) => row.login !== undefined);
+    return own.length === 0 ? [] : [{ reason: "unread", rows: own }];
+  }
+  if (rows.length === 0) {
     return [];
   }
   if (answer.kind !== "live") {
