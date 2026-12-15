@@ -31,6 +31,13 @@ type r4NativeAttemptSet struct {
 
 func r4NativeCaptureAttemptSet(t *testing.T, s *identifierRoleStack, commentID, messageID string, start time.Time, sendsBefore int64) r4NativeAttemptSet {
 	t.Helper()
+	return r4NativeCaptureAttemptSetPast(t, s, commentID, messageID, start, sendsBefore, 0)
+}
+
+// r4NativeCaptureAttemptSetPast is r4NativeCaptureAttemptSet with only the receipts past event
+// after, where a case staged its attempt on a receipt the staged write left behind.
+func r4NativeCaptureAttemptSetPast(t *testing.T, s *identifierRoleStack, commentID, messageID string, start time.Time, sendsBefore, after int64) r4NativeAttemptSet {
+	t.Helper()
 	out := r4NativeAttemptSet{obs: r4Observation{
 		Role: s.Role, Tables: map[string][]r4TableRow{},
 		Probes: map[string]int64{"listener_sends": s.Probes.ListenerProxy.sendRequests.Load() - sendsBefore},
@@ -58,7 +65,7 @@ func r4NativeCaptureAttemptSet(t *testing.T, s *identifierRoleStack, commentID, 
 		}
 		out.obs.Tables[entry.table] = rows
 		receipts := captureR4TableRows(t, s.Pool, "events", []string{"id"}, []string{"id", "type", "created_at", "payload"},
-			"type = $1 AND payload->>$2 = $3", entry.receiptType, entry.idColumn, entry.id)
+			"type = $1 AND payload->>$2 = $3 AND id > $4", entry.receiptType, entry.idColumn, entry.id, after)
 		for i := range receipts {
 			receipts[i].Key = fmt.Sprintf("receipt=%d", i+1)
 		}

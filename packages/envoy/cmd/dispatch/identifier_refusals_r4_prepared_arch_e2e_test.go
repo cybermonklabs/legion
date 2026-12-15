@@ -154,7 +154,8 @@ func (g *r4PreparedArchGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			entries := make([]map[string]any, 0, len(state.files))
-			for name, content := range state.files {
+			for _, name := range slices.Sorted(maps.Keys(state.files)) {
+				content := state.files[name]
 				sum := sha256.Sum256(content)
 				entries = append(entries, map[string]any{
 					"path": name, "mode": "100644", "type": "blob",
@@ -1203,6 +1204,7 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: ids}
 			wToB.AnswerConfigs[answer] = identifierComparisonConfig{CompatRules: []identifierCompatibilityRule{wb1FreshObjectWriteRecipients(want)}}
 		}
+		r4WindowInterestReads(&wToB, *wObs)
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted, TablePermissions: r4PreparedArchTitleDigestPermissions(baseline, hObs)}
 	if err := r4PreparedArchTitleDeclare(&bToH, baseline, hObs); err != nil {

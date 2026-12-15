@@ -285,7 +285,12 @@ func (g *r4PreparedCIGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func r4PreparedPublishCIWebhook(t *testing.T, js natsgo.JetStreamContext, runID int64, seq int) {
+// r4PreparedCIWebhookID is the envelope id of the webhook a drive publishes for its index-th run.
+func r4PreparedCIWebhookID(runID int64, drive, index int) string {
+	return fmt.Sprintf("r4p-ci-wh-%d-%d", runID, drive*100+index)
+}
+
+func r4PreparedPublishCIWebhook(t *testing.T, js natsgo.JetStreamContext, runID int64, id string) {
 	t.Helper()
 	payload, err := json.Marshal(map[string]string{
 		"kind": "workflow", "action": "completed", "repo": r4PreparedCIFull,
@@ -296,11 +301,10 @@ func r4PreparedPublishCIWebhook(t *testing.T, js natsgo.JetStreamContext, runID 
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := fmt.Sprintf("r4p-ci-wh-%d-%d", runID, seq)
 	topic := contracts.GithubWorkflowSubject(r4PreparedCIOwner, r4PreparedCIRepo, "ci-results_yaml", "completed")
 	env := contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: id, Topic: topic,
-		DedupeKey: id, IssuedAt: time.Now().Unix(), Payload: string(payload), TraceID: id,
+		DedupeKey: id, IssuedAt: time.Now().UnixMilli(), Payload: string(payload), TraceID: id,
 	}
 	data, err := json.Marshal(env)
 	if err != nil {
@@ -510,7 +514,7 @@ func r4PreparedCIDriveRuns(t *testing.T, s *r4PreparedStack, js natsgo.JetStream
 	}
 	var delivered, redelivered int64
 	for index, spec := range specs {
-		r4PreparedPublishCIWebhook(t, js, spec.runID, seq*100+index)
+		r4PreparedPublishCIWebhook(t, js, spec.runID, r4PreparedCIWebhookID(spec.runID, seq, index))
 		delivered, redelivered = r4PreparedAwaitIntakeSettled(t, js)
 		r4PreparedAwaitCIRow(t, s, spec.runID)
 	}
@@ -666,7 +670,18 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 	r4PreparedObserveCIReads(hObs, "", gh, specs, before)
 	r4PreparedRequireNoCIReads(t, roles.Head.Name, gh, specs, before)
 	r4PreparedObserveSources(t, hObs, head)
-	r4PreparedCompare(t, "ci-refusal/"+entry+"/historical-row", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+	bToH := r4ComparisonConfig{}
+	if entry == "webhook" {
+		// H publishes into B's stream, whose message-id dedupe would drop an envelope that repeats
+		// the id of B's repeat, so each side's drive names its envelopes apart.
+		bToH.IDBinder = newIdentifierIDBinder()
+		for index, spec := range specs {
+			if err := bToH.IDBinder.BindPair(r4PreparedCIWebhookID(spec.runID, 2, index), r4PreparedCIWebhookID(spec.runID, 3, index), "harness CI webhook envelope"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	r4PreparedCompare(t, "ci-refusal/"+entry+"/historical-row", wObs, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 }
 
 func r4PreparedCIEnv(t *testing.T, entry string) map[string]string {

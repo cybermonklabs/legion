@@ -117,7 +117,9 @@ func r4NativeExactStringPerm(ruleID, path string, transform func(bVal string) (s
 // r4OutputsCompareAttemptSetsLogged is r4NativeCompareAttemptSets with each side's request logs
 // compared beside its attempt rows, their generated IDs bound through the attempt comparison's
 // binder, and the logs' controls run on the pair the head is compared with: B and H, or in
-// production mode, which runs no B (b nil), W and the head.
+// production mode, which runs no B (b nil), W and the head. W's role stack numbers its events
+// apart from the other build's, so a comparison of W first binds each window's events rows by the
+// item they name (r4BindWindowEvents).
 func r4OutputsCompareAttemptSetsLogged(t *testing.T, caseID string, w, b *r4NativeAttemptSet, hd r4NativeAttemptSet, wLogs, bLogs, hLogs r4OutputsSideLogs, ruleID, slot string, kind r4TransformKind) {
 	t.Helper()
 	if b == nil {
@@ -128,6 +130,7 @@ func r4OutputsCompareAttemptSetsLogged(t *testing.T, caseID string, w, b *r4Nati
 			wObs = &o
 			wh = r4NativeAttemptComparison(t, *w, hd, ruleID, slot, kind)
 			r4OutputsSideConfig(t, &wh, wLogs, hLogs, true)
+			r4BindWindowEvents(wh.IDBinder, w.obs, hd.obs)
 			r4WindowInterestReads(&wInterests, w.obs)
 		}
 		r4NativeAssertCompareTriple(t, caseID, wObs, nil, r4OutputsWithLogs(hd.obs, hLogs), wInterests, wh)
@@ -146,6 +149,7 @@ func r4OutputsCompareAttemptSetsLogged(t *testing.T, caseID string, w, b *r4Nati
 		wb = r4NativeAttemptComparison(t, *w, *b, "", "", "")
 		r4WindowInterestReads(&wb, w.obs)
 		r4OutputsSideConfig(t, &wb, wLogs, bLogs, false)
+		r4BindWindowEvents(wb.IDBinder, w.obs, b.obs)
 	}
 	bObs := r4OutputsWithLogs(b.obs, bLogs)
 	r4NativeAssertCompareTriple(t, caseID, wObs, &bObs, r4OutputsWithLogs(hd.obs, hLogs), wb, bh)
@@ -2259,20 +2263,23 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		answeredNative   r4NativeLogs
 	}
 
-	readAttemptReceipt := func(t *testing.T, s *identifierRoleStack, msgID string, attempt int) receiptPayload {
+	// readAttemptReceipt is the first message.delivery receipt of msgID's attempt past event after,
+	// and its event id.
+	readAttemptReceipt := func(t *testing.T, s *identifierRoleStack, msgID string, attempt int, after int64) (receiptPayload, int64) {
 		t.Helper()
 		var raw []byte
+		var id int64
 		r4NativeWaitUntil(t, 10*time.Second, s.Role+" message.delivery receipt for "+msgID, func() bool {
 			err := s.Pool.QueryRow(context.Background(),
-				`SELECT payload::text FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 AND (payload->>'attempt')::int = $2 ORDER BY id ASC LIMIT 1`,
-				msgID, attempt).Scan(&raw)
+				`SELECT id, payload::text FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 AND (payload->>'attempt')::int = $2 AND id > $3 ORDER BY id ASC LIMIT 1`,
+				msgID, attempt, after).Scan(&id, &raw)
 			return err == nil && len(raw) > 0
 		})
 		var p receiptPayload
 		if err := json.Unmarshal(raw, &p); err != nil {
 			t.Fatalf("%s decode receipt payload: %v", s.Role, err)
 		}
-		return p
+		return p, id
 	}
 
 	probe := func(t *testing.T, s *identifierRoleStack, issueKey string, tc receiptCase) receiptObs {
@@ -2306,7 +2313,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		_ = json.Unmarshal(okAns.body, &okOut)
 		sides[0].logs["create"] = okLog
 		sides[0].id("messages.id", okOut.ID)
-		normal := readAttemptReceipt(t, s, okOut.ID, 1)
+		normal, _ := readAttemptReceipt(t, s, okOut.ID, 1, 0)
 		normalAttempts := r4NativeCaptureAttemptSet(t, s, "", okOut.ID, normalStart, normalSends)
 		r4ObserveWindow(&normalAttempts.obs, "create", okObs.RequestEffects)
 
@@ -2326,7 +2333,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		_ = json.Unmarshal(failAns.body, &failOut)
 		sides[1].logs["create"] = failLog
 		sides[1].id("messages.id", failOut.ID)
-		immFail := readAttemptReceipt(t, s, failOut.ID, 1)
+		immFail, _ := readAttemptReceipt(t, s, failOut.ID, 1, 0)
 		immFailAttempts := r4NativeCaptureAttemptSet(t, s, "", failOut.ID, failStart, failSends)
 		r4ObserveWindow(&immFailAttempts.obs, "create", failObs.RequestEffects)
 
@@ -2345,17 +2352,15 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		_ = json.Unmarshal(strandAns.body, &strandOut)
 		sides[2].logs["create"] = strandLog
 		sides[2].id("messages.id", strandOut.ID)
+		// The first send's receipt stays, since deleting an event behind the keyword fill's cursor
+		// makes the fill start its pass over; the retry's receipts are read and captured past it.
+		_, firstReceipt := readAttemptReceipt(t, s, strandOut.ID, 1, 0)
 		if _, err := s.Pool.Exec(context.Background(), `
 			UPDATE message_deliveries
 			SET state = 'pending', delivery = 'btw', error = NULL, envelope_id = NULL, claimed_at = now() - interval '5 minutes'
 			WHERE message_id = $1 AND attempt = 1
 		`, strandOut.ID); err != nil {
 			t.Fatalf("%s stage stranded attempt: %v", s.Role, err)
-		}
-		if _, err := s.Pool.Exec(context.Background(), `
-			DELETE FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1
-		`, strandOut.ID); err != nil {
-			t.Fatalf("%s clear old delivery receipt: %v", s.Role, err)
 		}
 		strandStart := time.Now().UTC()
 		strandSends := s.Probes.ListenerProxy.sendRequests.Load()
@@ -2368,8 +2373,8 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 			t.Fatalf("%s %s retry stranded message status=%d", s.Role, tc.name, retryAns.status)
 		}
 		sides[2].logs["retry"] = retryLog
-		stranded := readAttemptReceipt(t, s, strandOut.ID, 1)
-		strandedAttempts := r4NativeCaptureAttemptSet(t, s, "", strandOut.ID, strandStart, strandSends)
+		stranded, _ := readAttemptReceipt(t, s, strandOut.ID, 1, firstReceipt)
+		strandedAttempts := r4NativeCaptureAttemptSetPast(t, s, "", strandOut.ID, strandStart, strandSends, firstReceipt)
 		r4ObserveWindow(&strandedAttempts.obs, "create", strandObs.RequestEffects)
 		r4ObserveWindow(&strandedAttempts.obs, "retry", retryObs.RequestEffects)
 
@@ -2479,8 +2484,9 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", msgID, start, sendsBefore)
 		r4ObserveWindow(&attempts.obs, "create", msgEffects)
 		r4ObserveWindow(&attempts.obs, "reply", repObs.RequestEffects)
+		payload, _ := readAttemptReceipt(t, eph.Stack, msgID, 1, 0)
 		return answeredObs{
-			payload: readAttemptReceipt(t, eph.Stack, msgID, 1), attempts: attempts,
+			payload: payload, attempts: attempts,
 			logs: side, native: mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sid)),
 		}
 	}

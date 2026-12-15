@@ -497,6 +497,10 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 			}
 		}
 	}
+	if writer.Name != roles.Head.Name {
+		// B stored the roster row the head's reader serves and then refreshes.
+		permitted = r4PreparedWithoutStoredImages(permitted, "route_roster")
+	}
 	// Each listener names its rows with the machine id its stack configured from the writer's role
 	// (startNativeListenerProcess), so the programs' machine ids are known before any answer.
 	machineOf := func(writerRole string) string {
@@ -629,10 +633,11 @@ func (r *r4PreparedRosterRun) tagStates(s *r4PreparedStack) {
 // r4PreparedRosterPrepares reports whether a location is a copy P15 prepares: a roster the
 // program fetched from the listener itself. A row that B wrote and its copies (steps named
 // stored...), the native admissions and the transient subscriber list, which reads the listener
-// directly, stay exact.
+// directly, stay exact. A row a window changed goes by the answer whose window it is, a row the
+// case read by its table.
 func r4PreparedRosterPrepares(location r4Location) bool {
 	name := location.Answer
-	if location.Kind == r4LocTableColumn {
+	if name == "" {
 		name = location.Table
 	}
 	return name != "admission" && !strings.HasPrefix(name, "stored") && !strings.HasPrefix(name, "subscribers")
