@@ -532,6 +532,37 @@ func TestTheMergeRankNamesTheNewestMergeInTheIssueAndInEachRepository(t *testing
 	}
 }
 
+// The rank of merged pull requests with the same number and merge time uses their repository.
+func TestMergeRankBreaksTiesByRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 318)
+	merged := mergeTestTime(t, "2026-03-01T10:00:00Z")
+	for _, row := range []PullRequestHead{
+		{Repo: "acme/z", Number: 70, HeadSHA: headOfFive},
+		{Repo: "acme/a", Number: 70, HeadSHA: headOfTen},
+		{Repo: "acme/other", Number: 71, HeadSHA: headOfSix},
+	} {
+		row.HeadRef, row.BaseRef, row.State = "part", "main", "merged"
+		row.IssueKey, row.AttributionSource, row.AttributionComplete = &issue, "branch", true
+		row.EventAt, row.MergedAt = &merged, &merged
+		if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranks := make(map[string]int)
+	for _, head := range heads {
+		ranks[head.Repo] = head.MergeRank
+	}
+	if len(heads) != 3 || ranks["acme/other"] != 1 || ranks["acme/a"] != 2 || ranks["acme/z"] != 3 {
+		t.Fatalf("merge ranks = %v; want acme/other=1, acme/a=2, acme/z=3", ranks)
+	}
+}
+
 // One merged pull request is read by its repository, compared without case, and its number, with
 // what MergeOfIssue reads of each: the read a results read makes of a row it has just refreshed,
 // to learn the merge commit and the time the refresh stored. An open pull request, a number with

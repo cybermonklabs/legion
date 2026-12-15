@@ -47,12 +47,11 @@ func (pull MergedPullRequest) MergeTime() MergeTime {
 // mergedColumns are the columns every read of merged rows here takes, in readMerged's order.
 const mergedColumns = `repo, number, base_ref, head_sha, merge_commit_sha, merged_at, attribution_rule`
 
-// newestMergeFirst is the order of every list of merged rows here: the latest merge first, a row
-// whose time no write has carried after every row whose time one has, and the higher number
-// first where two share a time, so a list does not turn on the order the planner returned rows
-// in. It is not event_at, the newest event's updated_at, which an edit of a pull request that
-// merged earlier moves past a later merge.
-const newestMergeFirst = `merged_at desc nulls last, number desc`
+// newestMergeFirst orders merged rows by merge time, latest first, with missing times last.
+// A higher pull request number breaks a time tie, then the repository breaks a number tie,
+// so the result does not depend on the planner's row order. It is not event_at, the newest
+// event's updated_at, which an edit of a pull request that merged earlier moves past a later merge.
+const newestMergeFirst = `merged_at desc nulls last, number desc, repo`
 
 // readMerged runs query, which selects mergedColumns, and reads its rows; what names them in an
 // error.
