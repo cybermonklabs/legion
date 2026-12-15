@@ -10627,13 +10627,22 @@ export interface WaitRecord {
     kept: boolean;
   } | null;
   /**
-   * A parked mention's witness that its probe's own send parked (parkedState): how many other
-   * pending attempts setup settled first, the copy rule's calls before the probe's comment and when
-   * they had risen by three with no other pending attempt, on the database's clock, and the other
-   * pending attempts at the hold. A reach before witness_us may be the probe's first send.
+   * A parked mention's witness that its probe's own send parked (parkedState). The stopped
+   * auxiliary server's backends (cohort, AUX_APPLICATION) were waited for until none remained,
+   * those past the drain's bound terminated (terminated), so none could finish a copy-rule read
+   * after the baseline; drained is false where some still stood at the end, and drain_ms is how
+   * long the drain took. The settle's one statement took settle_ms and failed the pending
+   * attempts listed. Then the copy rule's calls before the probe's comment and when they had risen
+   * by three with no other pending attempt, on the database's clock, and the other pending
+   * attempts at the hold. A reach before witness_us may be the probe's first send.
    */
   parked?: {
-    settled: number;
+    cohort: number[];
+    terminated: number[];
+    drained: boolean;
+    drain_ms: number;
+    settled: { comment_id: string; target: string; attempt: number }[];
+    settle_ms: number;
     calls_before: number;
     calls_at_witness: number;
     witness_us: number;
@@ -12350,8 +12359,9 @@ function reachSighting(record: WaitRecord): Waiter | undefined {
 /**
  * parkedProblems is why a parked-lane site's drive (setup parked-mention or owed-keyed-mention)
  * cannot tell its writer from its probe's own first send: it recorded no witness that the probe's
- * send parked (WaitRecord.parked), another pending attempt stood at the hold, or its intended
- * writer was first seen before that witness, on the database's clock.
+ * send parked (WaitRecord.parked), the stopped auxiliary server's backends did not all end before
+ * the witness's baseline, another pending attempt stood at the hold, or its intended writer was
+ * first seen before that witness, on the database's clock.
  */
 function parkedProblems(record: WaitRecord): string[] {
   const parked = record.parked;
@@ -12360,6 +12370,10 @@ function parkedProblems(record: WaitRecord): string[] {
       "its drive recorded no witness that its probe's send parked, so its reach may be that send's first try",
     ];
   const problems: string[] = [];
+  if (!parked.drained)
+    problems.push(
+      `the stopped auxiliary server's backends did not all end within ${parked.drain_ms} ms, though ${parked.terminated.length} were terminated, so a copy-rule read of theirs may count among the probe's`
+    );
   if (parked.others_at_hold !== 0)
     problems.push(
       parked.others_at_hold === null
@@ -13520,24 +13534,41 @@ export async function setupSite(
           );
       });
       // The auxiliary server the drive booted holds the publisher hold; it stops, giving the
-      // hold back, and boots again standing by behind the recipe's. While it is down, every
-      // pending mention attempt left by an earlier site is settled as a failed send settles it,
-      // so the server boots with no lane but the probe's to read the copy rule for (parkedState).
+      // hold back, and boots again standing by behind the recipe's. While it is down, its
+      // backends are waited for until none remains (drainRetired), so none ends a copy-rule read
+      // after the baseline, and every pending mention attempt left by an earlier site is settled
+      // as a failed send settles it, so the server boots with no lane but the probe's to read
+      // the copy rule for (parkedState).
+      const cohort = await auxBackends(phase.watch);
+      let drain: Awaited<ReturnType<typeof drainRetired>> = {
+        drained: false,
+        terminated: [],
+        drain_ms: 0,
+      };
       let publisher = "";
-      let settled = 0;
+      let settled: { comment_id: string; target: string; attempt: number }[] = [];
+      let settleMs = 0;
       const aux = await restartAuxServer(phase, async () => {
+        drain = await drainRetired(
+          () => auxBackends(phase.watch),
+          async (pids) => {
+            for (const pid of pids) await phase.stage`select pg_terminate_backend(${pid}::int)`;
+          },
+          { drain_ms: AUX_DRAIN_MS, terminate_ms: AUX_TERMINATE_MS, poll_ms: phase.plan.poll_ms }
+        );
         publisher = await holdOutboxPublisher(phase.stage, phase.plan, record, resources.cleanups);
-        const left: unknown[] = await phase.stage`
+        const settleStarted = performance.now();
+        settled = await phase.stage`
           update comment_deliveries set state = 'failed', claimed_at = null,
             error = 'short-transactions: settled before a parked mention probe'
           where state = 'pending'
-          returning comment_id`;
-        settled = left.length;
+          returning comment_id::text, target, attempt`;
+        settleMs = Math.round(performance.now() - settleStarted);
       });
       record.setup.push({
         name,
         status: 200,
-        detail: `the recipe holds the outbox's publisher hold as ${publisher}, settled ${settled} pending mention attempts left by earlier sites, and the auxiliary server booted with NATS behind it`,
+        detail: `the stopped auxiliary server's ${cohort.length} backends ${drain.drained ? "ended" : "did not all end"} in ${drain.drain_ms} ms (${drain.terminated.length} terminated); the recipe holds the outbox's publisher hold as ${publisher}, settled ${settled.length} pending mention attempts left by earlier sites in ${settleMs} ms, and the auxiliary server booted with NATS behind it`,
       });
       const earlier = await send(
         name,
@@ -13631,7 +13662,12 @@ export async function setupSite(
       if (tripped) throw new Error("the mention's send reached the listener, so it did not park");
       // A writer of the probe's attempt seen before its send parked may be that send itself.
       record.parked = {
+        cohort,
+        terminated: drain.terminated,
+        drained: drain.drained,
+        drain_ms: drain.drain_ms,
         settled,
+        settle_ms: settleMs,
         calls_before: before.calls,
         calls_at_witness: witness.calls,
         witness_us: witness.t_us,
@@ -16943,6 +16979,20 @@ interface AuxServer {
 const STAND_IN_DEPLOYMENT = "short-transactions-stand-in";
 
 /**
+ * The application_name of the auxiliary server's pool backends (PGAPPNAME, which both builds' pool
+ * takes, as the maintenance boot's does), so a parked lane can wait for a stopped one's to end.
+ */
+export const AUX_APPLICATION = "short-transactions-aux";
+
+/**
+ * How long a parked lane waits for a stopped auxiliary server's backends to end before it
+ * terminates those left, and then for those to go (drainRetired). An idle backend ends as soon as
+ * its client's socket closes; one in a statement ends once that statement does.
+ */
+const AUX_DRAIN_MS = 10_000;
+const AUX_TERMINATE_MS = 5_000;
+
+/**
  * auxServer is the phase's auxiliary server, booted the first time a site asks for it, and again
  * after a site ended it (the undeliverable mention's), or when a site asks for other roots of The
  * Spec (specRoots, DISPATCH_SPEC_ROOTS) than it serves. It throws, naming why, where its boot did
@@ -16973,6 +17023,7 @@ async function auxServer(phase: Phase, nats?: boolean, specRoots?: string): Prom
         : { ENVOY_ACCOUNT_TOKEN_FILE: phase.listenerIdentity }),
       ...(nats === true ? { BASELINE_NATS_URL: phase.natsUrl ?? "" } : {}),
       DISPATCH_TEST_HOOKS: "1",
+      PGAPPNAME: AUX_APPLICATION,
       DISPATCH_TEST_MODEL_URL: phase.model.url,
       DISPATCH_REWRITE_DEFINE_MODEL_KIND: "anthropic",
       DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT: STAND_IN_DEPLOYMENT,
@@ -17178,6 +17229,48 @@ async function parkedOthers(watch: SQL, c: SiteContext): Promise<number> {
     where state = 'pending'
       and not (comment_id::text = ${c.o.queuedComment ?? ""} and target = ${`session:${listenerSession(c)}`})`;
   return rows[0]?.others ?? 0;
+}
+
+/**
+ * drainRetired waits until no backend of a stopped server remains (live answers those still
+ * standing): a backend notices its client gone only at its next socket call, so one can still end
+ * a statement, and pg_stat_statements count its call, after its process has exited. Those still
+ * standing after drain_ms are terminated (pg_terminate_backend), and waited for terminate_ms more.
+ * It answers whether none remained, which it terminated, and how long it took.
+ */
+export async function drainRetired(
+  live: () => Promise<number[]>,
+  terminate: (pids: number[]) => Promise<void>,
+  limits: { drain_ms: number; terminate_ms: number; poll_ms: number }
+): Promise<{ drained: boolean; terminated: number[]; drain_ms: number }> {
+  const started = performance.now();
+  const until = async (by: number): Promise<number[]> => {
+    for (;;) {
+      const standing = await live();
+      if (standing.length === 0 || performance.now() >= by) return standing;
+      await Bun.sleep(limits.poll_ms);
+    }
+  };
+  let standing = await until(started + limits.drain_ms);
+  const terminated = [...standing];
+  if (standing.length > 0) {
+    await terminate(standing);
+    standing = await until(performance.now() + limits.terminate_ms);
+  }
+  return {
+    drained: standing.length === 0,
+    terminated,
+    drain_ms: Math.round(performance.now() - started),
+  };
+}
+
+/** auxBackends is the run's database's backends of the auxiliary server's pool (AUX_APPLICATION). */
+async function auxBackends(watch: SQL): Promise<number[]> {
+  const rows: { pid: number }[] = await watch`
+    select pid from pg_stat_activity
+    where datname = current_database() and application_name = ${AUX_APPLICATION}
+    order by pid`;
+  return rows.map((row) => row.pid);
 }
 
 /** Cleanup errors fail this site without discarding its record or skipping later sites. */

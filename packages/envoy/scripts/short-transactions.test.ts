@@ -54,6 +54,7 @@ import {
   contentionVerdict,
   DECISIONS_STEP_HELD,
   type DrainPoll,
+  drainRetired,
   drainSettled,
   driveNeedsRetry,
   endSite,
@@ -1052,7 +1053,12 @@ function wait(
     ...(parked
       ? {
           parked: {
-            settled: 0,
+            cohort: [801, 802],
+            terminated: [],
+            drained: true,
+            drain_ms: 120,
+            settled: [],
+            settle_ms: 3,
             calls_before: 10,
             calls_at_witness: 13,
             witness_us: LOAD_END + 0.3 * S,
@@ -15998,4 +16004,58 @@ test("R11a-3: a parked-lane drive has a verdict only where its intended writer c
       "its drive recorded no witness that its probe's send parked, so its reach may be that send's first try",
     ],
   });
+});
+
+test("R11b-1: a stopped auxiliary server's copy-rule read that ends after the settle is drained before the baseline, so it never counts toward the probe", async () => {
+  // The stopped server's backend 77 was in a copy-rule read when its process exited: it ends that
+  // read 150 ms later, when pg_stat_statements counts the call, and only then goes.
+  let calls = 10;
+  let standing = true;
+  setTimeout(() => {
+    calls += 1;
+    standing = false;
+  }, 150);
+  const drain = await drainRetired(
+    async () => (standing ? [77] : []),
+    async () => {},
+    { drain_ms: 2000, terminate_ms: 500, poll_ms: 10 }
+  );
+  expect(drain).toMatchObject({ drained: true, terminated: [] });
+  expect(drain.drain_ms).toBeGreaterThanOrEqual(140);
+  // The setup takes its baseline once the drain is done, and the probe's first try and one
+  // parked retry come after.
+  const before = calls;
+  await Bun.sleep(200);
+  calls += 2;
+  const read = { others: 0, pending: true, claimed: true };
+  expect(parkedState({ ...read, calls }, before)).toBe("waiting");
+  calls += 1;
+  expect(parkedState({ ...read, calls }, before)).toBe("parked");
+});
+
+test("R11b-2: a stopped server's backend left past the drain is terminated, and one that survives that leaves the parked drive without a verdict", async () => {
+  let killed = false;
+  const terminatedThenGone = await drainRetired(
+    async () => (killed ? [] : [78]),
+    async (pids) => {
+      expect(pids).toEqual([78]);
+      killed = true;
+    },
+    { drain_ms: 50, terminate_ms: 500, poll_ms: 10 }
+  );
+  expect(terminatedThenGone).toMatchObject({ drained: true, terminated: [78] });
+  const survives = await drainRetired(
+    async () => [79],
+    async () => {},
+    { drain_ms: 30, terminate_ms: 30, poll_ms: 10 }
+  );
+  expect(survives).toMatchObject({ drained: false, terminated: [79] });
+  const record = structuredClone(
+    wait(site("mention-claim-refresh"), [], "blocked waiter", "separate")
+  ) as unknown as WaitRecord;
+  if (record.parked) record.parked = { ...record.parked, ...survives };
+  expect(contentionVerdict(record).problems).toContain(
+    `the stopped auxiliary server's backends did not all end within ${survives.drain_ms} ms, though 1 were terminated, so a copy-rule read of theirs may count among the probe's`
+  );
+  expect(contentionVerdict(record).verdict).toBeNull();
 });
