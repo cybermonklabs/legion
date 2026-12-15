@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ActorSchema, InboundBySchema } from "./dispatch-api-core";
+import { ActorSchema, InboundBySchema, readReason } from "./dispatch-api-core";
 
 /**
  * The sessions Dispatch knows: the registry rows the Agents page lists, who is subscribed to an
@@ -23,7 +23,8 @@ export const SessionHeldUpdatedEventPayloadSchema = z
   .strictObject({
     session_id: z.string(),
     held_count: z.number().int().nonnegative(),
-    held_reason: SessionHeldReasonSchema.nullable(),
+    /** A reason this release does not know reads as `UNKNOWN_REASON` (`readReason`). */
+    held_reason: readReason(SessionHeldReasonSchema).nullable(),
   })
   .readonly();
 export type SessionHeldUpdatedEventPayload = z.output<typeof SessionHeldUpdatedEventPayloadSchema>;

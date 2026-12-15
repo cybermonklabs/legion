@@ -78,6 +78,7 @@ import {
   retriesUnderKey,
   retryNoRoute,
   SEARCH_MEMBERS_EVERY_BUILD_READS,
+  SessionHeldUpdatedEventPayloadSchema,
   type Sleep,
   serviceSubjectLabel,
   signInScopes,
@@ -2168,4 +2169,25 @@ test("an attempt with a held and a reply reason this release does not know reads
   expect(
     MessageDeliverySchema.parse({ ...attempt, held_reason: "awaiting_take" }).held_reason
   ).toBe("awaiting_take");
+});
+
+// A session's held reason a later Dispatch adds reads as unknown, as an attempt's does, so the
+// event stays readable to a reader that parses it. Control: the closed enum refuses the event.
+test("a session's held event with a reason this release does not know reads it as unknown", () => {
+  const event = { session_id: "session-1", held_count: 2 } as const;
+  expect(
+    SessionHeldUpdatedEventPayloadSchema.parse({
+      ...event,
+      held_reason: "held_by_a_later_dispatch",
+    })
+  ).toEqual({ ...event, held_reason: UNKNOWN_REASON });
+  for (const held_reason of ["output_and_messages", null] as const) {
+    expect(SessionHeldUpdatedEventPayloadSchema.parse({ ...event, held_reason })).toEqual({
+      ...event,
+      held_reason,
+    });
+  }
+  expect(SessionHeldUpdatedEventPayloadSchema.safeParse({ ...event, held_reason: 7 }).success).toBe(
+    false
+  );
 });
