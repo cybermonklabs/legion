@@ -11,6 +11,7 @@ package supervise
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -48,6 +49,79 @@ func TestAStaleAddressRelaunchesTheClaimChargingNothing(t *testing.T) {
 			}
 			h.relaunched()
 			h.wantState(StateReady)
+		})
+	}
+}
+
+// Every replacement of a process that still runs and that nothing else asked to stop stops it
+// before its start (stopsFirst): a stale address, a reviewer's moved head, the stall backstop and
+// a controller turn past its bound, beside the stale plugin
+// (TestAStalePluginRelaunchesTheClaimChargingNothing). The fake refuses a Resume over a process
+// nothing stopped, as the tmux runtime does once its stop grace is spent
+// (fake.Runtime.RefuseRunningPrevious), so the one resume each case asks for comes up only because
+// the replacement stopped the running process first, and nothing is charged.
+func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// up walks a claim to where the replacement is raised, and answers what raises it.
+		up func(*testing.T) (*harness, func())
+	}{
+		{"a stale address", func(t *testing.T) (*harness, func()) {
+			h := newHarness(t)
+			h.reach(StateIdle)
+			return h, func() { h.observe(runtime.StaleAddress) }
+		}},
+		{"a reviewer's moved head", func(t *testing.T) (*harness, func()) {
+			h, recorded := newReviewerHarness(t, "head-1")
+			h.reach(StateIdle)
+			recorded.set("head-2")
+			h.specs.setReviewHead("head-2")
+			return h, func() { h.must(ReviewHeadMoved{Claim: h.token, Generation: h.generation(), Head: "head-2"}) }
+		}},
+		{"the stall backstop", func(t *testing.T) (*harness, func()) {
+			h := newHarness(t)
+			h.workingOnATask("implement the plan")
+			h.advance(time.Minute)
+			h.stepped("bash", "toolu_turn1_0", toolArgs, false)
+			last := h.clock.Now()
+			h.advance(backstopBound + time.Minute)
+			return h, func() { h.must(h.backstop(last)) }
+		}},
+		{"a controller turn past its bound", func(t *testing.T) (*harness, func()) {
+			h := controllerUp(t)
+			start := h.inATurn()
+			h.advance(turnBound + time.Minute)
+			return h, func() { h.must(TurnPastBound{Claim: h.token, Bound: turnBound, TurnStart: start}) }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, raise := tc.up(t)
+			running := h.locator()
+			h.rt.RefuseRunningPrevious = true
+			before := len(h.rt.Calls())
+
+			raise()
+
+			h.wantState(StateLaunching)
+			h.wantBudgets(Budgets{})
+			calls := h.rt.Calls()[before:]
+			stopped, resumed, resumes := -1, -1, 0
+			for i, call := range calls {
+				switch call.Method {
+				case "Suspend":
+					if stopped < 0 && call.Locator == running {
+						stopped = i
+					}
+				case "Resume":
+					if resumed < 0 {
+						resumed = i
+					}
+					resumes++
+				}
+			}
+			if resumes != 1 || stopped < 0 || stopped > resumed || calls[resumed].Previous == nil || *calls[resumed].Previous != running {
+				t.Fatalf("the runtime saw %+v, want the running process %+v suspended before the one resume after it", calls, running)
+			}
 		})
 	}
 }
