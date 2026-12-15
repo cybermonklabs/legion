@@ -5,6 +5,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/nats-io/nats.go"
 )
@@ -118,6 +119,60 @@ func (w *connWatch) lost() bool {
 // for (SessionConsumers.RestartAtFloorDroppingRequests).
 func (w *connWatch) lostRequest() bool {
 	return w.client.Connection() != w.conn || w.conn.IsClosed() || w.conn.Stats().Reconnects != w.reconnects
+}
+
+// nameInterruptedFlush names a confirming flush that lost the request's connection. A flush
+// whose PING is pending can return nats.ErrConnectionClosed on a reconnectable link cut. Once
+// reconnection finishes, the current status no longer says that the link was lost, so compare the
+// connection's reconnect count with the watch taken before the send. An explicitly closed or
+// draining connection, a denied publish, and a caller whose context ended retain their errors.
+//
+// The bool reports that this particular flush failed with the connection, so a request can take
+// a reply already queued on its inbox before returning the loss. Neither name means that the
+// request was refused before send, so neither permits a resend.
+func (w connWatch) nameInterruptedFlush(ctx context.Context, err error) (error, bool) {
+	var flush publishFlushError
+	if ctx.Err() != nil || errors.Is(err, ErrPublishDenied) || !errors.As(err, &flush) ||
+		!errors.Is(err, nats.ErrConnectionClosed) {
+		return err, false
+	}
+	status, read := readWithin(ctx, w.conn.Status)
+	if !read || ctx.Err() != nil {
+		return err, false
+	}
+	switch status {
+	case nats.CLOSED, nats.DRAINING_SUBS, nats.DRAINING_PUBS:
+		return err, false
+	case nats.CONNECTED:
+		// Read the count before the final status: an explicit Close racing the count must not
+		// be mistaken for a recoverable connection merely because an earlier reconnect occurred.
+		state, read := readWithin(ctx, func() struct {
+			reconnects uint64
+			status     nats.Status
+		} {
+			count := w.conn.Stats().Reconnects
+			return struct {
+				reconnects uint64
+				status     nats.Status
+			}{count, w.conn.Status()}
+		})
+		if !read || ctx.Err() != nil {
+			return err, false
+		}
+		switch state.status {
+		case nats.CONNECTED:
+			if state.reconnects != w.reconnects {
+				return fmt.Errorf("%w: %w", ErrRequestLostWithConnection, err), true
+			}
+			return err, false
+		case nats.CLOSED, nats.DRAINING_SUBS, nats.DRAINING_PUBS:
+			return err, false
+		default:
+			return reconnectingSend{refusal: err}, true
+		}
+	default:
+		return reconnectingSend{refusal: err}, true
+	}
 }
 
 // bound returns ctx ended, with ErrRequestLostWithConnection as its cause (lostWithConnection),

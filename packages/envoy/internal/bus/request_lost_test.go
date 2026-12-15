@@ -1,10 +1,16 @@
 package bus
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,8 +18,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -650,6 +658,79 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *t
 	}
 }
 
+// A confirmed lane read whose reply is lost with its connection is not a flush failure. The
+// reply-wait hook fires only after the request's publish and flush completed, and its connection
+// watch is installed. The relay drops the lane request but forwards the confirming PING and PONG.
+func TestAConfirmedLaneReadLosesItsReplyAtTheReconnect(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect stream owner: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	subject := KeptRoleSubject("confirmed-lane-read")
+	if _, err := owner.JS().Publish(subject, []byte(`{"copy":1}`)); err != nil {
+		t.Fatalf("store a kept copy: %v", err)
+	}
+	relay := testnats.StartUnansweredRelayOn(t, uri, storedMessageAPI)
+	client, err := Connect([]string{relay.URL()}, WithPromptReconnect(), WithStreamSubjectsRefresh(time.Hour),
+		WithSilentCutDetection(), WithSilentCutPingInterval(time.Duration(1<<63-1)))
+	if err != nil {
+		t.Fatalf("connect through unanswered relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	// With the relay unarmed, the same read is answered; the test does not depend on an empty
+	// stream or a missing responder to produce the lost-reply result.
+	if _, err := client.LastStoredMessage(testwait.Context(t), subject); err != nil {
+		t.Fatalf("control: read the kept lane with the relay unarmed: %v", err)
+	}
+
+	waiting := make(chan struct{}, 1)
+	replyWait := func() {
+		if relay.Sent() == 1 {
+			select {
+			case waiting <- struct{}{}:
+			default:
+			}
+		}
+	}
+	client.replyWaitBegins.Store(&replyWait)
+	t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
+	relay.Arm(1)
+	conn := client.Connection()
+	before := conn.Stats().Reconnects
+	answers := make(chan error, 1)
+	readCtx := testwait.Context(t)
+	go func() {
+		_, err := client.LastStoredMessage(readCtx, subject)
+		answers <- err
+	}()
+	testwait.Receive(t, "the lane read to enter its connection-watched reply wait", waiting)
+	if err := readCtx.Err(); err != nil || conn.Status() != nats.CONNECTED || conn.Stats().Reconnects != before {
+		t.Fatalf("the read entered reply wait with context %v, connection %v and %d reconnects; want a live context and the unchanged connection", err, conn.Status(), conn.Stats().Reconnects)
+	}
+	testwait.Eventually(t, "the relay to record the confirming PONG", relay.FlushedSinceDrop)
+	if sent := relay.Sent(); sent != 1 {
+		t.Fatalf("at reply-wait entry the relay counted %d dropped requests; want exactly one", sent)
+	}
+	select {
+	case err := <-answers:
+		t.Fatalf("the dropped read answered before the cut: %v", err)
+	default:
+	}
+	relay.Drop()
+	testwait.Eventually(t, "the lane reader's connection to reconnect", func() bool {
+		return conn.Status() == nats.CONNECTED && conn.Stats().Reconnects > before
+	})
+	if err := testwait.Receive(t, "the read whose confirmed request lost its reply to return", answers); !errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("the read whose confirmed request lost its reply answered %v; want %v", err, ErrRequestLostWithConnection)
+	}
+	if sent := relay.Sent(); sent != 1 {
+		t.Fatalf("the read sent %d requests after reconnect; want exactly one", sent)
+	}
+}
+
 // reconnectAfterTheWatch is a link a row cuts through a proxy that refuses every dial while it is
 // cut, so a watch reads the disconnect before any reconnect can come, and restores from the first
 // watch that goes on past an event that left its request unlost (went, the client's
@@ -945,5 +1026,301 @@ func TestARequestWithoutAdmissionKeepsItsWatchAcrossAReconnectBeforeSend(t *test
 	}
 	if ctx.Err() != nil || conn.Stats().Reconnects == before {
 		t.Fatalf("control: the caller ended (%v) or the pre-send reconnect never completed", ctx.Err())
+	}
+}
+
+// heldFlushClock holds flushWithin after nats.go has returned from FlushWithContext, but before
+// confirmFlushed can inspect its error. Only the first timeout armed after arm is held.
+type heldFlushClock struct {
+	clock.Clock
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (c *heldFlushClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	child, cancel := c.Clock.WithTimeout(ctx, d)
+	if !c.armed.CompareAndSwap(true, false) {
+		return child, cancel
+	}
+	return child, func() {
+		close(c.entered)
+		<-c.release
+		cancel()
+	}
+}
+
+func (c *heldFlushClock) unblock() {
+	c.once.Do(func() { close(c.release) })
+}
+
+type heldFlushLink struct {
+	client net.Conn
+	server net.Conn
+}
+
+// heldFlushRelay drops the selected request and holds its following PING on the same link. The
+// PING's arrival proves FlushWithContext registered its pending flush before the link is cut.
+type heldFlushRelay struct {
+	url      string
+	subject  string
+	armed    atomic.Bool
+	forward  atomic.Bool
+	sends    atomic.Int64
+	pending  chan heldFlushLink
+	stop     chan struct{}
+	stopOnce sync.Once
+}
+
+func startHeldFlushRelay(t *testing.T, target, subject string) *heldFlushRelay {
+	t.Helper()
+	server, err := url.Parse(target)
+	if err != nil || server.Host == "" {
+		t.Fatalf("parse NATS URL %q: %v", target, err)
+	}
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen for held flush relay: %v", err)
+	}
+	relayed := *server
+	relayed.Host = listener.Addr().String()
+	r := &heldFlushRelay{
+		url:     relayed.String(),
+		subject: subject,
+		pending: make(chan heldFlushLink, 1),
+		stop:    make(chan struct{}),
+	}
+	t.Cleanup(func() {
+		r.stopOnce.Do(func() { close(r.stop) })
+		_ = listener.Close()
+	})
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			upstream, err := net.Dial("tcp", server.Host)
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			go r.relay(client, upstream)
+		}
+	}()
+	return r
+}
+
+func (r *heldFlushRelay) relay(client, server net.Conn) {
+	defer client.Close()
+	defer server.Close()
+	go func() {
+		_, _ = io.Copy(client, server)
+		_ = client.Close()
+	}()
+	reader := bufio.NewReader(client)
+	dropped := false
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		fields := strings.Fields(line)
+		var payload []byte
+		if len(fields) >= 3 && (fields[0] == "PUB" || fields[0] == "HPUB") {
+			size, err := strconv.Atoi(fields[len(fields)-1])
+			if err != nil {
+				return
+			}
+			payload = make([]byte, size+2)
+			if _, err := io.ReadFull(reader, payload); err != nil {
+				return
+			}
+			if r.armed.Load() && fields[1] == r.subject {
+				if r.sends.Add(1) == 1 {
+					dropped = true
+					if !r.forward.Load() {
+						continue
+					}
+				}
+			}
+		}
+		if dropped && strings.TrimSpace(line) == "PING" {
+			select {
+			case r.pending <- heldFlushLink{client: client, server: server}:
+			case <-r.stop:
+				return
+			}
+			<-r.stop
+			return
+		}
+		if _, err := io.WriteString(server, line); err != nil {
+			return
+		}
+		if len(payload) != 0 {
+			if _, err := server.Write(payload); err != nil {
+				return
+			}
+		}
+	}
+}
+
+// A stored read and a core request both use a confirming flush. A reconnectable cut during that
+// flush must be named from the connection's recorded life, while explicit close and cancellation
+// retain their own errors.
+func TestAStoredReadNamesAnInterruptedFlushAfterItsConnectionReconnected(t *testing.T) {
+	t.Parallel()
+	interruptedFlushCases(t, false)
+}
+
+func TestACoreRequestNamesAnInterruptedFlushAfterItsConnectionReconnected(t *testing.T) {
+	t.Parallel()
+	interruptedFlushCases(t, true)
+}
+
+func interruptedFlushCases(t *testing.T, core bool) {
+	t.Helper()
+	for _, mode := range []string{"reconnect", "queued reply before reconnect", "explicit close", "caller cancellation"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			owner, err := ConnectOwningStream([]string{uri})
+			if err != nil {
+				t.Fatalf("connect stream owner: %v", err)
+			}
+			t.Cleanup(owner.Close)
+			subject := storedMessageAPI
+			if core {
+				subject = "notifications.test.held-flush"
+			}
+			const replyData = "held-flush-answer"
+			if mode == "queued reply before reconnect" {
+				if core {
+					_, err = owner.Connection().Subscribe(subject, func(msg *nats.Msg) {
+						_ = msg.Respond([]byte(replyData))
+					})
+					if err != nil {
+						t.Fatalf("subscribe the core responder: %v", err)
+					}
+					if err := owner.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+						t.Fatalf("flush the core responder: %v", err)
+					}
+				} else if _, err := owner.JS().Publish(KeptRoleSubject("held-flush"), []byte(replyData)); err != nil {
+					t.Fatalf("store the lane's reply: %v", err)
+				}
+			}
+			relay := startHeldFlushRelay(t, uri, subject)
+			gate := &heldFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
+			// Keep periodic PINGs out of this fixture: the first PING after its dropped PUB
+			// must be the confirming flush, not nats.go's keepalive.
+			client, err := Connect([]string{relay.url}, WithWindowClock(gate), WithPromptReconnect(),
+				WithStreamSubjectsRefresh(time.Hour), WithSilentCutDetection(), WithSilentCutPingInterval(time.Duration(1<<63-1)))
+			if err != nil {
+				t.Fatalf("connect through held flush relay: %v", err)
+			}
+			t.Cleanup(client.Close)
+			t.Cleanup(gate.unblock)
+			conn := client.Connection()
+			before := conn.Stats().Reconnects
+			incomingBefore := conn.Stats().InMsgs
+			subscriptionsBefore := conn.NumSubscriptions()
+			connected := conn.StatusChanged(nats.CONNECTED)
+			defer conn.RemoveStatusListener(connected)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			relay.forward.Store(mode == "queued reply before reconnect")
+			relay.armed.Store(true)
+			gate.armed.Store(true)
+			type answer struct {
+				data string
+				err  error
+			}
+			answers := make(chan answer, 1)
+			go func() {
+				if core {
+					msg, err := client.RequestCore(ctx, subject, conn.NewInbox(), nil)
+					if err != nil {
+						answers <- answer{err: err}
+					} else {
+						answers <- answer{data: string(msg.Data)}
+					}
+				} else {
+					msg, err := client.LastStoredMessage(ctx, KeptRoleSubject("held-flush"))
+					answers <- answer{data: string(msg.Data), err: err}
+				}
+			}()
+			link := testwait.Receive(t, "the stored read's pending PING", relay.pending)
+			if mode == "queued reply before reconnect" {
+				if subscriptions := conn.NumSubscriptions(); subscriptions != subscriptionsBefore+1 {
+					t.Fatalf("the request connection has %d subscriptions, want exactly one more than its initial %d", subscriptions, subscriptionsBefore)
+				}
+				// The reply is the only message this connection can receive. Its read loop must
+				// finish enqueueing it before it processes EOF and reconnects after the cut.
+				testwait.Eventually(t, "the response to reach the request connection", func() bool {
+					return conn.Stats().InMsgs > incomingBefore
+				})
+			}
+			switch mode {
+			case "reconnect", "queued reply before reconnect":
+				_ = link.client.Close()
+				_ = link.server.Close()
+			case "explicit close":
+				conn.Close()
+			case "caller cancellation":
+				cancel()
+			}
+			testwait.Receive(t, "the interrupted flush to return", gate.entered)
+			if mode == "reconnect" || mode == "queued reply before reconnect" {
+				testwait.Receive(t, "the same connection to reconnect", connected)
+				if client.Connection() != conn || conn.Stats().Reconnects <= before {
+					t.Fatal("the original connection did not reconnect in place")
+				}
+			}
+			gate.unblock()
+			got := testwait.Receive(t, "the request to return", answers)
+			err = got.err
+			switch mode {
+			case "reconnect":
+				if !errors.Is(err, nats.ErrConnectionClosed) || !errors.Is(err, ErrRequestLostWithConnection) {
+					t.Fatalf("interrupted flush after reconnect = %v; want ErrRequestLostWithConnection retaining nats.ErrConnectionClosed", err)
+				}
+				if err := conn.FlushTimeout(lostRequestWait); err != nil {
+					t.Fatalf("flush the reconnected link: %v", err)
+				}
+			case "queued reply before reconnect":
+				if err != nil || got.data != replyData {
+					t.Fatalf("interrupted flush with a queued reply = %q, %v; want %q without error", got.data, err, replyData)
+				}
+			case "explicit close":
+				if !errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) {
+					t.Fatalf("flush on explicitly closed connection = %v; want nats.ErrConnectionClosed without a reconnect or lost-request classification", err)
+				}
+			case "caller cancellation":
+				if !errors.Is(err, context.Canceled) || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, nats.ErrConnectionClosed) {
+					t.Fatalf("cancelled flush = %v; want context.Canceled without a connection error", err)
+				}
+			}
+			if got := relay.sends.Load(); got != 1 {
+				t.Fatalf("stored read sent %d requests; want exactly one, since it may have been sent", got)
+			}
+		})
+	}
+}
+
+// A permission denial on the same request path is not a connection loss.
+func TestAStoredReadDeniedByTheServerIsNotAConnectionLoss(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	server := testnats.StartNkeyGranted(t, public, "_INBOX.>")
+	client, err := Connect([]string{server.URL}, WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatalf("connect the granted client: %v", err)
+	}
+	t.Cleanup(client.Close)
+	_, err = client.LastStoredMessage(testwait.Context(t), KeptRoleSubject("denied-read"))
+	if !errors.Is(err, ErrPublishDenied) || !errors.Is(err, nats.ErrPermissionViolation) ||
+		errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("denied stored read = %v; want permission denial, not a connection error", err)
 	}
 }

@@ -761,3 +761,78 @@ func TestAHandoverReportsAtErrorAFailureThatStillStands(t *testing.T) {
 		})
 	}
 }
+
+// The raw relay holds the entire client read that contains its trigger, and every read after it.
+// In particular it cannot establish that a lane request was confirmed before a subsequent cut.
+// Keep this control separate from a confirmed-publish test: other tests use the raw hold on purpose.
+func TestRawListenerRelayCanSwallowTheLaneReadFlush(t *testing.T) {
+	t.Parallel()
+	for _, coalesced := range []bool{false, true} {
+		name := "separate_reads"
+		if coalesced {
+			name = "same_read"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const role = "relay-order-control"
+			trigger := `"last_by_subj":"` + bus.KeptRoleSubject(role) + `"`
+			relay := &listenerRelay{swallowed: make(chan struct{}, 1)}
+			link := &listenerRelayLink{}
+			relay.arm(trigger, 1)
+
+			if relay.shouldSwallow(link, []byte("PING\r\n")) {
+				t.Fatal("the relay swallowed a PING before the lane read")
+			}
+			payload := "{" + trigger + "}"
+			request := fmt.Sprintf("PUB $JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS _INBOX.test %d\r\n%s\r\n", len(payload), payload)
+			if coalesced {
+				request += "PING\r\n"
+			}
+			if !relay.shouldSwallow(link, []byte(request)) {
+				t.Fatal("the relay did not swallow the lane read")
+			}
+			select {
+			case <-relay.swallowed:
+			default:
+				t.Fatal("the relay did not signal the swallowed lane read")
+			}
+			if !coalesced && !relay.shouldSwallow(link, []byte("PING\r\n")) {
+				t.Fatal("the relay passed the PING after swallowing the lane read")
+			}
+			if !strings.Contains(string(link.held), trigger) || !strings.Contains(string(link.held), "PING\r\n") {
+				t.Fatalf("held bytes %q do not contain both the lane read and its following PING", link.held)
+			}
+		})
+	}
+}
+
+// A PONG after a dropped request can answer a periodic PING rather than that request's flush.
+// PublishRequest does not flush; this row deliberately makes no flush after it until the relay has
+// reported a PONG. It is the negative control for treating FlushedSinceDrop as a request-flush seam.
+func TestAUnansweredRelayPongCanBePeriodicRatherThanTheRequestFlush(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
+	conn, err := natsgo.Connect(relay.URL(), natsgo.PingInterval(10*time.Millisecond))
+	if err != nil {
+		t.Fatalf("connect through the unanswered relay: %v", err)
+	}
+	t.Cleanup(func() {
+		conn.Close()
+		relay.Drop()
+	})
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("finish the setup flush: %v", err)
+	}
+	relay.Arm(1)
+	payload := `{"last_by_subj":"` + bus.KeptRoleSubject("periodic-control") + `"}`
+	if err := conn.PublishRequest(subject, conn.NewInbox(), []byte(payload)); err != nil {
+		t.Fatalf("publish the unanswered lane request: %v", err)
+	}
+	testwait.Eventually(t, "the relay to drop the request and pass a later PONG without a request flush", func() bool {
+		return relay.Sent() == 1 && relay.FlushedSinceDrop()
+	})
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("finish an explicit flush after the periodic PONG: %v", err)
+	}
+}

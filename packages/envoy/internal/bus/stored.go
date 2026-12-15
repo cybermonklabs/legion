@@ -45,8 +45,10 @@ type StoredMessage struct {
 // stream); nats.ErrNoResponders when no JetStream answers; ErrPublishDenied, wrapping the server's
 // permissions violation, when the connection's user may not make the read, reported as soon as the
 // server refuses it rather than once the wait runs out; ErrRequestLostWithConnection when the
-// connection the read went out on is lost before the answer comes (requestConfirmed), though a
-// close, and so the replacement that follows one, can answer nats.ErrConnectionClosed instead;
+// connection the read went out on is lost before the answer comes (requestConfirmed), including a
+// confirming flush interrupted on a connection already reconnected when its failure is named; an
+// explicitly closed connection, and the replacement that follows it, can answer
+// nats.ErrConnectionClosed instead;
 // and ctx's error when ctx ends first, unless the read's publish could not be confirmed, which
 // then answers the error wrapping ErrPublishUnconfirmed. A read made while nats.go connects or
 // reconnects the connection waits for it within ctx, and fails as ErrReconnecting when ctx ends
@@ -74,10 +76,11 @@ type lastStoredMessageRequest struct {
 // matches nats.ErrMsgNotFound (the stream holds nothing on subject) and nats.ErrStreamNotFound (no
 // such stream); nats.ErrNoResponders when no JetStream answers; ErrPublishDenied when the
 // connection's user may not make the read; ErrRequestLostWithConnection when its connection is
-// lost before the answer comes, though a close, and so the replacement that follows one, can
-// answer nats.ErrConnectionClosed instead; ctx's error when ctx ends first, unless the read's
-// publish could not be confirmed, which then answers the error wrapping ErrPublishUnconfirmed; and
-// ErrReconnecting while NATS is reconnecting (requestConfirmed).
+// lost before the answer comes, including a confirming flush interrupted on a connection already
+// reconnected when its failure is named; an explicitly closed connection, and the replacement that
+// follows it, can answer nats.ErrConnectionClosed instead; ctx's error when ctx ends first, unless
+// the read's publish could not be confirmed, which then answers an error wrapping
+// ErrPublishUnconfirmed; and ErrReconnecting while NATS is reconnecting (requestConfirmed).
 func (c *Client) LastStoredMessage(ctx context.Context, subject string) (StoredMessage, error) {
 	return c.storedMessage(ctx, lastStoredMessageRequest{LastFor: subject})
 }
@@ -470,7 +473,17 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	}
 	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		return nil, err
+		named, lost := watch.nameInterruptedFlush(ctx, err)
+		if lost && ctx.Err() == nil {
+			if reply := readyReply(replies); reply != nil && ctx.Err() == nil {
+				replied = true
+				return reply, nil
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, named
 	}
 	waitCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
@@ -516,9 +529,9 @@ func readyReply(replies *nats.Subscription) *nats.Msg {
 // holder of the shared session user or of a host user reads every relay subject and may publish
 // to every _INBOX. subject, so it still can. Its publish is confirmed as
 // requestConfirmed's is (publishConfirmed), so a request the server refuses under the
-// connection's publish permissions returns ErrPublishDenied at once; one publishConfirmed cannot
-// confirm for another reason still waits for its reply, and returns that reason if ctx ends
-// first. A no-responders status reply is nats.ErrNoResponders, as requestConfirmed maps it, and a
+// connection's publish permissions returns ErrPublishDenied at once; one whose result wraps
+// ErrPublishUnconfirmed still waits for its reply, and returns that reason if ctx ends first. A
+// no-responders status reply is nats.ErrNoResponders, as requestConfirmed maps it, and a
 // ctx with no deadline waits storedMessageWait.
 //
 // The reply is taken over a channel subscription of this request's own, not conn.SubscribeSync
@@ -532,7 +545,8 @@ func readyReply(replies *nats.Subscription) *nats.Msg {
 //
 // A request whose connection is lost before its reply comes - the connection replaced, closed, or
 // reconnected in place (connWatch.lostRequest) - returns ErrRequestLostWithConnection at that
-// event, as requestConfirmed's does, rather than waiting out ctx: nats.go leaves a channel
+// event, including a confirming flush interrupted on a connection already reconnected when named,
+// rather than waiting out ctx: nats.go leaves a channel
 // subscription's channel open when its connection closes, and wakes no subscription when its
 // connection drops, so the reply would never come. A responder message already queued on the
 // reply channel when the connection is lost is still returned rather than failing with
@@ -576,7 +590,24 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
 	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Reply: reply, Header: header}, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		return nil, err
+		named, lost := watch.nameInterruptedFlush(ctx, err)
+		if lost && ctx.Err() == nil {
+			select {
+			case answer := <-replies:
+				if answer != nil && ctx.Err() == nil {
+					replied = true
+					if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
+						return nil, nats.ErrNoResponders
+					}
+					return answer, nil
+				}
+			default:
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, named
 	}
 	waitCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
