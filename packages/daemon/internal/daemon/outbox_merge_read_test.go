@@ -287,14 +287,11 @@ func (r *mergeReadRig) queue() {
 	}
 }
 
-// doorRefresh is a door's ask for one more read of the issue's links, written into the row's stored
-// progress as a door writes it, in a transaction of its own, with the row due at the rig's clock.
-// Nothing in the daemon asks one yet, so the rig writes the ask itself.
+// doorRefresh is a door's ask for one more read of the issue's links (record.Store.RefreshMergeRead),
+// in a transaction of its own, at the rig's clock.
 func (r *mergeReadRig) doorRefresh() error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{progress}', coalesce(payload->'progress', '{}'::jsonb)
-				|| jsonb_build_object('refreshes', coalesce((payload->'progress'->>'refreshes')::int, 0) + 1)),
-			next_at = least(next_at, $3) where issue = $1 and kind = $2`, mergeReadIssue, string(record.OutboxKindMergeRead), r.clock())
+		_, err := r.records.RefreshMergeRead(ctx, tx, mergeReadIssue, r.clock())
 		return err
 	})
 }
@@ -671,6 +668,62 @@ func TestAKnownMergeReadsMissingBranchMetadataOnce(t *testing.T) {
 	}
 }
 
+// A known merge takes missing metadata only from its own repository and pull request number.
+// Earlier answered candidates with the same number in another repository supply nothing.
+func TestAKnownMergeMetadataStaysWithItsRepository(t *testing.T) {
+	t.Parallel()
+	const repoA, repoB = "acme/repo-a", "acme/repo-b"
+	const headA, shaA = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	const headB, shaB = "3333333333333333333333333333333333333333", "4444444444444444444444444444444444444444"
+	mergedA, mergedB := mergeReadStart.Add(-2*time.Hour), mergeReadStart.Add(-time.Hour)
+	for _, tc := range []struct {
+		name, knownRepo, recordedRepo, wantRepo string
+	}{
+		{"the known repository differs from the recorded repository", repoB, repoA, repoB},
+		{"a legacy merge falls back to the recorded repository", "", repoB, repoB},
+		{"the known repository matches without case", "ACME/Repo-B", repoA, "ACME/Repo-B"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newMergeReadRig(t)
+			r.exec(fmt.Sprintf(`update issues set repo = '%s', github_repo = '%s' where key = '%s'`,
+				tc.recordedRepo, tc.recordedRepo, mergeReadIssue))
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := r.records.PutMergeSnapshot(ctx, tx, mergeReadIssue, record.Merge{Number: 7, Repo: tc.knownRepo})
+				return err
+			}); err != nil {
+				t.Fatalf("store the merge snapshot: %v", err)
+			}
+			progress := record.MergeReadProgress{Stage: record.MergeReadStageMetadata, Candidates: []record.MergeReadCandidate{
+				{Repo: repoA, Number: 7, Source: record.MergeReadSourceLink,
+					Answer: &record.MergeReadAnswer{Merged: true, Names: true, Head: headA, Base: "base-a", SHA: shaA, MergedAt: mergedA}},
+				{Repo: repoB, Number: 7, Source: record.MergeReadSourceRetained,
+					Answer: &record.MergeReadAnswer{Merged: true, Names: true, Head: headB, Base: "base-b", SHA: shaB, MergedAt: mergedB}},
+			}}
+			encoded, err := json.Marshal(progress)
+			if err != nil {
+				t.Fatalf("encode the saved merge read: %v", err)
+			}
+			r.queue()
+			r.exec(fmt.Sprintf(`update outbox set payload = jsonb_set(payload, '{progress}', '%s'::jsonb)
+				where issue = '%s' and kind = 'merge_read'`, encoded, mergeReadIssue))
+
+			r.drain(3)
+			want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 7, Head: headB, Base: "base-b",
+				SHA: shaB, MergedAt: mergedB, Repo: tc.wantRepo}}}
+			if got := r.facts(); !slices.Equal(got, want) {
+				t.Fatalf("the read posted %+v, want only repo-b#7's metadata: %+v", got, want)
+			}
+			if got := r.gets(); got != 0 {
+				t.Fatalf("the read sent %d GETs, want none: both candidates were already answered", got)
+			}
+			if _, _, standing := r.pending(); standing {
+				t.Fatal("the merge_read row stands after the read posted its fact, want it finished")
+			}
+		})
+	}
+}
+
 // A door's links refresh asked while a turn reads the links for an earlier refresh is a refresh of
 // its own: the turn's save keeps it asked, and a later turn reads the links again.
 func TestARefreshAskedWhileTheLinksAreReadIsKept(t *testing.T) {
@@ -935,5 +988,149 @@ func TestAMergeReadJudgesTheKnownMergesPullRequest(t *testing.T) {
 				t.Fatalf("the stored row = %+v (standing %v), want it unread", progress, standing)
 			}
 		})
+	}
+}
+
+// withWorkflow has the rig's runner apply each fact it posts through the workflow as well, so a
+// read's end with no answer queues the merge-unread notice (workflow's tellMergeUnread). The issue
+// stands at done with the status done, so no MergeRead fact moves it.
+func (r *mergeReadRig) withWorkflow() {
+	r.runner.handlers = append(r.runner.handlers, r.runner.engine)
+}
+
+// mergeUnreadReasons is the reason of each merge-unread notice queued for the issue, oldest first.
+func (r *mergeReadRig) mergeUnreadReasons() []string {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, `select payload->>'reason' from outbox where issue = $1 and kind = 'controller_notice'
+		and payload->>'kind' = 'merge-unread' order by id`, mergeReadIssue)
+	if err != nil {
+		r.t.Fatalf("read the merge-unread notices: %v", err)
+	}
+	reasons, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("read the merge-unread notices: %v", err)
+	}
+	return reasons
+}
+
+// toldWhatTheRecordLacks fails the test unless the controller was told once, and that notice names
+// acme/widgets#70, the pull request of the known merge, and the base and final head it lacks.
+func (r *mergeReadRig) toldWhatTheRecordLacks() string {
+	r.t.Helper()
+	reasons := r.mergeUnreadReasons()
+	if len(reasons) != 1 || !strings.Contains(reasons[0], "acme/widgets#70") || !strings.Contains(reasons[0], "lacks its base and final head") {
+		r.t.Fatalf("the merge-unread notices = %q, want one that names acme/widgets#70 and the base and final head its record lacks", reasons)
+	}
+	return reasons[0]
+}
+
+// An ANSWERED issue whose one evidence of its merge is its production check of #70, which holds no
+// base and no final head, waits for one read of #70. Where GitHub holds no #70 (a 404) or #70's
+// branch names another issue, that read cannot confirm the merge: it ends unread at once, posts no
+// merge, and the controller is told which pull request lacks what. The notice's remedy then works:
+// a door's refresh reads the issue's links, and the merged pull request a link names, #80, answers
+// the read. Without the rule (nextMergeRequest's unconfirmed known merge), a 404 is a failure tried
+// three times, the notice names no pull request, and a link is never read.
+func TestAKnownMergeItsReadCannotConfirmEndsWithANotice(t *testing.T) {
+	t.Parallel()
+	merged := mergeReadStart.Add(-time.Hour)
+	for _, tc := range []struct {
+		name string
+		pull *mergeReadPull
+		// answer is what the read stores of #70: a pull request GitHub does not hold neither
+		// merged nor names the issue, and one whose branch names another issue merged and does not.
+		answer record.MergeReadAnswer
+	}{
+		{name: "GitHub holds no such pull request"},
+		{name: "its branch names another issue",
+			pull:   &mergeReadPull{branch: "legion/ACME-2", head: "h70", merge: "m70", merged: true, at: merged},
+			answer: record.MergeReadAnswer{Merged: true, Head: "h70", SHA: "m70", Base: "main", MergedAt: merged}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newMergeReadRig(t)
+			r.withWorkflow()
+			r.productionCheck(70, "m70")
+			if tc.pull != nil {
+				r.github.pulls["acme/widgets#70"] = *tc.pull
+			}
+			r.queue()
+			r.drain(5)
+			if got := r.github.count("/pulls/70"); got != 1 {
+				t.Fatalf("the read asked GitHub for #70 %d times, want once: its answer ends the read", got)
+			}
+			if got := r.facts(); len(got) != 0 {
+				t.Fatalf("the read posted %+v, want no merge: GitHub did not confirm #70 as the issue's", got)
+			}
+			progress, _, standing := r.pending()
+			if !standing || progress.State != record.MergeReadStateUnread {
+				t.Fatalf("the stored row = %+v (standing %v), want it unread", progress, standing)
+			}
+			if len(progress.Candidates) != 1 || progress.Candidates[0].Number != 70 || progress.Candidates[0].Answer == nil ||
+				*progress.Candidates[0].Answer != tc.answer {
+				t.Fatalf("the stored candidates = %+v, want #70 answered %+v", progress.Candidates, tc.answer)
+			}
+			r.toldWhatTheRecordLacks()
+
+			r.board.mu.Lock()
+			r.board.links = []dispatch.IssueLink{{URL: "https://github.com/acme/widgets/pull/80", Kind: "github_pr"}}
+			r.board.mu.Unlock()
+			r.github.mu.Lock()
+			r.github.pulls["acme/widgets#80"] = mergeReadPull{branch: "legion/ACME-1", head: "h80", merge: "m80", merged: true, at: merged}
+			r.github.mu.Unlock()
+			if err := r.doorRefresh(); err != nil {
+				t.Fatalf("ask the merge read to read its links again: %v", err)
+			}
+			r.drain(5)
+			want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 80, Head: "h80", SHA: "m80", Base: "main",
+				Repo: "acme/widgets", MergedAt: merged}}}
+			if got := r.facts(); !slices.Equal(got, want) {
+				t.Fatalf("after a link of #80 the read posted %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// A read of an ANSWERED issue's known merge that keeps failing ends at its bound: three attempts, a
+// minute and then five minutes apart, stop it, and the controller is told which pull request lacks
+// what. The read then posts no merge across two UTC days of turns, the known merge's least of all,
+// since a merge with no base and no final head starts no branch. A door's refresh, which a link
+// makes, tries the read again, and once GitHub answers, the read posts #70 with its base and final
+// head. Without the rule (nextMergeRequest's stopped metadata read), the read posts the known merge
+// with neither a day after it stopped.
+func TestAKnownMergeReadThatKeepsFailingEndsAtItsBound(t *testing.T) {
+	t.Parallel()
+	merged := mergeReadStart.Add(-time.Hour)
+	r := newMergeReadRig(t)
+	r.withWorkflow()
+	r.productionCheck(70, "m70")
+	r.github.failing["/repos/acme/widgets/pulls/70"] = 3
+	r.github.pulls["acme/widgets#70"] = mergeReadPull{branch: "legion/ACME-1", head: "reviewed", merge: "m70", merged: true, at: merged}
+	r.queue()
+	r.drain(5)
+	progress, _, standing := r.pending()
+	if !standing || progress.State != record.MergeReadStateStopped || progress.Stage != record.MergeReadStageMetadata || r.github.count("/pulls/70") != 3 {
+		t.Fatalf("the stored row = %+v (standing %v) after %d reads of #70, want it stopped at its metadata stage after three", progress, standing,
+			r.github.count("/pulls/70"))
+	}
+	if reason := r.toldWhatTheRecordLacks(); !strings.Contains(reason, "metadata stage failed three times") {
+		t.Fatalf("the merge-unread notice = %q, want it to name the stage that failed three times", reason)
+	}
+	before := r.gets()
+	for range 50 {
+		r.at(r.clock().Add(time.Hour))
+		r.turn()
+	}
+	if got := r.facts(); len(got) != 0 || r.gets() != before {
+		t.Fatalf("across two days after the stop the read posted %+v and sent %d GETs, want neither", got, r.gets()-before)
+	}
+	if err := r.doorRefresh(); err != nil {
+		t.Fatalf("ask the merge read to read its links again: %v", err)
+	}
+	r.drain(5)
+	want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 70, Head: "reviewed", SHA: "m70", Base: "main",
+		Repo: "acme/widgets", MergedAt: merged}}}
+	if got := r.facts(); !slices.Equal(got, want) {
+		t.Fatalf("after a door's refresh the read posted %+v, want %+v", got, want)
 	}
 }
