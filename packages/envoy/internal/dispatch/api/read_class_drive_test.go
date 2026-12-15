@@ -366,6 +366,8 @@ var readRowDrives = map[string]rowDrive{
 		target:    "/api/v1/github/_test/authority?kind=generation&repository=acme/widgets",
 		statement: statementOf(`\bfrom\s+github_repository_generations\s+where\s+repository\b`),
 	},
+	"GET /api/v1/issues/_test/task-progress-worker": {target: "/api/v1/issues/_test/task-progress-worker",
+		fromMemory: documentHookRead, status: http.StatusNotFound},
 }
 
 // getWriteDrives is the drive of every GET row of the table that writes (readWritesState), keyed

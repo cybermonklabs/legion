@@ -1,5 +1,3 @@
-//go:build twobuild
-
 // Two builds of Dispatch serving one Postgres and one NATS at once, which is what a rolling release
 // runs: the build that serves now (the previous build) and the build that rolls in beside it (this
 // tree). Each row starts one envoy-dispatch of each build, on one database at this tree's schema
@@ -25,10 +23,17 @@
 // or from cmdtest.Build where the earlier build is this checkout's commit (newTwoBuildsOf), its CLI
 // bundled by build-dispatch-cli.sh, its corpus read from the working tree.
 //
-// Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
-// reason the multiprocess suite has its own: a row waits for durable hand-overs and settings
-// polls, tens of seconds each. That job builds the previous release and the first-rollout release
-// with build-dispatch-build.sh, caches each build by its commit, and runs this suite against them.
+// The suite has its own build tag, twobuild, and its own CI job, dispatch-two-builds in
+// .github/workflows/ci.yaml, for the reason the multiprocess suite has its own: a row waits for
+// durable hand-overs and settings polls, tens of seconds each. That job builds the previous release
+// and the first-rollout release with build-dispatch-build.sh, caches each build by its commit, and
+// runs this suite against them. This file carries no tag: the task progress rollout rows
+// (twobuild_task_progress_test.go, under the tag taskprogressroll) start their two builds with the
+// same harness, so every build of the package's tests compiles it, the untagged one with no caller,
+// as block_index_lease_test.go is compiled for its two tags. A constraint naming both tags would
+// keep it out of that build, but the CI planner's filter for a tag (TaggedFilter in
+// tools/bazelci/configurations/tagged.go) takes a tag only in its bare form and refuses a file
+// whose constraint names it any other way. It holds no test, so it adds none to any tag's filter.
 
 package main
 

@@ -8,15 +8,15 @@
 #   .github/scripts/dispatch-browser-verdict.sh [--no-reading-three] <shard> <alone>
 #       <multiprocess> <visual> <verified-github>
 #
-# The five are the results of five of the seven jobs the merge job needs, in that order:
+# The five are the results of five of the eight jobs the merge job needs, in that order:
 # `${{ needs.shard.result }}`, `${{ needs.alone.result }}`, `${{ needs.multiprocess.result }}`,
-# `${{ needs.visual.result }}` and `${{ needs.verified-github.result }}`. The other two, embedder
-# and ask-card, are not passed: neither uploads a blob report, a failure of either fails the
-# ci.yaml job that calls this workflow, whose result ci-ok reads, and reading three names it. Each
-# result is `success`, `skipped`, `failure` or `cancelled`, and `failure` and `cancelled` are what
-# this script fails on, by job name. A lane whose jobs all skipped reaches no verdict: the merge
-# job runs only where a shard or an alone leg ran, and reading one fails a leg that owed a blob
-# report and uploaded none.
+# `${{ needs.visual.result }}` and `${{ needs.verified-github.result }}`. The other three,
+# embedder, ask-card and multiprocess-witness, are not passed: none uploads a blob report, a
+# failure of any fails the ci.yaml job that calls this workflow, whose result ci-ok reads, and
+# reading three names it. Each result is `success`, `skipped`, `failure` or `cancelled`, and
+# `failure` and `cancelled` are what this script fails on, by job name. A lane whose jobs all
+# skipped reaches no verdict: the merge job runs only where a shard or an alone leg ran, and
+# reading one fails a leg that owed a blob report and uploaded none.
 #
 # They are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget

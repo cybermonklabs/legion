@@ -786,6 +786,7 @@ class BrowserProducerAdmission(unittest.TestCase):
             ("pull-request", "references", {"shard", "merge-references"}),
             ("full", "visual", {"visual"}),
             ("full", "multiprocess", {"multiprocess"}),
+            ("full", "multiprocess-witness", {"multiprocess-witness"}),
             ("full", "alone", {"alone", "merge"}),
             ("full", "shard", {"shard", "merge"}),
             ("full", "embedder", {"embedder"}),
@@ -794,12 +795,13 @@ class BrowserProducerAdmission(unittest.TestCase):
             ("full", "ask-card", set()),
             ("pull-request", "alone", set()),
             ("pull-request", "verified-github", set()),
+            ("pull-request", "multiprocess-witness", set()),
         ):
             with self.subTest(lane=lane, unit=unit):
                 self.assertEqual(self.admitted(self.document, self.context(lane, unit)), expected)
         for lane, expected in (
             ("pull-request", {"shard", "embedder", "ask-card", "merge"}),
-            ("full", {"shard", "alone", "multiprocess", "verified-github", "embedder", "visual", "merge"}),
+            ("full", {"shard", "alone", "multiprocess", "verified-github", "multiprocess-witness", "embedder", "visual", "merge"}),
         ):
             self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
 
