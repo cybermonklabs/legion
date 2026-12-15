@@ -140,7 +140,7 @@ func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.St
 		}
 		version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(t, child, claim.RoleArchitect), GivenAt: time.Now()}
-		tasks := []record.PlanTask{{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskStopped}}
+		tasks := []record.PlanTask{{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting}}
 		var steps []record.PlanStep
 		for i, role := range []string{"implementer", "reviewer"} {
 			steps = append(steps, record.PlanStep{Issue: child, Generation: 1, Task: "a", Position: i + 1, Role: role, Type: roles[role].Type, Agent: claim.Agent(role)})
