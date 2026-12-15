@@ -127,6 +127,7 @@ func skipGateRowBeside(t *testing.T, build previousBuild) {
 // build before the owner lock, passing with the gate untested. The row runs the decision alone,
 // with no build and no database.
 func TestTheOwnerLockRowsDecideTheirCaseByThePreviousBuildsProtocol(t *testing.T) {
+	t.Parallel()
 	for _, report := range []struct {
 		protocol int
 		pairing  ownerLockPairing
@@ -364,7 +365,9 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, pairing ownerLockPairing,
 // the fleet. The newest release, which dispatch-two-builds' Go step runs, and this tree's own
 // build, which dispatch-two-builds-same runs, are such builds.
 func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	previous := builds.startNamed(t, true, previousApplication)
 	pairing, err := ownerLockPairingOf(registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName()))
 	if err != nil {
