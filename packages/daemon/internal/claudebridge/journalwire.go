@@ -312,7 +312,7 @@ func (t *transcriptRows) syncAll() {
 			}
 		case r.err != nil:
 			s.synced = max(s.synced, r.synced)
-			s.failure.size = max(s.failure.size, r.failed)
+			_ = r.failed
 			if t.log != nil {
 				t.log.Printf("the native transcript could not be synced at %s: %v; no row of %s below its %d bytes then settles a take", r.at, r.err, path, s.failure.size)
 			}
