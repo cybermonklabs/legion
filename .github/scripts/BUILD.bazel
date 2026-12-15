@@ -102,12 +102,12 @@ harness_test(
     tags = ["block-network"],
 )
 
-# Job test-arm64: live checks of GitHub for push-tag. The host keys GitHub publishes (an
-# unauthenticated read of api.github.com/meta) are the ones release-push.sh pins, and push-tag to
-# github.com:22 with a throwaway key gets past the pinned host key and is refused at login. They
-# are deliberate live checks: requires-network makes the target external, so its result is never
-# served from a cache. Neither needs a token, and each fails, never skips, when it cannot reach
-# GitHub.
+# Job test-arm64: live checks of GitHub for push-tag. The host keys github.com serves
+# (ssh-keyscan, all three types) are the ones release-push.sh pins, and push-tag to github.com:22
+# with a throwaway key gets past the pinned host key and is refused at login. Both talk to
+# github.com:22 alone, with no token and no read of GitHub's REST API. They are deliberate live
+# checks: requires-network makes the target external, so its result is never served from a cache.
+# Each fails, never skips, when it cannot reach GitHub.
 harness_test(
     name = "release_push_host_keys_test",
     src = "release-push-host-keys.test.sh",

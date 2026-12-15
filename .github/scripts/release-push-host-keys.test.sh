@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Live checks of GitHub for `release-push.sh push-tag`, which pushes over SSH and accepts only the
 # host keys release-push.sh pins for github.com (github_known_hosts):
-# - the keys GitHub publishes now, the ssh_keys of `GET https://api.github.com/meta`, read with no
-#   token, are the pinned keys;
+# - the keys github.com's SSH service serves now, all three types (`ssh-keyscan -t
+#   ed25519,ecdsa,rsa github.com`), are the pinned keys;
 # - push-tag, run as it is, to github.com:22 with a throwaway key that no repository trusts, gets
 #   past the host key and is refused at login (`Permission denied (publickey)`).
-# They read GitHub, so their Bazel target is tagged requires-network, which makes it external: its
-# result is never served from a cache. Neither needs a sign-in, so a run from a fork makes both. A
+# Both talk to github.com:22 alone: no token, and no read of GitHub's REST API, whose
+# unauthenticated budget is 60 calls an hour for an address. They read GitHub, so their Bazel target
+# is tagged requires-network, which makes it external: its result is never served from a cache. A
 # check that cannot reach GitHub fails; none prints SKIP.
 #
 # When GitHub rotates a host key, these fail before a release does. Without them the first sign
 # would be push-tag failing in release.yaml after "pi-envoy: Publish to npm", which leaves an npm
-# version with no tag and no GitHub release. Change github_known_hosts to the keys GitHub
-# publishes.
+# version with no tag and no GitHub release. Change github_known_hosts to the keys github.com
+# serves, which GitHub also publishes at `gh api meta --jq .ssh_keys`.
 #
 # release-push.test.sh holds push-tag's refusals on loopback, with no network.
 #
@@ -27,22 +28,23 @@ release_push=$script_dir/release-push.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-echo "Case: the host keys release-push.sh pins are the ones GitHub publishes"
+echo "Case: the host keys release-push.sh pins are the ones github.com serves"
 pinned=$(sed -n 's/^github\.com //p' "$release_push" | sort)
 check "release-push.sh pins github.com host keys" "$([ -n "$pinned" ] && echo true || echo false)"
+# ssh-keyscan writes the keys on standard output, as `github.com <type> <key>`, and its own
+# comment and error lines on standard error, which the log shows when no key came back.
 status=0
-curl -fsS --max-time 30 -o "$work/meta.json" https://api.github.com/meta || status=$?
-check "GET https://api.github.com/meta answered (curl exit $status)" "$(is "$status" 0)"
-if [ "$status" = 0 ]; then
-  published=$(python3 -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["ssh_keys"]))' \
-    "$work/meta.json" | sort) || published=''
-  check "the pinned keys are the ssh_keys GitHub publishes" \
-    "$([ -n "$published" ] && is "$pinned" "$published" || echo false)"
-  if [ "$pinned" != "$published" ]; then
-    echo "  pinned, and not published:"
-    comm -23 <(printf '%s\n' "$pinned") <(printf '%s\n' "$published") | sed 's/^/    /'
-    echo "  published, and not pinned:"
-    comm -13 <(printf '%s\n' "$pinned") <(printf '%s\n' "$published") | sed 's/^/    /'
+served=$(ssh-keyscan -T 15 -t ed25519,ecdsa,rsa github.com 2> "$work/keyscan.err") || status=$?
+served=$(sed -n 's/^github\.com //p' <<<"$served" | sort)
+if [ -z "$served" ]; then sed 's/^/    /' "$work/keyscan.err"; fi
+check "ssh-keyscan read github.com's host keys (exit $status)" "$([ -n "$served" ] && echo true || echo false)"
+if [ -n "$served" ]; then
+  check "the pinned keys are the keys github.com serves" "$(is "$pinned" "$served")"
+  if [ "$pinned" != "$served" ]; then
+    echo "  pinned, and not served:"
+    comm -23 <(printf '%s\n' "$pinned") <(printf '%s\n' "$served") | sed 's/^/    /'
+    echo "  served, and not pinned:"
+    comm -13 <(printf '%s\n' "$pinned") <(printf '%s\n' "$served") | sed 's/^/    /'
   fi
 fi
 
@@ -70,4 +72,4 @@ check "no host key was refused" \
   "$(is "$(contains "$out" 'Host key verification failed\|REMOTE HOST IDENTIFICATION HAS CHANGED')" false)"
 check "push-tag left nothing in TMPDIR" "$(is "$(find "$work/tmp" -mindepth 1 | wc -l)" 0)"
 
-summary "release-push.sh's pinned host keys are the ones GitHub publishes and presents"
+summary "release-push.sh's pinned host keys are the ones github.com serves, and push-tag gets past them"
