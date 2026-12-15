@@ -16,12 +16,14 @@ import (
 
 // holdDeliveryHandler gives ApplyFact a real kept-review resolver and a controllable apply window.
 // It stops or crashes a delivery only after the review has actually been kept: in the read
-// (cancel), or in the apply's transaction once the reads succeeded (stopApply, crash).
+// (cancel), or in the apply's transaction once the reads succeeded (stopApply, crash). wait ends
+// the apply as a wait for the pull request's recording (recordingWait).
 type holdDeliveryHandler struct {
 	fail      bool
 	cancel    context.CancelFunc
 	stopApply context.CancelFunc
 	crash     bool
+	wait      bool
 	reads     int
 }
 
@@ -32,6 +34,9 @@ func (h *holdDeliveryHandler) Apply(context.Context, pgx.Tx, Fact) (Result, erro
 	if h.stopApply != nil {
 		h.stopApply()
 		return Result{}, context.Canceled
+	}
+	if h.wait {
+		return Result{}, recordingWait("the test's wait")
 	}
 	return Result{}, nil
 }
@@ -208,6 +213,75 @@ func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 			} else if !found || got.GivenUp() || terms != 0 || len(naks) != 1 || h.reads < 2 {
 				t.Fatalf("delivery %d: found=%t given=%t reason=%q reads=%d terms=%d naks=%v; want retry", delivered, found, got.GivenUp(), got.GiveUpReason,
 					h.reads, terms, naks)
+			}
+		})
+	}
+}
+
+// A delivery that ends as a wait (waitsForRecording: a review whose pull request was recorded after
+// the consumer looked, a recorder whose kept reviews kept changing) is a delivery that ended: its
+// end is recorded as a held read's failure is, and it is never given up at the bound (the deep
+// audit's Minor at c0ac0841, https://github.com/cybermonklabs/legion/pull/9402#issuecomment-7728664928).
+// A held recorder past the bound waits twice in a row, and a recorder past the bound with no hold
+// (it failed 29 times for another reason) waits once; the delivery after the waits is handled and
+// applies.
+//
+// Control: nak a wait with no write (consumeMessage's wait branch at c0ac0841), and the next
+// delivery reads it as one that did not end: the held recorder is given up after its second wait,
+// the other after its one.
+func TestADeliveryThatEndsAsAWaitIsOneThatEnded(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		held  bool
+		waits int
+	}{
+		{name: "a held recorder past the bound waits twice", held: true, waits: 2},
+		{name: "a recorder past the bound with no hold waits once", waits: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+			consumer := githubConsumerName("CAPTURE")
+			const subject = "notifications.github.sjawhar.legion.pr.42"
+			data := envelopeWithID(t, capturedGitHubEnvelope(t, "pr-opened.json"), "waiting-opened")
+			message := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: 100, StoredAt: now, Payload: data, EventSource: "github", EventID: "waiting-opened"}
+			run := productionRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
+			h := &holdDeliveryHandler{}
+			base := newDelivery(t, consumer, subject, data, 100, now)
+			delivered := uint64(30)
+			if tc.held {
+				keepReviewRow(t, pool, message, "kept-review", now)
+				seedFailure(t, pool, message, 28, 28, now.Add(-3*time.Hour))
+				h.fail = true
+				consumeDelivery(context.Background(), base.deliveredAgain(29), run, h)
+				h.fail = false
+			} else {
+				seedFailure(t, pool, message, 29, 29, now.Add(-3*time.Hour))
+			}
+			h.wait = true
+			for range tc.waits {
+				d := base.deliveredAgain(delivered)
+				consumeDelivery(context.Background(), d, run, h)
+				if acks, terms, naks := d.asked(); acks != 0 || terms != 0 || len(naks) != 1 {
+					t.Fatalf("the wait at delivery %d asked %d acks, %d terms and naks %v; want one nak", delivered, acks, terms, naks)
+				}
+				got, found := intakeRecordOf(t, pool, consumer, 100)
+				if !found || got.GivenUp() || got.EndedDelivery != int(delivered) {
+					t.Errorf("after the wait at delivery %d: found=%t given=%t ended=%d; want an open failure ended at %d", delivered, found, got.GivenUp(),
+						got.EndedDelivery, delivered)
+				}
+				delivered++
+			}
+			h.wait = false
+			last := base.deliveredAgain(delivered)
+			consumeDelivery(context.Background(), last, run, h)
+			acks, terms, naks := last.asked()
+			got, found := intakeRecordOf(t, pool, consumer, 100)
+			if acks != 1 || terms != 0 || len(naks) != 0 || found {
+				t.Fatalf("delivery %d: %d acks, %d terms, naks %v; record found=%t given=%t reason=%q; want it applied and its failure deleted", delivered, acks,
+					terms, naks, found, got.GivenUp(), got.GiveUpReason)
 			}
 		})
 	}

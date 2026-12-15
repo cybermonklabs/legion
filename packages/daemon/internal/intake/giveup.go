@@ -361,9 +361,9 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 // ended by a daemon stop is naked with no write, except a recorder whose kept review's read failed
 // (KeptReviewHold.readFailed) or a message the stream would delete before its next delivery: those
 // are recorded on a detached context bounded by stopGiveUpBound. Every other failure is recorded,
-// and the message given up where the bound or the retention says so (recordFailure); a failed
-// write leaves the message to its nak. It answers whether the message left its consumer:
-// terminated, with the termination sent.
+// a delivery that ended as a wait among them (waitsForRecording), and the message given up where
+// the bound or the retention says so (recordFailure); a failed write leaves the message to its
+// nak. It answers whether the message left its consumer: terminated, with the termination sent.
 func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, outcome messageOutcome) bool {
 	spec := r.spec
 	delivered := deliveredCount(metadata)
@@ -412,15 +412,18 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 // (record.ClearIntakeFailure, in the fact's transaction), and when the kept review is deleted (the
 // foreign key). The transaction takes the review's row before the failure's
 // (record.LockHeldReview), the order a delete of the review takes them in. A recorder any hold
-// holds back is never given up at the bound, only at the retention.
+// holds back, and a delivery that ended as a wait (waitsForRecording: a review that waits for its
+// pull request's recording, a recorder whose kept reviews kept changing), is never given up at the
+// bound, only at the retention: its record says only that the delivery ended, so the next delivery
+// does not read it as one that did not end.
 func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage,
 	outcome messageOutcome, held *KeptReviewHold, now time.Time, retention, stopping bool) (bool, error) {
 	spec := r.spec
 	delivered := metadata.NumDelivered
 	lastError := outcome.err.Error()
 	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
-	heldBack := held != nil
-	readFailed := heldBack && held.readFailed()
+	heldBack := held != nil || waitsForRecording(outcome.err)
+	readFailed := held != nil && held.readFailed()
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if readFailed {

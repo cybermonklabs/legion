@@ -111,8 +111,9 @@ type unresolvedReviewKey struct{}
 
 // errWaitForRecording is the failure of a review the consumer applied unread whose pull request a
 // path recorded after the consumer looked. It is a RetryLater that is Waiting, so it is naked at its
-// delay; a consumer records no failure for it (waitsForRecording), so it counts toward no give-up,
-// and its next delivery finds the pull request recorded and applies, its reads made then.
+// delay; a consumer records its delivery as one that ended and never gives it up at the bound
+// (waitsForRecording), and its next delivery finds the pull request recorded and applies, its reads
+// made then.
 var errWaitForRecording = errors.New("the fact's pull request was recorded after the consumer read it unrecorded")
 
 // recordingWait is errWaitForRecording as the RetryLater a fact's transaction fails with, naming why.
@@ -122,8 +123,8 @@ func recordingWait(why string) error {
 
 // waitsForRecording says whether err is a retry that is no failure: a review's wait for its pull
 // request's recording (errWaitForRecording), or a recorder whose kept reviews kept changing past
-// its local attempts (errKeptReviewUnresolved). A consumer naks either at its delay and records no
-// failure, so neither counts toward a give-up.
+// its local attempts (errKeptReviewUnresolved). A consumer naks either at its delay and records
+// its delivery as one that ended, which the bound never gives up (consumerRun.recordFailure).
 func waitsForRecording(err error) bool {
 	return errors.Is(err, errWaitForRecording) || errors.Is(err, errKeptReviewUnresolved)
 }
@@ -202,7 +203,8 @@ func (e *ReviewGone) Unwrap() error { return e.Err }
 
 // keptReviewRetry is the retryable error of a recorder whose last local attempt still found a
 // review kept after its reads: a RetryLater that is Waiting, which a consumer naks at its delay and
-// records as no failure (waitsForRecording), and which a read job's row retries on its backoff.
+// records as a delivery that ended (waitsForRecording), and which a read job's row retries on its
+// backoff.
 func keptReviewRetry(err error) error {
 	return &RetryLater{After: time.Second, Waiting: true, Err: err}
 }

@@ -371,12 +371,14 @@ func (s *Postgres) NoteFailure(ctx context.Context, tx pgx.Tx, message IntakeMes
 }
 
 // LockHeldReview takes the kept review reviewID's row for key share, where it is still there,
-// before a held recorder's failure write takes the failure's row (intake's
-// consumerRun.recordFailure). A delete of the review takes the review's row and then, through
+// before a write takes the row of a failure whose hold names that review: a held recorder's
+// failure write (intake's consumerRun.recordFailure) and the delete of a failure once its fact
+// commits (ClearIntakeFailure). A delete of the review takes the review's row and then, through
 // held_review_id's on delete set null, the failure's; the foreign key's check of
 // SetIntakeHeldReview asks for the review's row after the failure's, even for a marker that names
-// it already, since the transaction wrote the failure's row first. Taking the review's row first
-// puts both in one order, so PostgreSQL never aborts either as a deadlock (40P01).
+// it already, since the transaction wrote the failure's row first, and a fact's transaction that
+// deletes the failure goes on to take that review at its recording. Taking the review's row first
+// puts each in the delete's order, so PostgreSQL never aborts either as a deadlock (40P01).
 func LockHeldReview(ctx context.Context, tx pgx.Tx, reviewID int64, project string) error {
 	if _, err := tx.Exec(ctx, `select 1 from kept_pull_request_facts where id = $1 and project = $2 and kind = 'review' for key share`,
 		reviewID, project); err != nil {
@@ -600,16 +602,20 @@ func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project str
 // ClearIntakeFailure deletes project's open failure of the message consumer delivered at
 // streamSeq, stored at storedAt, once a delivery of it succeeded, its hold with it. A record given
 // up stays. It answers whether it deleted one. It takes the row of the kept review the failure's
-// hold names first, for key share, as LockHeldReview does: the fact's transaction that deletes the
-// failure goes on to take that review at its recording, and a delete of the review beside it takes
-// the review's row and then, through the hold's on delete set null, the failure's, so both take them
-// in one order.
+// hold names first (LockHeldReview).
 func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, consumer string, streamSeq uint64, storedAt time.Time) (bool, error) {
 	storedAt = storedAt.Truncate(time.Microsecond)
-	if _, err := tx.Exec(ctx, `select 1 from kept_pull_request_facts where id = (select held_review_id from intake_failures
-		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 and given_up_at is null) for key share`,
-		project, consumer, int64(streamSeq), storedAt); err != nil {
-		return false, fmt.Errorf("lock the kept review holding %s's message %d: %w", consumer, streamSeq, err)
+	var held *int64
+	err := tx.QueryRow(ctx, `select held_review_id from intake_failures
+		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 and given_up_at is null`,
+		project, consumer, int64(streamSeq), storedAt).Scan(&held)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("read the hold of %s's message %d: %w", consumer, streamSeq, err)
+	}
+	if held != nil {
+		if err := LockHeldReview(ctx, tx, *held, project); err != nil {
+			return false, err
+		}
 	}
 	tag, err := tx.Exec(ctx, `delete from intake_failures
 		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 and given_up_at is null`,
