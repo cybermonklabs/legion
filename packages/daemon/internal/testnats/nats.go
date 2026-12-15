@@ -28,12 +28,13 @@
 // later, as Image is, and the reset fails a test that takes an older server or one whose version
 // it cannot read (refuseOlderServer). On either kind of server each test also empties it again
 // when it ends (leaveEmpty), so an external server, which outlives the test binary, holds no
-// stream of it for what runs there next. A test holds that server, across every test binary on the
-// host, under a lock file keyed on its URL (lockExternal), from its take until its server is freed
-// after leaveEmpty. So one test of one binary holds it at a time, and test packages may use it at
-// once, under any -p. The reset waits for every client connection to it to end, and deletes each
-// stream's consumers and empties the stream before it deletes it. The leak check at the end of each
-// test depends on the lock: with one test holding the server, every connection on it is that test's.
+// stream of it for what runs there next. A test holds that server, from its take until it is freed
+// after leaveEmpty, under a flock on a file in /tmp named for its URL (lockExternal), so test
+// binaries on one machine that name the server by the same URL hold it one test at a time, under
+// any -p. A binary on another machine does not take that lock: two machines must not share one
+// server. The reset waits for every client connection to it to end, and deletes each stream's
+// consumers and empties the stream before it deletes it. The leak check at the end of each test
+// depends on the lock: with one test holding the server, every connection on it is that test's.
 //
 // InProcessURL and InProcessJetStream opt into a separate pool that never reads those variables
 // or starts a container. Its servers run the linked nats-server through testnatsinprocess, listen
@@ -520,6 +521,9 @@ func drained(t testing.TB, s *server) {
 			if leaker, _ := leftByTheLastTest(s, connections); leaker != "" {
 				t.Fatalf("the NATS server still has %d client connections %v from a previous test after %s, and %s left connections of its own it could not close",
 					len(connections), connections, readinessTimeout, leaker)
+			}
+			if s.container == nil && s.inProcess == nil {
+				t.Fatalf("the NATS server still has %d client connections %v from a previous test after %s; that test may be of another binary on this machine sharing the external server, whose own leak check names it", len(connections), connections, readinessTimeout)
 			}
 			t.Fatalf("the NATS server still has %d client connections %v from a previous test after %s", len(connections), connections, readinessTimeout)
 		}

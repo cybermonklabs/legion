@@ -11,11 +11,7 @@
 // container where the Docker daemon is this machine (start, in container.go), so that stray
 // reaches none of them; where the Docker daemon is another machine (dockerDaemon.local), its
 // containers share that machine's interfaces, and the check is what makes the client's own test
-// fail for leaving it, either way. A pooled server's check depends as well on the pool's rule of
-// one test on a server at a time and on this fixture's rule of one test binary at a time on an
-// external server, which the package comment and the root README.md ("Development") both state:
-// every connection the server holds is the holding test's binary's, so one that appeared while a
-// test held the server is that test's own.
+// fail for leaving it, either way.
 
 package testnats
 
@@ -104,7 +100,7 @@ func leakCheck(t testing.TB, s *server, armed map[uint64]bool) {
 		t.Errorf("read the NATS server's connections at the end of %s: %v", t.Name(), err)
 	}
 	if len(left) > 0 {
-		t.Errorf("%s left %d client connection(s) %v open on its NATS server. One this fixture opened it closes now, and no test after this one is failed for it; one the fixture did not open nothing here can close, and the next test to take the server is failed in this test's name. A test closes every client it opens, and testnats.Connect closes the caller's for it",
+		t.Errorf("%s left %d client connection(s) %v open on its NATS server. One this fixture opened it closes now, and no test after this one is failed for it; one the fixture did not open nothing here can close, and the next test of this binary to take the server is failed in this test's name. A test closes every client it opens, and testnats.Connect closes the caller's for it",
 			t.Name(), len(left), left)
 	}
 	// Recorded here, before the close below narrows it, because the read after that close can
