@@ -153,9 +153,11 @@ func sameJoin(now, joined record.PlanTask) bool {
 }
 
 // joinBranch joins needs onto branch, or onto a join branch (<branch><JoinBranchSuffix>) when two
-// or more needs are joined, and incorporates that join branch into branch. Each need is merged at
-// the commit its branch stood at when the row first read it (needHeads), so a run of the row again
-// merges what its first run merged. A need's merge conflict is returned by task ID.
+// or more needs are joined, and incorporates that join branch into branch. The branch it joins
+// onto is made at the default branch where there is no need, else at the first need's head, and
+// each need is merged at its head, the heads as the row first read them (needHeads), so a run of
+// the row again makes and merges what its first run did. A need's merge conflict is returned by
+// task ID.
 func (r *outbox) joinBranch(ctx context.Context, row record.OutboxRow, kept map[string]string, issue record.Issue, branch string, needs []record.PlanTask) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
@@ -171,11 +173,12 @@ func (r *outbox) joinBranch(ctx context.Context, row record.OutboxRow, kept map[
 	if len(needs) > 1 {
 		onto += claim.JoinBranchSuffix
 	}
-	base := issue.DefaultBranch
-	if len(needs) > 0 {
-		base = needs[0].BranchOf(issue.Key)
+	if len(needs) == 0 {
+		err = ghbranch.Create(ctx, github, repo, onto, issue.DefaultBranch, r.privateNameRules)
+	} else {
+		err = ghbranch.CreateAt(ctx, github, repo, onto, heads[needs[0].BranchOf(issue.Key)], r.privateNameRules)
 	}
-	if err := ghbranch.Create(ctx, github, repo, onto, base, r.privateNameRules); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	var conflicts []string

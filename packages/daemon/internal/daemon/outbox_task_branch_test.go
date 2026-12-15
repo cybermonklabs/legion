@@ -215,6 +215,22 @@ func (rig *taskBranchRig) serve(t *testing.T, intercept func(w http.ResponseWrit
 	}})
 }
 
+// requestFields is the string fields of r's JSON body, read and left for the handler that answers
+// r. It runs on the fake's goroutine, so a failure is reported, not fatal.
+func requestFields(t *testing.T, r *http.Request) map[string]string {
+	t.Helper()
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Errorf("read the body of %s %s: %v", r.Method, r.URL.Path, err)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	fields := map[string]string{}
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Errorf("decode the body of %s %s: %v", r.Method, r.URL.Path, err)
+	}
+	return fields
+}
+
 // parents is the parents of commit in the fake's repository, in order.
 func (rig *taskBranchRig) parents(t *testing.T, commit string) []string {
 	t.Helper()
@@ -320,83 +336,100 @@ func TestARowThatRunsAgainMovesNoRef(t *testing.T) {
 	}
 }
 
-// GitHub's merge API takes no idempotency key, so a retry of a row whose merge GitHub made but
-// whose answer was lost must not merge work pushed to the need since. GitHub merges task c's head
-// into d's join branch and the answer is lost; then a commit is pushed to c's branch, and the same
-// row runs again. The retry merges nothing new: d's branch stands at the first attempt's merge of
-// a's and c's heads, and does not hold the pushed commit. The control: a new row, as a later start
-// of the task queues, joins c's branch as it stands then.
-func TestARetryAfterALostMergeAnswerMergesNoNewCommit(t *testing.T) {
+// GitHub's REST API takes no idempotency key, so a retry of a row whose first attempt ended at a
+// write must not join work pushed to a need since: the retry joins the heads the row kept. The
+// first attempt ends at one of two writes, and a commit is pushed to a need there. GitHub merges
+// task c's head into d's join branch and the answer is lost, then c moves; or the create of the
+// join branch fails before GitHub makes it, then a moves. The same row runs again, and d's branch
+// stands at the join of a's and c's first heads: no pushed commit, and the join branch made at
+// a's first head. The control: a new row, as a later start of the task queues, joins the moved
+// need as it stands then.
+func TestARetryJoinsTheHeadsItsRowKept(t *testing.T) {
 	t.Parallel()
-	rig := newTaskBranchRig(t, twoNeeds...)
-	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
-	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
-	join := rig.branch(t, "d") + ".join"
-	var mu sync.Mutex
-	var pushed string
-	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/merges" && pushed == "" {
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Errorf("read the merge request: %v", err)
-			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			var merge struct {
-				Base string `json:"base"`
-				Head string `json:"head"`
-			}
-			if err := json.Unmarshal(body, &merge); err != nil {
-				t.Errorf("decode the merge request: %v", err)
-			}
-			if merge.Base == join && (merge.Head == rig.branch(t, "c") || merge.Head == c) {
-				made := httptest.NewRecorder()
-				rig.github.Handler(made, r)
-				if made.Code != http.StatusCreated {
-					t.Errorf("GitHub's merge of c into the join = %d %s, want 201", made.Code, made.Body.String())
+	for _, tc := range []struct {
+		name string
+		// fails says whether a POST, with the string fields of its body, is the write the first
+		// attempt ends at: d's join branch join, and task c's branch c and its first head cHead.
+		fails func(r *http.Request, fields map[string]string, join, c, cHead string) bool
+		// need is the task whose branch a commit is pushed to as the first attempt ends.
+		need string
+		// made says whether GitHub makes that write before its answer is lost.
+		made bool
+	}{
+		{
+			name: "the merge of c is made and its answer lost, then c moves",
+			fails: func(r *http.Request, fields map[string]string, join, c, cHead string) bool {
+				return r.URL.Path == "/repos/acme/widgets/merges" && fields["base"] == join && (fields["head"] == c || fields["head"] == cHead)
+			},
+			need: "c",
+			made: true,
+		},
+		{
+			name: "the create of the join branch fails, then a moves",
+			fails: func(r *http.Request, fields map[string]string, join, c, cHead string) bool {
+				return r.URL.Path == "/repos/acme/widgets/git/refs" && fields["ref"] == "refs/heads/"+join
+			},
+			need: "a",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskBranchRig(t, twoNeeds...)
+			a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
+			c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+			join := rig.branch(t, "d") + ".join"
+			var mu sync.Mutex
+			var pushed string
+			rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method != http.MethodPost || pushed != "" || !tc.fails(r, requestFields(t, r), join, rig.branch(t, "c"), c) {
+					return false
 				}
-				pushed = rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c2.txt": "c2\n"}, "c2")
+				if tc.made {
+					made := httptest.NewRecorder()
+					rig.github.Handler(made, r)
+					if made.Code != http.StatusCreated {
+						t.Errorf("GitHub's write before the lost answer = %d %s, want 201", made.Code, made.Body.String())
+					}
+				}
+				pushed = rig.github.Commit(t, rig.branch(t, tc.need), map[string]string{tc.need + "2.txt": tc.need + "2\n"}, tc.need+"2")
 				w.WriteHeader(http.StatusBadGateway)
-				return
+				return true
+			})
+			row, err := rig.queue("d")
+			if err != nil {
+				t.Fatalf("queue task d's row: %v", err)
 			}
-		}
-		if !rig.github.Handler(w, r) {
-			githubtest.Unexpected(t, w, r)
-		}
-	}})
-	row, err := rig.queue("d")
-	if err != nil {
-		t.Fatalf("queue task d's row: %v", err)
-	}
-	if err := rig.execute(row); err == nil {
-		t.Fatal("the attempt whose merge answer was lost = nil, want its failure, retried")
-	}
-	mu.Lock()
-	c2 := pushed
-	mu.Unlock()
-	first := rig.github.Head(t, join)
-	if c2 == "" || !slices.Equal(rig.parents(t, first), []string{a, c}) {
-		t.Fatalf("the join's head after the lost answer has parents %v and c gained %q, want task a's head %s, task c's head %s and a push to c",
-			rig.parents(t, first), c2, a, c)
-	}
+			if err := rig.execute(row); err == nil {
+				t.Fatal("the attempt that ended at a write = nil, want its failure, retried")
+			}
+			mu.Lock()
+			moved := pushed
+			mu.Unlock()
+			if moved == "" {
+				t.Fatalf("the first attempt pushed nothing to %s, want it to end at the write the case names", tc.need)
+			}
 
-	if err := rig.execute(row); err != nil {
-		t.Fatalf("the row's retry: %v", err)
-	}
+			if err := rig.execute(row); err != nil {
+				t.Fatalf("the row's retry: %v", err)
+			}
 
-	if head := rig.github.Head(t, rig.branch(t, "d")); head != first {
-		t.Fatalf("task d's branch stands at %s (parents %v) after the retry, want the first attempt's merge %s: the retry merged %s, pushed to c after GitHub merged c",
-			head, rig.parents(t, head), first, c2)
-	}
+			joined := rig.github.Head(t, rig.branch(t, "d"))
+			if parents := rig.parents(t, joined); !slices.Equal(parents, []string{a, c}) {
+				t.Fatalf("task d's branch stands at %s with parents %v after the retry, want the join of task a's head %s and task c's head %s: the retry joined %s, pushed to %s after the first attempt",
+					joined, parents, a, c, moved, tc.need)
+			}
 
-	rig.run(t, "d")
-	rejoined := rig.github.Head(t, join)
-	if parents := rig.parents(t, rejoined); !slices.Equal(parents, []string{first, c2}) {
-		t.Fatalf("the join's head after a new row has parents %v, want the first join %s and c's new head %s", parents, first, c2)
-	}
-	if head := rig.github.Head(t, rig.branch(t, "d")); !slices.Equal(rig.parents(t, head), []string{first, rejoined}) {
-		t.Fatalf("task d's branch after a new row has parents %v, want the first join %s and the new join %s", rig.parents(t, head), first, rejoined)
+			rig.run(t, "d")
+			rejoined := rig.github.Head(t, join)
+			if parents := rig.parents(t, rejoined); !slices.Equal(parents, []string{joined, moved}) {
+				t.Fatalf("the join's head after a new row has parents %v, want the first join %s and %s's new head %s", parents, joined, tc.need, moved)
+			}
+			if head := rig.github.Head(t, rig.branch(t, "d")); !slices.Equal(rig.parents(t, head), []string{joined, rejoined}) {
+				t.Fatalf("task d's branch after a new row has parents %v, want the first join %s and the new join %s", rig.parents(t, head), joined, rejoined)
+			}
+		})
 	}
 }
 
