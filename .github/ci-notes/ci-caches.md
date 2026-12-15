@@ -493,12 +493,17 @@ different init (its github, google and kubernetes files) and every importer of b
 among them, again. Now the two sets differ only in merge_bot_runtime_fast, onepasswordlive and
 gcplive.
 
-Measured on ubuntu-24.04, in envoy-go-build runs of branches that ran that job alone, each over
-one line added to a store file and its own version's fill: the step took 563 s with the eleven
-sets (run 49573948689) and 215 s with the two (run 49594628338), and the job 944 s and 493 s. The
-first fold's split took 312 s and 661 s (run 49573998189), an upper bound for the two sets. The
-fill of the two sets from main's eleven-set entry (ci-caches run 49593630786) took 55 s for the
-first set and 48 s for the second. Earlier, on a shared devbox, each version on its own cache
+The vet now runs as //packages/envoy:go_vet_darwin in a test-x86_64 leg, over the Go build cache
+that leg restores (go-daemon, then go-envoy-test), which setup-bazel's export-go-env hands it.
+No fill builds its darwin objects, so each set compiles what that entry lacks.
+
+Measured on ubuntu-24.04 before that move, in runs of branches that ran the envoy-go-build job
+alone, each over one line added to a store file and its own version's fill of the superseded
+go-envoy-darwin-vet family: the step took 563 s with the eleven sets (run 49573948689) and 215 s
+with the two (run 49594628338), and the job 944 s and 493 s. The first fold's split took 312 s and
+661 s (run 49573998189), an upper bound for the two sets. That family's fill of the two sets, from
+its eleven-set entry (ci-caches run 49593630786), took 55 s for the first set and 48 s for the
+second. Earlier, on a shared devbox, each version on its own cache
 filled at 5284aea0 and then read at 9c05e999: 390 s for the eleven sets and 182 s for the first
 fold's split; with the added store line, 373 s against 171 s.
 
