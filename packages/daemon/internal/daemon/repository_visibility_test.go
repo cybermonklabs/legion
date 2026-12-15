@@ -29,7 +29,7 @@ func TestProjectVisibilityExpiresFromTheGitHubRead(t *testing.T) {
 			var reads atomic.Int32
 			answer := tc.visibility
 			url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets" || r.Header.Get("Authorization") != "Bearer implement-app-token-for-acme" {
+				if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets" || r.Header.Get("Authorization") != "Bearer implement-app-token-for-acme-read" {
 					githubtest.Unexpected(t, w, r)
 					return
 				}
