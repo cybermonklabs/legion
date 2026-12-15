@@ -350,11 +350,14 @@ theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tre
     {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {roundCap : Int64}
-    {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {at' : Core.Time}
+    {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
+    {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant}
+    {at' : Core.Time}
     (h : Ok s e A x) (hlines : C5Frames.LinesFrom s tasks) :
     Ok s e A ⟨⟨x.s.issue, tree, generation, x.s.owner, lingers, mergerOwed, receipts, attests, evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, roundCap, linked, closeHeld, entries⟩, x.effects, at'⟩ :=
+      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, roundCap, linked, closeHeld, entries,
+      agentWaiters, runningAgentsKnown, runningAgents⟩, x.effects, at'⟩ :=
   ⟨h.issue, h.owner, h.applied, h.good, h.owed, hlines, h.pull⟩
 
 theorem ok_bind {s : State} {e : Event} {A : List Applied} {m : Id Stepping} {k : Stepping → Id Stepping}
@@ -1189,10 +1192,13 @@ theorem Ok.stopLost {st : Stepping} {ti : Nat} {lost : Int64} {w : StepRecord}
   ok_unfold [Workflow.stopLost]
   repeat' ok_step2
 
-set_option maxHeartbeats 1000000 in
-theorem Ok.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Ok s e A st) (ht : C5Frames.Linked s t) : Ok s e A (enter st t mb c reason n) := by
-  ok_unfold [Workflow.enter]
+set_option maxHeartbeats 2000000 in
+theorem Ok.enter {st : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String} {ended : Notice}
+    (h : Ok s e A st) (ht : C5Frames.Linked s t) :
+    Ok s e A (enter st t movedBack carried reason ended) := by
+  ok_unfold [Workflow.enter, Workflow.enterReady, Workflow.forgetRunningAgent,
+    Workflow.rememberRunningAgent, Workflow.rememberHeldRetroAgent, Workflow.mootAgentTask,
+    Workflow.removeAgentWait, Workflow.mootAgentWait, Workflow.waitAgent]
   repeat' ok_entry_step
   all_goals exact (Ok.holdsStart h ht).lines
 
