@@ -1099,6 +1099,9 @@ type rateLimit struct {
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
 	record.OutboxKindIssueBranch:           {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindTaskBranch:            {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindOwnerJoin:             {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindOwnerMergePrepare:     {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindOwnerPullRequestOpen:  {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindTaskPullRequestsClose: {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindMergeRead:             {githubrest.BudgetCore, githubrest.BudgetSecondary},
 }
@@ -1373,6 +1376,12 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.issueBranch(ctx, row, value)
 	case record.TaskBranch:
 		return r.taskBranch(ctx, row, value)
+	case record.OwnerJoin:
+		return r.ownerJoin(ctx, row, value)
+	case record.OwnerMergePrepare:
+		return r.ownerMergePrepare(ctx, row, value)
+	case record.OwnerPullRequestOpen:
+		return r.ownerPullRequestOpen(ctx, row, value)
 	case record.TaskPullRequestsClose:
 		return r.closeTaskPullRequests(ctx, row, value)
 	case record.CheckWakeDue:
@@ -3728,6 +3737,20 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return err
 	}
+	ownerStart := payload.Op == "start" && payload.Role == claim.RoleSubOwner
+	if ownerStart {
+		holds, err := r.ownerStartHolds(ctx, row.Issue, payload)
+		if err != nil || !holds {
+			return err
+		}
+	}
+	ownerStop := payload.Op == "step_stop" && payload.Role == claim.RoleSubOwner
+	if ownerStop {
+		holds, err := r.ownerStopHolds(ctx, row.Issue, payload)
+		if err != nil || !holds {
+			return err
+		}
+	}
 	// The row's claim and slot, resolved once here (claim.ResolveSlot), so a claim of another
 	// project is refused before reservedTreeClose reserves the tree's cleanup. pauseStop, dispatched
 	// above, reads its own claim on the claim's issue (ClaimIssue).
@@ -3831,7 +3854,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// record.Store.StepStands; the run is the one the fence above held the row to). The
 		// supervisor asks the same rule again under the machine's lock (supervise.StartWork, the
 		// machine's own judge below).
-		if payload.Phase != "" {
+		if payload.Phase != "" && !ownerStart && !ownerStop {
 			var stands bool
 			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
@@ -3864,7 +3887,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// stands in. What keeps one entry to one task for the architect is the claim's own rule:
 		// a delivery of an entry it was already queued a task of queues no second one
 		// (supervise.Claim.GivenEntry).
-		if payload.Entry > 0 && payload.Phase != "" {
+		if payload.Entry > 0 && payload.Phase != "" && !ownerStart && !ownerStop {
 			var entry int64
 			if entry, roleRun, err = r.startEntry(ctx, issue, payload.Role, token); err != nil {
 				return err
@@ -4102,7 +4125,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// The work this start brings its claim back for: the phase and run it was queued for, and
 		// the agent of its step (supervise.StartWork).
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask}
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask, OwnerRunID: payload.OwnerRunID}
 		// The claim is readied for the start before anything brings it back (prepareClaimForStep):
 		// its process stops where its session is another agent's, so the steps of one key, one
 		// claim, can follow one another across agents. The start then waits for that suspension to
@@ -4220,7 +4243,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				generation, id = 0, supervise.RetroWakeTaskID(id)
 			}
 			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
-				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
+				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed, OwnerRunID: payload.OwnerRunID,
 				LookID:   payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
 				ID: id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch, WaitID: payload.WaitID,
@@ -4238,6 +4261,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				// The row fences the resume to its entry; the existing delivery handshake still sees
 				// a level-entry resume as entry zero.
 				task.Entry = 0
+			}
+		}
+		if ownerStart {
+			holds, err := r.ownerStartHolds(ctx, row.Issue, payload)
+			if err != nil || !holds {
+				return err
 			}
 		}
 		// The claim remembers the newest start run against it, so a stop written before this one
@@ -4583,7 +4612,20 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "turn-start", turned, "check-turn-start", *fence)
 			return nil
 		}
-		if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, Reason: payload.Reason, By: supervise.SuspendedByDaemon}); err != nil {
+		if ownerStop {
+			holds, err := r.ownerStopHolds(ctx, row.Issue, payload)
+			if err != nil || !holds {
+				return err
+			}
+		}
+		request := supervise.RequestSuspend{Claim: token, Reason: payload.Reason, By: supervise.SuspendedByDaemon, OwnerRunID: payload.OwnerRunID}
+		if ownerStop {
+			request.StartFenceRow = row.ID
+		}
+		if err := machine.Handle(ctx, request); err != nil {
+			if errors.Is(err, supervise.ErrOwnerStopLeft) {
+				return nil
+			}
 			return fmt.Errorf("suspend claim %s: %w", token, err)
 		}
 		// A root's leave, a park, a close and a stopped task all stop a claim through this

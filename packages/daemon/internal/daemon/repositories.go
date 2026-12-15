@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -2231,14 +2232,12 @@ func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Iss
 // An unrecorded issue has no sequence to fence a stale event with, and its admission event may come
 // after the issue's newer events: redelivered after its preparation or apply failed or its
 // acknowledgement window ran out, or put off by Dispatch's outbox, which publishes the events behind
-// a failed publish first. So an admission event of an unrecorded issue is prepared as Dispatch's
-// row of the issue now shows it, at the sequence Dispatch has run to (intake.ObservedIssue),
-// not as the event says: a person who withdrew the issue meanwhile is not overruled, and an issue
-// whose repository changed with no event of its own (an ancestor's, or the project's default) is
-// admitted on the one it resolves to now. That view applies only while the issue stays unrecorded
-// (intake.DispatchIssue.Observed): once release_children records it first, the event applies as
-// it was delivered, and once the issue is recorded, a stale event below its sequence is fenced as
-// any is.
+// a failed publish first. An admission event is normally prepared as Dispatch's current view, so a
+// later person's move is not overwritten. For a session's unrecorded-child event, the issue's
+// history decides whether the event changed status. A status change keeps its event and prior
+// status so the workflow can set it back; a later status change fences that set-back in the outbox.
+// A session's non-status edit keeps the ordinary current-view path. A missing or stale history
+// fails preparation for retry rather than guessing a status.
 //
 // Every labelled todo of an issue unrecorded or recorded as a root, under a Dispatch parent recorded
 // or not, also reads that parent's chain from Dispatch (withAncestry), which keeps the issue out
@@ -2277,12 +2276,100 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 	if err != nil {
 		return issue, err
 	}
+	var history []json.RawMessage
+	historyRead := false
+	readHistory := func() ([]json.RawMessage, error) {
+		if !historyRead {
+			var err error
+			history, err = w.dispatch.EventsAfter(ctx, issue.Key, 0)
+			if err != nil {
+				return nil, err
+			}
+			historyRead = true
+		}
+		return history, nil
+	}
+	if issue.ParentMissing {
+		if recorded != nil && recorded.Outdates(record.EventSeq, issue.Seq) {
+			return issue, nil
+		}
+		now, viewErr := w.dispatch.IssueRow(ctx, issue.Key)
+		if viewErr == nil && now.LastSeq == issue.Seq && now.Status != issue.Status {
+			return issue, fmt.Errorf("Dispatch's view of %s disagrees with event %d on status", issue.Key, issue.Seq)
+		}
+		if viewErr == nil && now.LastSeq == issue.Seq && now.Parent != nil && !claim.IsIssueKey(*now.Parent) {
+			return issue, fmt.Errorf("Dispatch's view of %s has an invalid parent at event %d", issue.Key, issue.Seq)
+		}
+		if viewErr == nil && now.LastSeq == issue.Seq && now.Status == issue.Status && now.Parent != nil && claim.IsIssueKey(*now.Parent) {
+			issue.Parent = *now.Parent
+		} else {
+			events, err := readHistory()
+			if err != nil {
+				return issue, fmt.Errorf("read %s's parent history: %w", issue.Key, err)
+			}
+			issue.Parent, err = intake.ParentAt(events, issue.Seq, issue.Key, issue.Type, issue.Status)
+			if err != nil {
+				return issue, fmt.Errorf("read %s's parent at event %d: %w", issue.Key, issue.Seq, err)
+			}
+			if viewErr == nil && now.LastSeq == issue.Seq && now.Parent == nil && issue.Parent != "" {
+				return issue, fmt.Errorf("Dispatch's view of %s does not confirm its parent at event %d", issue.Key, issue.Seq)
+			}
+		}
+		issue.ParentMissing = false
+	}
+	if observe && issue.ActorMissing && (issue.Type == "issue.updated" || issue.Type == "issue.closed") &&
+		(recorded != nil && !claim.IsTreeRoot(recorded.Key, recorded.Tree) && (issue.Parent == "" || issue.StatusChanged || issue.Status != recorded.DispatchStatus) ||
+			recorded == nil && issue.Parent != "") {
+		events, err := readHistory()
+		if err != nil {
+			return issue, fmt.Errorf("read %s's writer history: %w", issue.Key, err)
+		}
+		needsWriter := recorded != nil
+		if recorded == nil {
+			prior, changed, err := intake.StatusTransitionAt(events, issue.Seq, issue.Status)
+			if err != nil {
+				return issue, fmt.Errorf("read %s's status transition: %w", issue.Key, err)
+			}
+			issue.PriorStatus, issue.StatusChanged, needsWriter = prior, changed, changed
+		}
+		if needsWriter {
+			actor, daemon, err := intake.IssueActorAt(events, issue.Seq, issue.Key, issue.Type, issue.Status, issue.Parent)
+			if err != nil {
+				return issue, fmt.Errorf("read %s's writer at event %d: %w", issue.Key, issue.Seq, err)
+			}
+			issue.DaemonActor = daemon
+			if actor.Person() {
+				issue.PersonActor = actor.ID
+			} else if actor.Kind == "session" && !daemon {
+				issue.ActorSession = actor.ID
+			}
+		}
+		issue.ActorMissing = false
+	}
 	if recorded != nil {
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {
 			w.requestFollowOf(issue.Key)
 		}
 		return w.withAncestry(ctx, prepared, recorded, observe)
+	}
+	if observe && issue.ActorSession != "" && issue.Parent != "" && (issue.Type == "issue.updated" || issue.Type == "issue.closed") {
+		events, err := readHistory()
+		if err != nil {
+			return issue, fmt.Errorf("read %s's status history: %w", issue.Key, err)
+		}
+		prior, changed, err := intake.StatusTransitionAt(events, issue.Seq, issue.Status)
+		if err != nil {
+			return issue, fmt.Errorf("read %s's status transition: %w", issue.Key, err)
+		}
+		issue.PriorStatus, issue.StatusChanged = prior, changed
+		if changed {
+			prepared, err := w.prepareUnrecorded(ctx, issue, false)
+			if err != nil {
+				return prepared, err
+			}
+			return w.withAncestry(ctx, prepared, nil, observe)
+		}
 	}
 	if !issue.AdmissionBound() {
 		if issue.LabelledTriageRoot() {
@@ -2304,6 +2391,32 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 		}
 		event := issue
 		issue = intake.ObservedIssue(now)
+		if event.PersonActor != "" && event.StatusChanged && now.Status == event.Status && now.LastSeq >= event.Seq {
+			sameParent := intake.ParentKey(now.Parent) == event.Parent
+			if now.LastSeq == event.Seq && !sameParent {
+				return issue, fmt.Errorf("Dispatch's view of %s disagrees with event %d on parent", event.Key, event.Seq)
+			}
+			unchanged := now.LastSeq == event.Seq && sameParent
+			if now.LastSeq > event.Seq && sameParent {
+				events, err := readHistory()
+				if err != nil {
+					return issue, fmt.Errorf("read %s's status history after the person's event: %w", event.Key, err)
+				}
+				unchanged, err = intake.StatusUnchangedThrough(events, event.Seq, now.LastSeq, event.Status)
+				if err != nil {
+					return issue, fmt.Errorf("read %s's status after the person's event: %w", event.Key, err)
+				}
+				if unchanged {
+					unchanged, err = intake.ParentUnchangedThrough(events, event.Seq, now.LastSeq, event.Key, event.Type, event.Status, event.Parent)
+					if err != nil {
+						return issue, fmt.Errorf("read %s's parent after the person's event: %w", event.Key, err)
+					}
+				}
+			}
+			if unchanged {
+				issue.PersonActor, issue.StatusChanged = event.PersonActor, true
+			}
+		}
 		issue.Seq, issue.Delivered = max(delivered, issue.Seq), &event
 		// The view may show the root back in triage with the label, a person's move after the
 		// event: it is then the labelled triage root an event of that move would be, so it carries

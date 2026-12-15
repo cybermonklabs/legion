@@ -359,3 +359,54 @@ func TestStatusChangedAfterRefusesAnEventItCannotDecode(t *testing.T) {
 		t.Fatalf("statusChangedAfter error = %v, want one containing %q", err, want)
 	}
 }
+
+func TestStatusTransitionAtRequiresTheDeliveredEventAndItsPreviousStatus(t *testing.T) {
+	t.Parallel()
+	events := []json.RawMessage{
+		statusLogEvent(1, "issue.created", "backlog", "child"),
+		statusLogEvent(2, "issue.updated", "triage", "child"),
+		statusLogEvent(3, "issue.updated", "todo", "child"),
+	}
+	for _, tc := range []struct {
+		name string
+		events []json.RawMessage
+		seq int64
+		status, prior string
+		changed, fails bool
+	}{
+		{"legacy status write", events, 3, "todo", "triage", true, false},
+		{"non-status edit", []json.RawMessage{events[0], events[1], statusLogEvent(3, "issue.updated", "triage", "new title")}, 3, "triage", "triage", false, false},
+		{"missing event", events[:2], 3, "todo", "", false, true},
+		{"missing intermediate event", []json.RawMessage{events[0], events[2]}, 3, "todo", "", false, true},
+		{"missing previous status", events[:1], 1, "backlog", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prior, changed, err := StatusTransitionAt(tc.events, tc.seq, tc.status)
+			if (err != nil) != tc.fails || prior != tc.prior || changed != tc.changed {
+				t.Fatalf("StatusTransitionAt = %q, %t, %v; want %q, %t, error=%t", prior, changed, err, tc.prior, tc.changed, tc.fails)
+			}
+		})
+	}
+}
+
+func TestParentAtRejectsAnUnprovableOmittedParent(t *testing.T) {
+	t.Parallel()
+	created := json.RawMessage(`{"seq":1,"issue_key":"LEGION-169","type":"issue.created","payload":{"key":"LEGION-169","status":"todo","parent":"LEGION-168"}}`)
+	for _, tc := range []struct {
+		name, payload, want string
+		fails bool
+	}{
+		{"title edit", `{"key":"LEGION-169","status":"todo","changed":["title"]}`, "LEGION-168", false},
+		{"unknown changed fields", `{"key":"LEGION-169","status":"todo"}`, "", true},
+		{"parent changed without value", `{"key":"LEGION-169","status":"todo","changed":["parent"]}`, "", true},
+		{"explicit unlink", `{"key":"LEGION-169","status":"todo","parent":null}`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := json.RawMessage(fmt.Sprintf(`{"seq":2,"issue_key":"LEGION-169","type":"issue.updated","payload":%s}`, tc.payload))
+			parent, err := ParentAt([]json.RawMessage{created, event}, 2, "LEGION-169", "issue.updated", "todo")
+			if (err != nil) != tc.fails || parent != tc.want {
+				t.Fatalf("ParentAt = %q, %v; want %q and error=%t", parent, err, tc.want, tc.fails)
+			}
+		})
+	}
+}

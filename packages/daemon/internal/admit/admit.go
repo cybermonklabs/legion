@@ -637,6 +637,9 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		a.oweWritten(ctx)
 		return nil, nil, nil
 	}
+	if observation.ParentMissing {
+		return nil, nil, fmt.Errorf("cannot admit %s: the issue event omitted its parent", observation.Key)
+	}
 	if err := a.applyReread(ctx, tx, observation.Reread); err != nil {
 		return nil, nil, err
 	}
@@ -670,6 +673,15 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	// summary. Its pass follows the pass rule as any observation's does.
 	if observation.OutdatedBy != 0 {
 		return a.issuePass(ctx, tx, reparents)
+	}
+	if observation.Status == "todo" {
+		setBacks, err := record.ReassertedStatuses(ctx, a.store, tx, observation.Key)
+		if err != nil {
+			return nil, nil, err
+		}
+		if setBacks[observation.Status] {
+			return a.issuePass(ctx, tx, reparents)
+		}
 	}
 	handed := observation.HandedOver
 	// A root in triage handed to Legion is queued by the daemon when a person set the label
@@ -1730,8 +1742,20 @@ const (
 // applyListed is applySummary's work once the summary is found no older than the issue facts the
 // daemon applied and not held: stored is admission's record of the issue, nil for none.
 func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, stored *record.Issue, live map[string]struct{}) error {
+	if summary.ParentMissing {
+		return fmt.Errorf("cannot admit %s: the issue observation omitted its parent", summary.Key)
+	}
 	handed := summary.HandedOver
 	if stored == nil {
+		if summary.Status == "todo" {
+			setBacks, err := record.ReassertedStatuses(ctx, a.store, tx, summary.Key)
+			if err != nil {
+				return err
+			}
+			if setBacks[summary.Status] {
+				return nil
+			}
+		}
 		// An unrecorded root the listing shows in triage with the label is queued as its event
 		// would be (applyFact) when a person set the label, which the listing's preparation read
 		// from the issue's event log: the person's label fell while the daemon was down, or on a
@@ -1899,9 +1923,9 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 // applyObservation records a newer Dispatch observation of a recorded issue: the one place a live
 // event's title, rank, priority, parent, label, and status reach the record, so a re-rank, a
 // priority change, a rename, or the label taken off or put back at the same status reaches the
-// record at once. A todo on a root that left the workflow, handed to Legion, is a re-admission, and
-// a member Dispatch shows as a root handed to Legion is admitted as a root of its own
-// (treerule.ObserveChild).
+// record at once. A todo on a root that left the workflow, handed to Legion, is a re-admission.
+// A recorded child shown as a labelled todo root is readmitted when a person or controller
+// authorizes that move, not from an actorless observation.
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
 	if stored.Outdates(record.EventSeq, observation.Seq) {
 		return nil
@@ -1918,7 +1942,19 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	if stored.Parent != nil {
 		child.Parent = *stored.Parent
 	}
-	if _, effects := treerule.ObserveChild(child, treerule.Shown{Status: observation.Status, HandedOver: handed, Parent: observation.Parent}); effects.AdmitAsRoot {
+	_, effects := treerule.ObserveChild(child, treerule.Shown{Status: observation.Status, HandedOver: handed, Parent: observation.Parent})
+	if effects.AdmitAsRoot && observation.ActorMissing {
+		return fmt.Errorf("cannot admit %s's unlink without its authenticated writer", stored.Key)
+	}
+	authorizedDetach := observation.PersonActor != "" || observation.Requester == claim.RoleController
+	if effects.AdmitAsRoot && !authorizedDetach && observation.ActorSession != "" {
+		controller, err := a.store.ControllerSession(ctx, tx, stored.Project)
+		if err != nil {
+			return err
+		}
+		authorizedDetach = observation.ActorSession == controller
+	}
+	if effects.AdmitAsRoot && authorizedDetach {
 		// An orphan that started a phase carries that run, its phase, gate and pull request, into
 		// the tree of its own (record.Issue.CarriesRun).
 		store.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "tree", stored.Tree) })

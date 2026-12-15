@@ -51,6 +51,8 @@ type DispatchIssue struct {
 	Status string
 	Title  string
 	Parent string
+	// ParentMissing distinguishes an omitted parent field from an explicit null parent.
+	ParentMissing bool
 	Rank   string
 	// HandedOver is whether the event's own labels carried dispatch.LegionLabel.
 	HandedOver bool
@@ -75,6 +77,11 @@ type DispatchIssue struct {
 	// ActorSession is the id of a non-daemon session that wrote a delivered event.
 	// A listing recovers no ActorSession.
 	ActorSession string
+	// ActorMissing means a delivered event did not identify its writer.
+	ActorMissing bool
+	// PriorStatus is the status immediately before a session's unrecorded-child event, read from
+	// Dispatch's log during preparation. Empty when no such history was prepared.
+	PriorStatus string
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
 	// the listing's Seq; a later title edit by another author can advance that Seq without changing
@@ -191,8 +198,9 @@ type DispatchIssue struct {
 	Links      []PullRequestLink
 	LinksKnown bool
 	// Observed is a fact made from Dispatch's view of an issue the workflow did not record when the
-	// fact was prepared (ObservedIssue), not from one event, so no actor is known to have written
-	// its state. It reaches only an issue still unrecorded when it applies, and only while no later
+	// fact was prepared (ObservedIssue). A delivered person's status event supplies its actor when
+	// the view is at that event or its history proves no later status change. It reaches only an
+	// issue still unrecorded when it applies, and only while no later
 	// issue fact of the issue has applied (the copy's applied sequence,
 	// record.Store.DispatchIssueApplied): ApplyFact,
 	// under the fact lock, applies Delivered in its place once the issue is recorded
@@ -2249,6 +2257,9 @@ type PlanGiven struct {
 	Generation uint64
 	Plan       plan.Plan
 	GivenBy    claim.Token
+	// OwnerRunID identifies a sub-owner attempt; workflow must recheck its claim and run under the
+	// fact lock before applying the plan, because Request defers that authority check to workflow.
+	OwnerRunID string
 	Held       HeldPlan
 }
 
@@ -2402,6 +2413,9 @@ type Request struct {
 }
 
 func (f PlanGiven) Request() (Request, bool) {
+	if f.OwnerRunID != "" {
+		return Request{}, false
+	}
 	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan"}, true
 }
 
@@ -4172,17 +4186,41 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int6
 	}
 	issue.OutdatedBy = 0
 	fact = issue
+	store := record.NewStore()
+	if issue.ParentMissing {
+		recorded, err := store.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return nil, false, 0, err
+		}
+		if recorded != nil && recorded.Outdates(record.EventSeq, issue.Seq) {
+			return nil, false, recorded.LastDispatchSeq, nil
+		}
+		applied, err := store.DispatchIssueApplied(ctx, tx, issue.Key)
+		if err != nil {
+			return nil, false, 0, err
+		}
+		if record.Outdated(record.EventSeq, applied, issue.Seq) {
+			return nil, false, applied, nil
+		}
+		return nil, false, 0, fmt.Errorf("cannot apply issue %s: its event omitted the parent", issue.Key)
+	}
 	if !issue.Observed && issue.Seq == 0 {
 		return fact, true, 0, nil
 	}
-	store := record.NewStore()
 	if issue.Observed {
 		recorded, err := store.Issue(ctx, tx, issue.Key)
 		if err != nil {
 			return nil, false, 0, fmt.Errorf("read the record of %s before applying Dispatch's view of it: %w", issue.Key, err)
 		}
 		if recorded != nil {
-			return deliveredInPlace(issue)
+			delivered, apply, outdated, err := deliveredInPlace(issue)
+			if err != nil || !apply {
+				return delivered, apply, outdated, err
+			}
+			if event, ok := delivered.(DispatchIssue); ok && event.ParentMissing {
+				return settleObserved(ctx, tx, event)
+			}
+			return delivered, apply, outdated, nil
 		}
 	}
 	applied, err := store.DispatchIssueApplied(ctx, tx, issue.Key)

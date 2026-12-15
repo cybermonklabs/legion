@@ -208,9 +208,10 @@ func TestSetChildTodoRefusesAndWritesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name, issue, code string
 		status            int
-		bySub             bool
+		bySub, foreign    bool
 	}{
 		{name: "a sub-architect's sibling", issue: sibling, code: "ISSUE_NOT_OWNED", status: http.StatusForbidden, bySub: true},
+		{name: "an unrelated architect", issue: sibling, code: "ISSUE_OUTSIDE_TREE", status: http.StatusForbidden, foreign: true},
 		{name: "the tree root", issue: todoRoot, code: "CHILD_REQUIRED", status: http.StatusForbidden},
 		{name: "a done child", issue: sibling, code: "CHILD_DONE", status: http.StatusConflict},
 		{name: "a child whose parent is not recorded", issue: child, code: "PARENT_NOT_RECORDED", status: http.StatusConflict},
@@ -229,6 +230,9 @@ func TestSetChildTodoRefusesAndWritesNothing(t *testing.T) {
 			architect := newLiveClaim(t, h, todoRoot, claim.RoleArchitect)
 			if tc.bySub {
 				architect = newLiveClaimIn(t, h, todoRoot, sub, claim.RoleArchitect)
+			}
+			if tc.foreign {
+				architect = newLiveClaim(t, h, "LEGION-999", claim.RoleArchitect)
 			}
 			refused(t, setChildTodo(t, h, architect, tc.issue), tc.status, tc.code)
 			if len(statuses.writes) != 0 {
@@ -285,19 +289,86 @@ func TestSetChildTodoWritesABacklogChildTodoAndItStartsOnce(t *testing.T) {
 	}
 }
 
-// An architect of another tree is refused, and nothing is written or recorded.
-func TestSetChildTodoRefusesAnUnrelatedArchitectAndWritesNothing(t *testing.T) {
-	h, statuses := childTodoHarness(t, recordViews{})
-	const child = "LEGION-209"
-	statuses.issues[child] = childOf(child, todoRoot, "backlog")
-	foreign := newLiveClaim(t, h, "LEGION-999", claim.RoleArchitect)
+func TestSetChildTodoRefusesParkedRootsWithoutWriting(t *testing.T) {
+	for _, status := range []string{"backlog", "icebox", "triage"} {
+		t.Run(status, func(t *testing.T) {
+			h, statuses := childTodoHarness(t, recordViews{})
+			const child = "LEGION-209"
+			if _, err := h.store.Pool().Exec(context.Background(),
+				`update issues set phase = 'done', status = $1, dispatch_status = $1 where key = $2`, status, todoRoot); err != nil {
+				t.Fatal(err)
+			}
+			statuses.issues[todoRoot] = dispatch.Issue{Key: todoRoot, ResolvedRepo: "acme/widgets", Status: status}
+			statuses.issues[child] = childOf(child, todoRoot, "backlog")
+			architect := newLiveClaim(t, h, todoRoot, claim.RoleArchitect)
 
-	refused(t, setChildTodo(t, h, foreign, child), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
-	if len(statuses.writes) != 0 {
-		t.Fatalf("Dispatch writes = %#v, want none", statuses.writes)
+			refused(t, setChildTodo(t, h, architect, child), http.StatusConflict, "TREE_LEFT_WORKFLOW")
+			if len(statuses.writes) != 0 || statuses.issues[child].Status != "backlog" {
+				t.Fatalf("Dispatch writes = %#v, child status = %q, want no write and backlog", statuses.writes, statuses.issues[child].Status)
+			}
+			if got := recordedChild(t, h, child); got != nil {
+				t.Fatalf("child = %#v, want no record", got)
+			}
+		})
 	}
-	if recorded := recordedChild(t, h, child); recorded != nil {
-		t.Fatalf("the child after the refusal = %#v, want no record", recorded)
+}
+
+func TestSetChildTodoUnderAcceptedAncestor(t *testing.T) {
+	for _, at := range []phase.Phase{phase.Retro, phase.Merging} {
+		t.Run(string(at), func(t *testing.T) {
+			h, statuses := childTodoHarness(t, recordViews{})
+			const parent, child = "LEGION-209", "LEGION-210"
+			h.recordIssue(record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: todoRoot, Parent: new(todoRoot), Project: testDispatchProject, Title: parent,
+				Phase: at, Generation: 1, Status: "retro", DispatchStatus: "retro"})
+			statuses.issues[parent] = childOf(parent, todoRoot, "retro")
+			statuses.issues[child] = childOf(child, parent, "backlog")
+			architect := newLiveClaimIn(t, h, todoRoot, parent, claim.RoleArchitect)
+
+			answer := answeredTodo(t, setChildTodo(t, h, architect, child))
+			if answer.Status != "todo" || statuses.issues[child].Status != "todo" || len(statuses.writes) != 1 {
+				t.Fatalf("answer = %+v, child = %+v, writes = %#v; want one todo write", answer, statuses.issues[child], statuses.writes)
+			}
+			if got := recordedChild(t, h, child); got == nil || got.Tree != todoRoot {
+				t.Fatalf("child = %#v, want it recorded in %s", got, todoRoot)
+			}
+		})
+	}
+}
+
+func TestRerunChildRefusesOldManagerAfterTransfer(t *testing.T) {
+	h, statuses := childTodoHarness(t, recordViews{})
+	const child, newParent = "LEGION-209", "LEGION-999"
+	h.recordIssue(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: todoRoot, Parent: new(todoRoot), Project: testDispatchProject, Title: child,
+		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog"})
+	statuses.issues[child] = childOf(child, newParent, "backlog")
+	statuses.issues[newParent] = dispatch.Issue{Key: newParent, ResolvedRepo: "acme/widgets", Status: "in_progress"}
+	architect := newLiveClaim(t, h, todoRoot, claim.RoleArchitect)
+
+	response := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": child}, nil)
+	if response.Code != http.StatusForbidden && response.Code != http.StatusConflict {
+		t.Errorf("old manager's rerun = %d: %s, want a refusal", response.Code, response.Body)
+	}
+	if len(statuses.writes) != 0 || statuses.issues[child].Status != "backlog" {
+		t.Errorf("Dispatch writes = %#v, child status = %q, want no write and backlog", statuses.writes, statuses.issues[child].Status)
+	}
+}
+
+func TestSetChildTodoRefusesAChildInAnotherLiveTree(t *testing.T) {
+	h, statuses := childTodoHarness(t, recordViews{})
+	const child, foreign = "LEGION-209", "LEGION-999"
+	h.recordIssue(record.Issue{Key: foreign, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: foreign, Project: testDispatchProject, Title: foreign, Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
+	h.recordIssue(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: foreign, Parent: new(foreign), Project: testDispatchProject, Title: child,
+		Phase: phase.Implementing, Generation: 1, Status: "backlog", DispatchStatus: "backlog"})
+	statuses.issues[child] = childOf(child, todoRoot, "backlog")
+	architect := newLiveClaim(t, h, todoRoot, claim.RoleArchitect)
+
+	refused(t, setChildTodo(t, h, architect, child), http.StatusConflict, "CHILD_IN_OTHER_TREE")
+	if len(statuses.writes) != 0 || statuses.issues[child].Status != "backlog" {
+		t.Fatalf("Dispatch writes = %#v, child status = %q, want no write and backlog", statuses.writes, statuses.issues[child].Status)
 	}
 }
 

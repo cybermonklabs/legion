@@ -1219,7 +1219,7 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 		issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "done", "done"
 	})
 	// Dispatch shows the done child at its own sequence, which the rerun reads and writes it at.
-	statuses.issues["LEGION-210"] = dispatch.Issue{Key: "LEGION-210", Status: "done", LastSeq: 4}
+	statuses.issues["LEGION-210"] = dispatch.Issue{Key: "LEGION-210", Parent: new("LEGION-208"), Status: "done", LastSeq: 4}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	rerun := func(issue string) *httptest.ResponseRecorder {
 		return h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": issue}, nil)
@@ -1278,7 +1278,7 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	if len(statuses.writes) != 1 {
 		t.Fatalf("Dispatch writes after refusals = %#v, want only the rerun", statuses.writes)
 	}
-	wantFacts := []intake.Fact{intake.DispatchIssue{Key: want.issue, Seq: 5, Type: "issue.updated", Status: want.status, DaemonActor: true,
+	wantFacts := []intake.Fact{intake.DispatchIssue{Key: want.issue, Parent: "LEGION-208", Seq: 5, Type: "issue.updated", Status: want.status, DaemonActor: true,
 		Requester: claim.RoleArchitect, StatusMoveSeq: 5, ClaimKnown: true}}
 	if got := facts.recorded(); !reflect.DeepEqual(got, wantFacts) {
 		t.Fatalf("facts = %#v, want the route's own write, as its event, and nothing for a refused write: %#v", got, wantFacts)
