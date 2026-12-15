@@ -17,10 +17,6 @@ body: |-
   once. Migration `20261209061329` adds both tables; the release before this one neither reads
   nor writes them.
 
-  A room's catch-up reads another process's stored updates through `doc_catch_up_rows`, which
-  keeps one generic plan for its session in place of planning the read again on each call.
-  Migration `20261213131500` adds the function; the release before this one never calls it.
-
   A page whose update is refused stops editing while one browser-store transaction removes the
   refused edit and its dependents. It keeps independent edits, reads the document again, and
   reports how many edits were not saved. A refused recovery row is pruned before re-admission;

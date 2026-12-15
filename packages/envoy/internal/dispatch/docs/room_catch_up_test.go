@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -973,70 +972,72 @@ func paragraphUpdate() []byte {
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }
 
-// The catch-up's read keeps one generic plan for its session (doc_catch_up_rows), made once for
-// every room and cursor, so that plan must read each table it touches through an index: one that
+// A session runs the catch-up's read on one generic plan for every room and cursor
+// (catchUpStatement), so that plan must read each table it touches through an index: one that
 // scanned doc_updates whole would read every document's history on each catch-up of any room.
-func TestTheCatchUpReadKeepsAGenericPlanThatReadsEachTableThroughAnIndex(t *testing.T) {
+func TestTheGenericPlanOfTheCatchUpReadReadsEachTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	room := createIssueDocument(t, database, 1, "A paragraph.\n")
-	var body string
-	if err := database.Pool.QueryRow(ctx, `select prosrc from pg_proc where proname = 'doc_catch_up_rows'`).Scan(&body); err != nil {
-		t.Fatalf("read the catch-up's function: %v", err)
-	}
-	// The body returns one query that names the function's two arguments; written with $1 and
-	// $2, that query is the statement the function plans.
-	query := regexp.MustCompile(`(?s)return query(.*);\s*end`).FindStringSubmatch(body)
-	if query == nil {
-		t.Fatalf("the catch-up's function returns no one query:\n%s", body)
-	}
-	statement := regexp.MustCompile(`\bthrough\b`).ReplaceAllString(regexp.MustCompile(`\broom\b`).ReplaceAllString(query[1], "$$1"), "$$2")
 	plan := explaintest.ExplainAfter(t, ctx, database.Pool, []explaintest.Statement{{SQL: "set local enable_seqscan = off"}},
-		explaintest.Statement{SQL: statement, Args: []any{room, int64(0)}}, "force_generic_plan", "json")
+		explaintest.Statement{SQL: catchUpStatement, Args: []any{room, int64(0)}}, "force_generic_plan", "json")
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("the catch-up's generic plan reads %v, which no index condition keys:\n%s", unkeyed, plan)
 	}
 }
 
-// The catch-up's function sets its own plan_cache_mode (doc_catch_up_rows), so a session plans the
-// function's statement once and keeps that generic plan whatever plan_cache_mode the session runs
-// under: a session that planned it on each call would pay more for the planning than for the read.
-// A kept generic plan is a CachedPlan memory context of the session that names its statement's
-// text; a custom plan's context goes when its call ends. The session here asks for a custom plan
-// on every call, which only the function's own setting overrides.
-func TestTheCatchUpReadKeepsOneGenericPlanWhateverTheSessionsPlanMode(t *testing.T) {
+// A session keeps one plan of the catch-up's read only while a plan made for the values a
+// catch-up binds costs no less than the generic plan (catchUpStatement). Priced from the bound
+// cursor, a cursor one row behind the head of a long history would make the custom plan the
+// cheaper, and the session would plan the read again on every catch-up.
+func TestACustomPlanOfTheCatchUpReadCostsWhatItsGenericPlanCosts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	room := createIssueDocument(t, database, 1, "A paragraph.\n")
-	appendUpdates(t, NewPgVersioned(database), room, paragraphUpdate())
-	pooled, err := database.Pool.Acquire(ctx)
+	updates := make([][]byte, 400)
+	for index := range updates {
+		updates[index] = paragraphUpdate()
+	}
+	appendUpdates(t, NewPgVersioned(database), room, updates...)
+	if _, err := database.Pool.Exec(ctx, "analyze doc_updates"); err != nil {
+		t.Fatalf("analyze the stored rows: %v", err)
+	}
+	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection: %v", err)
 	}
-	// The session's setting must reach no other test's statement, so the connection leaves the
-	// pool and closes when the test ends.
-	conn := pooled.Hijack()
-	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
-	if _, err := conn.Exec(ctx, "set plan_cache_mode = force_custom_plan"); err != nil {
-		t.Fatalf("set the session's plan_cache_mode: %v", err)
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "prepare catch_up_cost(uuid, bigint) as "+catchUpStatement); err != nil {
+		t.Fatalf("prepare the catch-up: %v", err)
 	}
-	const calls = 8
-	for range calls {
-		if _, _, rows, err := readCatchUp(ctx, conn, room, 0); err != nil || len(rows) == 0 {
-			t.Fatalf("catch up the document from 0: %d rows, %v", len(rows), err)
+	defer func() { _, _ = conn.Exec(context.WithoutCancel(ctx), "deallocate catch_up_cost") }()
+	through := storedHead(t, database, room) - 1
+	cost := func(mode string) float64 {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
 		}
+		defer tx.Rollback(context.WithoutCancel(ctx))
+		if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
+			t.Fatalf("set plan_cache_mode = %s: %v", mode, err)
+		}
+		var raw []byte
+		if err := tx.QueryRow(ctx, fmt.Sprintf("explain (format json) execute catch_up_cost('%s', %d)", room, through)).Scan(&raw); err != nil {
+			t.Fatalf("explain the catch-up under %s: %v", mode, err)
+		}
+		var plans []struct {
+			Plan struct {
+				TotalCost float64 `json:"Total Cost"`
+			}
+		}
+		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+			t.Fatalf("read the plan under %s: %v\n%s", mode, err, raw)
+		}
+		return plans[0].Plan.TotalCost
 	}
-	// The pattern is a parameter: written in this query's text, it would match the plan of this
-	// query, which takes no parameter and so keeps a generic plan in any plan_cache_mode.
-	var kept int
-	if err := conn.QueryRow(ctx, `
-		select count(*) from pg_backend_memory_contexts where name = 'CachedPlan' and ident like $1
-	`, "%artifact_id = room%").Scan(&kept); err != nil {
-		t.Fatalf("read the session's cached plans: %v", err)
-	}
-	if kept != 1 {
-		t.Errorf("after %d catch-ups in a session whose plan_cache_mode is force_custom_plan, the session keeps %d generic plans of the catch-up function's statement, want 1", calls, kept)
+	if generic, custom := cost("force_generic_plan"), cost("force_custom_plan"); custom != generic {
+		t.Errorf("a custom plan of the catch-up from one row behind the head of %d rows costs %.2f, the generic plan %.2f; want the same cost", len(updates), custom, generic)
 	}
 }

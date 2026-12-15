@@ -60,14 +60,33 @@ const (
 // headVersion has it) - and every row past $2, the version the room's instance holds every update
 // through, up to that head. The bounds come back on every row, and on a row of their own with no
 // version when there is nothing past $2. The fifth column, the same on every row, is whether room
-// $1 holds any guarded range in this statement's snapshot. The rows' guarded markers are not
-// joined here, as guardedCatchUpStatement joins them: that join's plan costs every catch-up that
-// runs it, and almost no document holds a guarded range, so readCatchUp reads the markers only
-// for a room whose snapshot reports one. The read is the function doc_catch_up_rows (migration
-// 20261213131500), which keeps one generic plan for the session: with the server's default
-// plan_cache_mode each connection decides on its own whether to plan the read again on every
-// call, and a planned call costs more than the read itself.
-const catchUpStatement = `select low, high, row_version, row_update, guarded from doc_catch_up_rows($1, $2)`
+// $1 holds any guarded range in this statement's snapshot; its subquery reads no column of the
+// rows, so it runs once per read. The rows' guarded markers are not joined here, as
+// guardedCatchUpStatement joins them: that join's plan costs every catch-up that runs it, and
+// almost no document holds a guarded range, so readCatchUp reads the markers only for a room
+// whose snapshot reports one.
+//
+// Each parameter is read through a subquery of its own, which Postgres runs as an initplan, so no
+// plan of the statement can price its reads from the values a catch-up binds: a plan made for
+// those values costs what the generic plan costs. Postgres keeps a prepared statement's generic
+// plan once it costs less than the average custom plan, which carries a charge for its planning,
+// so a session plans the read five times and then keeps one plan for every room and cursor.
+// Priced from the bound cursor, a cursor near the head of a long history makes the custom plan
+// the cheaper, and a session would plan the read again on every catch-up. A function that sets
+// its own plan_cache_mode keeps one plan too, but its call costs a catch-up of one row more than
+// the read itself.
+const catchUpStatement = `
+	with bounds as (
+		select coalesce(min(version), 0) as low,
+		       coalesce((select ceiling from doc_checkpoints where artifact_id = (select $1::uuid)), max(version), 0) as high
+		from doc_updates where artifact_id = (select $1::uuid)
+	)
+	select bounds.low, bounds.high, stored.version, stored.update,
+	       exists (select 1 from doc_guarded_ranges g where g.artifact_id = (select $1::uuid))
+	from bounds
+	left join doc_updates stored
+		on stored.artifact_id = (select $1::uuid) and stored.version > (select $2::bigint) and stored.version <= bounds.high
+	order by stored.version`
 
 // guardedCatchUpStatement is catchUpStatement for a room that holds a guarded range: the same
 // bounds and rows, read in one snapshot of its own, whose fifth column is, from that snapshot, the

@@ -516,13 +516,13 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	}
 }
 
-// The catch-up's read is written twice: once in the function doc_catch_up_rows (migration
-// 20261213131500), which catchUpStatement calls, and once in guardedCatchUpStatement, which joins
-// the markers. For each history, read from every cursor and from past the head, the two give the
-// same bounds and the same rows, version for version and byte for byte, and the function's fifth
-// column says whether the room holds a guarded range. A change to one of the two that the other
-// does not take fails here, whichever reader readCatchUp would pick for the history.
-func TestTheCatchUpFunctionReadsTheRowsTheGuardedStatementReads(t *testing.T) {
+// The catch-up's read is written twice: in catchUpStatement, and in guardedCatchUpStatement,
+// which joins the markers. For each history, read from every cursor and from past the head, the
+// two give the same bounds and the same rows, version for version and byte for byte, and
+// catchUpStatement's fifth column says whether the room holds a guarded range. A change to one of
+// the two that the other does not take fails here, whichever reader readCatchUp would pick for
+// the history.
+func TestTheCatchUpStatementReadsTheRowsTheGuardedStatementReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	ordinary := func(t *testing.T) (*store.Store, *PgVersioned, string) {
@@ -602,7 +602,7 @@ func TestTheCatchUpFunctionReadsTheRowsTheGuardedStatementReads(t *testing.T) {
 					t.Fatal(err)
 				}
 				if guarded != holds {
-					t.Fatalf("through %d: the function says the room holds a guarded range: %t; the room holds %d", through, guarded, guardedMarkerCount(t, db, room))
+					t.Fatalf("through %d: the catch-up statement says the room holds a guarded range: %t; the room holds %d", through, guarded, guardedMarkerCount(t, db, room))
 				}
 				equal := low == wantLow && high == wantHigh && len(rows) == len(want)
 				for i := 0; equal && i < len(rows); i++ {
@@ -616,7 +616,7 @@ func TestTheCatchUpFunctionReadsTheRowsTheGuardedStatementReads(t *testing.T) {
 						}
 						return out
 					}
-					t.Fatalf("through %d: the function read low %d, high %d, versions %v; the guarded statement read low %d, high %d, versions %v",
+					t.Fatalf("through %d: the catch-up statement read low %d, high %d, versions %v; the guarded statement read low %d, high %d, versions %v",
 						through, low, high, versions(rows), wantLow, wantHigh, versions(want))
 				}
 			}
