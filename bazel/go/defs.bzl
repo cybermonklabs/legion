@@ -469,9 +469,10 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         kwargs["importpath"] = build["importpath"]
     if build["name"] != public["name"] and "gotags" not in kwargs and build.get("gotags"):
         kwargs["gotags"] = build["gotags"]
+    no_deadline = deadline == 0
     if deadline == None:
         deadline = deadline_of(public)
-    elif deadline == 0:
+    elif no_deadline:
         deadline = None
     common = dict(
         srcs = build["srcs"],
@@ -483,6 +484,9 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     )
     part_data = build["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])
     part_tags = common.pop("tags", [])
+    if no_deadline:
+        # The base's deadline tag came with its tags: a part with no deadline claims none.
+        part_tags = [tag for tag in part_tags if not tag.startswith("deadline:")]
     given_services = part_services(services, part_tags, of_services)
     _go_test_or_wrapper(
         name = name,
