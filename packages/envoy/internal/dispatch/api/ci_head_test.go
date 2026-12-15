@@ -103,14 +103,12 @@ func TestACIHeadIsAnsweredFromTheCopyAlone(t *testing.T) {
 		t.Fatal("the copy applied no first revision of the head")
 	}
 	externalRun := ciHeadCheckV2{Name: "external", AppID: 99, CheckRunID: 8, Status: "queued", Revision: 1}
-	failedRun := func(revision int64) ciHeadCheckV2 {
-		return ciHeadCheckV2{Name: ciParityRunName, AppID: ciParityAppID, AppSlug: new("github-actions"), CheckRunID: 100,
-			CheckSuiteID: new(int64(1000)), WorkflowEvent: new("pull_request"), Status: "completed", Conclusion: new("failure"),
-			CompletedAt: new(ciParityCompletedAt.UTC()), URL: new(ciRunURL(100)), Revision: revision}
-	}
+	failedRun := ciHeadCheckV2{Name: ciParityRunName, AppID: ciParityAppID, AppSlug: new("github-actions"), CheckRunID: 100,
+		CheckSuiteID: new(int64(1000)), WorkflowEvent: new("pull_request"), Status: "completed", Conclusion: new("failure"),
+		CompletedAt: new(ciParityCompletedAt.UTC()), URL: new(ciRunURL(100)), Revision: 1}
 	want(t, sha, "a partial view", read(t, sha, "a partial view"), ciHeadV2{
 		Held: true, Revision: new(int64(1)), RevisionAt: new(firstAt), Settled: new(false), Complete: new(false),
-		Checks:   []ciHeadCheckV2{externalRun, failedRun(1)},
+		Checks:   []ciHeadCheckV2{externalRun, failedRun},
 		Statuses: []ciHeadStatusV2{{Context: "ci/legacy", State: "pending", CreatedAt: ciParityCompletedAt.UTC(), Revision: 1}},
 	})
 
@@ -120,7 +118,7 @@ func TestACIHeadIsAnsweredFromTheCopyAlone(t *testing.T) {
 	deployed := delivery.CopiedStatus{Status: cievidence.Status{ID: 13, Context: "deploy", State: cievidence.StateSuccess,
 		CreatedAt: ciParityCompletedAt.Add(2 * time.Minute)}}
 	rerun := delivery.CIHeadRevision{Head: ciParityHead(sha), Revision: 2, Settled: true, Complete: true, RevisionAt: secondAt,
-		Checks:   []delivery.CopiedCheck{failed, ciCopiedRun(101, "success")},
+		Checks:   []delivery.CopiedCheck{ciCopiedRun(101, "success")},
 		Statuses: []delivery.CopiedStatus{failing, deployed}}
 	if applied := rig.revise(t, rerun); !applied.Applied {
 		t.Fatal("the copy applied no revision of the head's re-run")
@@ -128,7 +126,7 @@ func TestACIHeadIsAnsweredFromTheCopyAlone(t *testing.T) {
 	settled := read(t, sha, "a re-run")
 	want(t, sha, "a re-run", settled, ciHeadV2{
 		Held: true, Revision: new(int64(2)), RevisionAt: new(secondAt), Settled: new(true), Complete: new(true),
-		Checks: []ciHeadCheckV2{externalRun, failedRun(2), {Name: ciParityRunName, AppID: ciParityAppID,
+		Checks: []ciHeadCheckV2{externalRun, failedRun, {Name: ciParityRunName, AppID: ciParityAppID,
 			AppSlug: new("github-actions"), CheckRunID: 101, Status: "completed", Conclusion: new("success"),
 			CompletedAt: new(ciParityCompletedAt.UTC()), URL: new(ciRunURL(101)), Revision: 2}},
 		Statuses: []ciHeadStatusV2{
