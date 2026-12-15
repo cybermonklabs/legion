@@ -59,13 +59,14 @@ const (
 	clockSkew = 5 * time.Second
 	// createLands is how long after its answer was lost a create of a success may still become a
 	// run at GitHub, where the answer came back before GitHub's work ended, as a hop's 5xx or 408
-	// or a reset connection can. Until then post leaves its head unread, which holds back only a
-	// new success there (planPosts), so a second success does not race GitHub's work on the first.
+	// or a reset connection can. Until then post holds the head (success_held_until), which holds
+	// back only a new success there (planPosts), so a second success does not race GitHub's work
+	// on the first.
 	createLands = githubWorks + clockSkew
-	// createHeld is the longest after its reservation that a create's hold can last: its send ends
-	// postSendBy after the reservation, and the hold createLands after that. A head that leaves the
-	// judged heads loses its hold, so on its return a create with no receipt reserved less than
-	// createHeld ago holds the head again until then (observePublications).
+	// createHeld is the longest after its reservation that a create can still become a run at
+	// GitHub: its send ends postSendBy after the reservation, and GitHub's work createLands after
+	// that. A head that comes back to the judged heads is held until then for each create with no
+	// receipt (observePublications).
 	createHeld = postSendBy + createLands
 	// questionsPerRequest is the most questions one request to the worker carries, its own bound.
 	questionsPerRequest = 64
@@ -1524,11 +1525,12 @@ func (e *Evaluator) post(p *publication, c change) {
 			log.Error("dispatch: merge window: record a refused check write", "error", restoreErr)
 		}
 	} else if err != nil && c.create && c.verdict.Conclusion == "success" {
-		// The head stays unread until its read is due, createLands from now (createLands). A lost
-		// failure holds nothing: a new failure posts at once, and a success after it races no run
-		// of its own verdict.
-		if _, holdErr := lease.Exec(ctx, `update merge_window_post_attempts set observe_after=$2 where id=$1 and unresolved and received_run_id=0`,
-			reservation, at.Add(createLands)); holdErr != nil {
+		// The head gets no new success until createLands from now, and its next read waits for
+		// then too, since a read before it cannot show the run absent. A lost failure holds
+		// nothing: a new failure posts at once, and a success after it races no run of its own
+		// verdict.
+		if _, holdErr := lease.Exec(ctx, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
+			where id=$1 and unresolved and received_run_id=0`, reservation, at.Add(createLands)); holdErr != nil {
 			log.Error("dispatch: merge window: hold the head of a lost create", "error", holdErr)
 		}
 	}

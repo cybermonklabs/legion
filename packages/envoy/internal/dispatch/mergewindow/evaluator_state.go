@@ -345,15 +345,18 @@ func (b *publicationReadBudget) take() error {
 // budget and the repository's remaining worker/read deadline bound paging and decoding work.
 // Non-subject intents sleep at infinity; exact subject reentry makes them due before reading.
 // No receipt is forgotten merely because a draft, dismissed approval or closure hid its head.
-// The hold post puts on a lost success (createLands) is an observe_after: a head that leaves the
-// subjects loses it, so a create with no receipt whose head comes back within createHeld of its
-// reservation is held again until then; and a read of a head while a hold lasts, which another due
-// attempt can bring, leaves the head unread.
+// A head is held, and stays unread for the pass, while an unresolved create with no receipt has a
+// success_held_until ahead: post sets it after a lost success, and the head's absence keeps it. A
+// head that comes back is held, and its next read waits, until createHeld after the reservation of
+// each create with no receipt reserved less than that ago, the longest such a create can still
+// become a run.
 func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn, repo, owner, name, token string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
 	if _, err := lease.Exec(ctx, `update merge_window_post_attempts set
 		observe_after=case when not(head_sha=any($2::text[])) then 'infinity'::timestamptz
 			when creates_run and received_run_id=0 and attempted_at+make_interval(secs=>$4)>$3 then attempted_at+make_interval(secs=>$4)
-			else null::timestamptz end
+			else null::timestamptz end,
+		success_held_until=case when head_sha=any($2::text[]) and creates_run and received_run_id=0 and attempted_at+make_interval(secs=>$4)>$3
+			then greatest(success_held_until,attempted_at+make_interval(secs=>$4)) else success_held_until end
 		where repo=$1 and unresolved and (
 			(head_sha=any($2::text[]) and observe_after='infinity'::timestamptz)
 			or (not(head_sha=any($2::text[])) and observe_after is distinct from 'infinity'::timestamptz))`,
@@ -362,7 +365,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		return allUnread(heads), false
 	}
 	// settled holds each attempt reserved postSettled ago or more, but for a create with a receipt,
-	// which the read of its run settles; held is whether a lost success's hold lasts at the head.
+	// which the read of its run settles; held is whether a hold lasts at the head.
 	type observation struct {
 		head          string
 		receipts      []int64
@@ -377,11 +380,11 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		coalesce(array_agg(a.id) filter (where a.received_run_id=0 and a.creates_run),'{}'::bigint[]),
 		coalesce(array_agg(a.id) filter (where a.attempted_at<=$5 and not(a.creates_run and a.received_run_id>0)),'{}'::bigint[]),
 		exists (select 1 from merge_window_post_attempts h where h.repo=$1 and h.head_sha=a.head_sha and h.unresolved
-			and h.creates_run and h.received_run_id=0 and h.observe_after>$3 and h.observe_after<=$3+make_interval(secs=>$6))
+			and h.received_run_id=0 and h.success_held_until>$3)
 		from merge_window_post_attempts a
 		where a.repo=$1 and a.head_sha=any($2::text[]) and a.unresolved and (a.observe_after is null or a.observe_after<=$3)
 		group by a.head_sha order by min(coalesce(a.observe_after,'-infinity'::timestamptz)),a.head_sha limit $4`,
-		repo, heads, now, publicationReadsPerPass, now.Add(-postSettled), createHeld.Seconds())
+		repo, heads, now, publicationReadsPerPass, now.Add(-postSettled))
 	if err != nil {
 		e.log().Error("dispatch: merge window: read unresolved publications", "error", err)
 		return allUnread(heads), false

@@ -683,8 +683,11 @@ func TestAFastLostCreateHoldsBackOnlyASuccessForFifteenSeconds(t *testing.T) {
 // The hold after a lost success lasts its fifteen seconds whatever else happens at the head in
 // them: P leaving the judged heads and coming back, or a second lost create there, a failure, which
 // makes the head due for a read. Five seconds after the lost success the pass makes no success at
-// P, and the read after the hold makes it once. Negative control: without either guard, the row
-// makes P's success again at five seconds.
+// P, and the read after the hold makes it once. Where P came back, the hold lasts until 75 seconds
+// after the lost create's reservation (createHeld), so a read at 30 seconds, which a lost failure
+// at P brings, makes no success either. Negative controls: without the hold after the answer, the
+// second row makes P's success at five seconds; without the hold on P's return, the first makes it
+// at 30 seconds.
 func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testing.T) {
 	for _, absent := range []bool{true, false} {
 		t.Run(fmt.Sprintf("P leaves the window %t", absent), func(t *testing.T) {
@@ -733,6 +736,22 @@ func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testi
 			if n := successes(); n != 0 {
 				t.Fatalf("five seconds after P's lost success the pass made %d successes at P, want none", n)
 			}
+			if absent {
+				h.Clock.Advance(15 * time.Second)
+				h.Settle(2, x.q)
+				h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
+				h.Pass()
+				h.Settle(2, x.q, "ci-ok")
+				h.Clock.Advance(10 * time.Second)
+				reads := h.GitHub.PublicationReads()
+				h.Pass()
+				if h.GitHub.PublicationReads() == reads {
+					t.Fatal("the pass after P's lost failure did not read P's runs, so it proves nothing")
+				}
+				if n := successes(); n != 0 {
+					t.Fatalf("30 seconds after P's lost success, P back in the window, the pass made %d successes at P, want none", n)
+				}
+			}
 			h.Clock.Advance(mergewindow.PassInterval)
 			h.Pass()
 			if n := successes(); n != 1 {
@@ -740,6 +759,49 @@ func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testi
 			}
 		})
 	}
+}
+
+// A read of a head that is due again later holds no success there, however soon that read falls
+// due: only a lost success holds one. Here P's failure create is answered 502 and the read of P after
+// it is refused, so the window reads P again five minutes later; 3m50s on, P's verdict is a success,
+// and a patch of P answered 502 makes P due. That pass reads P and makes P's success. Negative
+// control: a hold taken from the time of P's next read holds the success, and the test fails.
+func TestAReadDueAgainHoldsNoSuccess(t *testing.T) {
+	x := newPair(t)
+	h, w := x.h, x.w
+	h.Approve(2, x.q)
+	h.Pass()
+	w.require(t, "P held by Q", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+	h.Settle(2, x.q, "ci-ok")
+	h.Pass()
+	w.require(t, "P free", create(x.p, "success", freeTitle(1)), patch(x.q))
+	h.Settle(2, x.q)
+	h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
+	h.Pass()
+	w.require(t, "Q holds P again, P's failure answered 502, GitHub holding no run of it", patch(x.q))
+	h.Clock.Advance(10 * time.Second)
+	h.GitHub.RefusePublicationReads(http.StatusBadGateway, 1)
+	h.Pass()
+	w.require(t, "the read of P refused: P unread, its failure posted again", create(x.p, "failure", "Held by #2"))
+	h.Clock.Advance(3*time.Minute + 40*time.Second)
+	h.Issue("ACME-1", "ACME", 3, "M")
+	h.GitHub.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 1)
+	writes := h.GitHub.Attempts()
+	h.Pass()
+	w.require(t, "P's patch answered 502")
+	if got := h.GitHub.Attempts() - writes; got != 1 {
+		t.Fatalf("the pass after the issue's change made %d writes, want P's patch alone", got)
+	}
+	h.Settle(2, x.q, "ci-ok")
+	h.Clock.Advance(10 * time.Second)
+	reads := h.GitHub.PublicationReads()
+
+	h.Pass()
+
+	if h.GitHub.PublicationReads() == reads {
+		t.Fatal("the pass did not read P's runs, so it proves nothing")
+	}
+	w.require(t, "P due again in 70 s", create(x.p, "success", freeTitle(1)), patch(x.q))
 }
 
 // post sends a write only until PostSendBy after its reservation, counted from the reservation and
