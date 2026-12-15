@@ -342,8 +342,7 @@ func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id str
 		messageMissingV2(id))
 }
 
-// messageMissingV2 is the 404 a /api/v2 route answers for an id no message has, and so for the
-// id of a message in a conversation its caller may not read (readableThreadAs).
+// messageMissingV2 is the 404 a /api/v2 route answers for an id no message has.
 func messageMissingV2(id string) error {
 	return errorf(apicode.MessageNotFound, "no message has the id %s", id)
 }

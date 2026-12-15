@@ -1153,8 +1153,9 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 		return messageRead{}, false
 	}
 	// A viewer that does not see every row reads no conversation whose root it may not read
-	// (access.MessageClause). It is answered as an id no message has: on /api/v1 as the walk above
-	// answers one, and on /api/v2 as requireMessageV2, which its callers ask first, answers one.
+	// (access.MessageClause), even by the id of a reply it may read, as when the root's node states
+	// no parties yet. Such a viewer meets the sight gate's 404 for an id no message has
+	// (holdToSight), so it is answered that 404 here, in the gate's own code and words.
 	viewer, held, err := s.heldViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1167,11 +1168,12 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			return messageRead{}, false
 		}
 		if !seen {
-			missing := error(pgx.ErrNoRows)
-			if requestAPIVersion(r) == apiV2 {
-				missing = messageMissingV2(id)
+			var route apiRoute
+			if mounted, ok := mountedRoute(r.Context()); ok {
+				route = *mounted
 			}
-			s.writeHandlerError(w, r, missing)
+			code, noun := sightNotFound(route)
+			writeError(w, r, code, noun+" not found")
 			return messageRead{}, false
 		}
 	}
