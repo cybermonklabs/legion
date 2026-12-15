@@ -369,6 +369,107 @@ func timeClassOf(status int64) int64 {
 	}
 }
 
+// runOrder is the model's order of a run's state against an incoming one (compareRun).
+type runOrder int
+
+const (
+	orderOlder runOrder = iota
+	orderEqual
+	orderUnresolved
+	orderNewer
+)
+
+// modelIncoming is the model's Incoming: one state of a run, a read answer's where Read > 0.
+type modelIncoming struct {
+	Status     int64
+	Conclusion string
+	Read       int64
+	Boundary   int64
+}
+
+// compareRun is the model's compareRun.
+func compareRun(held modelRun, in modelIncoming) runOrder {
+	switch {
+	case in.Status > held.Status:
+		return orderNewer
+	case in.Status < held.Status:
+		return orderOlder
+	case held.Status < statusCompleted:
+		return orderEqual
+	case held.Unresolved && in.Read > 0:
+		return settledByRead(held, in.Boundary)
+	case held.Conclusion == in.Conclusion:
+		return orderEqual
+	case held.Read > 0 && in.Read > 0 && in.Read > held.Read:
+		return orderNewer
+	case held.Read > 0 && in.Read > 0 && in.Read < held.Read:
+		return orderOlder
+	case held.Read > 0 && in.Read > 0:
+		return orderUnresolved
+	case in.Read > 0:
+		return settledByRead(held, in.Boundary)
+	}
+	return orderUnresolved
+}
+
+// settledByRead is the model's settledByRead.
+func settledByRead(held modelRun, boundary int64) runOrder {
+	if held.Seq <= boundary {
+		return orderNewer
+	}
+	return orderUnresolved
+}
+
+// takeSource is the model's takeSource on the fields compareRun reads; the held flag and full row,
+// which order nothing, stay as they were.
+func takeSource(held modelRun, in modelIncoming, at int64) modelRun {
+	switch order := compareRun(held, in); {
+	case order == orderNewer && in.Status < statusCompleted:
+		held.Status, held.Conclusion, held.Unresolved, held.Read, held.Boundary, held.Seq, held.Provenance =
+			in.Status, conclusionNone, false, 0, 0, 0, 0
+	case order == orderNewer:
+		held.Status, held.Conclusion, held.Unresolved, held.Read, held.Boundary, held.Seq, held.Provenance =
+			statusCompleted, in.Conclusion, false, in.Read, in.Boundary, at, 0
+	case order == orderUnresolved && !held.Unresolved:
+		held.Conclusion, held.Unresolved, held.Read, held.Boundary, held.Seq = conclusionNone, true, 0, 0, at
+	case order == orderEqual && in.Status != statusAbsent && held.Provenance > 0:
+		held.Provenance = 0
+	}
+	return held
+}
+
+// bridgedRuns is the runs the model's bridgedRecord leaves record r at the version at, on the
+// fields compareRun reads: each pull request's entries in PR order, the name's entry then the other
+// App's run, a display through importDisplay and a source fact through importRun, folded into a
+// fresh record where r is none.
+func bridgedRuns(r modelRecord, ps map[int64]modelProjection, at int64) map[int64]modelRun {
+	runs := make(map[int64]modelRun, len(modelIDs))
+	for _, id := range modelIDs {
+		runs[id] = notHeld()
+		if r.Present {
+			runs[id] = r.Runs[id]
+		}
+	}
+	for _, p := range modelPullRequests {
+		o := ps[p]
+		for _, e := range []modelProjected{{ID: o.ID, Status: o.Status, Conclusion: o.Conclusion}, o.Other} {
+			held := runs[e.ID]
+			in := modelIncoming{Status: e.Status, Conclusion: e.Conclusion}
+			switch order := compareRun(held, in); {
+			case e.ID == 0:
+			case e.Status == statusInProgress && e.Conclusion == conclusionNone:
+				if held.Status == statusAbsent {
+					held.Status, held.Provenance = statusQueued, at
+					runs[e.ID] = held
+				}
+			case order == orderNewer || order == orderUnresolved:
+				runs[e.ID] = takeSource(held, in, at)
+			}
+		}
+	}
+	return runs
+}
+
 // classRearms is the model's conditional class-only increment, separate from tuple re-arms.
 func classRearms(before, after modelProjection, s modelSettlement, l modelPublished) bool {
 	return checkOf(before) == checkOf(after) && before.TimeClass != after.TimeClass &&

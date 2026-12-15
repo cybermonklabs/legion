@@ -155,7 +155,7 @@ func replayTrace(t *testing.T, d decodedTrace) {
 		series:          map[int64]string{},
 		boundaries:      map[int64]uint64{},
 		modelBoundaries: map[int64]int64{},
-		answers:         map[int64]map[int64]modelRunState{},
+		equalReads:      map[int64]int64{},
 		emittedCount:    map[int64]uint64{},
 		dedupeSnapshot:  map[string]string{},
 		lastDedupeByPR:  map[int64]string{},
@@ -177,11 +177,13 @@ type replay struct {
 	seqs map[int64]uint64
 	// series maps each model series number to Go's series id, bijectively.
 	series map[int64]string
-	// boundaries maps each started read's time to the boundary Dispatch read from Go,
-	// modelBoundaries to the model's boundary of that read, and answers to the model's answer of it.
+	// boundaries maps each started read's time to the boundary Dispatch read from Go, and
+	// modelBoundaries to the model's boundary of that read.
 	boundaries      map[int64]uint64
 	modelBoundaries map[int64]int64
-	answers         map[int64]map[int64]modelRunState
+	// equalReads is the time of the read whose answer Go must keep as each run's equal read
+	// (trackEqualReads), predicted from the model alone.
+	equalReads map[int64]int64
 	// emittedCount predicts each pull request's EmittedCount from marked settlements and legacy
 	// observations, independent of Go output.
 	emittedCount map[int64]uint64
@@ -255,6 +257,7 @@ func (r *replay) step(state modelreplay.State) error {
 	if err := r.compareEmissions(next, emittedBefore, prBefore); err != nil {
 		return err
 	}
+	r.trackEqualReads(next)
 	if err := r.compare(next); err != nil {
 		return err
 	}
@@ -345,7 +348,6 @@ func (r *replay) startRead(next modelState) error {
 	}
 	r.boundaries[rd.Time] = boundary
 	r.modelBoundaries[rd.Time] = rd.Boundary
-	r.answers[rd.Time] = rd.Answer
 	return nil
 }
 
@@ -771,10 +773,8 @@ func (r *replay) runAgrees(id int64, want modelRun, h storedHead) error {
 			return fmt.Errorf("model read=%d (%s), Go read=nil and no equal_reads", want.Read, wantAt)
 		}
 	}
-	if eq, hasEqual := h.source.EqualReads[id]; hasEqual {
-		if err := r.equalReadAgrees(id, want, eq); err != nil {
-			return err
-		}
+	if err := r.equalReadAgrees(id, h.source.EqualReads); err != nil {
+		return err
 	}
 	wantBound := uint64(0)
 	if want.Provenance != 0 {
@@ -822,40 +822,86 @@ func (r *replay) runAgrees(id int64, want modelRun, h storedHead) error {
 	return nil
 }
 
-// equalReadAgrees checks Go's equal read eq of run id, which cistore's proven counts apart from the
-// run's own read, against the read it names: one the model began, at the boundary Dispatch read for
-// it, whose answer of the run is the state the model holds. An unresolved run keeps no conclusion,
-// yet Go keeps the equal read it took before the run turned unresolved, so only its status counts.
-func (r *replay) equalReadAgrees(id int64, want modelRun, eq cievidence.ReadPoint) error {
-	for t, boundary := range r.boundaries {
-		if !readAt(t).Equal(eq.ReadAt) {
-			continue
-		}
-		answer := r.answers[t][id]
-		if eq.Boundary != boundary || answer.Status != want.Status || !want.Unresolved && answer.Conclusion != want.Conclusion {
-			return fmt.Errorf("Go equal_reads[%d]=%+v names read %d, begun at boundary %d, whose answer of the run is %+v; the model holds status=%s conclusion=%q unresolved=%t",
-				id, eq, t, boundary, answer, statusWords[want.Status], want.Conclusion, want.Unresolved)
-		}
-		return nil
+// trackEqualReads predicts from the model alone the equal read Go keeps of each run after next's
+// step (cistore's takeRun): the newest read answer equal to a completed run's state, which a newer
+// state of the run or the series' end drops and the run's turning unresolved keeps. The model keeps
+// no equal read, so an answer is ordered against the runs as its step's bridge leaves them.
+func (r *replay) trackEqualReads(next modelState) {
+	pre, post := r.prev.Record, next.Record
+	if !pre.Present || !post.Present || pre.Series != post.Series {
+		clear(r.equalReads)
 	}
-	return fmt.Errorf("Go equal_reads[%d]=%+v names no read the model began", id, eq)
+	before := pre.Runs
+	if !pre.Present {
+		before = map[int64]modelRun{}
+		for _, id := range modelIDs {
+			before[id] = notHeld()
+		}
+	}
+	switch next.MBTStep.Leaf {
+	case "answerRead", "answerPartialRead":
+		rd := next.MBTStep.Read
+		base := bridgedRuns(pre, r.prev.Projections, r.prev.Seq+1)
+		for _, id := range modelIDs {
+			if tookNewer(before[id], base[id]) {
+				delete(r.equalReads, id)
+			}
+			answer := modelIncoming{Status: rd.Answer[id].Status, Conclusion: rd.Answer[id].Conclusion, Read: rd.Time, Boundary: rd.Boundary}
+			if answer.Status == statusAbsent {
+				continue
+			}
+			switch compareRun(base[id], answer) {
+			case orderNewer:
+				delete(r.equalReads, id)
+			case orderEqual:
+				if answer.Status == statusCompleted && base[id].Provenance == 0 {
+					r.equalReads[id] = rd.Time
+				}
+			}
+		}
+	default:
+		for _, id := range modelIDs {
+			if tookNewer(before[id], post.Runs[id]) {
+				delete(r.equalReads, id)
+			}
+		}
+	}
 }
 
-// TestAnEqualReadAgreesWithTheReadItNames holds Go's equal read of a run to the read it names, also
-// beside the run's own read: cistore's proven counts it before the run's read, so a wrong boundary
-// there alone changes which guard Go seeds.
+// tookNewer reports whether a run went from before to after by a newer state, which drops Go's
+// equal read of it, rather than only by turning unresolved, which keeps it.
+func tookNewer(before, after modelRun) bool {
+	return after.Status != before.Status || before.Provenance > 0 && after.Provenance == 0 ||
+		before.Unresolved && !after.Unresolved || !after.Unresolved && after.Conclusion != before.Conclusion
+}
+
+// equalReadAgrees checks Go's equal read of run id, which cistore's proven counts before the run's
+// own read, against the one the replay predicts (trackEqualReads): kept exactly where predicted,
+// from that read, at the boundary Dispatch read for it.
+func (r *replay) equalReadAgrees(id int64, equal map[int64]cievidence.ReadPoint) error {
+	eq, kept := equal[id]
+	t, predicted := r.equalReads[id]
+	switch {
+	case !kept && !predicted:
+		return nil
+	case !kept:
+		return fmt.Errorf("Go keeps no equal read of the run; the replay predicts read %d (%s, boundary %d)", t, readAt(t), r.boundaries[t])
+	case !predicted:
+		return fmt.Errorf("Go equal_reads[%d]=%+v, the replay predicts none", id, eq)
+	case !eq.ReadAt.Equal(readAt(t)) || eq.Boundary != r.boundaries[t]:
+		return fmt.Errorf("Go equal_reads[%d]=%+v, the replay predicts read %d (%s, boundary %d)", id, eq, t, readAt(t), r.boundaries[t])
+	}
+	return nil
+}
+
+// TestAnEqualReadAgreesWithTheReadItNames holds Go's equal read of a run to the one the replay
+// predicts, also beside the run's own read: cistore's proven counts it before the run's read, so a
+// wrong, missing or older equal read alone changes which guard Go seeds.
 func TestAnEqualReadAgreesWithTheReadItNames(t *testing.T) {
-	success := modelRunState{Status: statusCompleted, Conclusion: conclusionSuccess}
 	r := &replay{
 		seqs:            map[int64]uint64{0: 0, 1: 101, 2: 102, 3: 103},
-		boundaries:      map[int64]uint64{1: 101, 2: 102, 3: 103, 5: 105},
-		modelBoundaries: map[int64]int64{1: 1, 2: 2, 3: 3, 5: 5},
-		answers: map[int64]map[int64]modelRunState{
-			1: {1: success},
-			2: {1: success},
-			3: {1: {Status: statusCompleted, Conclusion: conclusionFailure}},
-			5: {1: {Status: statusInProgress, Conclusion: conclusionNone}},
-		},
+		boundaries:      map[int64]uint64{1: 101, 2: 102, 3: 103, 5: 105, 6: 106},
+		modelBoundaries: map[int64]int64{1: 1, 2: 2, 3: 3, 5: 5, 6: 6},
 	}
 	resolved := modelRun{
 		Status: statusCompleted, Conclusion: conclusionSuccess, Read: 1, Boundary: 1, Seq: 1,
@@ -869,32 +915,45 @@ func TestAnEqualReadAgreesWithTheReadItNames(t *testing.T) {
 	}
 	readOne := &cievidence.ReadPoint{ReadAt: readAt(1), Boundary: 101}
 	for _, tc := range []struct {
-		name  string
-		want  modelRun
-		read  *cievidence.ReadPoint
-		equal map[int64]cievidence.ReadPoint
-		fails string
+		name      string
+		want      modelRun
+		read      *cievidence.ReadPoint
+		predicted int64
+		equal     map[int64]cievidence.ReadPoint
+		fails     string
 	}{
-		{name: "the run's read and a later equal read", want: resolved, read: readOne,
+		{name: "the run's read and a later equal read", want: resolved, read: readOne, predicted: 2,
 			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 102}}},
-		{name: "an equal read alone carries the model's read", want: byEqualRead,
+		{name: "an equal read alone carries the model's read", want: byEqualRead, predicted: 2,
 			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 102}}},
 		{name: "the run's read at boundary 999", want: resolved, read: &cievidence.ReadPoint{ReadAt: readAt(1), Boundary: 999},
 			fails: "Go read=&"},
-		{name: "an equal read at boundary 999 beside the run's intact read", want: resolved, read: readOne,
-			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 999}}, fails: "names read 2"},
-		{name: "an equal read of a read the model never began", want: resolved, read: readOne,
-			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(4), Boundary: 104}}, fails: "names no read"},
-		{name: "an equal read of a read that answered another conclusion", want: resolved, read: readOne,
-			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(3), Boundary: 103}}, fails: "names read 3"},
+		{name: "an equal read at boundary 999 beside the run's intact read", want: resolved, read: readOne, predicted: 2,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 999}}, fails: "predicts read 2"},
+		{name: "an equal read of a read the model never began", want: resolved, read: readOne, predicted: 2,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(4), Boundary: 104}}, fails: "predicts read 2"},
+		{name: "an equal read of a read that answered another conclusion", want: resolved, read: readOne, predicted: 2,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(3), Boundary: 103}}, fails: "predicts read 2"},
+		{name: "an equal read the replay predicts none of", want: resolved, read: readOne,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 102}}, fails: "predicts none"},
 		{name: "an equal read of a run neither holds", want: resolved, read: readOne,
 			equal: map[int64]cievidence.ReadPoint{2: {ReadAt: readAt(2), Boundary: 102}}, fails: "absent run has Go equal_reads"},
-		{name: "an equal read of a run unresolved since", want: unresolved,
+		{name: "an equal read of a run unresolved since", want: unresolved, predicted: 2,
 			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 102}}},
-		{name: "an equal read of an unresolved run that answered it in progress", want: unresolved,
-			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(5), Boundary: 105}}, fails: "names read 5"},
+		{name: "an equal read of an unresolved run that answered it in progress", want: unresolved, predicted: 2,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(5), Boundary: 105}}, fails: "predicts read 2"},
+		{name: "the latest equal read beside the run's read", want: resolved, read: readOne, predicted: 6,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(6), Boundary: 106}}},
+		{name: "the latest equal read deleted beside the run's read", want: resolved, read: readOne, predicted: 6,
+			fails: "keeps no equal read"},
+		{name: "the latest equal read rolled back to an earlier genuine one", want: resolved, read: readOne, predicted: 6,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 102}}, fails: "predicts read 6"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			r.equalReads = map[int64]int64{}
+			if tc.predicted > 0 {
+				r.equalReads[1] = tc.predicted
+			}
 			run := cievidence.CheckRun{ID: 1, Name: checkName, Status: cievidence.RunCompleted, Conclusion: cievidence.Conclusion(tc.want.Conclusion),
 				Unresolved: tc.want.Unresolved, Seq: 101, Read: tc.read}
 			h := storedHead{found: true, source: storedSource{
@@ -918,6 +977,54 @@ func TestAnEqualReadAgreesWithTheReadItNames(t *testing.T) {
 				t.Fatalf("refused for another reason than %q: %v", tc.fails, err)
 			}
 		})
+	}
+}
+
+// TestTheReplayPredictsTheEqualReadGoKeeps steps trackEqualReads through paths that no replayed trace
+// reaches: a later equal answer replacing an earlier one, a run turning unresolved, a covering read
+// settling it, the series' end, and an answer equal to a run that the answer's own step bridges.
+func TestTheReplayPredictsTheEqualReadGoKeeps(t *testing.T) {
+	success := modelRunState{Status: statusCompleted, Conclusion: conclusionSuccess}
+	failure := modelRunState{Status: statusCompleted, Conclusion: conclusionFailure}
+	resolved := modelRun{Status: statusCompleted, Conclusion: conclusionSuccess, Read: 1, Boundary: 1, Seq: 1,
+		Full: modelRunText{Status: statusCompleted, Conclusion: conclusionSuccess}}
+	unresolved := modelRun{Status: statusCompleted, Conclusion: conclusionNone, Unresolved: true, Seq: 4,
+		Full: modelRunText{Status: statusCompleted, Conclusion: conclusionNone, Unresolved: true}}
+	settled := modelRun{Status: statusCompleted, Conclusion: conclusionFailure, Read: 4, Boundary: 4, Seq: 5,
+		Full: modelRunText{Status: statusCompleted, Conclusion: conclusionFailure}}
+	bridged := modelRun{Status: statusCompleted, Conclusion: conclusionSuccess, Read: 6, Boundary: 6, Seq: 7,
+		Full: modelRunText{Status: statusCompleted, Conclusion: conclusionSuccess}}
+	none := map[int64]modelProjection{1: noProjection(), 2: noProjection()}
+	legacy := map[int64]modelProjection{
+		1: {ID: 1, Status: statusCompleted, Conclusion: conclusionSuccess, TimeClass: timeCompleted, Legacy: true, Other: noProjected},
+		2: noProjection(),
+	}
+	state := func(seq, series int64, run modelRun, ps map[int64]modelProjection, leaf string, rd modelRead) modelState {
+		record := modelRecord{Present: series > 0, Series: series, Runs: map[int64]modelRun{1: run, 2: notHeld()}}
+		return modelState{Seq: seq, Record: record, Projections: ps, MBTStep: modelCall{Leaf: leaf, Read: rd}}
+	}
+	answer := func(time, boundary int64, s modelRunState) modelRead {
+		return modelRead{Time: time, Boundary: boundary, Answer: map[int64]modelRunState{1: s, 2: notCreated}}
+	}
+	r := &replay{equalReads: map[int64]int64{}, prev: state(1, 1, resolved, none, "init", modelRead{})}
+	for _, step := range []struct {
+		name string
+		next modelState
+		want map[int64]int64
+	}{
+		{"an answer equal to the run", state(2, 1, resolved, none, "answerRead", answer(2, 1, success)), map[int64]int64{1: 2}},
+		{"a later equal answer", state(3, 1, resolved, none, "answerPartialRead", answer(3, 2, success)), map[int64]int64{1: 3}},
+		{"a differing completion", state(4, 1, unresolved, none, "observe", modelRead{}), map[int64]int64{1: 3}},
+		{"a covering read", state(5, 1, settled, none, "answerRead", answer(4, 4, failure)), map[int64]int64{}},
+		{"an answer equal to the settled run", state(6, 1, settled, none, "answerRead", answer(5, 5, failure)), map[int64]int64{1: 5}},
+		{"the series' end", state(6, 0, notHeld(), legacy, "expire", modelRead{}), map[int64]int64{}},
+		{"an answer equal to a run its step bridges", state(7, 2, bridged, legacy, "answerRead", answer(6, 6, success)), map[int64]int64{1: 6}},
+	} {
+		r.trackEqualReads(step.next)
+		if !maps.Equal(r.equalReads, step.want) {
+			t.Fatalf("after %s the replay predicts the equal reads %v, want %v", step.name, r.equalReads, step.want)
+		}
+		r.prev = step.next
 	}
 }
 
