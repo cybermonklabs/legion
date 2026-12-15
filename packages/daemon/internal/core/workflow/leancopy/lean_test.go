@@ -261,11 +261,14 @@ func TestLean_valid_report_advances_coverage_27(t *testing.T) {
 }
 
 var l15 = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.L15", "Workflow.Faults.L15.refutes",
-	"Workflow.Faults.L15.refuses_the_valid_pass")
+	"Workflow.Faults.L15.refuses_without_owe", "Workflow.Faults.L15.other_events_kept")
 
 func TestLean_Faults_L15_refutes(t *testing.T) { l15.Check(t, "Workflow.Faults.L15.refutes") }
-func TestLean_Faults_L15_refuses_the_valid_pass(t *testing.T) {
-	l15.Check(t, "Workflow.Faults.L15.refuses_the_valid_pass")
+func TestLean_Faults_L15_refuses_without_owe(t *testing.T) {
+	l15.Check(t, "Workflow.Faults.L15.refuses_without_owe")
+}
+func TestLean_Faults_L15_other_events_kept(t *testing.T) {
+	l15.Check(t, "Workflow.Faults.L15.other_events_kept")
 }
 
 var refusalReceipt = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RefusalReceipt",
