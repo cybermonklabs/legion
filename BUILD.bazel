@@ -1012,6 +1012,7 @@ filegroup(
         "//packages/envoy/internal/clock:all_files",
         "//packages/envoy/internal/clock/clocktest:all_files",
         "//packages/envoy/internal/cmdtest:all_files",
+        "//packages/envoy/internal/codesurvival:all_files",
         "//packages/envoy/internal/config:all_files",
         "//packages/envoy/internal/contracts:all_files",
         "//packages/envoy/internal/cputest:all_files",

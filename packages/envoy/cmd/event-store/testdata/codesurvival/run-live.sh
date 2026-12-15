@@ -14,12 +14,16 @@ cleanup() {
 trap cleanup EXIT
 "${compose[@]}" up -d first
 first="$("${compose[@]}" port first 8123)"
+# The suite's first statement is replicated DDL, which needs Keeper; `SELECT 1` answers before the
+# replica has reached it, so the wait reads Keeper's root through the replica. Each try is bounded,
+# because a replica that cannot reach Keeper holds that read for minutes before it refuses it.
 ready=''
-for _ in {1..60}; do
-  if curl --fail --silent --user test:test "http://$first/?query=SELECT%201" >/dev/null; then ready=1; break; fi
+for _ in {1..90}; do
+  if curl --fail --silent --max-time 5 --user test:test \
+    --data-binary "SELECT count() FROM system.zookeeper WHERE path = '/'" "http://$first/" >/dev/null; then ready=1; break; fi
   sleep 1
 done
-if [[ -z "$ready" ]]; then echo "ClickHouse $first did not start" >&2; exit 1; fi
+if [[ -z "$ready" ]]; then echo "ClickHouse $first did not reach Keeper" >&2; exit 1; fi
 run=(go test -tags eventstorelive -timeout 10m -run '^TestCodeSurvivalLive$' -count=1)
 export CODESURVIVAL_CLICKHOUSE_URL="http://$first"
 # On a runner, the go test events go where .github/actions/go-test-events-check reads them.
