@@ -64,7 +64,7 @@ FAKE_BAZEL = textwrap.dedent(r'''
         return graph[label]["kind"].endswith("_test")
     def listed(expression):
         return re.findall(r'"([^"]+)"', expression)
-    match = re.fullmatch(r'let t = tests\((.*)\) in \$t except attr\(tags, "\\bci-inner\\b", \$t\) except attr\(tags, "\\bci-service-inner\\b", \$t\)', text, re.S)
+    match = re.fullmatch(r'let t = tests\((.*)\) in \$t except attr\(tags, "\\bci-inner\\b", \$t\) except attr\(tags, "\\bci-service-inner\\b", \$t\) except labels\(binaries, kind\("\^rig_binaries rule\$", //\.\.\.\)\)', text, re.S)
     if match:
         universe = match.group(1)
         if universe == "//...":
@@ -76,6 +76,8 @@ FAKE_BAZEL = textwrap.dedent(r'''
                 sys.exit(f"ERROR: no such target {unknown[0]}")
             labels = [label for label in labels if is_test(label)]
         labels = [label for label in labels if not ({"ci-inner", "ci-service-inner"} & set(graph[label].get("tags", [])))]
+        rig = {item for rule in graph.values() if rule["kind"] == "rig_binaries" for item in rule.get("binaries", [])}
+        labels = [label for label in labels if label not in rig]
     elif text in ('attr(tags, "\\bslow\\b", tests(//...))', 'attr(tags, "\\bmerge-group-placement\\b", tests(//...))'):
         tag = re.search(r'\\b([a-z-]+)\\b', text).group(1)
         labels = [label for label in graph if is_test(label)
@@ -337,6 +339,7 @@ class Routes(unittest.TestCase):
         self.assertTrue(population.startswith('let t = tests(set("//'), population)
         self.assertIn('except attr(tags, "\\bci-inner\\b", $t)', population)
         self.assertIn('except attr(tags, "\\bci-service-inner\\b", $t)', population)
+        self.assertIn('except labels(binaries, kind("^rig_binaries rule$", //...))', population)
         self.assertNotIn("@@rules_go", population)
         # Only what the impacted file names: an impacted set without the browser tests selects none.
         narrow = Graph()
@@ -392,6 +395,20 @@ class Routes(unittest.TestCase):
         self.assertIn("//a:independent_manual_test", labels)
         self.assertNotIn("//a:service_test_run", labels)
         self.assertNotIn("//a:service_test_service", labels)
+
+    def test_a_rig_executable_is_no_test_run(self):
+        # A test executable a rig_binaries collector holds is an input of the skill-scenario rig,
+        # which runs its own -test.run selection: no route runs it whole, though it is manual, while
+        # a manual test no collector holds is still selected.
+        fixture = dict(GRAPH)
+        fixture["//a:rig_binary"] = {"kind": "go_test", "tags": ["manual"]}
+        fixture["//a:rig_test_binaries"] = {"kind": "rig_binaries", "binaries": ["//a:rig_binary"]}
+        fixture["//a:independent_manual_test"] = {"kind": "sh_test", "tags": ["manual"]}
+        graph = Graph(fixture)
+        self.assertEqual(graph.select("full", event="schedule").returncode, 0, graph.stderr)
+        placed = {label for job in JOBS for label in graph.labels(job)}
+        self.assertNotIn("//a:rig_binary", placed)
+        self.assertIn("//a:independent_manual_test", placed)
 
     def test_a_one_spec_change_keeps_full_browser_shards_for_the_group(self):
         full = [f"//packages/dispatch:e2e_full_shard_{i}" for i in range(1, 7)]

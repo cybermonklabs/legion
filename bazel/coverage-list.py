@@ -105,11 +105,13 @@ target holds are read from the head's graph, as --from-graph reads them (`bazel 
 labels and of the inner tests in their data).
 
 --from-graph: the head's list from its graph, in one query: `bazel query
---output=streamed_jsonproto 'tests("//...")'` (each test target's srcs, data, args, tags, gotags and
-race). Each test but a wrapper's inner test (tagged ci-inner, which only its public test runs) and a
-service owner's internal tests (tagged ci-service-inner) is in the unit of its class: browser,
-x86_64 without browser, and arm64 the rest, each run by the test job of that class with no flags of
-its own.
+--output=streamed_jsonproto 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))'`
+(each test target's srcs, data, args, tags, gotags and race), without the test executables a
+rig_binaries collector gives the skill-scenario rig, which runs them with its own selection and CI's
+selection leaves out. Each test but a wrapper's inner test (tagged ci-inner, which only its public
+test runs) and a service owner's internal tests (tagged ci-service-inner) is in the unit of its
+class: browser, x86_64 without browser, and arm64 the rest, each run by the test job of that class
+with no flags of its own.
 A target holds what it runs. A wrapper whose data holds an inner test that its args name
 ($(rootpath <inner>): a Go wrapper of bazel/go/defs.bzl, a two-build scenario of
 packages/envoy/scripts/defs.bzl) runs that inner; a test given a deadline runs the src its args name
@@ -231,6 +233,9 @@ INNER = "ci-inner"
 # runner and shell inner are tagged SERVICE_INNER and run only under it.
 SERVICE_KINDS = {"service_test": 0, "timed_service_test": 2}
 SERVICE_INNER = "ci-service-inner"
+# Every test of the graph but the rig's test executables (packages/daemon/rig_binaries.bzl), which
+# the skill-scenario rig runs with its own -test.run selection and CI's selection leaves out.
+ALL_TESTS = 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))'
 # A label a test's args name by a make variable, as $(rootpath <label>) and its kin write it.
 LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
 # The test job of ci.yaml that runs each class, as .github/scripts/ci-targets/targets.py's JOBS
@@ -1375,7 +1380,7 @@ def held_by_units(units, tests, rules, checkout, listing):
 
 
 def from_graph(checkout, units_file):
-    rules = query_rules('tests("//...")')
+    rules = query_rules(ALL_TESTS)
     # An inner test and a service owner's internal tests run only under their public test.
     tests = {label: rule for label, rule in rules.items() if not {INNER, SERVICE_INNER} & set(rule["tags"])}
     units = load_units(units_file, tests)

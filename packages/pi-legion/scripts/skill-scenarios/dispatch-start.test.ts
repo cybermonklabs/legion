@@ -53,6 +53,8 @@ test(
           "root=$1 work=$2 R=$2/runs/0123456789abcdef evidence=$2/run-logs/0123456789abcdef dispatch_pid=''",
           '. "$3"',
           rig("fail"),
+          rig("current_prebuilt"),
+          rig("rig_program"),
           rig("start_dispatch"),
           scriptFunctions(library)("start_process").replace(/^start_process/, "launch_process"),
           'start_process() { : >"$READINESS_MARKER"; launch_process "$@"; }',

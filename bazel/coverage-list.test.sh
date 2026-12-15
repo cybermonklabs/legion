@@ -619,7 +619,7 @@ list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-wrap.log" STUB_QUERY="$work/wrap
   python3 "$tool" --from-graph --root "$root" 2> "$work/err") || status=$?
 check "exits 0" "$(is "$status" 0)"
 check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
-check "one query, of every test" "$(is "$(cat "$work/stub-wrap.log")" 'tests("//...")')"
+check "one query, of every test" "$(is "$(cat "$work/stub-wrap.log")" 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))')"
 check "a go_test with no class tag is arm64's, its package under no tag and no race" \
   "$(has "$list" "go${tab}pkg tags=- race=off${tab}test-arm64/arm64${tab}//pkg:plain_test")"
 check "a Go test given a deadline is its inner, a race build, under its own label and class" \
@@ -784,11 +784,11 @@ for arg in "$@"; do
   esac
 done
 case "$query" in
-  'tests("//...")'|'tests("//scripts:modelled_test")')
+  'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))'|'tests("//scripts:modelled_test")')
     case "$format" in
       streamed_jsonproto)
         printf '%s\n' '{"type":"RULE","rule":{"name":"//scripts:modelled_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//scripts:modelled.test.sh"]}]}}'
-        if [ "$query" = 'tests("//...")' ]; then
+        if [ "$query" = 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))' ]; then
           printf '%s\n' \
             '{"type":"RULE","rule":{"name":"//packages/dispatch:e2e_ask_card","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:checkout.sh"]},{"name":"args","stringListValue":["--in","packages/dispatch","--","bun","run","e2e:ask-card:run"]}]}}' \
             '{"type":"RULE","rule":{"name":"//scripts:checkout_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:checkout.sh"]},{"name":"args","stringListValue":["--in","scripts","--","bash","-c","'\''./own.test.sh && python3 helper.py'\''"]}]}}'
@@ -796,7 +796,7 @@ case "$query" in
         ;;
       label)
         printf '%s\n' '//scripts:modelled_test'
-        if [ "$query" = 'tests("//...")' ]; then
+        if [ "$query" = 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))' ]; then
           printf '%s\n' '//packages/dispatch:e2e_ask_card' '//scripts:checkout_test'
         fi
         ;;

@@ -78,6 +78,7 @@ import {
   LegionRegisterResponse,
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
+  LegionRepositoryVisibilityResponse,
   LegionReviewAssignRequest,
   LegionRootCloseRequest,
   LegionSessionActivity,
@@ -251,6 +252,7 @@ const schemas: Record<string, z.ZodType> = {
   // What a session reads at the end of its turn of what its claim owes now (`api.OwedResponse`):
   // the reminder renders the `work` phrase and names no work of its own.
   "owed.json": LegionOwedResponse,
+  "repository-visibility.json": LegionRepositoryVisibilityResponse,
   "register-controller.json": LegionControllerRegisterResponse,
   "controller-notice.json": LegionControllerNoticeResponse,
   "controller-secret.json": LegionControllerSecretResponse,

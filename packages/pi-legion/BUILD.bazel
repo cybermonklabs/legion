@@ -53,8 +53,8 @@ _COMPILED = [
 # label-texts.sh's `go test -c` of internal/workflow, internal/daemon and internal/api
 # (their test_go_srcs); rig.sh's builds of the listener, the connections reader and loopbackhost
 # through packages/envoy/scripts/lib/nats-host.sh, and of the Dispatch server through
-# packages/dispatch/e2e/run-server.sh, also built by controller-start-omp.test.ts's real
-# open-records cases; dispatch-blocks.ts's `go build -overlay` of its parser in packages/envoy
+# packages/dispatch/e2e/run-server.sh, also built by the controller-start open-records cases;
+# dispatch-blocks.ts's `go build -overlay` of its parser in packages/envoy
 # (//packages/envoy:pi_legion_go_srcs).
 _SUITE_GO = [
     "//packages/daemon:daemon_pane_go_srcs",
@@ -103,6 +103,32 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
     "//packages/envoy/scripts:reads_pi_legion",
 ]
 
+# scripts/skill-scenarios/controller-p0-run.test.ts's rig runs the Go programs below for its own
+# checkout, built here rather than by the host go at test time: the label's test binaries
+# (label-texts.sh) and rig.sh's listener, Dispatch server, NATS fixture tool, connections reader
+# and loopback host. Each SKILL_SCENARIOS_PREBUILT_ variable names one, and its
+# BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy of the tree (bazel/bun/runner.sh),
+# so label-texts.sh's tree key never reads it. A label checkout of another commit builds its own.
+_RIG_BINARIES = {
+    "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
+    "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
+    "SKILL_SCENARIOS_PREBUILT_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch",
+    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
+    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
+    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
+}
+
+_RIG_ENV = dict(
+    [(
+        key,
+        "$(rlocationpath %s)" % label,
+    ) for key, label in _RIG_BINARIES.items()] +
+    [(
+        key.replace("SKILL_SCENARIOS_PREBUILT_", "BUN_RUNNER_RUNFILE_ONLY_"),
+        "$(rlocationpath %s)" % label,
+    ) for key, label in _RIG_BINARIES.items()],
+)
+
 # The test script's first command (`bun run test:main`: every test file but
 # scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
 # test-timings.json; timeouts and preloads from bunfig.toml). The same run refreshes the copy's
@@ -111,7 +137,7 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
 # (packages/contracts/schemas/dispatch-openapi*.json), which the install's postinstall assembles
 # from the committed entries, so the copy assembles them after its commit (GEN_API; git ignores
 # both).
-# The four rows of extensions/controller-start-omp.test.ts that run on a real Dispatch server build
+# The four rows of extensions/controller-start-omp-records.test.ts and -handover.test.ts that run on a real Dispatch server build
 # it with the host go and make its database on the Postgres DISPATCH_TEST_DATABASE_URL names, and
 # run only where LEGION_E2E_DISPATCH_STACK is 1 (`dispatchStackEnabled`): the target sets it, since
 # every leg that runs the target (test-x86_64) starts that Postgres and the NATS server and names
@@ -129,9 +155,12 @@ bun_test(
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     bun_args = ["--update-timings"],
     check = "scripts/dispatch-stack-rows-check.py",
-    data = _LANE_DATA,
+    data = _LANE_DATA + _RIG_BINARIES.values(),
     deadline = 3600,
-    env = {"LEGION_E2E_DISPATCH_STACK": "1"},
+    env = dict(
+        _RIG_ENV,
+        LEGION_E2E_DISPATCH_STACK = "1",
+    ),
     env_inherit = ["LEGION_TEST_NATS_URL"],
     git_index = True,
     output_files = ["test-timings.json"],

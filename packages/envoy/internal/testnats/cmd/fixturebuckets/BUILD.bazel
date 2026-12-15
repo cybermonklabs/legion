@@ -15,7 +15,10 @@ go_library(
 go_binary(
     name = "fixturebuckets",
     embed = [":fixturebuckets_lib"],
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//packages/envoy:__subpackages__",
+        "//packages/pi-legion:__pkg__",
+    ],
 )
 
 # keep
