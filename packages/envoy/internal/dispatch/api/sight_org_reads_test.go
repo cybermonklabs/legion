@@ -619,13 +619,19 @@ func seedSeenTreeAndBoard(t *testing.T, f *sightFixture) {
 		t.Fatalf("name SEEN's Legion daemon: %d %s", named.Code, named.Body.String())
 	}
 	blocked := seedPriorityIssue(t, f.rig.handler, sightSeen, orgSeenBlockedTitle, "", "", nil)
-	at := time.Now().UTC().Add(-time.Hour)
+	p0 := orgIssueKey(t, f, orgPrivateP0Title)
+	// Half an hour ago, so a read of the last hour, as the mounted walk's window of the
+	// observations is, holds every observation.
+	at := time.Now().UTC().Add(-30 * time.Minute)
 	seedLegionObservation(t, f.rig.database, sightSeen, underP0, legion.FieldPhase, `"implementing"`, at)
 	seedLegionObservation(t, f.rig.database, sightSeen, underP0, legion.FieldSlot, `0`, at)
+	// SEEN's daemon runs HIDDEN's P0 issue too, and names it the root of SEEN's issue under it.
+	seedLegionObservation(t, f.rig.database, sightSeen, underP0, legion.FieldTree, strconv.Quote(p0), at)
+	seedLegionObservation(t, f.rig.database, sightSeen, p0, legion.FieldPhase, `"implementing"`, at)
 	seedLegionObservation(t, f.rig.database, sightSeen, blocked, legion.FieldPhase, `"admitted"`, at)
 	seedLegionObservation(t, f.rig.database, sightSeen, legion.AdmissionKey, legion.FieldAdmission,
 		`{"cap": 4, "active": [`+strconv.Quote(underP0)+`], "waiting": [], "blocked": [{"issue": `+strconv.Quote(blocked)+
-			`, "blockedBy": [`+strconv.Quote(orgIssueKey(t, f, orgPrivateP0Title))+`, `+strconv.Quote(orgUnheldBlocker)+`, `+
+			`, "blockedBy": [`+strconv.Quote(p0)+`, `+strconv.Quote(orgUnheldBlocker)+`, `+
 			strconv.Quote(orgHiddenUnheldBlocker)+`]}]}`, at)
 	seedLegionRead(t, f.rig.database, sightSeen, time.Now().UTC(), "")
 }
@@ -652,6 +658,10 @@ func seedSeenTreeAndBoard(t *testing.T, f *sightFixture) {
 //     HIDDEN-9999], want no HIDDEN-9999";
 //   - in admissionBlocksSeen, return nil first: the admission blocks subtest fails at "SEEN's
 //     admission block to the outsider holds \"HIDDEN\"";
+//   - in listLegionObservations, write `held := false`: the observations subtest fails at "SEEN's
+//     observations to the outsider holds \"HIDDEN\"" and at its count of HIDDEN's observation;
+//   - in legionObservationsSeen, return nil first: the observations subtest fails at "SEEN's
+//     observations to the outsider holds \"HIDDEN\"", from the admission block and the tree;
 //   - in holdMergeBotPrioritySources, return nil first: the merge bot subtest fails.
 func TestAPriorityFromAnIssueTheCallerDoesNotSeeAnswersNoneOnEveryReader(t *testing.T) {
 	t.Parallel()
@@ -778,6 +788,41 @@ func TestAPriorityFromAnIssueTheCallerDoesNotSeeAnswersNoneOnEveryReader(t *test
 			if !slices.Contains(blockers, orgUnheldBlocker) {
 				t.Errorf("SEEN's admission block names the %s the blockers %v of %s, want %s, which no issue holds, kept", login, blockers, blocked, orgUnheldBlocker)
 			}
+		}
+	})
+
+	t.Run("the observations", func(t *testing.T) {
+		window := url.Values{
+			"from": {time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)},
+			"to":   {time.Now().UTC().Add(time.Hour).Format(time.RFC3339)},
+		}
+		target := "/api/v1/projects/" + sightSeen + "/legion/observations?" + window.Encode()
+		type observations struct {
+			Items []legionObservationItem `json:"items"`
+			Total int                     `json:"total"`
+		}
+		read := map[string]observations{}
+		for _, login := range []string{sightControl, sightOutsider} {
+			response := dispatchRequest(t, f.rig.handler, http.MethodGet, target, nil, login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET SEEN's observations as %s answered %d %s", login, response.Code, response.Body.String())
+			}
+			body := response.Body.String()
+			if login == sightControl {
+				requireOrgTexts(t, "SEEN's observations to the control", body, true, p0, orgHiddenUnheldBlocker)
+			} else {
+				requireOrgTexts(t, "SEEN's observations to the outsider", body, false, orgHiddenTexts(f)...)
+			}
+			requireOrgTexts(t, "SEEN's observations to "+login, body, true, orgUnheldBlocker)
+			read[login] = decodeBody[observations](t, response)
+		}
+		of := func(answer observations) int {
+			return len(slices.DeleteFunc(slices.Clone(answer.Items), func(item legionObservationItem) bool { return item.Issue != p0 }))
+		}
+		control, outsider := read[sightControl], read[sightOutsider]
+		if of(control) != 1 || of(outsider) != 0 || control.Total-outsider.Total != 1 || outsider.Total != len(outsider.Items) {
+			t.Errorf("SEEN's observations of %s: the control reads %d of %d, the outsider %d of %d in %d items, want 1, 0 and one fewer counted",
+				p0, of(control), control.Total, of(outsider), outsider.Total, len(outsider.Items))
 		}
 	})
 
@@ -991,8 +1036,9 @@ func TestASessionGroupWriteChangesNoMembershipOfASessionTheCallerDoesNotSee(t *t
 // the writer: the priority list's maker and its fault row's claimer, the history's acts, the
 // timeline's group and an edit's answer, and a priority edit's answer.
 //
-// Control: in actorsSeenBy, return nil first: every subtest fails, the first at "the idle
-// priority's made_by answers the outsider session session-...".
+// Control: in writersSeen (writer_sight.go), the central writer pass, return body, nil first:
+// every subtest fails, the first at "the idle priority's made_by answers the outsider session
+// session-...".
 func TestAWriterThatIsASessionTheCallerDoesNotSeeAnswersBlank(t *testing.T) {
 	t.Parallel()
 	f := newOrgSightFixture(t)

@@ -51,7 +51,11 @@ func (tour *routeTour) listSessions(t *testing.T, sessions ...map[string]any) {
 // HIDDEN's session in the listener's session list, a related check of HIDDEN's issue, a near-copy
 // record of a create in HIDDEN, one of a create in SEEN under HIDDEN's issue, which a read of
 // SEEN's records must not name to a viewer that does not see HIDDEN, and a word sightControl asked
-// about in HIDDEN.
+// about in HIDDEN. It also makes HIDDEN's session the writer of records of SEEN, which every
+// viewer reads, so the walk holds every route that answers one to the writer pass
+// (writer_sight.go): a handoff of SEEN's issue, SEEN's result and its retraction, a near-copy
+// record, an architecture source and a spec source of SEEN, and a deploy (seedHiddenReads makes it
+// the writer of SEEN's Legion daemon and of the delivery settings once those are written).
 func seedHiddenSessionReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	tour.listSessions(t, rosterEntry(f.hiddenSession, "HIDDEN's session"))
@@ -69,7 +73,33 @@ func seedHiddenSessionReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			record.project, record.parent, record.issue)
 	}
 	seedWordAsked(t, tour.database, sightControl, sightHidden, "HIDDEN-jargon")
+	for what, statement := range map[string]string{
+		"a handoff of SEEN's issue": `insert into handoffs (issue_key, phase, version, body, author)
+			values ($2, 'review', 7, '{}', ` + hiddenWriter + `)`,
+		"SEEN's result": `update check_results set session = $1, actor = ` + hiddenWriter + ` where id = $3::uuid`,
+		"the retraction of SEEN's result": `insert into check_result_retractions (result_id, reason, session, actor)
+			values ($3::uuid, 'Recorded against the wrong build.', $1, ` + hiddenWriter + `)`,
+		"a near-copy check in SEEN": `insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title,
+			spec_sha256, issue_key, refuse_score, nudge_score)
+			values ($4, 'session', $1, 'passed', false, 'Written by a session', repeat('0', 64), $2, 0.9, 0.5)`,
+		"an architecture source of SEEN": `insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+			values ($4, 'example-org/seen-architecture', 'main', 1, ` + hiddenWriter + `)`,
+		"a spec source of SEEN": `insert into spec_sources (project_key, repo, branch, created_by)
+			values ($4, 'example-org/seen-specs', 'main', ` + hiddenWriter + `)`,
+		"a deploy": `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by)
+			values ('` + sightDeployRepo + `', 'renderer', repeat('a', 40), now(), 'route', '', ` + hiddenWriter + `)`,
+	} {
+		seedExec(t, tour.database, "make HIDDEN's session the writer of "+what,
+			`with seed as (select $1::text, $2::text, $3::text, $4::text) `+statement, f.hiddenSession, f.seen.issue, f.seen.result, sightSeen)
+	}
 }
+
+// hiddenWriter is the actor of the session $1 names, as a statement of seedHiddenSessionReads binds
+// HIDDEN's session.
+const hiddenWriter = `jsonb_build_object('kind', 'session', 'id', $1::text)`
+
+// sightDeployRepo is the repository of the deploy seedHiddenSessionReads records.
+const sightDeployRepo = "example-org/widgets"
 
 // seedWordAsked records that person asked about word with a Define in project, or on a document
 // of no project where project is "".
@@ -94,6 +124,8 @@ func (f *sightFixture) sessionQueries(route apiRoute, of projectFixture) []url.V
 		return []url.Values{{"id": {session}}}
 	case "/api/v2/words":
 		return []url.Values{{"reader": {sightControl}}}
+	case "/api/v1/deploys", "/api/v2/deploys":
+		return []url.Values{{"repo": {sightDeployRepo}}}
 	}
 	return nil
 }

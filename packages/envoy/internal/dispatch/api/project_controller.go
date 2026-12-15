@@ -21,7 +21,7 @@ import (
 const projectControllerChanged = "project.controller_changed"
 
 type projectControllerRecord struct {
-	Session   *string    `json:"session"`
+	Session   *string    `json:"session" sight:"session"`
 	WrittenAt *time.Time `json:"written_at"`
 	Revision  *int64     `json:"revision" minimum:"0"`
 }
@@ -38,8 +38,8 @@ type projectControllerInput struct {
 }
 
 type projectControllerChange struct {
-	PreviousSession *string   `json:"previous_session"`
-	Session         *string   `json:"session"`
+	PreviousSession *string   `json:"previous_session" sight:"session"`
+	Session         *string   `json:"session" sight:"session"`
 	WrittenAt       time.Time `json:"written_at"`
 }
 

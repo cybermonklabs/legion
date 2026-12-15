@@ -14,8 +14,7 @@ import (
 )
 
 // getDeliverySettings answers GET /api/v1/settings/delivery and GET /api/v2/settings/delivery with
-// the one delivery_settings row, or null when none has been written yet. Its updated_by is answered
-// blank where it is a session the caller does not see (actorsSeenBy).
+// the one delivery_settings row, or null when none has been written yet.
 func (s *server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -26,14 +25,6 @@ func (s *server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 			WriteJSON(w, http.StatusOK, nil)
 			return
 		}
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	viewer, err := s.callerViewer(r)
-	if err == nil {
-		err = actorsSeenBy(r.Context(), s.deps.Store.Pool, viewer, []*model.Actor{&settings.UpdatedBy})
-	}
-	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

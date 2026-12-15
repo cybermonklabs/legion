@@ -118,7 +118,7 @@ type meV2 struct {
 	// Kind is user for a person at a browser and agent for every other credential.
 	Kind    string  `json:"kind" enum:"user,agent"`
 	Person  *string `json:"person"`
-	Session *string `json:"session"`
+	Session *string `json:"session" sight:"session"`
 	Service *string `json:"service"`
 	Project *string `json:"project"`
 	// ProjectScope is a broker-issued token's project scope as the broker answered it, read as its

@@ -214,7 +214,7 @@ type artifactV2 struct {
 	ID        string      `json:"id"`
 	IssueKey  *string     `json:"issue_key"`
 	Project   string      `json:"project"`
-	SessionID *string     `json:"session_id"`
+	SessionID *string     `json:"session_id" sight:"session"`
 	RefKey    string      `json:"ref_key"`
 	Slug      string      `json:"slug"`
 	Name      string      `json:"name"`

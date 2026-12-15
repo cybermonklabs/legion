@@ -206,7 +206,7 @@ func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	repo, deploys, err := s.currentDeploysIn(r, r.URL.Query().Get("repo"))
+	repo, deploys, err := s.currentDeploysIn(r.Context(), r.URL.Query().Get("repo"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -221,7 +221,7 @@ func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[deploysV2Query](r)
-	_, deploys, err := s.currentDeploysIn(r, query.Repo)
+	_, deploys, err := s.currentDeploysIn(r.Context(), query.Repo)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -230,11 +230,8 @@ func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // currentDeploysIn answers the repository value names, as Dispatch stores it (deployRepository),
-// and each of its programs' current deploy, ordered by program, each recorder answered blank where
-// it is a session the caller of r does not see (actorsSeenBy): a deploy belongs to no project, so
-// every caller reads it, but a session that acted in a private project is named to no caller who
-// does not see it.
-func (s *server) currentDeploysIn(r *http.Request, value string) (string, []displaymodel.Deploy, error) {
+// and each of its programs' current deploy, ordered by program.
+func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []displaymodel.Deploy, error) {
 	repo, err := deployRepository(value)
 	if err != nil {
 		return "", nil, err
@@ -242,19 +239,8 @@ func (s *server) currentDeploysIn(r *http.Request, value string) (string, []disp
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return "", nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	deploys, err := delivery.CurrentDeploys(r.Context(), s.deps.Store.Pool, repo)
-	if err != nil {
-		return repo, nil, err
-	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		return repo, nil, err
-	}
-	recorders := make([]*model.Actor, len(deploys))
-	for index := range deploys {
-		recorders[index] = &deploys[index].RecordedBy
-	}
-	return repo, deploys, actorsSeenBy(r.Context(), s.deps.Store.Pool, viewer, recorders)
+	deploys, err := delivery.CurrentDeploys(ctx, s.deps.Store.Pool, repo)
+	return repo, deploys, err
 }
 
 type currentDeploysAnswer struct {

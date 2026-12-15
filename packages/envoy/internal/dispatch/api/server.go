@@ -1340,6 +1340,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if reportsWriteRecipients(route) {
 		handler = s.nameWriteRecipients(handler)
 	}
+	// Just outside the handler and the write recipients it names, and inside the keyed layer, so
+	// every JSON answer the handler writes is held to what its caller sees of the sessions it
+	// names as writers, a keyed answer kept as its caller was answered, and the sight gate
+	// further out has carried the viewer it reads (writer_sight.go).
+	handler = s.holdWriters(handler)
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file

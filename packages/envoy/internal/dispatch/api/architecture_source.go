@@ -22,9 +22,8 @@ import (
 // actor.
 
 // listArchitectureSources answers every source of every project the caller sees
-// (access.ProjectClause), by project and then in the order each project's sources were added, each
-// creator answered blank where it is a session the caller does not see (actorsSeenBy). Its /api/v2
-// route is one project's list, so its /api/v1 answer links each project it holds.
+// (access.ProjectClause), by project and then in the order each project's sources were added. Its
+// /api/v2 route is one project's list, so its /api/v1 answer links each project it holds.
 func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
@@ -33,14 +32,6 @@ func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request)
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where `+access.ProjectClause("project_key", "$1")+` order by project_key, id`,
 		access.VisibilityArgument(viewer))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	creators := make([]*model.Actor, len(sources))
-	for index := range sources {
-		creators[index] = &sources[index].CreatedBy
-	}
-	if err := actorsSeenBy(r.Context(), s.deps.Store.Pool, viewer, creators); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
