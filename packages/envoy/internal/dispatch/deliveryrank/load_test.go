@@ -57,8 +57,10 @@ func TestLoad(t *testing.T) {
 			ReadSet{map[string]int64{"CORE-6": 16, "PUB-1": 31, "PUB-2": 32}, map[string]int64{"CORE": 50, "PUB": 60}}, false},
 		{"hidden private lender still raises band", "CORE-7", func(project string, private bool) bool { return project == "CORE" || !private }, P0,
 			ReadSet{map[string]int64{"CORE-7": 17}, map[string]int64{"CORE": 50}}, true},
-		{"covered private lender is visible", "CORE-7", func(project string, private bool) bool { return project == "PRIV" && private }, P0,
+		{"covered private lender is visible", "CORE-7", func(project string, private bool) bool { return project == "PRIV" || !private }, P0,
 			ReadSet{map[string]int64{"CORE-7": 17, "PRIV-1": 41}, map[string]int64{"CORE": 50, "PRIV": 70}}, false},
+		{"a public lender its caller does not see is a hidden input", "CORE-6", func(project string, _ bool) bool { return project == "CORE" }, P1,
+			ReadSet{map[string]int64{"CORE-6": 16}, map[string]int64{"CORE": 50}}, true},
 		{"hidden priority source still raises band", "CORE-8", nil, P0,
 			ReadSet{map[string]int64{"CORE-8": 18}, map[string]int64{"CORE": 50}}, true},
 	} {

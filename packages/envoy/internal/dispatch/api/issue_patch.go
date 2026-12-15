@@ -1488,13 +1488,20 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 	for index, link := range links {
 		urls[index] = link.URL
 	}
-	rows, err := tx.Query(ctx, `select url, issue_key from issue_external_links where url = any($1) and issue_key <> $2`, urls, key)
+	rows, err := tx.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
+		where l.url = any($1) and l.issue_key <> $2`, urls, key)
 	if err != nil {
 		return err
 	}
+	// The issue a link is taken by is named only to a caller that sees its project.
+	viewer, held := viewerFrom(ctx)
+	hides := held && !viewerSeesEveryRow(viewer)
 	owners := make(map[string]string, len(links))
-	var url, owner string
-	if _, err := pgx.ForEachRow(rows, []any{&url, &owner}, func() error {
+	var url, owner, project string
+	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
+		if hides && !slices.Contains(viewer.Sees, project) {
+			owner = "an issue of another project"
+		}
 		owners[url] = owner
 		return nil
 	}); err != nil {

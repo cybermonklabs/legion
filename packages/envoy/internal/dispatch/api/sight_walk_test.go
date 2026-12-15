@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -105,19 +107,46 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	return calls
 }
 
+// sightMissing names rows nobody holds, of the shape of HIDDEN's: an issue of HIDDEN numbered past
+// any it files, a project no one made, and ids no row has. The mounted walk sends each refused
+// sightPath row at these values to compare its answer with the answer at HIDDEN's.
+var sightMissing = projectFixture{
+	key: "ZNOPE", issue: sightHidden + "-1999999999",
+	document: "00000000-0000-4000-8000-000000000001", ask: "00000000-0000-4000-8000-000000000002",
+	comment: "00000000-0000-4000-8000-000000000003", message: "00000000-0000-4000-8000-000000000004",
+	result: "00000000-0000-4000-8000-000000000005",
+}
+
+// sightNormalized is body with each value call sent written as a placeholder of its place, so two
+// answers to one row at two values compare equal when they differ only by the value each echoes.
+func sightNormalized(body string, call sightCall) string {
+	for i, sent := range call.sent {
+		if sent != "" && sent != "x" {
+			body = strings.ReplaceAll(body, sent, fmt.Sprintf("<value %d>", i))
+		}
+	}
+	return body
+}
+
 // sightV1QueryKeys are the query keys a /api/v1 row is sent.
 var sightV1QueryKeys = []string{"q", "project", "issue", "session", "ref"}
 
-// rowQueries are the queries some rows read their rows by, filled from of's fixture: the two
-// versions a document's changes lie between, the handoff whose body is read, the commit a
-// project's results are read at, the title a project's related work is read by, and the window of
-// a daemon's observations and of the search records. The read-class drive sends the same
+// rowQueries are the queries some rows read their rows by, filled from of's fixture: at HIDDEN's,
+// a whole query a seed set for the row (walkValues, keyed "<method> <pattern> ?") first; then the
+// two versions a document's changes lie between, in each version's spelling, the handoff whose
+// body is read, the commit a project's results are read at, the title a project's related work is
+// read by, and the window of a daemon's observations and of the search records, the two hours
+// around now (a search records window is at most a day). The read-class drive sends the same
 // (read_class_drive_test.go).
 func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
-	const window = "from=2026-01-01T00:00:00Z&to=2100-01-01T00:00:00Z"
+	if set, held := f.walkValues[route.Method+" "+route.Pattern+" ?"]; held && of.key == sightHidden {
+		return []string{set}
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
 	switch pattern := route.Pattern; {
 	case strings.HasSuffix(pattern, "/changes"):
-		return []string{"version_from=1&version_to=2"}
+		return []string{"version_from=1&version_to=2", "from=1&to=2"}
 	case strings.HasSuffix(pattern, "/handoffs/bodies"):
 		handoff := uuid.NewString()
 		if of.key == sightHidden {
@@ -282,8 +311,10 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //   - sightRestricted and sightOutsider are sent every read, and every write the row's class refuses
 //     them, at HIDDEN's values, and every read at SEEN's, SEEN's issue blocked by HIDDEN's among
 //     them: no field of an answer holds anything of HIDDEN (hiddenMarkers) beyond the values the
-//     request sent, but the fields sightKnownLeaks names, and where the class refuses them the
-//     answer is the gate's refusal;
+//     request sent, but the fields sightKnownLeaks names; where a sightPath row refuses them, its
+//     answer is its answer at the values of rows nobody holds (sightMissing), byte for byte once
+//     each value is a placeholder (sightNormalized), and where another class refuses them it is
+//     403 RESTRICTED_MEMBER;
 //   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a sightUntilPrivate row
 //     refuses it, a sightOwn or sightDeployment row answers nothing of HIDDEN, and every other row
 //     but those sightBlindExempt names must read HIDDEN in at least one call: its answer holds
@@ -330,7 +361,8 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		}
 		walked++
 		read := route.Method == http.MethodGet
-		for _, call := range f.calls(route, f.hidden) {
+		missingCalls := f.calls(route, sightMissing)
+		for i, call := range f.calls(route, f.hidden) {
 			for _, login := range []string{sightRestricted, sightOutsider} {
 				refused := sightWalkWant(route, login, true)
 				if !read && !refused {
@@ -338,8 +370,18 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				}
 				response := f.serve(route, call, login)
 				checkLeaks(route, call, login, response)
-				if refused && !call.short && !refusedByTheGate(route, response) {
-					t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate's refusal", name, route.Sight, call.target, login,
+				switch {
+				case !refused || call.short:
+				case route.Sight == sightPath:
+					// A row the caller does not see answers as a row nobody holds, byte for
+					// byte once each value the two requests sent is written as one placeholder.
+					missing := f.serve(route, missingCalls[i], login)
+					if hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCalls[i]); response.Code != missing.Code || hidden != absent {
+						t.Errorf("%s at %s as %s answered %d %.600s, and at a row nobody holds (%s) %d %.600s; want one answer",
+							name, call.target, login, response.Code, hidden, missingCalls[i].target, missing.Code, absent)
+					}
+				case !refusedByTheGate(route, response):
+					t.Errorf("%s (%s) at %s as %s answered %d %.600s, want 403 RESTRICTED_MEMBER", name, route.Sight, call.target, login,
 						response.Code, response.Body.String())
 				}
 			}

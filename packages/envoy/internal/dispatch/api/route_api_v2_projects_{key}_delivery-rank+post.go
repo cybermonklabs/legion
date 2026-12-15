@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -112,8 +113,15 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	credential := access.Credential{Listed: []string{caller}}
+	// What the caller sees holds every input too, whatever its credential names: a project its
+	// viewer does not see is an input the answer leaves out (deliveryrank's hidden inputs).
+	viewer, held := viewerFrom(ctx)
+	hides := held && !viewerSeesEveryRow(viewer)
 	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, func(project string, private bool) bool {
-		return !scoped || access.CredentialCovers(credential, project, private)
+		if scoped && !access.CredentialCovers(credential, project, private) {
+			return false
+		}
+		return !hides || slices.Contains(viewer.Sees, project)
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)

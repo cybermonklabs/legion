@@ -32,7 +32,6 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -47,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -801,13 +799,13 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if database := r.ctx.apiDeps.Store; database != nil {
-		kind, err := access.MemberKind(req.Context(), database.Pool, login)
+		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
 			slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
 			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
 			return
 		}
-		if kind == model.MemberRestricted {
+		if restricted {
 			writeCodeError(w, apicode.RestrictedMember.Status(), "the GitHub proxy is served to no restricted member", apicode.RestrictedMember.Name())
 			return
 		}

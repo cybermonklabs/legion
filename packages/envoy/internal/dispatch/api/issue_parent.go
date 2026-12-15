@@ -604,19 +604,20 @@ func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, cal
 	if len(children) == 0 {
 		return nil
 	}
-	return openForeignChildrenError{issue: key, children: seenForeignChildren(children, caller)}
+	return openForeignChildrenError{issue: key, children: seenForeignChildren(ctx, children, caller)}
 }
 
 // seenForeignChildren is children without each child of a private project that caller, the one
-// project the request's credential names, does not name (seenBy), as seenConflictIssues leaves
-// such an issue out of a 409 PARENT_STATUS_CONFLICT. A caller whose credential names no project
-// sees each child. The children are read already, so the write is refused whatever this leaves,
-// and the list can be empty.
-func seenForeignChildren(children []foreignChildOpen, caller string) []foreignChildOpen {
-	if caller == "" {
-		return children
+// project the request's credential names, does not name (seenBy), and without each child of a
+// project the request's viewer does not see (seenByViewer), as seenConflictIssues leaves such an
+// issue out of a 409 PARENT_STATUS_CONFLICT. The children are read already, so the write is
+// refused whatever this leaves, and the list can be empty.
+func seenForeignChildren(ctx context.Context, children []foreignChildOpen, caller string) []foreignChildOpen {
+	projectOf := func(child foreignChildOpen) (string, bool) { return child.Project, child.private }
+	if caller != "" {
+		children = seenBy(caller, children, projectOf)
 	}
-	return seenBy(caller, children, func(child foreignChildOpen) (string, bool) { return child.Project, child.private })
+	return seenByViewer(ctx, children, projectOf)
 }
 
 // waitNode is one half of an issue in the dependency graph. An issue starts after its blocked_by

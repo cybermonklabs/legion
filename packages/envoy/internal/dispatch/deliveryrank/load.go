@@ -45,8 +45,9 @@ type Loaded struct {
 
 // Load reads the ranking inputs for the exact returned, starting and holding keys. The
 // caller opens tx with pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}.
-// The caller also validates the key syntax, uniqueness and MaxCandidates. A nil
-// visibility rule covers only public projects. Hidden inputs still affect rank.
+// The caller also validates the key syntax, uniqueness and MaxCandidates. visible is asked of
+// every project, public or private; a nil one sees every public project and no private one.
+// Hidden inputs still affect rank.
 func Load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, visible func(project string, private bool) bool) (Loaded, error) {
 	return load(ctx, tx, project, returned, starting, holding, visible, maxClosure)
 }
@@ -275,8 +276,11 @@ func (data *Loaded) readProject(key string, seq, revision int64) {
 	data.readSet.Projects[key], data.revisions.Projects[key] = seq, revision
 }
 
+// sees reports whether the caller sees project: visible's answer, asked of every project, public
+// or private, since a caller's viewer may see only some public projects; with no visible, every
+// public project and no private one.
 func (data *Loaded) sees(project string, private bool, visible func(string, bool) bool) bool {
-	if private && (visible == nil || !visible(project, private)) {
+	if visible == nil && private || visible != nil && !visible(project, private) {
 		data.hiddenInputs = true
 		return false
 	}

@@ -7,12 +7,14 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // sightHiddenDaemon is the address of a Legion daemon HIDDEN names, which samples nothing.
 func sightHiddenDaemon(t *testing.T) string {
 	daemon := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(daemon.Close)
+	testcleanup.Add(t, daemon.Close)
 	return daemon.URL
 }
 

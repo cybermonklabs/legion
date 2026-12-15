@@ -40,8 +40,10 @@ const (
 // (session_projects) and holds hiddenFile, a file of its conversation. empty is EMPTY's fixture,
 // which the mounted walk alone builds (seedEmptyProject), and hiddenHandoff the handoff its seeds
 // write on HIDDEN's issue (seedHiddenReads). walkValues and walkMarkers are what the seeds of
-// sightWalkSeeds set: a value of HIDDEN's for one route's wildcard or one query key (value,
-// sightQueryValue), and more of HIDDEN's rows an answer can name (hiddenMarkers).
+// sightWalkSeeds set: a value of HIDDEN's for one route's wildcard ("<method> <pattern>
+// {<wildcard>}"), one query key ("?<key>"), or a row's whole query string ("<method> <pattern> ?")
+// (value, sightQueryValue, rowQueries), and more of HIDDEN's rows an answer can name
+// (hiddenMarkers).
 type sightFixture struct {
 	rig                       *brokerTokenRig
 	seen, hidden, empty       projectFixture
@@ -204,23 +206,12 @@ func sightRequest(route apiRoute, path, login string) *http.Request {
 	return request
 }
 
-// gateRefusal is the refusal the sight gate answers route: the 404 of a row nobody holds on a
-// sightPath route, and 403 RESTRICTED_MEMBER on every other route that refuses.
-func gateRefusal(route apiRoute) (int, string, string) {
-	if route.Sight == sightPath {
-		code, noun := sightNotFound(route)
-		name, status, _ := codePair(route.Version, code)
-		return status, name, noun + " not found"
-	}
-	name, status, _ := codePair(route.Version, apicode.RestrictedMember)
-	return status, name, ""
-}
-
-// refusedByTheGate reports whether response is the gate's refusal of route.
+// refusedByTheGate reports whether response is the gate's own refusal of route, 403
+// RESTRICTED_MEMBER, which every class but sightPath refuses with; a sightPath route answers a
+// hidden row as the route answers a row nobody holds (answerAsMissing).
 func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool {
-	status, code, message := gateRefusal(route)
-	refusal := gateRefusalOf(response)
-	return response.Code == status && refusal.Code == code && (message == "" || refusal.Error == message)
+	name, status, _ := codePair(route.Version, apicode.RestrictedMember)
+	return response.Code == status && gateRefusalOf(response).Code == name
 }
 
 // sightWalkWant is what one viewer, at a browser, is to meet on one row: the gate's refusal, or
@@ -239,14 +230,16 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 }
 
 // TestEveryRowHoldsAHiddenViewerByItsClass builds every row's own chain as register does
-// (routeHandler), test hooks in, with the row's handler replaced by a counter, and sends each, at
-// HIDDEN's values, as sightRestricted, sightOutsider and sightControl, once while HIDDEN is private
-// and once after it turned public, and again with the {id} the path's row is written as eight
-// characters. A viewer the row's class refuses (sightWalkWant) meets the gate's refusal and the
-// handler runs no time; every other meets no refusal of the gate, and a read's handler runs once.
-// A write behind the gate may be refused by its own decoder or keyed layer for the probe body, so
-// a write is held to meeting no refusal of the gate. Each pass's count is held to the rows the
-// server mounts.
+// (routeHandler), test hooks in, with the row's handler replaced by a counter that notes the
+// value of the path's row it was handed, and sends each, at HIDDEN's values, as sightRestricted,
+// sightOutsider and sightControl, once while HIDDEN is private and once after it turned public,
+// and again with the {id} the path's row is written as eight characters. A viewer a sightPath row
+// refuses reaches the handler once, handed a value no row holds in place of HIDDEN's
+// (answerAsMissing), and a viewer every other class refuses meets 403 RESTRICTED_MEMBER and no
+// handler; every other viewer meets no refusal of the gate, and a read's handler runs once,
+// handed HIDDEN's value. A write behind the gate may be refused by its own decoder or keyed layer
+// for the probe body, so a write it passes is held to meeting no refusal of the gate. Each pass's
+// count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -257,17 +250,25 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 		walked, ran := 0, 0
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
+			row, addressed := sightStatements[route.ProjectOf]
 			spellings := []bool{false}
-			if row, held := sightStatements[route.ProjectOf]; held && row.kind != "" && route.IDs != nil && route.IDs.Kind == row.kind {
+			if addressed && row.kind != "" && route.IDs != nil && route.IDs.Kind == row.kind {
 				spellings = append(spellings, true)
 			}
 			for _, short := range spellings {
 				path := fixture.path(route, fixture.hidden, short)
+				hiddenValue := ""
+				if addressed {
+					hiddenValue = fixture.value(route, row.value, fixture.hidden)
+				}
 				for _, login := range []string{sightRestricted, sightOutsider, sightControl} {
-					runs := 0
+					runs, handed := 0, ""
 					probed := route
-					probed.Handler = func(w http.ResponseWriter, _ *http.Request) {
+					probed.Handler = func(w http.ResponseWriter, r *http.Request) {
 						runs++
+						if addressed {
+							handed = r.PathValue(row.value)
+						}
 						w.WriteHeader(http.StatusNoContent)
 					}
 					// On a mux of its own, so the path's values are set as the server sets them.
@@ -284,17 +285,22 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want the 404 of an id nobody holds",
 								name, path, login, runs, response.Code, response.Body.String())
 						}
+					case refused && route.Sight == sightPath:
+						if runs != 1 || handed == hiddenValue || handed == "" || response.Code != http.StatusNoContent {
+							t.Errorf("%s at %s as %s: ran %d times handed %q, answered %d %s; want one run handed a value no row holds",
+								name, path, login, runs, handed, response.Code, response.Body.String())
+						}
 					case refused:
 						if runs != 0 || !refusedByTheGate(route, response) {
-							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want the gate's refusal",
+							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
 								name, route.Sight, path, login, runs, response.Code, response.Body.String())
 						}
-					case !short && refusedByTheGate(route, response):
+					case refusedByTheGate(route, response):
 						t.Errorf("%s (%s) at %s as %s: the gate refused it (%d %s); want it passed on",
 							name, route.Sight, path, login, response.Code, response.Body.String())
-					case route.Method == http.MethodGet && runs != 1:
-						t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want once",
-							name, route.Sight, path, login, runs, response.Code, response.Body.String())
+					case route.Method == http.MethodGet && (runs != 1 || !short && addressed && handed != hiddenValue):
+						t.Errorf("%s (%s) at %s as %s: ran %d times handed %q, answered %d %s; want once, handed %q",
+							name, route.Sight, path, login, runs, handed, response.Code, response.Body.String(), hiddenValue)
 					}
 					ran += runs
 				}
@@ -438,37 +444,6 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			t.Errorf("%s: the row that keeps it was refused %q", rule.name, refused)
 		}
 	}
-}
-
-// TestAHiddenRowAnswersTheCodeOfAMissingOne holds the code the gate answers for a row a sightPath
-// route's path names and the caller does not see (sightNotFound) to the code the route tour records
-// the route answering for one nobody holds, wherever the tour names that row's value missing.
-func TestAHiddenRowAnswersTheCodeOfAMissingOne(t *testing.T) {
-	t.Parallel()
-	mounted := map[string]apiRoute{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		mounted[route.Method+" "+route.Pattern] = route
-	}
-	compared := 0
-	for _, step := range tourSteps() {
-		route, held := mounted[step.route()]
-		if !held || route.Sight != sightPath {
-			continue
-		}
-		for _, missing := range step.Missing {
-			if missing.Param != sightStatements[route.ProjectOf].value {
-				continue
-			}
-			compared++
-			if code, _ := sightNotFound(route); code != missing.Code {
-				t.Errorf("%s: the gate answers a hidden {%s} %s, and the route a missing one %s", step.route(), missing.Param, code, missing.Code)
-			}
-		}
-	}
-	if compared == 0 {
-		t.Fatal("no tour step names a path's row missing, so nothing was compared")
-	}
-	t.Logf("compared %d missing rows", compared)
 }
 
 // TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer
