@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -144,12 +143,10 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 
 // recoveryRead is a whole read of the restored transcript for the restart's decisions: the
 // UUIDs that the session's transcript and its sidechain files hold as user rows or fold sources,
-// those of them in a file the read then synced (durable), and the parent of each row.
-// sidechainLast is the latest time a row of a sidechain file carries, and sidechainUndated whether
-// one of them carries a uuid and no time the read can parse.
+// and the parent of each row. sidechainLast is the latest time a row of a sidechain file carries,
+// and sidechainUndated whether one of them carries a uuid and no time the read can parse.
 type recoveryRead struct {
 	taken            map[string]struct{}
-	durable          map[string]struct{}
 	parents          map[string]string
 	sidechainLast    time.Time
 	sidechainUndated bool
@@ -158,14 +155,6 @@ type recoveryRead struct {
 // holds answers whether the read holds the attempt uuid's own row or a fold of it.
 func (r recoveryRead) holds(uuid string) bool {
 	_, ok := r.taken[uuid]
-	return ok
-}
-
-// holdsDurable is holds for a row in a file the read synced (transcriptSyncs): only such a row may
-// settle the take a restart decides by it for good (recordDecided), since Claude Code never syncs
-// the transcript and a machine crash could drop a row the read found.
-func (r recoveryRead) holdsDurable(uuid string) bool {
-	_, ok := r.durable[uuid]
 	return ok
 }
 
@@ -201,11 +190,9 @@ func (r recoveryRead) sidechainSince(at time.Time) bool {
 // readForRecovery reads every transcript file of the session under the configuration directory:
 // <config>/projects/<project>/<session>.jsonl and <config>/projects/<project>/<session>/
 // subagents/*.jsonl. Any failure fails the whole read, the listing of a subagents directory's
-// among them, since a sidechain file the read skipped could hold a descendant. Each file that
-// holds a user row or a fold source is synced through syncs, the state the bridge's reads of the
-// transcript share, so an inode whose sync failed for one of them makes no row durable for any.
-func (cfg Config) readForRecovery(syncs *transcriptSyncs) (recoveryRead, error) {
-	read := recoveryRead{taken: make(map[string]struct{}), durable: make(map[string]struct{}), parents: make(map[string]string)}
+// among them, since a sidechain file the read skipped could hold a descendant.
+func (cfg Config) readForRecovery() (recoveryRead, error) {
+	read := recoveryRead{taken: make(map[string]struct{}), parents: make(map[string]string)}
 	config, err := claudeConfigDir(cfg.Env)
 	if err != nil {
 		return read, err
@@ -223,7 +210,7 @@ func (cfg Config) readForRecovery(syncs *transcriptSyncs) (recoveryRead, error) 
 		if info, err := os.Stat(project); err != nil || !info.IsDir() {
 			continue
 		}
-		if err := read.file(filepath.Join(project, cfg.SessionID+".jsonl"), false, syncs, cfg.syncTranscript); err != nil {
+		if err := read.file(filepath.Join(project, cfg.SessionID+".jsonl"), false); err != nil {
 			return read, err
 		}
 		subagents := filepath.Join(project, cfg.SessionID, "subagents")
@@ -235,7 +222,7 @@ func (cfg Config) readForRecovery(syncs *transcriptSyncs) (recoveryRead, error) 
 			if !strings.HasSuffix(sidechain.Name(), ".jsonl") {
 				continue
 			}
-			if err := read.file(filepath.Join(subagents, sidechain.Name()), true, syncs, cfg.syncTranscript); err != nil {
+			if err := read.file(filepath.Join(subagents, sidechain.Name()), true); err != nil {
 				return read, err
 			}
 		}
@@ -243,7 +230,7 @@ func (cfg Config) readForRecovery(syncs *transcriptSyncs) (recoveryRead, error) 
 	return read, nil
 }
 
-func (r *recoveryRead) file(path string, sidechain bool, syncs *transcriptSyncs, fsync func(*os.File) error) error {
+func (r *recoveryRead) file(path string, sidechain bool) error {
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -252,18 +239,10 @@ func (r *recoveryRead) file(path string, sidechain bool, syncs *transcriptSyncs,
 		return err
 	}
 	defer file.Close()
-	taken := make(map[string]struct{})
 	reader := bufio.NewReader(file)
 	for {
 		line, err := reader.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
-			maps.Copy(r.taken, taken)
-			if len(taken) == 0 {
-				return nil
-			}
-			if info, err := file.Stat(); err == nil && syncs.sync(file, info, filepath.Dir(path), fsync) == transcriptSynced {
-				maps.Copy(r.durable, taken)
-			}
 			return nil
 		}
 		if err != nil {
@@ -290,9 +269,9 @@ func (r *recoveryRead) file(path string, sidechain bool, syncs *transcriptSyncs,
 				r.sidechainUndated = true
 			}
 		}
-		row.addUserInputs(taken)
+		row.addUserInputs(r.taken)
 		if row.Type == "attachment" && row.Attachment.Type == "queued_command" && row.Attachment.SourceUUID != "" {
-			taken[row.Attachment.SourceUUID] = struct{}{}
+			r.taken[row.Attachment.SourceUUID] = struct{}{}
 		}
 		if row.UUID != "" && row.ParentUUID != "" {
 			r.parents[row.UUID] = row.ParentUUID
@@ -337,7 +316,7 @@ func (b *bridge) recoverJournal() {
 	b.recovered = true
 	restored := b.restoreHeld()
 	if len(open) > 0 {
-		read, err := b.cfg.readForRecovery(&b.rows.syncs)
+		read, err := b.cfg.readForRecovery()
 		for _, a := range open {
 			b.recoverAttempt(a, read, err)
 		}
@@ -369,7 +348,7 @@ func (b *bridge) inHandoverOrder(attempts []JournalAttempt) {
 // its absence decides nothing. Then the next read waits on the clock (rereadOwed).
 func (b *bridge) decideOwed() {
 	if owed := b.owedAttempts(); len(owed) > 0 {
-		read, err := b.cfg.readForRecovery(&b.rows.syncs)
+		read, err := b.cfg.readForRecovery()
 		if err != nil {
 			b.log.Printf("the read of the restored transcript failed again: %v", err)
 		} else {
@@ -493,7 +472,7 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		s.outcome = recoveredTaken
 		// The take owes a settled line to a client answered undecided or owed before the
 		// restart (Journal.Receipts); the decided record keeps the restart's decision.
-		found := read.holdsDurable(a.UUID)
+		found := read.holds(a.UUID)
 		b.recordDecided(s, d, found, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: found})
 	case s.output || forwarded:
 		b.leaveUndecided(s, d, "the journal holds output, a failed write or a model response of its capture after its handover, and no take of it")
@@ -546,7 +525,7 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 		s.decided = true
 		return
 	}
-	b.recordDecided(s, d, whole && read.holdsDurable(d.uuid))
+	b.recordDecided(s, d, whole && read.holds(d.uuid))
 }
 
 // withdrawStopped gives attempt s's Send, d, the withdrawal the stop that targeted it meant
@@ -689,10 +668,10 @@ func (b *bridge) replay(s *attemptState, d delivery) {
 func keepTrying(error) bool { return true }
 
 // recordDecided records a restart's taking of d, whose attempt is s, after records, saying
-// whether the restart's read found the take's own row in a file it synced (rowFound): only such a
-// decision settles the delivery when the journal rewrites itself (keptJournal). A delivery of it
-// that arrives before the decision is durable waits for it (answeredFromJournal), and is answered
-// taken once it is.
+// whether the restart's read found the take's own row (rowFound): only such a decision settles
+// the delivery when the journal rewrites itself (keptJournal). A delivery of it that arrives
+// before the decision is durable waits for it (answeredFromJournal), and is answered taken once
+// it is.
 func (b *bridge) recordDecided(s *attemptState, d delivery, rowFound bool, records ...JournalRecord) {
 	records = append(records, JournalRecord{Kind: JournalDecided, ID: d.id, UUID: d.uuid, Outcome: JournalOutcomeTaken, RowFound: rowFound})
 	b.record(&journalOp{records: records,
