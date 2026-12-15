@@ -502,6 +502,8 @@ func (h *hub) connect(t *testing.T, id identity, server string) *probe {
 		p.inbox = natsgrant.JSReadInbox
 	case "revisions":
 		p.inbox = revisionsInbox
+	case "dispatch":
+		p.inbox = natsgrant.DispatchCIInbox
 	}
 	opts := []nats.Option{nats.Name(t.Name() + "/" + id.String()), nats.NoReconnect(), nats.Timeout(2 * time.Second),
 		nats.CustomInboxPrefix(p.inbox), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { p.errors <- err })}

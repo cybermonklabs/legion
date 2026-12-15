@@ -1,7 +1,9 @@
 package topology_test
 
 import (
+	"fmt"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,7 +29,8 @@ func (h *hub) ciIdentity(t *testing.T, row topology.Store) string {
 // The CI events stream's identity (topology.Store.Identity) is minted when Apply makes the stream,
 // and every later apply keeps it: one that sends nothing, and an update that sets a drifted setting
 // back. A delete and a create are another stream, which the event store must not take for the old
-// one, so the apply that makes it again mints a new identity. Check finds no difference in either.
+// one, so the apply that makes it again mints a new identity, and makes Dispatch's CI durable again
+// with it, since the delete took the durable too. Check finds no difference in either.
 func TestTheStreamIdentityStaysAcrossUpdatesAndChangesWithARecreate(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -57,8 +60,9 @@ func TestTheStreamIdentityStaysAcrossUpdatesAndChangesWithARecreate(t *testing.T
 	if err := h.admin.DeleteStream(topology.CIEventsStream); err != nil {
 		t.Fatalf("delete %s: %v", topology.CIEventsStream, err)
 	}
-	if changes := h.applied(t, stores); len(changes) != 1 || changes[0] != (reconcile.Change{Stream: topology.CIEventsStream}) {
-		t.Fatalf("the apply after the delete made %v, want the stream alone", changes)
+	want := []reconcile.Change{{Stream: topology.CIEventsStream}, {Stream: topology.CIEventsStream, Consumer: topology.DispatchCIDeliveryDurable}}
+	if changes := h.applied(t, stores); !slices.Equal(changes, want) {
+		t.Fatalf("the apply after the delete made %v, want the stream and its durable %v", changes, want)
 	}
 	if second := h.ciIdentity(t, row); second == first {
 		t.Fatalf("the stream made again carries the deleted stream's identity %s, want a new one", first)
@@ -68,25 +72,37 @@ func TestTheStreamIdentityStaysAcrossUpdatesAndChangesWithARecreate(t *testing.T
 	}
 }
 
-// A held CI events stream that carries no identity, one made before its row declared the key, is
-// reported by Check under that key, and the next apply gives it one, which the apply after keeps.
-func TestAHeldStreamWithNoIdentityIsReportedAndGivenOne(t *testing.T) {
+// A held CI events stream an earlier release's apply made, before its row declared the identity key
+// and Dispatch's CI durable, holding messages its writer stored then, is reported by Check under
+// that key and as missing the durable. The next apply gives the stream an identity and makes the
+// durable, deleting no stored message, and the apply after makes nothing and keeps the identity.
+func TestAHeldStreamOfAnEarlierReleaseIsGivenItsIdentityAndItsDurable(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	row := rowNamed(t, topology.CIEventsStream)
+	earlier := withoutConsumers([]topology.Store{row})
 	h.cluster.CreateStream(t, row.Config())
-	h.settle(t, []topology.Store{row})
+	h.settle(t, earlier)
+	for n := range 3 {
+		if _, err := h.js.Publish(fmt.Sprintf("notifications.ci.acme.widgets%d.workflow_job", n), []byte("an earlier release's job")); err != nil {
+			t.Fatalf("store message %d: %v", n, err)
+		}
+	}
 	stores := []topology.Store{row}
 
 	differences := h.check(t, stores)
-	if len(differences) != 1 || differences[0].Field != "metadata."+row.Identity || differences[0].Deployed == differences[0].Declared {
-		t.Fatalf("Check of a stream with no identity found %v, want the one difference of metadata.%s", differences, row.Identity)
+	want := []changeKey{{topology.CIEventsStream, "", "metadata." + row.Identity}, {topology.CIEventsStream, topology.DispatchCIDeliveryDurable, ""}}
+	if !slices.Equal(differenceKeys(differences), want) || differences[0].Deployed == differences[0].Declared {
+		t.Fatalf("Check of a stream of an earlier release found %v, want %v", differences, want)
 	}
 	changes := h.applied(t, stores)
-	if len(changes) != 1 || changes[0].Field != "metadata."+row.Identity {
-		t.Fatalf("the apply made %v, want the one update of metadata.%s", changes, row.Identity)
+	if !slices.Equal(changeKeys(changes), want) {
+		t.Fatalf("the apply made %v, want %v", changes, want)
 	}
 	given := h.ciIdentity(t, row)
+	if stored := h.stored(t, topology.CIEventsStream); stored != 3 {
+		t.Fatalf("%s holds %d messages after the apply, want the earlier release's 3", topology.CIEventsStream, stored)
+	}
 	if changes := h.applied(t, stores); len(changes) != 0 {
 		t.Fatalf("the apply after made %v, want nothing", changes)
 	}

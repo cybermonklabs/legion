@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -107,13 +108,15 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 	return h
 }
 
-// settle waits for each declared stream's copies and, in fixed mode, the durable's copies.
+// settle waits for each declared stream's copies and the copies of each durable the mode makes:
+// every declared durable in fixed mode, and in fresh mode the ones a reader binds by their fixed
+// name (topology.Consumer.FixedName).
 func (h *commandHub) settle(t *testing.T, mode reconcile.ConsumerNames) {
 	t.Helper()
 	for _, store := range topology.Declared() {
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
-		if mode == reconcile.FixedNames {
-			for _, consumer := range store.Consumers {
+		for _, consumer := range store.Consumers {
+			if mode == reconcile.FixedNames || consumer.FixedName {
 				testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumer.Config.Replicas)
 			}
 		}
@@ -136,7 +139,7 @@ func run(ctx context.Context, args []string, mode string, stdout, stderr io.Writ
 	})
 }
 
-// madeLines are the six exact change lines an empty fixed-mode hub requires, in table order.
+// madeLines are the seven exact change lines an empty fixed-mode hub requires, in table order.
 func madeLines() []string {
 	return []string{
 		"made stream ENVOY_CI_REVISIONS",
@@ -145,6 +148,22 @@ func madeLines() []string {
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
 		"made stream ENVOY_CI_EVENTS",
+		"made consumer dispatch-ci-delivery on stream ENVOY_CI_EVENTS",
+	}
+}
+
+// madeWrites are the exact create requests an apply on an empty fixed-mode hub sends, one for each
+// line of madeLines: a durable of one filter subject other than > is created on the subject that
+// ends in that filter, and one of a filter list on the subject that ends in its name.
+func madeWrites() []string {
+	return []string{
+		"$JS.API.STREAM.CREATE.ENVOY_CI_REVISIONS",
+		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions.envoy.ci.revisions.>",
+		"$JS.API.STREAM.CREATE.KV_envoy_listener",
+		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
+		"$JS.API.STREAM.CREATE.KV_legion_tasks",
+		"$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
+		"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.dispatch-ci-delivery",
 	}
 }
 
@@ -197,7 +216,7 @@ func (w *writeWatch) take(t *testing.T) []string {
 	}
 }
 
-// Check reports all five missing items, sends no mutation, and becomes clean after Apply.
+// Check reports all seven missing items, sends no mutation, and becomes clean after Apply.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
@@ -211,13 +230,14 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"stream ENVOY_MEASURE is missing",
 		"stream KV_legion_tasks is missing",
 		"stream ENVOY_CI_EVENTS is missing",
+		"consumer dispatch-ci-delivery on stream ENVOY_CI_EVENTS is missing",
 	}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
 	h.settle(t, reconcile.FixedNames)
-	require.Len(t, watch.take(t), 6, "the same watcher must see Apply's writes")
+	require.ElementsMatch(t, madeWrites(), watch.take(t), "the same watcher must see Apply's writes")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fixed", &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
@@ -417,7 +437,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					if wantCode == 0 && word == "apply" {
 						require.Equal(t, madeLines(), lines(stdout.String()))
 						h.settle(t, reconcile.FixedNames)
-						require.Len(t, watch.take(t), 6)
+						require.ElementsMatch(t, madeWrites(), watch.take(t))
 					} else {
 						require.Empty(t, stdout.String())
 						if row != "A5" {
@@ -530,21 +550,21 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 	}
 }
 
-// Fresh-mode Apply makes only five streams, and Check owes the missing durable to Dispatch.
-// The write watch catches a command that accidentally uses FixedNames for either word.
-func TestTopologyApplyMakesNoDurableInTheFreshMode(t *testing.T) {
+// Fresh-mode Apply makes the five streams and, of the declared durables, only the CI durable its
+// reader binds by its fixed name, and Check owes the missing revisions durable to Dispatch. The
+// write watch catches a command that accidentally uses FixedNames for either word.
+func TestTopologyApplyMakesOnlyTheFixedNameDurableInTheFreshMode(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fresh", &stdout, &stderr), stderr.String())
-	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", "made stream ENVOY_CI_EVENTS"}, lines(stdout.String()))
+	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", "made stream ENVOY_CI_EVENTS", "made consumer dispatch-ci-delivery on stream ENVOY_CI_EVENTS"}, lines(stdout.String()))
 	h.settle(t, reconcile.FreshNames)
-	writes := watch.take(t)
-	require.Len(t, writes, 5)
-	for _, subject := range writes {
-		require.True(t, strings.HasPrefix(subject, "$JS.API.STREAM.CREATE."), subject)
-	}
+	freshWrites := slices.DeleteFunc(madeWrites(), func(subject string) bool {
+		return strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+topology.CIRevisionsStream+".")
+	})
+	require.ElementsMatch(t, freshWrites, watch.take(t))
 	_, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, nats.Context(testwait.Context(t)))
 	require.ErrorIs(t, err, nats.ErrConsumerNotFound)
 	for consumer := range h.admin.ConsumersInfo(topology.CIRevisionsStream, nats.Context(testwait.Context(t))) {

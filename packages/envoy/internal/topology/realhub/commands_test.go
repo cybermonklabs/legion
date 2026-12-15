@@ -18,13 +18,15 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the five items an initial fixed-mode apply must report, in table order.
+// madeLines are the seven items an initial fixed-mode apply must report, in table order.
 var madeLines = []string{
 	"made stream ENVOY_CI_REVISIONS",
 	"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
 	"made stream KV_envoy_listener",
 	"made stream ENVOY_MEASURE",
 	"made stream KV_legion_tasks",
+	"made stream ENVOY_CI_EVENTS",
+	"made consumer dispatch-ci-delivery on stream ENVOY_CI_EVENTS",
 }
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
@@ -59,6 +61,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			{"step_02_read_declared_settings", stepDeclaredSettings},
 			{"step_03_repair_and_refuse_destructive_drift", stepDrift},
 			{"step_04_keep_pull_ack_and_isolate_replies", stepRevisions},
+			{"step_04b_dispatch_reads_its_ci_durable", stepCIDelivery},
 			{"step_05_refuse_serving_services", stepIsolation},
 			{"step_06_bound_unlisted_admission", stepUnlisted},
 			{"step_07_retry_transient_admission", stepAdmissionRecovers},
@@ -92,7 +95,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		h.topology(t, "apply", service("topology"), "fresh").want(t, 0,
-			madeLines[0], madeLines[2], madeLines[3], madeLines[4])
+			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5], madeLines[6])
 		h.settle(t, false)
 		h.topology(t, "check", service("topology"), "fresh").want(t, 0, owedLine)
 		require.Empty(t, h.consumerNames(t))
@@ -124,12 +127,12 @@ func stepApplyCheck(t *testing.T, h *hub) {
 	h.topology(t, "apply", service("topology"), "").want(t, 0)
 }
 
-// stepDeclaredSettings reads, as the jsread service, the five streams and the one durable by their
+// stepDeclaredSettings reads, as the jsread service, the five streams and the two durables by their
 // names, and requires their settings. Those settings are literals here, not values read from
 // topology.Declared(), so a declaration that drifts from them fails this step. Only the revisions
 // stream's byte limit is the declared value, since it is sized from measured readings in
 // topology/testdata/revisions-measured.json. topology.Declared() must name exactly these five
-// streams and this one durable, so a table that grows or shrinks fails here too.
+// streams and these two durables, so a table that grows or shrinks fails here too.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string
 	durables := map[string][]string{}
@@ -189,7 +192,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 		names = append(names, stream.name)
 	}
 	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
-	require.Equal(t, map[string][]string{"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}}, durables,
+	require.Equal(t, map[string][]string{"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}, "ENVOY_CI_EVENTS": {"dispatch-ci-delivery"}}, durables,
 		"the durables topology.Declared() names")
 
 	reader := h.open(t, service("jsread"))
@@ -220,6 +223,22 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	require.False(t, consumer.Config.MemoryStorage, "memory storage")
 	require.NotNil(t, consumer.Cluster)
 	require.Len(t, consumer.Cluster.Replicas, 2)
+
+	var ci nats.ConsumerInfo
+	reader.api(t, jsAPI+"CONSUMER.INFO.ENVOY_CI_EVENTS.dispatch-ci-delivery", nil, &ci)
+	require.Equal(t, "dispatch-ci-delivery", ci.Config.Durable, "CI durable name")
+	require.Empty(t, ci.Config.DeliverSubject, "deliver subject of the CI pull durable")
+	require.Empty(t, ci.Config.FilterSubject, "CI durable's one filter subject")
+	require.Equal(t, []string{"notifications.ci.*.*.workflow_run", "notifications.ci.*.*.workflow_job"}, ci.Config.FilterSubjects, "CI durable's filter subjects")
+	require.Equal(t, nats.DeliverNewPolicy, ci.Config.DeliverPolicy, "CI durable's deliver policy")
+	require.Equal(t, nats.AckExplicitPolicy, ci.Config.AckPolicy, "CI durable's acknowledgement policy")
+	require.Equal(t, 2*time.Minute, ci.Config.AckWait, "CI durable's acknowledgement wait")
+	require.LessOrEqual(t, ci.Config.MaxDeliver, 0, "CI durable's redelivery limit")
+	require.Equal(t, 1, ci.Config.MaxAckPending, "CI durable's deliveries awaiting acknowledgement")
+	require.Zero(t, ci.Config.InactiveThreshold, "CI durable's inactive threshold")
+	require.Equal(t, 3, ci.Config.Replicas, "CI durable's replicas")
+	require.NotNil(t, ci.Cluster)
+	require.Len(t, ci.Cluster.Replicas, 2)
 }
 
 func stepDrift(t *testing.T, h *hub) {
@@ -295,6 +314,48 @@ func stepRevisions(t *testing.T, h *hub) {
 	require.Equal(t, "_INBOX.realhub-done", testwait.Receive(t, "listener's closing marker", seen).Subject,
 		"the listener must receive no reply or revision between the markers")
 	require.Empty(t, seen)
+}
+
+// stepCIDelivery has the webhook listener, through calloutd, store a workflow_job and a check_run on
+// the CI lane as its route stores a delivery, and Dispatch, through calloutd on the CI intake's own
+// inbox prefix, read the job from its CI durable as the CI intake does: a pull subscription bound
+// to the durable by name with no read of its configuration. Dispatch acknowledges the job, and the
+// durable then holds nothing pending, the check_run being outside its filters, while the stream
+// keeps both deliveries at limits retention.
+func stepCIDelivery(t *testing.T, h *hub) {
+	writer, err := h.open(t, service("webhook-listener")).conn.JetStream()
+	require.NoError(t, err)
+	stored := map[string]string{"workflow_job": `{"action":"completed"}`, "check_run": `{"action":"created"}`}
+	var jobSeq uint64
+	for _, event := range []string{"workflow_job", "check_run"} {
+		ack, err := writer.Publish("notifications.ci.rig.repo."+event, []byte(stored[event]),
+			nats.MsgId("github.realhub-"+event), nats.ExpectStream(topology.CIEventsStream), nats.Context(testwait.Context(t)))
+		require.NoError(t, err, "store the %s", event)
+		if event == "workflow_job" {
+			jobSeq = ack.Sequence
+		}
+	}
+
+	reader, err := h.open(t, service("dispatch")).conn.JetStream(nats.MaxWait(time.Minute))
+	require.NoError(t, err)
+	sub, err := reader.PullSubscribe("", topology.DispatchCIDeliveryDurable,
+		nats.Bind(topology.CIEventsStream, topology.DispatchCIDeliveryDurable), nats.SkipConsumerLookup())
+	require.NoError(t, err)
+	defer sub.Unsubscribe()
+	msgs, err := sub.Fetch(1, nats.Context(testwait.Context(t)))
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	require.Equal(t, stored["workflow_job"], string(msgs[0].Data))
+	require.NoError(t, msgs[0].Ack())
+
+	jsread := h.open(t, service("jsread"))
+	testwait.Until(t, "the CI durable's acknowledged job and nothing pending", func() (string, bool) {
+		var info nats.ConsumerInfo
+		jsread.api(t, jsAPI+"CONSUMER.INFO.ENVOY_CI_EVENTS.dispatch-ci-delivery", nil, &info)
+		return fmt.Sprintf("ack floor %d, %d awaiting acknowledgement, %d pending", info.AckFloor.Stream, info.NumAckPending, info.NumPending),
+			info.AckFloor.Stream == jobSeq && info.NumAckPending == 0 && info.NumPending == 0
+	})
+	require.Equal(t, uint64(2), jsread.stream(t, topology.CIEventsStream).State.Msgs, "the CI events stream keeps both deliveries")
 }
 
 func stepIsolation(t *testing.T, h *hub) {
@@ -555,7 +616,8 @@ func (h *hub) awaitCount(t *testing.T, want uint64) {
 	})
 }
 
-// settle waits until each declared stream, and the durable if withConsumer, holds settled copies.
+// settle waits until each declared stream and Dispatch's CI durable, which an apply makes in both
+// consumer-name modes, hold settled copies, and the revisions durable too if withConsumer.
 func (h *hub) settle(t *testing.T, withConsumer bool) {
 	t.Helper()
 	js, err := h.open(t, user("admin")).conn.JetStream()
@@ -563,6 +625,7 @@ func (h *hub) settle(t *testing.T, withConsumer bool) {
 	for _, row := range topology.Declared() {
 		testnats.AwaitSettledStream(t, js, row.Name())
 	}
+	testnats.AwaitConsumerCopies(t, js, topology.CIEventsStream, topology.DispatchCIDeliveryDurable, 3)
 	if withConsumer {
 		testnats.AwaitConsumerCopies(t, js, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, 3)
 	}

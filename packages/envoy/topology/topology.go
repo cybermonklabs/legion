@@ -1,8 +1,8 @@
 // Package topology declares JetStream stores of Envoy's hub that no serving program makes for
 // itself, each with its consumers and the source of its settings (Declared): the CI revisions
 // stream with Dispatch's durable, the listener state bucket, the measurement job's stream, the
-// Legion task bucket and the CI events stream. Each call to Declared returns fresh values that
-// callers may change.
+// Legion task bucket and the CI events stream with Dispatch's CI durable. Each call to Declared
+// returns fresh values that callers may change.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
@@ -38,12 +38,25 @@ const (
 	MeasureStream = "ENVOY_MEASURE"
 	// CIEventsStream is the CI lane's stream: each workflow_job delivery the webhook listener
 	// takes, of every action and every repository, kept raw on CIEventsSubjects for the event
-	// store's writer to read.
+	// store's writer and Dispatch's CI intake (DispatchCIDeliveryDurable) to read.
 	CIEventsStream = "ENVOY_CI_EVENTS"
 	// CIEventsSubjects is CIEventsStream's one subject, the CI lane's family
 	// notifications.ci.<owner>.<repo>.<kind>, which the notification stream does not capture.
-	CIEventsSubjects = "notifications.ci.>"
+	CIEventsSubjects = ciLanePrefix + ">"
+	// DispatchCIDeliveryDurable is Dispatch's pull durable on CIEventsStream, which its CI intake
+	// binds by this name and never makes or changes.
+	DispatchCIDeliveryDurable = "dispatch-ci-delivery"
 )
+
+// ciLanePrefix begins every subject of the CI lane (contracts.CITopicPrefix).
+const ciLanePrefix = "notifications.ci."
+
+// ciDeliverySubjects are the filters of DispatchCIDeliveryDurable: the workflow_run and
+// workflow_job deliveries of every repository, whose owner and name the webhook listener makes one
+// subject token each. A filter list needs nats-server 2.10 or later; the hubs run 2.15.
+func ciDeliverySubjects() []string {
+	return []string{ciLanePrefix + "*.*.workflow_run", ciLanePrefix + "*.*.workflow_job"}
+}
 
 // ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
 const ciRevisionsSubjects = cievidence.RevisionsSubjects
@@ -159,6 +172,10 @@ type Consumer struct {
 	Owner string
 	// Source is where the consumer's settings come from.
 	Source string
+	// FixedName marks a consumer whose reader binds it by its declared name in every consumer-name
+	// mode and never makes it, so the topology makes it in the fresh mode too. A consumer without
+	// it is made by its reader under a fresh name in that mode.
+	FixedName bool
 }
 
 // ByteLimit is how a stream's byte limit is sized from measured readings: Budget of messages that
@@ -221,8 +238,9 @@ func ciRevisionsLimit() *ByteLimit {
 
 // Declared is the table, in this order: CIRevisionsStream with its one consumer,
 // DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; the bucket
-// legiontasks.Bucket; and CIEventsStream. Every row is on file storage at 3 replicas. Each call
-// returns fresh values, so a caller may change its copy.
+// legiontasks.Bucket; and CIEventsStream with its one consumer, DispatchCIDeliveryDurable. Every
+// row is on file storage at 3 replicas. Each call returns fresh values, so a caller may change its
+// copy.
 func Declared() []Store {
 	return []Store{
 		{
@@ -298,6 +316,20 @@ func Declared() []Store {
 				Duplicates: ciEventsDuplicates,
 				MaxBytes:   ciEventsMaxBytes,
 			},
+			Consumers: []Consumer{{
+				Config: nats.ConsumerConfig{
+					Durable:        DispatchCIDeliveryDurable,
+					AckPolicy:      nats.AckExplicitPolicy,
+					FilterSubjects: ciDeliverySubjects(),
+					DeliverPolicy:  nats.DeliverNewPolicy,
+					AckWait:        2 * time.Minute,
+					MaxAckPending:  1,
+					Replicas:       3,
+				},
+				FixedName: true,
+				Owner:     "dispatch://INFRA-3663",
+				Source:    `dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery" and t-events-consumers, as packages/envoy/cmd/dispatch/README.md, "The CI intake", states the durable: the workflow_run and workflow_job subjects alone, explicit acknowledgement with a 2-minute wait above the intake's 1-minute handling bound and no redelivery limit, one delivery awaiting acknowledgement at a time, from the stream's next message, and no inactive threshold`,
+			}},
 			Identity: ciEventsIdentity,
 			Owner:    "dispatch://LINUX-2194",
 			Source:   `dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", on dispatch://LINUX-2194/spec, Design, "The event store, and one record of each event (R23)", and dispatch://INFRA-7052/spec#b-storage-ci-stream: notifications.ci.> alone, limits retention, discard new, three file copies, a 72-hour age, a 2-minute duplicate window, and an identity minted at each create and kept at each update; the byte limit is ` + ciEventsLimitSource,

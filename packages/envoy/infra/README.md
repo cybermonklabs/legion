@@ -5043,7 +5043,8 @@ existing stores with their declared settings. The envoy image carries the same c
 `envoy-topology` (`envoy-topology apply`, `envoy-topology check`, the same flags), which the
 hub's provisioning Job runs.
 The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS`.
+`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks`, and `ENVOY_CI_EVENTS` with its pull
+durable `dispatch-ci-delivery`.
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
@@ -5073,6 +5074,23 @@ starting gate answers 503 before the webhook route opens is logged with its path
 id, and counted in no CI series. GitHub does not send a failed delivery again by itself, so such
 a delivery is lost unless someone asks GitHub for it.
 
+`dispatch-ci-delivery` is Dispatch's CI intake's durable on `ENVOY_CI_EVENTS`. Dispatch binds it
+by name and never creates, changes or reads its configuration, so `topology apply` makes it in
+both consumer-name modes:
+
+- filter subjects `notifications.ci.*.*.workflow_run` and `notifications.ci.*.*.workflow_job`, so
+  a `check_run` copy never reaches it;
+- explicit acknowledgement, a 2-minute ack wait and no redelivery limit;
+- one delivery awaiting acknowledgement at a time (`max_ack_pending` 1);
+- deliver policy `new`, so on a stream that already holds deliveries it starts at the next one;
+- no inactive threshold, so it waits while no Dispatch reads it. The stream's age removes what it
+  holds at limits retention, and an acknowledgement removes nothing.
+
+`check` compares the deliver policy and `max_ack_pending` with the row. `apply` refuses to change
+the deliver policy, which nats-server changes on no update, and never lowers `max_ack_pending`.
+Dispatch's grant holds only the durable's pull and acknowledgements, and the subscription of the CI
+intake's inbox prefix `_INBOX_envoy._dispatch_ci` ([Permission sets](#permission-sets)).
+
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
   --token-file /var/run/secrets/topology/token --admit-wait 15m
@@ -5087,7 +5105,7 @@ seeded user a copy of `natsgrant.Topology()` as its permissions.
 Exactly one credential flag is required.
 Both commands use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
 
-`check` reads the configuration of each declared stream and of the durable as nats-server returns it, and compares every key of it.
+`check` reads the configuration of each declared stream and of each declared durable as nats-server returns it, and compares every key of it.
 A key the table declares differs from its declared value.
 Any other key differs where the hub holds a value other than the one nats-server gives a create that omits it.
 The only keys it skips are the metadata keys that start `_nats.`, which the server sets itself.
@@ -5103,13 +5121,16 @@ It also refuses a retention change, a change the server cannot make in place (tu
 It prints each refusal on its own line and exits 1.
 
 Both commands read `ENVOY_CONSUMER_NAMES` once.
-Unset or `fixed` selects fixed names: `apply` creates the declared durable when absent.
-With `fresh`, Dispatch creates its durable under a fresh name and records that selection.
-The topology command creates no consumer in that mode.
+Unset or `fixed` selects fixed names: `apply` creates each declared durable when absent.
+With `fresh`, Dispatch creates `dispatch-ci-revisions` under a fresh name and records that
+selection, and the topology command does not create it.
+The topology command still creates `dispatch-ci-delivery` in that mode, because Dispatch binds it
+by its fixed name.
 `check` still compares an existing fixed-name durable.
-When it is absent, `check` prints one line saying it is owed to its fresh-mode creator, Dispatch,
-without counting it as a difference.
-Publication must wait for Dispatch's durable in this mode.
+When `dispatch-ci-revisions` is absent, `check` prints one line saying it is owed to its
+fresh-mode creator, Dispatch, without counting it as a difference. An absent
+`dispatch-ci-delivery` is a difference in both modes.
+Publication must wait for Dispatch's revisions durable in this mode.
 Any other setting value is a usage error.
 A value containing an nkey seed is refused without printing the value.
 
@@ -6478,9 +6499,16 @@ This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/leg
 `ListenerPermissions(machineID)`, the session consumers' left out, the info,
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
-on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
-publication of every session's agent-stream control subject; subscription to every session's
-agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
+on every Legion daemon's state lane); the pull and acknowledgements of the CI intake's durable
+`dispatch-ci-delivery` on `ENVOY_CI_EVENTS`
+(`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery` and
+`$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`), with no create, info or delete of it, which
+the topology service makes; the key-value calls for `envoy_webhook_redelivery`; publication of
+every session's agent-stream control subject; subscription to the CI intake's inbox prefix
+`_INBOX_envoy._dispatch_ci.>` (`natsgrant.DispatchCIInbox`), so a pulled GitHub body reaches no
+user that subscribes `_INBOX.>`, the host user a host's sessions share among them; subscription to
+every session's agent-stream frames; and publication and subscription on `dispatch.rooms.>` for
+document-room
 messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
 holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.

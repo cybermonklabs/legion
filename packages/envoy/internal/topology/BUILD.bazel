@@ -20,6 +20,8 @@ go_library(
 go_test(
     name = "topology_test",
     srcs = [
+        "ci_delivery_isolation_test.go",
+        "ci_delivery_test.go",
         "export_test.go",
         "identity_test.go",
         "isolation_test.go",

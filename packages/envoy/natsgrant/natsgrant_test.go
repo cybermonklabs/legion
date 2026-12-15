@@ -120,11 +120,11 @@ func withRoomSubjects(dispatch set) set {
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state and last-seen buckets' subjects (withStateBuckets), JetStream's stream
 // names and the known-session bucket's purge (sinceMergeBase), each added to every set built on
-// listenerGrant, the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added
-// to the Dispatch set alone, and the selection bucket. The listener's two sets end their publish
-// list with the selection bucket's reads and writes (withSelectionBucket), which the fresh consumer
-// naming mode needs, while Host, Dispatch, the session's set and the daemon's gain none of them.
-// Every row compares the full list.
+// listenerGrant, the three grants Dispatch gained (withLegionStateDurable, withCIDelivery,
+// withRoomSubjects), added to the Dispatch set alone, and the selection bucket. The listener's two
+// sets end their publish list with the selection bucket's reads and writes (withSelectionBucket),
+// which the fresh consumer naming mode needs, while Host, Dispatch, the session's set and the
+// daemon's gain none of them. Every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -136,7 +136,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withSelectionBucket(withStateBuckets(t, base.Listener[id], id)), natsgrant.Listener(id)},
 			"ListenerHost": {withSelectionBucket(withStateBuckets(t, base.ListenerHost[id], id)), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withRoomSubjects(withCIDelivery(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), natsgrant.Dispatch(id)},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -167,6 +167,26 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		),
 		Subscribe: dispatch.Subscribe,
+	}
+}
+
+// withCIDelivery is dispatch, a Dispatch set of the merge-base fixture with the Legion state
+// intake's durable (withLegionStateDurable), with the CI intake's binding of its durable on the CI
+// events stream, which the topology service makes: the durable's pull and its acknowledgements
+// after legion-state-events' acknowledgement in the publish list, and the intake's own inbox
+// prefix (DispatchCIInbox) before the agent stream frames in the subscribe list.
+func withCIDelivery(t *testing.T, dispatch set) set {
+	t.Helper()
+	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>")
+	require.GreaterOrEqual(t, after, 0, "the Dispatch set holds no legion-state-events acknowledgement")
+	frames := slices.Index(dispatch.Subscribe, "agentstream.*.frames")
+	require.GreaterOrEqual(t, frames, 0, "the fixture's Dispatch set subscribes no agent stream frames")
+	return set{
+		Publish: slices.Insert(slices.Clone(dispatch.Publish), after+1,
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery",
+			"$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>",
+		),
+		Subscribe: slices.Insert(slices.Clone(dispatch.Subscribe), frames, "_INBOX_envoy._dispatch_ci.>"),
 	}
 }
 
@@ -737,13 +757,14 @@ func topologyPublish(t *testing.T) []string {
 // The topology service's grant changes only the stores topology.Declared() holds.
 // Its publish list is topologyPublish's, entry for entry and in order, so a
 // store or consumer of the table without each of its entries, or an entry of no store of the
-// table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
-// state bucket and the revisions stream with Dispatch's durable. No publish entry collides, by
-// nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
-// with the info, create or update of the notification stream, of the interest bucket's stream or
-// of a stream the table does not hold, with a stream's delete or purge, with the create of another
-// consumer of the revisions stream or of any consumer of the notification stream, with a
-// consumer's delete or pull, with a read of a stored message (a direct get, a stream message get),
+// table, fails here; the walk reaches a bucket and both consumers, since the table holds the
+// listener state bucket, the revisions stream with Dispatch's durable and the CI events stream with
+// Dispatch's CI durable. No publish entry collides, by nats-server's own rule for two subjects one
+// literal subject could both match (SubjectsCollide), with the info, create or update of the
+// notification stream, of the interest bucket's stream or of a stream the table does not hold, with
+// a stream's delete or purge, with the create of another consumer of the revisions stream, of the
+// CI events stream or of any consumer of the notification stream, with a consumer's delete, pull or
+// acknowledgement, with a read of a stored message (a direct get, a stream message get),
 // or with any notification subject, and no entry names ENVOY_NOTIFICATIONS. Its one subscribe is
 // its own inbox prefix, TopologyInbox, under the reply root, and it has no deny list. The control
 // is a grant of the whole JetStream API, which collides with each of those JetStream calls.
@@ -753,6 +774,7 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_listener", "the walk of the table reached no bucket")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>", "the walk of the table reached no consumer")
+	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.dispatch-ci-delivery", "the walk of the table reached no consumer of the CI events stream")
 	require.Equal(t, []string{"_INBOX_envoy._topology.>"}, grant.Subscribe, "Topology() subscribe")
 	require.Empty(t, grant.PublishDeny, "Topology() publish deny")
 	require.Empty(t, grant.SubscribeDeny, "Topology() subscribe deny")
@@ -773,9 +795,12 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.STREAM.PURGE.*",
 		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other",
 		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.other.>",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
 		"$JS.API.CONSUMER.DELETE.>",
 		"$JS.API.CONSUMER.MSG.NEXT.>",
+		"$JS.ACK.>",
 		"$JS.API.DIRECT.GET.>",
 		"$JS.API.STREAM.MSG.GET.*",
 		"notifications.>",

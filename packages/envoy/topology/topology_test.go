@@ -56,10 +56,10 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// The table holds exactly five stores and one durable in declaration order, with the declared
+// The table holds exactly five stores and two durables in declaration order, with the declared
 // settings, each row naming its owner and the source of its settings; the revisions subjects
 // lie outside the notification stream's.
-func TestTheTableDeclaresExactlyTheFiveStoresAndOneDurable(t *testing.T) {
+func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
 	var names, consumers []string
@@ -81,12 +81,12 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndOneDurable(t *testing.T) {
 	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "ENVOY_CI_EVENTS"}; !slices.Equal(names, want) {
 		t.Fatalf("Declared() names %v, want exactly %v", names, want)
 	}
-	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions"}; !slices.Equal(consumers, want) {
+	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions", "ENVOY_CI_EVENTS/dispatch-ci-delivery"}; !slices.Equal(consumers, want) {
 		t.Fatalf("Declared() declares the consumers %v, want exactly %v", consumers, want)
 	}
 
 	revisions, listener, measure, tasks, ciEvents := stores[0].Stream, stores[1].Bucket, stores[2].Stream, stores[3].Bucket, stores[4].Stream
-	durable := stores[0].Consumers[0].Config
+	durable, ciDelivery := stores[0].Consumers[0], stores[4].Consumers[0]
 	for _, row := range []struct {
 		field     string
 		got, want any
@@ -100,14 +100,15 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndOneDurable(t *testing.T) {
 		{"ENVOY_CI_REVISIONS duplicate window", revisions.Duplicates, 2 * time.Minute},
 		{"ENVOY_CI_REVISIONS byte limit", revisions.MaxBytes, int64(revisionsMaxBytes)},
 		{"ENVOY_CI_REVISIONS metadata", revisions.Metadata, map[string]string{"envoy.topology.version": "1", "envoy.topology.inputs": inputsOfNone()}},
-		{"dispatch-ci-revisions durable", durable.Durable, "dispatch-ci-revisions"},
-		{"dispatch-ci-revisions deliver subject (a pull consumer)", durable.DeliverSubject, ""},
-		{"dispatch-ci-revisions ack policy", durable.AckPolicy, nats.AckExplicitPolicy},
-		{"dispatch-ci-revisions filter subject", durable.FilterSubject, "envoy.ci.revisions.>"},
-		{"dispatch-ci-revisions ack wait", durable.AckWait, 2 * time.Minute},
-		{"dispatch-ci-revisions redelivery limit (none)", durable.MaxDeliver <= 0, true},
-		{"dispatch-ci-revisions replicas", durable.Replicas, 3},
-		{"dispatch-ci-revisions memory storage", durable.MemoryStorage, false},
+		{"dispatch-ci-revisions durable", durable.Config.Durable, "dispatch-ci-revisions"},
+		{"dispatch-ci-revisions deliver subject (a pull consumer)", durable.Config.DeliverSubject, ""},
+		{"dispatch-ci-revisions ack policy", durable.Config.AckPolicy, nats.AckExplicitPolicy},
+		{"dispatch-ci-revisions filter subject", durable.Config.FilterSubject, "envoy.ci.revisions.>"},
+		{"dispatch-ci-revisions ack wait", durable.Config.AckWait, 2 * time.Minute},
+		{"dispatch-ci-revisions redelivery limit (none)", durable.Config.MaxDeliver <= 0, true},
+		{"dispatch-ci-revisions replicas", durable.Config.Replicas, 3},
+		{"dispatch-ci-revisions memory storage", durable.Config.MemoryStorage, false},
+		{"dispatch-ci-revisions fixed name (Dispatch makes it in the fresh mode)", durable.FixedName, false},
 		{"envoy_listener bucket", listener.Bucket, "envoy_listener"},
 		{"envoy_listener history", listener.History, uint8(1)},
 		{"envoy_listener age", listener.TTL, 20 * time.Minute},
@@ -133,6 +134,19 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndOneDurable(t *testing.T) {
 		{"ENVOY_CI_EVENTS byte limit", ciEvents.MaxBytes, int64(ciEventsMaxBytes)},
 		{"ENVOY_CI_EVENTS metadata", ciEvents.Metadata, map[string]string(nil)},
 		{"ENVOY_CI_EVENTS identity key", stores[4].Identity, consumernames.StreamIdentityMetadataKey},
+		{"dispatch-ci-delivery durable", ciDelivery.Config.Durable, "dispatch-ci-delivery"},
+		{"dispatch-ci-delivery deliver subject (a pull consumer)", ciDelivery.Config.DeliverSubject, ""},
+		{"dispatch-ci-delivery ack policy", ciDelivery.Config.AckPolicy, nats.AckExplicitPolicy},
+		{"dispatch-ci-delivery filter subject (none but its list)", ciDelivery.Config.FilterSubject, ""},
+		{"dispatch-ci-delivery filter subjects", ciDelivery.Config.FilterSubjects, []string{"notifications.ci.*.*.workflow_run", "notifications.ci.*.*.workflow_job"}},
+		{"dispatch-ci-delivery deliver policy", ciDelivery.Config.DeliverPolicy, nats.DeliverNewPolicy},
+		{"dispatch-ci-delivery ack wait", ciDelivery.Config.AckWait, 2 * time.Minute},
+		{"dispatch-ci-delivery redelivery limit (none)", ciDelivery.Config.MaxDeliver <= 0, true},
+		{"dispatch-ci-delivery deliveries awaiting acknowledgement", ciDelivery.Config.MaxAckPending, 1},
+		{"dispatch-ci-delivery inactive threshold (none: it waits while no reader runs)", ciDelivery.Config.InactiveThreshold, time.Duration(0)},
+		{"dispatch-ci-delivery replicas", ciDelivery.Config.Replicas, 3},
+		{"dispatch-ci-delivery memory storage", ciDelivery.Config.MemoryStorage, false},
+		{"dispatch-ci-delivery fixed name (its reader binds it and makes nothing)", ciDelivery.FixedName, true},
 	} {
 		if !reflect.DeepEqual(row.got, row.want) {
 			t.Errorf("%s = %v, want %v", row.field, row.got, row.want)
@@ -140,7 +154,7 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndOneDurable(t *testing.T) {
 	}
 
 	notifications := bus.NotificationTopicPrefix + ">"
-	for _, subject := range append(slices.Clone(revisions.Subjects), durable.FilterSubject) {
+	for _, subject := range append(slices.Clone(revisions.Subjects), durable.Config.FilterSubject) {
 		if bus.SubjectsOverlap(subject, notifications) {
 			t.Errorf("revisions subject %s overlaps %s, the notification stream's", subject, notifications)
 		}
@@ -283,6 +297,45 @@ func TestTheCIEventsSubjectsAreTheCILaneAloneAndNoOtherStreams(t *testing.T) {
 	}
 	if !bus.SubjectsOverlap(topology.CIEventsSubjects, contracts.GithubCISubject("acme", "site.io", contracts.GithubWorkflowJob)) {
 		t.Error("the stream does not capture the subject of a workflow_job of a dotted repository")
+	}
+}
+
+// Dispatch's CI durable takes the workflow_run and workflow_job deliveries of every repository from
+// the CI events stream, a dotted owner or repository among them, on the subjects the webhook
+// listener names them by (contracts.GithubCISubject), and no check_run or other event. Each of its
+// filters lies inside the stream's one subject, and the two overlap neither each other, which
+// nats-server refuses, nor any other event's subject. The control is the stream's own subject,
+// which captures every one of those subjects, the check_run's included.
+func TestTheCIDeliveryDurableTakesWorkflowRunsAndJobsAlone(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, topology.CIEventsStream)
+	if len(row.Consumers) != 1 {
+		t.Fatalf("the CI events row declares %d consumers, want Dispatch's one", len(row.Consumers))
+	}
+	filters := row.Consumers[0].Config.FilterSubjects
+	takes := func(subject string) bool {
+		return slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, subject) })
+	}
+	for _, repository := range [][2]string{{"acme", "widgets"}, {"acme", "site.io"}, {"Acme.Co", "x"}} {
+		for kind, want := range map[string]bool{"workflow_run": true, contracts.GithubWorkflowJob: true, "check_run": false, "check_suite": false} {
+			subject := contracts.GithubCISubject(repository[0], repository[1], kind)
+			if !bus.SubjectContains(topology.CIEventsSubjects, subject) {
+				t.Errorf("control: the stream's subject %s does not capture %s", topology.CIEventsSubjects, subject)
+			}
+			if got := takes(subject); got != want {
+				t.Errorf("the durable's filters %v take %s: %t, want %t", filters, subject, got, want)
+			}
+		}
+	}
+	for i, filter := range filters {
+		if !bus.SubjectContains(topology.CIEventsSubjects, filter) {
+			t.Errorf("the filter %s lies outside the stream's subject %s", filter, topology.CIEventsSubjects)
+		}
+		for _, other := range filters[i+1:] {
+			if bus.SubjectsOverlap(filter, other) {
+				t.Errorf("the filters %s and %s overlap", filter, other)
+			}
+		}
 	}
 }
 

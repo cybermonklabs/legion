@@ -3,8 +3,9 @@
 // without deleting data or lowering limits; Check compares every key of each store's and
 // consumer's configuration with the declaration and changes nothing. Both send the JetStream API's
 // requests themselves (Requester) and read the raw configuration nats-server returns. Both take
-// declaration rows and a consumer-name mode: in fresh mode Apply creates no declared consumer, and
-// Check reports a missing consumer as owed to its creator.
+// declaration rows and a consumer-name mode: in fresh mode Apply creates no declared consumer but
+// one its reader binds by its fixed name, and Check reports any other missing consumer as owed to
+// its creator.
 package topology
 
 import (
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Requester sends one request of the JetStream API and returns its answer, as *nats.Conn's
@@ -185,11 +188,12 @@ const (
 	// declared consumer the hub lacks under its declared name.
 	FixedNames ConsumerNames = false
 	// FreshNames is the mode in which a creator gives a consumer a fresh name each time it makes
-	// it, and never makes a consumer again under its old name. Dispatch then makes its durable
-	// itself, as topology.DispatchCIRevisionsDurable~<nuid> with its selection record, so Apply
-	// makes no declared consumer. It only updates an existing one in place, never recreating one
-	// that vanishes. Check owes a declared consumer the hub lacks to Dispatch (Owed) rather than
-	// counting it a difference.
+	// it, and never makes a consumer again under its old name. Dispatch then makes its revisions
+	// durable itself, as topology.DispatchCIRevisionsDurable~<nuid> with its selection record, so
+	// Apply makes no declared consumer but one whose reader binds it by its fixed name
+	// (topology.Consumer.FixedName). It only updates an existing one in place, never recreating
+	// one that vanishes. Check owes a declared consumer the hub lacks to Dispatch (Owed), but a
+	// fixed-name one, rather than counting it a difference.
 	FreshNames ConsumerNames = true
 )
 
@@ -199,4 +203,10 @@ func (m ConsumerNames) String() string {
 		return "fresh"
 	}
 	return "fixed"
+}
+
+// makes reports whether Apply in mode m makes consumer where the hub lacks it: every declared
+// consumer in the fixed mode, and in the fresh mode one its reader binds by its fixed name.
+func (m ConsumerNames) makes(consumer topology.Consumer) bool {
+	return m == FixedNames || consumer.FixedName
 }

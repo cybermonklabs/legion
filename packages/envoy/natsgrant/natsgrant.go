@@ -648,6 +648,13 @@ func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
 
+// DispatchCIInbox is the inbox prefix (nats.CustomInboxPrefix) of the connection Dispatch's CI
+// intake pulls from its CI durable on (topology.DispatchCIDeliveryDurable), under ReplyRoot. Each
+// pulled message is a raw GitHub delivery published on that connection's inbox, and every listener,
+// host and daemon user subscribes nats.go's _INBOX.>, the host user that a host's sessions share
+// among them, so a pull answered under _INBOX would hand every such user the delivery.
+const DispatchCIInbox = ReplyRoot + "._dispatch_ci"
+
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
 // beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
@@ -660,9 +667,12 @@ func DispatchDurables() []string {
 // delivery-events lets it create that durable on any filter, so it can read any retained
 // notification; and a consumer it creates can deliver any payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
-// acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
-// and every session's agent stream control subject. Subscribe: every session's agent stream
-// frames.
+// acknowledgements of each durable Dispatch binds, the pull and acknowledgements of its CI durable
+// on the CI events stream (topology.DispatchCIDeliveryDurable), which the topology service makes
+// and Dispatch binds by name with no create, info or delete of it, the KV calls for its
+// webhook-redelivery bucket, and every session's agent stream control subject. Subscribe, after the
+// listener grant's: the CI intake's own inbox prefix (DispatchCIInbox), and every session's agent
+// stream frames.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
@@ -699,11 +709,15 @@ func Dispatch(machineID string) Permissions {
 			jsAck+bus.Stream+"."+durable+".>",
 		)
 	}
+	publish = append(publish,
+		jsAPI+"CONSUMER.MSG.NEXT."+topology.CIEventsStream+"."+topology.DispatchCIDeliveryDurable,
+		jsAck+topology.CIEventsStream+"."+topology.DispatchCIDeliveryDurable+".>",
+	)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		Subscribe:   append(listener.Subscribe, DispatchCIInbox+".>", contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	}
 }
@@ -1138,18 +1152,19 @@ const TopologyInbox = ReplyRoot + "._topology"
 // What its names do not hold back. A stream create or update carries a configuration of the
 // caller's choosing, and a source or a republish in it can read any stream of the account (the
 // comment on Measure). A consumer create carries one too, so while a declared durable
-// (topology.DispatchCIRevisionsDurable) is absent, a holder can create it as a push consumer that
-// delivers each message of its stream that a filter the holder names admits to a subject of its
-// choosing, and since the create subject also updates a durable that exists, it can bring that
-// absence about as OSSVFindConsumers' comment says; Edge's comment, "What the lists do not hold
-// back", says what such a delivery reaches. A NATS grant checks no request's body, so the grant
-// keeps that reach, and only the provisioning Job's service account holds the kind: its token
-// reaches no serving process. It holds no pull (CONSUMER.MSG.NEXT), no acknowledgement, no delete
-// of a stream or a consumer, no stored-message get (STREAM.MSG.GET) and no direct get
-// (DIRECT.GET), and publishes nothing outside the JetStream API. As every grant that holds a
-// JetStream API request, it can have the server publish a JetStream answer on a reply subject of
-// its choosing; operatorReleased's comment says what that reaches. Subscribe: its own inbox prefix
-// alone (TopologyInbox), never _INBOX.>, where other clients' replies arrive. It has no deny list.
+// (topology.DispatchCIRevisionsDurable, topology.DispatchCIDeliveryDurable) is absent, a holder can
+// create it as a push consumer that delivers each message of its stream that a filter the holder
+// names admits to a subject of its choosing, and since the create subject also updates a durable
+// that exists, it can bring that absence about as OSSVFindConsumers' comment says; Edge's comment,
+// "What the lists do not hold back", says what such a delivery reaches. A NATS grant checks no
+// request's body, so the grant keeps that reach, and only the provisioning Job's service account
+// holds the kind: its token reaches no serving process. It holds no pull (CONSUMER.MSG.NEXT), no
+// acknowledgement, no delete of a stream or a consumer, no stored-message get (STREAM.MSG.GET) and
+// no direct get (DIRECT.GET), and publishes nothing outside the JetStream API. As every grant that
+// holds a JetStream API request, it can have the server publish a JetStream answer on a reply
+// subject of its choosing; operatorReleased's comment says what that reaches. Subscribe: its own
+// inbox prefix alone (TopologyInbox), never _INBOX.>, where other clients' replies arrive. It has
+// no deny list.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1176,11 +1191,12 @@ func Topology() Permissions {
 // a prefix for each client: a push or ordered consumer's deliveries and a stream's republish are
 // published inside JetStream's account and reach a client only through a subject that account
 // exports. A request's reply needs no export, since it comes back through the service import's
-// response mapping. The operator's prefix (OperatorInbox) and the measurement job's moved one
-// (MeasureInbox) are under it. The listener, Dispatch and the Legion daemon still use nats.go's
-// _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon subscribe _INBOX.>), and the edge
-// listener its own machine's prefix, _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the
-// machine id in the listener's spelling (bus.ListenerSpelling): a dotted id is one token, each dot
+// response mapping. The operator's prefix (OperatorInbox), the measurement job's moved one
+// (MeasureInbox) and Dispatch's CI intake's (DispatchCIInbox) are under it. The listener, the rest
+// of Dispatch and the Legion daemon still use nats.go's _INBOX. (Listener, ListenerHost, Host,
+// Dispatch and Daemon subscribe _INBOX.>), and the edge listener its own machine's prefix,
+// _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the machine id in the listener's spelling
+// (bus.ListenerSpelling): a dotted id is one token, each dot
 // as %2E. Until each moves under the root, such a render exports those prefixes as well: _INBOX.>
 // once, and EdgeInboxPrefix's prefix and .> once per edge machine, so
 // _INBOX_envoy_edge_host%2Eexample.> for the machine host.example. That prefix shares the root's
