@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -176,10 +177,12 @@ func guardRuntime(t *testing.T, pool *store.Pool) *workflowRuntime {
 // scope (treelock.ErrNeedsExclusive), not a scope naming nothing recorded. A type whose own
 // transaction runs admission's promotion pass, or reads tree state across the project, belongs in
 // ScopeOf's exclusive rows; one that falls back here wastes a transaction on every fact in
-// production, and the test names it. The walk of intake's source holds everyFactType to every fact
-// type, so a type added later is checked too. Errors a fact's handlers answer the representative
-// fact are logged, not judged: the guard judges the scope, not the handlers. The control removes
-// CatchUpApplied's exclusive row, and the test fails naming it.
+// production, and the test names it. Nor may any of them send a read of tree state across the
+// project under its tree scope that no guard refused (sqlcheck.Process, which traces the store's
+// pool). The walk of intake's source holds everyFactType to every fact type, so a type added later
+// is checked too. Errors a fact's handlers answer the representative fact are logged, not judged:
+// the guard judges the scope, not the handlers. The controls: removing CatchUpApplied's exclusive
+// row makes the test fail naming it, and the trace must see statements sent under a tree scope.
 func TestNoTreeScopedFactTypeFallsBack(t *testing.T) {
 	// Not parallel: the default logger, where the runner writes each fallback, is the process's.
 	// The facts name the seeded tree's root, which is its own tree.
@@ -214,6 +217,8 @@ func TestNoTreeScopedFactTypeFallsBack(t *testing.T) {
 		t.Fatalf("record the claim: %v", err)
 	}
 	fallbacks := fallbackLines(t)
+	// Not parallel, so the trace's records from here on are this test's.
+	mark, scopedBefore := sqlcheck.Process.Mark(), sqlcheck.Process.Scoped()
 	var scoped, failed []string
 	for i, zero := range everyFactType {
 		fact := representative(zero, member, "acme/widgets", 42, claim.IssueBranch(tree), head, role)
@@ -230,6 +235,14 @@ func TestNoTreeScopedFactTypeFallsBack(t *testing.T) {
 	for _, line := range fallbacks() {
 		violations = append(violations, line)
 	}
+	for _, read := range sqlcheck.Process.Since(mark) {
+		if read.Refused {
+			violations = append(violations, fmt.Sprintf("a read of tree state across the project under a tree scope that no guard refused: %s", read))
+		}
+	}
+	if sent := sqlcheck.Process.Scoped() - scopedBefore; sent == 0 {
+		t.Fatalf("the trace saw no statement sent under a tree scope while %d fact types applied under one: it cannot see their reads", len(scoped))
+	}
 	t.Logf("%d fact types took a tree scope: %v", len(scoped), scoped)
 	if len(failed) != 0 {
 		t.Logf("handlers answered errors for %d representative facts (not judged): %v", len(failed), failed)
@@ -238,7 +251,7 @@ func TestNoTreeScopedFactTypeFallsBack(t *testing.T) {
 		t.Fatalf("only %d fact types took a tree scope, want the issue-named and pull request types: the guard named nothing recorded", len(scoped))
 	}
 	if len(violations) != 0 {
-		t.Fatalf("fact types fell back from their tree scope, so ScopeOf owes them an exclusive row or their handlers a fix:\n%s",
+		t.Fatalf("fact types fell back from their tree scope, or read across trees under it, so ScopeOf owes them an exclusive row or their handlers a fix:\n%s",
 			strings.Join(violations, "\n"))
 	}
 }

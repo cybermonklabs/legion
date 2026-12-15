@@ -11,8 +11,9 @@ import (
 // keyColumns are the columns whose comparison to a bound value keys a relation of tree state to the
 // rows of the key it names (isProjectRead). A relation keyed by another column is read
 // project-wide to the classifier: give its read the guard, or add its column here where the column
-// names one key's rows. issue_release_id names one issue's release, a row keyed by its issue.
-var keyColumns = []string{"key", "issue", "tree", "token", "claim", "claim_token", "id", "issue_key", "artifact_id", "issue_release_id"}
+// names one key's rows. issue_release_id names one issue's release, a row keyed by its issue;
+// write_id and outbox_row each name one status write's row.
+var keyColumns = []string{"key", "issue", "tree", "token", "claim", "claim_token", "id", "issue_key", "artifact_id", "issue_release_id", "write_id", "outbox_row"}
 
 // classedMu guards classed. A parse inside it takes libpgquery.Lock, which no holder of that lock
 // waits on classedMu under.
