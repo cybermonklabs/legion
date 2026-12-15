@@ -9,6 +9,16 @@ tasks, one id"); `plan_tasks` is keyed by `(issue, generation, task)` (migration
 (`corerun/workflowcore/generation_test.go`, `TestLoadOnlyIncludesTasksOfTheCurrentGeneration`). -/
 def DistinctTasks (s : State) : Prop := (s.tasks.map (·.id)).Nodup
 
+/-- The state's tasks have distinct ids, none of them empty: the workflow State's input contract.
+`plan.FromBlocks` refuses a task block with no id (`packages/daemon/internal/plan/blocks.go:63-64`; `plan_test.go`,
+"a task with no id"), and one id on two blocks (`DistinctTasks`). -/
+def TasksNamed (s : State) : Prop := DistinctTasks s ∧ ∀ t ∈ s.tasks, t.id ≠ ""
+
+/-- In a state whose tasks are named, `role` is the role of the step that each task of id `task` has at `place`,
+where its line has one there. -/
+def RoleNamed (s : State) (task : String) (place : Int64) (role : String) : Prop :=
+  TasksNamed s → ∀ T ∈ s.tasks, T.id = task → (stepAt T place).2 = true → (stepAt T place).1.role = role
+
 /-- The input rule that a task, a role and an entry above 0 name one run of the issue: entries are per role and
 never repeat on an issue across generations. LEGION mints a role's entry one above the highest of its runs and of
 `Entries` (`step.go:475`); the runner loads `Entries` as each worker role's highest entry over its runs of every
@@ -19,9 +29,10 @@ def RunEntryNamesRun (s : State) : Prop :=
   ∀ r₁ ∈ s.openRuns, ∀ r₂ ∈ s.openRuns, 0 < r₁.entry → r₁.task = r₂.task → r₁.role = r₂.role →
     r₁.entry = r₂.entry → r₁ = r₂
 
-/-- A task's identity and line come from the input, unless its line is empty. -/
+/-- A task's identity and line come from the input, unless it is the empty task a lookup that finds nothing
+answers (`List.getD _ _ default`): empty line, empty id. -/
 def Linked (s : State) (t : Task) : Prop :=
-  t.line = [] ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line
+  t.line = [] ∧ t.id = "" ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line
 
 def LinesFrom (s : State) (tasks : List Task) : Prop :=
   ∀ t ∈ tasks, Linked s t
@@ -35,7 +46,7 @@ theorem linked_getD {s : State} {tasks : List Task} (h : LinesFrom s tasks) (i :
   by_cases hi : i < tasks.length
   · simpa [List.getD_eq_getElem?_getD, hi] using h tasks[i] (List.getElem_mem hi)
   · simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
-    exact Or.inl rfl
+    exact Or.inl ⟨rfl, rfl⟩
 
 theorem lines_putTask {s : State} {tasks : List Task} {i : Nat} {t : Task}
     (h : LinesFrom s tasks) (ht : Linked s t) : LinesFrom s (putTask tasks i t) := by
@@ -47,8 +58,8 @@ theorem lines_putTask {s : State} {tasks : List Task} {i : Nat} {t : Task}
 
 theorem linked_of_fields {s : State} {t u : Task} (h : Linked s t)
     (hid : u.id = t.id) (hline : u.line = t.line) : Linked s u := by
-  rcases h with h | ⟨original, hm, hi, hl⟩
-  · exact Or.inl (hline.trans h)
+  rcases h with ⟨h, h'⟩ | ⟨original, hm, hi, hl⟩
+  · exact Or.inl ⟨hline.trans h, hid.trans h'⟩
   · exact Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm⟩
 
 theorem linked_forIn {α : Type} {s : State} (xs : List α) (t : Task) (f : α → Task → Task)
@@ -64,11 +75,33 @@ theorem linked_merging {s : State} {t : Task} {place : Int64} (h : Linked s t)
     (hm : (stepAt t place).1.phase = Merging) :
     ∃ original ∈ s.tasks, original.id = t.id ∧
       (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role := by
-  rcases h with hl | ⟨original, ho, hi, hl⟩
+  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl⟩
   · unfold stepAt at hm
     split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
   · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
     exact ⟨original, ho, hi, by rw [hs]; exact hm, by rw [hs]⟩
+
+/-- Two tasks of a list with distinct ids and one id are one task. -/
+theorem eq_of_ids_nodup : ∀ {l : List Task} {a b : Task}, (l.map (·.id)).Nodup → a ∈ l → b ∈ l →
+    a.id = b.id → a = b
+  | [], _, _, _, ha, _, _ => absurd ha List.not_mem_nil
+  | x :: l, a, b, hN, ha, hb, hab => by
+    rw [List.map_cons, List.nodup_cons] at hN
+    rcases List.mem_cons.mp ha with rfl | ha' <;> rcases List.mem_cons.mp hb with rfl | hb'
+    · rfl
+    · exact absurd (by rw [hab]; exact List.mem_map_of_mem hb') hN.1
+    · exact absurd (by rw [← hab]; exact List.mem_map_of_mem ha') hN.1
+    · exact eq_of_ids_nodup hN.2 ha' hb' hab
+
+/-- A task of the stepping names, at each place, the role its input task's step there has. -/
+theorem role_named {s : State} {t : Task} (h : Linked s t) (place : Int64) :
+    RoleNamed s t.id place (stepAt t place).1.role := by
+  intro hn T hT hid _
+  rcases h with ⟨-, h0⟩ | ⟨original, ho, hi, hl⟩
+  · exact absurd (hid.trans h0) (hn.2 T hT)
+  · have hTo : T = original := eq_of_ids_nodup hn.1 hT ho (hid.trans hi.symm)
+    subst hTo
+    simp only [stepAt, hl]
 
 theorem countRound_fields (s : State) (t : Task) (pr : PullRequest) (place : Int64) :
     (countRound s t pr place).1.id = t.id ∧ (countRound s t pr place).1.line = t.line := by

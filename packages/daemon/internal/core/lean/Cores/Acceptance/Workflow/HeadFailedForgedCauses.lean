@@ -1,22 +1,25 @@
 import Cores.Workflow.Faults.HeadFailedMoots
 
 /-!
-# Acceptance at e02e06c98222: a moot at a `head_failed` beside a forged owe, join or take-merge
+# Acceptance at e02e06c98222 and af57033c8b83: a moot at a `head_failed` beside a forged owe, join or take-merge
 
-A fresh reader planted step functions that are the copy everywhere but at one (state, `head_failed`) input, where they
+Fresh readers planted step functions that are the copy everywhere but at one (state, `head_failed`) input, where they
 emit the copy's effects, then a moot of owed work the copy keeps beside a forged cause:
 
 - `joinsOther`: a join of `z`, a task `b` does not read, at `b`'s current head;
 - `joinsStale`: a join of `b` at a head its pull request no longer has, where the copy changes nothing;
 - `takesOtherRole`: a take-merge of `x`'s place 1 for role `auditor`, where `x`'s step there is its implementer's;
-- `owesOther`: an owe of `z`'s auditor run again (entry 2), at a place the event does not enter.
+- `owesOther`: an owe of `z`'s auditor run again (entry 2), at a place the event does not enter;
+- `owesOtherRole` (the reader of af57033c8b83): an owe of `x`'s place 1 for role `auditor`, at a place the event
+  enters, where `x`'s step there is its implementer's.
 
-At e02e06c98222 each met all twenty-one statements of `AccWf.Transport.AllC5` and row 1's `HeadFailedRule`: a join
-answered for a moot whatever the event, an owe wherever it stood, and a take-merge whatever the step's role. C5 now
-asks that the event rejoin a joined task (`C5Frames.JoinedByEvent`: only the settle pass of a taken report or a
-`Settle` joins), that it enter an owed or held task at that place (`MergeEntered`), and that a taken merge be of a
-merging step of that role (`MergeTakeCause`). Each `refutes_*` proves that `MootOnlyAtWithdrawal` refuses its step;
-each `*_withdraws` is its control: the copy keeps the work the planted step withdraws, beside the forged cause.
+Each met all twenty-one statements of `AccWf.Transport.AllC5` and row 1's `HeadFailedRule` at the commit named: a join
+answered for a moot whatever the event, an owe wherever it stood and whatever its role, and a take-merge whatever the
+step's role. C5 now asks that a join answer only at an event that runs the settle pass (`C5Frames.JoinedByEvent`), that
+the event enter an owed or held task at that place (`MergeEntered`) and that role be the role of the input task's
+step there (`C5Frames.RoleNamed`), and that a taken merge be of a merging step of that role (`MergeTakeCause`). Each
+`refutes_*` proves that `MootOnlyAtWithdrawal` refuses its step; each `*_withdraws` is its control: the copy keeps the
+work the planted step withdraws, beside the forged cause.
 -/
 
 namespace AccWf.HeadFailedForgedCauses
@@ -34,9 +37,9 @@ theorem planted (S : State) (E : Event) (X : List Owed) (extra : List Effect) :
     plant S E X extra S E = ({ (step S E).1 with owed := X }, (step S E).2 ++ extra) := by
   simp only [plant, and_self, ↓reduceIte]
 
-/-- At a `head_failed` that enters `o`'s task at `o`'s place nowhere and does not name `o`'s task, nothing answers for a
-moot of `o` by entry superseded: no owe or held start (the event enters nothing there), no join (a `head_failed`
-rejoins nothing), no merge (the event enters nothing there), no `head_failed` of that task. -/
+/-- At a `head_failed` that enters `o`'s task at `o`'s place nowhere and is no `head_failed` at that task's current head
+(`¬ HeadFailedAt`), nothing answers for a moot of `o` by entry superseded: no owe or held start (the event enters
+nothing there), no join (a `head_failed` runs no settle pass), no merge (the event enters nothing there). -/
 theorem refused {s : State} {e : Event} {effs : List Effect} {o : Owed} {by_ : Core.Withdrawal}
     (he : e.kind = EventHeadFailed) (hd : C5Frames.DistinctTasks s)
     (hn : ¬ C5Frames.HeadFailedEntry s e.headFailed o.task o.place) (hhf : ¬ HeadFailedAt s e o.task)
@@ -45,7 +48,7 @@ theorem refused {s : State} {e : Event} {effs : List Effect} {o : Owed} {by_ : C
   have hj : ¬ C5Frames.JoinedByEvent s e o.task := by
     rintro ⟨⟨hk, -⟩ | hk, -⟩ <;> rw [he] at hk <;> exact absurd hk (by decide)
   unfold Answered at hc
-  rcases hc with ⟨-, ⟨g, -, ⟨-, -, -, -, h⟩ | ⟨-, -, h⟩⟩ | ⟨-, h⟩ | ⟨-, h⟩ | h⟩ | ⟨h1, -⟩
+  rcases hc with ⟨-, ⟨g, -, ⟨-, -, -, -, h, -⟩ | ⟨-, -, h⟩⟩ | ⟨-, h⟩ | ⟨-, h⟩ | h⟩ | ⟨h1, -⟩
   · exact hent h
   · exact hj h
   · exact hent h
@@ -188,6 +191,67 @@ theorem refutes_take_other_role : ¬ MootOnlyAtWithdrawal takesOtherRole := by
     · exact absurd h1 (by decide)
   · exact absurd hs (by decide)
 
+/-! ## An owe of another role's run at an entered place
+
+On the same input the copy returns `x` to place 1, owes its implementer's run there and keeps the auditor's run owed.
+`owesOtherRole` moots the auditor's run beside an owe of `x`, place 1, role `auditor` (entry 2) and its open. -/
+
+def xAuditOwe : Effect := { (default : Effect) with
+  id := 101, kind := EffectOweTask,
+  owe := { (default : Owe) with claim := "ax", task := "x", place := 1, role := "auditor", entry := 2 } }
+def xAuditOpen : Effect :=
+  { (default : Effect) with id := 102, kind := EffectOpen, «open» := (expects passedOwedAudit xAuditOwe).getD default }
+
+def owesOtherRole : StepFn :=
+  plant passedOwedAudit failedHead
+    ((step passedOwedAudit failedHead).1.owed.filter (· != xAuditOwed) ++
+      [{ effect := 101, claim := "ax", task := "x", place := 1, role := "auditor", entry := 2 }])
+    [xAuditMoot, xAuditOwe, xAuditOpen]
+
+/-- The control: the event enters `x` at place 1 and the input's tasks are named, so only the owe's role tells it from
+the copy's owe there (role `implementer`); the copy keeps the auditor's run owed; `owesOtherRole` withdraws it beside
+an owe of that role. -/
+theorem owesOtherRole_withdraws :
+    C5Frames.HeadFailedEntry passedOwedAudit failedHead.headFailed "x" 1 ∧ C5Frames.TasksNamed passedOwedAudit ∧
+    xAuditOwed ∈ (step passedOwedAudit failedHead).1.owed ∧
+    xAuditOwed ∉ (owesOtherRole passedOwedAudit failedHead).1.owed ∧
+    xAuditOwe ∈ (owesOtherRole passedOwedAudit failedHead).2 ∧
+    (stepAt (passedOwedAudit.tasks.getD 1 default) 1).2 = true ∧
+    (stepAt (passedOwedAudit.tasks.getD 1 default) 1).1.role = Implementer := by
+  refine ⟨takesOtherRole_withdraws.1, ?_, by decide +kernel, ?_, ?_, by decide +kernel, by decide +kernel⟩
+  · unfold C5Frames.TasksNamed C5Frames.DistinctTasks; decide +kernel
+  · unfold owesOtherRole; rw [planted]; decide +kernel
+  · unfold owesOtherRole; rw [planted]; decide +kernel
+
+theorem refutes_owe_other_role : ¬ MootOnlyAtWithdrawal owesOtherRole := by
+  intro h
+  have heff : (owesOtherRole passedOwedAudit failedHead).2 =
+      (step passedOwedAudit failedHead).2 ++ [xAuditMoot, xAuditOwe, xAuditOpen] := by
+    unfold owesOtherRole; rw [planted]
+  have hf : xAuditMoot ∈ (owesOtherRole passedOwedAudit failedHead).2 := by rw [heff]; decide +kernel
+  obtain ⟨-, ⟨o, ho, hm, hc⟩ | ⟨hs, -⟩⟩ := h passedOwedAudit failedHead _ hf (by decide)
+  · have hep : o.effect = 10 := (congrArg Core.Moot.episode hm).symm
+    rw [heff] at ho hc
+    have hox : o = xAuditOwed := by
+      rcases ho with ho | ⟨g, hg, hk, -, hid, -⟩
+      · exact (by decide +kernel : ∀ y ∈ passedOwedAudit.owed, y.effect = 10 → y = xAuditOwed) o ho hep
+      · exact absurd (hid.trans hep) ((by decide +kernel : ∀ g ∈ (step passedOwedAudit failedHead).2 ++
+          [xAuditMoot, xAuditOwe, xAuditOpen], (g.kind = EffectOweTask ∨ g.kind = EffectOweEntry) → g.id ≠ 10) g hg hk)
+    subst hox
+    obtain ⟨-, hnamed, -, -, -, hvalid, -⟩ := owesOtherRole_withdraws
+    have hx : passedOwedAudit.tasks.getD 1 default ∈ passedOwedAudit.tasks := by decide +kernel
+    rcases hc with ⟨-, ⟨g, hg, ⟨-, -, -, -, -, hr⟩ | ⟨hk, -, hj⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ | ⟨⟨hb, -⟩, -⟩ | hhf⟩ |
+      ⟨h1, -⟩
+    · have := hr hnamed _ hx (by decide +kernel) hvalid
+      exact absurd this (by decide +kernel)
+    · rcases hj with ⟨⟨hk', -⟩ | hk', -⟩ <;> exact absurd hk' (by decide)
+    · exact (by decide +kernel : ∀ g ∈ (step passedOwedAudit failedHead).2 ++ [xAuditMoot, xAuditOwe, xAuditOpen],
+        g.kind ≠ EffectTakeMerge) g hg hk
+    · exact absurd hb (by decide +kernel)
+    · exact absurd hhf (by unfold HeadFailedAt C5Frames.HeadFailedCurrent; decide +kernel)
+    · exact absurd h1 (by decide)
+  · exact absurd hs (by decide)
+
 /-! ## An owe of another task's run, at a place the event does not enter
 
 `b` stands at its auditor step (place 1), before its implementing step (place 2), at its current head; `z`, of the
@@ -283,5 +347,13 @@ info: 'AccWf.HeadFailedForgedCauses.owesOther_withdraws' depends on axioms: [pro
 info: 'AccWf.HeadFailedForgedCauses.refutes_owe_other' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms refutes_owe_other
+/--
+info: 'AccWf.HeadFailedForgedCauses.owesOtherRole_withdraws' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms owesOtherRole_withdraws
+/--
+info: 'AccWf.HeadFailedForgedCauses.refutes_owe_other_role' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms refutes_owe_other_role
 
 end AccWf.HeadFailedForgedCauses
