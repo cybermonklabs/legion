@@ -89,11 +89,28 @@ func r4NativeCaptureAttemptSet(t *testing.T, s *identifierRoleStack, commentID, 
 	return out
 }
 
+// r4NativeAttemptComparison is how right's attempt set compares with left's: each id an attempt row
+// names bound to the other side's at the same key, each source time to the other side's, ruleID's
+// kind permitted at slot in each attempt row and receipt, and in each copy of one in the rows a
+// window both sides observed changed (r4WindowCopies), and what those windows need bound from each
+// side's own capture (r4BindWindows).
 func r4NativeAttemptComparison(t *testing.T, left, right r4NativeAttemptSet, ruleID, slot string, kind r4TransformKind) r4ComparisonConfig {
 	t.Helper()
 	cfg := r4ComparisonConfig{
 		IDBinder: newIdentifierIDBinder(), TableIDPaths: map[string]string{},
 		TableTimestamps: map[string]identifierTimestampBinding{},
+	}
+	permit := func(location r4Location, v any) {
+		value, ok := v.(string)
+		if !ok {
+			return
+		}
+		quoted := !strings.Contains(value, slot) && strings.Contains(value, fmt.Sprintf("%q", slot))
+		if strings.Contains(value, slot) || quoted {
+			cfg.Permitted = append(cfg.Permitted, r4PermittedTransform{
+				RuleID: ruleID, Location: location, Kind: kind, Slot: slot, Quoted: quoted,
+			})
+		}
 	}
 	for table, rows := range left.obs.Tables {
 		rightRows, _ := indexR4TableRows(right.obs.Tables[table])
@@ -153,29 +170,31 @@ func r4NativeAttemptComparison(t *testing.T, left, right r4NativeAttemptSet, rul
 					values, _ = row.Columns["payload"].(map[string]any)
 					name = suffix
 				}
-				value, ok := values[name].(string)
-				if !ok {
-					continue
-				}
-				quoted := !strings.Contains(value, slot) && strings.Contains(value, fmt.Sprintf("%q", slot))
-				if strings.Contains(value, slot) || quoted {
-					cfg.Permitted = append(cfg.Permitted, r4PermittedTransform{
-						RuleID: ruleID, Location: r4TableLocation(table, row.Key, field), Kind: kind, Slot: slot, Quoted: quoted,
-					})
-				}
+				permit(r4TableLocation(table, row.Key, field), values[name])
 			}
+		}
+	}
+	r4BindWindows(&cfg, left.obs, right.obs)
+	if r4NativeHoldsLoneCR(slot) {
+		for _, c := range r4WindowCopies(left.obs, right.obs, []string{"comment_deliveries", "message_deliveries", "events"}, "error", "resolve_error", "payload.error", "payload.title") {
+			permit(c.location(), c.value)
 		}
 	}
 	return cfg
 }
 
 // r4NativeCompareAttemptSets compares head's attempt set with b's, permitting ruleID's kind at
-// slot, and w's with b's where W was observed; b is nil in production mode, which runs no B, and
-// there head's is compared with w's under the same permission.
+// slot, and w's with b's where W was observed, under list v1's WB-1 at each window; b is nil in
+// production mode, which runs no B, and there head's is compared with w's under the same
+// permission and rule.
 func r4NativeCompareAttemptSets(t *testing.T, caseID string, w, b *r4NativeAttemptSet, head r4NativeAttemptSet, ruleID, slot string, kind r4TransformKind) {
 	t.Helper()
 	if b == nil {
-		r4NativeAssertCompareTriple(t, caseID, r4NativeAttemptObs(w), nil, head.obs, r4ComparisonConfig{}, r4NativeAttemptPair(t, w, head, ruleID, slot, kind))
+		var wh r4ComparisonConfig
+		if w != nil {
+			r4WindowInterestReads(&wh, w.obs)
+		}
+		r4NativeAssertCompareTriple(t, caseID, r4NativeAttemptObs(w), nil, head.obs, wh, r4NativeAttemptPair(t, w, head, ruleID, slot, kind))
 		return
 	}
 	var wo *r4Observation
@@ -183,6 +202,7 @@ func r4NativeCompareAttemptSets(t *testing.T, caseID string, w, b *r4NativeAttem
 	if w != nil {
 		wo = &w.obs
 		wb = r4NativeAttemptComparison(t, *w, *b, "", "", "")
+		r4WindowInterestReads(&wb, w.obs)
 	}
 	r4NativeAssertCompareTriple(t, caseID, wo, &b.obs, head.obs, wb, r4NativeAttemptComparison(t, *b, head, ruleID, slot, kind))
 }
@@ -255,7 +275,9 @@ func TestIdentifierSlotDHoldersReachTheStopScan(t *testing.T) {
 }
 
 // r4NativeFormTriple compares a form's observations (r4NativeAssertCompareTriple), with no R4
-// permission where the form holds no lone CR; b is nil in production mode.
+// permission where the form holds no lone CR, each comparison with what the windows both its sides'
+// answers hold need bound from each side's own capture (r4BindWindows); b is nil in production
+// mode.
 func r4NativeFormTriple(t *testing.T, form r4NativeIdentifierForm, caseID string, w, b *r4Observation, head r4Observation, wb, bh r4ComparisonConfig) {
 	t.Helper()
 	if !r4NativeHoldsLoneCR(form.value) {
@@ -264,6 +286,16 @@ func r4NativeFormTriple(t *testing.T, form r4NativeIdentifierForm, caseID string
 			cfg.R4Permissions = nil
 			bh.AnswerConfigs[name] = cfg
 		}
+	}
+	left := w
+	if b != nil {
+		if w != nil {
+			r4BindWindows(&wb, *w, *b)
+		}
+		left = b
+	}
+	if left != nil {
+		r4BindWindows(&bh, *left, head)
 	}
 	r4NativeAssertCompareTriple(t, caseID+"/"+form.name, w, b, head, wb, bh)
 }
@@ -3639,13 +3671,23 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 	if !hObs.outboxHasLog {
 		t.Errorf("H target-read/holder-bucket-open: outbox log lines did not carry LoneCRWords replacement")
 	}
-	r4NativeFormTriple(t, form, "r4/target-read/holder-bucket-open", wObs, bObs, hObs.obs,
-		r4ComparisonConfig{},
-		r4ComparisonConfig{
-			Permitted: []r4PermittedTransform{
-				{RuleID: "D09", Location: r4TableLocation("events", "event=comment.created", "publish_error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
-			},
-		})
+	var wb r4ComparisonConfig
+	lObs := wObs
+	if bObs != nil {
+		r4WindowInterestReads(&wb, *wObs)
+		lObs = bObs
+	}
+	bh := r4ComparisonConfig{
+		Permitted: []r4PermittedTransform{
+			{RuleID: "D09", Location: r4TableLocation("events", "event=comment.created", "publish_error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
+		},
+	}
+	for _, c := range r4WindowCopies(*lObs, hObs.obs, []string{"events"}, "publish_error") {
+		if value, _ := c.value.(string); strings.Contains(value, holderID) {
+			bh.Permitted = append(bh.Permitted, r4PermittedTransform{RuleID: "D09", Location: c.location(), Kind: r4TransformWholeIdentifier, Slot: holderID})
+		}
+	}
+	r4NativeFormTriple(t, form, "r4/target-read/holder-bucket-open", wObs, bObs, hObs.obs, wb, bh)
 	if r4NativeHoldsLoneCR(holderID) {
 		r4NativeAssertNoLeakOnH(t, "r4/target-read/holder-bucket-open", nil, nil, hObs.logLines,
 			[]identifierSideTokenPair{{FieldID: "holder_session_id", Left: leftTok, Right: rightTok}}, nil)

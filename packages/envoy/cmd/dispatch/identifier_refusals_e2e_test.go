@@ -1222,7 +1222,11 @@ func (bf *identifierBrokerFront) RelayCalls() []brokerRelayCall {
 }
 
 type identifierExternalProbes struct {
-	ListenerProxy    *identifierListenerProxy
+	ListenerProxy *identifierListenerProxy
+	// ListenerURL is where Dispatch calls its listener when a front stands before ListenerProxy (a
+	// prepared stack's hook, r4PreparedStartHookProxy); the front forwards each call with the Host
+	// Dispatch sent, so the proxy logs the front's host. Empty where Dispatch calls the proxy itself.
+	ListenerURL      string
 	ListenerNATS     *identifierNATSProxy
 	Broker           *ciphertokentest.StubBroker
 	BrokerFront      *identifierBrokerFront
@@ -6007,7 +6011,11 @@ func (s *identifierRoleStack) effectEndpoints() map[string]string {
 		}
 	}
 	if s.Probes.ListenerProxy != nil {
-		add("listener", s.Probes.ListenerProxy.URL())
+		listener := s.Probes.ListenerProxy.URL()
+		if s.Probes.ListenerURL != "" {
+			listener = s.Probes.ListenerURL
+		}
+		add("listener", listener)
 	}
 	if s.Probes.BlobProxy != nil {
 		add("blob", s.Probes.BlobProxy.URL())

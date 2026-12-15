@@ -46,16 +46,20 @@ const r4PreparedUnreachableListenerPrefix = "envoy listener unavailable: GET /v1
 type r4PreparedClaimRoute struct {
 	name, method, path string
 	keyed              bool
+	// pattern is the route Dispatch mounts the path under, which a keyed write's request_digest
+	// covers (identifierRequestDigest).
+	pattern string
 }
 
 func r4PreparedClaimRoutes(key string) []r4PreparedClaimRoute {
 	escaped := url.PathEscape(key)
+	const v1, v2 = "/api/v1/issues/{key}/claim", "/api/v2/issues/{key}/claim"
 	return []r4PreparedClaimRoute{
-		{"v1-post", http.MethodPost, "/api/v1/issues/" + escaped + "/claim", false},
-		{"v2-put", http.MethodPut, "/api/v2/issues/" + escaped + "/claim", true},
-		{"v1-delete", http.MethodDelete, "/api/v1/issues/" + escaped + "/claim", false},
-		{"v2-delete", http.MethodDelete, "/api/v2/issues/" + escaped + "/claim", true},
-		{"v1-post-keyed", http.MethodPost, "/api/v1/issues/" + escaped + "/claim", true},
+		{"v1-post", http.MethodPost, "/api/v1/issues/" + escaped + "/claim", false, v1},
+		{"v2-put", http.MethodPut, "/api/v2/issues/" + escaped + "/claim", true, v2},
+		{"v1-delete", http.MethodDelete, "/api/v1/issues/" + escaped + "/claim", false, v1},
+		{"v2-delete", http.MethodDelete, "/api/v2/issues/" + escaped + "/claim", true, v2},
+		{"v1-post-keyed", http.MethodPost, "/api/v1/issues/" + escaped + "/claim", true, v1},
 	}
 }
 
@@ -251,8 +255,9 @@ func r4PreparedScanClaim(t *testing.T, label string, stack *r4PreparedStack, ans
 // formatter shows a title from a source that can hold a lone CR, that title with its lone CRs as
 // LF; where it shows the holder, the lone-CR holder ID as the whole-identifier words, in the
 // claim text (claimHolder) or, for the unreachable listener, in the client's path-escaped GET
-// target (P04). Each holds in the first answer, its replays and its stored answer.
-func r4PreparedClaimPermitted(t *testing.T, kind, source string, v r4PreparedClaimVariant, base *r4Observation, bToH *r4ComparisonConfig) {
+// target (P04). Each holds in the first answer, its replays and its stored answer, the stored
+// answer's copy in the row the first answer's window wrote among them; head is H's observation.
+func r4PreparedClaimPermitted(t *testing.T, kind, source string, v r4PreparedClaimVariant, base, head *r4Observation, bToH *r4ComparisonConfig) {
 	t.Helper()
 	titleReaches := kind == "issue-claimed" || (kind == "contended" && source == "origin-fallback")
 	for name := range base.Answers {
@@ -280,17 +285,22 @@ func r4PreparedClaimPermitted(t *testing.T, kind, source string, v r4PreparedCla
 		}
 		for _, row := range rows {
 			response, _ := row.Columns["response"].(map[string]any)
-			stored, _ := response["error"].(string)
+			storedError, _ := response["error"].(string)
+			var stored r4PermittedTransform
 			switch {
 			case v.prepared && titleReaches:
-				bToH.Permitted = append(bToH.Permitted, r4PermittedTransform{
+				stored = r4PermittedTransform{
 					RuleID: "P16-title-stored", Location: r4TableLocation(table, row.Key, "response.error"), Kind: r4TransformLoneCRToLF, Slot: v.title,
-				})
-			case v.idWords && kind == "contended" && stored != "":
-				bToH.Permitted = append(bToH.Permitted, r4PermittedTransform{
+				}
+			case v.idWords && kind == "contended" && storedError != "":
+				stored = r4PermittedTransform{
 					RuleID: "P16-holder-id-stored", Location: r4TableLocation(table, row.Key, "response.error"), Kind: r4TransformWholeIdentifier, Slot: r4PreparedClaimRowHolder(t, base, strings.TrimSuffix(table, "|request_keys")),
-				})
+				}
+			default:
+				continue
 			}
+			bToH.Permitted = append(bToH.Permitted, stored)
+			r4PermitStoredErrors(bToH, *base, *head, strings.TrimSuffix(table, "|request_keys"), stored.RuleID, r4FixedTransform(stored))
 		}
 	}
 }
@@ -397,6 +407,7 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 				}
 				r4PreparedRememberSource(obs, r4TableLocation(prefix+"|claim_row", "key="+issueKey, "claimed_at").canonicalPath(), claimTime)
 				r4PreparedObserveAnswer(obs, prefix, route.method, ans, win)
+				r4PreparedObserveSent(obs, prefix, stack, identifierBuiltRequest{Method: route.method, Path: route.path, Body: body, Headers: header}, route.pattern)
 				r4ObserveWindow(obs, prefix, effects)
 				if wantStatus == http.StatusConflict {
 					r4PreparedRememberSource(obs, "answer:"+prefix+":$.claim.at", claimTime)
@@ -504,7 +515,7 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 	}
 	bToH := r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{}}
 	for _, variant := range variants {
-		r4PreparedClaimPermitted(t, kind, source, variant, left, &bToH)
+		r4PreparedClaimPermitted(t, kind, source, variant, left, hObs, &bToH)
 	}
 	r4PreparedCompare(t, fmt.Sprintf("claim-title/%s/%s", kind, source), wObs, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 }

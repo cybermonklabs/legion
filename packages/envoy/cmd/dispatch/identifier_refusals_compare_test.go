@@ -7583,6 +7583,59 @@ func r4RawQuotedHasLoneCR(seg string) bool {
 	return false
 }
 
+// r4StoredAnswerBytesCheck is the Check of an r4TablePermission at a stored answer's bytes, a
+// bytea column the capture keeps beside its decoded JSON (identifierEffectPayload): H's bytes are
+// B's with only the string of the answer's top-level member written as transform computes it
+// from B's string, in the escaping B's bytes give that string. The raw comparison binds generated
+// ids and times alone (compareIdentifierRawJSON), and a fixed transform takes strings only
+// (verifyR4Transform), so a stored copy of a transformed answer is held to the transform here.
+func r4StoredAnswerBytesCheck(member string, transform func(bVal string) (string, error)) func(left, right any) error {
+	encode := func(value string, escapeHTML bool) []byte {
+		var out bytes.Buffer
+		enc := json.NewEncoder(&out)
+		enc.SetEscapeHTML(escapeHTML)
+		_ = enc.Encode(value)
+		return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
+	}
+	return func(left, right any) error {
+		bRaw, bOK := identifierEffectBytes(left)
+		hRaw, hOK := identifierEffectBytes(right)
+		if !bOK || !hOK {
+			return fmt.Errorf("expected stored bytes, got left=%T right=%T", left, right)
+		}
+		decoded, err := decodeStrictJSON(bRaw)
+		if err != nil {
+			return fmt.Errorf("B's stored bytes are not one JSON text: %w", err)
+		}
+		object, _ := decoded.(map[string]any)
+		bVal, ok := object[member].(string)
+		if !ok {
+			return fmt.Errorf("B's stored answer has no string member %q", member)
+		}
+		hVal, err := transform(bVal)
+		if err != nil {
+			return err
+		}
+		if hVal == bVal {
+			return fmt.Errorf("the transform leaves B's %q as it is", member)
+		}
+		key := encode(member, true)
+		for _, escapeHTML := range []bool{true, false} {
+			from := slices.Concat(key, []byte(":"), encode(bVal, escapeHTML))
+			if bytes.Count(bRaw, from) != 1 {
+				continue
+			}
+			want := bytes.Replace(bRaw, from, slices.Concat(key, []byte(":"), encode(hVal, escapeHTML)), 1)
+			if !bytes.Equal(hRaw, want) {
+				return fmt.Errorf("H's stored bytes are not B's with only %q transformed (b_sha=%s h_sha=%s want_sha=%s)",
+					member, sha256HexString(string(bRaw))[:16], sha256HexString(string(hRaw))[:16], sha256HexString(string(want))[:16])
+			}
+			return nil
+		}
+		return fmt.Errorf("B's stored bytes do not hold member %q once as their encoder writes it", member)
+	}
+}
+
 func sortedMapKeys[V any](a, b map[string]V) []string {
 	seen := make(map[string]struct{}, len(a)+len(b))
 	for k := range a {
@@ -10362,6 +10415,11 @@ type identifierRequestEffectDelta struct {
 	// refresh that passed this side's check (identifierSignInRefreshesOf), whose refresh columns the
 	// comparison leaves out (leaveOutSignInRefreshes).
 	SignInRefreshes []string
+	// SourceTimes is, by source column and row as both sides name the row
+	// ("issues.created_at[key=K-1]"), each time an R4 window's last snapshot read that a writer
+	// copies into a row the window wrote (r4WindowSourceTimes): a case binds the two sides' times of
+	// one source as found before the window (r4BindWindows).
+	SourceTimes map[string]time.Time
 	// EffectConfig is how the stack this delta was read on signs the calls it sends, and the calls
 	// its request makes at once, for a comparison whose own configuration names neither: an R4
 	// window's (r4WindowFronts), whose case configures no answer's effects. A comparison takes it
@@ -11859,8 +11917,10 @@ func (c *identifierEffectContext) coverageInputs(before bool, lPrev, rPrev map[s
 // only where the token's earlier last use is null or more than a minute old (api/agent_tokens.go
 // agentTokenUse), so each side's own earlier value decides whether its use must move it, must not or
 // may (identifierTokenUseOwed): a move on one side alone is no difference, and the capture holds
-// each side's move to its own rule (identifierOwnRequestRowChanges). The deltas themselves stay
-// whole; the comparison reads copies.
+// each side's move to its own rule (identifierOwnRequestRowChanges). A table left with no row
+// leaves the comparison too, as a window's end leaves out a table with no changed row, so the other
+// side's window holding no such table is no difference. The deltas themselves stay whole; the
+// comparison reads copies.
 func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierComparisonResult) {
 	onlyUse := func(row r4TableRow) bool {
 		before, _ := row.Columns["before"].(map[string]any)
@@ -11890,11 +11950,18 @@ func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierCompariso
 			}
 			return kept
 		}
+		put := func(tables map[string][]r4TableRow, rows []r4TableRow) {
+			if len(rows) == 0 {
+				delete(tables, table)
+				return
+			}
+			tables[table] = rows
+		}
 		if rows, ok := c.left.Tables[table]; ok {
-			left.Tables[table] = keep("left", rows, rByKey, c.binder)
+			put(left.Tables, keep("left", rows, rByKey, c.binder))
 		}
 		if rows, ok := c.right.Tables[table]; ok {
-			right.Tables[table] = keep("right", rows, lByKey, reverse)
+			put(right.Tables, keep("right", rows, lByKey, reverse))
 		}
 	}
 	c.left, c.right = &left, &right
@@ -15951,6 +16018,61 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 	})
 
+	t.Run("a-stored-answer's-bytes-take-its-member's-transform-alone", func(t *testing.T) {
+		const slot, key = "HOLDA\rHOLDB", "login=agent-token,idempotency_key=k"
+		words := func(b string) (string, error) {
+			return computeR4Expected(r4PermittedTransform{Kind: r4TransformWholeIdentifier, Slot: slot}, b)
+		}
+		check := r4StoredAnswerBytesCheck("error", words)
+		stored := func(s string) any { return identifierRawJSONBytes(s) }
+		bBody := `{"code":"ISSUE_CLAIMED","error":"session HOLDA\rHOLDB holds the claim"}` + "\n"
+		hBody := `{"code":"ISSUE_CLAIMED","error":"session ` + r4LoneCRWords + ` holds the claim"}` + "\n"
+		if err := check(stored(bBody), stored(hBody)); err != nil {
+			t.Fatalf("H's bytes that are B's with only the member transformed must pass: %v", err)
+		}
+		if err := check(stored(`{"error":"<HOLDA\rHOLDB>"}`), stored(`{"error":"<`+r4LoneCRWords+`>"}`)); err != nil {
+			t.Fatalf("a member B's encoder left unescaped must be compared in that escaping: %v", err)
+		}
+		for name, pair := range map[string][2]string{
+			"unchanged":              {bBody, bBody},
+			"another-member-changed": {bBody, `{"code":"CLAIM_CONTENDED","error":"session ` + r4LoneCRWords + ` holds the claim"}` + "\n"},
+			"members-reordered":      {bBody, `{"error":"session ` + r4LoneCRWords + ` holds the claim","code":"ISSUE_CLAIMED"}` + "\n"},
+			"escaped-otherwise":      {`{"error":"<HOLDA\rHOLDB>"}`, `{"error":"\u003c` + r4LoneCRWords + `\u003e"}`},
+			"member-held-twice":      {`{"error":"HOLDA\rHOLDB","detail":{"error":"HOLDA\rHOLDB"}}`, `{"error":"` + r4LoneCRWords + `","detail":{"error":"HOLDA\rHOLDB"}}`},
+			"slot-absent-on-B":       {`{"error":"session HOLDA holds the claim"}`, `{"error":"session ` + r4LoneCRWords + ` holds the claim"}`},
+		} {
+			if check(stored(pair[0]), stored(pair[1])) == nil {
+				t.Errorf("%s: the stored bytes must fail", name)
+			}
+		}
+		if check("a", "b") == nil {
+			t.Error("a value that is not stored bytes must fail")
+		}
+
+		window := func(win identifierTimeWindow, body string) r4Observation {
+			d := delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"request_keys": {{
+				Key: key, Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"login": "agent-token", "idempotency_key": "k", "response": identifierEffectPayload([]byte(body)),
+				}},
+			}}})
+			return r4Observation{Answers: map[string]identifierObservedAnswer{"window:claim": {Window: win, RequestEffects: d}}}
+		}
+		at := func(path string) r4Location {
+			location := r4TableLocation("request_keys", key, path)
+			location.Answer = "window:claim"
+			return location
+		}
+		member := r4PermittedTransform{RuleID: "R4/holder", Location: at("after.response.json.error"), Kind: r4TransformWholeIdentifier, Slot: slot}
+		raw := r4TablePermission{RuleID: "R4/holder-stored", Location: at("after.response.raw"), Check: check}
+		b, h := window(lWin, bBody), window(rWin, hBody)
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{member}, TablePermissions: []r4TablePermission{raw}}); !res.Equal {
+			t.Fatalf("a window's stored answer whose member and bytes each take the transform must pass: %v", res.Differences)
+		}
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{member}}); res.Equal || !located(res, "answer:window:claim:table:request_keys["+key+"].after.response.raw") {
+			t.Fatalf("the stored bytes with no permission of their own must fail there: %v", res.Differences)
+		}
+	})
+
 	bound := func(res identifierComparisonResult, kind, source string) bool {
 		return slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
 			return b.Kind == kind && (source == "" || b.Source == source)
@@ -16059,6 +16181,24 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if effects(tokens(lWin, lMoved), tokens(rWin, rMoved(lWin.Start.Add(time.Second)))).Equal {
 			t.Fatal("a last use moved into the other side's window must fail")
+		}
+	})
+
+	t.Run("a-token-table-left-with-no-row-leaves-the-comparison", func(t *testing.T) {
+		noTokens := func(win identifierTimeWindow) *identifierRequestEffectDelta {
+			return delta(win, 0, nil, map[string][]map[string]any{}, nil)
+		}
+		lMoved := token(lTokenID, personToken, lHash, lCreated, lUsed, stamp(lWin.Start.Add(time.Second)), nil)
+		rMoved := token(rTokenID, personToken, rHash, rCreated, rUsed, stamp(rWin.Start.Add(time.Second)), nil)
+		if res := effects(tokens(lWin, lMoved), noTokens(rWin)); !res.Equal || !bound(res, "token-use-left", "identifierTokenUseOwed") {
+			t.Fatalf("a token table whose only row is a left use must leave the comparison where the right window changed no token table: %v", res.Differences)
+		}
+		if res := effects(noTokens(lWin), tokens(rWin, rMoved)); !res.Equal || !bound(res, "token-use-right", "identifierTokenUseOwed") {
+			t.Fatalf("a token table whose only row is a right use must leave the comparison where the left window changed no token table: %v", res.Differences)
+		}
+		revoked := token(lTokenID, personToken, lHash, lCreated, lUsed, stamp(lWin.Start.Add(time.Second)), stamp(lWin.Start.Add(time.Second)))
+		if effects(tokens(lWin, revoked), noTokens(rWin)).Equal {
+			t.Fatal("a token table that keeps a row must stay in the comparison")
 		}
 	})
 

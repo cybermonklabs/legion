@@ -848,7 +848,8 @@ func (fp *r4NativeFaultProxy) Calls() []listenerProxyCall {
 
 // r4StartGitHubFront is the GitHub an R4 stack's process calls: a proxy in front of standIn, the
 // stand-in that answers, which logs each call on probes as the role stack's stand-in logs its own
-// (startIdentifierGitHubStandIn), counted on GitHubRequests as it arrives and logged once answered.
+// (startIdentifierGitHubStandIn), counted on GitHubRequests as it arrives and logged once answered,
+// and whose host is the stack's GitHub endpoint (effectEndpoints, GitHubURL).
 // The stand-in receives each call as the process sent it, its Host the front's, so a URL it builds
 // from the request's Host leads back through the front, and each over a connection of its own,
 // which no transport retries. A call whose connection the stand-in drops has the process's dropped
@@ -889,6 +890,7 @@ func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn 
 		forward.ServeHTTP(rec, r)
 	}))
 	t.Cleanup(server.Close)
+	probes.GitHubURL = server.URL
 	return server.URL
 }
 
@@ -978,7 +980,7 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		}})
 	}
-	probes.GitHubURL = r4StartGitHubFront(t, probes, standIn)
+	r4StartGitHubFront(t, probes, standIn)
 
 	// Every stack has a blob store of its own, so one bucket name serves them all, and the blob
 	// calls of two stacks name one bucket in their paths.
