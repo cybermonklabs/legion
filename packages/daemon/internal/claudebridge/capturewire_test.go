@@ -32,16 +32,22 @@ func (r *rig) end() {
 	}
 }
 
-// recordedEnv is the value of name in Claude Code's environment, as the fake recorded it.
+// recordedEnv is the value of name in Claude Code's environment, as the fake recorded it. The fake
+// writes it after the inbox line dialInbox waits for, so this waits for its whole line.
 func (r *rig) recordedEnv(name string) string {
 	r.t.Helper()
-	for _, line := range strings.Split(r.recorded(), "\n") {
-		if value, ok := strings.CutPrefix(line, "env "+name+"="); ok {
-			return value
+	var value string
+	r.waitFor("Claude Code to record "+name, func() bool {
+		lines := strings.Split(r.recorded(), "\n")
+		for _, line := range lines[:len(lines)-1] {
+			if v, ok := strings.CutPrefix(line, "env "+name+"="); ok {
+				value = v
+				return true
+			}
 		}
-	}
-	r.t.Fatalf("Claude Code's environment was not recorded:\n%s", r.recorded())
-	return ""
+		return false
+	})
+	return value
 }
 
 // Claude Code's model calls go through the bridge's capture: ANTHROPIC_BASE_URL names the
