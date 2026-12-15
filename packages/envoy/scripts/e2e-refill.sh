@@ -151,32 +151,30 @@ if [[ -n "$binaries" ]]; then
   done
 fi
 
-# physical_path PATH prints PATH absolute, with every symlink of the part of it that exists resolved
-# (cd -P) and the rest, which does not exist yet and so holds no link, folded by its own . and ..
-# components; it creates nothing.
+# physical_path PATH prints the directory PATH names once mkdir -p has made it, as the kernel
+# resolves it, and creates nothing: one component at a time, a directory that exists already (a
+# link to one included) becomes its physical path (cd -P), a name that does not exist is kept as
+# it is, and .. goes to the parent of what is resolved so far. So a link reached after a missing
+# name and its .. (missing/../link) is resolved too.
 physical_path() {
-  local base=$1 part
-  local -a missing=() kept=()
-  [[ "$base" == /* ]] || base="${PWD}/${base}"
-  while [[ ! -d "$base" ]]; do
-    missing=("${base##*/}" "${missing[@]}")
-    base=${base%/*}
-    [[ -n "$base" ]] || base=/
-  done
-  base="$(cd -P "$base" && pwd -P)" || return 1
-  for part in "${missing[@]}"; do
+  local path=$1 resolved=/ part
+  local -a parts=()
+  [[ "$path" == /* ]] || path="${PWD}/${path}"
+  IFS=/ read -r -a parts <<<"$path"
+  for part in "${parts[@]}"; do
     case "$part" in
-      '' | .) ;;
-      ..) if ((${#kept[@]})); then unset 'kept[-1]'; else base="$(dirname "$base")"; fi ;;
-      *) kept+=("$part") ;;
+      '' | .) continue ;;
+      ..)
+        resolved="$(dirname "$resolved")"
+        continue
+        ;;
     esac
+    resolved="${resolved%/}/${part}"
+    if [[ -d "$resolved" ]]; then
+      resolved="$(cd -P "$resolved" && pwd -P)" || return 1
+    fi
   done
-  local IFS=/
-  if ((${#kept[@]})); then
-    printf '%s/%s\n' "${base%/}" "${kept[*]}"
-  else
-    printf '%s\n' "$base"
-  fi
+  printf '%s\n' "$resolved"
 }
 
 # within A B: A is B or a path inside B.

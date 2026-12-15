@@ -13,8 +13,12 @@
 # inside the bundle; (c) the bundle inside --out, where the run's NATS store would be; (d) --out a
 # link to the bundle; (e) --out a new directory under a link to the bundle; (f) --out a path whose
 # missing part climbs back into the bundle with ..; (g) the bundle given through a link whose
-# target is inside --out. And (h), the control: a disjoint --out passes the check, which the stand-in
+# target is inside --out; (h) --out reaching a link to the bundle after a missing name and its ..
+# (missing/../link/out); (i) the same route to a link whose target holds the bundle where the run's
+# NATS store goes. And (j), the control: a disjoint --out passes the check, which the stand-in
 # loopbackhost's own line shows, and the run then fails at the claim, never naming an overlap.
+# Before any case, the snapshot that "as they were" compares is shown to see a changed byte, mode
+# and link target under the same names.
 set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/e2e-refill.sh"
@@ -41,10 +45,27 @@ bundle() {
   chmod +x "$dir"/*
 }
 
-# listing DIR prints every path under DIR with its kind, to compare before and after a run.
+# listing DIR prints every path under DIR with its kind, mode and link target, and each file's
+# sha256, to compare before and after a run.
 listing() {
-  (cd "$1" && find . -print0 | sort -z | xargs -0 stat -c '%F %n')
+  (cd "$1" && find . -printf '%y %m %p -> %l\n' | sort && find . -type f -exec sha256sum {} + | sort)
 }
+
+# The snapshot's own control: a changed byte, mode or link target under the same names shows.
+mkdir -p "${work}/control"
+printf 'one\n' >"${work}/control/file"
+ln -s file "${work}/control/link"
+snapshot="$(listing "${work}/control")"
+printf 'two\n' >"${work}/control/file"
+[[ "$(listing "${work}/control")" != "$snapshot" ]] || fail "snapshot control: a changed byte does not show"
+printf 'one\n' >"${work}/control/file"
+chmod +x "${work}/control/file"
+[[ "$(listing "${work}/control")" != "$snapshot" ]] || fail "snapshot control: a changed mode does not show"
+chmod -x "${work}/control/file"
+ln -sfn other "${work}/control/link"
+[[ "$(listing "${work}/control")" != "$snapshot" ]] || fail "snapshot control: a changed link target does not show"
+ln -sfn file "${work}/control/link"
+[[ "$(listing "${work}/control")" == "$snapshot" ]] || fail "snapshot control: the restored tree does not match"
 
 # refused NAME BINARIES OUT ROOT: e2e-refill.sh --binaries BINARIES --out OUT exits 2, names the
 # overlap, and leaves everything under ROOT as it was.
@@ -95,32 +116,44 @@ bundle "${work}/g/out/bin"
 ln -s out/bin "${work}/g/link"
 refused "g-binaries-link-into-out" "${work}/g/link" "${work}/g/out" "${work}/g"
 
-# (h) the control: disjoint directories pass the check. The run then needs curl, flock, jq and
+# (h) a link to the bundle, reached after a missing name and its ..: mkdir -p makes the missing
+# directory, climbs out of it and follows the link into the bundle.
+bundle "${work}/h/bin"
+ln -s bin "${work}/h/link"
+refused "h-out-through-missing-then-link" "${work}/h/bin" "${work}/h/missing/../link/out" "${work}/h"
+
+# (i) the same route to a link whose target holds the bundle where the run's NATS store goes,
+# which the run would remove.
+bundle "${work}/i/out/nats-store"
+ln -s out "${work}/i/link"
+refused "i-store-through-missing-then-link" "${work}/i/out/nats-store" "${work}/i/missing/../link" "${work}/i"
+
+# (j) the control: disjoint directories pass the check. The run then needs curl, flock, jq and
 # setsid on PATH, which stand-ins answer, takes its lock in --out and claims an address with the
 # stand-in loopbackhost, which ends the run.
-bundle "${work}/h/bin"
-mkdir -p "${work}/h/tools"
+bundle "${work}/j/bin"
+mkdir -p "${work}/j/tools"
 for tool in curl flock jq setsid; do
-  printf '#!/usr/bin/env bash\nexit 0\n' >"${work}/h/tools/${tool}"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"${work}/j/tools/${tool}"
 done
-chmod +x "${work}/h/tools"/*
+chmod +x "${work}/j/tools"/*
 status=0
-PATH="${work}/h/tools:${PATH}" bash "$script" --binaries "${work}/h/bin" --out "${work}/h/out" \
-  >"${work}/h.out" 2>"${work}/h.err" || status=$?
+PATH="${work}/j/tools:${PATH}" bash "$script" --binaries "${work}/j/bin" --out "${work}/j/out" \
+  >"${work}/j.out" 2>"${work}/j.err" || status=$?
 if [[ "$status" == 0 || "$status" == 2 ]]; then
-  fail "h-disjoint: exit ${status}, want the claim's failure; stderr: $(cat "${work}/h.err")"
-elif grep -q 'overlap' "${work}/h.err"; then
-  fail "h-disjoint: refused as an overlap: $(cat "${work}/h.err")"
-elif ! grep -q 'stand-in loopbackhost ran' "${work}/h.err"; then
-  fail "h-disjoint: the run never reached the address claim: $(cat "${work}/h.err")"
-elif [[ ! -f "${work}/h/out/run.lock" ]]; then
-  fail "h-disjoint: the run wrote no lock in --out"
+  fail "j-disjoint: exit ${status}, want the claim's failure; stderr: $(cat "${work}/j.err")"
+elif grep -q 'overlap' "${work}/j.err"; then
+  fail "j-disjoint: refused as an overlap: $(cat "${work}/j.err")"
+elif ! grep -q 'stand-in loopbackhost ran' "${work}/j.err"; then
+  fail "j-disjoint: the run never reached the address claim: $(cat "${work}/j.err")"
+elif [[ ! -f "${work}/j/out/run.lock" ]]; then
+  fail "j-disjoint: the run wrote no lock in --out"
 else
-  printf 'PASS: h-disjoint (exit %s at the claim)\n' "$status"
+  printf 'PASS: j-disjoint (exit %s at the claim)\n' "$status"
 fi
 
 if ((failures)); then
-  printf '%d case(s) failed\n' "$failures"
+  printf '%d check(s) failed\n' "$failures"
   exit 1
 fi
-printf 'all 8 cases passed\n'
+printf 'all 10 cases passed, and the snapshot control\n'
