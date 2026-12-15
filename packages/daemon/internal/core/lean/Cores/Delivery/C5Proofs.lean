@@ -33,12 +33,13 @@ def CloseKind (e : Event) (c : Core.Close) : Prop :=
   c.kind = KindDeliver ∧ c.outcome = "started" ∧
     (e.kind = EventTurnStarted ∨ e.kind = EventPromptAnswer ∨ e.kind = EventPromptResult)
 
-/-- `x` is an effect the step from `S` that applies `e` may emit. Which task a Close names is read
-through the task's number, so it is stated where `S`'s numbers are distinct. -/
+/-- `x` is an effect the step whose row starts in `S` may emit when it applies `e`: its Closes and
+Moots end obligations `S` holds (`[]`: none opened by the row itself). Which task a Close names is
+read through the task's number, so it is stated where `S`'s numbers are distinct. -/
 def Allowed (S : State) (e : Event) (x : Effect) : Prop :=
   (x.kind = EffectOpen → OpenShape x.«open») ∧
-  (x.kind = EffectClose → CloseKind e x.close ∧ ((S.tasks.map (·.seq)).Nodup → CloseAt S e x.close)) ∧
-  (x.kind = EffectMoot → MootAt S e x.moot) ∧
+  (x.kind = EffectClose → CloseKind e x.close ∧ ((S.tasks.map (·.seq)).Nodup → CloseAt S e [] x.close)) ∧
+  (x.kind = EffectMoot → MootAt S e [] x.moot) ∧
   (x.kind = EffectNoticeCarried → e.kind = EventNoticeShown ∧ x.noticeCarried.notice = e.noticeShown.notice ∧
     x.noticeCarried.agent = e.noticeShown.agent ∧ x.noticeCarried.launch = e.noticeShown.launch ∧
     ∃ n, S.notices.find? (·.id == e.noticeShown.notice) = some n ∧ CarriedNames S n x.noticeCarried) ∧
@@ -281,7 +282,7 @@ theorem allowed_close (x : Effect) (hk : x.kind = "close") (hc : CloseKind e x.c
     (hs : (S.tasks.map (·.seq)).Nodup → CloseAt S e x.close) : Allowed S e x := by
   refine ⟨fun h => ?_, fun _ => ⟨hc, hs⟩, fun h => ?_, fun h => ?_, fun h => ?_⟩ <;> rw [hk] at h <;> contradiction
 
-theorem allowed_moot (x : Effect) (hk : x.kind = "moot") (hm : MootAt S e x.moot) : Allowed S e x := by
+theorem allowed_moot (x : Effect) (hk : x.kind = "moot") (hm : MootAt S e [] x.moot) : Allowed S e x := by
   refine ⟨fun h => ?_, fun h => ?_, fun _ => hm, fun h => ?_, fun h => ?_⟩ <;> rw [hk] at h <;> contradiction
 
 theorem allowed_carried (x : Effect) (hk : x.kind = "notice_carried")
@@ -371,12 +372,12 @@ theorem St.closeCarried_ext (u : Task) (hO : ∀ o ∈ st.s.owed, o ∈ S.owed)
   simp only [carriedBy, Bool.and_eq_true, beq_iff_eq] at hp
   refine allowed_close _ rfl ⟨hp.1, rfl, he⟩ fun hN => ?_
   obtain ⟨v, hv, hs, ha, hi⟩ := hU hN
-  exact Or.inl ⟨hp.1, rfl, o, hO o ho, hp.1, rfl, rfl, v, hv, hs, by rw [hp.2, ha, hi]⟩
+  exact Or.inl ⟨hp.1, rfl, v, hv, hs, Or.inl ⟨o, hO o ho, hp.1, rfl, rfl, by rw [hp.2, ha, hi]⟩⟩
 
 /-- `mootCarried` at a withdrawing event that names its cause `by_` and the work. -/
 theorem St.mootCarried_ext (u : Task) (by_ : String)
     (hm : ∀ o ∈ st.s.owed, o.kind = KindDeliver → o.carrier = deliverSubject u.agent u.id →
-      MootAt S e ⟨o.kind, o.subject, o.episode, by_⟩) :
+      MootAt S e [] ⟨o.kind, o.subject, o.episode, by_⟩) :
     Ext (Allowed S e) st (st.mootCarried u by_) := by
   unfold St.mootCarried
   refine St.endOwed_ext _ _ _ fun o ho hp =>
@@ -386,7 +387,7 @@ theorem St.mootCarried_ext (u : Task) (by_ : String)
 
 theorem St.mootAgent_ext (a by_ : String)
     (hm : ∀ o ∈ st.s.owed, o.kind = KindDeliver → ∀ v, st.carrierTask o.carrier = some v → v.agent = a →
-      MootAt S e ⟨o.kind, o.subject, o.episode, by_⟩) :
+      MootAt S e [] ⟨o.kind, o.subject, o.episode, by_⟩) :
     Ext (Allowed S e) st (st.mootAgent a by_) := by
   unfold St.mootAgent
   refine St.endOwed_ext _ _ _ fun o ho hp =>
@@ -573,36 +574,59 @@ theorem removeFirst_sublist {α : Type} (p : α → Bool) : ∀ xs : List α, (r
     · exact List.sublist_cons_self _ _
     · exact (removeFirst_sublist p ys).cons_cons y
 
-/-- `st'` holds `st`'s obligations and notices, reads the same of what the sessions core told of each
-agent, and keeps or drops each of `st`'s tasks with its number, agent, id, awaited effect and
-invocation: what the expiry keeps of what a row reads. -/
+/-- `st'` appends effects to `st`'s, keeps every obligation `st` held, and holds besides only deliver
+obligations, carried by their own subject, that an Open among its effects opened: a started task owed
+again by the expiry. -/
+def OwedGrows (st st' : St) : Prop :=
+  (∃ new, st'.effects = st.effects ++ new) ∧ (∀ o ∈ st.s.owed, o ∈ st'.s.owed) ∧
+  ∀ o ∈ st'.s.owed, o ∈ st.s.owed ∨ (o.kind = KindDeliver ∧ o.carrier = o.subject ∧
+    ∃ y ∈ opens st'.effects, y.«open».kind = KindDeliver ∧ y.«open».subject = o.subject ∧
+      y.«open».episode = o.episode)
+
+theorem OwedGrows.same {st st' : St} (ho : st'.s.owed = st.s.owed) (he : st'.effects = st.effects) :
+    OwedGrows st st' :=
+  ⟨⟨[], by rw [he, List.append_nil]⟩, fun o h => ho ▸ h, fun o h => Or.inl (ho ▸ h)⟩
+
+theorem OwedGrows.trans {a b c : St} (h1 : OwedGrows a b) (h2 : OwedGrows b c) : OwedGrows a c := by
+  obtain ⟨⟨n1, e1⟩, k1, f1⟩ := h1
+  obtain ⟨⟨n2, e2⟩, k2, f2⟩ := h2
+  refine ⟨⟨n1 ++ n2, by rw [e2, e1, List.append_assoc]⟩, fun o h => k2 o (k1 o h), fun o h => ?_⟩
+  rcases f2 o h with h | h
+  · rcases f1 o h with h | ⟨hk, hc, y, hy, hy1⟩
+    · exact Or.inl h
+    · exact Or.inr ⟨hk, hc, y, by rw [e2, opens_append]; exact List.mem_append_left _ hy, hy1⟩
+  · exact Or.inr h
+
+/-- `st'` grows `st`'s obligations as `OwedGrows` says, holds its notices, reads the same of what the
+sessions core told of each agent, and keeps or drops each of `st`'s tasks with its number, agent, id,
+awaited effect and invocation: what the expiry keeps of what a row reads. -/
 def RowKeep (st st' : St) : Prop :=
-  st'.s.owed = st.s.owed ∧ st'.s.notices = st.s.notices ∧
+  OwedGrows st st' ∧ st'.s.notices = st.s.notices ∧
   (∀ b, (st'.s.sessions.find? (·.agent == b)).map toldKey = (st.s.sessions.find? (·.agent == b)).map toldKey) ∧
   (∀ u ∈ st'.s.tasks, ∃ v ∈ st.s.tasks,
     v.seq = u.seq ∧ v.agent = u.agent ∧ v.id = u.id ∧ v.effect = u.effect ∧ v.inv = u.inv) ∧
   ((st.s.tasks.map (·.seq)).Nodup → (st'.s.tasks.map (·.seq)).Nodup)
 
 theorem RowKeep.refl (st : St) : RowKeep st st :=
-  ⟨rfl, rfl, fun _ => rfl, fun u hu => ⟨u, hu, rfl, rfl, rfl, rfl, rfl⟩, id⟩
+  ⟨OwedGrows.same rfl rfl, rfl, fun _ => rfl, fun u hu => ⟨u, hu, rfl, rfl, rfl, rfl, rfl⟩, id⟩
 
 theorem RowKeep.trans {a b c : St} (h1 : RowKeep a b) (h2 : RowKeep b c) : RowKeep a c := by
   obtain ⟨o1, n1, s1, t1, d1⟩ := h1
   obtain ⟨o2, n2, s2, t2, d2⟩ := h2
-  refine ⟨o2.trans o1, n2.trans n1, fun b => (s2 b).trans (s1 b), fun u hu => ?_, fun h => d2 (d1 h)⟩
+  refine ⟨o1.trans o2, n2.trans n1, fun b => (s2 b).trans (s1 b), fun u hu => ?_, fun h => d2 (d1 h)⟩
   obtain ⟨v, hv, e1, e2, e3, e4, e5⟩ := t2 u hu
   obtain ⟨w, hw, f1, f2, f3, f4, f5⟩ := t1 v hv
   exact ⟨w, hw, f1.trans e1, f2.trans e2, f3.trans e3, f4.trans e4, f5.trans e5⟩
 
 theorem RowKeep.onSession (st : St) (a : String) (f : Session → Session) (ha : ∀ x, (f x).agent = x.agent)
     (hk : ∀ x, toldKey (f x) = toldKey x) : RowKeep st (st.onSession a f) :=
-  ⟨rfl, rfl, fun b => find?_modifyFirst _ (·.agent == b) f toldKey (fun x => by simp [ha]) hk _,
+  ⟨OwedGrows.same rfl rfl, rfl, fun b => find?_modifyFirst _ (·.agent == b) f toldKey (fun x => by simp [ha]) hk _,
     fun u hu => ⟨u, hu, rfl, rfl, rfl, rfl, rfl⟩, id⟩
 
 theorem RowKeep.onTask (st : St) (seq : Int64) (f : Task → Task) (h1 : ∀ v, (f v).seq = v.seq)
     (h2 : ∀ v, (f v).agent = v.agent) (h3 : ∀ v, (f v).id = v.id) (h4 : ∀ v, (f v).effect = v.effect)
     (h5 : ∀ v, (f v).inv = v.inv) : RowKeep st (st.onTask seq f) := by
-  refine ⟨rfl, rfl, fun _ => rfl, fun u hu => ?_, fun h => ?_⟩
+  refine ⟨OwedGrows.same rfl rfl, rfl, fun _ => rfl, fun u hu => ?_, fun h => ?_⟩
   · rcases mem_modifyFirst_or _ f st.s.tasks hu with h | ⟨v, hv, rfl⟩
     · exact ⟨u, h, rfl, rfl, rfl, rfl, rfl⟩
     · exact ⟨v, hv, (h1 v).symm, (h2 v).symm, (h3 v).symm, (h4 v).symm, (h5 v).symm⟩
@@ -610,10 +634,19 @@ theorem RowKeep.onTask (st : St) (seq : Int64) (f : Task → Task) (h1 : ∀ v, 
     rw [map_modifyFirst_eq _ f (·.seq) h1]; exact h
 
 theorem RowKeep.removeTask (st : St) (seq : Int64) : RowKeep st (st.removeTask seq) :=
-  ⟨rfl, rfl, fun _ => rfl, fun u hu => ⟨u, mem_removeFirst_subset _ _ _ hu, rfl, rfl, rfl, rfl, rfl⟩,
+  ⟨OwedGrows.same rfl rfl, rfl, fun _ => rfl,
+    fun u hu => ⟨u, mem_removeFirst_subset _ _ _ hu, rfl, rfl, rfl, rfl, rfl⟩,
     fun h => h.sublist ((removeFirst_sublist _ _).map _)⟩
 
-theorem RowKeep.emit (st : St) (x : Effect) : RowKeep st (st.emit x) := RowKeep.refl st
+theorem RowKeep.emit (st : St) (x : Effect) : RowKeep st (st.emit x) :=
+  ⟨⟨⟨_, rfl⟩, fun o h => h, fun o h => Or.inl h⟩, rfl, fun _ => rfl,
+    fun u hu => ⟨u, hu, rfl, rfl, rfl, rfl, rfl⟩, id⟩
+
+theorem RowKeep.setState (st : St) (s : State) (ho : s.owed = st.s.owed) (hn : s.notices = st.s.notices)
+    (hs : s.sessions = st.s.sessions) (ht : s.tasks = st.s.tasks) : RowKeep st (st.setState s) := by
+  refine ⟨OwedGrows.same ho rfl, hn, fun b => by simp only [St.setState_s', hs], fun u hu => ?_, fun h => ?_⟩
+  · rw [St.setState_s', ht] at hu; exact ⟨u, hu, rfl, rfl, rfl, rfl, rfl⟩
+  · rw [St.setState_s', ht]; exact h
 
 theorem RowKeep.dropWithdrawn (st : St) (seq : Int64) : RowKeep st (st.dropWithdrawn seq).1 := by
   unfold St.dropWithdrawn
@@ -623,9 +656,38 @@ theorem RowKeep.dropWithdrawn (st : St) (seq : Int64) : RowKeep st (st.dropWithd
     · exact RowKeep.refl st
   · exact RowKeep.refl st
 
+/-- `openDeliver` owes the obligation it opens, carried by its own subject, and emits its Open. -/
+theorem RowKeep.openDeliver (st : St) (a id : String) : RowKeep st (st.openDeliver a id) := by
+  unfold St.openDeliver
+  dsimp only
+  split
+  · exact RowKeep.refl st
+  · refine ⟨⟨⟨_, rfl⟩, fun o h => mem_insertBy_of_mem _ _ _ h, fun o h => ?_⟩, rfl, fun _ => rfl,
+      fun u hu => ⟨u, hu, rfl, rfl, rfl, rfl, rfl⟩, id⟩
+    rcases mem_insertBy_cases _ _ _ h with rfl | h
+    · refine Or.inr ⟨rfl, rfl, _, ?_, rfl, rfl, rfl⟩
+      simp [opens, St.emit_eq, St.emitId, St.setState, openEffect, effect, EffectOpen]
+    · exact Or.inl h
+
+theorem RowKeep.requeued (st : St) (seq : Int64) : RowKeep st (st.requeued seq) := by
+  unfold St.requeued
+  split
+  · exact RowKeep.refl st
+  · split
+    · exact RowKeep.refl st
+    · exact RowKeep.openDeliver _ _ _
+
+theorem RowKeep.requeueOrDrop (st : St) (seq : Int64) : RowKeep st (st.requeueOrDrop seq) := by
+  unfold St.requeueOrDrop
+  dsimp only
+  split
+  · exact RowKeep.dropWithdrawn _ _
+  · exact (RowKeep.dropWithdrawn _ _).trans (RowKeep.requeued _ _)
+
 /-- The functions `rk_peel` peels, each by its lemma `RowKeep.<function>`. -/
 def rowPeelable : List Lean.Name :=
-  [``St.onSession, ``St.onTask, ``St.removeTask, ``St.emit, ``St.dropWithdrawn, ``St.chargePrompt]
+  [``St.onSession, ``St.onTask, ``St.removeTask, ``St.emit, ``St.dropWithdrawn, ``St.chargePrompt,
+   ``St.requeueOrDrop, ``St.requeued, ``St.openDeliver]
 
 open Lean Elab Tactic Meta in
 /-- Peels the outermost call of the chain on the right of a `RowKeep` goal, as `ext_peel` does for
@@ -672,11 +734,14 @@ theorem RowKeep.expire (st : St) : RowKeep st st.expire := by
   | nil => intro st' h; exact h
   | cons d ds ih => intro st' h; exact ih _ (h.trans (RowKeep.expireOne _ _))
 
-/-- The row of the step from `s` starts where `RowCtx` holds. -/
-theorem rowCtx_expire (l : Limits) (s : State) (e : Event) :
-    RowCtx s (St.expire ⟨l, { s with now := max s.now e.at }, []⟩) := by
-  obtain ⟨ho, hn, hs, ht, hd⟩ := RowKeep.expire (⟨l, { s with now := max s.now e.at }, []⟩ : St)
-  exact ⟨ho, hn, hs, ht, hd⟩
+/-- The row of the step from `s` starts in a state the expiry grew from `s` as `RowKeep` says. -/
+theorem rowKeep_expire (l : Limits) (s : State) (e : Event) :
+    RowKeep ⟨l, { s with now := max s.now e.at }, []⟩ (St.expire ⟨l, { s with now := max s.now e.at }, []⟩) :=
+  RowKeep.expire _
+
+/-- The row's own start is its context. -/
+theorem rowCtx_self (st : St) : RowCtx st.s st :=
+  ⟨rfl, rfl, fun _ => rfl, fun u hu => ⟨u, hu, rfl, rfl, rfl, rfl, rfl⟩, id⟩
 
 theorem find?_seq_of_nodup : ∀ (xs : List Task) (u : Task), (xs.map (·.seq)).Nodup → u ∈ xs →
     xs.find? (·.seq == u.seq) = some u
@@ -1030,8 +1095,8 @@ theorem St.taskWithdrawn_ext (w : Withdrawn) (hO : ∀ o ∈ st.s.owed, o ∈ S.
     have hp := List.find?_some hu
     simp only [Bool.and_eq_true, beq_iff_eq] at hp
     have hm : ∀ (st' : St), (∀ o ∈ st'.s.owed, o ∈ S.owed) → ∀ o ∈ st'.s.owed, o.kind = KindDeliver →
-        o.carrier = deliverSubject u.agent u.id → MootAt S e ⟨o.kind, o.subject, o.episode, Core.TaskWithdrawn⟩ :=
-      fun st' hO' o ho hk hc => Or.inl ⟨hk, he.1, rfl, o, hO' o ho, hk, rfl, rfl, by rw [hc, hp.1, hp.2, he.2]⟩
+        o.carrier = deliverSubject u.agent u.id → MootAt S e [] ⟨o.kind, o.subject, o.episode, Core.TaskWithdrawn⟩ :=
+      fun st' hO' o ho hk hc => Or.inl ⟨hk, he.1, rfl, Or.inl ⟨o, hO' o ho, hk, rfl, rfl, by rw [hc, hp.1, hp.2, he.2]⟩⟩
     dsimp only
     repeat' split
     all_goals repeat ext_peel
@@ -1058,8 +1123,8 @@ theorem St.rendered_ext (ev : Rendered) (hO : ∀ o ∈ st.s.owed, o ∈ S.owed)
         | owed_from hO
         | (rename_i hn
            intro o ho hk hc
-           exact Or.inr (Or.inr (Or.inr ⟨hk, he.1, by rw [← he.2]; simpa using hn, rfl, o,
-             hO o (by simpa using ho), hk, rfl, rfl, v, hv, by rw [hf, hfu, he.2], by rw [hc, ha, hi]⟩)))
+           exact Or.inr (Or.inr (Or.inr ⟨hk, he.1, by rw [← he.2]; simpa using hn, rfl, v, hv,
+             by rw [hf, hfu, he.2], Or.inl ⟨o, hO o (by simpa using ho), hk, rfl, rfl, by rw [hc, ha, hi]⟩⟩)))
 
 theorem St.noticeOf_id {id : String} {n : Notice} (h : st.noticeOf id = some n) : n.id = id := by
   have := List.find?_some h
@@ -1186,8 +1251,8 @@ theorem St.facts_ext (ev : AgentFacts) (hR : RowCtx S st)
     have hvp : deliverSubject v.agent v.id = o.carrier := by simpa using List.find?_some hv'
     obtain ⟨w, hw, -, wa, wi, -, -⟩ := hT.1 v hvm
     have hoS : o ∈ S.owed := by rw [← hO]; simpa using ho
-    exact Or.inr (Or.inr (Or.inl ⟨hk', hk, hb, rfl, hS.1, hS.2, o, hoS, hk', rfl, rfl, w, hw,
-      wa.trans hva, by rw [← hvp, wa, wi]⟩))
+    exact Or.inr (Or.inr (Or.inl ⟨hk', hk, hb, rfl, hS.1, hS.2, w, hw, wa.trans hva,
+      Or.inl ⟨o, hoS, hk', rfl, rfl, by rw [← hvp, wa, wi]⟩⟩))
   · ext_body
     all_goals ext_fold
 
@@ -1390,35 +1455,30 @@ theorem St.apply_ext (hR : RowCtx S st) : Ext (Allowed S e) st (st.apply e) := b
         | exact St.facts_ext _ _ hR ⟨hk, rfl⟩
         | exact St.restart_ext _)
 
-theorem St.expireOne_owed (d : Due) : (st.expireOne d).s.owed = st.s.owed := by
-  unfold St.expireOne; (try dsimp only); (repeat' split) <;> simp
-
-theorem St.expire_owed : st.expire.s.owed = st.s.owed := by
-  unfold St.expire; dsimp only
-  suffices h : ∀ (L : List Due) (st' : St), (L.foldl St.expireOne st').s.owed = st'.s.owed from h _ _
-  intro L
-  induction L with
-  | nil => intro _; rfl
-  | cons d ds ih => intro st'; simp only [List.foldl_cons]; rw [ih, St.expireOne_owed]
-
 end
 
-/-- The step that applies `e` to `s` appends only effects allowed at `e`, given what `s` held, and
-keeps or ends each obligation `s` held. -/
+/-- Where the row of the step from `s` at `e` starts: after the expiry, which may owe started tasks
+again. -/
+def rowStart (l : Limits) (s : State) (e : Event) : St := St.expire ⟨l, { s with now := max s.now e.at }, []⟩
+
+/-- The step that applies `e` to `s` appends only effects allowed at `e`, given what its row started
+from, and keeps or ends each obligation `s` held; the expiry's effects come first. -/
 theorem step_ext (l : Limits) (s : State) (e : Event) :
     ∃ st' : St, step l s e = (st'.s, st'.effects) ∧
-      Ext (Allowed s e) ⟨l, { s with now := max s.now e.at }, []⟩ st' := by
-  refine ⟨_, rfl, ?_⟩
-  exact (St.expire_ext _).trans ((St.apply_ext _ (rowCtx_expire l s e)).trans ((St.dispatch_ext _).trans
-    ((St.tellWork_ext _).trans (St.updateAlarm_ext _))))
+      Ext (Allowed (rowStart l s e).s e) ⟨l, { s with now := max s.now e.at }, []⟩ st' ∧
+      ∃ new, st'.effects = (rowStart l s e).effects ++ new := by
+  have hrow : Ext (Allowed (rowStart l s e).s e) (rowStart l s e) _ :=
+    (St.apply_ext _ (rowCtx_self (rowStart l s e))).trans ((St.dispatch_ext _).trans
+      ((St.tellWork_ext _).trans (St.updateAlarm_ext _)))
+  exact ⟨_, rfl, (St.expire_ext _).trans hrow, hrow.1⟩
 
-/-- The effects of one step: each allowed at the event, given what the state held; the Opens of the
-next episodes; and each obligation the state held kept, by its key, or ended by one of them. -/
+/-- The effects of one step: each allowed at the event, given what its row started from; the Opens
+of the next episodes; and each obligation the state held kept, by its key, or ended by one of them. -/
 theorem step_new (l : Limits) (s : State) (e : Event) :
-    (∀ x ∈ (step l s e).2, Allowed s e x) ∧
+    (∀ x ∈ (step l s e).2, Allowed (rowStart l s e).s e x) ∧
     Consecutive s.lastEpisode ((opens (step l s e).2).map (·.«open».episode)) (step l s e).1.lastEpisode ∧
     ∀ o ∈ s.owed, (∃ o' ∈ (step l s e).1.owed, oKey o' = oKey o) ∨ ∃ x ∈ (step l s e).2, Ends x o := by
-  obtain ⟨st', hstep, new, heff, hall, hcons, -, hkept⟩ := step_ext l s e
+  obtain ⟨st', hstep, ⟨new, heff, hall, hcons, -, hkept⟩, -⟩ := step_ext l s e
   have hnew : st'.effects = new := by simpa using heff
   rw [hstep]
   exact ⟨fun x hx => hall x (hnew ▸ hx), hnew ▸ hcons, fun o ho => by
@@ -1426,9 +1486,92 @@ theorem step_new (l : Limits) (s : State) (e : Event) :
     · exact Or.inl h
     · exact Or.inr ⟨x, hnew ▸ hx, h⟩⟩
 
+theorem step_effects_from_row (l : Limits) (s : State) (e : Event) :
+    ∃ new, (step l s e).2 = (rowStart l s e).effects ++ new := by
+  obtain ⟨st', hstep, -, h⟩ := step_ext l s e
+  rw [hstep]; exact h
+
+theorem sessOf_told {S S' : State} {a : String}
+    (h : (S'.sessions.find? (·.agent == a)).map toldKey = (S.sessions.find? (·.agent == a)).map toldKey) :
+    (S'.sessOf a).known = (S.sessOf a).known ∧ (S'.sessOf a).facts = (S.sessOf a).facts := by
+  unfold State.sessOf
+  cases h1 : S'.sessions.find? (·.agent == a) <;> cases h2 : S.sessions.find? (·.agent == a) <;>
+    rw [h1, h2] at h <;> simp_all [toldKey]
+
+theorem startedBy_of_same {e : Event} {u v : Task} (ha : v.agent = u.agent) (hi : v.id = u.id)
+    (hf : v.effect = u.effect) (hinv : v.inv = u.inv) (h : StartedBy e u) : StartedBy e v := by
+  unfold StartedBy at h ⊢
+  rw [ha, hi, hf, hinv]; exact h
+
+section Lift
+variable {l : Limits} {s : State} {e : Event} {fx : List Effect}
+
+/-- A deliver obligation the row started with, carried by `u`'s subject: one `s` held, or one the
+expiry opened, which `fx` (the step's effects) opens. -/
+theorem deliverHeld_lift (hfx : ∃ new, fx = (rowStart l s e).effects ++ new) {subj : String} {ep : Int64}
+    {u : Task} (hu : u ∈ (rowStart l s e).s.tasks) (h : DeliverHeld (rowStart l s e).s [] subj ep (deliverSubject u.agent u.id)) :
+    ∃ v ∈ s.tasks, v.agent = u.agent ∧ v.id = u.id ∧ v.effect = u.effect ∧ v.inv = u.inv ∧
+      DeliverHeld s fx subj ep (deliverSubject v.agent v.id) := by
+  obtain ⟨⟨-, -, hgrow⟩, -, -, ht, -⟩ := rowKeep_expire l s e
+  obtain ⟨v, hv, -, ha, hi, hf, hinv⟩ := ht u hu
+  refine ⟨v, hv, ha, hi, hf, hinv, ?_⟩
+  rcases h with ⟨o, ho, h1, h2, h3, h4⟩ | ⟨y, hy, -⟩
+  · rcases hgrow o ho with hos | ⟨-, hc, y, hy, hy1, hy2, hy3⟩
+    · exact Or.inl ⟨o, hos, h1, h2, h3, by rw [ha, hi]; exact h4⟩
+    · obtain ⟨new, rfl⟩ := hfx
+      refine Or.inr ⟨y, by rw [opens_append]; exact List.mem_append_left _ hy, hy1, hy2.trans h2,
+        hy3.trans h3, ?_⟩
+      rw [ha, hi, ← h4, hc, h2]
+  · simp [opens] at hy
+
+theorem notice_owed_lift {o : Owed} (ho : o ∈ (rowStart l s e).s.owed) (hk : o.kind = KindNotice) :
+    o ∈ s.owed := by
+  obtain ⟨⟨-, -, hgrow⟩, -, -, -, -⟩ := rowKeep_expire l s e
+  rcases hgrow o ho with h | ⟨hk', -⟩
+  · exact h
+  · rw [hk] at hk'; exact absurd hk' (by decide)
+
+theorem closeAt_lift (hfx : ∃ new, fx = (rowStart l s e).effects ++ new) {c : Core.Close}
+    (h : CloseAt (rowStart l s e).s e [] c) : CloseAt s e fx c := by
+  obtain ⟨-, hn, -, -, -⟩ := rowKeep_expire l s e
+  rcases h with ⟨hk, ho, u, hu, hsb, hd⟩ | ⟨hk, ho, hev, o, hoS, h1, h2, h3, n, hn', hid, hr, hsub⟩
+  · obtain ⟨v, hv, ha, hi, hf, hinv, hd'⟩ := deliverHeld_lift hfx hu hd
+    exact Or.inl ⟨hk, ho, v, hv, startedBy_of_same ha hi hf hinv hsb, hd'⟩
+  · exact Or.inr ⟨hk, ho, hev, o, notice_owed_lift hoS h1, h1, h2, h3, n, hn ▸ hn', hid, hr, hsub⟩
+
+theorem mootAt_lift (hfx : ∃ new, fx = (rowStart l s e).effects ++ new) {m : Core.Moot}
+    (h : MootAt (rowStart l s e).s e [] m) : MootAt s e fx m := by
+  obtain ⟨-, hn, hs, ht, -⟩ := rowKeep_expire l s e
+  rcases h with ⟨hk, hev, hb, hd⟩ | ⟨hk, hev, hb, o, hoS, h1, h2, h3, n, hn', hid, hsub⟩ |
+    ⟨hk, hev, hbl, hb, hkn, hun, u, hu, hua, hd⟩ | ⟨hk, hev, hno, hb, u, hu, huf, hd⟩
+  · refine Or.inl ⟨hk, hev, hb, ?_⟩
+    rcases hd with ⟨o, ho, h1, h2, h3, h4⟩ | ⟨y, hy, -⟩
+    · obtain ⟨⟨-, -, hgrow⟩, -⟩ := rowKeep_expire l s e
+      rcases hgrow o ho with hos | ⟨-, hc, y, hy, hy1, hy2, hy3⟩
+      · exact Or.inl ⟨o, hos, h1, h2, h3, h4⟩
+      · obtain ⟨new, rfl⟩ := hfx
+        exact Or.inr ⟨y, by rw [opens_append]; exact List.mem_append_left _ hy, hy1, hy2.trans h2,
+          hy3.trans h3, by rw [← h4, hc, h2]⟩
+    · simp [opens] at hy
+  · exact Or.inr (Or.inl ⟨hk, hev, hb, o, notice_owed_lift hoS h1, h1, h2, h3, n, hn ▸ hn', hid, hsub⟩)
+  · obtain ⟨v, hv, ha, -, -, -, hd'⟩ := deliverHeld_lift hfx hu hd
+    have ht' := sessOf_told (hs e.facts.agent)
+    exact Or.inr (Or.inr (Or.inl ⟨hk, hev, hbl, hb, ht'.1 ▸ hkn, ht'.2 ▸ hun, v, hv, ha.trans hua, hd'⟩))
+  · obtain ⟨v, hv, -, -, hf, -, hd'⟩ := deliverHeld_lift hfx hu hd
+    exact Or.inr (Or.inr (Or.inr ⟨hk, hev, hno, hb, v, hv, hf.trans huf, hd'⟩))
+
+theorem carriedNames_lift {n : Notice} {x : NoticeCarried}
+    (h : CarriedNames (rowStart l s e).s n x) : CarriedNames s n x := by
+  obtain ⟨⟨-, hkeep, -⟩, -⟩ := rowKeep_expire l s e
+  rcases h with ⟨o, ho, h1, h2, h3, h4⟩ | ⟨hall, h2, h3⟩
+  · exact Or.inl ⟨o, notice_owed_lift ho h1, h1, h2, h3, h4⟩
+  · exact Or.inr ⟨fun o ho hk => hall o (hkeep o ho) hk, h2, h3⟩
+
+end Lift
+
 theorem delivery_opens_shaped : OpensShaped step := by
   intro l s e _
-  obtain ⟨st', hstep, new, heff, hall, hcons, -, -⟩ := step_ext l s e
+  obtain ⟨st', hstep, ⟨new, heff, hall, hcons, -, -⟩, -⟩ := step_ext l s e
   have hnew : st'.effects = new := by simpa using heff
   rw [hstep]
   refine ⟨fun x hx hk => (hall x (hnew ▸ hx)).1 hk, ?_⟩
@@ -1437,20 +1580,36 @@ theorem delivery_opens_shaped : OpensShaped step := by
   exact hcons
 
 /-- `delivery_close_at_outcome`'s first clause: where `s`'s task numbers are distinct, every Close of
-the step ends an obligation `s` held that a task whose turn the event starts carries. -/
+the step ends an obligation, held in `s` or opened by the step, that a task whose turn the event
+starts carries. -/
 theorem delivery_closes_only_at_outcome (l : Limits) (s : State) (e : Event)
-    (hN : (s.tasks.map (·.seq)).Nodup) : ∀ x ∈ (step l s e).2, x.kind = EffectClose → CloseAt s e x.close :=
-  fun x hx hk => ((step_new l s e).1 x hx).2.1 hk |>.2 hN
+    (hN : (s.tasks.map (·.seq)).Nodup) :
+    ∀ x ∈ (step l s e).2, x.kind = EffectClose → CloseAt s e (step l s e).2 x.close := by
+  intro x hx hk
+  obtain ⟨-, -, -, -, hd⟩ := rowKeep_expire l s e
+  exact closeAt_lift (step_effects_from_row l s e) ((((step_new l s e).1 x hx).2.1 hk).2 (hd hN))
 
-/-- `delivery_moot_at_withdrawing`'s first clause: every Moot of the step ends an obligation `s` held at
-the withdrawing event of the work it stands for. -/
+/-- `delivery_moot_at_withdrawing`'s first clause: every Moot of the step ends an obligation, held in
+`s` or opened by the step, at the withdrawing event of the work it stands for. -/
 theorem delivery_moots_only_at_withdrawal (l : Limits) (s : State) (e : Event) :
-    ∀ x ∈ (step l s e).2, x.kind = EffectMoot → MootAt s e x.moot :=
-  fun x hx hk => ((step_new l s e).1 x hx).2.2.1 hk
+    ∀ x ∈ (step l s e).2, x.kind = EffectMoot → MootAt s e (step l s e).2 x.moot :=
+  fun x hx hk => mootAt_lift (step_effects_from_row l s e) (((step_new l s e).1 x hx).2.2.1 hk)
+
+/-- Every `notice_carried` of the step reports the event's show and names the obligation of the
+notice `s` held under that id. -/
+theorem step_carried (l : Limits) (s : State) (e : Event) :
+    ∀ x ∈ (step l s e).2, x.kind = EffectNoticeCarried →
+      e.kind = EventNoticeShown ∧ x.noticeCarried.notice = e.noticeShown.notice ∧
+      x.noticeCarried.agent = e.noticeShown.agent ∧ x.noticeCarried.launch = e.noticeShown.launch ∧
+      ∃ n, s.notices.find? (·.id == e.noticeShown.notice) = some n ∧ CarriedNames s n x.noticeCarried := by
+  intro x hx hk
+  obtain ⟨-, hn, -, -, -⟩ := rowKeep_expire l s e
+  obtain ⟨h1, h2, h3, h4, n, hfind, hc⟩ := ((step_new l s e).1 x hx).2.2.2.1 hk
+  exact ⟨h1, h2, h3, h4, n, by rw [← hfind, hn]; rfl, carriedNames_lift hc⟩
 
 theorem delivery_carried_only_at_show : CarriedOnlyAtShow step := by
   intro l s e _ x hx hk
-  obtain ⟨h1, h2, h3, h4, n, hn, hc⟩ := ((step_new l s e).1 x hx).2.2.2.1 hk
+  obtain ⟨h1, h2, h3, h4, n, hn, hc⟩ := step_carried l s e x hx hk
   exact ⟨h1, h2, h3, h4, n, List.mem_of_find?_eq_some hn, by simpa using List.find?_some hn, hc⟩
 
 theorem delivery_work_point_keeps : WorkPointKeeps step := by
