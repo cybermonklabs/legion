@@ -703,8 +703,8 @@ step_test(
         _RUN_IDENTITY_DATA,
         ":e2e_data",
         "//.github/scripts:dispatch-e2e-prepare.sh",
+        "//bazel/postgres",
         "//bazel/postgres:bin_postgres",
-        "//bazel/postgres:postgres",
     ],
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [

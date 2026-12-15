@@ -74,7 +74,7 @@ step_test(
         "//.github/scripts:dispatch-e2e-prepare.sh",
         "//.github/scripts:repo-paths.sh",
         "//bazel/postgres:bin_postgres",
-        "//bazel/postgres:postgres",
+        "//bazel/postgres",
         "//packages/contracts:api_documents",
         "//packages/dispatch:build_inputs",
         "//packages/dispatch:web_dist",
