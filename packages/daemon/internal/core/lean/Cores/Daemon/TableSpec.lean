@@ -100,23 +100,20 @@ instance (k : String) : Decidable (TableTakes k) := by unfold TableTakes; infer_
 /-- `obligation_kept` (R9: "each obligation keeps its identity, deadline and points until a
 permitted outcome that names it"), with R7's permitted ends stated by `RuleEnd`. It takes no
 hypothesis (R9: "These theorems need no assumption"); each clause's premises are the cases of its
-rule. Per the ruling on kinds, the work outcomes are stated only for the kinds a core opens
-(`OpenedKind`): a Close of a kind no core opens, such as `save`, may end its entry, and nothing is
-said of its outcome.
+rule. A Close of a kind no core opens has no work outcome (`R7Outcome`), so it ends no entry.
 
 1. An entry stays with its fixed fields (identity, owner, creation time, points, deadline; R7
    "Time": "No event moves a deadline or a point"), or leaves at an event that is a `RuleEnd` of it
-   or a Close of it of a kind no core opens (R7: "No other event removes an obligation"); and a
-   `RuleEnd` of it removes it.
+   (R7: "No other event removes an obligation"); and a `RuleEnd` of it removes it.
 2. No event lowers or drops a Highest (`table.go:36-37`: "no event lowers a Highest, so an episode
    that ended is never opened again").
 3. A Moot whose By is none of the leaf's withdrawals changes no entry and no Highest, and is answered
    `refuse_moot` (R7: "no other event closes an obligation as moot"; `table.go:32`; test
    `TestStepTable` "a moot ends its entry only when a withdrawing event made it",
    `table_test.go:174`).
-4. A Close of a kind a core opens whose outcome is none of that kind's work outcomes changes no
-   entry and no Highest, and is answered `refuse_close` (`table.go:27-28`; test
-   `TestCloseRequiresKindSpecificOutcome`, `table_test.go:329`).
+4. A Close whose outcome is none of its kind's work outcomes changes no entry and no Highest, and is
+   answered `refuse_close` (`table.go:27-28`; tests `TestCloseRequiresKindSpecificOutcome`,
+   `table_test.go:329`, and `TestValidOutcomeByKind`, `outcome_test.go`).
 5. A Close with a work outcome, or a Moot by a withdrawal, of an identity with no entry is late and
    changes nothing at or below its Highest, and is answered `refuse_end` above it (`table.go:30-32`;
    test `TestStepTable` "a close or moot of an episode never opened is refused, and one at or below
@@ -131,14 +128,13 @@ said of its outcome.
 def Kept (step : StepFn) : Prop :=
   (∀ l t e id x, find? id t.entries = some x →
     ((∃ x', find? id (step l t e).1.entries = some x' ∧ x'.fixed = x.fixed) ∨
-      (find? id (step l t e).1.entries = none ∧
-        (RuleEnd x e ∨ (¬ OpenedKind x.id.kind ∧ e.kind = "close" ∧ closeID e.close = x.id)))) ∧
+      (find? id (step l t e).1.entries = none ∧ RuleEnd x e)) ∧
     (RuleEnd x e → find? id (step l t e).1.entries = none)) ∧
   (∀ l t e, HighestKept t (step l t e).1) ∧
   (∀ l t e, e.kind = "moot" → ¬ LeafWithdrawal e.moot.by_ →
     (step l t e).1.entries = t.entries ∧ (step l t e).1.highest = t.highest ∧
     (step l t e).2 = [{ id := t.lastEffect + 1, kind := "refuse_moot", ref := mootID e.moot }]) ∧
-  (∀ l t e, e.kind = "close" → OpenedKind e.close.kind → ¬ R7Outcome e.close.kind e.close.outcome →
+  (∀ l t e, e.kind = "close" → ¬ R7Outcome e.close.kind e.close.outcome →
     (step l t e).1.entries = t.entries ∧ (step l t e).1.highest = t.highest ∧
     (step l t e).2 = [{ id := t.lastEffect + 1, kind := "refuse_close", ref := closeID e.close }]) ∧
   (∀ l t e id, ((e.kind = "close" ∧ closeID e.close = id ∧ R7Outcome id.kind e.close.outcome) ∨
@@ -334,9 +330,8 @@ its effect:
 - `refuse_close` only at a Close whose outcome is none of its kind's work outcomes (`R7Outcome`;
   `table.go:27`).
 - `refuse_moot` only at a Moot by none of the leaf's withdrawals (`LeafWithdrawal`; `table.go:32`).
-- `refuse_end` only at a Close, or a Moot by a withdrawal, of an identity with no entry above its
-  Highest (`table.go:30-32`); per the ruling on kinds, a Close of a kind a core opens names one of
-  its work outcomes.
+- `refuse_end` only at a Close by one of its kind's work outcomes, or a Moot by a withdrawal, of an
+  identity with no entry above its Highest (`table.go:30-32`).
 
 Tests: `TestStepTable` (`table_test.go:89`), whose cases compare every effect, among them "the work
 point goes to the core first, and its owner check tells the owner once" (`table_test.go:185`), "the
@@ -364,7 +359,7 @@ def EffectJustified (l : Limits) (t t' : Table) (e : TableEvent) (a : TableEffec
     a.ref = mootID e.moot) ∨
   (a.kind = "refuse_end" ∧
     ((e.kind = "close" ∧ a.ref = closeID e.close ∧
-        (OpenedKind e.close.kind → R7Outcome e.close.kind e.close.outcome)) ∨
+        R7Outcome e.close.kind e.close.outcome) ∨
       (e.kind = "moot" ∧ a.ref = mootID e.moot ∧ LeafWithdrawal e.moot.by_)) ∧
     find? a.ref t.entries = none ∧ above t.highest a.ref = true)
 

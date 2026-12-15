@@ -20,7 +20,6 @@ go_test(
         "generate_test.go",
         "lean_test.go",
         "table_test.go",
-        "unified_collision_test.go",
         "workflow_lean_test.go",
         "workflow_start_workpoint_test.go",
         "workflow_test.go",
@@ -30,7 +29,6 @@ go_test(
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon/leancopy",
-        "//packages/daemon/internal/core/delivery",
         "//packages/daemon/internal/core/leancodec",
         "//packages/daemon/internal/core/leanlink",
         "//packages/daemon/internal/core/workflow",

@@ -39,8 +39,8 @@ step must emit and keep, and is proved for `stepWorkflow`:
 
 `Cores.Daemon.WorkflowRun` states R9's `deadline_met` over runs of the routed step.
 
-The delivery core, publish results and listener confirmations are not events of this composition,
-and no event carries a notice (`table.go:27-30`).
+Publish results and listener confirmations are not events of this composition, and no event
+carries a notice (`table.go:27-30`).
 
 Each statement is a `def` over a routed step function, so a planted fault refutes it (`Faults/`).
 The statements that follow an entry through a step assume the table's invariant `Inv` (each
@@ -1822,13 +1822,8 @@ theorem coreEnds_ended {s : WorkflowState} {e : WorkflowEvent} {id : ID} (h : Co
   rcases hend with ⟨hk, hid⟩ | ⟨hk, hid⟩
   · refine Or.inl ⟨hk, hid, ?_⟩
     have hknd : f.close.kind = id.kind := congrArg ID.kind hid
-    have hopened : OpenedKind f.close.kind := by
-      rcases Workflow.close_only_at_outcome _ _ f hstep hk with ⟨o, _, hc, _⟩ | ⟨hkind, -⟩
-      · have hkind : f.close.kind = Workflow.ObligationStep := by rw [hc]
-        rw [hkind]; exact Or.inl rfl
-      · rw [hkind]; exact Or.inr (Or.inl rfl)
     rw [← hknd]
-    exact (validOutcome_iff_r7 _ _ hopened).1 (core_close_valid hstep hk)
+    exact (validOutcome_iff_r7 _ _).1 (core_close_valid hstep hk)
   · refine Or.inr ⟨hk, hid, ?_⟩
     obtain ⟨hstp, hstart⟩ := Workflow.workflow_moot_reason _ _ f hstep hk
     rcases Workflow.workflow_moot_kind _ _ f hstep hk with hkind | hkind
@@ -1851,9 +1846,7 @@ theorem ended_event {s : WorkflowState} {e : WorkflowEvent} {id : ID} (h : Ended
   · refine ⟨f, hf, closeEvent (answerAt e) f.close,
       by simp [c5Event, hk, show Workflow.EffectClose ≠ Workflow.EffectOpen by decide],
       Or.inl ⟨rfl, hid, ?_⟩⟩
-    have hopened : OpenedKind id.kind := by
-      rcases hout with ⟨h1, -⟩ | ⟨h1, -⟩ | ⟨h1, -⟩ | ⟨h1, -⟩ <;> rw [h1] <;> decide
-    exact (validOutcome_iff_r7 _ _ hopened).2 hout
+    exact (validOutcome_iff_r7 _ _).2 hout
   · exact ⟨f, hf, mootEvent (answerAt e) f.moot,
       by simp [c5Event, hk, show Workflow.EffectMoot ≠ Workflow.EffectOpen by decide,
         show Workflow.EffectMoot ≠ Workflow.EffectClose by decide],
