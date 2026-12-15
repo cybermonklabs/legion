@@ -51,11 +51,22 @@
   },
   "go": {
     "packages": ["./internal/core/workflow/leancopy/..."],
-    "fuzz": { "package": "./internal/core/workflow/leancopy", "target": "FuzzStepAgreesWithLean" }
+    "fuzz": {
+      "package": "./internal/core/workflow/leancopy",
+      "target": "FuzzStepAgreesWithLean"
+    }
   },
   "theorems": [
-    { "name": "Workflow.step_good", "module": "Cores.Workflow.C5", "test": "TestLean_step_good" },
-    { "name": "Workflow.Ok.enter", "module": "Cores.Workflow.C5", "test": "TestLean_Ok_enter" },
+    {
+      "name": "Workflow.step_good",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_step_good"
+    },
+    {
+      "name": "Workflow.Ok.enter",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_Ok_enter"
+    },
     {
       "name": "Workflow.Ok.returnWork",
       "module": "Cores.Workflow.C5",
@@ -1087,11 +1098,6 @@
       "test": "TestLean_failedInput_get_put"
     },
     {
-      "name": "Workflow.valid_report_advances",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_valid_report_advances"
-    },
-    {
       "name": "Workflow.open_once",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_open_once"
@@ -1216,7 +1222,11 @@
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_merge_entry_clears_retro_hold"
     },
-    { "name": "Workflow.enters", "module": "Cores.Workflow.Proofs", "test": "TestLean_enters" },
+    {
+      "name": "Workflow.enters",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_enters"
+    },
     {
       "name": "Workflow.start_point",
       "module": "Cores.Workflow.Proofs",
@@ -1961,6 +1971,11 @@
       "name": "AccWf.AttestingStillDropsMergerOwed.pre_settles",
       "module": "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
       "test": "TestLean_Acc_AttestingStillDropsMergerOwed_pre_settles"
+    },
+    {
+      "name": "Workflow.validReportAdvancesRule_iff",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_validReportAdvancesRule_iff"
     }
   ],
   "faults": [
@@ -2019,7 +2034,7 @@
       "id": "l15-two-call-stale-entry-fence",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.L15",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.L15.refutes",
       "test": "TestLean_Faults_L15_refutes"
     },
@@ -2027,7 +2042,7 @@
       "id": "b1-attesting-pass-dropped",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.AttestingPass",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.AttestingPass.refutes"
     },
     {
@@ -2124,98 +2139,98 @@
       "id": "b3-refusal-writes-receipt",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.RefusalReceipt",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.RefusalReceipt.refutes"
     },
     {
       "id": "b3-taken-report-resets-allocator",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.ResetAllocator",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.ResetAllocator.refutes"
     },
     {
       "id": "attesting-pass-let-through-dropped",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.AttestingPassThrough",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.AttestingPassThrough.refutes"
     },
     {
       "id": "attesting-merger-completion-silent",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.AttestingSilent",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.AttestingSilent.refutes_merger"
     },
     {
       "id": "attesting-held-implementation-silent",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.AttestingSilent",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.AttestingSilent.refutes_held"
     },
     {
       "id": "attesting-still-report-moves",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.AttestingMoves",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.AttestingMoves.refutes_still"
     },
     {
       "id": "attesting-stuck-round-moves",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.AttestingMoves",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.AttestingMoves.refutes_stuck"
     },
     {
       "id": "attesting-deferred-read-moves",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.AttestingMoves",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.AttestingMoves.refutes_defer"
     },
     {
       "id": "attesting-normal-fail-dropped",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.AttestingFail",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.AttestingFail.refutes_normal"
     },
     {
       "id": "attesting-failed-input-return-dropped",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.AttestingFail",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.AttestingFail.refutes_inputs"
     },
     {
       "id": "attesting-empty-failed-inputs-moved",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.AttestingFail",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.AttestingFail.refutes_empty"
     },
     {
       "id": "attesting-approved-review-gate-dropped",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.AttestingReviewGate",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.AttestingReviewGate.refutes"
     },
     {
       "id": "attesting-approval-refused-moves",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.AttestingApprovalRefused",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.AttestingApprovalRefused.refutes"
     },
     {
       "id": "attesting-rejection-refused-moves",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.AttestingApprovalRefused",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.AttestingApprovalRefused.refutes_reject"
     },
     {
@@ -2689,7 +2704,7 @@
       "id": "acc-c7-closed-ignores",
       "kind": "lean",
       "module": "Cores.Acceptance.Workflow.C7Closed",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "AccWf.C7Closed.ignores_closed",
       "test": "TestLean_Acc_C7Closed_ignores_closed",
       "valid": "AccWf.C7Closed.case_facts",
@@ -2699,7 +2714,7 @@
       "id": "acc-c7-closed-moves",
       "kind": "lean",
       "module": "Cores.Acceptance.Workflow.C7Closed",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "AccWf.C7Closed.moves_closed",
       "test": "TestLean_Acc_C7Closed_moves_closed",
       "valid": "AccWf.C7Closed.case_facts",
@@ -2709,7 +2724,7 @@
       "id": "acc-entry-forgets-held-start",
       "kind": "lean",
       "module": "Cores.Acceptance.Workflow.EntryForgetsHeldStart",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "AccWf.EntryForgetsHeldStart.refutes",
       "test": "TestLean_Acc_EntryForgetsHeldStart_refutes",
       "valid": "AccWf.EntryForgetsHeldStart.case_facts",
@@ -2849,7 +2864,7 @@
       "id": "acc-identity-and-controls-id-report",
       "kind": "lean",
       "module": "Cores.Acceptance.Workflow.IdentityAndControls",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "AccWf.IdentityAndControls.id_rejects_report",
       "test": "TestLean_Acc_IdentityAndControls_id_rejects_report",
       "valid": "AccWf.IdentityAndControls.id_satisfies_rest",
@@ -2869,7 +2884,7 @@
       "id": "acc-identity-and-controls-drops-pass",
       "kind": "lean",
       "module": "Cores.Acceptance.Workflow.IdentityAndControls",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "AccWf.IdentityAndControls.drops_pass_rejected",
       "test": "TestLean_Acc_IdentityAndControls_drops_pass_rejected",
       "valid": "AccWf.IdentityAndControls.drops_pass_facts",
@@ -2887,7 +2902,7 @@
       "id": "acc-open-once-silent-spend-only-report",
       "kind": "lean",
       "module": "Cores.Acceptance.Workflow.OpenOnceSilent",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "AccWf.OpenOnceSilent.spend_only_rejected",
       "test": "TestLean_Acc_OpenOnceSilent_spend_only_rejected"
     },
@@ -2905,7 +2920,7 @@
       "id": "acc-still-drops-merger-owed",
       "kind": "lean",
       "module": "Cores.Acceptance.Workflow.StillDropsMergerOwed",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "AccWf.StillDropsMergerOwed.refutes",
       "test": "TestLean_Acc_StillDropsMergerOwed_refutes",
       "valid": "AccWf.StillDropsMergerOwed.case_facts",
@@ -2915,7 +2930,7 @@
       "id": "acc-stuck-forges-approval",
       "kind": "lean",
       "module": "Cores.Acceptance.Workflow.StuckForgesApproval",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "AccWf.StuckForgesApproval.refutes",
       "test": "TestLean_Acc_StuckForgesApproval_refutes",
       "valid": "AccWf.StuckForgesApproval.case_facts",
@@ -2925,7 +2940,7 @@
       "id": "acc-stuck-forgets-held-start",
       "kind": "lean",
       "module": "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "AccWf.StuckForgetsHeldStart.refutes",
       "test": "TestLean_Acc_StuckForgetsHeldStart_refutes",
       "valid": "AccWf.StuckForgetsHeldStart.case_facts",
@@ -2965,7 +2980,7 @@
       "id": "fail-returns-defect-stays",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.FailReturns",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.FailReturns.defect_stays_refuted",
       "test": "TestLean_Faults_FailReturns_defect_stays_refuted",
       "valid": "Workflow.Faults.FailReturns.defect_facts",
@@ -2975,7 +2990,7 @@
       "id": "fail-returns-returns-here",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.FailReturns",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.FailReturns.returns_here_refuted",
       "test": "TestLean_Faults_FailReturns_returns_here_refuted",
       "valid": "Workflow.Faults.FailReturns.return_facts",
@@ -2985,7 +3000,7 @@
       "id": "fail-returns-uncounted",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.FailReturns",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "Workflow.Faults.FailReturns.uncounted_refuted",
       "test": "TestLean_Faults_FailReturns_uncounted_refuted",
       "valid": "Workflow.Faults.FailReturns.self_facts",
@@ -3052,16 +3067,6 @@
       "valid_test": "TestLean_Acc_SettleGateFrame_copy_facts"
     },
     {
-      "id": "acc-left-forgets-held-start",
-      "kind": "lean",
-      "module": "Cores.Acceptance.Workflow.LeftForgetsHeldStart",
-      "refutes": "Workflow.valid_report_advances",
-      "witness": "AccWf.LeftForgetsHeldStart.refutes",
-      "test": "TestLean_Acc_LeftForgetsHeldStart_refutes",
-      "valid": "AccWf.LeftForgetsHeldStart.case_facts",
-      "valid_test": "TestLean_Acc_LeftForgetsHeldStart_case_facts"
-    },
-    {
       "id": "acc-left-forgets-held-start-rule",
       "kind": "lean",
       "module": "Cores.Acceptance.Workflow.LeftForgetsHeldStart",
@@ -3072,16 +3077,6 @@
       "valid_test": "TestLean_Acc_LeftForgetsHeldStart_case_facts"
     },
     {
-      "id": "acc-invalid-spends-key",
-      "kind": "lean",
-      "module": "Cores.Acceptance.Workflow.InvalidSpendsKey",
-      "refutes": "Workflow.valid_report_advances",
-      "witness": "AccWf.InvalidSpendsKey.refutes",
-      "test": "TestLean_Acc_InvalidSpendsKey_refutes",
-      "valid": "AccWf.InvalidSpendsKey.case_facts",
-      "valid_test": "TestLean_Acc_InvalidSpendsKey_case_facts"
-    },
-    {
       "id": "acc-invalid-spends-key-rule",
       "kind": "lean",
       "module": "Cores.Acceptance.Workflow.InvalidSpendsKey",
@@ -3090,16 +3085,6 @@
       "test": "TestLean_Acc_InvalidSpendsKey_refutes_rule",
       "valid": "AccWf.InvalidSpendsKey.case_facts",
       "valid_test": "TestLean_Acc_InvalidSpendsKey_case_facts"
-    },
-    {
-      "id": "acc-attesting-still-drops-merger-owed",
-      "kind": "lean",
-      "module": "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
-      "refutes": "Workflow.valid_report_advances",
-      "witness": "AccWf.AttestingStillDropsMergerOwed.refutes",
-      "test": "TestLean_Acc_AttestingStillDropsMergerOwed_refutes",
-      "valid": "AccWf.AttestingStillDropsMergerOwed.case_facts",
-      "valid_test": "TestLean_Acc_AttestingStillDropsMergerOwed_case_facts"
     },
     {
       "id": "acc-attesting-still-drops-merger-owed-rule",
@@ -3115,7 +3100,7 @@
       "id": "acc-attesting-still-drops-merger-owed-stays",
       "kind": "lean",
       "module": "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
-      "refutes": "Workflow.valid_report_advances",
+      "refutes": "Workflow.valid_report_advances_rule",
       "witness": "AccWf.AttestingStillDropsMergerOwed.stays_refuted",
       "test": "TestLean_Acc_AttestingStillDropsMergerOwed_stays_refuted",
       "valid": "AccWf.AttestingStillDropsMergerOwed.case_facts",
