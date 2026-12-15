@@ -90,6 +90,6 @@ That file's lines are `test:ci --test_env=NAME=value`: `--config=ci` on the comm
 A target whose `env_inherit` names a service key takes the client's value over the file's, so the API's targets inherit `LEGION_RUNNER_TOOLS` alone.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
-The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
+The Go macros, shell `harness_test` and `step_test`, and `with_tools_test` accept the per-target `cacheable` opt-out of automatic `external` tagging.
 An opt-out requires target-owned services and declared inputs.
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.

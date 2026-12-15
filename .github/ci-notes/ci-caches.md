@@ -943,7 +943,7 @@ GitHub refuses the 6.3 URL often but not every time, so a fetch that GitHub serv
 ### Test-result inputs and execution evidence
 
 The ci configuration reuses a test result whose action inputs match.
-The Go, shell and Bun test macros add `external` to `no-sandbox` or `requires-network` targets unless the target opts into caching.
+The Go, shell and Bun test macros add `external` to `no-sandbox` or `requires-network` targets; Go and shell callers can opt out where their inputs permit reuse.
 This also covers the network-only image-package check, both moves-tool suites, the sessions Bun suite and envoy-client's long suite, whose remote dependencies are not represented by the sandbox.
 `.github/actions/bazel-test` supplies `LEGION_TEST_RUNTIME_ID`, and `.bazelrc` passes it through `--test_env`, so the job's runtime identity is an input of every test action the ci configuration runs.
 The identity is the hash of `.github/ci-images.yaml` and `.github/ci-tools.yaml`, which contain the service images' immutable digests and runtime-tool versions, and of `.bazelrc`'s option lines (`grep -Ev '^[[:space:]]*(#|$)'`), since no test holds that file and an option that changes only how Bazel runs a test (its spawn strategy, its sandbox) is in no other part of the key.
@@ -1002,7 +1002,7 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
 Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surrogate escapes are refused before decoding can replace them.
 
 These keys invalidate inputs but confer no cache eligibility.
-The `cacheable` argument of the Go macros and shell `harness_test` and `step_test` macros is a per-target opt-out of automatic `external`; the full-lane browser shards use it.
+The `cacheable` argument of the Go macros, shell `harness_test` and `step_test`, and `with_tools_test` is a per-target opt-out of automatic `external`; the full-lane browser shards use it.
 Job-service tests keep their current tags until their lifecycle belongs to the target.
 
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.

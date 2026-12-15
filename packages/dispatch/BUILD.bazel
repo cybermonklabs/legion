@@ -287,8 +287,8 @@ filegroup(
 # (_BUILT). with_tools_test activates the declared Bun, its exact checkout install and PostgreSQL
 # clients. The workflow keys the browser image, its server and tools, the contracts it builds and
 # the effective settings through the shared runtime-input contract.
-# Full-lane shards own their stores and key the job-supplied browser runtime, so Bazel may reuse
-# their results and the reports in their test outputs.
+# The full and pull-request shards own their stores and key the job-supplied browser runtime, so
+# Bazel may reuse their results and reports.
 filegroup(
     name = "e2e_data",
     testonly = True,
@@ -397,7 +397,7 @@ sh_binary(
             lane,
             str(_SHARDS),
         ]],
-        cacheable = lane == "full",
+        cacheable = lane in ["full", "pull-request"],
         data = _FULL_BUILT_DATA if lane == "full" else _BUILT_DATA,
         tags = [
             "browser",

@@ -29,7 +29,7 @@ The merge queue, a workflow_dispatch and the nightly run run the full lane's slo
 The reference rows are a preview on a pull request that gates nothing there, and a gate of ci.yaml's scheduled run on main; the pull-request lane's own legs run them after their rows ([their section](#the-third-lane-references)).
 
 All eighteen shard targets carry `daily-compare`, the shared comparator's registration tag.
-The full-lane shards may be served from the cache; the pull-request and reference shards remain `external`.
+The full-lane and pull-request shards may be served from the cache; reference shards remain `external`.
 The configured catalog owns the shard invocation flags; each public target owns tool activation through `with_tools_test` and the existing checkout runner.
 Before that configured run, the step "Declare the browser runtime inputs" builds `//tools/bazelci/cmd/runtime-inputs` itself, so a job without the remote cache (the nightly's, a fork's) runs it too, and writes `runtime-inputs browser <lane>`'s two identity assignments, of the job-supplied browser bytes, to `GITHUB_ENV`; `.bazelrc` forwards them into each test, on the configured run and on the by-name run alike.
 

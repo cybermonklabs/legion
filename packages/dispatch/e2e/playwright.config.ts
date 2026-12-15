@@ -449,6 +449,8 @@ const stubProjects = [
 ] satisfies Project[];
 
 export default defineConfig({
+  // A cached blob report must not claim the commit that populated the cache.
+  captureGitInfo: { commit: false, diff: false },
   testDir: ".",
   testMatch: /.*\.e2e\.ts/,
   // Default ignore list for projects without their own `testIgnore` so stubbed specs run only in
