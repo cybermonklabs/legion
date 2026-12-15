@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The CI-results repair cases run through the delivery reconcile's runOnce and check what the
@@ -373,8 +374,12 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 			}
 			envelope := repairEnvelope(t, "8002", "1", start)
 			for delivery := 1; delivery <= 2; delivery++ {
-				if err := h.deliver(envelope); err == nil {
+				err := h.deliver(envelope)
+				if err == nil {
 					t.Fatalf("delivery %d: the intake answered no failure of its %s of run 8002", delivery, row.name)
+				}
+				if errors.Is(err, errCIResultsReadNotOwed) {
+					t.Fatalf("delivery %d: the intake could not owe its %s of run 8002, which deliver hands back: %v", delivery, row.name, err)
 				}
 				if owed := h.owedRuns(); !slices.Equal(owed, []string{"8002 1 0"}) {
 					t.Fatalf("after delivery %d of the envelope whose read failed, the owed runs are %q, want run 8002 attempt 1 owed once, read 0 times", delivery, owed)
@@ -464,6 +469,58 @@ func TestAnEnvelopeThatNamesNoRunOwesOneListingOfItsWindow(t *testing.T) {
 	h.pass()
 	if sent := h.github.since(h.lastSent); len(sent) != 0 {
 		t.Fatalf("the pass after the owed listing asked GitHub %+v, want nothing", sent)
+	}
+}
+
+// The release before this one owed no read: it listed the CI-results runs itself, so a completed
+// run whose read it acknowledged undone, and which its listing had not yet reached when it stopped,
+// is read by nothing this release does but the rollout's migration, which owes one listing of each
+// CI-results workflow of each default repository over the 72 hours before it runs. After that
+// migration a pass lists both workflows' windows and reads the completed run no read is recorded
+// of, and not a run created before the window; the pass after it lists nothing.
+func TestTheRolloutReadsACIResultsRunTheReleaseBeforeLeftUnread(t *testing.T) {
+	t.Parallel()
+	h := newRepairRig(t)
+	rollout, err := store.MigrationText(20261215041015)
+	if err != nil {
+		t.Fatalf("read the rollout's migration: %v", err)
+	}
+	if _, err := h.pool.Exec(h.ctx, rollout); err != nil {
+		t.Fatalf("apply the rollout's migration: %v", err)
+	}
+	var since, until time.Time
+	if err := h.pool.QueryRow(h.ctx, `select created_since, created_until from ci_results_listings_owed
+		where repository = $1 and workflow_path = $2`, deliveryRepo, contracts.CIResultsPath).Scan(&since, &until); err != nil {
+		t.Fatalf("read the listing of %s the rollout owes: %v", contracts.CIResultsPath, err)
+	}
+	if owed := h.owedListings(); len(owed) != 2 || until.Sub(since) != 72*time.Hour {
+		t.Fatalf("after the rollout the owed listings are %q, want one of each CI-results workflow over the 72 hours before it", owed)
+	}
+	h.moments.Set(until.Add(time.Minute))
+	h.github.addAt(8001, "completed", until.Add(-2*time.Hour))
+	h.github.addAt(8002, "completed", since.Add(-time.Hour))
+
+	h.pass()
+	window := repairWindow{since: since.Truncate(time.Second), until: until.Truncate(time.Second)}
+	if asked := h.github.windows(0); len(asked) != 1 || !asked[0].since.Equal(window.since) || !asked[0].until.Equal(window.until) {
+		t.Fatalf("the pass listed the %s windows %v, want the rollout's window %v", contracts.CIResultsPath, asked, window)
+	}
+	if listed := h.github.countPath(0, repairListing(contracts.CIResultsPushPath)); listed != 1 {
+		t.Fatalf("the pass listed the %s runs %d times, want once", contracts.CIResultsPushPath, listed)
+	}
+	h.requireReads(1)
+	h.requireRecorded(8001)
+	if stored, found := h.readOf(8002); found {
+		t.Fatalf("the pass recorded %+v of run 8002, created before the rollout's window; want no read", stored)
+	}
+	if owed := h.owedListings(); len(owed) != 0 {
+		t.Fatalf("after the pass the owed listings are %q, want none", owed)
+	}
+
+	h.advance(ReconcileInterval)
+	h.pass()
+	if pages := h.github.pages(h.lastSent); pages != 0 {
+		t.Fatalf("the pass after the rollout's listings listed %d pages, want none", pages)
 	}
 }
 
