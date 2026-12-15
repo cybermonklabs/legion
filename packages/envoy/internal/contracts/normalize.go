@@ -555,9 +555,6 @@ func GithubStatusEventObservation(body map[string]any) (StatusObservation, bool)
 // `branches`, octokit/webhooks payload-schemas/api.github.com/status/event.schema.json).
 const githubStatusBranchesMax = 10
 
-// atNoBranchHead reports whether a `status` delivery's body lists at least one and fewer than
-// githubStatusBranchesMax branches that contain sha, and sha is none of their heads
-// (StatusObservation.NoBranchHead).
 func atNoBranchHead(body map[string]any, sha string) bool {
 	branches, _ := body["branches"].([]any)
 	if len(branches) == 0 || len(branches) >= githubStatusBranchesMax {

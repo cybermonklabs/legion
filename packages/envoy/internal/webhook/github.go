@@ -195,7 +195,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					failures.deliveryFailed(w, delivery, "github workflow suite event record", err)
 					return
 				}
-				// The store takes the run's suite and event alone, no status.
 				logRecorded(sha, "", "")
 			}
 		}

@@ -930,8 +930,7 @@ func (value *evidenceValue) defersRead(starts bool) bool {
 // unprefixed otherwise. It answers whether it dropped the prefix, which is a change of the series
 // in itself: only a committed change leaves the series owing the read, and so renewAsk asking it.
 func (value *evidenceValue) settleDeferredRead(alone bool) bool {
-	deferred := strings.HasPrefix(value.AskReason, statusesAlone)
-	reason := strings.TrimPrefix(value.AskReason, statusesAlone)
+	reason, deferred := strings.CutPrefix(value.AskReason, statusesAlone)
 	if alone && reason != "" {
 		reason = statusesAlone + reason
 	}
