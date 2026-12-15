@@ -372,10 +372,10 @@ func lateOwedBridge(t *testing.T) *bridge {
 
 // Of the lifecycle states Claude Code reports of a Send answered transcript_unread, only its drop
 // of the frame unrun at a stop's own cancel, a cancelled state or a cancel answered cancelled, is
-// positive evidence that it never ran: the withdrawal of its message and its refusal with the
-// stop's words are recorded, which owes one refused line that says the stop withdrew it. A
-// cancelled state with no stop's cancel, and one after a start, prove neither take nor non-take,
-// so the Send stays owed and nothing is recorded.
+// positive evidence that it never ran: where that stop has its result, the withdrawal of its
+// message and its refusal with the stop's words are recorded, which owes one refused line that
+// says the stop withdrew it. A cancelled state with no stop's cancel, and one after a start, prove
+// neither take nor non-take, so the Send stays owed and nothing is recorded.
 func TestOnlyAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -393,7 +393,7 @@ func TestOnlyAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *testing.T) 
 		t.Run(row.name, func(t *testing.T) {
 			b := lateOwedBridge(t)
 			if row.cancel {
-				p := &turnStop{requests: []stopRequest{{id: "stop", turn: "turn"}}}
+				p := &turnStop{requests: []stopRequest{{id: "stop", turn: "turn"}}, resulted: true}
 				b.handed[dispatchUUID].stop, b.handed[dispatchUUID].cancel = p, "cancel-1"
 				b.cancelling = map[string]cancelRequest{"cancel-1": {p: p, uuid: dispatchUUID}}
 			}
@@ -447,7 +447,7 @@ func TestARestartAfterAStopsCancelDropWritesTheSendNoMore(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			b := lateOwedBridge(t)
-			p := &turnStop{requests: []stopRequest{{id: "stop", turn: "turn"}}}
+			p := &turnStop{requests: []stopRequest{{id: "stop", turn: "turn"}}, resulted: true}
 			b.handed[dispatchUUID].stop, b.handed[dispatchUUID].cancel = p, "cancel-1"
 			b.cancelling = map[string]cancelRequest{"cancel-1": {p: p, uuid: dispatchUUID}}
 			b.frameLifecycle(dispatchUUID, "cancelled")
@@ -477,6 +477,39 @@ func TestARestartAfterAStopsCancelDropWritesTheSendNoMore(t *testing.T) {
 				t.Fatalf("the restart handed the withdrawn Send over %d times:\n%s\nthe bridge logged:\n%s", n, r.recorded(), r.log)
 			}
 		})
+	}
+}
+
+// A Send answered transcript_unread that Claude Code dropped unrun at the cancel of a stop with no
+// outcome yet waits for that outcome: its withdrawal is recorded provisional, with no refusal, so
+// its client gets no refused line. The stop then has no result by its bound and does not take, so
+// the Send is not withdrawn: a released record follows, no refusal is recorded, and its exact frame
+// goes back to the queue to be handed over again. A head that withdraws it at the drop records its
+// withdrawal and refusal at once, whatever the stop's outcome.
+func TestAStopsCancelDropOfASendAnsweredTranscriptUnreadWaitsForTheStopsOutcome(t *testing.T) {
+	b := lateOwedBridge(t)
+	a := JournalAttempt{ID: "send", UUID: dispatchUUID}
+	p := &turnStop{requests: []stopRequest{{id: "stop", turn: "turn"}}}
+	b.handed[dispatchUUID].stop, b.handed[dispatchUUID].cancel = p, "cancel-1"
+	b.cancelling = map[string]cancelRequest{"cancel-1": {p: p, uuid: dispatchUUID}}
+	b.frameLifecycle(dispatchUUID, "cancelled")
+	settleJournal(t, b)
+	refused := func() bool {
+		return slices.ContainsFunc(b.journal.Records(), func(r JournalRecord) bool { return r.Kind == JournalRefused && r.UUID == dispatchUUID })
+	}
+	records := b.journal.Records()
+	if last := records[len(records)-1]; last.Kind != JournalWithdrawn || !last.Provisional || refused() {
+		t.Fatalf("before the stop's outcome the journal ends with %+v, want the Send's provisional withdrawal and no refusal", records)
+	}
+	b.releaseStop(p)
+	settleJournal(t, b)
+	records = b.journal.Records()
+	if last := records[len(records)-1]; last.Kind != JournalReleased || last.Message != "dispatch-send" || refused() {
+		t.Fatalf("after a stop that did not take the journal ends with %+v, want the Send's release and no refusal", records)
+	}
+	line := b.attempts[a].handover.Line
+	if !slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid == dispatchUUID && string(d.line) == string(line) }) {
+		t.Fatalf("the Send's frame did not go back to the queue: %+v", b.queue)
 	}
 }
 
