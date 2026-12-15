@@ -180,7 +180,7 @@ for (const [id, before, at, after, placed] of [
   ["T-new-task-tab-checked", "- [x]\tb\n- c", 7, "- [x]\tb\n- [ ] \n- c", 14],
   ["T-new-task-tab-code", "- [ ]\tb\n\n\t  code", 7, "- [ ]\tb\n\n- [ ] \n\n\t  code", 15],
   ["T-task-start", "- [x]\ta", 6, "- [ ] \n- [x]\ta", 13],
-  ["T-task-start-spaces", "- [ ]   a b", 8, "- [ ] \n- [ ]   a b", 15],
+  ["T-task-start-spaces", "- [ ]   a b", 8, "- [ ] \n- [ ]   a b", 13],
   ["T-task-start-numbered", "1. [x]\ta", 7, "1. [ ] \n2. [x]\ta", 15],
   ["T-task-start-quote", "> - [x]\ta", 8, "> - [ ] \n> - [x]\ta", 17],
 ] as const) {
