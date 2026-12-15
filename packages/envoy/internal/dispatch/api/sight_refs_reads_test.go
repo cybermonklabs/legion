@@ -410,3 +410,54 @@ func TestABacklinkCountCountsNoEdgeFromANodeTheViewerDoesNotSee(t *testing.T) {
 		t.Errorf("with HIDDEN public %s is counted %v, want the control's %v", sightOutsider, got, control)
 	}
 }
+
+// TestAWriterOfASeenNodeThatIsAHiddenSessionAnswersBlank drives the writers the reads of the
+// reference graph answer. HIDDEN's session writes a comment on SEEN's issue and invokes a lens on
+// that issue, each a node of SEEN every viewer reads. sightRestricted and sightOutsider, who do not
+// see that session, read the comment through both references reads and both reference-targets
+// reads, and the lens through both lens reads, and no answer names the session: the comment's
+// made_by and changed_by, the target's author and the lens's author answer blank, and each row
+// stays. sightControl reads the session as each writer.
+func TestAWriterOfASeenNodeThatIsAHiddenSessionAnswersBlank(t *testing.T) {
+	t.Parallel()
+	var comment, lens string
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
+		session := map[string]any{"kind": "session", "id": f.hiddenSession}
+		written := bearerRequest(t, f.rig.handler, http.MethodPost, "/api/v1/issues/"+f.seen.issue+"/comments",
+			map[string]any{"body": "A remark on SEEN by another project's session.", "actor": session})
+		if written.Code != http.StatusCreated {
+			t.Fatalf("comment on SEEN's issue as HIDDEN's session: %d %s", written.Code, written.Body.String())
+		}
+		comment = decodeBody[model.Comment](t, written).ID
+		invoked := bearerRequest(t, f.rig.handler, http.MethodPost, "/api/v1/issues/"+f.seen.issue+"/lenses", map[string]any{
+			"on": "dispatch://" + f.seen.issue, "kind": "trade-off", "verdict": "SEEN's trade-off holds.",
+			"findings": []string{"SEEN's trade-off holds."}, "actor": session,
+		})
+		if invoked.Code != http.StatusCreated {
+			t.Fatalf("invoke a lens on SEEN's issue as HIDDEN's session: %d %s", invoked.Code, invoked.Body.String())
+		}
+		lens = decodeBody[lensInvoked](t, invoked).Address
+	})
+	ref, on := "dispatch://"+f.seen.issue+"/comment/"+comment, "dispatch://"+f.seen.issue
+	reads := []struct{ path, row string }{
+		{"/api/v1/references?" + url.Values{"from": {ref}}.Encode(), comment},
+		{"/api/v2/references?" + url.Values{"from": {ref}}.Encode(), comment},
+		{"/api/v1/reference-targets?" + url.Values{"ref": {ref}}.Encode(), comment},
+		{"/api/v2/reference-targets?" + url.Values{"ref": {ref}}.Encode(), comment},
+		{"/api/v1/lenses?" + url.Values{"on": {on}}.Encode(), lens},
+		{"/api/v2/lenses?" + url.Values{"on": {on}}.Encode(), lens},
+	}
+	for _, login := range []string{sightControl, sightRestricted, sightOutsider} {
+		for _, read := range reads {
+			response := dispatchRequest(t, f.rig.handler, http.MethodGet, read.path, nil, login)
+			body := response.Body.String()
+			if response.Code != http.StatusOK || !strings.Contains(body, read.row) {
+				t.Errorf("%s: GET %s: %d %s, want 200 holding %s", login, read.path, response.Code, body, read.row)
+				continue
+			}
+			if names, want := strings.Contains(body, f.hiddenSession), login == sightControl; names != want {
+				t.Errorf("%s: GET %s names HIDDEN's session as a writer: %t, want %t: %s", login, read.path, names, want, body)
+			}
+		}
+	}
+}
