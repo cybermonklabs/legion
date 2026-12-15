@@ -232,12 +232,13 @@ type EnabledSource struct {
 // another branch made, a recorded failure, the Settings save that clears it), leaves
 // push_synced_at behind it and so ends the cover too.
 //
-// A cover stands only while the delivery intake has handled a GitHub event less than one
-// SyncInterval ago (delivery_settings.last_event_at, which delivery.RecordEventAt stamps after each
-// event the intake handles): the sign that GitHub's deliveries reach the listener, the stream and
-// the intake now, so that a later push of the branch would have ended the cover. With no such
-// event, as while GitHub cannot reach the listener, while no intake delivers, during a quiet spell
-// or where no delivery settings are saved, the pass imports every source.
+// A cover stands only while the delivery intake has handled a GitHub pull request or workflow run
+// event less than one SyncInterval ago (delivery_settings.last_event_at, which
+// delivery.RecordEventAt stamps after each such event; a push, which is no delivery fact, stamps
+// nothing): the sign that GitHub's deliveries reach the listener, the stream and the intake now, so
+// that a later push of the branch would have ended the cover. With no such event, as while GitHub
+// cannot reach the listener, while no intake delivers, during a quiet spell or where no delivery
+// settings are saved, the pass imports every source.
 //
 // It measures both ages on the database's clock (now()), on which touch, project and
 // delivery.RecordEventAt stamp push_synced_at and last_event_at, and never on this process's clock:
