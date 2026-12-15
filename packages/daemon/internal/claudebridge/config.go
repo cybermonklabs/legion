@@ -210,6 +210,10 @@ type Config struct {
 	// rewriteEvery, where set, is the journal's rewriteEvery (JournalOptions), so a test can
 	// have the journal rewrite itself between two of its records.
 	rewriteEvery int
+	// syncTranscript, where set, fsyncs a file or a directory of the native transcript in place
+	// of File.Sync, so a test can keep what a power loss would keep, or fail the sync
+	// (transcriptSyncs).
+	syncTranscript func(*os.File) error
 }
 
 // Clock hands out the bridge's stop timers: After answers a channel that receives once d has
