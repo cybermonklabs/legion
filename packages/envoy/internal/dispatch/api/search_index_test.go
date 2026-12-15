@@ -205,9 +205,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 			}
 		}
 	})
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
-		t.Fatal(err)
-	}
+	drainThenAnalyze(t, ctx, database, "analyze")
 	var fixture string
 	if err := database.Pool.QueryRow(ctx, `select jsonb_build_object(
 	  'settings', (select jsonb_object_agg(name, setting) from pg_settings where name in
@@ -1414,13 +1412,17 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // that writes an operator: for documentSearchWord the conditions are empty, and the plan with
 // values folds the test away. Every meaning search runs its plan with values (searchMeaningScan
 // sets force_custom_plan), so each meaning statement this test reads (meaningEvery, meaningScoped
-// and meaningJoined) is also planned with its values for a query of each operator
-// (searchOperatorQueries), and so is its BM25 read, under the checks of each read's index
-// (requireKeyed, requireSearchItemsReadThroughTheCount, requireBM25ReadThroughItsIndexes).
+// and meaningJoined) is also planned with its values bound, as a custom plan, for a query of each
+// operator (searchOperatorQueries), and so is its BM25 read. These plans are read under
+// searchPlanSettings, as the test's other plans are, not under searchMeaningScan's settings, and
+// held to the checks of each read's index (requireKeyed, requireSearchItemsReadThroughTheCount,
+// requireBM25ReadThroughItsIndexes).
 // meaningScoped and meaningJoined search one project and bind the same BM25 read and answer for a
 // query, so a set's read for a project and query is checked and run once. Their control is set
-// 0's meaningEvery for the quoted phrase, with the test planted on an expression no index holds
-// (searchMeaningConditionTest): the check must find search_items read without its key.
+// 0's meaningEvery for each of searchOperatorQueries, with the test planted on an expression no
+// index holds (searchMeaningConditionTest): for each query the check must find search_items read
+// without its key, so a query that stops writing its operator fails here rather than passing as a
+// plain word does.
 func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
@@ -1501,13 +1503,15 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			t.Fatalf("set 0's meaningEvery holds %d tests of a meaning candidate against the query's conditions, want 1 for the control to plant", planted)
 		}
 		control := searchMeaningConditionTest.ReplaceAllString(text, `s.kind || '/' || s.id = k.kind || '/' || k.id${1}and to_tsvector('english', s.text) @@ ${2}::tsquery`)
-		parameters := searchParameters{text: searchOperatorQueries[0], limit: searchDefaultLimit, viewer: everyProjectViewer}
-		plan := searchStatementPlanWithValues(t, connection, control, presentSearchArguments(t, ctx, fixture.database, parameters,
-			searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())))
-		explaintest.RequireControlFails(t, fmt.Sprintf("set 0 meaningEvery for %s with its condition test planted unindexed, with values plan", parameters.text),
-			"the control", "a condition test read by its key from one that reads search_items whole", plan, func(tb testing.TB) {
-				requireSearchItemsReadThroughTheCount(tb, "the control", plan)
-			})
+		for _, query := range searchOperatorQueries {
+			parameters := searchParameters{text: query, limit: searchDefaultLimit, viewer: everyProjectViewer}
+			plan := searchStatementPlanWithValues(t, connection, control, presentSearchArguments(t, ctx, fixture.database, parameters,
+				searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())))
+			explaintest.RequireControlFails(t, fmt.Sprintf("set 0 meaningEvery for %s with its condition test planted unindexed, with values plan", query),
+				"the control", "a condition test read by its key from one that reads search_items whole", plan, func(tb testing.TB) {
+					requireSearchItemsReadThroughTheCount(tb, "the control", plan)
+				})
+		}
 	}
 	for set := range searchKinds(len(searchStatementsByKinds)) {
 		// The kinds whose meaning arm the set's statements hold: each the set ranks but the ones
