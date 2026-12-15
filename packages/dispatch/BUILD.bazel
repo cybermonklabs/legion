@@ -637,6 +637,46 @@ step_test(
     ]
 ]
 
+# Job test-x86_64: the multiprocess-witness rows, which main's dispatch-browser workflow ran as its
+# own job (the full lane), against the harness's Postgres in Docker: the two-process witness file's
+# rows outside witness mode (e2e/concurrent-witness.multiprocess.e2e.ts), with both processes
+# serving this tree's web app (:web_dist, which _BUILT exports). e2e/playwright.config.ts runs that
+# file only in a run that names it (DISPATCH_E2E_TWO_PROCESS_WITNESS=1) or in witness mode, so
+# :e2e_multiprocess leaves it out. "eternal", not "long": the rows take about 48 s each, so their
+# run can pass Bazel's 900 s. merge-group-placement keeps it off pull requests, as main held the
+# job back from them.
+step_test(
+    name = "e2e_multiprocess_witness",
+    timeout = "eternal",
+    command = [_RUN_IDENTITY] + _BUILT + [
+        "bash",
+        "-c",
+        "DISPATCH_E2E_TWO_PROCESS_WITNESS=1 " +
+        "bun run e2e:multiprocess:run -- concurrent-witness.multiprocess",
+    ],
+    data = _BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        ":e2e_data",
+    ],
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "DISPATCH_E2E_PG_IMAGE",
+        "GITHUB_WORKSPACE",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "RUNNER_TEMP",
+    ],
+    tags = [
+        "exclusive",
+        "leg-prepare:dispatch-host",
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
 # The embedder job (the full and pull-request lanes): "Browser-test the bar's two tiers against a
 # counting embedder", against the harness's Postgres in Docker.
 step_test(

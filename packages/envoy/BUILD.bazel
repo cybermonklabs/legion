@@ -1432,16 +1432,13 @@ filegroup(
 # inside this module alone, so the go_srcs live here.
 
 # natsd, fixturebuckets and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts,
-# which the session-stall suites and role takeover smoke start, the commands
-# packages/daemon/internal/daemon's daemon_test builds through testbuild.EnvoyBinary besides
-# cmd/dispatch, and the three scripts/e2e-local.sh builds in the local acceptance test
-# (//packages/envoy/scripts:e2e_local).
+# which the session-stall suites and role takeover smoke start, and the three scripts/e2e-local.sh
+# builds in the local acceptance test (//packages/envoy/scripts:e2e_local).
 # keep
 go_srcs(
     name = "envoy_stack_go_srcs",
     visibility = [
         "//packages/claude-envoy:__pkg__",
-        "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy-client:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//packages/pi-envoy:__pkg__",
@@ -1516,45 +1513,30 @@ go_srcs(
     ],
 )
 
-# The listener alone (the tests of infra/gcp, infra/host/heldportwrapper and
-# packages/daemon/internal/testenvoy, which build it with the host go).
+# The listener alone, for the tests of infra/gcp and infra/host/heldportwrapper,
+# which build it with the host go.
 # keep
 go_srcs(
     name = "listener_go_srcs",
     visibility = [
-        "//packages/daemon/internal/testenvoy:__pkg__",
         "//packages/envoy/infra/gcp:__pkg__",
         "//packages/envoy/infra/host/heldportwrapper:__pkg__",
     ],
     deps = ["//packages/envoy/cmd/listener"],
 )
 
-# The Dispatch server and the listener (packages/daemon/internal/intake and
-# packages/envoy/infra/core, which build both with the host go).
+# The Dispatch server and the listener, for packages/envoy/infra/core,
+# which builds both with the host go.
 # keep
 go_srcs(
     name = "dispatch_listener_go_srcs",
     visibility = [
-        "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/infra/core:__pkg__",
     ],
     deps = [
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
     ],
-)
-
-# The fixture provisioning command, which packages/daemon/internal/intake and
-# packages/daemon/internal/testenvoy build with the host go (testbuild.ProvisionFixtureBuckets).
-# The other tests that start a listener provision their server in process (bustest).
-# keep
-go_srcs(
-    name = "fixturebuckets_go_srcs",
-    visibility = [
-        "//packages/daemon/internal/intake:__pkg__",
-        "//packages/daemon/internal/testenvoy:__pkg__",
-    ],
-    deps = ["//packages/envoy/internal/testnats/cmd/fixturebuckets"],
 )
 
 # What packages/pi-legion's skill-scenario scripts build: rig.sh's listener, fixturebuckets,
@@ -1609,8 +1591,10 @@ go_srcs(
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
+        "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
         "//packages/envoy/cmd/dev-proxy-stands",
         "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain",
         "//packages/envoy/cmd/dispatch-grant",
         "//packages/envoy/cmd/dispatch-modules",
         "//packages/envoy/cmd/dispatch-readme-guard",
@@ -1621,6 +1605,7 @@ go_srcs(
         "//packages/envoy/cmd/listener:listener_test_alone",
         "//packages/envoy/cmd/listener:listener_test_default",
         "//packages/envoy/cmd/listener:listener_test_held_windows",
+        "//packages/envoy/cmd/listener:listener_test_plain",
         "//packages/envoy/cmd/listener:listener_test_prompt",
         "//packages/envoy/cmd/listener:listener_test_short_budget",
         "//packages/envoy/cmd/listener:listener_test_short_grant",
@@ -1912,8 +1897,10 @@ go_srcs(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/cmd/calloutd",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
         "//packages/envoy/internal/testnats/cmd/loopbackhost",
         "//packages/envoy/internal/testnats/cmd/natsd",
+        "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
         "//packages/envoy/internal/testnats/cmd/refillrig",
         "//packages/envoy/internal/testnats/hooktest",
         "//packages/envoy/internal/testpg",

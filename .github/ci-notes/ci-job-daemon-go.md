@@ -112,8 +112,10 @@ the job's Postgres service, its images and its command, and the merge group's pr
   on its `command:` line (.github/scripts/postgres-service-settings.sh).
 - **The rest is test slots.** The tests' own times sum to 2,189 s over a 612 s package, a mean
   3.58 of the four slots `TestMain`'s `-parallel 4` gives, and the 65 tests that run alone sum
-  69 s. More slots on the one runner did not help: at `-parallel 8` the package took 628.3 s
-  (job 138480582657). So the lever is more runners, and the package is too long for one.
+  69 s.
+  At `-parallel 8` that whole package took 628.3 s (job 138480582657), so more slots did not help it then.
+  Split as it is now, the slots help the target whose tests mostly wait on processes and clocks: `daemon_test` took 913.1 s at 8 against 1183.9 s at 4 (runs 49454919820 and 49450357891), while the two group targets, heavier on the database, slowed (602.5 to 799.5 s, 294.9 to 420.7 s).
+  So `daemon_test` runs at 8 and the groups at 4, and the lever for the rest is more runners.
 
 Three groups, not two: splitting internal/daemon's 1,530 tests by name, as the same scratch run
 measured them, two halves took 392.4 and 450.6 s (jobs 139190707040, 139190707062) and three

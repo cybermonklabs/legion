@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -339,13 +340,14 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 
 // startUnderWay posts ev, a request that can start a claim that runs nothing — the operator's
 // resume and deliver (startedStatus), the controller's resume_agent (agentEventAction), a fresh
-// session's resume (freshSession), and the machine's own retry of a failed or retired claim
-// (machineRetry) — and reports once that start is under way rather than once it has ended
-// (dispatch://INFRA-5649 R4). A request that starts nothing, such as a deliver to a running
-// claim, writes no launch and reports what the machine answered. A start under Kubernetes waits minutes
-// on a pod, and a route that waited for all of it held its caller past the caller's own timeout:
-// the controller's fresh_session timed out 45 times of 138 calls on 2026-11-12, after 142 to 356 s
-// (dispatch://INFRA-3439, folded into dispatch://INFRA-5649).
+// session's resume (freshSession), the machine's own retry of a failed or retired claim
+// (machineRetry), and an architect's assignment's retry of a reviewer that failed on its assigned
+// pull request's moved head (retryFailedReviewer) — and reports once that start is under way rather
+// than once it has ended (dispatch://INFRA-5649 R4). A request that starts nothing, such as a
+// deliver to a running claim, writes no launch and reports what the machine answered. A start under
+// Kubernetes waits minutes on a pod, and a route that waited for all of it held its caller past the
+// caller's own timeout: the controller's fresh_session timed out 45 times of 138 calls on
+// 2026-11-12, after 142 to 356 s (dispatch://INFRA-3439, folded into dispatch://INFRA-5649).
 //
 // underWay is whether this decision wrote the claim launching and the store took that write
 // (supervise.Machine.HandleStart), with no error answered before the route answers: the
@@ -658,6 +660,10 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("closed %s's claims, but durable resource cleanup is pending: %v. Retry legion claims close after the reported cleanup error is resolved", c.Tree, err))
 			return
 		}
+		// The confirmation commits outside any fact, so no fact owes the admission pass a workflow
+		// root waiting for this tree needs (record.PassedTreeCleanup): the handlers are told, and
+		// admission owes it.
+		intake.TellCleanupConfirmed(s.handlers...)
 	}
 	s.operatorDone(r, token)
 	s.writeUnparsedAnswer(w, r, http.StatusOK, s.operatorAnswer(ctx, root.Claim()))

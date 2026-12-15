@@ -762,7 +762,8 @@ func appendProjectChange(ctx context.Context, tx pgx.Tx, ev *events.Broker, key,
 }
 
 // projectChangeEvent is the project.access_changed of one write of project key's access: the
-// project and the change alone (model.ProjectAccessEventPayload).
+// project and the change alone (model.ProjectAccessEventPayload), to which the broker adds the
+// project's delivery-rank revision as it stores the event.
 func projectChangeEvent(key, change string, by model.Actor) model.Event {
 	return model.Event{
 		ProjectKey: &key, Type: "project.access_changed", Actor: by.Recorded(),
