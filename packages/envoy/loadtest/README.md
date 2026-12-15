@@ -1311,7 +1311,7 @@ resource:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen stub-embed -key-file <path> \
-  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0] \
+  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0] [-throttle-control] \
   [-query-vectors <file>]
 ```
 
@@ -1330,7 +1330,11 @@ points `SSL_CERT_FILE` at that file and Dispatch trusts the stub with no other c
 production deployment — and background work gets two thirds of it. The stub answers as fast as it
 can hash, which is faster than that pace, so a seed waits on Dispatch's queue and not on this
 server. `-throttle-every n` answers 429 to every nth batch, which is the one way to exercise the
-queue's throttle path without a real quota.
+queue's throttle path without a real quota. `-throttle-control` also serves `POST /throttle` on the
+same listener (the api-key required, body `{"sha256": "<hex>"}`), which arms a 429 for the next
+batch carrying one text of that SHA-256, once; armed by nothing, the stub answers every batch as
+without it. The transaction recipe's diagnostic starts its stub with it, and its retry drives arm
+it for their own target's text alone.
 
 `-query-vectors <file>` is the one exception to a text's hashed vector. The file is one JSON object
 whose every member is a query text and the vector to answer for it, of 1,536 numbers, not all
@@ -5504,6 +5508,18 @@ its inputs but the lock-wait phase's, its resources with the CPU model, and its 
 settings) or, where `--compared-json` is an expected environment, with that (`--match-manifest`,
 below), and its cold phase and load span are the counted head's.
 
+`drive --lock-waits none --diagnostic --meaning-only` is the meaning cases' smoke stage, counted
+for no check. It runs the drive's setup and first boot as a diagnostic does (the project-key fill's
+drive, the fills, the preflight and the write capture), then runs no window: no cold phase, load,
+sampler or lock-wait phase. The server boots again as the measured boot does (`logs/measured.log`),
+the meaning vector cases and their writer drives run against it alone under their bound
+(`meaning-cases.json`, `post-window-bounds.json`), and the server, the capture and the stub stop.
+`run.json` records the boots and the cases' span (`meaning_only: true`), and
+`short-transactions.ts meaning-summary` writes `meaning-summary.json`, whose verdict passes only
+where every meaning case ran and passed; the drive exits 0 only on that pass. It takes no
+`--witness-sites`, `--site-times` or `--main-server-binary`, and neither `cold-case` nor a drive
+without `--diagnostic` takes it. The launcher's `meaning-smoke` mode runs it on the smoke fixture.
+
 The small cases (`short-transactions.ts small-cases`, `window-row` and `search-exclusion`) are each
 a drive of its own on the measured server after the measured window: an explicit invocation,
 the fixture state it starts from, a reach witness and a verdict. A case's witness is its
@@ -5588,21 +5604,29 @@ diagnostic's own copy under the post-window load, after `small-cases`, and count
 but the summary's. Each drives the server's own operation (its fill, its embedding commit, its
 owner repair, its partition attach, its request writers), which the case stages and lets run,
 and judges each transaction the database ran for it from a statement log opened for the case
-(every statement under the witness prefix `%m %p %c %v %x`, with its duration, auto_explain's
-plan at 0 ms and each backend's disconnection), keyed by backend, session and virtual
-transaction: its start, its outcome, its rows and its pages. A committed transaction with an xid
-ends at its commit timestamp (`pg_xact_commit_timestamp`, read after the case: the diagnostic's
-PostgreSQL starts with `postgres-start --commit-timestamps on`, and `drive --diagnostic` refuses a
-server without it); any other transaction's end is only bounded by the next line its backend
-logged. A bound is judged twice for every attempt: its length, and its upper estimate, every page
-its plans read or hit, shared or local, charged as one cold read at the storage floor
-(`--min-ms-per-block`, 0.687 ms). The pages are each top plan's (which hold its nested
-statements'), each nested plan no top node holds (an AFTER trigger's, its function read from
-`pg_trigger`, and a DO block's), and one full scan of each relation a utility statement names
-and of its indexes (an attach also scans its parent's default partition). One past the bound by
-its estimate, its proven end or its own lines fails; one bounded only past it, one with no end,
-no buffer count or a utility statement the recipe cannot size leaves the case unproven. A
-refusal is exempt only where its bounded end came within the bound. A refusal's lock wait ends at
+(every statement under the witness prefix `%m %p %c %v %x`, with its duration, every parse and bind
+with its own (`log_min_duration_statement` 0), auto_explain's plan at 0 ms and each backend's
+disconnection), keyed by backend, session and virtual transaction: its start, its two ends, its
+outcome, its rows and its pages. Its start is its first message's: a parse's or a bind's
+completion line less the duration it logs, or an execute's or a simple query's own line; a
+transaction whose first message has no line (an execute whose bind logged none, a COMMIT with no
+BEGIN) has no proven start and leaves its case unproven. Its upper end is the next line its
+backend logged, another transaction's or its disconnection; its lower end is the later of its own
+last line and its commit timestamp (`pg_xact_commit_timestamp`, read after the case: the
+diagnostic's PostgreSQL starts with `postgres-start --commit-timestamps on`, and `drive
+--diagnostic` refuses a server without it), since PostgreSQL stamps a commit before its WAL flush
+and its lock release. A bound is judged twice for every attempt: its length, and its upper
+estimate, every page its plans read or hit, shared or local, charged as one cold read at the
+storage floor (`--min-ms-per-block`, 0.687 ms). The pages are each top plan's (which hold its
+nested statements'), each nested plan no top node holds (an AFTER trigger's, its function read
+from `pg_trigger`, and a DO block's), and one full scan of each relation a utility statement names
+and of its indexes (an attach also scans its parent's default partition). auto_explain reports no
+planning buffers, so planning's reads are not in the estimate: the elapsed length, measured from
+the first message under the case's recorded cold reset, carries them. One whose lower end or
+estimate is at or past the bound fails; one passes only where its upper end came within the bound
+from a proven start; one whose upper end came later, with no end, no buffer count or a utility
+statement the recipe cannot size leaves the case unproven. A refusal is exempt only where its
+upper end came within the bound from a proven start. A refusal's lock wait ends at
 its error line, which the try drives and B4 time it by. Before a measured operation the case
 makes the cache cold: it evicts every shared buffer (`pg_buffercache_evict_all`), drops the
 database's files from the page cache in PostgreSQL's own container (`postgres-act page-cache
@@ -5613,8 +5637,9 @@ of, past 5 s, what the fill's batch tries (an owner's key, the fill's row, an un
 before the server's fill resumes at a source row whose batch's copies the case removed (for the
 fill's row, the fill's duty lease holds the server's pass until the holder stands); a waiting
 sighting fails unless its own transaction refused
-within 1 s (the 1 ms backstop), the batch in the hold must refuse within 1 s, and a later batch
-must insert copies within 180 s of the release. `meaning-fill-batch` (B1) resumes the server's
+within 1 s (the 1 ms backstop), the batch in the hold must refuse within 1 s, and the held row's
+own copy must be written with its vector, model and owner within 200 s of the release (the
+fill's cursor passing it is recorded and proves nothing). `meaning-fill-batch` (B1) resumes the server's
 fill on each kind from its start, after removing the copies of its first 22 batches at the
 server's batch size (`DISPATCH_MEANING_FILL_BATCH`, else the server's 200, in the record) and a
 cold reset, and pauses it after 20 cursor advances, the kind's end or 240 s, within 1,200 s; each
@@ -5636,21 +5661,49 @@ project), or after 120 s. Each waiting backend is told by its own transaction: a
 the row-try bound) that ended within its 2 s bound, or a refusal within 1 s, waits outside; any
 other transaction waited inside itself and fails it, as does a probe try its own lines prove past
 its bound (one bounded only past it is unproven); the issue's copy must be written
-within 180 s of the release. Its control is main's commit run by the case under the same hold,
+within 200 s of the release. Its control is main's commit run by the case under the same hold,
 which waits there; a control that does not wait proves nothing. `meaning-attach-move` (B3) gives
 the attach key back after a cold reset and judges the server's own attach of that project's
-partition, bound 5 s (2.5 s inside a failover window). `meaning-liveness` (B5) is the liveness
-record of every converted writer, from the staged drives and B5's span together: the lock-wait
-phase's turned-try sites (`--lock-waits lock-waits.json`: a refusal of the site's own owner, then
-its completion), the try drives', B3's and B4's refusals with each drive's own proof of the work,
-and, after every hold is released, each owner refused in 240 s of the serving logs, followed to
-its own debt written as of its refusal (an owed issue no longer owed and embedded after it, the
-owner's rows settled and copied with their vector and model, its repairs queued by then gone,
-its partition attached, its count no longer drifting). Each owner keeps its history: every
-refusal, and every write after one. Each owed period must end in its debt written within 180 s
-of its first refusal: one written later, or not at all, fails it, as does a project whose
-partition never attached. A writer never seen refused and then written in time leaves it
-unproven; a refusal naming no owner is counted by site, never followed.
+partition, bound 5 s (2.5 s inside a failover window). Then the writer drives stage each queue and
+coverage writer on an owner of its own, each holder armed before its writer's pass: the claim (a
+due row with a blank text and a vector, its owner's key held), the owed write (an issue owed a
+text its row does not hold: the queue's owed claim clears an owed text the row already holds,
+`embedqueue/queue.go:1017-1021`, so the stage settles the row at another hash first), coverage
+(one row's vector given another identity, its owner's key held across one natural recheck, then
+the next recheck awaited, no restart), the renewal (a claimed batch held 150 s in a token-budget
+wait, its row held FOR SHARE through one renewal and released before the next), the retry and the
+owed retry (the claimed call refused by the stub's throttle control, armed for the target's own
+text alone, `loadtest/stubembed.go -throttle-control`, its row held FOR SHARE or its owner's key
+held through the refused retry, and the throttle armed again for its next call), and the
+project-key fill, staged by `key-fill-drive` before a head diagnostic's first boot (one row
+unlabelled, the fill's cursor before it, its owner's key held until the boot's fill is refused).
+A drive that stages nothing names why (no claim, no refusal, no debt captured, no token budget or
+stub control given, no record of the first boot's drive), and its writer stays unproven with that
+reason, never late. `meaning-liveness` (B5) is the liveness record of every converted writer, from
+the staged drives and B5's span together: the lock-wait phase's turned-try sites (`--lock-waits
+lock-waits.json`: a refusal of the site's own owner, then its completion), the try drives', B3's,
+B4's and the writer drives' refusals with each drive's own proof for its own owner alone, and,
+after every hold is released, each refusal logged within 780 s (the longest writer's bound) of the
+serving logs; intake closes there for every owner, known ones too, and that fixed set is followed
+to its end. Each owed period's debt is captured at its first refusal as its own writer's token
+(`debtTokenRead`) and judged by that writer's own transition (`debtWrittenRead`): commit and claim,
+each captured row settled at its generation (pending_since) or a later one, the claim's with no
+vector; retry, its attempt count and due time advanced at the same content hash; renew, its due
+time advanced while it still owes that hash; owed, its owed generation (owed_at) gone, an
+unchanged text's clear included; owed-retry, that generation gone and retry state written for it;
+coverage, the other identity's vector gone; window-write, `windows_owed_at` cleared or set again;
+project-key-fill, each row labelled with the project it resolves to; fill, each row copied; repair,
+its repairs gone; attach, its partition attached; task-progress, its count no longer drifting. Each
+must come within its writer's own bound (`WRITER_BOUNDS`, in the record: its scheduling interval's
+longest jittered wait and one pass, from the server's code with file:line: the claim 10 s,
+project-key-fill 6 s, window-write 35 s, task-progress 64 s, the fill 69.5 s, repair and attach
+70 and 65 s, renew 65 s, commit, owed, owed-retry and retry 200 s, coverage 780 s, whose 120 s pass
+is an assumption the record names, no pass having been timed: a longer one makes its period late).
+One written later, or not at all, fails it, as does a project whose partition never attached; a
+period whose debt no read captured is listed and not judged. Apart from the transitions, each
+written owner of an embedding writer must have its embedding come all the way through
+(`completionProbe`), or the case is unproven. A writer never seen refused and then written in time
+leaves it unproven; a refusal naming no owner is counted by site, never followed.
 The record lists apart, as A2 does, each `CREATE` or
 `DROP INDEX CONCURRENTLY` of a meaning vector partition the server ran from B1 on and each graph
 that stood at the end and not at B1's start (`concurrent_index_builds`); none is counted. The
@@ -7992,12 +8045,17 @@ writes `analysis.json` and `analysis.md`:
   owner repairs queued (`meaning_vectors_owner_repairs`), the projects with no meaning vector
   partition and the issues whose task count drifts (`docs.TaskProgressDrift`), each with its count
   and, where its rows carry when they began to wait, its oldest row's age, each null where its
-  table is absent, as at the base. Its first read also names the rows each backlog owes, the
-  oldest 5,000 at most (`cohorts`), and each later read which of them still owe. At each read it
-  takes every refusal line the serving processes logged into each refused row or owner's history
-  and probes each one whose latest event is a refusal for its own debt written as of that refusal
-  (as B5 reads it), so each transition is timed inside the window and a later refusal leaves an
-  earlier write standing (`refusal-backlog.json`, schema v3). The
+  table is absent, as at the base. Its first read also names, as part of the same sample, every
+  row each backlog owes with its debt's generation (`cohorts`: a pending embedding's
+  pending_since, an owed issue's owed_at, a drifting count's tasks_version; a repair is its own
+  id), and each later sample reads, in chunks of 5,000 keys by `= any($2)`, which of them still owe
+  that generation, each sample keeping its cohort reads' own interval; a row that drained and came
+  back owes a new generation, which is fresh debt. A first cohort past 100,000 rows is kept by its
+  count alone and leaves the backlog unproven. At each read it takes every refusal line the
+  serving processes logged into each refused row or owner's history and follows each one's debt
+  as B5 does: captured at its period's first refusal and read for its own writer's transition, so
+  each transition is timed inside the window and a later refusal leaves an earlier write standing
+  (`refusal-backlog.json`, schema v4). The
   analysis's `refusal_backlog` section, which the diagnostic summary keeps whole, gives the
   refusals in the window by site (commit, claim, coverage, owed, owed-retry, window-write,
   project-key-fill, retry, renew, fill, repair, attach, task-progress), with the writes again on
@@ -8006,10 +8064,12 @@ writes `analysis.json` and `analysis.md`:
   its cohort; and each row or owner refused in the window with its refusals there, when its debt
   was written after the latest of them and how long it stayed owed. The head fails where the
   record is missing, a backlog was not read at both ends of the window, one grew from the
-  window's start to its end, its cohort was not named or a row of it still owed at the first read
-  at or after the window's end, or a named owner refused 3 times or more in the window was not
-  found written after its latest refusal there before the window's end, or its probe failed. A
-  refusal naming no owner is listed, never stuck: no read can tell its debt from other progress.
+  window's start to its end, its cohort was not named or a row of it still owed the same
+  generation at the endpoint (the first sample at or after the window's end, judged by what that
+  sample's own cohort reads saw), its cohort was too large to follow (unproven, counted against
+  the head), or a named owner refused 3 times or more in the window, its debt captured, was not
+  found written after its latest refusal there before the window's end, or its read failed. A
+  refusal naming no owner, or one whose owner owed nothing a read captured, is listed, never stuck.
 - **The paths.** Each path is an R1 group, a moved lock wait or a path of the census. The R1
   groups are the coverage recount (its window statement, and at the head the recount of its
   window parts, `search_coverage_window_parts`), the block index's window write, the embedding

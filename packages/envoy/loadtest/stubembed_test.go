@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -186,6 +187,62 @@ func TestStubEmbedThrottlesEveryNthBatch(t *testing.T) {
 		t.Errorf("error %v is not a throttle, so the queue would not back off", err)
 	}
 	t.Logf("every second batch: %v (a throttle: %t)", err, embed.IsThrottled(err))
+}
+
+// armStubThrottle posts digest to the stub's throttle route with key and returns the status.
+func armStubThrottle(t *testing.T, client *http.Client, endpoint, key, digest string) int {
+	t.Helper()
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, endpoint+stubThrottleRoute,
+		strings.NewReader(fmt.Sprintf(`{"sha256":%q}`, digest)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set(stubEmbedKeyHeader, key)
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	return response.StatusCode
+}
+
+// TestStubEmbedThrottlesAnArmedTextOnce: with -throttle-control the stub answers 429 to the one
+// next batch carrying the armed text, whatever other batch came first, and to it once; it refuses
+// an arming with a wrong key or no digest. The control: a stub without the flag answers the route
+// as no route, and throttles the same text nothing.
+func TestStubEmbedThrottlesAnArmedTextOnce(t *testing.T) {
+	const target = "the drive's own row"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(target)))
+	endpoint, client, _ := startStubEmbedWith(t, stubEmbedOptions{key: "stub-key", throttleControl: true})
+	if status := armStubThrottle(t, client, endpoint, "stub-key", digest); status != http.StatusAccepted {
+		t.Fatalf("arming answered %d, want 202", status)
+	}
+	azure := azureClientFor(t, endpoint, "stub-key", client)
+	if _, err := azure.Embed(context.Background(), []string{"another row"}, embed.InputDocument); err != nil {
+		t.Fatalf("a batch without the armed text was refused: %v", err)
+	}
+	_, err := azure.Embed(context.Background(), []string{"another row", target}, embed.InputDocument)
+	if !embed.IsThrottled(err) {
+		t.Fatalf("the batch carrying the armed text answered %v, want a throttle", err)
+	}
+	if _, err := azure.Embed(context.Background(), []string{target}, embed.InputDocument); err != nil {
+		t.Fatalf("the armed text was throttled twice: %v", err)
+	}
+	if status := armStubThrottle(t, client, endpoint, "wrong-key", digest); status != http.StatusUnauthorized {
+		t.Errorf("arming with a wrong key answered %d, want 401", status)
+	}
+	if status := armStubThrottle(t, client, endpoint, "stub-key", "not-a-digest"); status != http.StatusBadRequest {
+		t.Errorf("arming with no digest answered %d, want 400", status)
+	}
+
+	plain, plainClient, _ := startStubEmbed(t, "stub-key", 0)
+	if status := armStubThrottle(t, plainClient, plain, "stub-key", digest); status != http.StatusNotFound {
+		t.Errorf("a stub without -throttle-control answered the route %d, want 404", status)
+	}
+	plainAzure := azureClientFor(t, plain, "stub-key", plainClient)
+	if _, err := plainAzure.Embed(context.Background(), []string{target}, embed.InputDocument); err != nil {
+		t.Errorf("a stub without -throttle-control throttled the text: %v", err)
+	}
 }
 
 // postStubEmbed sends one request the way Dispatch's client does and returns the status and the

@@ -29,7 +29,10 @@ package main
 // two thirds of it (internal/dispatch/embed/azure.go:123). The stub answers as fast as it can
 // hash, which is faster than that pace, so a seed waits on Dispatch's queue rather than on this
 // server; -throttle-every makes it answer 429 on purpose, which is the one way to exercise the
-// queue's throttle path without a real quota.
+// queue's throttle path without a real quota. -throttle-control serves POST /throttle beside the
+// embeddings route, which arms a 429 for the next batch carrying one text of a given SHA-256,
+// once: a caller that throttles one row's call, whatever else reaches the stub, and one that arms
+// nothing changes nothing the stub answers.
 
 import (
 	"crypto/ecdsa"
@@ -40,6 +43,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -55,6 +59,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -68,6 +73,7 @@ import (
 // embeddings.embedding and its HNSW index).
 const (
 	stubEmbedRoute      = "/embeddings"
+	stubThrottleRoute   = "/throttle"
 	stubEmbedAPIVersion = "2024-05-01-preview"
 	stubEmbedKeyHeader  = "api-key"
 	stubEmbedMaxTexts   = 96
@@ -121,13 +127,56 @@ type stubEmbedRefusal struct {
 // stubEmbedder answers the embeddings route. key is the api-key every request must carry;
 // throttleEvery makes every nth batch a 429, and 0 never does; batches counts the batches that
 // decoded, which is what throttleEvery counts; queryVectors is what -query-vectors gave, nil
-// without it.
+// without it. throttleControl serves stubThrottleRoute, and armed holds the SHA-256 digests, in
+// hex, it has armed and no batch has met yet.
 type stubEmbedder struct {
-	key           string
-	throttleEvery int
-	queryVectors  map[string][]float32
-	batches       atomic.Int64
-	lg            *log.Logger
+	key             string
+	throttleEvery   int
+	throttleControl bool
+	queryVectors    map[string][]float32
+	batches         atomic.Int64
+	lg              *log.Logger
+	mu              sync.Mutex
+	armed           map[string]bool
+}
+
+// stubThrottleArm is the body of a request to stubThrottleRoute: the SHA-256 of a text, in hex.
+type stubThrottleArm struct {
+	SHA256 string `json:"sha256"`
+}
+
+// arm records digest, refusing one that is no SHA-256 in lowercase hex.
+func (s *stubEmbedder) arm(r *http.Request) stubEmbedAnswer {
+	var request stubThrottleArm
+	payload, err := io.ReadAll(io.LimitReader(r.Body, 1024))
+	if err != nil || json.Unmarshal(payload, &request) != nil {
+		return stubEmbedRefuse(http.StatusBadRequest, "invalid_request")
+	}
+	if decoded, err := hex.DecodeString(request.SHA256); err != nil || len(decoded) != sha256.Size || strings.ToLower(request.SHA256) != request.SHA256 {
+		return stubEmbedRefuse(http.StatusBadRequest, "invalid_sha256")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.armed == nil {
+		s.armed = map[string]bool{}
+	}
+	s.armed[request.SHA256] = true
+	return stubEmbedAnswer{status: http.StatusAccepted, body: request}
+}
+
+// takeArmed answers whether input carries a text whose digest is armed, and disarms that digest,
+// so each arming throttles one batch.
+func (s *stubEmbedder) takeArmed(input []string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, text := range input {
+		digest := sha256.Sum256([]byte(text))
+		if key := hex.EncodeToString(digest[:]); s.armed[key] {
+			delete(s.armed, key)
+			return true
+		}
+	}
+	return false
 }
 
 // stubEmbedAnswer is one request's outcome: the status and body to write, and the batch the
@@ -176,7 +225,17 @@ func (s *stubEmbedder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // answer is what the stub replies to one request, and what that request carried. It refuses in
 // the order Azure would notice: the route, the method and the api-version first, then the
 // credential, then the batch, so a wrong key never tells the caller anything about its texts.
+// With throttleControl, a POST to stubThrottleRoute carrying the key arms a digest (arm).
 func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
+	if s.throttleControl && strings.HasSuffix(r.URL.Path, stubThrottleRoute) {
+		switch {
+		case r.Method != http.MethodPost:
+			return stubEmbedRefuse(http.StatusMethodNotAllowed, "method_not_allowed")
+		case r.Header.Get(stubEmbedKeyHeader) != s.key:
+			return stubEmbedRefuse(http.StatusUnauthorized, "unauthorized")
+		}
+		return s.arm(r)
+	}
 	switch {
 	case !strings.HasSuffix(r.URL.Path, stubEmbedRoute):
 		return stubEmbedRefuse(http.StatusNotFound, "no_such_route")
@@ -208,7 +267,8 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 		answer.texts, answer.bytes = len(request.Input), bytesIn
 		return answer
 	}
-	if n := s.batches.Add(1); s.throttleEvery > 0 && n%int64(s.throttleEvery) == 0 {
+	n := s.batches.Add(1)
+	if s.takeArmed(request.Input) || (s.throttleEvery > 0 && n%int64(s.throttleEvery) == 0) {
 		return batch(stubEmbedRefuse(http.StatusTooManyRequests, "rate_limit_exceeded"))
 	}
 	switch {
@@ -359,8 +419,10 @@ type stubEmbedOptions struct {
 	key string
 	// hosts are the names and IPs the certificate covers; empty means stubEmbedDefaultHosts.
 	hosts []string
-	// throttleEvery answers 429 to every nth batch; 0 never does.
-	throttleEvery int
+	// throttleEvery answers 429 to every nth batch; 0 never does. throttleControl serves
+	// stubThrottleRoute, which arms a 429 for one batch carrying a text of a given digest.
+	throttleControl bool
+	throttleEvery   int
 	// queryVectors is the vector of each query text -query-vectors names; nil without it.
 	queryVectors map[string][]float32
 	lg           *log.Logger
@@ -403,7 +465,7 @@ func newStubEmbed(opts stubEmbedOptions) (*stubEmbed, error) {
 		}
 	}
 	server := &http.Server{
-		Handler:           &stubEmbedder{key: opts.key, throttleEvery: opts.throttleEvery, queryVectors: opts.queryVectors, lg: opts.lg},
+		Handler:           &stubEmbedder{key: opts.key, throttleEvery: opts.throttleEvery, throttleControl: opts.throttleControl, queryVectors: opts.queryVectors, lg: opts.lg},
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12},
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -452,9 +514,10 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	var hosts stubEmbedHosts
 	fs.Var(&hosts, "host", "a name or IP the certificate covers; repeatable (default localhost, 127.0.0.1, ::1)")
 	throttleEvery := fs.Int("throttle-every", 0, "answer 429 to every nth batch, to exercise the queue's throttle path; 0 never does")
+	throttleControl := fs.Bool("throttle-control", false, "serve POST "+stubThrottleRoute+`, which arms a 429 for the next batch carrying one text whose SHA-256 its body names ({"sha256": hex}), once`)
 	queryVectorsFile := fs.String("query-vectors", "", "a JSON file of query texts and the vector to answer for each when Dispatch embeds it as a query; every other text keeps its hashed vector")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen stub-embed -key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0] [-query-vectors <file>]")
+		fmt.Fprintln(fs.Output(), "usage: loadgen stub-embed -key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0] [-throttle-control] [-query-vectors <file>]")
 		fmt.Fprintln(fs.Output(), "Serves Azure's embeddings route over https with a certificate it generates: point Dispatch's")
 		fmt.Fprintln(fs.Output(), "DISPATCH_AZURE_EMBED_ENDPOINT at it and its SSL_CERT_FILE at -cert-out, so Dispatch trusts it.")
 		fs.PrintDefaults()
@@ -489,7 +552,7 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	if *certOut == "" {
 		*certOut = filepath.Join(loadtestRoot(), "stub-embed.pem")
 	}
-	return stubEmbedOptions{listen: *listen, certOut: *certOut, key: key, hosts: hosts, throttleEvery: *throttleEvery, queryVectors: queryVectors}, nil
+	return stubEmbedOptions{listen: *listen, certOut: *certOut, key: key, hosts: hosts, throttleEvery: *throttleEvery, throttleControl: *throttleControl, queryVectors: queryVectors}, nil
 }
 
 func runStubEmbed(args []string) error {
@@ -502,8 +565,8 @@ func runStubEmbed(args []string) error {
 	if err != nil {
 		return err
 	}
-	opts.lg.Printf("serving https://%s%s?api-version=%s; certificate %s (SSL_CERT_FILE), %d-wide vectors, throttle every %d",
-		stub.addr(), stubEmbedRoute, stubEmbedAPIVersion, opts.certOut, stubEmbedDimension, opts.throttleEvery)
+	opts.lg.Printf("serving https://%s%s?api-version=%s; certificate %s (SSL_CERT_FILE), %d-wide vectors, throttle every %d, throttle control %t",
+		stub.addr(), stubEmbedRoute, stubEmbedAPIVersion, opts.certOut, stubEmbedDimension, opts.throttleEvery, opts.throttleControl)
 	if opts.queryVectors != nil {
 		opts.lg.Printf("answering %d query texts from -query-vectors", len(opts.queryVectors))
 	}

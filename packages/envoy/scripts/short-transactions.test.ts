@@ -32,10 +32,15 @@ import {
   AUX_APPLICATION,
   admitMeasuredServer,
   admitsLaterPass,
+  admittedToB5,
   arrayParamHas,
   attachWaitCase,
   awaitQuietComments,
+  BACKLOG_COHORT_CHUNK,
+  BACKLOG_COHORT_LIMIT,
+  type BacklogCohort,
   type BootCohort,
+  BUDGET_DEBT,
   beginAttempt,
   blockIndexPasses,
   bootServer,
@@ -44,6 +49,7 @@ import {
   boundedShutdownEvidence,
   browserDeleteUpdate,
   browserParagraphUpdate,
+  budgetRate,
   CONCURRENT_INDEX_BUILD,
   COPY_RULE_APPLICATIONS,
   type CommentListBuild,
@@ -51,12 +57,15 @@ import {
   type CommentListRead,
   type ContentionRecord,
   call,
+  caseReasons,
   catalogIndex,
   changedWindowMarkdown,
   chooseKeptList,
   claimCommitCase,
+  claimDriveSpec,
   cohortBackends,
   cohortBoot,
+  cohortChunks,
   commentListFormPair,
   commentListKept,
   commentListReach,
@@ -66,10 +75,14 @@ import {
   commentListSpeedSummary,
   commentListUnwarmed,
   commitWrote,
+  completionProbe,
   confirmCohort,
   contentionVerdict,
+  coverageDriveSpec,
   DECISIONS_STEP_HELD,
   type DrainPoll,
+  debtTokenRead,
+  debtWrittenRead,
   defaultWaitGrade,
   drainRetired,
   drainSettled,
@@ -77,6 +90,7 @@ import {
   endSite,
   estimateMs,
   type FillBatch,
+  FOREIGN_IDENTITY,
   fillBatchCase,
   fillBatchOf,
   fillsSettled,
@@ -87,12 +101,14 @@ import {
   IN_HOLD_EMBEDDED,
   intendedWaiters,
   invocationWitness,
+  KEY_FILL_STAGE,
+  KEY_FILL_TARGET,
   type LivenessHistory,
   type LivenessOwner,
+  LONGEST_WRITER_BOUND_S,
   type LoadSpanRead,
   type LoggedWindow,
   livenessCase,
-  livenessProbe,
   lockWaitBudget,
   lockWaitOwners,
   lockWaitSchedule,
@@ -108,6 +124,7 @@ import {
   markAfterTriggers,
   meaningBoundedCase,
   meaningFillBatch,
+  meaningSummary,
   meaningVectorsVerdict,
   measureCommentList,
   NOWAIT_REWRITE_LINE,
@@ -115,8 +132,14 @@ import {
   type NodePauseInput,
   newLockWaitsFile,
   notApplicableAtBase,
+  OWED_CLAIMED,
+  OWED_STAGE,
+  OWED_TEXT_DIGEST,
+  OWED_TEXT_HASH,
   type OwnerSource,
   observationHealth,
+  owedDriveSpec,
+  owedRetryDriveSpec,
   ownerlessRefusals,
   type ParkedRead,
   PUBLISHER_HOLD_SHARE_STATEMENT,
@@ -136,6 +159,8 @@ import {
   type RefusalBacklogRecord,
   type RefusedOwner,
   type RestartAdmission,
+  ROW_CLAIMED,
+  ROW_TEXT_DIGEST,
   readRollbackRows,
   readWitnessMissing,
   reconcileEvidence,
@@ -144,9 +169,11 @@ import {
   refusalBacklogSection,
   refusedAfterMs,
   relationWaitMs,
+  renewDriveSpec,
   restartAuxServer,
   retireCohort,
   retireIntake,
+  retryDriveSpec,
   rollbackLines,
   rollbackTable,
   rowHoldStatements,
@@ -157,6 +184,8 @@ import {
   type ServerTransaction,
   SITES,
   type SmallCase,
+  SOURCE_COPIED,
+  type StagedProof,
   SWEEP_ELIGIBILITY_MARGIN_S,
   samplerCoverage,
   searchExclusionCase,
@@ -189,6 +218,8 @@ import {
   type WaitSampling,
   type WindowRow,
   type WindowState,
+  WRITER_BOUNDS,
+  type WriterDrive,
   waitProblems,
   watchProtectedRead,
   windowInvocations,
@@ -199,6 +230,8 @@ import {
   withPostWindowStorage,
   withSamplerCoverage,
   writeLockWaits,
+  writerDriveProof,
+  writerDriveReason,
   writerName,
   writerReach,
 } from "./short-transactions";
@@ -1556,19 +1589,25 @@ function flatBacklog(fromUs: number, toUs: number): RefusalBacklogRecord {
     unattached_projects: null,
     task_progress_drift: null,
   });
-  const cohort = (ids: string[]) => ({ owed: ids.length, ids, left_us: ids.map(() => toUs) });
+  const cohort = (ids: string[]) => ({
+    owed: ids.length,
+    ids,
+    left_sample: ids.map(() => 1),
+    truncated: false,
+  });
+  const read = (atUs: number) => ({ from_us: atUs, to_us: atUs + 1000 });
   return {
-    schema: "short-transactions/refusal-backlog/v3",
+    schema: "short-transactions/refusal-backlog/v4",
     every_s: 60,
     started_us: fromUs,
     ended_us: toUs,
     samples: [
-      { at_us: fromUs, figures, ages_s: ages(30, 20), errors: {} },
-      { at_us: toUs, figures, ages_s: ages(5, 3), errors: {} },
+      { at_us: fromUs, figures, ages_s: ages(30, 20), errors: {}, cohorts_read: read(fromUs) },
+      { at_us: toUs, figures, ages_s: ages(5, 3), errors: {}, cohorts_read: read(toUs) },
     ],
     cohorts: {
-      pending_embeddings: cohort(Array.from({ length: 40 }, (_, index) => `issue\tA-${index}`)),
-      owed_issues: cohort(["B-1", "B-2"]),
+      pending_embeddings: cohort(Array.from({ length: 40 }, (_, index) => `issue\tA-${index}\t1`)),
+      owed_issues: cohort(["\tB-1\t1", "\tB-2\t1"]),
       owner_repairs: cohort([]),
       unattached_projects: cohort([]),
       task_progress_drift: cohort([]),
@@ -14316,7 +14355,7 @@ bun() {
 st_post_window_cases
 printf 'span %s %s\n' "$([[ -n "$post_window_start_us" ]] && echo start)" "$([[ -n "$post_window_end_us" ]] && echo end)" >>"$ST_RECORD"
 `;
-  const ran = recipeShell(["st_post_window_cases"], body, [], {
+  const ran = recipeShell(["st_post_window_cases", "st_meaning_cases"], body, [], {
     ST_ROOT: root,
     ST_RECORD: record,
   });
@@ -15410,14 +15449,19 @@ test("G3: the post-window bounds count the comment-list step, two boots, the war
   );
   // Two boots of 300 s, the warm-ups' 600 s, the reads' 1200 s, the stops' 45 s and a minute.
   expect(bounds.comment_list_s).toBe(2505);
-  // Three try drives, each a 120 s reach, a 6 s hold and a 180 s wait for the cursor (918); B1's
-  // 1,200 s span and a cold reset (1,500); B2's copy and build of 1,800 s each, a cold reset, its
-  // 120 s PATCH and its 180 s wait for the write (4,200); B6's cold reset and 600 s span (900);
-  // B4's control hold, its 120 s reach and 6 s hold, its 180 s wait and its 120 s PATCH (432);
-  // B3's cold reset and 180 s span (480); B5's 240 s span and an owner's 180 s bound past it (420);
-  // twelve statement logs, each two 10 s reloads and three 5 s settling reads (420); and 30
-  // statements of 60 s (1,800).
-  expect(bounds.meaning_cases_s).toBe(11070);
+  // Three fill try drives, each a 120 s reach, a 6 s hold and a 200 s wait for its row's copy
+  // (978); the claim, owed and coverage drives, each its reach (120, 120, 780 s), a 6 s hold, its
+  // writer's bound (10, 200, 780 s) and the commit's 200 s for the work to come through (2,628);
+  // the renewal, retry and owed-retry drives, each three stagings of two budget waits (150, 45,
+  // 45 s) with their claim's 30 s and 15 s past the call, a 6 s hold and a 125 s claim, then its
+  // writer's bound and the commit's (4,494); B1's 1,200 s span and a cold reset (1,500); B2's
+  // copy and build of 1,800 s each, a cold reset, its 120 s PATCH and its 200 s wait for the write
+  // (4,220); B6's cold reset and 600 s span (900); B4's control hold, its 120 s reach and 6 s hold,
+  // its 200 s wait and its 120 s PATCH (452); B3's cold reset and 180 s span (480); B5's 780 s
+  // span, the longest writer's 780 s bound past it and the commit's 200 s (1,760); twelve statement
+  // logs, each two 10 s reloads and three 5 s settling reads (420); and 30 statements of 60 s
+  // (1,800).
+  expect(bounds.meaning_cases_s).toBe(19632);
   expect(bounds.total_s).toBe(
     bounds.small_cases_s +
       bounds.meaning_cases_s +
@@ -18241,8 +18285,8 @@ test("R12 A3: a partition attach open past 5 s in the measured window fails the 
 const MEANING_INVOCATION = { what: "w", started_us: 0, ended_us: 0, status: null, detail: "" };
 
 /**
- * meaningFigures is one server transaction of a case: 300 ms long by its commit timestamp, its own
- * lines as long, 1,000 pages read or hit.
+ * meaningFigures is one server transaction of a case: its start logged, its upper end 300 ms after
+ * it, its own lines as long, 1,000 pages read or hit.
  */
 function meaningFigures(key: string, change: Partial<MeaningFigures> = {}): MeaningFigures {
   return {
@@ -18257,8 +18301,8 @@ function meaningFigures(key: string, change: Partial<MeaningFigures> = {}): Mean
     blocks_touched: 1000,
     unsized: [],
     started_ms: 1000,
+    start_logged: true,
     length_ms: 300,
-    end_proven: true,
     ran_ms: change.length_ms ?? 300,
     ...change,
   };
@@ -18427,8 +18471,8 @@ function serverTx(change: Partial<ServerTransaction> = {}): ServerTransaction {
     xid: null,
     app: "envoy-dispatch",
     started_ms: 1000,
+    start_logged: true,
     ended_ms: 1300,
-    end_proven: true,
     last_ms: change.ended_ms ?? 1300,
     outcome: "committed",
     statements: [],
@@ -18618,7 +18662,7 @@ test("R13 B2: the server's commit is found by the issue it carries and counts on
   expect(commitWrote(commit(1, "rolled back"))).toBe(false);
 });
 
-test("R13 D: a fill try drive passes where the server's batch in the hold was refused within 1 s and a later batch wrote after the release; an unbounded wait, a late refusal, a failure or no write after fails, and a hold not past 5 s or a batch that never met the lock proves nothing", () => {
+test("R13 D: a fill try drive passes where the server's batch in the hold was refused within 1 s and the held row's copy was written after the release; an unbounded wait, a late refusal, a failure or no copy after fails, and a hold not past 5 s or a batch that never met the lock proves nothing", () => {
   const drive = (change: Partial<TryDrive> = {}): TryDrive => ({
     holder: "begin; select 1",
     held_ms: 6000,
@@ -18632,7 +18676,8 @@ test("R13 D: a fill try drive passes where the server's batch in the hold was re
     },
     after: { key: "7@1#3/2", length_ms: 300, written: 180 },
     refusals: [],
-    passed_us: null,
+    copied_us: 9,
+    passed_us: 8,
     observed_us: 0,
     ...change,
   });
@@ -18663,8 +18708,8 @@ test("R13 D: a fill try drive passes where the server's batch in the hold was re
       during: { key: "k", length_ms: 30, refused_after_ms: null, outcome: "error", detail: "boom" },
     }).reasons
   ).toEqual(["the server's batch in the hold failed otherwise than by a refusal: boom"]);
-  expect(judged({ after: null }).reasons).toEqual([
-    "no batch of the server's fill wrote rows within 180 s of the release",
+  expect(judged({ copied_us: null, passed_us: null }).reasons).toEqual([
+    `the held row's copy was not written with its vector, model and owner within ${WRITER_BOUNDS.commit.bound_s} s of the release`,
   ]);
   expect(judged({ held_ms: 4000 }).verdict).toBe("unproven");
   expect(judged({ during: null }).verdict).toBe("unproven");
@@ -18740,13 +18785,15 @@ function logAt(seconds: number): number {
   return Date.parse("2026-12-14T05:00:00.000Z") + seconds * 1000;
 }
 
-test("R14 3: a committed server transaction with an xid ends at its commit timestamp; one with none, or ended in an error, only by the next line its backend logged, so an end bounded past the case's bound is unproven and one its own lines prove long fails", () => {
+test("R14 3: a server transaction with no xid, or ended in an error, ends only at the next line its backend logged, so an end bounded past the case's bound is unproven and one its own lines prove long fails", () => {
   const text = "select last_id, changed from public.meaning_vectors_repair_owner_batch($1, $2)";
   const plan = `duration: 290.000 ms  plan:\n\tQuery Text: ${text}\n\tFunction Scan on meaning_vectors_repair_owner_batch  (actual rows=1.00 loops=1)\n\t  Buffers: shared hit=30 read=6`;
   const log = [
+    witnessLine("05.000", 31, "9/4", "LOG", `duration: 0.500 ms  bind s1: ${text}`),
     witnessLine("05.000", 31, "9/4", "LOG", `execute s1: ${text}`),
     witnessLine("05.300", 31, "9/4", "LOG", plan, 812),
     witnessLine("05.300", 31, "9/4", "LOG", "duration: 300.000 ms", 812),
+    witnessLine("06.000", 32, "8/2", "LOG", `duration: 0.500 ms  bind s1: ${text}`),
     witnessLine("06.000", 32, "8/2", "LOG", `execute s1: ${text}`),
     witnessLine("06.001", 32, "8/2", "ERROR", "canceling statement due to lock timeout"),
     witnessLine("06.001", 32, "8/2", "STATEMENT", text),
@@ -18761,18 +18808,12 @@ test("R14 3: a committed server transaction with an xid ends at its commit times
   expect(tx("9/4", read)).toMatchObject({
     xid: "812",
     outcome: "committed",
+    started_ms: logAt(5) - 0.5,
+    start_logged: true,
     ended_ms: logAt(9),
-    end_proven: false,
     last_ms: logAt(5.3),
   });
-  expect(tx("8/2", read)).toMatchObject({
-    outcome: "rolled back",
-    ended_ms: logAt(6.002),
-    end_proven: false,
-  });
-  const proven = withCommitTimes(read, new Map([["812", logAt(5.35)]]));
-  expect(tx("9/4", proven)).toMatchObject({ ended_ms: logAt(5.35), end_proven: true });
-  expect(tx("8/2", proven)).toMatchObject({ end_proven: false });
+  expect(tx("8/2", read)).toMatchObject({ outcome: "rolled back", ended_ms: logAt(6.002) });
   const judged = (transactions: ServerTransaction[]) =>
     meaningBoundedCase(
       "meaning-repair-cold",
@@ -18783,19 +18824,17 @@ test("R14 3: a committed server transaction with an xid ends at its commit times
       MEANING_INVOCATION,
       {}
     );
-  expect(judged(proven)).toMatchObject({ verdict: "pass", reasons: [] });
-  // The undo control: with no commit timestamp the repair is bounded only at 4,000 ms.
   expect(judged(read)).toMatchObject({
     verdict: "unproven",
     reasons: [
-      `${tx("9/4", read).key}'s end is only bounded, by the next line its backend logged 4000 ms after its start, not under 2500 ms`,
+      `${tx("9/4", read).key}'s upper end, the next line its backend logged, came 4001 ms after its start, not under 2500 ms`,
     ],
   });
   const bounded = (change: Partial<MeaningFigures>) =>
     meaningBoundedCase(
       "c",
       "s",
-      [meaningFigures("7@1#3/9", { end_proven: false, length_ms: 4000, ...change })],
+      [meaningFigures("7@1#3/9", { length_ms: 4000, ...change })],
       2500,
       0.687,
       MEANING_INVOCATION,
@@ -18811,7 +18850,6 @@ test("R14 3: a committed server transaction with an xid ends at its commit times
   const rowTry =
     "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)";
   const probe = serverTx({
-    end_proven: false,
     ended_ms: 4000,
     last_ms: 2000,
     statements: [
@@ -18829,7 +18867,6 @@ test("R14 3: a committed server transaction with an xid ends at its commit times
   expect(defaultWaitGrade({ ...probe, last_ms: 3500 })).toBe("protected");
   // A refusal is timed by its error line, which ends its lock wait, whatever its bound end.
   const refusal = serverTx({
-    end_proven: false,
     ended_ms: 6000,
     outcome: "rolled back",
     statements: [{ text: "with v as (select 1)", params: null, at_ms: 1000, ended_ms: null }],
@@ -18851,6 +18888,7 @@ test("R14 3: a committed server transaction with an xid ends at its commit times
     },
     after: { key: "7@1#3/2", length_ms: 300, written: 180 },
     refusals: [],
+    copied_us: 9,
     passed_us: null,
     observed_us: 0,
   };
@@ -19042,7 +19080,6 @@ test("R14 6: a bounded case keeps every attempt: a refusal is exempt only where 
   const refusal = (key: string, change: Partial<MeaningFigures> = {}) =>
     meaningFigures(key, {
       error: "canceling statement due to lock timeout",
-      end_proven: false,
       length_ms: 4,
       ran_ms: 2,
       ...change,
@@ -19149,7 +19186,7 @@ test("R13 B4: at the head no server transaction waits on the held default partit
   ).toMatchObject({
     verdict: "fail",
     reasons: [
-      "the issue's copy was not written within 180 s of the release, though its writer was refused 1 times",
+      `the issue's copy was not written within ${WRITER_BOUNDS.commit.bound_s} s of the release, though its writer was refused 1 times`,
     ],
   });
   expect(judged({ landed_us: LOAD_END + 3 * S }).reasons).toEqual([
@@ -19167,13 +19204,21 @@ function livenessHistory(...events: [number, "refused" | "written"][]): Liveness
   return events.map(([at, what]) => ({ at_us: at * S, what }));
 }
 
-test("R14 7: the liveness record of every converted writer comes from the staged drives and B5 together: each owed period must end in its own debt written within 180 s, and a writer never seen refused and then written leaves it unproven", () => {
+test("R14 7: the liveness record of every converted writer comes from the staged drives and B5 together: each owed period must end in its own debt written within its writer's bound, and a writer never seen refused and then written leaves it unproven", () => {
   const owner = (
     site: string,
     name: string,
     history: LivenessHistory,
     observedS = 1000
-  ): LivenessOwner => ({ site, owner: name, source: "B5", history, observed_us: observedS * S });
+  ): LivenessOwner => ({
+    site,
+    owner: name,
+    source: "B5",
+    history,
+    tokens: history.filter((event) => event.what === "refused").map(() => '{"captured":true}'),
+    completed_us: history.at(-1)?.what === "written" ? (history.at(-1)?.at_us ?? null) : null,
+    observed_us: observedS * S,
+  });
   const written = livenessHistory([0, "refused"], [2, "written"]);
   const all = MAIN_WAITS_TRY_SITES.map((site) => owner(site, `issue/${site}`, written));
   expect(livenessCase(all, {}, [], MEANING_INVOCATION)).toMatchObject({
@@ -19192,7 +19237,7 @@ test("R14 7: the liveness record of every converted writer comes from the staged
     [
       ...rest,
       owner("repair", "comment_block/x", written),
-      owner("repair", "comment_block/y", livenessHistory([900, "refused"])),
+      owner("repair", "comment_block/y", livenessHistory([950, "refused"])),
     ],
     {},
     [],
@@ -19210,17 +19255,17 @@ test("R14 7: the liveness record of every converted writer comes from the staged
       MEANING_INVOCATION
     ).reasons[0]
   ).toMatch(
-    /^repair comment_block\/x \(B5\) was refused at .* and its debt not written within 180 s$/
+    /^repair comment_block\/x \(B5\) was refused at .* and its debt not written within its writer's 70 s$/
   );
   // A later refusal opens a new period and leaves the earlier write standing.
   const again = owner(
     "fill",
     "issue/A-3",
-    livenessHistory([0, "refused"], [2, "written"], [500, "refused"], [690, "written"])
+    livenessHistory([0, "refused"], [2, "written"], [500, "refused"], [590, "written"])
   );
   expect(livenessCase([...all, again], {}, [], MEANING_INVOCATION).reasons).toEqual([
     expect.stringMatching(
-      /^fill issue\/A-3 \(B5\) was written 190 s after its refusal at .*, past 180 s$/
+      /^fill issue\/A-3 \(B5\) was written 90 s after its refusal at .*, past its writer's 69.5 s$/
     ),
   ]);
   expect(livenessCase(all, {}, ["BETA"], MEANING_INVOCATION).reasons).toEqual([
@@ -19249,6 +19294,8 @@ test("R14 7: the liveness record of every converted writer comes from the staged
       owner: "issue/W-1",
       source: `lock-waits ${commitSite}`,
       history: livenessHistory([1, "refused"], [9, "written"]),
+      tokens: [JSON.stringify({ proof: commitSite })],
+      completed_us: 9 * S,
       observed_us: 9 * S,
     },
   ]);
@@ -19258,11 +19305,22 @@ test("R14 7: the liveness record of every converted writer comes from the staged
       { id: commitSite, arm: "head", reached, completion: { ...completion, ok: false } },
     ])[0]?.history
   ).toEqual(livenessHistory([1, "refused"]));
+  const proof: StagedProof = {
+    owner: "BETA",
+    token: '{"project":"BETA"}',
+    written_us: 5 * S,
+    completed_us: 5 * S,
+  };
   expect(
     stagedOwners(
       "meaning-attach-move",
-      [refusal(1, "attach", "BETA"), refusal(2, "attach", "BETA"), refusal(3, "fill", "")],
-      5 * S,
+      [
+        refusal(1, "attach", "BETA"),
+        refusal(2, "attach", "BETA"),
+        refusal(3, "fill", ""),
+        refusal(4, "attach", "GAMMA"),
+      ],
+      proof,
       6 * S
     )
   ).toEqual([
@@ -19271,6 +19329,18 @@ test("R14 7: the liveness record of every converted writer comes from the staged
       owner: "BETA",
       source: "meaning-attach-move",
       history: livenessHistory([1, "refused"], [2, "refused"], [5, "written"]),
+      tokens: ['{"project":"BETA"}'],
+      completed_us: 5 * S,
+      observed_us: 6 * S,
+    },
+    // The drive's proof is its own owner's alone: another owner's debt was captured by nothing.
+    {
+      site: "attach",
+      owner: "GAMMA",
+      source: "meaning-attach-move",
+      history: livenessHistory([4, "refused"]),
+      tokens: [null],
+      completed_us: null,
       observed_us: 6 * S,
     },
   ]);
@@ -19283,15 +19353,20 @@ test("R14 7: the liveness record of every converted writer comes from the staged
   ).toEqual({ fill: 2 });
 });
 
-test("R14 8: a refused owner's debt is its own site's, read as of its refusal: an owed issue no longer owed and embedded after it, the owner's rows settled and copied with their vectors and model, its repairs queued by then gone; a refusal naming no owner has none to read", () => {
+test("R14 8: a refused owner's embedding come all the way through is read apart from its writer's transition: an owed issue no longer owed and embedded after it, the owner's rows settled and copied with their vectors and model; a site whose debt is no embedding, or a refusal naming no owner, has none to read", () => {
   // The undo control: round 13 read any change of the fill's cursor for an ownerless refusal.
-  expect(livenessProbe("fill", "", 1)).toBeNull();
-  expect(livenessProbe("claim", "", 1)).toBeNull();
-  const owed = livenessProbe("owed", "issue/A-1", 5_000_000);
+  expect(completionProbe("fill", "", 1)).toBeNull();
+  expect(completionProbe("claim", "", 1)).toBeNull();
+  const owed = completionProbe("owed", "issue/A-1", 5_000_000);
   expect(owed?.params).toEqual(["issue", "A-1", "5000000"]);
   expect(owed?.sql).toContain("o.issue_key = $2 and o.owed_at <= to_timestamp($3::float8 / 1e6)");
   expect(owed?.sql).toContain("e.embedded_at >= to_timestamp($3::float8 / 1e6)");
-  const commit = livenessProbe("commit", "comment_block/c-1", 7);
+  // An owed text that did not change leaves the embedding as it was: its hash still the text's.
+  expect(owed?.sql).toContain(`or e.content_hash = ${OWED_TEXT_HASH}`);
+  expect(OWED_TEXT_HASH.replace(/\s+/g, " ")).toContain(
+    "encode(sha256(convert_to( issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex') from issues i where i.key = $2"
+  );
+  const commit = completionProbe("commit", "comment_block/c-1", 7);
   const commitSql = commit?.sql.replace(/\s+/g, " ") ?? "";
   expect(commit?.params).toEqual(["comment_block", "c-1", "7"]);
   expect(commitSql).toContain(
@@ -19301,13 +19376,11 @@ test("R14 8: a refused owner's debt is its own site's, read as of its refusal: a
     "coalesce(e.pending_since, e.created_at) <= to_timestamp($3::float8 / 1e6)"
   );
   expect(commitSql).not.toContain("project_key is null");
-  expect(livenessProbe("project-key-fill", "issue/A-1", 7)?.sql).toContain(
+  expect(completionProbe("project-key-fill", "issue/A-1", 7)?.sql).toContain(
     "or e.project_key is null"
   );
-  expect(livenessProbe("repair", "comment_block/c-1", 7)?.sql).toContain(
-    "queued_at <= to_timestamp($3::float8 / 1e6)"
-  );
-  expect(livenessProbe("attach", "BETA", 7)?.params).toEqual(["BETA"]);
+  expect(completionProbe("repair", "comment_block/c-1", 7)).toBeNull();
+  expect(completionProbe("attach", "BETA", 7)).toBeNull();
 });
 
 test("R12 B: meaning-cases binds its arrays as PostgreSQL literals and refuses a storage floor that is not a positive number", () => {
@@ -19395,13 +19468,19 @@ function growingBacklog(): RefusalBacklogRecord {
       ...fills.map((at) => refusal(at, "fill", "")),
     ],
     owners: [
-      { site: "commit", owner: "issue/A-1", history: [T0, ...commits].map(refused) },
+      {
+        site: "commit",
+        owner: "issue/A-1",
+        history: [T0, ...commits].map(refused),
+        tokens: ['{"captured":true}'],
+      },
       {
         site: "claim",
         owner: "issue/A-2",
         history: [...claims.map(refused), { at_us: LOAD_END + 20 * S, what: "written" }],
+        tokens: ['{"captured":true}'],
       },
-      { site: "fill", owner: "", history: fills.map(refused) },
+      { site: "fill", owner: "", history: fills.map(refused), tokens: [null] },
     ],
   };
 }
@@ -19469,20 +19548,26 @@ test("R14 9 10: the refusal backlog follows each backlog's first cohort by ident
   // The undo control of finding 9: the oldest owed row drained (its age fell from 20 s to 3 s), and
   // a younger row of the cohort still owed at the end fails it.
   const stale = growingBacklog();
-  stale.cohorts.owed_issues = { owed: 2, ids: ["B-1", "B-2"], left_us: [LOAD_END, null] };
+  stale.cohorts.owed_issues = {
+    owed: 2,
+    ids: ["\tB-1\t1", "\tB-2\t1"],
+    left_sample: [1, null],
+    truncated: false,
+  };
   expect(refusalBacklogSection(stale, WINDOW_START, WINDOW_END).failures).toContainEqual(
-    "1 of the 2 owed_issues rows owed at the window's start still owed at its end (B-2)"
+    "1 of the 2 owed_issues rows owed at the window's start still owed the same generation at its end (\tB-2\t1)"
   );
-  // A row that left only after the end read is still owed at it.
+  // A row first found gone only by a sample after the endpoint is still owed at it.
   const leftLate = growingBacklog();
   leftLate.cohorts.owed_issues = {
     owed: 2,
-    ids: ["B-1", "B-2"],
-    left_us: [LOAD_END, WINDOW_END + 3 * S],
+    ids: ["\tB-1\t1", "\tB-2\t1"],
+    left_sample: [1, 2],
+    truncated: false,
   };
   expect(
     refusalBacklogSection(leftLate, WINDOW_START, WINDOW_END).backlog.owed_issues.cohort
-  ).toEqual({ owed: 2, followed: 2, stuck: 1, stuck_ids: ["B-2"] });
+  ).toEqual({ owed: 2, followed: 2, truncated: false, stuck: 1, stuck_ids: ["\tB-2\t1"] });
   const unidentified = growingBacklog();
   unidentified.cohorts.pending_embeddings = null;
   expect(refusalBacklogSection(unidentified, WINDOW_START, WINDOW_END).failures).toContainEqual(
@@ -19569,4 +19654,598 @@ test("R14 11: each NOWAIT writer's write again is read from the server's own lin
   expect(refusalBacklogSection(null, WINDOW_START, WINDOW_END).refusals_by_site).toMatchObject({
     "message-delete": 0,
   });
+});
+
+/** writerDrive is a staged writer drive's record: its refusal at 2 s, its debt captured, written at 9 s. */
+function writerDrive(change: Partial<WriterDrive> = {}): WriterDrive {
+  return {
+    id: "meaning-retry-try",
+    site: "retry",
+    owner: "comment_block/c-1",
+    held_us: { from: S, to: 8 * S },
+    reached_us: 2 * S,
+    refusals: [{ at_us: 2 * S, site: "retry", owner: "comment_block/c-1", line: "" }],
+    token: '[{"id":"c-1#0"}]',
+    written_us: 9 * S,
+    completed_us: 12 * S,
+    observed_us: 20 * S,
+    attempts: 1,
+    stub_throttles: [],
+    unstaged: null,
+    ...change,
+  };
+}
+
+test("R15 1: a commit timestamp raises a transaction's lower end only: it passes only where the next line its backend logged came within the bound, fails where its stamp is past it, and is unproven between", () => {
+  const text = "update public.embeddings set embedding = $1 where kind = 'issue' and id = $2";
+  const judged = (next: string, commitS: number) => {
+    const log = [
+      witnessLine("05.000", 41, "7/1", "LOG", `duration: 0.000 ms  bind s1: ${text}`),
+      witnessLine("05.000", 41, "7/1", "LOG", `execute s1: ${text}`),
+      witnessLine("07.400", 41, "7/1", "LOG", "duration: 2400.000 ms", 900),
+      witnessLine(next, 41, "7/2", "LOG", "statement: select 1"),
+    ].join("\n");
+    const read = withCommitTimes(
+      serverTransactions(log).filter((tx) => tx.vxid === "7/1"),
+      new Map([["900", logAt(commitS)]])
+    );
+    // The log holds no plan of the statement, so its pages are given here.
+    const figures = read.map((tx) => ({
+      ...txFigures(tx, "a commit"),
+      blocks_touched: 1,
+      unsized: [],
+    }));
+    return {
+      read,
+      case: meaningBoundedCase("c", "s", figures, 2500, 0.687, MEANING_INVOCATION, {}),
+    };
+  };
+  expect(judged("07.450", 7.41).case.verdict).toBe("pass");
+  // The undo control: round 14 ended the transaction at its stamp, 2,410 ms, and passed it.
+  const late = judged("07.700", 7.41);
+  expect(late.read[0]).toMatchObject({ ended_ms: logAt(7.7), last_ms: logAt(7.41) });
+  expect(late.case).toMatchObject({
+    verdict: "unproven",
+    reasons: [
+      `${late.read[0]?.key}'s upper end, the next line its backend logged, came 2700 ms after its start, not under 2500 ms`,
+    ],
+  });
+  expect(judged("07.700", 7.6).case).toMatchObject({
+    verdict: "fail",
+    reasons: [`${late.read[0]?.key} took 2600 ms, not under 2500 ms`],
+  });
+});
+
+test("R15 2: a transaction starts at its first message, a parse's or bind's completion line less its duration; one whose first message has no line, or whose COMMIT has no BEGIN, has no proven start and is unproven", () => {
+  const text = "select 1 from public.embeddings";
+  const parsed = serverTransactions(
+    [
+      witnessLine("05.400", 51, "8/1", "LOG", `duration: 400.000 ms  parse <unnamed>: ${text}`),
+      witnessLine("05.450", 51, "8/1", "LOG", `duration: 10.000 ms  bind <unnamed>: ${text}`),
+      witnessLine("05.450", 51, "8/1", "LOG", `execute <unnamed>: ${text}`),
+      witnessLine("05.500", 51, "8/1", "LOG", "duration: 50.000 ms"),
+      witnessLine("05.600", 51, "8/2", "LOG", "statement: select 2"),
+    ].join("\n")
+  ).find((tx) => tx.vxid === "8/1");
+  // The undo control: the execute line's own start leaves the parse's 400 ms out.
+  expect(parsed).toMatchObject({ started_ms: logAt(5), start_logged: true });
+  const unlogged = serverTransactions(
+    [
+      witnessLine("05.450", 51, "8/1", "LOG", `execute <unnamed>: ${text}`),
+      witnessLine("05.500", 51, "8/1", "LOG", "duration: 50.000 ms"),
+      witnessLine("05.600", 51, "8/2", "LOG", "statement: select 2"),
+    ].join("\n")
+  ).find((tx) => tx.vxid === "8/1") as ServerTransaction;
+  expect(unlogged).toMatchObject({ started_ms: logAt(5.45), start_logged: false });
+  expect(
+    meaningBoundedCase(
+      "c",
+      "s",
+      [{ ...txFigures(unlogged, "a read"), blocks_touched: 1, unsized: [] }],
+      2500,
+      0.687,
+      MEANING_INVOCATION,
+      {}
+    ).reasons
+  ).toEqual([
+    "1 transactions began at a message the statement log holds no line of, so their start is not proven",
+  ]);
+  const unbegun = serverTransactions(
+    [
+      witnessLine(
+        "05.000",
+        52,
+        "9/1",
+        "LOG",
+        "statement: update public.embeddings set model = null"
+      ),
+      witnessLine("05.010", 52, "9/1", "LOG", "statement: commit"),
+      witnessLine("05.020", 52, "9/1", "LOG", "duration: 1.000 ms"),
+    ].join("\n")
+  )[0];
+  expect(unbegun?.start_logged).toBe(false);
+});
+
+test("R15 3: each refusal's debt is captured as its own site's token and judged by that site's own transition; a period no read captured is not judged, and a written owner whose embedding never came through leaves the case unproven", () => {
+  const token = (site: string, owner = "comment_block/c-1") =>
+    (debtTokenRead(site, owner)?.sql ?? "").replace(/\s+/g, " ");
+  const written = (site: string, owner = "comment_block/c-1") =>
+    (debtWrittenRead(site, owner, "[]")?.sql ?? "").replace(/\s+/g, " ");
+  expect(token("coverage")).toContain(
+    "e.model is distinct from (select a.identity from public.embedder_active a)"
+  );
+  expect(written("coverage")).toContain("e.embedding is null or e.model is distinct from t.model");
+  expect(token("window-write")).toContain(
+    "from public.comment_block_state s where s.comment_id = $1::uuid"
+  );
+  expect(written("window-write")).toContain(
+    "s.windows_owed_at <= ($2::text::jsonb ->> 'owed_at')::timestamptz"
+  );
+  expect(token("retry")).toContain("'attempts', e.attempt_count, 'next', e.next_attempt_at");
+  expect(written("retry")).toContain(
+    "e.content_hash = t.hash and e.attempt_count > t.attempts and e.next_attempt_at > t.next"
+  );
+  // The undo control: round 14 read eventual completion, the copy in meaning_vectors, for every site.
+  expect(written("retry")).not.toContain("meaning_vectors");
+  expect(written("renew")).toContain(
+    "e.embedded_hash is distinct from e.content_hash and not e.dead and e.next_attempt_at > t.next"
+  );
+  expect(token("owed", "issue/A-1")).toContain("json_build_object('owed_at', o.owed_at)");
+  expect(written("owed", "issue/A-1")).not.toContain("embedded_at");
+  expect(written("owed-retry", "issue/A-1")).toContain("e.attempt_count > 0");
+  expect(written("project-key-fill")).toContain("e.project_key = t.project");
+  expect(debtTokenRead("fill", "")).toBeNull();
+  const owner = (site: string, change: Partial<LivenessOwner> = {}): LivenessOwner => ({
+    site,
+    owner: `issue/${site}`,
+    source: "B5",
+    history: livenessHistory([0, "refused"], [2, "written"]),
+    tokens: ['{"captured":true}'],
+    completed_us: 3 * S,
+    observed_us: 1000 * S,
+    ...change,
+  });
+  const all = MAIN_WAITS_TRY_SITES.map((site) => owner(site));
+  expect(livenessCase(all, {}, [], MEANING_INVOCATION).verdict).toBe("pass");
+  const uncaptured = owner("retry", {
+    owner: "comment_block/x",
+    history: livenessHistory([10, "refused"]),
+    tokens: [null],
+  });
+  expect(livenessCase([...all, uncaptured], {}, [], MEANING_INVOCATION).reasons).toEqual([
+    expect.stringMatching(
+      /^retry comment_block\/x \(B5\), refused at .*, owed nothing a read captured, so its write is not judged$/
+    ),
+  ]);
+  expect(
+    livenessCase(
+      [...all.filter((one) => one.site !== "commit"), owner("commit", { completed_us: null })],
+      {},
+      [],
+      MEANING_INVOCATION
+    ).reasons
+  ).toEqual([
+    "commit issue/commit (B5) was written but its embedding was not read come all the way through (completionProbe)",
+  ]);
+});
+
+test("R15 4: each writer's liveness bound is its own scheduling interval's longest jittered wait and one pass, with file:line, coverage's the longest, B5's span as long, and an assumed pass named", () => {
+  for (const site of MAIN_WAITS_TRY_SITES) {
+    const bound = WRITER_BOUNDS[site];
+    expect(bound.bound_s).toBe(bound.interval_s + bound.pass_s);
+    expect(bound.source).toMatch(/\.go:\d+/);
+  }
+  expect(WRITER_BOUNDS.coverage).toMatchObject({ interval_s: 660, pass_s: 120, bound_s: 780 });
+  expect(WRITER_BOUNDS.coverage.assumption).toContain("120 s");
+  expect(WRITER_BOUNDS.commit.bound_s).toBe(200);
+  expect(WRITER_BOUNDS.claim.bound_s).toBe(10);
+  expect(LONGEST_WRITER_BOUND_S).toBe(780);
+  // The undo control: round 14's one 180 s bound would have judged coverage's 11 min wait late.
+  const coverage: LivenessOwner = {
+    site: "coverage",
+    owner: "comment_block/c",
+    source: "meaning-coverage-try",
+    history: livenessHistory([0, "refused"], [700, "written"]),
+    tokens: ['{"captured":true}'],
+    completed_us: 701 * S,
+    observed_us: 800 * S,
+  };
+  expect(livenessCase([coverage], {}, [], MEANING_INVOCATION).witness).toMatchObject({
+    sites: { coverage: { written_in_time: 1, late: [] } },
+  });
+});
+
+test("R15 6: a fill try drive is proven by the held row's own copy with its vector, model and owner, never by its cursor", () => {
+  expect(SOURCE_COPIED.replace(/\s+/g, " ")).toContain(
+    "v.model = e.model and v.embedding = e.embedding::public.halfvec(1536) and v.project_key is not distinct from o.project_key and v.owner_id is not distinct from o.owner_id and v.author_kind is not distinct from o.author_kind"
+  );
+  const drive: TryDrive = {
+    holder: "begin; select 1",
+    held_ms: 6000,
+    waits: [],
+    during: { key: "k", length_ms: 2, refused_after_ms: 2, outcome: "refused", detail: "" },
+    after: { key: "k2", length_ms: 300, written: 180 },
+    refusals: [],
+    copied_us: null,
+    passed_us: 9 * S,
+    observed_us: 10 * S,
+  };
+  // The undo control: round 14 passed a drive whose cursor passed the row and whose later batch wrote.
+  expect(tryDriveCase("meaning-fill-key-try", "w", drive, MEANING_INVOCATION)).toMatchObject({
+    verdict: "fail",
+    reasons: [
+      `the held row's copy was not written with its vector, model and owner within ${WRITER_BOUNDS.commit.bound_s} s of the release, though the fill's cursor passed it`,
+    ],
+  });
+  expect(
+    tryDriveCase("meaning-fill-key-try", "w", { ...drive, copied_us: 8 * S }, MEANING_INVOCATION)
+      .verdict
+  ).toBe("pass");
+});
+
+test("R15 7 8 9: the whole first cohort is followed by debt generation in chunks read with = any, a cohort past 100,000 rows is unproven, and a row is judged by what the endpoint sample's own read observed", () => {
+  expect(BACKLOG_COHORT_LIMIT).toBe(100_000);
+  const ids = [
+    ...Array.from({ length: BACKLOG_COHORT_CHUNK + 1 }, (_, index) => `issue\tA-${index}\t7`),
+    "comment_block\tc-1#0\t9",
+  ];
+  const chunks = cohortChunks(ids);
+  expect(chunks.map(([group, keys]) => [group, keys.length])).toEqual([
+    ["issue", BACKLOG_COHORT_CHUNK],
+    ["issue", 1],
+    ["comment_block", 1],
+  ]);
+  const truncated = growingBacklog();
+  truncated.cohorts.owed_issues = { owed: 100_001, ids: [], left_sample: [], truncated: true };
+  const section = refusalBacklogSection(truncated, WINDOW_START, WINDOW_END);
+  // The undo control: round 14 followed the oldest 5,000 and judged the rest unseen.
+  expect(section.unproven).toEqual([
+    "the owed_issues backlog's first cohort held more than 100000 rows, so whether the window drained it is not proven",
+  ]);
+  expect(section.backlog.owed_issues.cohort).toMatchObject({ truncated: true });
+  const drained: BacklogCohort = {
+    owed: 1,
+    ids: ["\tB-1\t5"],
+    left_sample: [1],
+    truncated: false,
+  };
+  const atEnd = growingBacklog();
+  atEnd.cohorts.owed_issues = drained;
+  expect(refusalBacklogSection(atEnd, WINDOW_START, WINDOW_END).backlog.owed_issues.cohort).toEqual(
+    { owed: 1, followed: 1, truncated: false, stuck: 0, stuck_ids: [] }
+  );
+});
+
+test("R15 10: B5 takes in a refusal logged within its span alone, a known owner's too, and no NOWAIT writer's write again", () => {
+  const refusal = (atS: number, site = "commit") => ({
+    at_us: atS * S,
+    site,
+    owner: "issue/A-1",
+    line: "",
+  });
+  expect(admittedToB5(refusal(5), 0, 780 * S)).toBe(true);
+  // The undo control: round 14 kept a known owner's refusals after its span.
+  expect(admittedToB5(refusal(781), 0, 780 * S)).toBe(false);
+  expect(admittedToB5(refusal(-1), 0, 780 * S)).toBe(false);
+  expect(admittedToB5(refusal(5, "comment-delete"), 0, 780 * S)).toBe(false);
+});
+
+test("R14b: each writer's staged drive takes its target's lock and stages its debt as the server's own code needs it, and names why it staged nothing where it did not", () => {
+  const row = { kind: "comment_block", id: "c-1#0" };
+  expect(claimDriveSpec(row)).toMatchObject({
+    site: "claim",
+    owner: "comment_block/c-1",
+    stage_first: false,
+    reach_s: 120,
+  });
+  expect(owedDriveSpec("A-1")).toMatchObject({
+    site: "owed",
+    owner: "issue/A-1",
+    stage: OWED_STAGE,
+  });
+  // The owed claim clears an owed text the row already holds, so the stage settles another hash.
+  expect(OWED_STAGE).toContain("set content_hash = s.hash, embedded_hash = s.hash");
+  expect(coverageDriveSpec(row)).toMatchObject({
+    site: "coverage",
+    stage_first: true,
+    args: ["comment_block", "c-1#0", FOREIGN_IDENTITY],
+    reach_s: 780,
+  });
+  expect(renewDriveSpec(row)).toMatchObject({
+    site: "renew",
+    hold_after_claim: true,
+    claimed: ROW_CLAIMED,
+    digest: ROW_TEXT_DIGEST,
+    wait_s: 150,
+  });
+  expect(renewDriveSpec(row).hold.take).toContain("for share");
+  expect(retryDriveSpec(row)).toMatchObject({ site: "retry", hold_after_claim: true, wait_s: 45 });
+  expect(owedRetryDriveSpec("A-1")).toMatchObject({
+    site: "owed-retry",
+    hold_after_claim: false,
+    claimed: OWED_CLAIMED,
+    digest: OWED_TEXT_DIGEST,
+  });
+  expect(ROW_TEXT_DIGEST).toContain("encode(sha256(convert_to(e.text_snapshot, 'UTF8')), 'hex')");
+  expect(budgetRate(1_000_000)).toBe(666_666 / 60);
+  expect(BUDGET_DEBT).toContain("set tokens_available = -$1::float8, last_refill_at = now()");
+  expect(KEY_FILL_TARGET).toContain(
+    "e.project_key = public.embeddings_owner_project_key(e.kind, e.id)"
+  );
+  expect(KEY_FILL_STAGE).toContain("set kind = $3, id = $4, done = false");
+  expect(writerDriveReason(writerDrive())).toBeNull();
+  expect(writerDriveReason(writerDrive({ refusals: [] }))).toBe(
+    "the meaning-retry-try drive held comment_block/c-1 7 s and no retry refusal of it came"
+  );
+  expect(writerDriveReason(writerDrive({ token: null }))).toBe(
+    "the meaning-retry-try drive's retry refusal of comment_block/c-1 left no debt a read captured"
+  );
+  const unstaged = writerDrive({
+    unstaged: "the queue did not claim comment_block/c-1 within 30 s",
+  });
+  expect(writerDriveReason(unstaged)).toBe(
+    "the meaning-retry-try drive staged nothing: the queue did not claim comment_block/c-1 within 30 s"
+  );
+  // The undo control: a drive that staged nothing gives no token, so its period is never judged late.
+  expect(writerDriveProof(unstaged)).toMatchObject({ token: null });
+  expect(writerDriveProof(writerDrive())).toMatchObject({
+    token: '[{"id":"c-1#0"}]',
+    written_us: 9 * S,
+  });
+  const record = livenessCase([], {}, [], MEANING_INVOCATION, {
+    retry: writerDriveReason(unstaged) ?? "",
+  });
+  expect(record.reasons).toContain(
+    "the retry writer was never seen refused and then its debt written (0 owed periods of named owners, 0 refusals naming no owner): the meaning-retry-try drive staged nothing: the queue did not claim comment_block/c-1 within 30 s"
+  );
+});
+
+/**
+ * MEANING_ONLY_SHELL runs st_drive (or st_cold_case) with every step around it standing in, each
+ * writing its name to the record ($1): the first boot listens at once, its fills and preflight
+ * pass, st_reboot names the boot it makes, and each short-transactions.ts command a meaning-only
+ * drive runs writes its name (meaning-cases its server log; manifest its first pair; timeout its
+ * bound). Every other command, such as a sampler or the load, writes its name and fails.
+ * meaning-summary answers ST_TEST_VERDICT.
+ */
+const MEANING_ONLY_SHELL = `
+set -euo pipefail
+record=$1 root=$2
+shift 2
+st_ts=short-transactions.ts st_root=$root st_self=$root/short-transactions.sh
+st_case="" st_case_pgbin="" st_case_dir="" st_event_at=60 st_reconnect_limit=300
+st_stub_pid="" st_key_fill_pid="" st_tokens_per_minute=1000000 st_postgres_control="" st_postgres_data=""
+declare -A st_log_names=()
+st_log() { :; }
+st_refuse() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 2; }
+st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
+for stub in require_commands st_database_name st_commit st_executable st_positive \\
+  baseline_read_listen_limit st_fixture_files st_check_postgres st_postgres_setup_record \\
+  st_resources st_arm_cleanup st_create_database st_index_ratio st_server_inputs \\
+  st_check_commit st_evidence_boot st_meaning_catalog_generation st_copy_server_logs \\
+  st_rollback_rows st_stop_pid; do
+  eval "$stub() { :; }"
+done
+st_start_stub() { : >"$st_work/stub-embed.log"; }
+st_guard_dsns() { st_admin_env=$1 st_app_env=$2; }
+st_sha256() { printf 'sha\\n'; }
+st_recipe_sha256() { printf 'sha\\n'; }
+st_now_us() { date +%s%6N; }
+st_admin_psql() {
+  case "$*" in
+    *track_commit_timestamp*) printf 'on\\n' ;;
+    *pg_current_logfile*) printf '\\n' ;;
+    *) printf 'short-transactions fixture fp\\n' ;;
+  esac
+}
+st_psql() { case "$*" in *parent_status_fix*) printf '1\\n' ;; *) printf '0\\n' ;; esac; }
+run_database_url_env() { printf -v "$1" 'dbname=%s' "$3"; }
+baseline_start() {
+  printf 'boot1\\n' >>"$record"
+  baseline_url=http://127.0.0.1:9 baseline_log="$root/boot1.log" baseline_pid=$$ baseline_token=token
+  baseline_work=$root baseline_binary=$root/dispatch
+}
+st_reboot() { printf 'reboot %s\\n' "$1" >>"$record"; baseline_log="$root/$1.log"; }
+baseline_stop_server() { printf 'stop\\n' >>"$record"; }
+timeout() { printf 'timeout %s\\n' "$3" >>"$record"; shift 3; "$@"; }
+bun() {
+  local key
+  case "$2" in
+    get)
+      for key in \${6//,/ }; do
+        case "$key" in
+          database) printf 'st_fixture\\n' ;;
+          fingerprint) printf 'fp\\n' ;;
+          stub_port) printf '18443\\n' ;;
+          loadgen_sha256 | query_vectors_sha256) printf 'sha\\n' ;;
+          embedder_identity) printf 'stub\\n' ;;
+          sample_interval_ms) printf '50\\n' ;;
+          duration_s) printf '720\\n' ;;
+          cold_s) printf '300\\n' ;;
+          meaning_cases_s) printf '19632\\n' ;;
+          verdict) printf '%s\\n' "$ST_TEST_VERDICT" ;;
+          *) return 1 ;;
+        esac
+      done
+      ;;
+    inputs) printf '{}\\n' ;;
+    capture) printf 'capture %s\\n' "$3" >>"$record" ;;
+    key-fill-drive | fills | preflight | post-window-bounds) printf '%s\\n' "$2" >>"$record" ;;
+    meaning-cases)
+      while [[ "$1" != --server-log ]]; do shift; done
+      printf 'meaning-cases %s\\n' "\${2##*/}" >>"$record"
+      ;;
+    manifest) printf 'manifest %s\\n' "$6" >>"$record" ;;
+    meaning-summary)
+      printf 'meaning-summary\\n' >>"$record"
+      [[ "$ST_TEST_VERDICT" == pass ]]
+      ;;
+    *) printf 'unexpected %s\\n' "$2" >>"$record"; return 1 ;;
+  esac
+}
+"$@"
+`;
+
+test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, then only the meaning cases against the measured boot, with no window, and exits on their summary; it belongs to a diagnostic drive with no lock-wait phase", () => {
+  const root = join(work, `meaning-only-${runs++}`);
+  const fixture = join(root, "fixture");
+  const caseDir = join(root, "case");
+  mkdirSync(fixture, { recursive: true });
+  mkdirSync(join(caseDir, "data"), { recursive: true });
+  writeFileSync(join(fixture, "fixture.json"), "{}\n");
+  writeFileSync(join(fixture, "query-vectors.json"), "[]\n");
+  writeFileSync(join(caseDir, "data", "postmaster.pid"), "1\n");
+  const drive = [
+    "--admin-dsn-env",
+    "ST_ADMIN",
+    "--app-dsn-env",
+    "ST_APP",
+    "--fixture-dir",
+    fixture,
+    "--database",
+    "st_meaning_smoke",
+    "--server-commit",
+    "0".repeat(40),
+    "--loadgen-binary",
+    process.execPath,
+  ];
+  const run = (verdict: "pass" | "fail", command: string[]) => {
+    const record = join(root, `record-${runs++}`);
+    writeFileSync(record, "");
+    const ran = recipeShell(
+      [
+        "st_drive",
+        "st_cold_case",
+        "st_value",
+        "st_meaning_only",
+        "st_meaning_cases",
+        "st_capture_remove",
+        "st_keep_run_logs",
+      ],
+      MEANING_ONLY_SHELL,
+      [record, root, ...command, "--out", join(root, `out-${runs++}`)],
+      { TMPDIR: root, ST_TEST_VERDICT: verdict, ST_ADMIN: "dbname=postgres" }
+    );
+    return {
+      exit: ran.exitCode,
+      stderr: ran.stderr.toString(),
+      steps: readFileSync(record, "utf8")
+        .split("\n")
+        .filter((step) => step !== ""),
+    };
+  };
+  const smoke = ["st_drive", ...drive, "--lock-waits", "none", "--diagnostic", "--meaning-only"];
+  const steps = [
+    "key-fill-drive",
+    "boot1",
+    "fills",
+    "preflight",
+    "stop",
+    "capture install",
+    "post-window-bounds",
+    "reboot measured",
+    "timeout 19632s",
+    "meaning-cases measured.log",
+    "stop",
+    "capture remove",
+    "manifest meaning_only:b=true",
+    "meaning-summary",
+  ];
+  // The undo control: round 15's drive ran the window after its first boot, whose first command
+  // is the activity sampler, so its record would hold "unexpected sample" after "capture install".
+  expect(run("pass", smoke)).toEqual({ exit: 0, stderr: "", steps });
+  expect(run("fail", smoke)).toEqual({ exit: 1, stderr: "", steps });
+  for (const [command, refusal] of [
+    [
+      ["st_drive", ...drive, "--lock-waits", "none", "--meaning-only"],
+      "--meaning-only belongs to drive, with --diagnostic",
+    ],
+    [
+      ["st_drive", ...drive, "--diagnostic", "--meaning-only"],
+      "--meaning-only runs no window, lock-wait phase or comment-list timing: give it --lock-waits none and no --witness-sites, --site-times or --main-server-binary",
+    ],
+    [
+      [...smoke, "--witness-sites", "commit"],
+      "--meaning-only runs no window, lock-wait phase or comment-list timing: give it --lock-waits none and no --witness-sites, --site-times or --main-server-binary",
+    ],
+    [
+      [
+        "st_cold_case",
+        "--case",
+        "restart",
+        "--pgbin",
+        root,
+        "--dir",
+        caseDir,
+        ...drive,
+        "--r3-reader",
+        process.execPath,
+        "--diagnostic",
+        "--meaning-only",
+      ],
+      "--meaning-only belongs to drive, with --diagnostic",
+    ],
+  ] as const) {
+    expect(run("pass", [...command])).toEqual({
+      exit: 2,
+      stderr: `short-transactions.sh: ${refusal}\n`,
+      steps: [],
+    });
+  }
+});
+
+test("the meaning cases' smoke summary passes only where every meaning case ran and passed, and meaning-summary exits on it", () => {
+  const passed = (id: string): SmallCase => ({
+    id,
+    fixture_state: "",
+    invocation: { what: "", started_us: 0, ended_us: 0, status: null, detail: "" },
+    witness: null,
+    verdict: "pass",
+    reasons: [],
+  });
+  const all = MEANING_CASE_IDS.map(passed);
+  expect(meaningSummary({ cases: all })).toEqual({
+    counts_for: "no check",
+    verdict: "pass",
+    reasons: [],
+    cases: all,
+  });
+  const short = [
+    ...all.filter((one) => one.id !== "meaning-liveness" && one.id !== "meaning-attach-move"),
+    { ...passed("meaning-attach-move"), verdict: "unproven" as const },
+  ];
+  // The undo control: a summary that read only the verdicts of the cases present would pass a
+  // record missing the liveness case.
+  expect(meaningSummary({ cases: short }).reasons).toEqual([
+    "small case meaning-liveness did not run",
+    "small case meaning-attach-move: unproven",
+  ]);
+  expect(meaningSummary(null)).toMatchObject({
+    verdict: "fail",
+    reasons: [
+      "the run holds no meaning-cases.json",
+      ...MEANING_CASE_IDS.map((id) => `small case ${id} did not run`),
+    ],
+  });
+  expect(caseReasons(["a"], [])).toEqual(["small case a did not run"]);
+  const dir = join(work, `meaning-summary-${runs++}`);
+  mkdirSync(dir, { recursive: true });
+  const summarize = () =>
+    Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "meaning-summary",
+      "--run",
+      dir,
+      "--out",
+      join(dir, "meaning-summary.json"),
+    ]);
+  expect(summarize().exitCode).toBe(1);
+  expect(JSON.parse(readFileSync(join(dir, "meaning-summary.json"), "utf8"))).toMatchObject({
+    run: dir,
+    verdict: "fail",
+  });
+  writeFileSync(join(dir, "meaning-cases.json"), JSON.stringify({ cases: all }));
+  expect(summarize().exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(dir, "meaning-summary.json"), "utf8")).verdict).toBe("pass");
 });

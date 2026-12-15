@@ -79,7 +79,8 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                    ([--lock-waits drives] --natsd-binary PATH
                                     --listener-binary PATH --oidc-issuer-binary PATH
                                     [--lock-wait-limit S] [--site-times FILE]
-                                    [--diagnostic --witness-sites ID,...] | --lock-waits none)
+                                    [--diagnostic --witness-sites ID,...] |
+                                    --lock-waits none [--diagnostic [--meaning-only]])
                                    [--rate kind=r,...] [--concurrency N] [--cold-s N]
                                    [--duration-s N] [--sample-interval-ms N]
                                    [--match-run DIR | --match-manifest FILE]
@@ -148,7 +149,6 @@ readonly st_drain_quiet_ms=10000
 # The most a cold case waits for that: a full batch of 96 rows, each up to the queue's 5 s client
 # deadline, is 480 s.
 readonly st_drain_limit_s=600
-
 # What a command made, each empty until it exists, for st_cleanup to undo.
 st_work=""
 st_out=""
@@ -159,6 +159,9 @@ st_clock_pid=""
 st_lock_sampler_pid=""
 # The turned tries' refusal and backlog sampler (short-transactions.ts refusal-backlog).
 st_backlog_pid=""
+# The project-key fill's drive at a head diagnostic's first boot (short-transactions.ts
+# key-fill-drive), which holds a row's owner key across the boot.
+st_key_fill_pid=""
 # The lock-wait phase's NATS server and Envoy listener (st_start_listener), and the listener's URL.
 st_natsd_pid=""
 st_listener_pid=""
@@ -747,6 +750,7 @@ st_cleanup() {
   st_stop_pid "$st_clock_pid"
   st_stop_pid "$st_lock_sampler_pid"
   st_stop_pid "$st_backlog_pid"
+  st_stop_pid "$st_key_fill_pid"
   st_stop_pid "$st_load_pid"
   st_stop_pid "$st_listener_pid"
   st_stop_pid "$st_oidc_pid"
@@ -783,16 +787,20 @@ st_arm_cleanup() {
   trap 'st_cleanup 143' TERM
 }
 
-# st_start_stub LOADGEN PORT [QUERY_VECTORS]: starts loadgen's stub embedder
+# st_start_stub LOADGEN PORT [QUERY_VECTORS [CONTROL]]: starts loadgen's stub embedder
 # (loadtest/stubembed.go) on PORT with a key and certificate of this run's own, and waits for it
 # to serve. The port is fixed rather than chosen by the kernel: it is part of the embedder's
 # identity (azure:<host:port>/<deployment>), which every vector of the fixture carries. With
 # QUERY_VECTORS the stub answers each search query that file names with its vector
 # (-query-vectors): a drive gives it the fixture's, and a fixture, which sends no search, none.
+# With CONTROL it serves its throttle control (-throttle-control), which a diagnostic's writer
+# drives arm for their own target's text alone (short-transactions.ts armThrottle); armed by
+# nothing, it answers every batch as without it.
 st_start_stub() {
-  local loadgen=$1 port=$2 query_vectors=${3:-} waited=0
+  local loadgen=$1 port=$2 query_vectors=${3:-} control=${4:-} waited=0
   local calibration=()
   [[ -z "$query_vectors" ]] || calibration=(-query-vectors "$query_vectors")
+  [[ -z "$control" ]] || calibration+=(-throttle-control)
   (umask 077 && openssl rand -hex 24 >"$st_work/stub-key") || st_die "could not make the stub's key"
   "$loadgen" stub-embed -key-file "$st_work/stub-key" -listen "127.0.0.1:$port" \
     -cert-out "$st_work/stub-embed.pem" "${calibration[@]}" >"$st_work/stub-embed.log" 2>&1 &
@@ -1984,7 +1992,7 @@ st_drive() {
   local meaning_catalog_command="" meaning_catalog_test="" meaning_catalog_test_sha256=""
   local server_binary_sha256=""
   local listen_limit=3600 fill_limit=3600 lock_wait_limit=14400 keep="" natsd="" listener="" oidc_issuer=""
-  local lock_waits=drives lock_wait_limit_given="" site_times="" diagnostic="" witness_sites=""
+  local lock_waits=drives lock_wait_limit_given="" site_times="" diagnostic="" witness_sites="" meaning_only=""
   local min_ms_per_block=0.687 min_blocks=1000 main_binary="" main_commit=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -2018,6 +2026,7 @@ st_drive() {
       --lock-waits) lock_waits=${2:-}; st_value "$1" "$lock_waits"; shift 2 ;;
       --site-times) site_times=${2:-}; st_value "$1" "$site_times"; shift 2 ;;
       --diagnostic) diagnostic=1; shift ;;
+      --meaning-only) meaning_only=1; shift ;;
       --witness-sites) witness_sites=${2:-}; st_value "$1" "$witness_sites"; shift 2 ;;
       --min-ms-per-block) min_ms_per_block=${2:-}; st_value "$1" "$min_ms_per_block"; shift 2 ;;
       --min-blocks) min_blocks=${2:-}; st_value "$1" "$min_blocks"; shift 2 ;;
@@ -2034,6 +2043,14 @@ st_drive() {
   # may: its measured window then ends with the load span. A cold case runs no lock-wait phase and
   # needs R3's reader, since its window is judged on R3's coverage.
   [[ "$lock_waits" == drives || "$lock_waits" == none ]] || st_refuse "--lock-waits must be drives or none"
+  # A meaning-only diagnostic, the smoke stage of the meaning cases, runs no window: after the first
+  # boot it boots the server again, runs only the meaning cases and their writer drives against it,
+  # and stops (st_meaning_only).
+  if [[ -n "$meaning_only" ]]; then
+    [[ -z "$st_case" && -n "$diagnostic" ]] || st_refuse "--meaning-only belongs to drive, with --diagnostic"
+    [[ "$lock_waits" == none && -z "$witness_sites$site_times$main_binary$main_commit" ]] ||
+      st_refuse "--meaning-only runs no window, lock-wait phase or comment-list timing: give it --lock-waits none and no --witness-sites, --site-times or --main-server-binary"
+  fi
   if [[ -n "$st_case" ]]; then
     [[ -n "$r3" ]] || st_refuse "cold-case needs --r3-reader"
     lock_waits=none
@@ -2247,13 +2264,34 @@ st_drive() {
     st_die "could not count the vectors of another identity"
   [[ "$foreign" == 0 ]] || st_die "$foreign vectors of the copy carry another identity than the stub's"
 
-  st_start_stub "$loadgen" "$stub_port" "$st_work/query-vectors.json"
+  st_start_stub "$loadgen" "$stub_port" "$st_work/query-vectors.json" ${diagnostic:+control}
   st_server_inputs "$commit" "$binary" "$stub_port" "$listen_limit"
   local boot1_start
   boot1_start="$(st_now_us)"
+  # A head diagnostic stages the project-key fill's refusal at this first boot, whose fill pass the
+  # recipe controls and no later boot runs (short-transactions.ts key-fill-drive): before the boot
+  # it unlabels one row, puts the fill's cursor before it and holds the row's owner key; once the
+  # booted server logs the fill's refusal of it, it lets go and follows the row to its project
+  # (key-fill-drive.json, which the meaning cases read).
+  local key_fill=""
+  if [[ -n "$diagnostic" && "$expect" != baseline ]]; then
+    key_fill="$st_work/key-fill"
+    ST_KEY_FILL_DATABASE="$admin_conninfo" bun "$st_ts" key-fill-drive --database-env ST_KEY_FILL_DATABASE \
+      --logs-file "$key_fill.logs" --ready "$key_fill.ready" --out "$st_out/key-fill-drive.json" \
+      >"$st_out/logs/key-fill-drive.log" 2>&1 &
+    st_key_fill_pid=$!
+    local key_waited=0
+    until [[ -s "$key_fill.ready" ]] || ! kill -0 "$st_key_fill_pid" 2>/dev/null; do
+      [[ "$key_waited" -lt 600 ]] || st_die "the project-key fill's drive did not hold its row within 120 s"
+      sleep 0.2
+      key_waited=$((key_waited + 1))
+    done
+  fi
   st_log "first boot: the server migrates and fills what it owes (log boot1.log)"
   st_log_names["baseline-server"]=boot1.log
   baseline_start
+  [[ -z "$key_fill" ]] || printf '%s\n' "$baseline_work/logs" >"$key_fill.logs" ||
+    st_die "could not name the first boot's logs to the project-key fill's drive"
   st_check_commit "$commit"
   st_evidence_boot
   # The first boot serves until every leased fill pass it started has run (short-transactions.ts
@@ -2271,6 +2309,12 @@ st_drive() {
     --limit-s "$fill_limit" --arm "$fills_arm" --database-env ST_FILLS_DATABASE \
     --out "$st_out/fills.json" ||
     st_die "the first boot's fills did not all run (fills.json): $(bun "$st_ts" get --file "$st_out/fills.json" --key verdict 2>/dev/null || printf 'no record')"
+  # The drive follows its row while the server that labels it still serves.
+  if [[ -n "$key_fill" ]]; then
+    wait "$st_key_fill_pid" ||
+      st_log "the project-key fill's drive exited $? (logs/key-fill-drive.log, key-fill-drive.json)"
+    st_key_fill_pid=""
+  fi
   # The preflight runs once fills has succeeded, on the same boot before it stops: while the
   # search indexes build in the background the server refuses a search 503
   # SEARCH_ITEMS_NOT_FILLED, which fails the preflight as any refusal but the two below does. A
@@ -2306,6 +2350,10 @@ SQL
     ST_CAPTURE_DATABASE="$admin_conninfo" bun "$st_ts" capture install --database-env ST_CAPTURE_DATABASE \
       --record "$st_out/capture.json" >"$st_out/logs/capture.log" 2>&1 ||
       st_die "the write capture could not be made: $(tail -n 5 "$st_out/logs/capture.log")"
+  fi
+  if [[ -n "$meaning_only" ]]; then
+    st_meaning_only
+    return
   fi
 
   st_log "sampling pg_stat_activity of $database every ${interval_ms} ms"
@@ -2747,11 +2795,25 @@ st_drive_window() {
     st_post_window_cases
   fi
   baseline_stop_server
-  # No Dispatch process writes any more, so the capture's triggers come off without queueing one.
+  st_capture_remove
+  [[ -z "$diagnostic" ]] || st_comment_list_speed
+  st_keep_run_logs
+
+  st_drive_r3_readings
+}
+
+# st_capture_remove: takes the write capture's triggers off, inside st_drive, whose locals it reads.
+# It runs once no Dispatch process writes any more, so none queues behind them.
+st_capture_remove() {
   ST_CAPTURE_DATABASE="$admin_conninfo" bun "$st_ts" capture remove --database-env ST_CAPTURE_DATABASE \
     --record "$st_out/capture.json" >>"$st_out/logs/capture.log" 2>&1 ||
     st_log "the write capture was not removed whole (capture.json, logs/capture.log)"
-  [[ -z "$diagnostic" ]] || st_comment_list_speed
+}
+
+# st_keep_run_logs: once the servers under test have stopped, inside st_drive, whose locals it
+# reads: keeps their logs, reads the rows of their statement-timeout rollbacks, stops the stub
+# embedder and keeps its log and PostgreSQL's own.
+st_keep_run_logs() {
   st_copy_server_logs
   st_rollback_rows "$admin_conninfo"
   st_stop_pid "$st_stub_pid"
@@ -2764,8 +2826,6 @@ st_drive_window() {
   else
     st_log "the server's own log is not readable here ('$pg_log'): its statement log and plans are not kept"
   fi
-
-  st_drive_r3_readings
 }
 
 # st_drive_r3_readings: R3's reading program over both boots' logs, inside st_drive, whose locals
@@ -2842,15 +2902,7 @@ st_post_window_cases() {
     --fixture "$fixture_json" --out "$st_out/small-cases.json" >"$st_out/logs/small-cases.log" 2>&1 ||
     st_log "the load cases ended in an error or at their ${small_s} s bound (logs/small-cases.log); the summary finds no small-cases.json"
   st_log "the meaning vector cases run under it (logs/meaning-cases.log, meaning-cases.json)"
-  ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" \
-    timeout --signal=TERM --kill-after=30 "${meaning_s}s" bun "$st_ts" meaning-cases \
-    --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
-    --fixture "$fixture_json" --server-log "$baseline_log" --min-ms-per-block "$min_ms_per_block" \
-    --recipe-sh "$st_self" --postgres-control "$st_postgres_control" --postgres-data "$st_postgres_data" \
-    --work "$st_work" --backup-ref "short-transactions-diagnostic-$(basename -- "$st_out")" \
-    --lock-waits "$st_out/lock-waits.json" \
-    --out "$st_out/meaning-cases.json" >"$st_out/logs/meaning-cases.log" 2>&1 ||
-    st_log "the meaning vector cases ended in an error or at their ${meaning_s} s bound (logs/meaning-cases.log); the summary finds no meaning-cases.json"
+  st_meaning_cases "$meaning_s"
   while :; do
     st_statements "$stats_conninfo" "$database" "$st_out/statements-post-window-end.json"
     bun "$st_ts" post-window-storage --run "$st_out" --before statements-post-window-start.json \
@@ -2887,6 +2939,82 @@ st_post_window_cases() {
     >"$st_out/logs/search-exclusion.log" 2>&1 ||
     st_log "the search-exclusion case ended in an error or at its ${search_s} s bound (logs/search-exclusion.log); the summary finds no search-exclusion.json"
   post_window_end_us="$(st_now_us)"
+}
+
+# st_meaning_cases BOUND: main's meaning vector cases against the serving server, under BOUND
+# seconds, inside st_drive, whose locals it reads (short-transactions.ts meaning-cases,
+# meaning-cases.json). The writer drives put the queue's token budget in debt (its rate from the
+# stub's quota) and arm the stub's throttle for their own target's text (its URL, and its key,
+# certificate and log in --work); the project-key fill's drive ran at the first boot
+# (key-fill-drive.json). A failed case stops nothing: the summary judges the record.
+st_meaning_cases() {
+  ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" \
+    timeout --signal=TERM --kill-after=30 "${1}s" bun "$st_ts" meaning-cases \
+    --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
+    --fixture "$fixture_json" --server-log "$baseline_log" --min-ms-per-block "$min_ms_per_block" \
+    --recipe-sh "$st_self" --postgres-control "$st_postgres_control" --postgres-data "$st_postgres_data" \
+    --work "$st_work" --backup-ref "short-transactions-diagnostic-$(basename -- "$st_out")" \
+    --lock-waits "$st_out/lock-waits.json" --tokens-per-minute "$st_tokens_per_minute" \
+    --stub-url "https://127.0.0.1:$stub_port" \
+    --key-fill-drive "$st_out/key-fill-drive.json" \
+    --out "$st_out/meaning-cases.json" >"$st_out/logs/meaning-cases.log" 2>&1 ||
+    st_log "the meaning vector cases ended in an error or at their ${1} s bound (logs/meaning-cases.log); the summary finds no meaning-cases.json"
+}
+
+# st_meaning_only: a meaning-only diagnostic after its first boot (drive --meaning-only), inside
+# st_drive, whose locals it reads: the smoke stage of the meaning cases, with no window.
+# The server boots again as the measured boot does (measured.log), and the meaning cases and their
+# writer drives run against it alone, with no load, sampler or lock-wait phase, under their bound
+# (short-transactions.ts post-window-bounds). Then the server stops, the write capture comes off,
+# the logs are kept, run.json records the boots and the cases' span, and the cases' summary
+# (short-transactions.ts meaning-summary, meaning-summary.json), which counts for no check,
+# decides the exit: 0 on a pass, 1 on a fail.
+st_meaning_only() {
+  local meaning_s verdict window_start post_window_start_us post_window_end_us
+  bun "$st_ts" post-window-bounds --duration-s "$duration_s" >"$st_out/post-window-bounds.json" ||
+    st_die "could not write the meaning cases' bound"
+  meaning_s="$(bun "$st_ts" get --file "$st_out/post-window-bounds.json" --key meaning_cases_s)" ||
+    st_die "could not read the meaning cases' bound"
+  window_start="$(st_now_us)"
+  st_log "the meaning-only run: the server boots again (log measured.log)"
+  st_log_names["measured"]=measured.log
+  st_reboot measured
+  st_evidence_boot
+  post_window_start_us="$(st_now_us)"
+  st_log "the meaning vector cases run alone (logs/meaning-cases.log, meaning-cases.json)"
+  st_meaning_cases "$meaning_s"
+  post_window_end_us="$(st_now_us)"
+  baseline_stop_server
+  st_capture_remove
+  st_keep_run_logs
+  local manifest=(
+    "meaning_only:b=true"
+    "server_commit:s=$commit"
+    "server_binary_sha256:s=$server_binary_sha256"
+    "recipe_commit:s=$(git -C "$st_root" rev-parse HEAD 2>/dev/null || printf 'none')"
+    "fixture:s=$fixture"
+    "fixture_fingerprint:s=$fingerprint"
+    "database:s=$database"
+    "database_identity:json=$st_out/database-identity.json"
+    "boot1_start_us:n=$boot1_start"
+    "window_start_us:n=$window_start"
+    "post_window_start_us:n=$post_window_start_us"
+    "post_window_end_us:n=$post_window_end_us"
+    "fill_limit_s:n=$fill_limit"
+    "fills:json=$st_out/fills.json"
+    "logs.boot1:s=logs/boot1.log"
+    "logs.measured:s=logs/measured.log"
+    "logs.stub:s=logs/stub-embed.log"
+    "inputs:json=$st_out/inputs.json"
+  )
+  [[ -z "$match_manifest" ]] || manifest+=("match_manifest:s=match-manifest.json")
+  bun "$st_ts" manifest --out "$st_out/run.json" -- "${manifest[@]}" || st_die "could not write run.json"
+  bun "$st_ts" meaning-summary --run "$st_out" --out "$st_out/meaning-summary.json" || :
+  verdict="$(bun "$st_ts" get --file "$st_out/meaning-summary.json" --key verdict 2>/dev/null)" ||
+    st_die "could not write the meaning-only summary"
+  st_log "run $st_out: a meaning-only diagnostic, counted for no check: $verdict (meaning-summary.json)"
+  [[ "$verdict" == pass ]] && return 0
+  return 1
 }
 
 # st_comment_list_speed: a diagnostic's timing of the warm comment-list read at the head's server
