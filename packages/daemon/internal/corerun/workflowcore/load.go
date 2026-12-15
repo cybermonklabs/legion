@@ -60,9 +60,13 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
+	owed, err := owedOn(ctx, tx, issue.Project, issue.Key, kept.Effects)
+	if err != nil {
+		return workflow.State{}, err
+	}
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
-		MovedAt: timeOf(issue.MovedAt), Owed: owedOf(kept.Effects), LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
+		MovedAt: timeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
 		RoundCap: int64(c.flow.ReviewRoundCap())}
 	if issue.ChildrenWaitedAt != nil {
@@ -74,7 +78,19 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		if err != nil {
 			return workflow.State{}, err
 		}
+		if task.At > 0 && task.At <= int64(len(l.phases)) {
+			task.AgentHeldByChildren = record.StartHeldByChildren(*issue, stored, task.ID, l.phases[task.At-1])
+		}
 		s.Tasks = append(s.Tasks, task)
+	}
+	running, err := c.store.RunningSteps(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
+	if err != nil {
+		return workflow.State{}, err
+	}
+	s.RunningAgentsKnown = true
+	for _, step := range running {
+		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Agent: string(step.Agent),
+			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
 	}
 	if s.Rows, err = c.rows(ctx, tx, subject, lines); err != nil {
 		return workflow.State{}, err
@@ -572,19 +588,6 @@ func planRolesOf(stored *record.StoredPlan) []string {
 	}
 	slices.Sort(roles)
 	return roles
-}
-
-// owedOf is each task kept as owed (an owe_task or owe_entry effect the runner keeps until its
-// delivery, or the close or moot of its wait, settles it), in effect order.
-func owedOf(kept []workflow.Effect) []workflow.Owed {
-	var owed []workflow.Owed
-	for _, f := range kept {
-		if f.Kind != workflow.EffectOweTask && f.Kind != workflow.EffectOweEntry {
-			continue
-		}
-		owed = append(owed, workflow.Owed{Effect: f.ID, Claim: f.Owe.Claim, Task: f.Owe.Task, Place: f.Owe.Place, Role: f.Owe.Role, Entry: f.Owe.Entry})
-	}
-	return owed
 }
 
 // headsOf is inputs as the record's map of key to head.

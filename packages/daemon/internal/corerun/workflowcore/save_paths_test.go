@@ -41,9 +41,10 @@ func TestAReportOfNoCommitAndNoRecordStartsTheNextStep(t *testing.T) {
 	r.completed(record.PhaseRow{Role: claim.RolePlanner, Claim: "legion-legion-legion-208-planner", StepPlace: 1, Summary: "planned",
 		HandoffVersion: 1, Verdict: workflow.VerdictPass})
 	implementer := r.load(workflow.NewRestart(0)).Tasks[0].Line[1].Claim
+	owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 1,
+		Report: workflow.Handoff{Version: 1, Role: "planner", Verdict: workflow.VerdictPass, Summary: "planned"}}
 	r.carry("move", func(s *workflow.State) { s.Tasks[0].At = 2 },
-		workflow.Effect{Kind: workflow.EffectOweTask, Owe: workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2,
-			Phase: workflow.Implementing, Entry: 1, Report: workflow.Handoff{Version: 1, Role: "planner", Verdict: workflow.VerdictPass, Summary: "planned"}}},
+		workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe),
 		workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 1, Role: "planner", Entry: 1,
 			Result: workflow.ResultPassed}})
 	if starts := r.starts(); len(starts) != 1 || starts[0].Role != claim.RoleImplementer {

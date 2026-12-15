@@ -164,7 +164,9 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 		if err != nil {
 			return nil, err
 		}
+		agent, claimAgent := record.PlaceAgents(step, found && l.planned, role)
 		read := workflow.LineStep{Phase: workflow.Phase(l.phases[i]), Role: string(role), Claim: string(token),
+			Agent: string(agent), ClaimAgent: string(claimAgent),
 			Implements: tp.Kind == record.PlaceStep && step.Type == plan.TypeImplementation}
 		if tp.Kind == record.PlaceStep && found {
 			read.Attests, read.Type, read.Owner = record.AttestingStep(step), string(step.Type), step.PlanAgent().Owner()

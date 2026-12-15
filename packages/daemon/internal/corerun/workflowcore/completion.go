@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -14,7 +15,7 @@ import (
 // CompletionRunner is the workflow core's runner (Runner), which decides what a phase worker's
 // completion advances.
 type CompletionRunner interface {
-	Apply(ctx context.Context, subject, key string, e workflow.Event) (corerun.Result[workflow.Effect], error)
+	Apply(ctx context.Context, subject, key string, e composed.WorkflowDeliveryEvent) (corerun.Result[composed.WorkflowDeliveryEffect], error)
 }
 
 // Completion is the handler a completion is applied through: the runner's apply of the core's
@@ -36,7 +37,7 @@ func (c completion) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (inta
 	if !ok {
 		return intake.Result{}, nil
 	}
-	result, err := c.runner.Apply(ctx, f.Issue, c.key, workflow.NewReport(0, ReportOf(c.key, f)))
+	result, err := c.runner.Apply(ctx, f.Issue, c.key, Event(f.Issue, workflow.NewReport(0, ReportOf(c.key, f))))
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -54,7 +55,7 @@ const AlreadyRecordedCode = "HANDOFF_ALREADY_RECORDED"
 // leaves the fact's key unmarked where the runner left its own unspent, so the same completion is
 // judged again. A taken completion names the role whose task on f's task it owes, the next worker
 // the completion started.
-func CompletionResult(result corerun.Result[workflow.Effect], f intake.HandoffComplete) intake.Result {
+func CompletionResult(result corerun.Result[composed.WorkflowDeliveryEffect], f intake.HandoffComplete) intake.Result {
 	answer := AnswerOf(result)
 	unspent := !result.Spent && !result.Repeat
 	if answer.Recorded {
@@ -66,8 +67,12 @@ func CompletionResult(result corerun.Result[workflow.Effect], f intake.HandoffCo
 			Message: answer.Refusal.Words}, Unspent: unspent}
 	}
 	for _, effect := range result.Effects {
-		if effect.Kind == workflow.EffectOweTask && effect.Owe.Task == f.Task {
-			return intake.Result{Started: claim.Role(effect.Owe.Role)}
+		if effect.Part != composed.PartWorkflow {
+			continue
+		}
+		work := effect.Workflow.Workflow
+		if work.Kind == workflow.EffectOweTask && work.Owe.Task == f.Task {
+			return intake.Result{Started: claim.Role(work.Owe.Role)}
 		}
 	}
 	return intake.Result{}

@@ -2,6 +2,13 @@
 -- apply locks its project's row before reading or changing the table. Points
 -- are persisted separately so a sweep can find overdue work after a restart.
 --
+-- An open obligation's episode is the id of the effect that opened it, minted by the runner's
+-- core_subjects (migration 20261214120540). So this way back must run before that migration's,
+-- which drops core_subjects and restarts minted at 0: a re-upgrade that kept these tables while
+-- minted restarted would mint a new effect at an id an open obligation still names. Migrations
+-- roll back highest version first, so 20261214221811 goes before 20261214120540 already; never
+-- drop core_subjects or reset minted while any row of these tables remains.
+--
 -- Way back, with every daemon sharing this database stopped:
 -- begin;
 -- drop table if exists core_live_obligations;

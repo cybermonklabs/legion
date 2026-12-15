@@ -22,17 +22,36 @@ import (
 // once its move is written, as a move's start does (start): the task its worker is told is composed
 // from where the work stands, the report of the step that ended, handoff, the row that report
 // completed (startReport), and the move's reason; the entry is raised and the run opened (enter),
-// and the start is queued (started), naming owed, the core's owe_task effect it carries out. from
-// is the phase the move left and movedBack whether it went back.
+// and the start is queued (started), carrying the original owed identity and its opening
+// generation. from is the phase the move left and movedBack whether it went back.
 func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-	from phase.Phase, movedBack bool, reason string, owed int64,
+	from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
 	}
+	marks := owedStartMarks(owed, obligationGeneration)
 	return e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from,
-		StartMovedBack: movedBack}, startMarks{owedEffect: owed}, taskPull{})
+		StartMovedBack: movedBack}, marks, taskPull{})
+}
+
+// obligationStepKind is the obligation kind of an owed task or entry (workflow.ObligationStep,
+// which the adapter sets on the ref): the one obligation whose start carries an owed effect. A
+// start obligation (an await for an agent) has another kind, "start".
+const obligationStepKind = "step"
+
+// owedStartMarks is the start's marks of an owed obligation. Only a step obligation's start carries
+// an owed effect and its ref: its episode is the owe_task effect the outbox reads back as the task
+// that reached its claim (record.SuperviseRequest validate, which requires a start's obligation to
+// match its owed effect and its generation). A start obligation (an await for an agent) names no
+// owed task; its start carries neither, and the core tracks that obligation in its own table. A
+// zero ref carries nothing.
+func owedStartMarks(owed record.ObligationRef, obligationGeneration uint64) startMarks {
+	if owed.Kind != obligationStepKind || owed.Episode == 0 {
+		return startMarks{}
+	}
+	return startMarks{owedEffect: owed.Episode, obligation: &owed, obligationGeneration: obligationGeneration}
 }
 
 // CloseHeld says whether a merge of issue GitHub already made waits in merging rather than closing
@@ -95,7 +114,7 @@ func (e *Engine) LostSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 // the move went back and reason its reason. The core tells the move's notices itself, so the move
 // tells none.
 func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,
-	handoff record.PhaseRow, movedBack bool, reason string, owed int64,
+	handoff record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -126,8 +145,11 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	if s.walk.Place != place {
 		return fmt.Errorf("enter task %s of %s at %v: the engine's move left it at %v", id, issue.Key, place, s.walk.Place)
 	}
-	return e.startMove(ctx, tx, s, pr, moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: owed,
-		start: record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack}})
+	m := owedStartMarks(owed, obligationGeneration)
+	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
+		obligationGeneration: m.obligationGeneration,
+		start: record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack}}
+	return e.startMove(ctx, tx, s, pr, move)
 }
 
 // coreTrigger is the trigger of the engine's table a completion of handoff's role would be, which a
@@ -156,13 +178,20 @@ func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
 	return TriggerStepPassed
 }
 
-// SendOwedEntryOfStep is SendOwedEntry on the scope of step of issue (ScopeOfStep).
-func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run) error {
+// SendOwedEntryOfStep sends run's original entry with the exact obligation
+// identity and opening generation, then applies the engine's sent-worker hold.
+func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
+	owed record.ObligationRef, obligationGeneration uint64,
+) error {
 	s, err := e.ScopeOfStep(ctx, tx, issue, step)
 	if err != nil {
 		return err
 	}
-	return e.SendOwedEntry(ctx, tx, s, step.Role, run)
+	marks := owedStartMarks(owed, obligationGeneration)
+	if err := e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks); err != nil {
+		return err
+	}
+	return e.holdSentWorker(ctx, tx, s, step.Role, run.Claim, nil)
 }
 
 // JudgeClose is the judge of issue's close (judgeClose), which the merger's completion in verifying

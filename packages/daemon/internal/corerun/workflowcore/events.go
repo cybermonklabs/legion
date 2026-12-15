@@ -42,8 +42,8 @@ func (e Events) PullRequest(ctx context.Context, issue, key, task string, pr rec
 	}); err != nil {
 		return err
 	}
-	if _, err := e.runner.Apply(ctx, issue, key, workflow.NewPullRequest(0, workflow.PullRequestEvent{Task: task, PullRequest: read, Own: own,
-		Tells: tells})); err != nil {
+	if _, err := e.runner.Apply(ctx, issue, key, Event(issue, workflow.NewPullRequest(0, workflow.PullRequestEvent{Task: task, PullRequest: read, Own: own,
+		Tells: tells}))); err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
 	return nil

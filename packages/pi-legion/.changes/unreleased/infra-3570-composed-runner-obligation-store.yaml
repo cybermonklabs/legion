@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+    The workflow core's runner now carries an obligation through the project obligation table alone,
+    not the kept effects: a reload rebuilds each issue's owed tasks from the open step obligations
+    the table holds, reading each owed task's claim from its kept detail. The adapter projects both
+    of a running step's agent identities (the plan's and the claim's) and the record's running-agent
+    snapshot for the busy-agent core, and retains the delivery core's Need, NoNeed and Work effects
+    unspent until the sessions consumer is wired. A reload's minted id never falls below the highest
+    committed effect id, and the obligation and runner migrations' way backs are ordered so a
+    re-upgrade never restarts the minted counter while an obligation stays open.
+time: 2026-12-15T03:29:20Z
+custom:
+    Issue: INFRA-3570

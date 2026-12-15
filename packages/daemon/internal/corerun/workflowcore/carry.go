@@ -42,7 +42,7 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 	}
 	switch f.Kind {
 	case workflow.EffectOweEntry:
-		return c.oweEntry(ctx, tx, subject, f.Owe)
+		return c.oweEntry(ctx, tx, subject, f)
 	case workflow.EffectReportStep:
 		return c.reportStep(ctx, tx, subject, f.Step)
 	case workflow.EffectRateRetro:
@@ -166,7 +166,11 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 		reason = fmt.Sprintf("task %s step %d failed input %s at %s: %s", o.Failed.Task, reported.place.Position, o.Failed.Input, o.Failed.Head,
 			c.flow.AttestationReport(on.issue, handoff))
 	}
-	s := start{subject: subject, owe: f, on: on, handoff: handoff, from: from, reason: reason, enters: claimMove(ctx, o.Task, o.Place)}
+	identity, err := owedIdentityFor(ctx, f.ID)
+	if err != nil {
+		return err
+	}
+	s := start{subject: subject, owe: f, on: on, handoff: handoff, from: from, reason: reason, identity: identity, enters: claimMove(ctx, o.Task, o.Place)}
 	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
 		q.queued = append(q.queued, queued{subject: subject, start: &s})
 		return nil
@@ -184,6 +188,7 @@ type start struct {
 	handoff record.PhaseRow
 	from    phase.Phase
 	reason  string
+	identity owedIdentity
 	enters  bool
 }
 
@@ -200,14 +205,11 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	if s.owe.Kind == workflow.EffectTakeMerge {
 		return c.takeMerge(ctx, tx, issue, s)
 	}
-	o, owed := s.owe.Owe, int64(s.owe.ID)
-	if s.owe.Kind == workflow.EffectAwaitAgent {
-		owed = 0
-	}
+	o, identity := s.owe.Owe, s.identity
 	if s.enters {
-		err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, owed)
+		err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, identity.ref, identity.generation)
 	} else {
-		err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, owed)
+		err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, identity.ref, identity.generation)
 	}
 	if err != nil || s.owe.Kind == workflow.EffectAwaitAgent {
 		return err
@@ -240,7 +242,7 @@ func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s st
 		return fmt.Errorf("take the merge of %s#%d for task %s of %s: the step moved the task into its merge place in no move Save left",
 			s.owe.Merge.Repo, s.owe.Merge.Number, s.owe.Step.Task, issue.Key)
 	}
-	return c.flow.EnterStep(ctx, tx, issue, s.owe.Step.Task, s.on.place, s.on.line.phases[s.owe.Step.Place-1], record.PhaseRow{}, false, "", 0)
+	return c.flow.EnterStep(ctx, tx, issue, s.owe.Step.Task, s.on.place, s.on.line.phases[s.owe.Step.Place-1], record.PhaseRow{}, false, "", record.ObligationRef{}, 0)
 }
 
 // handoffOf is the phases row of h's role on on's task whose completion h is, newest first where two
@@ -300,7 +302,12 @@ func (c Core) raised(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) er
 
 // oweEntry sends the claim of the run o names the task of that run's entry, as the engine sends a
 // claim behind its entry (Engine.SendOwedEntryOfStep), on the scope of o's task.
-func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, o workflow.Owe) error {
+func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+	o := f.Owe
+	identity, err := owedIdentityFor(ctx, f.ID)
+	if err != nil {
+		return err
+	}
 	on, err := c.owedOn(ctx, tx, subject, o.Task, o.Place)
 	if err != nil {
 		return err
@@ -314,7 +321,8 @@ func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, o workflo
 		if run.Ref.Generation() != on.issue.Generation || run.Ref.Place() != at || string(run.Role) != o.Role || run.Entry.Entry != o.Entry {
 			continue
 		}
-		return c.flow.SendOwedEntryOfStep(ctx, tx, on.issue, record.RunningStep{Task: o.Task, Place: on.place, Role: run.Role}, run)
+		return c.flow.SendOwedEntryOfStep(ctx, tx, on.issue, record.RunningStep{Task: o.Task, Place: on.place, Role: run.Role}, run,
+			identity.ref, identity.generation)
 	}
 	return fmt.Errorf("send entry %d of %s at place %d of task %s of %s: the record holds no run of it", o.Entry, o.Role, o.Place, o.Task, subject)
 }
@@ -358,9 +366,19 @@ func (c Core) reportStep(ctx context.Context, tx pgx.Tx, subject string, s workf
 // architect at delivery, record.OwningArchitect, the one n.To names at the step), with the role and
 // the phase n names, else those of the place it is of, and its summary, verdict and topic.
 func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.Notice) error {
-	on, err := c.owedOn(ctx, tx, subject, n.Task, n.Place)
+	told, err := c.noticeOf(ctx, tx, subject, n)
 	if err != nil {
 		return err
+	}
+	return c.flow.Enqueue(ctx, tx, subject, told)
+}
+
+// noticeOf constructs the engine's notice without publishing it. Stop
+// notices are materialized for the delivery core before any publish attempt.
+func (c Core) noticeOf(ctx context.Context, tx pgx.Tx, subject string, n workflow.Notice) (record.Notice, error) {
+	on, err := c.owedOn(ctx, tx, subject, n.Task, n.Place)
+	if err != nil {
+		return record.Notice{}, err
 	}
 	told := record.Notice{Kind: record.NoticeKind(n.Kind), Role: claim.Role(n.Role), Phase: phase.Phase(n.Phase), Summary: n.Summary,
 		Verdict: n.Verdict, Reason: n.Why, Topic: n.Topic}
@@ -373,7 +391,7 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	if told.Phase == "" && n.Kind != workflow.NoticePullRequestBlocked && n.Place >= 1 && n.Place <= int64(len(on.line.phases)) {
 		told.Phase = on.line.phases[n.Place-1]
 	}
-	return c.flow.Enqueue(ctx, tx, subject, told)
+	return told, nil
 }
 
 // lateReview sends l's worker the report of the review whose request for changes returned its
@@ -443,6 +461,27 @@ type starts struct {
 	owns   bool
 	queued []queued
 	moves  map[string]deferred
+	identities      map[core.EffectID]owedIdentity
+	requireIdentity bool
+}
+
+// owedIdentity is copied from the actual composed table effect, not rebuilt
+// from a later task or claim. Generation is that of the opening issue.
+type owedIdentity struct {
+	ref        record.ObligationRef
+	generation uint64
+}
+
+func owedIdentityFor(ctx context.Context, effect core.EffectID) (owedIdentity, error) {
+	queue, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok || !queue.requireIdentity {
+		return owedIdentity{}, fmt.Errorf("owed effect %d was not produced by the composed step", effect)
+	}
+	identity, ok := queue.identities[effect]
+	if !ok {
+		return owedIdentity{}, fmt.Errorf("no original obligation identity for owed effect %d", effect)
+	}
+	return identity, nil
 }
 
 // queued is one entry of the queue: an owed task's start, or else message, a message to tell.
@@ -519,7 +558,7 @@ func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 		if err != nil {
 			return err
 		}
-		return c.flow.EnterStep(ctx, tx, issue, m.line.task.Task, m.line.taskPlace(m.at), m.line.phases[m.at-1], report, m.at < m.from, "", 0)
+		return c.flow.EnterStep(ctx, tx, issue, m.line.task.Task, m.line.taskPlace(m.at), m.line.phases[m.at-1], report, m.at < m.from, "", record.ObligationRef{}, 0)
 	}
 	if err := c.store.MoveTask(ctx, tx, m.line.task.ID, m.line.taskPlace(m.at), recordState(m.state)); err != nil {
 		return err
