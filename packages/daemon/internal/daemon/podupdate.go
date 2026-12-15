@@ -1423,8 +1423,13 @@ func (c roundClock) roundBound(group []supervise.Claim, round string) *time.Time
 // pastBound is whether the clock's now is at or past the round's bound (roundBound). No bound —
 // no claim of group records when the round opened — is a bound that has not come.
 func (c roundClock) pastBound(group []supervise.Claim, round string) bool {
+	return c.pastBoundBy(group, round, 0)
+}
+
+// pastBoundBy is whether the clock's now is d or more past the round's bound (pastBound).
+func (c roundClock) pastBoundBy(group []supervise.Claim, round string, d time.Duration) bool {
 	bound := c.roundBound(group, round)
-	return bound != nil && !c.now.Before(*bound)
+	return bound != nil && !c.now.Before(bound.Add(d))
 }
 
 // passesOver is whether round passes over a claim, read over the clock's holds
@@ -1890,9 +1895,12 @@ type roundCall struct {
 // (recordRoundReplacement), so the last word is the last decision before the suspension, and a last
 // word that refuses takes it away again (recordedDue), which also says whether the runtime asked
 // the last word (asked). The call is bounded to one sweep interval. A last word that refuses is the
-// daemon's own and is logged only, and the round stays open. A call that fails otherwise is logged
-// and its record left for the next sweep (finishReplacements), and past the bound it holds the
-// round, so it is told to the controller once (tellLateRound, failedReplacementReason).
+// daemon's own and is logged, and the round stays open. Where it refuses over a member's machine
+// that is deciding (holdRoundMembers) a sweep interval or more past the bound, that machine holds
+// the round, so it is told to the controller once (tellLateRound, busyMemberReason). A call that
+// fails otherwise is logged and its record left for the next sweep (finishReplacements), and past
+// the bound it holds the round, so it is told to the controller once (tellLateRound,
+// failedReplacementReason).
 //
 // A call that answers nil made the replacement, or found the round's pod already taken and asked
 // no last word. Such a call took nothing, and the round ends as the act that did take the pod: as
@@ -1942,6 +1950,9 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, rc.due(issue, round, read, &ended))); err != nil {
 		if errors.Is(err, errReplacementNotDue) {
 			s.log.Info(rc.notDue, "issue", issue, "round", round, "pod", pod, "reason", err)
+			if errors.Is(err, supervise.ErrMachineBusy) && clock.pastBoundBy(live, round, s.plan.orphanSweep) {
+				s.tellLateRound(ctx, issue, live, round, pod, reasons, busyMemberReason(err), clock)
+			}
 			return
 		}
 		if ctx.Err() == nil {
@@ -2362,6 +2373,17 @@ func failedReplacementReason(err error) stallReason {
 	}
 }
 
+// busyMemberReason is the reason the late-round notice gives for a round whose replacement the last
+// word refused a sweep interval or more past the bound because a member's machine was deciding
+// (holdRoundMembers), naming the refusal as data, as failedReplacementReason names the runtime's
+// error.
+func busyMemberReason(err error) stallReason {
+	return func() string {
+		return boundPastReason + "The pod replacement waits for a role's machine, which was deciding something when the replacement tried to hold the role's process. " +
+			"The daemon tries again at each sweep. The refusal, in quotes, is: " + readError(err) + "."
+	}
+}
+
 // roundWithNoProcessInItsPod decides a round, before or past its bound, whose live claims record
 // no process in the round's own pod, and no launch of which waits on that pod (podProcess).
 // There is nothing to replace the pod through, and that is no statement about the pod: a
@@ -2602,8 +2624,9 @@ func (s *supervision) replacementDue(issue, round string, read workspaceRead, en
 //
 // It waits on no machine: it runs under the pod's launch turn, which a machine's launch may be
 // waiting for. A busy machine refuses the replacement even if the earlier view held no task:
-// a delivery or turn may have started since that read. A refusal releases the holds already put
-// (supervise.RoundHoldReleased), since that replacement ends nothing.
+// a delivery or turn may have started since that read, and the next sweep tries again; a sweep
+// interval or more past the bound, the refusal is told (replaceForRound). A refusal releases the
+// holds already put (supervise.RoundHoldReleased), since that replacement ends nothing.
 func (s *supervision) holdRoundMembers(ctx context.Context, round, operation string, group []supervise.Claim) (result error) {
 	attempted := 0
 	defer func() {
@@ -3659,7 +3682,8 @@ func masked(read []supervise.Claim, deciding []int) []supervise.Claim {
 // because the bound ends that wait by itself. Its callers are the readings that hold a round past
 // its bound — a suspension that holds, no process in the round's pod, two pods at once, a pod the
 // runtime cannot read (tellUnreadPod) — and the act of the replacement itself that holds it, a
-// replacement the runtime refused, through a process or by issue. why is the reason the notice
+// replacement the runtime refused, through a process or by issue, or one a member's machine that
+// was deciding refused a sweep interval or more past the bound. why is the reason the notice
 // gives, naming that reading and, for a suspension that holds, each agent held and its holder
 // (stallReason). The issue is written nothing: there is no instruction for its roles here, and
 // the controller, which can end what holds the round or ask the operator to, reads it in a
