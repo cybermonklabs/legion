@@ -21,7 +21,7 @@ No agent, Docker, live GitHub App or deployed Dispatch is required.
 Run it on Linux with Go, git, jj, tmux, jq, awk, tar, Python 3 and libpq.
 The PostgreSQL role must be able to create and drop databases.
 The harness starts its own `nats-server` with JetStream.
-Set `LEGION_E2E_NATS_BIN` to use an installed server instead of building the pinned version.
+Set `LEGION_E2E_NATS_BIN` to use an existing server instead of building the pinned version.
 
 `--base-commit` selects a commit before the reader release.
 It defaults to the merge base with `origin/main`.

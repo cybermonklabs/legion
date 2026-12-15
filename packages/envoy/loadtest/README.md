@@ -158,7 +158,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
   runs in its own PID namespace, so the processes of other roles in the same pod are invisible to
   `ps` and to the sampler, but their CPU shows in this number.
 - One run at a time on a `LOADTEST_ROOT` (One run at a time, below).
-- The Go toolchain (`go`). `stack.sh setup` builds the binaries and installs `nats-server` with it.
+- The Go toolchain (`go`). `stack.sh setup` builds the binaries and `nats-server` with it.
   `loadgen tables` uses `go tool pprof`.
 - A native PostgreSQL 18 installation with `postgres`, `initdb`, `pg_config`, `psql`, `pg_dump` and `pg_restore` in one bin directory.
   The default is `/usr/lib/postgresql/18/bin`, as in the worker and browser images.

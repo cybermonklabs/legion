@@ -101,7 +101,7 @@ Each item below names an input and its default, then what it means.
 
   a loopback PostgreSQL with pgvector; the run makes and drops its own database there, and takes the DSN only when [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) takes it
 
-- `LEGION_E2E_NATS_BIN` — the pinned `nats-server` v2.15.1, installed as above
+- `LEGION_E2E_NATS_BIN` — the pinned `nats-server` v2.15.1, built as above
 
   another `nats-server`
 

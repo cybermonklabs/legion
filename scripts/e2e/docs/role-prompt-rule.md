@@ -24,7 +24,7 @@ Export `LEGION_OMP_PATH` and `LEGION_TEST_PG_DSN` before running the control com
 The first must name the native executable; an executable shell wrapper does not satisfy the driver's native-cache probe.
 The proof needs Linux, `/proc`, `/dev/ptmx`, `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `bun` and `python3`.
 Install the checkout's Bun dependencies first.
-The PostgreSQL host must be loopback; `LEGION_E2E_NATS_BIN` can name the native `nats-server`, otherwise the library installs its pin.
+The PostgreSQL host must be loopback; `LEGION_E2E_NATS_BIN` can name the native `nats-server`, otherwise the library builds its pin.
 Hosted runs use the executable installed by `.github/actions/install-omp` from `.omp-pin`.
 No Docker, cluster, kube context, Claude Code, tmux or model route is used.
 
