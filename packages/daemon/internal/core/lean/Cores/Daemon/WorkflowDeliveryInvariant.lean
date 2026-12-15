@@ -1006,6 +1006,40 @@ theorem quiet_delivery_preserves (l : Limits) (dl : Delivery.Limits) (s : Workfl
     exact hi
 end
 
+section
+attribute [local irreducible] Delivery.step stepWorkflowDelivery
+
+theorem tick_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : Delivery.Event) (hk : e.kind = Delivery.EventTick) (hi : BindInv s) :
+    BindInv (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 :=
+  quiet_delivery_preserves l dl s e hi (tick_notice_frame dl s.delivery e hk)
+    (EffectFrame.step dl s.delivery e (fun st => EffectFrame.applyTick st e hk))
+
+theorem up_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : Delivery.Event) (hk : e.kind = Delivery.EventUp) (hi : BindInv s) :
+    BindInv (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 :=
+  quiet_delivery_preserves l dl s e hi (up_notice_frame dl s.delivery e hk)
+    (EffectFrame.step dl s.delivery e (fun st => EffectFrame.applyUp st e hk))
+
+theorem facts_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : Delivery.Event) (hk : e.kind = Delivery.EventFacts) (hi : BindInv s) :
+    BindInv (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 :=
+  quiet_delivery_preserves l dl s e hi (facts_notice_frame dl s.delivery e hk)
+    (EffectFrame.step dl s.delivery e (fun st => EffectFrame.applyFacts st e hk))
+
+theorem published_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : Delivery.Event) (hk : e.kind = Delivery.EventPublished) (hi : BindInv s) :
+    BindInv (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 :=
+  quiet_delivery_preserves l dl s e hi (published_notice_frame dl s.delivery e hk)
+    (EffectFrame.step dl s.delivery e (fun st => EffectFrame.applyPublished st e hk))
+
+theorem restart_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : Delivery.Event) (hk : e.kind = Delivery.EventRestart) (hi : BindInv s) :
+    BindInv (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 :=
+  quiet_delivery_preserves l dl s e hi (restart_notice_frame dl s.delivery e hk)
+    (EffectFrame.step dl s.delivery e (fun st => EffectFrame.applyRestart st e hk))
+end
+
 theorem external_notice_ready_refused (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
     (e : Delivery.Event) (hk : e.kind = Delivery.EventNoticeReady) :
     (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 = s ∧
@@ -1256,6 +1290,16 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms deliver_delivery
 /-- info: 'Daemon.quiet_delivery_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms quiet_delivery_preserves
+/-- info: 'Daemon.tick_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms tick_preserves
+/-- info: 'Daemon.up_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms up_preserves
+/-- info: 'Daemon.facts_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms facts_preserves
+/-- info: 'Daemon.published_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms published_preserves
+/-- info: 'Daemon.restart_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms restart_preserves
 /-- info: 'Daemon.external_notice_ready_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms external_notice_ready_refused
 /-- info: 'Daemon.external_notice_ready_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
