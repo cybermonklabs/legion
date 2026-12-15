@@ -203,7 +203,7 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 	logs := &logtest.Buffer{}
 	known, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1), WithKnownSessionClock(clock.Now),
 		WithKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
-		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)))
+		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -425,13 +425,16 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 }
 
 // openKnownOn opens the known-session store on conn with the clock now and any extra options,
-// and waits for its cache. The store's first bucket lookup waits until the test's give-up
-// (WithKnownSessionOpenWait), not knownBucketOpenWait's 2 s on the wall clock: a lookup answered
-// later would leave the store with no bucket, whose retry runs on the store's timer clock, which a
-// test may hold, and whose writes then store nothing. An extra option can set another wait.
+// and waits for its cache. The store's two bucket lookups wait until the test's give-up, not a
+// fixed wait on the wall clock: the first (WithKnownSessionOpenWait), not knownBucketOpenWait's
+// 2 s, and the serving one that opens the handle the store reads and writes through
+// (WithKnownSessionServeWait), not knownBucketServeWait's 10 s. Either answered later would leave
+// the store with no bucket, whose retry runs on the store's timer clock, which a test may hold,
+// and whose writes then store nothing. An extra option can set other waits.
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
-	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now), WithKnownSessionOpenWait(testwait.UntilGiveUp(t))}, extra...)
+	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now),
+		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t))}, extra...)
 	known, err := OpenKnownSessions(testwait.Context(t), conn, options...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
@@ -443,13 +446,13 @@ func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...K
 	return known
 }
 
-// requireKnownBucket fails the test unless known's first bucket lookup opened the bucket: a lookup
-// that ran to the give-up leaves the store with no watcher (known.watch() is nil), whose writes
-// would then fail a later step under that step's own text.
+// requireKnownBucket fails the test unless known's bucket lookups opened the bucket: a lookup that
+// ran to its wait leaves the store with no watcher (known.watch() is nil), whose writes would then
+// fail a later step under that step's own text.
 func requireKnownBucket(t *testing.T, known *KnownSessions) {
 	t.Helper()
 	if known.watch() == nil {
-		t.Fatal("the store's first bucket lookup did not open the bucket")
+		t.Fatal("the store's bucket lookups did not open the bucket")
 	}
 }
 
