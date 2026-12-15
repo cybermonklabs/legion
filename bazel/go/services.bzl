@@ -11,7 +11,10 @@ _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disa
 
 # The services a test may name: each one's itest_service, the variables it gives the test, the
 # names the repository's tests already read for that server (docs/testing.md, "The server
-# `LEGION_TEST_PG_DSN` names"), and the files it adds to the test's data for them.
+# `LEGION_TEST_PG_DSN` names"), and the files it adds to the test's data for them. On Linux, svcinit
+# holds each port it assigns a service that is not so_reuseport_aware until svcinit exits
+# (bazel/patches' rules_itest-hold-service-ports.patch), so the service's listener must set
+# SO_REUSEADDR to bind it, as PostgreSQL and Go's net.Listen do; one that does not is refused it.
 SERVICES = {
     "postgres": struct(
         label = "//bazel/postgres:server",

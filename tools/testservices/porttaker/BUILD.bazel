@@ -25,8 +25,7 @@ go_binary(
 # port once before the server starts and then every 5 ms until the server listens (main.go);
 # server_after_porttaker, a server of //bazel/postgres:server's definition, starts only after the
 # first try. Without the hold, or with a hold that ends before the server's bind, a try gets the
-# port, the server cannot bind it and exits, and svcinit fails the test as it failed
-# //bazel/go/testdata/wrapped:cacheable_service_test (INFRA-6469). With the hold every try is
+# port, the server cannot bind it and exits, and svcinit fails the test. With the hold every try is
 # refused, the server starts, and the test reads porttaker's verdict.
 itest_service(
     name = "porttaker_service",
@@ -53,13 +52,16 @@ sh_binary(
 # Each test target holds //:bazel_pins (.bazelversion), as the test macros give theirs.
 sh_test(
     name = "port_hold_check",
+    size = "medium",
     srcs = ["port_hold_check.sh"],
     data = ["//:bazel_pins"],
     tags = ["manual"],
 )
 
+# medium (300 s): the server's 60 s health check and the check's 60 s wait for porttaker's verdict.
 service_test(
     name = "port_hold_test",
+    size = "medium",
     data = ["//:bazel_pins"],
     env = {
         "PGPORT": "$${@@//tools/testservices/porttaker:server_after_porttaker}",
