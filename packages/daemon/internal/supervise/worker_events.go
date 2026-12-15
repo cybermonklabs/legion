@@ -47,9 +47,10 @@ const (
 const maxRecordedSends = 32
 
 // promptReason is why the daemon sends this task to role. A start a wake queued names its wake
-// (the daemon's wakeReason), and the operator's task names itself; every other task names
-// what the delivery holds, and a start that holds none of it is the role's start, the tree's start
-// of its architect among them.
+// (the daemon's wakeReason), and the operator's task names itself; a start queued when a worker's
+// declared wait came due names that wait (workflow's waitDue, Delivery.WaitID); every other task
+// names what the delivery holds, and a start that holds none of it is the role's start, the tree's
+// start of its architect among them.
 func (d Delivery) promptReason(role claim.Role) string {
 	reason := string(role) + " start"
 	switch {
@@ -59,6 +60,8 @@ func (d Delivery) promptReason(role claim.Role) string {
 		reason = "relaunch after process end"
 	case d.RetroWake():
 		reason = "retro finding"
+	case d.WaitID != "":
+		reason = "wait due: " + d.WaitID
 	case d.NewsOnly:
 		reason = "approved design news"
 	case len(d.Resume) > 0:
