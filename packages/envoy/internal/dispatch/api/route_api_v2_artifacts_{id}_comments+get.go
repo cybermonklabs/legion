@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/comments", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/comments", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/artifacts/{id}/comments"),
 		Description: "List a project document's comments, every comment and reply, oldest first, each as the issue " +
 			"comment list answers it. limit 1 to 200 (default 50) and offset. The answer " +

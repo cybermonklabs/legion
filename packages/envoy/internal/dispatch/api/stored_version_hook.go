@@ -43,9 +43,6 @@ type storedVersionAnswer struct {
 // the refusal, and a document whose live tree holds anything is 409 PRECONDITION_FAILED; none of
 // them stores anything. Test-only: mounted only under Deps.TestHooksEnabled.
 func (s *server) seedStoredVersion(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -95,9 +95,6 @@ func eventPageCursors(r *http.Request, query eventPagesV2Query) ([]int64, error)
 }
 
 func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[eventPagesV2Query](r)
 	before, err := eventPageCursors(r, query)
 	if err != nil {

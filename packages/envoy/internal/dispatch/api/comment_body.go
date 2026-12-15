@@ -163,9 +163,6 @@ func writeCommentBody(w http.ResponseWriter, answer commentBodyV2) {
 // which the conditional-read layer passes through with that tag (tagAnswers). The tag is one for
 // every content coding.
 func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireCommentV2(w, r, id) {
 		return
@@ -191,7 +188,7 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 // ETag the request's If-Match names (commentBodyPrecondition). A request whose If-Match names no
 // ETag is refused 400 PRECONDITION_REQUIRED before anything is locked.
 func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	match, named := ifMatchOf(r)

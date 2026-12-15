@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/asks/{id}/state", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/asks/{id}/state", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Description: "Move an ask to a state, its body by state. state: answered" +
 			" answers it, which needs the person scope, and the approve scope for an approval request: " +
 			"expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 " +

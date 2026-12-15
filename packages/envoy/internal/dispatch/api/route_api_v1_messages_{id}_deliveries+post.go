@@ -10,7 +10,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/messages/{id}/deliveries",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: "Retry delivering a targeted message.",
 	Handler:     (*server).createDelivery,
 	Successor:   successorIs(http.MethodPost, "/messages/{id}/deliveries"),

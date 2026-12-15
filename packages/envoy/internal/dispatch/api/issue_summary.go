@@ -58,9 +58,6 @@ type documentSummary struct {
 const summaryLatestVersion = `(select max(v.number) from artifact_versions v where v.artifact_id = a.id)`
 
 func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	ctx := r.Context()
 	var summary issueSummary
 	if err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -92,9 +89,6 @@ func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
 // document its delete marked is 410 ARTIFACT_DELETED (artifactDeletedError), by its slug or its
 // filename alike.
 func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	ctx := r.Context()
 	q := s.deps.Store.Pool
 	read := func(predicate string, value string) (documentSummary, error) {

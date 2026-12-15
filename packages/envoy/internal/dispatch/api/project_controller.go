@@ -57,9 +57,8 @@ func readProjectController(ctx context.Context, q queryer, key string) (projectC
 }
 
 func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	pool, err := s.readyPool()
@@ -98,7 +97,7 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[projectControllerInput](r)
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 

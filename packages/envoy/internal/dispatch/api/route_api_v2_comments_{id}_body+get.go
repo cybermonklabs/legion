@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/comments/{id}/body", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/comments/{id}/body", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Read: readNoHistory,
 		Description: "Read a comment's body, the singleton under the comment that the dashboard editor reads and saves: " +
 			"id, the comment's id; body, the text it stores; " +

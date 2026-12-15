@@ -25,7 +25,7 @@ import (
 // (project_proven_sessions.go). Naming a new source puts the issues of one more repository under
 // the person gate, so any credential that may write the project may add one. A removal, and a PUT
 // that moves a source to another branch, can take a repository's issues out of that gate, so each
-// needs the person scope: the DELETE's declaration states it (its OAuthScopes), and the PUT asks it
+// needs the person scope: the DELETE's caller rule states it (callerPerson), and the PUT asks it
 // of its caller only when the row it would update names another branch (putSpecSource).
 
 // putSpecSourceInput is the body of PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}.
@@ -141,9 +141,6 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 // answers [], and one that does not exist is still a 404, as listProjectArchitectureSources
 // answers it.
 func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	pool, err := s.readyPool()
 	if err != nil {

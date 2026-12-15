@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Description: "Delete a document of an issue or of a project {actor?}, on an open or a closed issue, written in " +
 			"or not. A session names itself in actor where its credential proves none; a person's own credential - a " +
 			"browser cookie, or a personal token - is that person and names nothing. Dispatch keeps every row of it - " +

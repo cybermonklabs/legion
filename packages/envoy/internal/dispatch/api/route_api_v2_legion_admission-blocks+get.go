@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/legion/admission-blocks", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/legion/admission-blocks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Resource: "admission-blocks", Kind: kindReport, Read: readNoHistory,
 		Description: "List every project that has a Legion daemon setting, by project key. Each entry carries the newest admission block Dispatch stored and its observation time. Both are null if Dispatch has no block. A block carries the daemon's rank where the daemon supplied one. A project-scoped credential is refused 403 PROJECT_SCOPE.",
 		Handler:     s.getLegionAdmissionBlocks,
@@ -26,9 +26,6 @@ type legionAdmissionBlocksResponse struct {
 }
 
 func (s *server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if _, scoped := s.callerProject(r); scoped {
 		writeError(w, r, apicode.ProjectScope, "a project-scoped credential cannot list Legion admission blocks")
 		return

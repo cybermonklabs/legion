@@ -9,7 +9,7 @@ import (
 // The row is served at /api/v2 alone: no /api/v1 path serves a map, and /api/v1 is deprecated.
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/source-maps/{file}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/source-maps/{file}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Read: readNoHistory, // Reads one stored file of the published dashboard builds (dashboard_assets).
 		Description: "The hidden source map of one chunk of a dashboard build, to any signed-in caller: a browser " +
 			"sign-in or a bearer token. {file} is the chunk's file name with .map added, matching " +

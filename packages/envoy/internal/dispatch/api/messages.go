@@ -75,9 +75,8 @@ type agentConversationRead struct {
 }
 
 func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input createMessageInput
@@ -89,9 +88,9 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 // postIssueMessage writes the message input asks on the issue the path's {key} names, as the
-// caller optionalActor resolved (actor, and whether it is a person at a browser), once the route
-// has read its body: the work of POST /api/v1/issues/{key}/messages and POST
-// /api/v2/issues/{key}/messages. It answers 201 the message with the write's advice, or the
+// caller the route's caller gate admitted (admittedCaller: actor, and whether it is a person at a
+// browser), once the route has read its body: the work of POST /api/v1/issues/{key}/messages and
+// POST /api/v2/issues/{key}/messages. It answers 201 the message with the write's advice, or the
 // refusal.
 func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput) {
 	var err error
@@ -1045,7 +1044,7 @@ func messageTarget(target *string) string {
 }
 
 func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
+	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -1084,9 +1083,7 @@ func (s *server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 // message by its id alone (the conversation, the message's blocks) asks it. ok is false once it
 // has written the refusal.
 func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (messageRead, bool) {
-	_, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	if _, _, ok := s.admittedCaller(w, r); !ok {
 		return messageRead{}, false
 	}
 	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
@@ -1120,7 +1117,11 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			return messageRead{}, false
 		}
 		if !read.hasSession(session) {
-			replaced, err := s.threadReplacedSession(r, read, session)
+			caller, _, ok := s.admittedCaller(w, r)
+			if !ok {
+				return messageRead{}, false
+			}
+			replaced, err := s.threadReplacedSession(r, read, session, caller)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return messageRead{}, false
@@ -1136,16 +1137,13 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	return read, true
 }
 
-// threadReplacedSession applies the same listener and principal check as a reply.
-func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string) (string, error) {
+// threadReplacedSession applies the same listener and principal check as a reply, for actor, the
+// caller the route's caller gate admitted.
+func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string, actor model.Actor) (string, error) {
 	route := messageTarget(read.Message.Target)
 	target, err := model.ParseRoute(route)
 	if err != nil || target.Kind != "session" {
 		return "", nil
-	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return "", err
 	}
 	if actor.Proven && (actor.Kind != "session" || actor.ID != session) {
 		return "", nil

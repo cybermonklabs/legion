@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Read: readNoHistory, // Reads one stored mark without setting it.
 		Description: "The caller's mark of one kind on one object, its target's default state where the caller has " +
 			"written none. " + markText + ". Needs the person " +
@@ -15,9 +15,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"is not held to exist.",
 		Handler:  s.getMarkV2,
 		Resource: "marks", Kind: kindItem, Key: "{kind}/{id}",
-		Shape:       routeShape{Status: http.StatusOK, Response: markV2{}},
-		OAuthScopes: v2PersonScope,
-		IDs:         v2MarkIDs(),
-		Refusals:    markTargetRefusals(),
+		Shape:    routeShape{Status: http.StatusOK, Response: markV2{}},
+		IDs:      v2MarkIDs(),
+		Refusals: markTargetRefusals(),
 	}
 })

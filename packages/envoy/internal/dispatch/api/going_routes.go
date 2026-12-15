@@ -75,7 +75,7 @@ type goingCapability struct {
 }
 
 // createGoingRequest answers POST /api/v1/going/requests: the question createGoingRequestFrom
-// records and answers, for the asker goingAsker admits, its body read off the request.
+// records and answers, for the asker goingAsker reads, its body read off the request.
 //
 // A credential that names one project asks of any project, and of every project at once. Such a
 // credential is answered 404 PROJECT_NOT_FOUND, before anything is recorded, for a project that
@@ -93,32 +93,25 @@ func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
 	s.createGoingRequestFrom(w, r, caller, input)
 }
 
-// goingAsker is who asks a question of either version of the route, as optionalActor resolved
-// them, credential and all, or false once it has written the refusal of a caller that may not
-// ask. The record holds the asker as a row holds an actor (model.Actor.Recorded), and the run
-// keeps the credential for its searches (createGoingRequestFrom).
+// goingAsker is who asks a question of either version of the route, as the caller gate admitted
+// them (admittedCaller), credential and all, or false once admittedCaller has written its answer.
+// The record holds the asker as a row holds an actor (model.Actor.Recorded), and the run keeps the
+// credential for its searches (createGoingRequestFrom).
+//
+// A credential that names nobody asks nothing: see apicode.GoingAskerNamesNobody. The route's rule
+// is callerAuthor, whose caller gate refuses such a credential 403 GOING_ASKER_NAMES_NOBODY by
+// graphstore.ProvesAuthor, which lives beside the store that records an author, and which every
+// author-private read of the graph asks too, in Go and in SQL (graphstore.AuthorIsSQL): a
+// credential this route calls nobody is the credential those reads call nobody. The gate refuses
+// it before the record, so no run is stored and no quota is spent on an answer no reader of it
+// would ever be served.
 func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	// The caller's own credential names the writer: this route takes no `actor`, so a question
 	// is recorded for whoever asked it - the person at the browser, the session a broker-issued
 	// token proved, or the person a personal token belongs to - and the stream compares the
 	// reader with it. Recorded, as every actor a row holds is (model.Actor.Recorded).
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return model.Actor{}, false
-	}
-	// A credential that names nobody asks nothing: see apicode.GoingAskerNamesNobody. The rule is
-	// graphstore.ProvesAuthor, which lives beside the store that records an author, and which
-	// every author-private read of the graph asks too, in Go and in SQL
-	// (graphstore.AuthorIsSQL): a credential this route calls nobody is the credential those
-	// reads call nobody. Refused here, before the record, so no run is stored and no quota is
-	// spent on an answer no reader of it would ever be served.
-	if !graphstore.ProvesAuthor(caller.Recorded()) {
-		writeError(w, r, apicode.GoingAskerNamesNobody,
-			"this credential names nobody, so the run it asked for would be nobody's to read: ask under a credential that names a session, a person or a workload")
-		return model.Actor{}, false
-	}
-	return caller, true
+	caller, _, ok := s.admittedCaller(w, r)
+	return caller, ok
 }
 
 // createGoingRequestFrom records the question input asks for caller and starts its answer, the
@@ -337,12 +330,10 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 // once a maintenance pass). A run given a post that has since been deleted is written
 // goingWithdrawal's frame and nothing else.
 func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
-	// Resolved once rather than through requireAuthenticated and a second resolution: the actor
-	// is what this route compares the run's author with, and a credential resolves at a cost -
-	// a token row, the sign-in issuer's confirmation - worth paying once.
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	// The caller the caller gate admitted: the actor is what this route compares the run's author
+	// with.
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
@@ -491,11 +482,11 @@ func writeGoingRequestNotFound(w http.ResponseWriter, r *http.Request) {
 // because SameCredential calls two credentials that name nobody the one credential: without it,
 // such a row would be served to every holder of the deployment's shared token, which resolves as
 // {} exactly as that author does, and a write that token makes would count as made for that run.
-// The POST refuses such an asker before anything is recorded, so no row the POST writes carries
-// one. It asks the row no question of the author rule (graphstore.ProvesAuthor): a row recorded
-// before model.Actor's Proven existed, by a broker session that names no owner and no workload,
-// names that session, which the rule now counts as nobody, and the session that asked it still
-// presents the same credential.
+// The POST's caller gate refuses such an asker before anything is recorded (callerAuthor), so no
+// row the POST writes carries one. It asks the row no question of the author rule
+// (graphstore.ProvesAuthor): a row recorded before model.Actor's Proven existed, by a broker
+// session that names no owner and no workload, names that session, which the rule now counts as
+// nobody, and the session that asked it still presents the same credential.
 func goingRunIsTheCallers(author, caller model.Actor) bool {
 	return graphstore.NamesCredential(author) && author.SameCredential(caller)
 }
@@ -505,8 +496,5 @@ func goingRunIsTheCallers(author, caller model.Actor) bool {
 // read it, which is why the answer names no endpoint, no deployment and no credential - a reader
 // learns that a question can be asked, never where it is answered.
 func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	WriteJSON(w, http.StatusOK, goingCapability{ModelConfigured: s.deps.Answerer != nil})
 }

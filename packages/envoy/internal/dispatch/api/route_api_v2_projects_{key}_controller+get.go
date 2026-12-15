@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/controller", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/projects/{key}/controller", Caller: callerRule{Kind: callerSignedIn},
 		Description: "Read the current Legion controller record for this project. Session is null if there is no controller. " +
 			"Written_at is the time of the last session change, or null if the session has never changed. " +
 			"Revision is the highest accepted daemon revision, or null before the first publication. A manual clear does not change it. " +

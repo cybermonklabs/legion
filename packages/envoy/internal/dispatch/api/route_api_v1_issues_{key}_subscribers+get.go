@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/issues/{key}/subscribers",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: "Sessions subscribed to an issue's topics, for every authenticated caller that sees the issue's project; an issue that does not exist, or is of a project the caller does not see, is 404 ISSUE_NOT_FOUND.",
 	Handler:     (*server).listIssueSubscribers,
 	Successor:   successorIs(http.MethodGet, "/issues/{key}/subscribers"),

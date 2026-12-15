@@ -1655,9 +1655,8 @@ type createCommentDeliveryInput struct {
 }
 
 func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input createCommentDeliveryInput
@@ -1666,6 +1665,7 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
+		var err error
 		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1847,11 +1847,9 @@ func (s *server) planCommentReply(
 	return plan, err
 }
 
+// replyComment answers POST /api/v1/comments/{id}/reply. Its rule is callerBearer, whose caller
+// gate refuses a person at a browser 403 REPLY_FORBIDDEN before this runs.
 func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token")
-		return
-	}
 	var input commentReplyInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1863,8 +1861,8 @@ func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
 // answerCommentDelivery is the mentioned session's answer to one delivery attempt of the comment
 // the path's {id} names - a reply's body, or the error the session met - once the route has read
 // its body: the work of POST /api/v1/comments/{id}/reply and POST /api/v2/comments/{id}/replies,
-// whose caller has already shown a bearer credential. It answers the reply, an answered attempt's
-// stored reply, the failed attempt, or the refusal.
+// whose caller the caller gate has already held to a bearer credential (callerBearer). It answers
+// the reply, an answered attempt's stored reply, the failed attempt, or the refusal.
 func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, input commentReplyInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {

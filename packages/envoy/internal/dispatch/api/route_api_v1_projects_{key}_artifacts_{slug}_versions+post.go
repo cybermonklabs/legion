@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/projects/{key}/artifacts/{slug}/versions",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: "Name the current version of a project document, by slug or unambiguous filename. A retired document, which only its slug finds, is 409 DOCUMENT_RETIRED, as POST /api/v1/artifacts/{id}/versions answers it.",
 	Handler:     (*server).createNamedVersion,
 	Successor:   deletedFor(http.MethodPost, "/artifacts/{id}/versions"),

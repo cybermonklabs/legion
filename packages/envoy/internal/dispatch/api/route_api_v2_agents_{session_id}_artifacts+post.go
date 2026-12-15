@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Caller: callerRule{Kind: callerOwnSession}, Versions: onlyV2,
 		Description: "Upload a file or image to an agent's conversation: ref_key agent/<session_id>/<slug>, addressed " +
 			"dispatch://agent/<session_id>/artifact/<slug>. " + artifactUploadText + " A conversation holds files and " +
 			"images only. " + fileUploadPreconditionText + " " +

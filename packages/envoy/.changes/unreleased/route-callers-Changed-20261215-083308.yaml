@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Each Dispatch route declares who may call it, its caller rule, and the router enforces the rule
+  once, before the handler: no credential, any signed-in caller, a bearer token, a credential
+  that holds `person`, one that holds `person` and `approve`, the caller's own session, the
+  Legion daemon of the issue, a CI job's results token, a credential that names an author, or an
+  ask's or a comment thread's follower. The server refuses to start with a route or socket that
+  declares no rule. The handlers no longer check the caller themselves, so a new route cannot
+  forget the check. The route indexes and the OpenAPI documents give each route the same `auth`
+  and `scopes` as before. On the bearer routes (a message's delivery accept and replies, a
+  comment's reply, a handoff), a request that presents no credential is refused 401 by the
+  router where the handler answered 403 `ACCEPT_FORBIDDEN`, `REPLY_FORBIDDEN` or
+  `HANDOFF_FORBIDDEN`; a person at a browser still gets that 403.
+time: 2026-12-15T08:33:08Z
+custom:
+  Issue: route-callers

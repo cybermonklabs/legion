@@ -4,7 +4,7 @@ import "net/http"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/lens-kinds", Auth: authPublic, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/lens-kinds", Caller: callerRule{Kind: callerNone}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/schema/blocks"),
 		Description: "The lens catalogue by id: each kind's id, ref, words and sources, as lens_kinds on " +
 			"GET /api/v1/schema/blocks. Read from the store on every request, so a new kind needs no restart. " +

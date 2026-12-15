@@ -32,30 +32,26 @@ func requireSearchViewer(viewer model.Viewer) error {
 // reader who is anybody else, such a node is one the graph does not hold (refs' visibility
 // registry).
 //
-// A request whose credential does not resolve is the caller's error, answered as every gate on
-// this server answers one; a route that admits an unauthenticated caller gets the zero actor,
-// which proves no author (graphstore.ProvesAuthor) and so reads no author-private node.
+// The reader is the caller the route's caller gate admitted (admittedCaller): a request whose
+// credential does not resolve is refused there, before anything reads the graph.
 func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
 	return actor.Recorded(), true
 }
 
 // actingViewer is actingReader beside what the request's caller may read now: access.Resolve
-// over the live credential optionalActor resolved, which Recorded drops. The recorded actor is
-// what a read compares an item's author with (refs' visibility registry), and the viewer is the
-// projects the credential reads (access.ProjectClause), so a read that binds both answers no item
-// its author keeps to themselves and no item of a project the caller may not read. The viewer is
-// read with no cut (viewerOf), so a read at a past time holds its items to today's access. A
-// credential that does not resolve is refused as actingReader refuses it, and a viewer that
-// cannot be read is a failed read.
+// over the live credential of the caller the caller gate admitted, which Recorded drops. The
+// recorded actor is what a read compares an item's author with (refs' visibility registry), and
+// the viewer is the projects the credential reads (access.ProjectClause), so a read that binds both
+// answers no item its author keeps to themselves and no item of a project the caller may not read.
+// The viewer is read with no cut (viewerOf), so a read at a past time holds its items to today's
+// access. A viewer that cannot be read is a failed read.
 func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, model.Viewer{}, false
 	}
 	viewer, err := s.viewerOf(r, actor)
@@ -67,14 +63,14 @@ func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 }
 
 // readsProjectOf answers whether the object r's path names belongs to a project the caller of r
-// reads now, and where it does not, writes the refusal and answers false. A credential that does
-// not resolve and a viewer that cannot be read are refused as actingViewer refuses them, and a
-// failed read of the object's project (resolve) is a 500. An object that resolves to no project,
-// one that does not exist among them, or to a project the caller does not read writes missing, so
-// an object of a project the caller does not read answers exactly as one that does not exist. A
-// viewer that sees every project reads it, and so does one whose projects (access.Resolve's Sees)
-// name it, as the read of a search record's hit decides it (search_records_read.go). Both versions
-// of a comment thread's followers ask it of the comment (projectOfComment).
+// reads now, and where it does not, writes the refusal and answers false. A viewer that cannot be
+// read is refused as actingViewer refuses it, and a failed read of the object's project (resolve)
+// is a 500. An object that resolves to no project, one that does not exist among them, or to a
+// project the caller does not read writes missing, so an object of a project the caller does not
+// read answers exactly as one that does not exist. A viewer that sees every project reads it, and
+// so does one whose projects (access.Resolve's Sees) name it, as the read of a search record's hit
+// decides it (search_records_read.go). Both versions of a comment thread's followers ask it of the
+// comment (projectOfComment).
 func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, missing error) bool {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
@@ -92,11 +88,13 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	return true
 }
 
-// callerViewer is the projects the caller of a request a gate already admitted may read now
-// (viewerOf), for a helper that writes no refusal of its own. It resolves that caller again on a
-// context its access-log line is masked from (accesslog.Detached), as a socket's heartbeat does
-// (whileCallerResolves): the line names the caller the request was admitted as, and a bearer's
-// second resolution would otherwise replace the session its write named with the token alone.
+// callerViewer is the projects the caller the route's caller gate admitted may read now
+// (viewerOf), for a helper that writes no refusal of its own and so holds no writer for
+// admittedCaller. It reads that caller as callerHoldsScope does, through optionalActor, which
+// answers the caller the gate carries on the request's context and resolves no credential. Its
+// context masks the access-log line (accesslog.Detached), as a socket's heartbeat does
+// (whileCallerResolves), so a context that carries no caller, whose caller is resolved again,
+// cannot replace the session the line names with the token alone.
 func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
 	if err != nil {
@@ -112,9 +110,12 @@ func (s *server) viewerOf(r *http.Request, caller model.Actor) (model.Viewer, er
 	return access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
 }
 
-// requestReader is the credential actingReader resolves, for a helper that holds the request
-// behind a gate that already admitted it and writes no refusal of its own: a credential that does
-// not resolve reads as the zero actor, which proves no author and so reads no author-private node.
+// requestReader is the caller actingReader reads, for a helper that holds the request behind the
+// caller gate and writes no refusal of its own, and so holds no writer for admittedCaller. It reads
+// that caller as callerHoldsScope does, through optionalActor, which answers the caller the gate
+// carries on the request's context and resolves no credential. A request that carries none and
+// whose credential does not resolve reads as the zero actor, which proves no author and so reads
+// no author-private node.
 func (s *server) requestReader(r *http.Request) model.Actor {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {

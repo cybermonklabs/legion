@@ -21,12 +21,13 @@ import (
 // The two writes are not alike, on purpose. Turning the setting on makes a check stronger, so any
 // credential that may write the project's issues may turn it on: PUT
 // /api/v1/projects/{key}/proven-sessions, and PATCH /api/v2/projects/{key} with proven_sessions
-// true, are scopeProject and declare no OAuth scope, so the project's daemon can turn it on with
-// its own project-scoped token. Turning it off makes a check weaker, so it needs the person scope,
-// as the project's default assignee does: DELETE /api/v1/projects/{key}/proven-sessions declares
-// it (its declaration's OAuthScopes), and PATCH /api/v2/projects/{key} with proven_sessions false
-// needs it by the row's authority rule. Both record the person (actingPerson). No credential the
-// deployment configured holds that scope, so no machine turns the setting off.
+// true, are scopeProject and their caller rule, callerSignedIn, implies no OAuth scope, so the
+// project's daemon can turn it on with its own project-scoped token. Turning it off makes a check
+// weaker, so it needs the person scope, as the project's default assignee does: DELETE
+// /api/v1/projects/{key}/proven-sessions declares it (its caller rule, callerPerson), and PATCH
+// /api/v2/projects/{key} with proven_sessions false needs it by the row's authority rule. Both
+// record the person (actingPerson). No credential the deployment configured holds that scope, so
+// no machine turns the setting off.
 //
 // Turning it on before the project's daemon writes with a credential that proves its session
 // stops every role-holder publication on the shared token, lets no architect on the shared token

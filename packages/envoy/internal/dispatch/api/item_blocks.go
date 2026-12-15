@@ -18,7 +18,7 @@ import (
 // getCommentBlocks answers GET /api/v1/comments/{id}/blocks: the comment's current blocks, read as
 // GET /api/v1/comments/{id} reads the comment (itemBlocks).
 func (s *server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	s.writeItemBlocks(w, r, refs.ItemComment)

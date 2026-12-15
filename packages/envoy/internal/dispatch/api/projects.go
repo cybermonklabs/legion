@@ -72,9 +72,6 @@ func scanListedProject(row pgx.Row) (model.Project, error) {
 }
 
 func (s *server) listProjects(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), projectListQuery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -168,10 +165,11 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	// which is actorPerson (issue_assignee.go), the step defaultAssignee opens with, read off
 	// the same actor.
 	//
-	// actingPerson is deliberately not called for it: it refuses a caller holding no `person`
-	// scope (server.go), and this route is scopeDeployment (its route file) — the deployment's
-	// own token creates projects, and that token holds no scope at all. Such a caller acts for
-	// nobody, so it must name the person itself, which is the refusal below. Whichever step
+	// actingPerson is deliberately not called for it: it serves only a caller holding the
+	// `person` scope (server.go), and this route's caller rule is callerSignedIn and its write
+	// class scopeDeployment (its route file) — the deployment's own token creates projects, and
+	// that token holds no scope at all. Such a caller acts for nobody, so it must name the person
+	// itself, which is the refusal below. Whichever step
 	// answers, the login is held to somebody who has signed in, as PUT
 	// /api/v1/projects/{key}/default-assignee holds one: a typo never becomes a stored default,
 	// and neither does the owner a broker-issued token names, which the broker decides rather

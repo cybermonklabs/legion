@@ -71,15 +71,16 @@ func TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin(t *testi
 
 // referencesInStatement is the in statement of the references read of seed's issue as the server
 // builds and binds it, for the acting reader of the route's test request
-// (issueReferencesQueryRequest's X-Dispatch-User: alice) as the server's actingReader resolves
-// it: refs.Closure runs on seed's store through explaintest.RecordedTx, in a transaction it rolls
-// back, and the in statement is the one statement it sent that holds `targets (kind, id)`.
+// (issueReferencesQueryRequest's X-Dispatch-User: alice) as the server's actingReader reads it,
+// from the caller the route's caller gate carries (withAdmittedCaller): refs.Closure runs on
+// seed's store through explaintest.RecordedTx, in a transaction it rolls back, and the in statement
+// is the one statement it sent that holds `targets (kind, id)`.
 func referencesInStatement(t *testing.T, ctx context.Context, seed linkedIntoIssue) explaintest.Statement {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+seed.key+"/references", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	refused := httptest.NewRecorder()
-	who, ok := seed.server.actingReader(refused, request)
+	who, ok := seed.server.actingReader(refused, withAdmittedCaller(t, seed.server, request))
 	if !ok {
 		t.Fatalf("resolve the reader of the references request: status=%d body=%s", refused.Code, refused.Body.String())
 	}

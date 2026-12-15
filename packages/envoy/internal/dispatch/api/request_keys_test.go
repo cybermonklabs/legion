@@ -54,8 +54,10 @@ func keyedRequest(t *testing.T, handler http.Handler, method, target string, bod
 	return response
 }
 
-// keyedRig is one write route behind the keyed layer, as register mounts every route it keys
-// (keyedMethod), whose handler counts its runs and answers as the test says.
+// keyedRig is one write route behind the route's caller gate and the keyed layer, as register
+// mounts every route it keys (keyedMethod), whose handler counts its runs and answers as the test
+// says. Its caller rule admits every caller that resolves (callerSignedIn), and the keyed layer
+// reads the caller the gate admitted (admittedCaller).
 type keyedRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -84,10 +86,11 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	_, database, _, served := newRegisteredTestServer(t, options)
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
-	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(
-		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
+	route := v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}, nil)
+	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.gateCallerRule(route, served.keyedWrites(
+		route,
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
-	)))
+	))))
 	rig.handler = mux
 	return rig
 }

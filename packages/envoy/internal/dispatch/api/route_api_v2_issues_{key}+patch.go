@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPatch, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPatch, Pattern: "/issues/{key}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
@@ -104,10 +104,10 @@ var _ = declareRow(func(s *server) routeRow {
 				{Status: http.StatusConflict, Body: statusChangeConflict{}},
 				// The status-change form's refusals carry changed at the statuses the keyed layer
 				// or the status change itself answers one at (refuseStatusChangeKey,
-				// writeStatusChangeRefusal): the keyed layer resolves the caller of a keyed
-				// request, so a credential that does not resolve is refused there, and a close's or
-				// a reopen's document work refuses at 503. patchIssueV2's
-				// own refusals before it reads the options carry none.
+				// writeStatusChangeRefusal), and a close's or a reopen's document work refuses at
+				// 503. A credential that does not resolve is refused by the route's caller gate
+				// before either runs. patchIssueV2's own refusals before it reads the options carry
+				// none.
 				{Status: http.StatusConflict, Body: statusChangeRefusal{}},
 				{Status: http.StatusBadRequest, Body: statusChangeRefusal{}},
 				{Status: http.StatusUnauthorized, Body: statusChangeRefusal{}},

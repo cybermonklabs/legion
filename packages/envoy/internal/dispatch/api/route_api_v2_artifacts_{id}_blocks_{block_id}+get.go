@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/blocks/{block_id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/blocks/{block_id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/artifacts/{id}/blocks/{block_id}"),
 		Description: "Where one block stands in the live document: its path from the top-level block down" +
 			". block_id is the block's whole id " +

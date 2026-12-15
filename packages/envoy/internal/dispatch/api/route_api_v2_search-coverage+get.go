@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/search-coverage", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/search-coverage", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/search/coverage"),
 		Description: "Meaning search's coverage: the configured " +
 			"embedder's identity, its place (bedrock, azure, or dev for a local harness) and model, all three null " +

@@ -90,11 +90,8 @@ func deployRepository(value string) (string, error) {
 // createDeploy is POST /api/v1/deploys: the record recordDeploy makes of the body, answered
 // {deploy}.
 func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
-	// The caller is resolved before the body is read, so a request with no credential is refused
-	// whatever it sends.
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input deployInput
@@ -113,9 +110,8 @@ func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
 // createDeployV2 is POST /api/v2/deploys: the record POST /api/v1/deploys makes (recordDeploy) of
 // the body the row's decoder read, answered as the deploy itself.
 func (s *server) createDeployV2(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	deploy, created, err := s.recordDeploy(r, actor, v2Body[deployInput](r))
@@ -203,9 +199,6 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 // listDeploys is GET /api/v1/deploys: every program's current deploy in the repository ?repo=
 // names (currentDeploysIn).
 func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	repo, deploys, err := s.currentDeploysIn(r.Context(), r.URL.Query().Get("repo"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -217,9 +210,6 @@ func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
 // listDeploysV2 is GET /api/v2/deploys: one page of the current deploys GET /api/v1/deploys lists
 // whole (currentDeploysIn), each naming its repository.
 func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[deploysV2Query](r)
 	_, deploys, err := s.currentDeploysIn(r.Context(), query.Repo)
 	if err != nil {

@@ -12,7 +12,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/search",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Description: searchDescription(searchDeclaresFour) +
 		" All kinds share a ranking score. At the present time, hits include snippets with <mark> highlights " +
 		"and href links into the dashboard. A page contains results, total, reachable, limit, offset, " +

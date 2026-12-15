@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/lenses", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/lenses", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/lenses"),
 		Description: "The lenses on one node, on=<address>, with their findings, risks and triggered chains, " +
 			"in invocation order, as GET /api/v1/lenses answers them. Each chain lists at most 50 lenses and names " +

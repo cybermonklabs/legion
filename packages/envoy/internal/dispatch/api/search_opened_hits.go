@@ -54,9 +54,6 @@ type searchOpenedHit struct {
 // 201 the hit it stored (storeSearchOpenedHit), or its refusal. An {id} that is no uuid names no
 // record, and is refused as one no record has, as a broadcast's read refuses one.
 func (s *server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	search := r.PathValue("id")
 	if _, err := uuid.Parse(search); err != nil {
 		writeError(w, r, apicode.SearchRecordNotFound, "no search record has this id, which is no uuid")

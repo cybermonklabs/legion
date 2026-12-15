@@ -259,9 +259,10 @@ var personNodesQuery = personNodesHeld + `, items as (
 //
 // It is a named read of the graph and no traversal: the route takes the person and a page, and
 // takes no kind, no filter and no edge to walk, so no caller chooses what the store is asked.
-// The whole route belongs to people - its declaration states model.ScopePerson, and gateRouteScopes
-// refuses a credential the deployment configured with 403 OAUTH_SCOPE_REQUIRED before this
-// handler runs - and every row it answers passes the visibility predicate of its own kind.
+// The whole route belongs to people - its caller rule is callerPerson, and the caller gate
+// (gateCallerRule) refuses a credential the deployment configured with 403 OAUTH_SCOPE_REQUIRED
+// before this handler runs - and every row it answers passes the visibility predicate of its own
+// kind.
 //
 // The page answers 200 only where the person holds at least one node the reader may see, through
 // each node's own kind's predicate, or where the reader is that person (personPageShownQuery).
@@ -278,9 +279,8 @@ var personNodesQuery = personNodesHeld + `, items as (
 // is listed to the credential that wrote it and to no other, so a person's cookie lists none of
 // what their personal token asked and their token none of what the cookie asked, while every other
 // kind compares the author a credential proved (graphstore.AuthorIsSQL) and lists the same for both.
-// The caller is the one gateRouteScopes resolved for
-// the route's scope and handed on the request's context, which optionalActor and actingPerson
-// both read, so it is resolved once.
+// The caller is the one the caller gate resolved for the route's rule and handed on the request's
+// context, which admittedCaller and actingPerson both read, so it is resolved once.
 //
 // The decision and the list run in one read-only transaction at repeatable read, as
 // schemanodes.Read's reads do, so the list reads the snapshot the decision read: a write that
@@ -288,9 +288,8 @@ var personNodesQuery = personNodesHeld + `, items as (
 // for its author - is read by neither, and the reader is answered the page as it stood when the
 // route decided, never 200 with no rows for a person the route decided holds a node they may see.
 func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
-	credential, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	credential, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	caller, ok := s.actingPerson(w, r)
@@ -397,9 +396,8 @@ type personNodesV2Query struct {
 // names no node the caller may see, so the list is empty, as GET /api/v2/issues answers a project
 // or a ref that names nothing.
 func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
-	credential, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	credential, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	caller, ok := s.actingPerson(w, r)

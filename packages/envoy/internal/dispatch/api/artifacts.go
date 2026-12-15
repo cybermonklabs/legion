@@ -63,9 +63,6 @@ const (
 // (loadArtifacts); a value of include_deleted other than true or false is 400 INVALID_QUERY
 // (includeDeletedQuery).
 func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	includeDeleted, ok := includeDeletedQuery(w, r)
 	if !ok {
 		return
@@ -187,11 +184,11 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // refused. The body is still read off the connection, and discarded, before the refusal is written
 // (drainBeforeAnswer), so a client that sends it whole before it reads the answer gets the
 // answer. register mounts it ahead of the keyed layer, so the refusal claims no key. The handler's
-// locked check still decides an issue that closes meanwhile; this one only spares the spool. A
-// caller that resolves to nobody is left to the 401 written further in (the keyed layer's for a
-// keyed upload, the handler's for an unkeyed one), and a malformed Idempotency-Key to the keyed
-// layer's 400, which spools no body either and refuses the request's form before anything is
-// looked up.
+// locked check still decides an issue that closes meanwhile; this one only spares the spool. It
+// runs behind the route's caller gate (gateCallerRule), which refuses a caller that resolves to
+// nobody before it, and reads the caller that gate admitted (admittedCaller); a malformed
+// Idempotency-Key is left to the keyed layer's 400, which spools no body either and refuses the
+// request's form before anything is looked up.
 //
 // The refusal stands in for the handler, so it answers only a request whose handler would run. A
 // repeat under a key the keyed layer answers itself (requestKeyAnswersItself) - its first upload's
@@ -213,13 +210,10 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 			handler(w, r)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			handler(w, r)
+		actor, human, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
-		// The caller is resolved once a request: the key layer and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 		refusal := s.refuseOwnerBeforeResolving(r.Context(), issueOwner(r.PathValue("key")), refusedWhenClosed)
 		if refusal == nil {
 			handler(w, r)
@@ -1277,9 +1271,6 @@ func (s *server) storeArtifact(
 // documents names it, so the header is how a reader that named it learns it is retired. A
 // refusal at a cut drops the header with the rest of the answer's (refusedAnswerHeaders).
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1346,9 +1337,6 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	// The markdown depends on the request's Dispatch-Asks header, so no cache between a reader and
 	// Dispatch hands a reader that sent it the answer written for one that did not.
 	w.Header().Add("Vary", contracts.DispatchAsksHeader)
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1478,9 +1466,6 @@ func (s *server) documentDeleteCount(ctx context.Context, artifactID string) (*i
 }
 
 func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1553,9 +1538,6 @@ func (s *server) describeBlocks(ctx context.Context, artifactID string, blocks [
 }
 
 func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1675,9 +1657,6 @@ func parseVersionNumber(text string) (int, bool) {
 // text as artifactVersionText, or as its Markdown under its file name at the download address,
 // and a file's or an image's bytes (serveFileVersion).
 func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	number, valid := parseVersionNumber(r.PathValue("number"))
 	if !valid {
 		writeError(w, r, apicode.InvalidVersion, fmt.Sprintf("version number must be from 1 to %d", maxIntegerColumn))
@@ -1888,9 +1867,6 @@ type createVersionInput struct {
 }
 
 func (s *server) createNamedVersion(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input createVersionInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -2076,9 +2052,6 @@ type editArtifactResponse struct {
 }
 
 func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input editArtifactInput
 	body, err := decodeJSONBody(r, &input)
 	if err != nil {
@@ -3363,8 +3336,5 @@ func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifac
 // once every process has closed its documents (runTestHookEverywhere): a room still open on
 // another process would write to the tables the harness truncates next.
 func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.runTestHookEverywhere(w, r, testHookCall{Hook: hookQuiesceDocuments})
 }

@@ -50,9 +50,6 @@ type deliveryPipelinePRChecks struct {
 // in the shown days, before any facet, since the Pipeline page follows neither the timeline's
 // window nor its facets.
 func (s *server) getDeliveryPipeline(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	at, err := parseOptionalRFC3339(r.URL.Query(), "at", time.Now().UTC())
 	if err != nil {
 		writeError(w, r, apicode.InvalidQuery, err.Error())

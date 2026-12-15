@@ -53,14 +53,14 @@ func approveTestTokens(jkt string) []approveTestToken {
 	}
 }
 
-// approveRows is every row of the server's own route table that needs approve: its OAuth scopes
-// name it, or, on /api/v2, a rule of its Authorities does, which one value of the request needs
-// (authorities_v2.go). The rows are read from the table, never listed here, so a row added later
-// is held to the rule too.
+// approveRows is every row of the server's own route table that needs approve: the scopes its
+// caller rule implies name it (callerPersonApprove), or, on /api/v2, a rule of its Authorities
+// does, which one value of the request needs (authorities_v2.go). The rows are read from the
+// table, never listed here, so a row added later is held to the rule too.
 func approveRows(served *server) []apiRoute {
 	var rows []apiRoute
 	for _, route := range served.routes() {
-		if slices.Contains(route.OAuthScopes, model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
+		if slices.Contains(route.Caller.scopes(), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
 			return slices.Contains(rule.Scopes, model.ScopeApprove)
 		}) {
 			rows = append(rows, route)
@@ -76,7 +76,7 @@ func approveRows(served *server) []apiRoute {
 // of any other kind fails t rather than leave the row probed with a body that never meets it.
 func approveProbeBody(t *testing.T, route apiRoute) json.RawMessage {
 	t.Helper()
-	if slices.Contains(route.OAuthScopes, model.ScopeApprove) {
+	if slices.Contains(route.Caller.scopes(), model.ScopeApprove) {
 		return json.RawMessage(routeProbeBody(route))
 	}
 	for _, rule := range route.Authorities {
@@ -186,7 +186,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 				t.Fatalf("%s %s: the broker tokens' requests reached the secrets broker %d times, want none", route.Method, route.Pattern, reached)
 			}
 			browser := rig.serve(withPerson(brokerRequest(t, route.Method, path, body, "", ""), brokerTestPerson))
-			if refused, why := authRefusal(browser); refused {
+			if refused, why := authRefusal(browser, route.Caller); refused {
 				t.Fatalf("%s %s refuses %s's browser session with %s: %s", route.Method, route.Pattern, brokerTestPerson, why, browser.Body.String())
 			}
 		})
@@ -339,7 +339,7 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 						t.Error("the refused request reached the broker or wrote a personal token")
 					}
 					browser := rig.serve(withPerson(brokerRequest(t, route.Method, target, body, "", ""), brokerTestPerson))
-					assertPastBoxApproveGate(t, browser)
+					assertPastBoxApproveGate(t, route, browser)
 				})
 			}
 		}
@@ -352,10 +352,15 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 		t.Errorf("refused credential writes claimed %d idempotency keys, want none", claimed)
 	}
 	t.Run("dismissed", func(t *testing.T) {
+		const stateRow = "PUT /api/v2/credential-requests/{id}/state"
+		at := slices.IndexFunc(routes, func(route apiRoute) bool { return route.Method+" "+route.Pattern == stateRow })
+		if at < 0 {
+			t.Fatalf("the table mounts no %s", stateRow)
+		}
 		before := broker.calls
 		response := rig.serve(caller.presenting(t, http.MethodPut, "/api/v2/credential-requests/"+kinds[0].id+"/state", token,
 			map[string]string{"state": "dismissed"}))
-		assertPastBoxApproveGate(t, response)
+		assertPastBoxApproveGate(t, routes[at], response)
 		if broker.calls != before+1 {
 			t.Errorf("dismissed reached the broker %d times, want 1", broker.calls-before)
 		}
@@ -367,15 +372,16 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 		}
 		t.Run("allowed "+name, func(t *testing.T) {
 			response := rig.serve(caller.presenting(t, route.Method, routeProbePath(route.Pattern), token, approveProbeBody(t, route)))
-			assertPastBoxApproveGate(t, response)
+			assertPastBoxApproveGate(t, route, response)
 		})
 	}
 }
 
-// assertPastBoxApproveGate checks admission, not the outcome of the handler's own input checks.
-func assertPastBoxApproveGate(t *testing.T, response *httptest.ResponseRecorder) {
+// assertPastBoxApproveGate checks admission to route, not the outcome of the handler's own input
+// checks.
+func assertPastBoxApproveGate(t *testing.T, route apiRoute, response *httptest.ResponseRecorder) {
 	t.Helper()
-	refused, _ := authRefusal(response)
+	refused, _ := authRefusal(response, route.Caller)
 	if refused || (response.Code == http.StatusForbidden &&
 		decodeBody[refusalAnswer](t, response).Code == apicode.BrowserSignInRequired.Name()) {
 		t.Errorf("request did not pass the gate: %d %s", response.Code, response.Body.String())
@@ -383,10 +389,11 @@ func assertPastBoxApproveGate(t *testing.T, response *httptest.ResponseRecorder)
 }
 
 // TestNoJobTokenReachesARowThatNeedsAPerson: a job's token names its identity and no person, so it
-// holds no OAuth scope, and each route whose declaration's OAuthScopes name person refuses both of
-// a job's tokens 403 OAUTH_SCOPE_REQUIRED naming person before its handler runs; a route that needs
-// approve as well names person, the first scope of its set. The walk is over every route the
-// server mounts, on a server that mounts the test hooks, so every declaration is probed.
+// holds no OAuth scope, and each route whose caller rule implies person (callerPerson,
+// callerPersonApprove) refuses both of a job's tokens 403 OAUTH_SCOPE_REQUIRED naming person
+// before its handler runs; a route that needs approve as well names person, the first scope of its
+// set. The walk is over every route the server mounts, on a server that mounts the test hooks, so
+// every declaration is probed.
 func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -403,7 +410,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	}
 	probed := 0
 	for _, route := range rig.served.routes() {
-		if !slices.Contains(route.OAuthScopes, model.ScopePerson) {
+		if !slices.Contains(route.Caller.scopes(), model.ScopePerson) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -429,7 +436,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 		})
 	}
 	if probed == 0 {
-		t.Fatal("no route's OAuthScopes name person: the walk held nothing to the rule")
+		t.Fatal("no route's caller rule implies person: the walk held nothing to the rule")
 	}
-	t.Logf("%d routes' OAuthScopes name person", probed)
+	t.Logf("%d routes' caller rules imply person", probed)
 }

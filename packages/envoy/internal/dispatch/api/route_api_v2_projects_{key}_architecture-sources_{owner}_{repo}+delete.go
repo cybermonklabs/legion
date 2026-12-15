@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodDelete, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Description: "Remove one architecture source of a project and the components it projected, a bearer naming " +
 			"its session in actor; the other sources' components stay. Appends settings.architecture_source.updated " +
 			"with deleted true. 204. A repository that is not owner/name is 400 SOURCE_INPUT, one the project has no " +

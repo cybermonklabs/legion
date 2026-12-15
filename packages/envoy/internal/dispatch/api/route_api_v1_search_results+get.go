@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/search/results",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Description: searchDescription(searchDeclaresTen) +
 		" In v1 this route declares all ten search parameters. Clients send number_project, status, author, " +
 		"updated_since, and keywords_only here. A build before those parameters returns 404 NOT_FOUND for " +

@@ -11,7 +11,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Description: fmt.Sprintf("Run the related-item check an issue create runs over a title and a text as long "+
 			"as an issue's spec (checked as the title, a "+
 			"newline and the text; either alone is enough), writing nothing - no issue, ask, suggestion or "+

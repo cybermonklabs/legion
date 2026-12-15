@@ -31,7 +31,7 @@ const deliveryCallbackDescription = "The comment and message delivery callbacks 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/comments/{id}/reply",
-	Auth:    authBearer,
+	Caller:  callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden},
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
 		replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + "\n\n" + deliveryCallbackDescription,
 	Handler:    (*server).replyComment,

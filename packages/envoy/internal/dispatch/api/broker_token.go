@@ -7,8 +7,8 @@ package api
 //
 // A DPoP proof is single use by its 'jti' and 'htu' (store.DPoPProofs), which is what the two
 // pieces below are for: decideBrokerToken decides a request's presentation once however many
-// times its handler resolves the caller, and callerStillResolves asks a connection's broker only
-// whether the token is still live, never checking the proof the upgrade already spent.
+// layers resolve its caller, and callerStillResolves asks a connection's broker only whether the
+// token is still live, never checking the proof the upgrade already spent.
 
 import (
 	"context"
@@ -25,16 +25,15 @@ import (
 
 // decideBrokerToken decides a request's DPoP presentation before its handler runs and carries
 // the decision as the caller every layer behind it resolves (resolvedCallerKey), because a DPoP
-// proof is single use: a route that resolves its caller more than once (an issue create is
-// requireAuthenticated and then requireActor, and a keyed write resolves before its handler)
-// would present one proof twice and refuse the second as the replay it would be. The refusal is
-// carried too, so a caller is told why it was refused rather than told its sound proof was
-// spent.
+// proof is single use: a request whose caller is resolved more than once (the limited-token gate
+// reads it, and then the route's caller gate, gateCallerRule) would present one proof twice and
+// refuse the second as the replay it would be. The refusal is carried too, so a caller is told
+// why it was refused rather than told its sound proof was spent.
 //
-// It answers nothing itself: each route refuses a caller that does not resolve in its own way —
-// a JSON error, a closed socket — and reaches this decision through optionalActor as it always
-// has. A request presenting no such token passes straight through and is resolved where it
-// always was. The one layer that reads the decision before the route resolves its caller is the
+// It answers nothing itself: the route's caller gate (gateCallerRule, socketGate) refuses a caller
+// that does not resolve, reaching this decision through optionalActor, and a socket's heartbeat
+// reads it the same way. A request presenting no such token passes straight through and is resolved
+// by the gate. The one layer that reads the decision before the route resolves its caller is the
 // limited-token gate inside it (refuseLimitedToken), which verifies no broker-issued token
 // itself. It admits every credential class on caller-introspection routes. Elsewhere it
 // refuses a read-only token outside the read class, a token that carries a cut on a read that
@@ -129,8 +128,8 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // scopes alone (project_scope.go). A `named` one sets Actor.Project (below), so the project check
 // judges it as it judges a person's named token for that project; a `public` one names no one
 // project, so the project check holds it to none and its writes that belong to the deployment
-// follow the rule of a token naming no project. It holds no OAuth scope, so the rows that need
-// `person` or `approve` turn it away (gateRouteScopes).
+// follow the rule of a token naming no project. It holds no OAuth scope, so the rows whose caller
+// rule needs `person` or `approve` turn it away (gateCallerRule).
 //
 // A caller that names a service and no person under the project scope named and names no project
 // is an account entry's that names no person and no project (cipher/identity/kubernetes's AccountEntry): its
@@ -138,14 +137,14 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // under that account, as the session the token names acting for that service and for no person
 // (model.Actor.Service). writeNeedsASignedInPerson lets it write, since there is somebody to
 // record the write under: the account the operator listed. It holds no OAuth scope, so a route
-// that needs `person` or `approve` refuses it (gateRouteScopes), and it names no project, so it
-// writes wherever Dispatch's own rules let a credential naming none write.
+// whose caller rule needs `person` or `approve` refuses it (gateCallerRule), and it names no
+// project, so it writes wherever Dispatch's own rules let a credential naming none write.
 //
 // A caller that names a service and no person under the project scope person is a machine nobody
 // has signed in on (`agent-secrets login`). It reads as any session does, and
 // writeNeedsASignedInPerson refuses its every write at the one chokepoint, so no write is
 // recorded for a machine nobody stands behind. It holds no OAuth scope either, so the rows a
-// person's own credential reaches turn it away earlier still (gateRouteScopes): there is no
+// person's own credential reaches turn it away earlier still (gateCallerRule): there is no
 // person for it to act as.
 //
 // A read-only token writes nothing (ciphertoken.Caller.ReadOnly, which only a verifier built with
@@ -157,8 +156,8 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // Its credential is marked read-only (model.Credential.ReadOnly), with the token's cut
 // (model.Credential.Cut), and refuseLimitedToken answers it 403 READ_ONLY_TOKEN on every route
 // outside the read class (routeDecl.Read, routeRow.Read) but the caller-introspection routes,
-// and on GET /ws/live, ahead of the scope gate, the sign-in check, an account entry's write as its
-// account and everything else the route does. A token that carries a cut is answered as of its
+// and on GET /ws/live, ahead of the caller gate, the sign-in check, an account entry's write as
+// its account and everything else the route does. A token that carries a cut is answered as of its
 // cut on every read of kind answers (asOfGate); GET /api/v1/whoami and GET /api/v2/me name the cut
 // (asOfCaller), and caller-introspection routes answer with no cut. Every other read and GET
 // /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. On a read it serves, it is the session it names,

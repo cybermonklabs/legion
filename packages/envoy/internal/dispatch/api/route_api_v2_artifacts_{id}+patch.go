@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPatch, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPatch, Pattern: "/artifacts/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Description: "Correct a document's title name. It writes the name alone - the slug, the " +
 			"reference key it gives and the role the document plays do not move - appends artifact.renamed, and answers " +
 			"the artifact as GET /api/v2/artifacts/{id} reads it. The event records the writer: a session names itself in " +

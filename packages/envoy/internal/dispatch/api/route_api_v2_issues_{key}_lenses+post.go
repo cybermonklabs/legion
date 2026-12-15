@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/lenses", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/issues/{key}/lenses", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Description: "Invoke a lens on one visible node under its canonical owning issue: " +
 			"{on, kind, verdict?, findings?, triggered_by?, visibility?}. The kind is an id from GET /api/v2/lens-kinds. " +
 			"on is a dispatch:// address or a store address, including result/<uuid> for a recorded result. " +

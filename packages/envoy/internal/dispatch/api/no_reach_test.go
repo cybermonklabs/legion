@@ -87,7 +87,7 @@ func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
 }
 
 // onePersonRead: the store's one new read is one row of the table, with its own description and
-// its own auth mode, and nothing in it lets a caller choose what the store is asked.
+// its own caller rule, and nothing in it lets a caller choose what the store is asked.
 func onePersonRead(t *testing.T) {
 	rows := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 	var found []apiRoute
@@ -111,12 +111,9 @@ func onePersonRead(t *testing.T) {
 			t.Fatalf("%s %s shares its description with the person read", other.Method, other.Pattern)
 		}
 	}
-	if read.Auth != authAny {
-		t.Fatalf("the person read is %q, want %q: a person reaches it and nobody else", read.Auth, authAny)
-	}
-	if want := []string{model.ScopePerson}; !slices.Equal([]string(read.OAuthScopes), want) {
-		t.Fatalf("the person read needs %v, want %v, which is how gateRouteScopes refuses the shared token",
-			read.OAuthScopes, want)
+	if read.Caller.Kind != callerPerson {
+		t.Fatalf("the person read's caller rule is %s, want %s: a person reaches it and nobody else, and the caller gate (gateCallerRule) refuses the shared token, which holds no %s scope",
+			read.Caller.Kind, callerPerson, model.ScopePerson)
 	}
 	// What a caller may hand it: the login the path names, and the page. A node kind, a filter
 	// or an edge to walk is what this route exists not to take.
@@ -483,14 +480,14 @@ func threeBadRequests(t *testing.T) {
 	rows := routesBeforeThisChild(t, false)
 
 	for _, route := range rows {
-		if route.Auth == authPublic {
+		if route.Caller.Kind == callerNone {
 			continue
 		}
 		response := personPageRequest(t, handler, routeProbePath(route.Pattern), "")
 		if route.Method != http.MethodGet {
 			response = probeWithoutCredential(t, handler, route)
 		}
-		if refused, _ := authRefusal(response); !refused {
+		if refused, _ := authRefusal(response, route.Caller); !refused {
 			t.Errorf("%s %s answers an anonymous caller %d %s, want a refusal",
 				route.Method, route.Pattern, response.Code, firstLine(response.Body.String()))
 		}
@@ -559,7 +556,7 @@ func threeBadRequests(t *testing.T) {
 		} else if code == contracts.StepInputCode {
 			t.Errorf("%s refuses the probe's body %d %s rather than the identifier's project, so the probe proves nothing about it: %s",
 				route.Method+" "+target, response.Code, code, firstLine(response.Body.String()))
-		} else if refused, why := authRefusal(response); refused {
+		} else if refused, why := authRefusal(response, route.Caller); refused {
 			t.Errorf("%s refuses the probe's caller %s before it reads the identifier, so the probe proves nothing about it",
 				route.Method+" "+target, why)
 		}
@@ -1331,12 +1328,13 @@ func ownedNamed(answer string, owned crossProject) string {
 //
 //   - the step write, its commits write, its rating, its experiment and the plan write each record
 //     only for the session of the Legion daemon of the key's project and refuse any other writer
-//     403 STEP_WRITER before they read the id (putIssueStep, putIssueStepCommits, the rating's,
-//     the experiment's and putIssuePlan's requireIssueDaemon, and the /api/v2 handlers alike),
-//     so each is sent over the deployment's shared agent credential, which proves no session,
-//     naming the session of the other project's daemon, with a body each accepts: the rating
-//     carries one, the experiment write an experiment and its variant, and the plan write the
-//     default plan of a run (defaultPlanBody);
+//     403 STEP_WRITER before they read the id (their caller rule, callerLegionDaemon, which the
+//     caller gate holds them to: gateCallerRule refuses a credential that holds person, and
+//     gateCallerRuleLate the writer a body names that is no daemon of the key's issue), so each is
+//     sent over the deployment's shared agent credential, which proves no session, naming the
+//     session of the other project's daemon, with a body each accepts: the rating carries one, the
+//     experiment write an experiment and its variant, and the plan write the default plan of a run
+//     (defaultPlanBody);
 //   - a named version requires a summary and refuses a body without one 400 INVALID_VERSION before
 //     it reads the slug (createNamedVersion), so its body carries one.
 func crossProjectRequest(t *testing.T, handler http.Handler, route apiRoute, target string, owned crossProject) *httptest.ResponseRecorder {

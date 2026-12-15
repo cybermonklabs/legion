@@ -16,17 +16,14 @@ import (
 )
 
 // A project imports its component model from any number of sources, one per repository, and a
-// source is addressed by its project and repository. Every route here is authAny: agents save,
-// remove and refresh sources as people do, and a bearer save or removal names its session in
-// actor.
+// source is addressed by its project and repository. Every route here is callerSignedIn: agents
+// save, remove and refresh sources as people do, and a bearer save or removal names its session
+// in actor.
 
 // listArchitectureSources answers every source of every project, by project and then in the
 // order each project's sources were added. Its /api/v2 route is one project's list, so its
 // /api/v1 answer links each project it holds (dispatch://INFRA-4071/spec R3.1).
 func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `order by project_key, id`)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -43,9 +40,6 @@ func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request)
 // ordinary negative answer; a project that does not exist is still a 404, so a mistyped key is
 // reported rather than read as "no model".
 func (s *server) listProjectArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id`, key)
 	if err != nil {
@@ -67,9 +61,6 @@ func (s *server) listProjectArchitectureSources(w http.ResponseWriter, r *http.R
 // server ship separately, so a removed route turned every create into false "Could not check"
 // advice (#1522 fixed the same skew); it stays until no such client is left.
 func (s *server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	s.log().Warn("dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed", "project", key)
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id limit 1`, key)
@@ -314,9 +305,6 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 // failure — no App key, no installation, no Contents: read, no such branch — is a 409 the caller
 // must act on.
 func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	owner, name, err := sourcePathRepo(r)
 	if err != nil {
@@ -347,9 +335,6 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 // because the import was attempted and recorded. Only a failure that could not be recorded on its
 // row is a 500.
 func (s *server) syncArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sources, ok := s.syncProjectSources(w, r)
 	if !ok {
 		return
@@ -367,9 +352,6 @@ func (s *server) syncArchitectureSources(w http.ResponseWriter, r *http.Request)
 // 200 with that row's last_error, which those clients print as "Sync failed for ...". It stays
 // until no such client is left.
 func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.log().Warn("dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed", "project", r.PathValue("key"))
 	sources, ok := s.syncProjectSources(w, r)
 	if !ok {

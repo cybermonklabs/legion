@@ -82,9 +82,6 @@ const sourceMapCacheControl = "private, no-cache"
 // waited for a slot or while the store read, is answered as any failure of a request its client
 // closed is (accesslog.ClosedByClient).
 func (s *server) getSourceMap(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	file := r.PathValue("file")
 	if !sourceMapName.MatchString(file) {
 		writeError(w, r, apicode.SourceMapNotFound, fmt.Sprintf("%q names no chunk's source map: a map is named <chunk>.js.map", file))

@@ -4,7 +4,7 @@ import "net/http"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/legion/observations", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/projects/{key}/legion/observations", Caller: callerRule{Kind: callerSignedIn},
 		Read: readNoHistory,
 		Description: "Recorded Legion field changes, without calling a daemon or writing state. Stored history stays readable without a configured daemon. " +
 			"Required RFC3339 from and to select [from,to): from is inclusive, to exclusive, equal bounds select nothing, and reversed bounds are refused. " +

@@ -27,9 +27,6 @@ type appInstallationResponse struct {
 // (gitHubReason): an error GitHub answered with a page that is no JSON carries the page as
 // githubapp.ShownBody shows it, its first 512 characters and its size.
 func (s *server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	owner, name, err := githubRepoPath(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

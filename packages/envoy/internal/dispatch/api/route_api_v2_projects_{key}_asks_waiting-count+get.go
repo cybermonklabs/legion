@@ -4,12 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/asks/waiting-count", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/projects/{key}/asks/waiting-count", Caller: callerRule{Kind: callerPerson},
 		Read: readNoHistory,
 		Description: "The number of open asks of one project waiting on the caller (the person scope), by the rule " +
 			"of /me/asks/waiting-count over the asks GET /api/v1/inbox?project={key} lists: an ask whose issue, or " +
@@ -23,7 +22,6 @@ var _ = declareRow(func(s *server) routeRow {
 			TaggedAtV1: "The project page reads this count again on each ask event and on focus, and most reads find " +
 				"it as it was: a read that names the tag of the count it holds is answered 304 with no body.",
 		},
-		OAuthScopes: routeScopeSet{model.ScopePerson},
-		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
 	}
 })

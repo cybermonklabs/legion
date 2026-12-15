@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/agents/{session_id}/artifacts/{slug}",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: "Read an agent's conversation's file or image and its versions by slug.",
 	Handler:     (*server).getArtifact,
 	Successor:   successorIs(http.MethodGet, "/agents/{session_id}/artifacts?slug={slug}"),

@@ -12,14 +12,15 @@ package api
 //
 // register reads a request in places of a route's chain (routeHandler):
 //
-//   - the query just inside the route's scope gate (gateRouteScopes), so an undeclared key is
-//     refused before any lookup or write; the handlers authenticate themselves, so an anonymous
-//     caller that sends one on a route with no scopes is answered 400 too, which tells it nothing
-//     the public route index does not;
+//   - the query just inside the as_of gate, which runs inside the route's caller gate
+//     (gateCallerRule), so a caller the route's rule does not admit is refused first, whatever
+//     its query holds, and an undeclared key is refused before any lookup or write; on a public
+//     route (callerNone) an anonymous caller that sends one is answered 400 too, which tells it
+//     nothing the public route index does not;
 //   - a JSON body - one object, or a union keyed by `state` or by a mark's `kind` - after the
-//     project, session and login checks and before the authority gate and the keyed layer: it is
-//     read once into a buffer bounded by the row's BodyLimit, decoded, and put back as r.Body, so
-//     the authority gate (gateV2Authorities) runs on the decoded body, a refused write claims no
+//     project and login checks and before the authority gate and the keyed layer: it is read
+//     once into a buffer bounded by the row's BodyLimit, decoded, and put back as r.Body, so the
+//     authority gate (gateV2Authorities) runs on the decoded body, a refused write claims no
 //     idempotency key, and the keyed layer fingerprints the very bytes that were decoded;
 //   - an upload inside the keyed layer, which spools its body as it spools every upload's, just
 //     around the handler.
@@ -396,8 +397,8 @@ func (s *server) writeV2DecodeError(w http.ResponseWriter, r *http.Request, err 
 	s.writeHandlerError(w, r, err)
 }
 
-// readV2Query is the decoder's query layer, which register wraps just inside the route's scope
-// gate.
+// readV2Query is the decoder's query layer, which register wraps just inside the as_of gate, and
+// so inside the route's caller gate (gateCallerRule).
 func (s *server) readV2Query(decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		decoded, err := decoder.readQuery(r)
@@ -409,8 +410,8 @@ func (s *server) readV2Query(decoder *v2Decoder, handler http.HandlerFunc) http.
 	}
 }
 
-// readV2Body is the decoder's JSON body layer, which register wraps after the project, session and
-// login checks and outside the authority gate and the keyed layer; a route whose body is no JSON
+// readV2Body is the decoder's JSON body layer, which register wraps after the project and login
+// checks and outside the authority gate and the keyed layer; a route whose body is no JSON
 // body - none, an upload, bytes it reads itself - is returned unwrapped.
 func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	switch decoder.route.Body.Kind {

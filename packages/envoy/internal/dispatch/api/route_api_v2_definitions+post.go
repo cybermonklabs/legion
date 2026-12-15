@@ -11,7 +11,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/definitions", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/definitions", Caller: callerRule{Kind: callerPerson},
 		Description: "Define words a person selected {ask_id?, document?, version?, words}: the words are in " +
 			"the ask ask_id names, a decision block's included, or in the document document names, of an issue or a project, " +
 			"read at version, else at its latest version; name one of the two (400 DEFINITION_INPUT for neither, both, a file " +
@@ -49,9 +49,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"hooks that lists the model it names (DISPATCH_TEST_MODELS).",
 		Handler:  s.createDefinition,
 		Resource: "definitions", Kind: kindCollection, Key: "{id}",
-		Body:        requestBody{Kind: bodyJSON, Type: defineInput{}},
-		Shape:       routeShape{Status: http.StatusCreated, Response: definitionRead{}},
-		OAuthScopes: v2PersonScope,
+		Body:  requestBody{Kind: bodyJSON, Type: defineInput{}},
+		Shape: routeShape{Status: http.StatusCreated, Response: definitionRead{}},
 		// A definition is the calling person's own, as the `me` rows are: it reads the ask or the
 		// document it names as any read does, and writes nothing of theirs (definitions.go).
 		Scope: scopeSession,

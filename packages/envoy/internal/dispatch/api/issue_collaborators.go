@@ -164,9 +164,6 @@ func tallyOf(tallies map[string]*collaboratorTally, id string) *collaboratorTall
 // The cost is fixed: the assignee, one events read by issue_key and type (the (issue_key, seq)
 // index), the role-holder read and one title read.
 func (s *server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	collaborators, err := s.issueCollaboratorsOf(r.Context(), r.PathValue("key"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

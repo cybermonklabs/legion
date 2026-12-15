@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: callerRule{Kind: callerPerson},
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?} as every ask read carries " +
 			"it: rewriting while the rewrite runs. One rewrite of an ask runs at a time: a request while one runs starts none " +
@@ -27,9 +27,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
 		Handler:  s.rewriteAsk,
 		Resource: "rewrites", Kind: kindCollection,
-		Shape:       routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeProject, ProjectOf: projectPathAsk,
+		Shape: routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
+		Scope: scopeProject, ProjectOf: projectPathAsk,
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,

@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/settings/new-issue", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/settings/new-issue", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/settings/new-issue"),
 		Description: "What the dashboard's search bar files a person's unmatched typed words as: the " +
 			"label that new issue carries and the session it is routed to and its first message goes to, as this " +

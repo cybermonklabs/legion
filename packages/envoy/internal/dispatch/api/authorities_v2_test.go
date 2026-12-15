@@ -203,9 +203,9 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 }
 
 // The gate resolves the caller once a request, at the first of the route's rules that holds, and
-// carries it on the request (resolvedCallerKey) as the route's scope gate does: a second rule that
-// holds, the layers behind the gate and the handler read that caller rather than look a personal
-// token up again.
+// carries it on the request (resolvedCallerKey) as the route's caller gate does (gateCallerRule): a
+// second rule that holds, the layers behind the gate and the handler read that caller rather than
+// look a personal token up again.
 func TestTheV2AuthorityGateCarriesTheCallerItResolved(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -238,9 +238,9 @@ func TestTheV2AuthorityGateCarriesTheCallerItResolved(t *testing.T) {
 // A body that names the sessions its write goes into (sessionAddressing) is held to the session
 // the caller's credential proved (refusesSessionOtherThanProved): a credential that proved one
 // session writes into no other session's rows, and an arm whose id is no session is not held to
-// it. The made-up row, which declares no OAuth scopes, stands for the agent marks of PATCH
-// /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks, which declare the person scope and
-// which TestV2DeclaredAuthority holds to the same rule.
+// it. The made-up row, whose caller rule (callerSignedIn) implies no scope, stands for the agent
+// marks of PATCH /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks, which need the person
+// scope and which TestV2DeclaredAuthority holds to the same rule.
 func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

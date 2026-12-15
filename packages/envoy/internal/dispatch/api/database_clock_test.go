@@ -187,8 +187,13 @@ func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 
 	ahead := deps
 	ahead.Store = databaseClockAhead(t, database, 24*time.Hour)
+	// The handler is mounted with no route's chain in front of it, so each request carries the
+	// caller the route's caller gate would admit.
+	snoozing := directServer(ahead)
 	snoozes := http.NewServeMux()
-	snoozes.HandleFunc("PUT /api/v1/me/asks/{id}/snooze", directServer(ahead).putAskSnooze)
+	snoozes.HandleFunc("PUT /api/v1/me/asks/{id}/snooze", func(w http.ResponseWriter, r *http.Request) {
+		snoozing.putAskSnooze(w, withAdmittedCaller(t, snoozing, r))
+	})
 
 	// This host's moment off the database's true clock, which Postgres and pgx carry in whole
 	// microseconds, so the stored snooze reads back equal.

@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/words", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/words", Caller: callerRule{Kind: callerSignedIn},
 		Read: readNoHistory, // Pages the reader's word_questions rows (store.ReaderWordsPage).
 		Description: "The words one person asked about, the person reader names by their login, one page " +
 			"of them: {items, total, limit, offset}, items limit words (1 to 200, default 50) from offset, the most recently " +

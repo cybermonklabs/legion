@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPatch, Pattern: "/projects/{key}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPatch, Pattern: "/projects/{key}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Description: "Change a project, a " +
 			"bearer naming its session in actor; a patch naming default_assignee or proven_sessions false is written " +
 			"as the person the credential acts for instead, with the session that credential proved or the session " +

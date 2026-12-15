@@ -228,11 +228,11 @@ func introspectionRoute(t *testing.T, table []apiRoute, name string) apiRoute {
 
 func futureIntrospectionRoutes() []apiRoute {
 	check := mountRow(routeRow{
-		Method: http.MethodPost, Pattern: "/me/capability-checks", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Resource: "capability-checks", Kind: kindComputation, CallerIntrospection: true,
 	})[0]
 	read := mountRow(routeRow{
-		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Resource: "invocations", Kind: kindItem, Key: "{id}", Read: readNoHistory, CallerIntrospection: true,
 	})[0]
 	return []apiRoute{check, read}

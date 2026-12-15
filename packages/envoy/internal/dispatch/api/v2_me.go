@@ -136,9 +136,8 @@ type meV2 struct {
 // getMeV2 answers GET /api/v2/me: who GET /api/v1/whoami tells the caller it is, in one shape. The
 // server's origins, which whoami names beside it (Deps.WhoamiOrigins), are no member of meV2.
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential)}
@@ -360,12 +359,13 @@ func (agentMarkV2Input) sessionsAddressed(r *http.Request) []string {
 //
 // An agent mark names a session, in the path's {id} or in an item's, and gateV2Authorities holds
 // each to the session the caller's credential proved (sessionAddressing). Marks writes need
-// the person scope, so a broker token that lacks it is refused by the route's own gate
-// (gateRouteScopes) before any session rule; one that holds it marks, through the path or the
-// items, its own session's agent conversation and is refused 403 SESSION_SCOPE for any other's,
-// though the row declares OAuth scopes (refusesSessionOtherThanProved, which exempts no such row
-// as refusesAnotherSession does). A credential that proves no session
-// marks the person's agent conversation with any session. The filter form names
+// the person scope, so a broker token that lacks it is refused by the route's caller gate
+// (gateCallerRule, its callerPerson rule) before any session rule; one that holds it marks,
+// through the path or the items, its own session's agent conversation and is refused 403
+// SESSION_SCOPE for any other's, though the route's rule is callerPerson and not callerOwnSession
+// (refusesSessionOtherThanProved, which gateV2Authorities asks whatever the route's caller rule).
+// A credential that proves no session marks the person's agent conversation with any session.
+// The filter form names
 // no session, and sessionsAddressed names only the items, so a filter of kind agent
 // (`{"filter": {"kind": ["agent"]}, "set": {...}}`, patchMarksByFilter) marks the agent replies of
 // every session, even where a broker token of one session sends it, as /api/v1's POST

@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/credential-grants", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/credential-grants", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/credential-grants"),
 		Description: "The live credential grants of the caller's Live grants page, from the secrets broker, newest " +
 			"first: those whose recorded approver is the caller, including those the model judge approved in the " +
@@ -33,9 +33,8 @@ var _ = declareRow(func(s *server) routeRow {
 			brokerRelayText + ".",
 		Handler:  s.listCredentialGrantsV2,
 		Resource: "credential-grants", Kind: kindCollection, Key: "{id}",
-		Query:       brokerListV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: page[wire.ApproverGrantResp]{}, Refusals: brokerRefusalAnswers(brokerGrantsCall)},
-		OAuthScopes: v2PersonScope,
-		Refusals:    listRefusals(brokerRefusals(nil, brokerGrantsCall)...),
+		Query:    brokerListV2Query{},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[wire.ApproverGrantResp]{}, Refusals: brokerRefusalAnswers(brokerGrantsCall)},
+		Refusals: listRefusals(brokerRefusals(nil, brokerGrantsCall)...),
 	}
 })

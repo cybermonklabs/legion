@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/projects/{key}/artifacts",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Description: "List a project's documents." +
 		"\n\n" +
 		"List the project's non-primary artifacts. Use ?unlinked=true to restrict the list to artifacts with " +

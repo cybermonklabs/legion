@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/results/dry-run", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/issues/{key}/results/dry-run", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Description: "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as " +
 			"the record refuses it before it writes, and otherwise " +
 			"answered 200 line, " +

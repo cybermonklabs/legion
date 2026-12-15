@@ -11,7 +11,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Auth: authBearer, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Caller: callerRule{Kind: callerBearer, Refusal: apicode.HandoffForbidden}, Versions: onlyV2,
 		Description: fmt.Sprintf("Record a session's handoff for one phase of an issue, under a "+
 			"bearer credential (a cookie caller is 403 HANDOFF_FORBIDDEN): the session names itself in actor where its "+
 			"credential proves none (400 ACTOR_KIND otherwise), and a credential that proves a session may leave actor "+

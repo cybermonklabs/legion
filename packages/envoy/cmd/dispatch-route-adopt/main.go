@@ -12,6 +12,20 @@
 // states every one of those facts, so two branches that add different routes touch no file in
 // common.
 //
+// Since then the row's auth column and its routeScopes entry have become one field of the
+// declaration, Caller, the route's caller rule (callerRule, route_callers.go), and the tool writes
+// it from the two as main's routes were converted: authPublic is callerNone, authBearer
+// callerBearer, and authAny callerSignedIn with no scopes, callerPerson with person and
+// callerPersonApprove with person and approve; the scopes' comments stand above it. It refuses a
+// row it cannot map so. A callerBearer rule is written with no Refusal, the code the route gives a
+// caller it refuses, which was its handler's to know: register refuses to start, naming the route,
+// until its declaration states one. The auth column could not say that a route is the caller's own
+// session's, the Legion daemon's, a results token's, an author's or a follower's, which the handler
+// checked itself, so such a route takes its rule by hand (callerOwnSession, callerLegionDaemon,
+// callerRoleHolderDaemon, callerResultsToken, callerAuthor, callerFollower), and the handler's own
+// copy of that check is deleted. TestEveryRouteDeclaresWhoMayCallIt in package api names each route
+// of the adopted branch that states no caller rule, and register refuses to start until each does.
+//
 // Usage, from packages/envoy of a checkout that holds this command, with the branch to adopt on a
 // clean tree:
 //

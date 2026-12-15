@@ -297,9 +297,8 @@ func positionRefusalCode(r *http.Request) apicode.Code {
 // (searchRecordsReach, under searchRecordSeenSQL) is refused, as every log refuses one above the
 // last position it has written.
 func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[searchRecordsQuery](r)

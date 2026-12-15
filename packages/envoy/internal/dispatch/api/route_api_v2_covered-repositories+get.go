@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/covered-repositories", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/covered-repositories", Caller: callerRule{Kind: callerSignedIn},
 		// Reads pull_request_heads and projects in one statement, for two service credentials alone.
 		Read: readNoHistory,
 		Description: "The repositories whose CI evidence Envoy's intake keeps: every repository of a stored pull " +

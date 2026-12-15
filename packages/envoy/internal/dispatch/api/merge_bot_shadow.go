@@ -152,9 +152,8 @@ var mergeBotShadowAnswers = []routeAnswer{
 // 503 GITHUB_APP_UNCONFIGURED; and a GitHub read that fails, or a window GitHub lists short, 502
 // GITHUB_UNREADABLE naming the read.
 func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if s.deps.MergeBot == nil {

@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/subscribers", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/subscribers", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/artifacts/{id}/subscribers"),
 		Description: "The sessions subscribed to a project document's topics, newest heartbeat first, for every " +
 			"authenticated caller that sees the document's project, removable false where only a " +

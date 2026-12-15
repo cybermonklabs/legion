@@ -11,7 +11,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/priorities", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/priorities", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Description: fmt.Sprintf("Write one priority, a bearer naming its session "+
 			"in actor: title is required, and a title with nothing in it or over %[1]d characters is 400 "+
 			"PRIORITY_INPUT. A body that names no id takes the title written as a slug (lowercase ASCII letters and "+

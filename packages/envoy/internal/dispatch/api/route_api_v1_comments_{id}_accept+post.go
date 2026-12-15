@@ -10,7 +10,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/comments/{id}/accept",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Description: "Accept a suggestion, applying its replacement. The accept records the writer: a session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. A suggestion in a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
 		" A suggestion over part of a link written as its own text - a bare URL, an autolink, a www. link or an email " +
 		"address - is 400 INVALID_OP on replace_with, naming the whole link text, and leaves the suggestion open, since the " +

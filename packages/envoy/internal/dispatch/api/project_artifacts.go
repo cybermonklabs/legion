@@ -13,9 +13,6 @@ import (
 // 400 INVALID_QUERY (includeDeletedQuery); unlinked is read as it always was, any value but true
 // leaving the issues' artifacts in.
 func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	includeDeleted, ok := includeDeletedQuery(w, r)
 	if !ok {
 		return

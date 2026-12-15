@@ -405,9 +405,6 @@ type askRepairHookAnswer struct {
 // for an issue it set up, which no route starts otherwise (RunIssueAskRepair). It runs in this
 // process alone: the repair reads and writes only the database, under the issue's owner lock.
 func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var opened []string
 	if _, err := s.repairIssueAsksOf(r.Context(), r.PathValue("key"), &opened); err != nil {
 		s.writeHandlerError(w, r, err)

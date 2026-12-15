@@ -26,7 +26,7 @@ var legionBoardColumnsText = func() string {
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/legion/board", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/projects/{key}/legion/board", Caller: callerRule{Kind: callerSignedIn},
 		Read: readNoHistory,
 		Description: "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon and the stored per-issue Legion facts. " +
 			"The legion view on /ws/live sends the same body and pushes changes. The dashboard does not display the board. " +

@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/artifacts/{id}/_test/hold-persistence",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Description: "Test hook: hold this process's appends of a document's browser updates for a duration.",
 	Handler:     (*server).holdRoomPersistence,
 	TestHook:    true,

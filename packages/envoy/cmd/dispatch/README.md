@@ -87,7 +87,7 @@ The exception: on a broker that serves the approve capability, `grantApprove`'s 
 There, such a process can approve a machine login or a `dispatch login` sign-in.
 The broker spends the approve-only token through its proxy and never releases it to the box.
 
-The scope gate (`gateRouteScopes`) runs before the handler and before Dispatch relays anything to the broker.
+Each route declares its caller rule (`callerRule` in `internal/dispatch/api/route_callers.go`), and the router's caller gate (`gateCallerRule`) enforces it before the handler and before Dispatch relays anything to the broker.
 For a route that needs both `person` and `approve`, it refuses a token holding only `person` with `403 OAUTH_SCOPE_REQUIRED` naming `approve`.
 It names `person` instead when the token lacks that scope, for example a Dispatch sign-in's token holding `p0` alone.
 A read-only token is refused first with `403 READ_ONLY_TOKEN` (below).

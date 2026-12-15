@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/artifacts/{id}/_test/stored-version",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Description: "Test hook: {markdown, yjs_update_v1_b64, task_progress} appends, with no event, a version whose stored markdown is markdown byte for byte and records the issue's task count from it, or with task_progress uncounted clears that count and leaves its stamp; given a browser's whole Yjs state, it first seeds that tree into the document's empty live tree. Answers {version}." +
 		"\n\n" +
 		"The seeded tree is read inside the schema. With task_progress counted, the default where it is absent, the hook " +

@@ -103,8 +103,8 @@ func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 }
 
 // listAgents is readable by any authenticated caller: a session picks a target by the
-// capabilities it advertises. Sending to a session without an issue needs the person scope
-// (its route's OAuthScopes), since it writes to someone else's conversation. The list is
+// capabilities it advertises. Sending to a session without an issue needs the person scope (its
+// route's caller rule, callerPerson), since it writes to someone else's conversation. The list is
 // the stored copy of the listener's sessions every process shares (readRouteRoster, the
 // route_roster row), at most routeRosterTTL (5 s) old, so one listener call serves agents lists
 // and issue reads alike; a listener that did not answer answers 503 for as long as that copy is a
@@ -128,9 +128,6 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 // agentRows is the list both versions of the agents route answer (listAgents says how it is
 // read), newest heartbeat first, then by session id, or the refusal it writes and false.
 func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
 	listed, ok := s.rosterSessions(w, r)
 	if !ok {
 		return nil, false
@@ -240,9 +237,6 @@ type agentStatesQuery struct {
 // One page can therefore hold the entire answer. Missing ids have no row because they name
 // sessions that are not running.
 func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[agentStatesQuery](r)
 	if err := checkAgentStatesQuery(query); err != nil {
 		s.writeHandlerError(w, r, err)

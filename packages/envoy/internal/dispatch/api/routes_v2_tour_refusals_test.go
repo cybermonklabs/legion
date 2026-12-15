@@ -288,7 +288,7 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 					contract.holdRefusal(t, route, tour, request, missing.Code)
 				})
 			}
-			if route.Auth != authPublic {
+			if route.Caller.Kind != callerNone {
 				t.Run("no credential", func(t *testing.T) {
 					request := setup
 					request.As = tourCaller{}

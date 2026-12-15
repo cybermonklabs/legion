@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		CreatesCredential: true,
 		Description: "Set the scopes of one of the caller's personal agent tokens: the whole set it is to " +
 			"hold, with the mint's refusals. A set that names read is always 400 TOKEN_SCOPES_INPUT, and so is any " +
@@ -21,11 +21,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them.",
 		Handler:  s.updateAgentTokenV2,
 		Resource: "agent-tokens", Kind: kindItem, Key: "{id}",
-		Body:        requestBody{Kind: bodyJSON, Type: updateAgentTokenScopesInput{}},
-		Shape:       routeShape{Status: http.StatusOK, Response: model.AgentToken{}},
-		OAuthScopes: v2SettlesScope,
-		Scope:       scopeSession,
-		IDs:         v2TokenIDs(),
-		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal},
+		Body:     requestBody{Kind: bodyJSON, Type: updateAgentTokenScopesInput{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: model.AgentToken{}},
+		Scope:    scopeSession,
+		IDs:      v2TokenIDs(),
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal},
 	}
 })

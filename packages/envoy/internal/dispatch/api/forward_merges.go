@@ -34,9 +34,6 @@ type forwardMergesResponse struct {
 }
 
 func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	owner, repo, err := githubRepoPath(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -39,9 +39,6 @@ var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
 // before any count is read. While no project is private, a caller such as a restricted member or
 // a login with no people row is refused if it cannot see every public project.
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

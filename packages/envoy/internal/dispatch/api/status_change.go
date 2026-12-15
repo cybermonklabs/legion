@@ -945,11 +945,10 @@ func claimedSessionName(id string) string {
 	return "`" + quoted + "`"
 }
 
-// writeStatusChangeRefusal answers err as every other route answers it (writeAuthenticationError,
-// which answers every error that is not an identity's as writeHandlerError does), with changed
-// beside the refusal: the entries of the steps that committed before it, [] when changed is nil.
-// It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
-// layer's gets changed [] (addChangedToRefusals).
+// writeStatusChangeRefusal answers err as every other route answers it (writeHandlerError), with
+// changed beside the refusal: the entries of the steps that committed before it, [] when changed
+// is nil. It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every
+// other layer's gets changed [] (addChangedToRefusals).
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
 	if changed == nil {
 		changed = []statusChangeEntry{}
@@ -962,7 +961,7 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	refused := &errorAnswer{outer: w, header: http.Header{}, status: http.StatusOK}
-	s.writeAuthenticationError(refused, r, err)
+	s.writeHandlerError(refused, r, err)
 	var body errorBody
 	if decodeErr := json.Unmarshal(refused.body.Bytes(), &body); decodeErr != nil {
 		// A server fault: writeHandlerError answers it 500 {code, error}, so it recurses once.

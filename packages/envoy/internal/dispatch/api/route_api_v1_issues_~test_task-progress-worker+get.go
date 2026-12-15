@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/_test/task-progress-worker",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Description: "Test hook: what this process's task progress worker has done since it started: {boot_done, pause (running, pausing, paused), rounds, last_round: {number, cause (boot, maintenance), drift_left} or null, maintenance}." +
 		"\n\n" +
 		"boot_done is whether its boot round has ended, and pause is pausing while a pause is asked and its round has not " +

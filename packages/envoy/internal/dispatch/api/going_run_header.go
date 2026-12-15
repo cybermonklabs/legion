@@ -30,18 +30,18 @@ import (
 // graphstore.NamesCredential). A header sent twice, one that is no uuid, a run nobody recorded,
 // one past its window and one that is anybody else's are each answered what the stream answers
 // for a run nobody holds (writeGoingRequestNotFound), before the handler runs, so the write
-// stores nothing. A caller that does not resolve is answered as the stream answers it.
-// A request that names no run runs as it always did and costs nothing new: the header is read
-// from the request alone, and only a request that carries it resolves its caller here or sends a
-// query (readLiveGoingRun), so a write with no header sends no statement more than it did before,
-// and no write of the store on its context reads a changed_by_run (graphstore.QueueWrite and
-// QueueCaused send that read only on a batch made for a run).
+// stores nothing. A caller that does not resolve never reaches here: the caller gate answers it
+// first (gateCallerRule). A request that names no run runs as it always did and costs nothing new:
+// the header is read from the request alone, and only a request that carries it reads its caller
+// here or sends a query (readLiveGoingRun), so a write with no header sends no statement more than
+// it did before, and no write of the store on its context reads a changed_by_run
+// (graphstore.QueueWrite and QueueCaused send that read only on a batch made for a run).
 //
-// register puts it inside the project and session scope checks and outside the key layer, so a
+// register puts it inside the caller gate and the project check and outside the key layer, so a
 // caller held to another project is told that first, and a refused run claims no Idempotency-Key:
-// the same intent sent again with the header mended, or without it, runs. The caller it resolves
-// is put on the context for the key layer and the handler, as refuseChangedLogin does, so it is
-// resolved once a request.
+// the same intent sent again with the header mended, or without it, runs. The caller it compares
+// with the run's author is the one the caller gate admitted (admittedCaller), which the gate
+// carries on the context to the key layer and the handler too, so it is resolved once a request.
 //
 // The refusal stands in for the handler, so a request whose handler would not run is not refused
 // here: a write sent again under the Idempotency-Key of one the key layer already answered is
@@ -63,12 +63,11 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			handler(w, r)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
+		actor, human, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
-		ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
+		ctx := r.Context()
 		refuse := func() {
 			if !keyed {
 				writeGoingRequestNotFound(w, r)
