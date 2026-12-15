@@ -218,8 +218,7 @@ theorem shown_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliver
       have hkey : noticeKey n ∈ s.delivery.notices.map noticeKey :=
         hsub.subset (List.mem_map_of_mem hn)
       obtain ⟨m, hm, heq⟩ := List.mem_map.1 hkey
-      have heq' : m.id = n.id ∧ m.issue = n.issue ∧ m.telling = n.telling := by
-        simpa [noticeKey] using heq
+      have heq' := noticeKey_eq heq
       obtain ⟨b, hbm, hbind⟩ := hi.2.2.1 m hm
       refine ⟨b, ?_, ?_⟩
       · rw [hns]
@@ -228,7 +227,7 @@ theorem shown_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliver
         apply hnot
         rw [← hbn, hbind.1, heq'.1]
         exact List.mem_map_of_mem hn
-      · simpa [StopBinding, ← heq'.1, ← heq'.2.1, ← heq'.2.2] using hbind
+      · exact stopBinding_of_key heq hbind
     · intro b hb
       rw [hns] at hb
       exact hshape b hb
@@ -306,6 +305,105 @@ theorem delivery_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeli
       simp [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, partDelivery, partWorkflow, partTable, hfalse]
     rw [hroute]
     exact hi
+end
+
+section
+attribute [local irreducible] Delivery.step workflowDeliveryDeliver
+
+/-- A `notice_shown` keeps every binding it does not end, with its notice. Delivery drops the shown
+notice only with its `notice_carried` (`shown_step_carry`), and that carry ends the notice's
+obligation and so its binding. -/
+theorem shown_keeps (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : Delivery.Event) (hk : e.kind = Delivery.EventNoticeShown) (hi : BindInv s) :
+    KeepsHeld s (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 := by
+  rcases shown_step_carry dl s.delivery e hk with ⟨hn, hq⟩ | ⟨hkeys, hc⟩
+  · exact quiet_keeps l dl s e hn hq
+  by_cases ha : allowsWorkflowDelivery s e = true
+  · have hroute : (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 =
+        (workflowDeliveryDeliver l dl ⟨s, []⟩ e).s := by
+      simp [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, partDelivery, partWorkflow, partTable, ha]
+    rw [hroute]
+    have hN : ∀ f ∈ (Delivery.step dl s.delivery e).2, f.kind = Delivery.EffectNoticeCarried →
+        f.noticeCarried.notice = e.noticeShown.notice := fun f hf hfk =>
+      (Delivery.delivery_carried_matches_attempt dl s.delivery e f hf hfk).2.2.1
+    let r0 : WorkflowDeliveryRouting :=
+      { (⟨s, []⟩ : WorkflowDeliveryRouting) with s := { s with delivery := (Delivery.step dl s.delivery e).1 } }
+    obtain ⟨hR, hsubb, -⟩ := fold_route_inv l e.«at» e.noticeShown.notice
+      (Delivery.step dl s.delivery e).2 r0 hN (routeInv_of s hi)
+    obtain ⟨hns, -⟩ := deliver_parts l dl ⟨s, []⟩ e
+    have hds := deliver_delivery l dl ⟨s, []⟩ e
+    obtain ⟨f, hf, hfk⟩ : ∃ f ∈ (Delivery.step dl s.delivery e).2, f.kind = Delivery.EffectNoticeCarried := by
+      obtain ⟨f, hf⟩ := List.exists_mem_of_ne_nil _ hc
+      obtain ⟨hf, hfk⟩ := List.mem_filter.1 hf
+      exact ⟨f, hf, by simpa using hfk⟩
+    have hsub : ∀ b ∈ (workflowDeliveryDeliver l dl ⟨s, []⟩ e).s.notices, b ∈ s.notices := by
+      intro b hb
+      rw [hns] at hb
+      exact hsubb b hb
+    refine ⟨hsub, fun b hb n hn hnb => ?_⟩
+    have hbN : b.notice ≠ e.noticeShown.notice := by
+      intro heq
+      have hbs := hsub b hb
+      obtain ⟨issue, task, ep, href, -⟩ := hi.2.2.2.1 b hbs
+      have hkind : b.ref.kind = Workflow.ObligationNotice := by rw [href]
+      have hheld := (hi.2.2.2.2.1 b.ref hkind).1 ⟨b, hbs, rfl⟩
+      have hgone := fold_ends_bound l e.«at» b hkind (Delivery.step dl s.delivery e).2 r0
+        hi.2.1 hbs (Option.isSome_iff_exists.1 hheld) (fun g hg hgk => (hN g hg hgk).trans heq.symm)
+        ⟨f, hf, hfk⟩
+      rw [hns] at hb
+      have hstill := (hR.2.2.2 b.ref hkind).1 ⟨b, hb, rfl⟩
+      rw [hgone] at hstill
+      exact absurd hstill (by decide)
+    rw [hds]
+    change noticeKey n ∈ (Delivery.step dl s.delivery e).1.notices.map noticeKey
+    rw [hkeys]
+    rcases Delivery.mem_removeFirst_or_match _ _ _ (List.mem_map_of_mem (f := noticeKey) hn) with h | h
+    · exact h
+    · have hid : n.id = e.noticeShown.notice := by simpa [noticeKey] using h
+      exact absurd (hnb.symm.trans hid) hbN
+  · have hfalse : allowsWorkflowDelivery s e = false := Bool.eq_false_iff.mpr ha
+    have hroute : (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 = s := by
+      simp [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, partDelivery, partWorkflow, partTable, hfalse]
+    rw [hroute]
+    exact KeepsHeld.refl s
+
+/-- Every delivery event makes no binding and keeps every binding it does not end, with its notice. -/
+theorem delivery_keeps (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : WorkflowDeliveryEvent) (hp : e.part = partDelivery) (hi : BindInv s) :
+    KeepsHeld s (stepWorkflowDelivery l dl s e).1 := by
+  rw [delivery_event_route l dl s e hp]
+  generalize e.delivery = d
+  by_cases ha : allowsWorkflowDelivery s d = true
+  · by_cases k1 : d.kind = Delivery.EventFacts
+    · exact quiet_keeps l dl s d (facts_notice_frame dl s.delivery d k1)
+        (EffectFrame.step dl s.delivery d (fun st => EffectFrame.applyFacts st d k1))
+    by_cases k2 : d.kind = Delivery.EventUp
+    · exact quiet_keeps l dl s d (up_notice_frame dl s.delivery d k2)
+        (EffectFrame.step dl s.delivery d (fun st => EffectFrame.applyUp st d k2))
+    by_cases k3 : d.kind = Delivery.EventDown
+    · exact quiet_keeps l dl s d (down_notice_frame dl s.delivery d k3)
+        (EffectFrame.step dl s.delivery d (fun st => EffectFrame.applyDown st d k3))
+    by_cases k4 : d.kind = Delivery.EventTick
+    · exact quiet_keeps l dl s d (tick_notice_frame dl s.delivery d k4)
+        (EffectFrame.step dl s.delivery d (fun st => EffectFrame.applyTick st d k4))
+    by_cases k5 : d.kind = Delivery.EventRestart
+    · exact quiet_keeps l dl s d (restart_notice_frame dl s.delivery d k5)
+        (EffectFrame.step dl s.delivery d (fun st => EffectFrame.applyRestart st d k5))
+    by_cases k6 : d.kind = Delivery.EventNoticeShown
+    · exact shown_keeps l dl s d k6 hi
+    by_cases k7 : d.kind = Delivery.EventBegin
+    · exact quiet_keeps l dl s d (NoticeFrame.step dl s.delivery d (fun st => NoticeFrame.applyBegin st d k7))
+        (EffectFrame.step dl s.delivery d (fun st => EffectFrame.applyBegin st d k7))
+    by_cases k8 : d.kind = Delivery.EventPublished
+    · exact quiet_keeps l dl s d (published_notice_frame dl s.delivery d k8)
+        (EffectFrame.step dl s.delivery d (fun st => EffectFrame.applyPublished st d k8))
+    exfalso
+    simp [allowsWorkflowDelivery, k1, k2, k3, k4, k5, k6, k7, k8] at ha
+  · have hfalse : allowsWorkflowDelivery s d = false := Bool.eq_false_iff.mpr ha
+    have hroute : (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent d)).1 = s := by
+      simp [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, partDelivery, partWorkflow, partTable, hfalse]
+    rw [hroute]
+    exact KeepsHeld.refl s
 end
 
 /-- An event of no part the route knows, and an outside `notice_carried`, change nothing. -/
@@ -442,6 +540,59 @@ inductive FreshReached (route : DeliveryRoute) (l : Limits) (dl : Delivery.Limit
   | step {s} (e : WorkflowDeliveryEvent) : StopsFresh l s e → FreshReached route l dl s →
       FreshReached route l dl (route l dl s e).1
 
+/-- The notice the route readies for stop `g`: under the stop's binding id, to the stop's recipient,
+for the stop's issue, telling (Go `route_workflow_delivery.go:150-152`). -/
+def ReadiedFor (g : WorkflowEffect) (n : Delivery.Notice) : Prop :=
+  n.id = stopId g ∧ n.to = g.workflow.notice.to ∧ n.issue = g.issue ∧ n.telling = true
+
+theorem readiedFor_of_key {g : WorkflowEffect} {m n : Delivery.Notice} (h : noticeKey m = noticeKey n)
+    (hr : ReadiedFor g m) : ReadiedFor g n := by
+  obtain ⟨h1, h2, h3, h4⟩ := noticeKey_eq h
+  exact ⟨h1.symm.trans hr.1, h4.symm.trans hr.2.1, h2.symm.trans hr.2.2.1, h3.symm.trans hr.2.2.2⟩
+
+/-- One route step from `s` on `e` to `t`. A binding new in `t` is a stop of the workflow step's
+answer to `e`, and the same step readies that stop's notice in delivery: a notice delivery did not
+hold, under the stop's binding id, to the stop's recipient, for its issue, telling. A binding `t`
+keeps keeps its delivery notice's id, recipient, issue and telling. -/
+def StepReadies (l : Limits) (s : WorkflowDeliveryState) (e : WorkflowDeliveryEvent)
+    (t : WorkflowDeliveryState) : Prop :=
+  (∀ b ∈ t.notices, b ∉ s.notices →
+    ∃ g ∈ (stepWorkflow l s.workflow e.workflow).2, isStop g = true ∧ b = ⟨stopId g, stopRef g⟩ ∧
+      stopId g ∉ s.delivery.notices.map (·.id) ∧ ∃ n ∈ t.delivery.notices, ReadiedFor g n) ∧
+  (∀ b ∈ s.notices, b ∈ t.notices → ∀ n ∈ s.delivery.notices, n.id = b.notice →
+    ∃ n' ∈ t.delivery.notices, n'.id = n.id ∧ n'.to = n.to ∧ n'.issue = n.issue ∧ n'.telling = n.telling)
+
+/-- `stop_only`'s statement, R14 at the stop route ("No path refuses a notice, keeps it for an hour
+or drops it on its own"). In every state `route` reaches, `BindInv` and the table's `Inv` hold and
+every binding's notice is held by delivery (`BindingsHeld`); every step from it binds a stop only
+while it readies that stop's notice, and keeps each kept binding's notice (`StepReadies`). With
+`BindInv`'s correspondence, a stop's notice is in delivery, under the stop's id and recipient, from
+the step that binds it until the step that removes its obligation and binding, which
+`notice_carry_required_of_inv` puts at the notice's own carry. The Go states it at
+`route_workflow_delivery.go:28-31` and binds and readies in one step at `:149-152`; delivery drops a
+notice only at its show, with its `notice_carried` (delivery `notices.go:83-84`), or at a withdrawal
+(`notices.go:43`), which the route refuses (`route_workflow_delivery.go:111-125`).
+
+Its hypotheses are `FreshReached`'s. The runner starts with an empty table, no delivery notices or
+bindings and no owed workflow task: R8's runner contract (README, "What this copy does not cover"),
+whose test `TestRunnerKeepsObligations` does not exist yet (acceptance D10). `StopsFresh`: each
+issue's allocator never gives an identity twice (`corerun/workflowcore/load.go:73`,
+`corerun/apply.go:247`, `:335`, `mintedInOrder` at `:358-375`; test
+`TestAReloadsMintedIsNeverBelowTheHighestCommittedId`, `corerun/workflowcore/minted_test.go:15`). -/
+def StopOnly (route : DeliveryRoute) : Prop :=
+  ∀ l dl s, FreshReached route l dl s →
+    BindInv s ∧ Inv s.workflow.table ∧ BindingsHeld s ∧
+    ∀ e, StopsFresh l s e → StepReadies l s e (route l dl s e).1
+
+/-- A step that makes no binding and keeps every kept binding's notice by key readies as
+`StepReadies` asks. -/
+theorem stepReadies_of_keeps (l : Limits) {s t : WorkflowDeliveryState} (e : WorkflowDeliveryEvent)
+    (hk : KeepsHeld s t) : StepReadies l s e t := by
+  refine ⟨fun b hb hb0 => absurd (hk.1 b hb) hb0, fun b _ hbt n hn hnb => ?_⟩
+  obtain ⟨n', hn', hkey⟩ := List.mem_map.1 (hk.2 b hbt n hn hnb)
+  obtain ⟨h1, h2, h3, h4⟩ := noticeKey_eq hkey
+  exact ⟨n', hn', h1, h4, h2, h3⟩
+
 /-- The stop-only invariant and the table's `Inv` hold in every state reached with fresh stops, given
 the workflow-event case. Every delivery event, every outside `notice_carried` and every event of
 no part is proved here; `WorkflowStepKeeps` is the one case this theorem takes. -/
@@ -540,5 +691,19 @@ info: 'Daemon.WorkflowDeliveryWitness.route_keeps_tableInv' depends on axioms: [
 info: 'Daemon.WorkflowDeliveryWitness.stop_only_fresh' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms stop_only_fresh
+/--
+info: 'Daemon.WorkflowDeliveryWitness.shown_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms shown_keeps
+/--
+info: 'Daemon.WorkflowDeliveryWitness.delivery_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms delivery_keeps
+/-- info: 'Daemon.WorkflowDeliveryWitness.readiedFor_of_key' depends on axioms: [propext] -/
+#guard_msgs in #print axioms readiedFor_of_key
+/--
+info: 'Daemon.WorkflowDeliveryWitness.stepReadies_of_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms stepReadies_of_keeps
 
 end Daemon.WorkflowDeliveryWitness

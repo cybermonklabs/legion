@@ -6,8 +6,11 @@ import Cores.Daemon.WorkflowDeliveryStopRoute
 `workflow_step_keeps` proves the workflow-event case of `stop_only_fresh`: across the route's fold
 over a workflow step's effects, every notice obligation the step opens is bound by the step's own
 stop before the step ends, and the delivery notice it readies is bound by that binding.
-`stop_only` is then `BindInv` and the table's `Inv` in every state the route reaches from the
-empty state with fresh stops (`StopsFresh`, the input hypothesis the README states).
+`workflow_step_readies` proves, across the same fold, that each stop the step binds has its notice
+readied in delivery, under the stop's id, to its recipient, and that every other notice stays.
+`stop_only` is `StopOnly` for the copy: `BindInv`, the table's `Inv` and `BindingsHeld` in every
+state the route reaches from the empty state with fresh stops (`StopsFresh`, the input hypothesis
+the README states), and `StepReadies` for every step from it.
 -/
 namespace Daemon.WorkflowDeliveryWitness
 
@@ -35,7 +38,7 @@ theorem ready_apply (st : Delivery.St) (e : Delivery.Event) (hk : e.kind = Deliv
 theorem addNotice_telling (st : Delivery.St) (id to issue cause : String) :
     st.addNotice id to issue cause true = st ∨
       ((st.addNotice id to issue cause true).s.notices.map noticeKey =
-          st.s.notices.map noticeKey ++ [(id, issue, true)] ∧
+          st.s.notices.map noticeKey ++ [(id, issue, true, to)] ∧
         id ∉ st.s.notices.map (·.id) ∧ (st.addNotice id to issue cause true).effects = st.effects) := by
   unfold Delivery.St.addNotice
   split
@@ -49,6 +52,21 @@ theorem addNotice_telling (st : Delivery.St) (id to issue cause : String) :
     unfold Delivery.St.noticeOf
     exact List.find?_isSome.2 ⟨y, hy, by simpa using hyid⟩
 
+/-- A telling notice whose id delivery does not hold is added, with its id, issue and recipient. -/
+theorem addNotice_new (st : Delivery.St) (id to issue cause : String)
+    (hnew : id ∉ st.s.notices.map (·.id)) :
+    (st.addNotice id to issue cause true).s.notices.map noticeKey =
+      st.s.notices.map noticeKey ++ [(id, issue, true, to)] := by
+  unfold Delivery.St.addNotice
+  split
+  · rename_i hs
+    exfalso
+    apply hnew
+    unfold Delivery.St.noticeOf at hs
+    obtain ⟨y, hy, hyid⟩ := List.find?_isSome.1 hs
+    exact List.mem_map.2 ⟨y, hy, by simpa using hyid⟩
+  · simp [Delivery.St.setState, noticeKey]
+
 section
 attribute [local irreducible] Delivery.St.expire Delivery.St.apply Delivery.St.dispatch
   Delivery.St.tellWork Delivery.St.updateAlarm Delivery.St.addNotice
@@ -58,7 +76,7 @@ theorem ready_step (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Eve
     (hk : e.kind = Delivery.EventNoticeReady) (ht : e.noticeReady.telling = true) :
     ((Delivery.step dl s e).1.notices.map noticeKey = s.notices.map noticeKey ∨
       ((Delivery.step dl s e).1.notices.map noticeKey =
-          s.notices.map noticeKey ++ [(e.noticeReady.notice, e.noticeReady.issue, true)] ∧
+          s.notices.map noticeKey ++ [(e.noticeReady.notice, e.noticeReady.issue, true, e.noticeReady.to)] ∧
         e.noticeReady.notice ∉ s.notices.map (·.id))) ∧
     carriedEffects (Delivery.step dl s e).2 = [] := by
   let initial : Delivery.St := ⟨dl, { s with now := max s.now e.«at» }, []⟩
@@ -71,7 +89,8 @@ theorem ready_step (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Eve
   change (((x.apply e).dispatch.tellWork.updateAlarm.s.notices.map noticeKey =
         initial.s.notices.map noticeKey) ∨
       ((x.apply e).dispatch.tellWork.updateAlarm.s.notices.map noticeKey =
-          initial.s.notices.map noticeKey ++ [(e.noticeReady.notice, e.noticeReady.issue, true)] ∧
+          initial.s.notices.map noticeKey ++
+            [(e.noticeReady.notice, e.noticeReady.issue, true, e.noticeReady.to)] ∧
         e.noticeReady.notice ∉ initial.s.notices.map (·.id))) ∧
       EffectFrame initial (x.apply e).dispatch.tellWork.updateAlarm
   rw [happ]
@@ -95,6 +114,29 @@ theorem ready_step (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Eve
       rw [hkeys, hx]
     · rw [← ids_of_keys, ← hx, ids_of_keys]
       exact hnot
+
+/-- A telling `notice_ready` of an id delivery does not hold adds that notice, with the event's id,
+issue and recipient. -/
+theorem ready_new (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventNoticeReady) (ht : e.noticeReady.telling = true)
+    (hnew : e.noticeReady.notice ∉ s.notices.map (·.id)) :
+    (Delivery.step dl s e).1.notices.map noticeKey =
+      s.notices.map noticeKey ++ [(e.noticeReady.notice, e.noticeReady.issue, true, e.noticeReady.to)] := by
+  let initial : Delivery.St := ⟨dl, { s with now := max s.now e.«at» }, []⟩
+  let x := initial.expire
+  have hx : NoticeFrame initial x := NoticeFrame.expire initial
+  have happ : x.apply e = x.addNotice e.noticeReady.notice e.noticeReady.to e.noticeReady.issue
+      e.noticeReady.cause true := by
+    rw [ready_apply x e hk, ht]
+  change (x.apply e).dispatch.tellWork.updateAlarm.s.notices.map noticeKey =
+    initial.s.notices.map noticeKey ++ [(e.noticeReady.notice, e.noticeReady.issue, true, e.noticeReady.to)]
+  rw [happ]
+  let y := x.addNotice e.noticeReady.notice e.noticeReady.to e.noticeReady.issue e.noticeReady.cause true
+  have hyz : NoticeFrame y ((y.dispatch.tellWork).updateAlarm) :=
+    (NoticeFrame.dispatch _).trans ((NoticeFrame.tellWork _).trans (NoticeFrame.updateAlarm _))
+  rw [hyz]
+  change y.s.notices.map noticeKey = _
+  rw [addNotice_new x _ _ _ _ (by rw [← ids_of_keys, hx, ids_of_keys]; exact hnew), hx]
 end
 
 theorem any_id_iff (es : List Entry) (ref : ID) :
@@ -123,6 +165,7 @@ theorem stop_cases (l : Limits) (dl : Delivery.Limits) (at_ : Core.Time) (r : Wo
     (isStop g = true ∧ (find? (stopRef g) r.s.workflow.table.entries).isSome = true ∧
       ∃ ev : Delivery.Event, ev.kind = Delivery.EventNoticeReady ∧ ev.noticeReady.telling = true ∧
         ev.noticeReady.notice = stopId g ∧ ev.noticeReady.issue = g.issue ∧
+        ev.noticeReady.to = g.workflow.notice.to ∧
         (workflowDeliveryStop l dl at_ r g).s.notices = r.s.notices ++ [⟨stopId g, stopRef g⟩] ∧
         (workflowDeliveryStop l dl at_ r g).s.workflow = r.s.workflow ∧
         (workflowDeliveryStop l dl at_ r g).s.delivery = (Delivery.step dl r.s.delivery ev).1) := by
@@ -163,7 +206,7 @@ theorem stop_cases (l : Limits) (dl : Delivery.Limits) (at_ : Core.Time) (r : Wo
           { s := { r.s with notices := r.s.notices ++ [⟨stopId g, stopRef g⟩] },
             effects := r.effects ++ [{ part := g.part, workflow := g, delivery := default }] }
         have hq1 : carriedEffects (Delivery.step dl r1.s.delivery ev).2 = [] := hq
-        exact Or.inr ⟨hs, hheld, ev, rfl, rfl, rfl, rfl, (deliver_quiet_fields l dl r1 ev hq1).2,
+        exact Or.inr ⟨hs, hheld, ev, rfl, rfl, rfl, rfl, rfl, (deliver_quiet_fields l dl r1 ev hq1).2,
           (deliver_quiet_fields l dl r1 ev hq1).1, deliver_delivery l dl r1 ev⟩
 end
 
@@ -196,14 +239,15 @@ theorem nodup_filter_tail {β : Type} (f : WorkflowEffect → β) (g : WorkflowE
 
 theorem key_eq {m n : Delivery.Notice} (h : noticeKey m = noticeKey n) :
     m.id = n.id ∧ m.issue = n.issue ∧ m.telling = n.telling := by
-  simpa [noticeKey] using h
+  obtain ⟨h1, h2, h3, -⟩ := noticeKey_eq h
+  exact ⟨h1, h2, h3⟩
 
 theorem stop_fold_step (l : Limits) (dl : Delivery.Limits) (at_ : Core.Time) (T : List Entry)
     (g : WorkflowEffect) (rest : List WorkflowEffect) (r : WorkflowDeliveryRouting)
     (h : StopFold T (g :: rest) r.s) : StopFold T rest (workflowDeliveryStop l dl at_ r g).s := by
   obtain ⟨hp1, hg1⟩ := nodup_filter_tail stopId g rest h.pids
   obtain ⟨hp2, hg2⟩ := nodup_filter_tail stopRef g rest h.prefs
-  rcases stop_cases l dl at_ r g with ⟨heq, hun⟩ | ⟨hs, hheld, ev, hk, ht, hid, hiss, hns, hws, hds⟩
+  rcases stop_cases l dl at_ r g with ⟨heq, hun⟩ | ⟨hs, hheld, ev, hk, ht, hid, hiss, hto, hns, hws, hds⟩
   · rw [heq]
     refine ⟨h.table, h.dnodup, h.bound, h.ids, h.shaped, h.refs, h.held, ?_,
       fun g' hg' => h.fresh g' (List.mem_cons_of_mem _ hg'), hp1, hp2⟩
@@ -224,7 +268,7 @@ theorem stop_fold_step (l : Limits) (dl : Delivery.Limits) (at_ : Core.Time) (T 
       have hm : g' ∈ rest.filter isStop := List.mem_filter.2 ⟨hg', hgs⟩
       exact ⟨fun he => hg1 hs (he ▸ List.mem_map_of_mem hm), fun he => hg2 hs (he ▸ List.mem_map_of_mem hm)⟩
     have hstep := ready_step dl r.s.delivery ev hk ht
-    rw [hid, hiss] at hstep
+    rw [hid, hiss, hto] at hstep
     refine ⟨by rw [hws]; exact h.table, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hp1, hp2⟩
     · rw [hds]
       rcases hstep.1 with hkeys | ⟨hkeys, hnotin⟩
@@ -237,7 +281,7 @@ theorem stop_fold_step (l : Limits) (dl : Delivery.Limits) (at_ : Core.Time) (T 
       have hkey : noticeKey n ∈ (Delivery.step dl r.s.delivery ev).1.notices.map noticeKey :=
         List.mem_map_of_mem hn
       have hold : noticeKey n ∈ r.s.delivery.notices.map noticeKey ∨
-          noticeKey n = (stopId g, g.issue, true) := by
+          noticeKey n = (stopId g, g.issue, true, g.workflow.notice.to) := by
         rcases hstep.1 with hkeys | ⟨hkeys, -⟩
         · rw [hkeys] at hkey; exact Or.inl hkey
         · rw [hkeys] at hkey
@@ -250,10 +294,10 @@ theorem stop_fold_step (l : Limits) (dl : Delivery.Limits) (at_ : Core.Time) (T 
         obtain ⟨h1, h2, h3⟩ := key_eq hmk
         refine ⟨b, List.mem_append_left _ hbm, ?_⟩
         simpa [StopBinding, ← h1, ← h2, ← h3] using hbind
-      · have hn3 : n.id = stopId g ∧ n.issue = g.issue ∧ n.telling = true := by
+      · have hn3 : n.id = stopId g ∧ n.issue = g.issue ∧ n.telling = true ∧ n.to = g.workflow.notice.to := by
           simpa [noticeKey] using hnew
         refine ⟨⟨stopId g, stopRef g⟩, List.mem_append_right _ (List.mem_singleton_self _), ?_⟩
-        refine ⟨hn3.1.symm, hn3.2.2, g.workflow.notice.task, g.workflow.id, ?_, ?_⟩
+        refine ⟨hn3.1.symm, hn3.2.2.1, g.workflow.notice.task, g.workflow.id, ?_, ?_⟩
         · rw [hn3.2.1]; rfl
         · rw [hn3.1, hn3.2.1]; rfl
     · rw [hns, List.map_append]
@@ -357,11 +401,158 @@ theorem workflow_step_keeps : WorkflowStepKeeps := by
   exact bindInv_of_stopFold (stop_fold l dl _ _ wfx _ hinit)
 end
 
-/-- The stop-only invariant and the table's `Inv` hold in every state the route reaches from the
-empty state with fresh stops. -/
-theorem stop_only :
-    ∀ l dl s, FreshReached stepWorkflowDelivery l dl s → BindInv s ∧ Inv s.workflow.table :=
-  stop_only_fresh workflow_step_keeps
+/-- The route's fold over the workflow step's effects `E` from `s0`, `pending` still to come: every
+binding's notice is held; a binding `s0` did not have is a stop of `E` whose notice, new to delivery,
+the fold readied; every notice `s0`'s delivery held is held still, by key. -/
+structure ReadyFold (s0 : WorkflowDeliveryState) (E pending : List WorkflowEffect)
+    (s : WorkflowDeliveryState) : Prop where
+  held : BindingsHeld s
+  readied : ∀ b ∈ s.notices, b ∉ s0.notices → ∃ g ∈ E, isStop g = true ∧ b = ⟨stopId g, stopRef g⟩ ∧
+    stopId g ∉ s0.delivery.notices.map (·.id) ∧ ∃ n ∈ s.delivery.notices, ReadiedFor g n
+  kept : ∀ n ∈ s0.delivery.notices, noticeKey n ∈ s.delivery.notices.map noticeKey
+  pending : ∀ g ∈ pending, g ∈ E
+
+/-- One routed effect keeps `ReadyFold`: a stop it binds has a fresh id (`StopFold`), so its
+`notice_ready` adds the notice with the stop's id, issue and recipient (`ready_new`). -/
+theorem ready_fold_step (l : Limits) (dl : Delivery.Limits) (at_ : Core.Time) (T : List Entry)
+    (s0 : WorkflowDeliveryState) (E : List WorkflowEffect)
+    (hs0 : ∀ g ∈ E, isStop g = true → stopId g ∉ s0.delivery.notices.map (·.id))
+    (g : WorkflowEffect) (rest : List WorkflowEffect) (r : WorkflowDeliveryRouting)
+    (hf : StopFold T (g :: rest) r.s) (h : ReadyFold s0 E (g :: rest) r.s) :
+    ReadyFold s0 E rest (workflowDeliveryStop l dl at_ r g).s := by
+  have hpend : ∀ g' ∈ rest, g' ∈ E := fun g' hg' => h.pending g' (List.mem_cons_of_mem _ hg')
+  rcases stop_cases l dl at_ r g with ⟨heq, -⟩ | ⟨hs, -, ev, hk, ht, hid, hiss, hto, hns, -, hds⟩
+  · rw [heq]
+    exact ⟨h.held, h.readied, h.kept, hpend⟩
+  · have hnew : stopId g ∉ r.s.delivery.notices.map (·.id) := by
+      intro hm
+      obtain ⟨n, hn, hnid⟩ := List.mem_map.1 hm
+      obtain ⟨b, hb, hbind⟩ := hf.bound n hn
+      exact (hf.fresh g (List.mem_cons_self ..) hs b hb).1 (hbind.1.trans hnid)
+    have hkeys : (Delivery.step dl r.s.delivery ev).1.notices.map noticeKey =
+        r.s.delivery.notices.map noticeKey ++ [(stopId g, g.issue, true, g.workflow.notice.to)] := by
+      have h' := ready_new dl r.s.delivery ev hk ht (by rw [hid]; exact hnew)
+      rw [hid, hiss, hto] at h'
+      exact h'
+    have hold : ∀ n ∈ r.s.delivery.notices, ∃ n' ∈ (Delivery.step dl r.s.delivery ev).1.notices,
+        noticeKey n' = noticeKey n := by
+      intro n hn
+      apply List.mem_map.1
+      rw [hkeys]
+      exact List.mem_append_left _ (List.mem_map_of_mem hn)
+    obtain ⟨ng, hng, hngk⟩ : ∃ n ∈ (Delivery.step dl r.s.delivery ev).1.notices,
+        noticeKey n = (stopId g, g.issue, true, g.workflow.notice.to) := by
+      apply List.mem_map.1
+      rw [hkeys]
+      simp
+    have hngf : ReadiedFor g ng := by
+      have h4 : ng.id = stopId g ∧ ng.issue = g.issue ∧ ng.telling = true ∧ ng.to = g.workflow.notice.to := by
+        simpa [noticeKey] using hngk
+      exact ⟨h4.1, h4.2.2.2, h4.2.1, h4.2.2.1⟩
+    have hgE : g ∈ E := h.pending g (List.mem_cons_self ..)
+    refine ⟨?_, ?_, ?_, hpend⟩
+    · intro b hb
+      rw [hns] at hb
+      rw [hds]
+      rcases List.mem_append.1 hb with hb | hb
+      · obtain ⟨n, hn, hbn⟩ := h.held b hb
+        obtain ⟨n', hn', hk'⟩ := hold n hn
+        exact ⟨n', hn', stopBinding_of_key hk'.symm hbn⟩
+      · simp only [List.mem_singleton] at hb
+        subst hb
+        refine ⟨ng, hng, hngf.1.symm, hngf.2.2.2, g.workflow.notice.task, g.workflow.id, ?_, ?_⟩
+        · rw [hngf.2.2.1]; rfl
+        · rw [hngf.1, hngf.2.2.1]; rfl
+    · intro b hb hb0
+      rw [hns] at hb
+      rw [hds]
+      rcases List.mem_append.1 hb with hb | hb
+      · obtain ⟨g', hg', hs', hbeq, hnot, n, hn, hrf⟩ := h.readied b hb hb0
+        obtain ⟨n', hn', hk'⟩ := hold n hn
+        exact ⟨g', hg', hs', hbeq, hnot, n', hn', readiedFor_of_key hk'.symm hrf⟩
+      · simp only [List.mem_singleton] at hb
+        exact ⟨g, hgE, hs, hb, hs0 g hgE hs, ng, hng, hngf⟩
+    · intro n hn
+      rw [hds, hkeys]
+      exact List.mem_append_left _ (h.kept n hn)
+
+theorem ready_fold (l : Limits) (dl : Delivery.Limits) (at_ : Core.Time) (T : List Entry)
+    (s0 : WorkflowDeliveryState) (E : List WorkflowEffect)
+    (hs0 : ∀ g ∈ E, isStop g = true → stopId g ∉ s0.delivery.notices.map (·.id)) :
+    ∀ (pending : List WorkflowEffect) (r : WorkflowDeliveryRouting), StopFold T pending r.s →
+      ReadyFold s0 E pending r.s → ReadyFold s0 E [] (pending.foldl (workflowDeliveryStop l dl at_) r).s
+  | [], _, _, h => h
+  | g :: rest, r, hf, h => by
+    rw [List.foldl_cons]
+    exact ready_fold l dl at_ T s0 E hs0 rest _ (stop_fold_step l dl at_ T g rest r hf)
+      (ready_fold_step l dl at_ T s0 E hs0 g rest r hf h)
+
+section
+attribute [local irreducible] stepWorkflow workflowDeliveryStop
+
+/-- The workflow-event case of `StopOnly`'s step clause: a routed workflow or table event whose
+stops are fresh binds each new stop with its notice readied, and keeps every other notice. -/
+theorem workflow_step_readies (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : WorkflowDeliveryEvent) (hb : BindInv s) (ht : Inv s.workflow.table) (hh : BindingsHeld s)
+    (h1 : e.part = partWorkflow ∨ e.part = partTable)
+    (h2 : ¬ (e.workflow.part = partTable ∧ e.workflow.table.kind = "notice_carried"))
+    (hfresh : StopsFresh l s e) :
+    BindingsHeld (stepWorkflowDelivery l dl s e).1 ∧ StepReadies l s e (stepWorkflowDelivery l dl s e).1 := by
+  have hinit := stopFold_init l s e hb ht h2 hfresh
+  have hs0 : ∀ g ∈ (stepWorkflow l s.workflow e.workflow).2, isStop g = true →
+      stopId g ∉ s.delivery.notices.map (·.id) := by
+    intro g hg hgs hm
+    obtain ⟨n, hn, hnid⟩ := List.mem_map.1 hm
+    obtain ⟨b, hbm, hbind⟩ := hb.2.2.1 n hn
+    exact (hfresh.2.2 g hg hgs).2 b hbm (hbind.1.trans hnid)
+  unfold StepReadies
+  simp only [stepWorkflowDelivery, h1, h2, ↓reduceIte]
+  generalize hp : stepWorkflow l s.workflow e.workflow = p at hinit hs0 ⊢
+  rcases p with ⟨w, wfx⟩
+  have hfin : ∀ at_, ReadyFold s wfx []
+      (wfx.foldl (workflowDeliveryStop l dl at_) ⟨{ s with workflow := w }, []⟩).s := fun at_ =>
+    ready_fold l dl at_ _ s wfx hs0 wfx _ hinit
+      ⟨hh, fun b hb hb0 => absurd hb hb0, fun n hn => List.mem_map_of_mem hn, fun g hg => hg⟩
+  refine ⟨(hfin _).held, (hfin _).readied, fun b _ _ n hn _ => ?_⟩
+  obtain ⟨n', hn', hk⟩ := List.mem_map.1 ((hfin _).kept n hn)
+  obtain ⟨e1, e2, e3, e4⟩ := noticeKey_eq hk
+  exact ⟨n', hn', e1, e4, e2, e3⟩
+end
+
+/-- Every route step from a state with `BindInv`, the table's `Inv` and `BindingsHeld`, on an event
+whose stops are fresh, keeps `BindingsHeld` and readies as `StepReadies` asks. -/
+theorem route_step_readies (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : WorkflowDeliveryEvent) (hb : BindInv s) (ht : Inv s.workflow.table) (hh : BindingsHeld s)
+    (hfresh : StopsFresh l s e) :
+    BindingsHeld (stepWorkflowDelivery l dl s e).1 ∧ StepReadies l s e (stepWorkflowDelivery l dl s e).1 := by
+  by_cases h1 : e.part = partWorkflow ∨ e.part = partTable
+  · by_cases h2 : e.workflow.part = partTable ∧ e.workflow.table.kind = "notice_carried"
+    · rw [unrouted_unchanged l dl s e (Or.inr ⟨h1, h2⟩)]
+      exact ⟨hh, stepReadies_of_keeps l e (KeepsHeld.refl s)⟩
+    · exact workflow_step_readies l dl s e hb ht hh h1 h2 hfresh
+  · by_cases h3 : e.part = partDelivery
+    · have hk := delivery_keeps l dl s e h3 hb
+      exact ⟨bindingsHeld_of_keeps hh hk, stepReadies_of_keeps l e hk⟩
+    · rw [unrouted_unchanged l dl s e (Or.inl ⟨h1, h3⟩)]
+      exact ⟨hh, stepReadies_of_keeps l e (KeepsHeld.refl s)⟩
+
+/-- The copy satisfies `StopOnly`: in every state it reaches from the empty state with fresh stops,
+`BindInv`, the table's `Inv` and `BindingsHeld` hold, and every step from it with fresh stops binds a
+stop only while it readies that stop's notice and keeps every kept binding's notice. -/
+theorem stop_only : StopOnly stepWorkflowDelivery := by
+  intro l dl s hr
+  have hinv : BindInv s ∧ Inv s.workflow.table ∧ BindingsHeld s := by
+    induction hr with
+    | init ht hd hb _ =>
+      refine ⟨bindInv_init _ ht hd hb, by rw [ht]; exact inv_empty, fun b hbm => ?_⟩
+      rw [hb] at hbm
+      simp at hbm
+    | step e hfresh hr' ih =>
+      obtain ⟨hb, ht, hh⟩ := ih
+      exact ⟨(stop_only_fresh workflow_step_keeps l dl _ (.step e hfresh hr')).1,
+        route_keeps_tableInv l dl _ e ht, (route_step_readies l dl _ e hb ht hh hfresh).1⟩
+  obtain ⟨hb, ht, hh⟩ := hinv
+  exact ⟨hb, ht, hh, fun e hfresh => (route_step_readies l dl s e hb ht hh hfresh).2⟩
 
 /--
 info: 'Daemon.WorkflowDeliveryWitness.notice_kept' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -391,4 +582,28 @@ info: 'Daemon.WorkflowDeliveryWitness.workflow_step_keeps' depends on axioms: [p
 info: 'Daemon.WorkflowDeliveryWitness.stop_only' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms stop_only
+/--
+info: 'Daemon.WorkflowDeliveryWitness.addNotice_new' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms addNotice_new
+/--
+info: 'Daemon.WorkflowDeliveryWitness.ready_new' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms ready_new
+/--
+info: 'Daemon.WorkflowDeliveryWitness.ready_fold_step' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms ready_fold_step
+/--
+info: 'Daemon.WorkflowDeliveryWitness.ready_fold' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms ready_fold
+/--
+info: 'Daemon.WorkflowDeliveryWitness.workflow_step_readies' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms workflow_step_readies
+/--
+info: 'Daemon.WorkflowDeliveryWitness.route_step_readies' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms route_step_readies
 end Daemon.WorkflowDeliveryWitness
