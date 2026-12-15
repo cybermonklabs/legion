@@ -27,11 +27,11 @@ const RESTORE_HELD = "This Dispatch does not restore documents yet.";
  *
  * It is where the page learns the delete: the issue's document address draws it once the issue's
  * read leaves the document out, and the project's once the document's own read answers `410`.
- * Each address draws this page in place of the document's editor, whose teardown has run by the
- * time this page draws, so the editor's live Yjs document, its socket and its pending sync are
- * gone. What the browser still holds of the document is the rows of edits no room took: the page
- * deletes none of them and shows them (`KeptEditsPanel`), and only the person's Discard removes
- * one.
+ * Each address draws this page in place of the document's editor. The editor's teardown is its
+ * effect's cleanup, which React runs after the commit that removes it and may run after this page
+ * first paints; it closes the editor's live Yjs document, its socket and its pending sync. What
+ * the browser still holds of the document is the rows of edits no room took: the page deletes none
+ * of them and shows them (`KeptEditsPanel`), and only the person's Discard removes one.
  */
 export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const deleted = postDeletion(artifact);

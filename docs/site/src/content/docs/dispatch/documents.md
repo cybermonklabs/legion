@@ -115,7 +115,8 @@ document. This Dispatch does not restore documents: a restore is refused with
 A document an earlier Dispatch marked deleted stays deleted. Its page reads **Deleted by** who
 deleted it **at** the time, and says that this Dispatch does not restore documents yet. Dispatch
 refuses a read or a write of such a document, and an upload under its name, with
-`410 ARTIFACT_DELETED`. Its comments, asks, reviews, check results and references still read.
+`410 ARTIFACT_DELETED`; a delete of it answers `204` and changes nothing. Its comments, asks,
+reviews, check results and references still read.
 
 Only a person removes a document: an agent's `dispatch artifact-delete` is refused
 `403 OAUTH_SCOPE_REQUIRED`.

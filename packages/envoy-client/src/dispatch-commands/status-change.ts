@@ -94,11 +94,12 @@ function statusChangeInput(
 
 /**
  * The route's dry run of the status change `dispatch issue-update` sends with `options`, asked
- * before a close posts its reason, so a status change that Dispatch refuses leaves no reason on the
+ * before a close posts its reason, so a status change the dry run refuses leaves no reason on the
  * issue: a build that refuses a close with include_children from a token refuses its dry run the
  * same way. The dry run answers 409 PARENT_STATUS_CONFLICT as the rule is on, whatever Dispatch's
  * setting, so that answer goes on to the reason and the call, whose own answer tells whether
- * Dispatch takes it. Any other failure stops the command, and nothing has been written.
+ * Dispatch takes it; a call refused then keeps the reason posted before it (statusChangeCommand).
+ * Any other failure stops the command, and nothing has been written.
  */
 export async function checkStatusChange(
   context: CommandContext,

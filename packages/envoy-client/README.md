@@ -2665,8 +2665,10 @@ does. The schema refuses them beside any other field, and `--include-children` b
 `--unlink-children`, before anything is sent (exit 2).
 A close with one of them first asks the route's dry run of the same status change
 (`DispatchClient.dryRunStatusChange`) and posts the reason only once that dry run passed, so a
-close Dispatch refuses leaves no reason on the issue; the dry run's `409 PARENT_STATUS_CONFLICT`,
-which Dispatch answers whatever its setting, does not stop it.
+close the dry run refuses leaves no reason on the issue. The dry run's `409 PARENT_STATUS_CONFLICT`,
+which Dispatch answers whatever its setting, does not stop it. A close whose dry run passed, or
+answered that conflict, and which the call itself then refuses keeps the reason it posted, and the
+command's refusal says the reason landed.
 `--include-children` with `--status done` closes the open issues under the issue together with
 it, from any credential that may write the project. A Dispatch from before that refuses it to a
 token (`403 BROWSER_SIGN_IN_REQUIRED`) and refuses its dry run the same way, so the command exits
