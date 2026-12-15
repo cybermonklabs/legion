@@ -40,9 +40,9 @@ The attempt lengthens a failing group by the time its failed tests take once mor
 
 ## The daily reading
 
-`.github/workflows/ci-test-daily.yaml` runs at 06:17 UTC and reads the day that ended at 00:00 UTC, with its own read-only `GITHUB_TOKEN`.
+`.github/workflows/ci-test-daily.yaml` runs at 06:17 UTC with its own read-only `GITHUB_TOKEN`, and reads up to the start of that hour.
 
-`ci-test-results collect` lists that day's runs of `ci.yaml` and reads, from their `bazel-bep-*` artifacts:
+Each reading continues the last one on `main` (`collect --continue`): it lists the runs of `ci.yaml` created since that reading's end, and the runs it left pending, and reads, from their `bazel-bep-*` artifacts:
 
 - every artifact of each run whose head commit is on `main`, or whose tested tree is the tree of a commit on `main` (a train or staging run whose tested tree landed);
 
@@ -51,12 +51,15 @@ The attempt lengthens a failing group by the time its failed tests take once mor
 A run of a pull request tests the merge of its head into `main`, which GitHub checks out, not its head: collect holds such a run's invocations to that merge commit, whose first parent is a commit of `main` and whose second is the run's head, and the merge commit's tree is the tree the run tested.
 It reads no run of a fork.
 An artifact's invocation is a directory that holds `bep.json`, `invocation.json` or a `targets.txt` that requests a target; one without build events, as when the test process ended before Bazel wrote them, is unread.
-It makes no request while the hourly API budget, which every run of the repository shares, is under the smaller of 5,000 calls and half its limit: it waits for the budget's reset instead.
-It names each artifact it could not read, and the day's rows are then incomplete.
-The rows say what the reading spent (`cost`): its API calls, its time waiting for the budget, and the bytes and time of its downloads and reads.
-The artifact `ci-test-rows` keeps the day's rows for 30 days.
+It never waits.
+When the hourly API budget, which every run of the repository shares, is under the smaller of 5,000 calls and half its limit, it makes no more calls; after 50 minutes it starts no more runs.
+Each run it leaves so is pending and unread, and it prints why, how many runs it read of how many, and that the rest is the next reading's.
+A run that had not completed by the cutoff is pending, but not unread: it is the next reading's.
+It names each other source it could not read, and the reading's rows are then incomplete; a run a later reading reads is no longer unread.
+The rows say what the reading spent (`cost`): its API calls, and the bytes and time of its downloads and reads.
+The artifact `ci-test-rows` keeps the reading's rows for 30 days.
 
-`ci-test-results analyze` joins that day's rows with the six days before, from the earlier runs' `ci-test-rows` artifacts, and writes the artifact `main-confirmed` (`main-confirmed.json`).
+`ci-test-results analyze` joins that reading's rows with the readings before it over a week, from the earlier runs' `ci-test-rows` artifacts, each the one whose end is the next one's start, and writes the artifact `main-confirmed` (`main-confirmed.json`).
 A key is `main`'s key where a row of the target, executed or served by a remote or disk cache, holds it in a run on `main`.
 A failure is a `FAILED` or `TIMEOUT` of a whole test action that its invocation executed.
 A failure is no witness when its key is unknown, when its invocation's build events stop before `BuildFinished`, or when its invocation executed at least 10 test actions and more than 80% of them did not pass; nor is a pass of an invocation cut before `BuildFinished`.
@@ -70,21 +73,14 @@ An entry is a target and a key where:
 
 `failing_on_main` lists each target and key with a failure at `main`'s key in the week, with the earliest run that shows it.
 The diagnosis lists each failure of the last 24 hours, with whether it is confirmed and the rule that kept it from a confirmation.
-A week with a day missing or a source unread is incomplete.
+A week with a gap between readings or a source unread is incomplete.
 
-To fill a day whose reading is missing or incomplete, dispatch the workflow on `main` with `through` set to the end of that day:
-
-```sh
-gh workflow run ci-test-daily.yaml --ref main -f through=2026-12-14T00:00:00Z
-```
-
-Under the budget's floor, collect waits for the hourly reset for up to 300 minutes from its start before it leaves the rest unread.
-
-A dispatch of another branch, or with `days` and `failure-hours`, is a reading to diagnose with: `days` up to 7 reads that many days at once, and `failure-hours` widens the window in which a failure can confirm a test.
-Only the runs on `main` feed a later reading and the record.
+A dispatch of the workflow on `main` continues the last reading, as the schedule does.
+A dispatch with `days` and `failure-hours` is a reading to diagnose with, which continues no reading: `days` up to 7 reads that many days before `through` at once, and `failure-hours` widens the window in which a failure can confirm a test.
+Only the readings on `main` feed a later reading and the record.
 
 ```sh
-gh workflow run ci-test-daily.yaml --ref <branch> -f through=2026-12-15T00:00:00Z -f days=7 -f failure-hours=168
+gh workflow run ci-test-daily.yaml --ref <branch> -f through=2026-12-15T04:00:00Z -f days=2 -f failure-hours=48
 ```
 
 ## The record

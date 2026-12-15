@@ -1,15 +1,22 @@
 package main
 
 // collect reads the test results of one interval of ci.yaml runs into a rows file: the daily
-// flaky-test reading's own record of the interval, which analyze joins with the six intervals
-// before it.
+// flaky-test reading's own record of the interval, which analyze joins with the readings before it
+// over a week.
 //
 // The population an interval's rows hold: every bazel-bep-* artifact of each run whose head commit
-// is on main, or whose head commit's tree is the tree of a commit on main (a staging or train run
-// whose tested tree landed); and, of every other run that did not succeed, the bazel-bep-*
-// artifacts of each job that failed. A run of a fork is no part of it. Every artifact of the
-// population that cannot be read is named in the file's unread list with its reason, and the file
-// is complete only when that list is empty.
+// is on main, or whose tested tree is the tree of a commit on main (a staging or train run whose
+// tested tree landed); and, of every other run that did not succeed, the bazel-bep-* artifacts of
+// each job that failed. A run of a fork is no part of it. Every artifact of the population that
+// cannot be read is named in the file's unread list with its reason, and the file is complete only
+// when that list is empty.
+//
+// A reading continues the one before it (--continue): its interval starts where that reading's
+// ended, and it reads the runs that reading left pending too. A run is pending when it had not
+// completed by the cutoff, when the API budget refused a call it needed, or when the reading reached
+// its time limit before starting it: collect never waits for the budget's reset, which would hold a
+// runner to do nothing, so it leaves the rest to the next reading, and names each run it left
+// unread until a later reading reads it.
 //
 // An invocation tested its run's head commit, or, in a pull-request run, the merge commit of that
 // head into main that GitHub checks out; its tree decides whether a pull-request run tested a tree
@@ -53,13 +60,25 @@ type rowsFile struct {
 	Through    time.Time `json:"through"`
 	// Explicit names the runs of a rehearsal, read whole whatever their head; such a file holds
 	// those runs alone, not the interval's population.
-	Explicit    []int64          `json:"explicit_runs,omitempty"`
-	CollectedAt time.Time        `json:"collected_at"`
-	Complete    bool             `json:"complete"`
-	Unread      []unread         `json:"unread"`
-	Runs        []runFacts       `json:"runs"`
-	Invocations []invocationRows `json:"invocations"`
-	Cost        collectCost      `json:"cost"`
+	Explicit []int64 `json:"explicit_runs,omitempty"`
+	// ContinuesFrom is the ci-test-rows artifact of the reading this one continues, 0 for none.
+	ContinuesFrom int64            `json:"continues_from,omitempty"`
+	CollectedAt   time.Time        `json:"collected_at"`
+	Complete      bool             `json:"complete"`
+	Unread        []unread         `json:"unread"`
+	Runs          []runFacts       `json:"runs"`
+	Invocations   []invocationRows `json:"invocations"`
+	// Pending are the runs this reading listed and left to the next one.
+	Pending []pendingRun `json:"pending"`
+	Cost    collectCost  `json:"cost"`
+}
+
+// pendingRun is a run a reading listed and did not read: it had not completed by the cutoff, the
+// API budget refused a call it needed, or the reading's time ran out. The next reading reads it.
+type pendingRun struct {
+	ID        int64     `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	Reason    string    `json:"reason"`
 }
 
 // unread names a source of the population that was not read, and why.
@@ -115,25 +134,31 @@ type collectOptions struct {
 	repository    string
 	from, through time.Time
 	runs          []int64
-	workers       int
-	scratch       string
+	// carried are the runs the reading continued left pending, and continuesFrom its artifact.
+	carried       []pendingRun
+	continuesFrom int64
+	// stopAt is when the reading starts no more runs, zero for no limit.
+	stopAt  time.Time
+	workers int
+	scratch string
 }
 
 func collectCommand(ctx context.Context, args []string) (int, error) {
 	flags := flag.NewFlagSet("collect", flag.ContinueOnError)
 	repository := flags.String("repository", os.Getenv("GITHUB_REPOSITORY"), "owner/name of the repository")
 	through := flags.String("through", "", "end of the interval, RFC 3339 (default: today's 00:00Z)")
-	hours := flags.Int("hours", 24, "length of the interval in hours")
+	hours := flags.Int("hours", 24, "length of the interval in hours, where it continues no reading")
+	cont := flags.Bool("continue", false, "start the interval where the newest reading of "+dailyWorkflow+" on main ended, and read the runs it left pending too")
 	out := flags.String("out", "", "rows file to write")
-	workers := flags.Int("workers", 4, "artifacts read at once")
-	readFor := flags.Duration("read-for", 0, "how long, from its start, collect may wait for the API budget's hourly reset once it falls under the floor; 0 stops at the floor")
+	workers := flags.Int("workers", 4, "runs read at once")
+	stopAfter := flags.Duration("stop-after", 0, "start no run after this long, and leave the rest to the next reading; 0 for no limit")
 	var runs runList
 	flags.Var(&runs, "run", "a rehearsal: read this run whole, whatever its head (repeatable); the interval is the file's label only")
 	if err := flags.Parse(args); err != nil {
 		return 2, err
 	}
-	if flags.NArg() != 0 || *out == "" || *repository == "" || *hours < 1 || *workers < 1 {
-		return 2, fmt.Errorf("collect takes --out, --repository, --hours of at least 1, --workers of at least 1, and no arguments")
+	if flags.NArg() != 0 || *out == "" || *repository == "" || *hours < 1 || *workers < 1 || *cont && len(runs) > 0 {
+		return 2, fmt.Errorf("collect takes --out, --repository, --hours of at least 1, --workers of at least 1, --continue or --run but not both, and no arguments")
 	}
 	end, err := intervalEnd(*through, time.Now())
 	if err != nil {
@@ -150,17 +175,36 @@ func collectCommand(ctx context.Context, args []string) (int, error) {
 	defer os.RemoveAll(scratch)
 	client := gh.NewClient(gh.DefaultAPI(), *repository, token)
 	client.KeepBudget(gh.SharedFloor)
-	if *readFor > 0 {
-		client.WaitForBudget(time.Now().Add(*readFor))
-	}
 	o := collectOptions{repository: *repository, from: end.Add(-time.Duration(*hours) * time.Hour), through: end, runs: runs, workers: *workers, scratch: scratch}
-	file := collect(ctx, client, o, time.Now)
+	if *stopAfter > 0 {
+		o.stopAt = time.Now().Add(*stopAfter)
+	}
+	if *cont {
+		previous, artifact, err := previousReading(ctx, client, scratch)
+		if err != nil {
+			return 1, err
+		}
+		if previous != nil {
+			if !previous.Through.Before(end) {
+				return 1, fmt.Errorf("the newest reading, artifact %d, already reads through %s", artifact, previous.Through.Format(time.RFC3339))
+			}
+			o.from, o.carried, o.continuesFrom = previous.Through, previous.Pending, artifact
+		}
+	}
+	file, err := collect(ctx, client, o, time.Now)
+	if err != nil {
+		return 1, err
+	}
 	if err := writeJSON(*out, file); err != nil {
 		return 1, err
 	}
 	c := file.Cost
-	fmt.Printf("collect: %d runs, %d invocations, %d unread; complete %v. %.0f s: %d API calls, %.0f s waiting for the budget's reset, %d artifacts of %.0f MiB downloaded in %.0f s and read in %.0f s (each summed over %d workers)\n",
-		len(file.Runs), len(file.Invocations), len(file.Unread), file.Complete, c.Seconds, c.APICalls, c.WaitedSeconds, c.Artifacts, float64(c.DownloadedBytes)/(1<<20), c.DownloadSeconds, c.ReadSeconds, *workers)
+	fmt.Printf("collect: %s to %s, %d runs read, %d invocations, %d unread, %d pending; complete %v. %.0f s: %d API calls, %d artifacts of %.0f MiB downloaded in %.0f s and read in %.0f s (each summed over %d workers)\n",
+		file.From.Format(time.RFC3339), file.Through.Format(time.RFC3339), len(file.Runs), len(file.Invocations), len(file.Unread), len(file.Pending), file.Complete,
+		c.Seconds, c.APICalls, c.Artifacts, float64(c.DownloadedBytes)/(1<<20), c.DownloadSeconds, c.ReadSeconds, *workers)
+	if c.Left != "" {
+		fmt.Printf("collect: %s; read %d of %d runs; the rest at the next run\n", c.Left, len(file.Runs), c.Runs)
+	}
 	return 0, nil
 }
 
@@ -199,11 +243,14 @@ func intervalEnd(flag string, now time.Time) (time.Time, error) {
 type collectCost struct {
 	Seconds         float64 `json:"seconds"`
 	APICalls        int     `json:"api_calls"`
-	WaitedSeconds   float64 `json:"waited_seconds"`
 	Artifacts       int     `json:"artifacts"`
 	DownloadedBytes int64   `json:"downloaded_bytes"`
 	DownloadSeconds float64 `json:"download_seconds"`
 	ReadSeconds     float64 `json:"read_seconds"`
+	// Runs counts the completed runs the reading had to read; Left is why it left the first of
+	// those it did not read to the next reading, "" where it read them all.
+	Runs int    `json:"runs"`
+	Left string `json:"left,omitempty"`
 }
 
 // meter sums the artifact costs the workers report.
@@ -221,132 +268,109 @@ func (m *meter) artifact(bytes int64, download, read time.Duration) {
 	m.cost.ReadSeconds += read.Seconds()
 }
 
-// artifactTask is one artifact to read, of one run.
-type artifactTask struct {
-	run      runFacts
-	artifact gh.Artifact
+// runRead is what one worker made of one completed run.
+type runRead struct {
+	facts       runFacts
+	invocations []invocationRows
+	unread      []unread
+	// left says why the run is left to the next reading, "" where it was read: the API budget
+	// refused a call it needed, or the reading reached its time limit before starting it.
+	left string
 }
 
-// collect reads the interval's population. It never fails as a whole: what it cannot read is
-// named in the file's unread list.
-func collect(ctx context.Context, client *gh.Client, o collectOptions, now func() time.Time) *rowsFile {
-	file := &rowsFile{Version: rowsVersion, Repository: o.repository, From: o.from, Through: o.through, Explicit: o.runs,
-		Unread: []unread{}, Runs: []runFacts{}, Invocations: []invocationRows{}}
+// collect reads the interval's population and the runs carried from the reading it continues. It
+// fails only when it cannot list main's commits or the interval's runs; each other source it
+// cannot read is named unread. A run that had not completed by the cutoff is pending; so is a run
+// left because the API budget refused a call it needed, or because the reading reached its time
+// limit before starting it, and such a run is also unread until a later reading reads it.
+func collect(ctx context.Context, client *gh.Client, o collectOptions, now func() time.Time) (*rowsFile, error) {
+	file := &rowsFile{Version: rowsVersion, Repository: o.repository, From: o.from, Through: o.through, Explicit: o.runs, ContinuesFrom: o.continuesFrom,
+		Unread: []unread{}, Runs: []runFacts{}, Invocations: []invocationRows{}, Pending: []pendingRun{}}
 	start := now()
 	spent := &meter{}
-	defer func() {
-		file.CollectedAt = now().UTC()
-		file.Complete = len(file.Unread) == 0
-		file.Cost = spent.cost
-		file.Cost.Seconds = file.CollectedAt.Sub(start).Seconds()
-		calls, waited := client.Spent()
-		file.Cost.APICalls, file.Cost.WaitedSeconds = calls, waited.Seconds()
-	}()
+	leave := func(id int64, created time.Time, reason string) {
+		if spent.cost.Left == "" {
+			spent.cost.Left = reason
+		}
+		file.Pending = append(file.Pending, pendingRun{ID: id, CreatedAt: created, Reason: reason})
+		file.Unread = append(file.Unread, unread{Run: id, Reason: reason + "; the next reading reads it"})
+	}
 	commits, err := client.BranchCommits(ctx, "main", o.from.Add(-mainHistory))
 	if err != nil {
-		file.Unread = append(file.Unread, unread{Reason: "main's commits: " + err.Error()})
-		return file
+		return nil, fmt.Errorf("main's commits: %w", err)
 	}
 	tested := &testedCommits{client: client, main: map[string]bool{}, done: map[string]testedAnswer{}}
 	for _, c := range commits {
 		tested.main[c.SHA] = true
 	}
 	var listed []gh.Run
-	if len(o.runs) > 0 {
-		for _, id := range o.runs {
-			run, err := client.Run(ctx, id)
-			if err != nil {
-				file.Unread = append(file.Unread, unread{Run: id, Reason: err.Error()})
-				continue
+	ids := slices.Clone(o.runs)
+	created := map[int64]time.Time{}
+	if len(o.runs) == 0 {
+		if listed, err = client.WorkflowRuns(ctx, "ci.yaml", o.from, o.through); err != nil {
+			return nil, fmt.Errorf("the interval's ci.yaml runs: %w", err)
+		}
+		for _, p := range o.carried {
+			if !slices.ContainsFunc(listed, func(r gh.Run) bool { return r.ID == p.ID }) {
+				ids, created[p.ID] = append(ids, p.ID), p.CreatedAt
 			}
+		}
+	}
+	for _, id := range ids {
+		run, err := client.Run(ctx, id)
+		switch {
+		case errors.Is(err, gh.ErrBudget):
+			spent.cost.Runs++
+			leave(id, created[id], err.Error())
+		case err != nil:
+			file.Unread = append(file.Unread, unread{Run: id, Reason: err.Error()})
+		default:
 			listed = append(listed, *run)
 		}
-	} else if listed, err = client.WorkflowRuns(ctx, "ci.yaml", o.from, o.through); err != nil {
-		file.Unread = append(file.Unread, unread{Reason: "the interval's ci.yaml runs: " + err.Error()})
-		return file
 	}
 	slices.SortFunc(listed, func(a, b gh.Run) int { return cmp.Compare(a.ID, b.ID) })
-	var tasks []artifactTask
+	var completed []gh.Run
 	for _, run := range listed {
 		if run.Path != gh.CIWorkflow || run.Fork() {
 			continue
 		}
-		facts := runFacts{ID: run.ID, Attempt: run.RunAttempt, Event: run.Event, HeadBranch: run.HeadBranch, HeadSHA: run.HeadSHA,
-			CreatedAt: run.CreatedAt, Conclusion: run.Conclusion, Read: "none"}
-		if run.HeadCommit != nil {
-			facts.HeadTree = run.HeadCommit.TreeID
-		}
-		facts.MainCommit, facts.MainBy = onMain(commits, facts.HeadSHA, facts.HeadTree)
 		if run.Status != "completed" {
-			file.Unread = append(file.Unread, unread{Run: run.ID, Reason: "the run had not completed (" + run.Status + ")"})
-			file.Runs = append(file.Runs, facts)
+			file.Pending = append(file.Pending, pendingRun{ID: run.ID, CreatedAt: run.CreatedAt, Reason: "it had not completed by the cutoff (" + run.Status + ")"})
 			continue
 		}
-		var prefixes []string
-		switch {
-		case len(o.runs) > 0 || facts.MainCommit != "":
-			facts.Read = "whole"
-		case run.Conclusion == "failure" || run.Conclusion == "cancelled" || run.Conclusion == "timed_out":
-			jobs, err := client.Jobs(ctx, run.ID, run.RunAttempt)
-			if err != nil {
-				file.Unread = append(file.Unread, unread{Run: run.ID, Reason: "its jobs: " + err.Error()})
-				break
-			}
-			for _, j := range jobs {
-				if j.Conclusion == "failure" || j.Conclusion == "timed_out" {
-					facts.FailedJobs = append(facts.FailedJobs, j.Name)
-					caller, _, _ := strings.Cut(j.Name, " / ")
-					prefixes = append(prefixes, "bazel-bep-"+caller+"-")
-				}
-			}
-			if len(prefixes) > 0 {
-				facts.Read = "failed-jobs"
-			}
-		}
-		file.Runs = append(file.Runs, facts)
-		if facts.Read == "none" {
-			continue
-		}
-		artifacts, err := client.Artifacts(ctx, run.ID)
-		if err != nil {
-			file.Unread = append(file.Unread, unread{Run: run.ID, Reason: "its artifacts: " + err.Error()})
-			continue
-		}
-		for _, a := range artifacts {
-			if !strings.HasPrefix(a.Name, "bazel-bep-") {
-				continue
-			}
-			// A failed job's caller prefix can also start a longer caller's names
-			// (envoy-go-race- and envoy-go-race-api-): that reads more, never less.
-			if facts.Read == "failed-jobs" && !slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(a.Name, p) }) {
-				continue
-			}
-			if a.Expired {
-				file.Unread = append(file.Unread, unread{Run: run.ID, Artifact: a.ID, Name: a.Name, Reason: "expired"})
-				continue
-			}
-			tasks = append(tasks, artifactTask{run: facts, artifact: a})
-		}
+		completed = append(completed, run)
 	}
-	var mu sync.Mutex
-	work := make(chan artifactTask)
+	// Each worker reads whole runs: their jobs, their artifact lists and their artifacts.
+	reads := make([]runRead, len(completed))
+	work := make(chan int)
 	var wg sync.WaitGroup
 	for range o.workers {
 		wg.Go(func() {
-			for t := range work {
-				invocations, missing := readArtifact(ctx, client, tested, spent, o.scratch, t.run, t.artifact)
-				mu.Lock()
-				file.Invocations = append(file.Invocations, invocations...)
-				file.Unread = append(file.Unread, missing...)
-				mu.Unlock()
+			for i := range work {
+				if !o.stopAt.IsZero() && now().After(o.stopAt) {
+					run := completed[i]
+					reads[i] = runRead{facts: runFacts{ID: run.ID, CreatedAt: run.CreatedAt}, left: "the reading reached its time limit before it"}
+					continue
+				}
+				reads[i] = readRun(ctx, client, tested, spent, o, commits, completed[i])
 			}
 		})
 	}
-	for _, t := range tasks {
-		work <- t
+	for i := range completed {
+		work <- i
 	}
 	close(work)
 	wg.Wait()
+	spent.cost.Runs += len(completed)
+	for _, r := range reads {
+		if r.left != "" {
+			leave(r.facts.ID, r.facts.CreatedAt, r.left)
+			continue
+		}
+		file.Runs = append(file.Runs, r.facts)
+		file.Invocations = append(file.Invocations, r.invocations...)
+		file.Unread = append(file.Unread, r.unread...)
+	}
 	slices.SortFunc(file.Invocations, func(a, b invocationRows) int {
 		return cmp.Or(cmp.Compare(a.Run, b.Run), cmp.Compare(a.Artifact, b.Artifact), cmp.Compare(a.Directory, b.Directory))
 	})
@@ -354,7 +378,124 @@ func collect(ctx context.Context, client *gh.Client, o collectOptions, now func(
 	slices.SortFunc(file.Unread, func(a, b unread) int {
 		return cmp.Or(cmp.Compare(a.Run, b.Run), cmp.Compare(a.Artifact, b.Artifact), cmp.Compare(a.Reason, b.Reason))
 	})
-	return file
+	slices.SortFunc(file.Pending, func(a, b pendingRun) int { return cmp.Compare(a.ID, b.ID) })
+	file.CollectedAt = now().UTC()
+	file.Complete = len(file.Unread) == 0
+	file.Cost = spent.cost
+	file.Cost.Seconds = file.CollectedAt.Sub(start).Seconds()
+	file.Cost.APICalls = client.Calls()
+	return file, nil
+}
+
+// readRun reads one completed run: whole where it tested a tree of main or is a rehearsal's, its
+// failed jobs' artifacts where it did not succeed. It stops at the API budget's first refusal.
+func readRun(ctx context.Context, client *gh.Client, tested *testedCommits, spent *meter, o collectOptions, commits []gh.Commit, run gh.Run) runRead {
+	r := runRead{facts: runFacts{ID: run.ID, Attempt: run.RunAttempt, Event: run.Event, HeadBranch: run.HeadBranch, HeadSHA: run.HeadSHA,
+		CreatedAt: run.CreatedAt, Conclusion: run.Conclusion, Read: "none"}}
+	if run.HeadCommit != nil {
+		r.facts.HeadTree = run.HeadCommit.TreeID
+	}
+	r.facts.MainCommit, r.facts.MainBy = onMain(commits, r.facts.HeadSHA, r.facts.HeadTree)
+	// failed names the source a call could not read, unless the budget refused the call.
+	failed := func(source string, err error) {
+		if errors.Is(err, gh.ErrBudget) {
+			r.left = err.Error()
+			return
+		}
+		r.unread = append(r.unread, unread{Run: run.ID, Reason: source + ": " + err.Error()})
+	}
+	var prefixes []string
+	switch {
+	case len(o.runs) > 0 || r.facts.MainCommit != "":
+		r.facts.Read = "whole"
+	case run.Conclusion == "failure" || run.Conclusion == "cancelled" || run.Conclusion == "timed_out":
+		jobs, err := client.Jobs(ctx, run.ID, run.RunAttempt)
+		if err != nil {
+			failed("its jobs", err)
+			return r
+		}
+		for _, j := range jobs {
+			if j.Conclusion == "failure" || j.Conclusion == "timed_out" {
+				r.facts.FailedJobs = append(r.facts.FailedJobs, j.Name)
+				caller, _, _ := strings.Cut(j.Name, " / ")
+				prefixes = append(prefixes, "bazel-bep-"+caller+"-")
+			}
+		}
+		if len(prefixes) > 0 {
+			r.facts.Read = "failed-jobs"
+		}
+	}
+	if r.facts.Read == "none" {
+		return r
+	}
+	artifacts, err := client.Artifacts(ctx, run.ID)
+	if err != nil {
+		failed("its artifacts", err)
+		return r
+	}
+	for _, a := range artifacts {
+		if !strings.HasPrefix(a.Name, "bazel-bep-") {
+			continue
+		}
+		// A failed job's caller prefix can also start a longer caller's names
+		// (envoy-go-race- and envoy-go-race-api-): that reads more, never less.
+		if r.facts.Read == "failed-jobs" && !slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(a.Name, p) }) {
+			continue
+		}
+		if a.Expired {
+			r.unread = append(r.unread, unread{Run: run.ID, Artifact: a.ID, Name: a.Name, Reason: "expired"})
+			continue
+		}
+		invocations, missing, refusal := readArtifact(ctx, client, tested, spent, o.scratch, r.facts, a)
+		if refusal != "" {
+			r.left = refusal
+			return r
+		}
+		r.invocations = append(r.invocations, invocations...)
+		r.unread = append(r.unread, missing...)
+	}
+	return r
+}
+
+// previousReading is the newest rows file a daily reading on main of this repository wrote, the
+// one with the latest end, an equal end going to the higher artifact id, with its artifact; nil
+// where none is published.
+func previousReading(ctx context.Context, client *gh.Client, scratch string) (*rowsFile, int64, error) {
+	artifacts, err := client.NamedArtifacts(ctx, rowsArtifact)
+	if err != nil {
+		return nil, 0, fmt.Errorf("the earlier %s artifacts: %w", rowsArtifact, err)
+	}
+	var best *rowsFile
+	var bestID int64
+	ours := map[int64]bool{}
+	for _, a := range artifacts {
+		if a.Expired || a.WorkflowRun.HeadBranch != "main" || a.WorkflowRun.RepositoryID != a.WorkflowRun.HeadRepositoryID {
+			continue
+		}
+		daily, held := ours[a.WorkflowRun.ID]
+		if !held {
+			run, err := client.Run(ctx, a.WorkflowRun.ID)
+			if err != nil {
+				return nil, 0, fmt.Errorf("the producer of %s artifact %d: %w", rowsArtifact, a.ID, err)
+			}
+			daily = run.Path == dailyWorkflow && run.HeadBranch == "main" && !run.Fork()
+			ours[a.WorkflowRun.ID] = daily
+		}
+		if !daily {
+			continue
+		}
+		f := &rowsFile{}
+		if err := readArtifactJSON(ctx, client, scratch, a, rowsMember, f); err != nil {
+			return nil, 0, fmt.Errorf("%s artifact %d: %w", rowsArtifact, a.ID, err)
+		}
+		if len(f.Explicit) > 0 {
+			continue
+		}
+		if best == nil || f.Through.After(best.Through) || f.Through.Equal(best.Through) && a.ID > bestID {
+			best, bestID = f, a.ID
+		}
+	}
+	return best, bestID, nil
 }
 
 // bindTested sets, for each pull-request run whose invocations tested a merge commit, that commit
@@ -438,7 +579,10 @@ func (t *testedCommits) check(ctx context.Context, run runFacts, commit string) 
 		a.tree = c.Tree
 	}
 	t.mu.Lock()
-	t.done[key] = a
+	// A refusal of the budget is no answer about the commit: the next reading asks again.
+	if !errors.Is(a.err, gh.ErrBudget) {
+		t.done[key] = a
+	}
 	t.mu.Unlock()
 	return a.tree, a.err
 }
@@ -474,38 +618,41 @@ type identity struct {
 // invocation of Bazel (bazel-shards run). Such a directory needs all three native files; one
 // without build events, as when the test process ended before Bazel wrote them, is unread. A
 // directory with none of the three, such as an upload of diagnostics before Bazel started, holds
-// no invocation.
-func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits, spent *meter, scratch string, run runFacts, a gh.Artifact) ([]invocationRows, []unread) {
+// no invocation. Where the API budget refused a call it needed, it returns the refusal alone.
+func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits, spent *meter, scratch string, run runFacts, a gh.Artifact) ([]invocationRows, []unread, string) {
 	miss := func(reason string) []unread {
 		return []unread{{Run: run.ID, Artifact: a.ID, Name: a.Name, Reason: reason}}
 	}
 	f, err := os.CreateTemp(scratch, "artifact-*.zip")
 	if err != nil {
-		return nil, miss(err.Error())
+		return nil, miss(err.Error()), ""
 	}
 	name := f.Name()
 	f.Close()
 	defer os.Remove(name)
 	started := time.Now()
 	if err := client.Download(ctx, a, name); err != nil {
-		return nil, miss(err.Error())
+		if errors.Is(err, gh.ErrBudget) {
+			return nil, nil, err.Error()
+		}
+		return nil, miss(err.Error()), ""
 	}
 	downloaded := time.Now()
 	digest, size, err := bep.FileDigest(name)
 	if err != nil {
-		return nil, miss(err.Error())
+		return nil, miss(err.Error()), ""
 	}
 	defer func() { spent.artifact(size, downloaded.Sub(started), time.Since(downloaded)) }()
 	z, err := zip.OpenReader(name)
 	if err != nil {
-		return nil, miss("its archive: " + err.Error())
+		return nil, miss("its archive: " + err.Error()), ""
 	}
 	defer z.Close()
 	members := map[string]*zip.File{}
 	invocations := map[string]bool{}
 	for _, m := range z.File {
 		if members[m.Name] != nil {
-			return nil, miss(fmt.Sprintf("its archive holds %q twice", m.Name))
+			return nil, miss(fmt.Sprintf("its archive holds %q twice", m.Name)), ""
 		}
 		members[m.Name] = m
 		dir := path.Dir(m.Name)
@@ -518,7 +665,7 @@ func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits,
 		case "targets.txt":
 			raw, err := readMember(m, 64<<20)
 			if err != nil {
-				return nil, miss(err.Error())
+				return nil, miss(err.Error()), ""
 			}
 			if strings.TrimSpace(string(raw)) != "" {
 				invocations[dir] = true
@@ -536,6 +683,9 @@ func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits,
 			return members[dir+"/"+base]
 		}
 		inv, err := readInvocation(ctx, tested, member("bep.json"), member("execution-log.binpb.zst"), member("invocation.json"), run)
+		if errors.Is(err, gh.ErrBudget) {
+			return nil, nil, err.Error()
+		}
 		if err != nil {
 			where := "its invocation"
 			if dir != "" {
@@ -547,7 +697,7 @@ func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits,
 		inv.Artifact, inv.ArtifactName, inv.ArtifactSHA256, inv.Directory = a.ID, a.Name, digest, dir
 		out = append(out, *inv)
 	}
-	return out, missing
+	return out, missing, ""
 }
 
 // readInvocation reads one invocation's three files from the archive, and holds its identity to

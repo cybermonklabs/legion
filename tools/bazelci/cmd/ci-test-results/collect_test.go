@@ -51,6 +51,8 @@ func (f *fakeGitHub) serve(t *testing.T) *gh.Client {
 		f.requests = append(f.requests, r.URL.Path)
 		w.Header().Set("X-RateLimit-Limit", "15000")
 		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(f.remaining))
+		// Each answer spends one call of the budget.
+		f.remaining--
 		path := strings.TrimPrefix(r.URL.Path, "/repos/o/r")
 		parts := strings.Split(strings.Trim(path, "/"), "/")
 		page := r.URL.Query().Get("page")
@@ -227,13 +229,13 @@ func TestCollectReadsThePopulationAndNamesWhatItCouldNotRead(t *testing.T) {
 	f.run(105, "pull_request", "slow", strings.Repeat("1", 40), "", "in_progress", "", at, false)
 	f.run(106, "pull_request", "green", strings.Repeat("2", 40), "", "completed", "success", at, false)
 	client := f.serve(t)
-	file := collect(context.Background(), client, collectOptions{repository: "o/r", from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2, scratch: t.TempDir()}, time.Now)
+	file := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2})
 
 	read := map[int64]string{}
 	for _, r := range file.Runs {
 		read[r.ID] = r.Read + "/" + r.MainBy
 	}
-	want := map[int64]string{101: "whole/head", 102: "whole/tree", 103: "failed-jobs/", 105: "none/", 106: "none/"}
+	want := map[int64]string{101: "whole/head", 102: "whole/tree", 103: "failed-jobs/", 106: "none/"}
 	if fmt.Sprint(read) != fmt.Sprint(want) {
 		t.Errorf("runs read %v, want %v", read, want)
 	}
@@ -244,15 +246,32 @@ func TestCollectReadsThePopulationAndNamesWhatItCouldNotRead(t *testing.T) {
 	if want := []string{"1011::2", "1021:daemon-go-race:3", "1031::1"}; !slices.Equal(artifacts, want) {
 		t.Errorf("invocations %v, want %v", artifacts, want)
 	}
-	if len(file.Unread) != 1 || file.Unread[0].Run != 105 || file.Complete {
-		t.Errorf("unread %+v, complete %v; want run 105 named and the file incomplete", file.Unread, file.Complete)
+	// The run still going is the next reading's: pending, and not unread.
+	if len(file.Unread) != 0 || !file.Complete || len(file.Pending) != 1 || file.Pending[0].ID != 105 || !strings.Contains(file.Pending[0].Reason, "had not completed") {
+		t.Errorf("unread %+v, complete %v, pending %+v; want run 105 pending and the file complete", file.Unread, file.Complete, file.Pending)
 	}
 	if file.Invocations[0].RunAttempt != 1 || file.Invocations[0].ArtifactSHA256 == "" || file.Invocations[0].UUID == "" {
 		t.Errorf("invocation identity %+v", file.Invocations[0])
 	}
 }
 
-func TestCollectStopsUnderTheBudgetsFloorAndNamesEachSourceUnread(t *testing.T) {
+// collected is collect's file, failing the test on its error.
+func collected(t *testing.T, client *gh.Client, o collectOptions) *rowsFile {
+	t.Helper()
+	if o.repository == "" {
+		o.repository = "o/r"
+	}
+	if o.scratch == "" {
+		o.scratch = t.TempDir()
+	}
+	file, err := collect(context.Background(), client, o, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func TestUnderTheBudgetsFloorCollectLeavesTheRestToTheNextReadingWithoutWaiting(t *testing.T) {
 	t.Parallel()
 	f := newFakeGitHub()
 	at := windowEnd.Add(-5 * time.Hour)
@@ -260,16 +279,39 @@ func TestCollectStopsUnderTheBudgetsFloorAndNamesEachSourceUnread(t *testing.T) 
 	f.commits = []map[string]any{{"sha": main1, "commit": map[string]any{"tree": map[string]any{"sha": tree1}}}}
 	f.run(101, "schedule", "main", main1, tree1, "completed", "success", at, false)
 	f.artifact(t, 1011, 101, "bazel-bep-envoy-go-alone-1", "", "flaky")
-	// The answers say 4,999 calls are left of 15,000: under the floor of 5,000 after the first.
-	f.remaining = 4999
+	f.run(102, "schedule", "main", main1, tree1, "completed", "success", at, false)
+	f.artifact(t, 1021, 102, "bazel-bep-envoy-go-alone-1", "", "failure")
+	// The answers say 5,002 calls are left, one fewer each time, so the floor of 5,000 refuses
+	// the call after main's commits, the run list, run 101's artifact list and its download.
+	f.remaining = 5002
 	client := f.serve(t)
 	client.KeepBudget(gh.SharedFloor)
-	file := collect(context.Background(), client, collectOptions{repository: "o/r", from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 1, scratch: t.TempDir()}, time.Now)
-	if file.Complete || len(file.Invocations) != 0 || len(file.Unread) != 1 || !strings.Contains(file.Unread[0].Reason, "under the floor") {
-		t.Errorf("complete %v, %d invocations, unread %+v; want nothing read and the budget named", file.Complete, len(file.Invocations), file.Unread)
+	from := windowEnd.Add(-24 * time.Hour)
+	first := collected(t, client, collectOptions{from: from, through: windowEnd, workers: 1})
+	if len(first.Runs) != 1 || first.Runs[0].ID != 101 || len(first.Pending) != 1 || first.Pending[0].ID != 102 || !strings.Contains(first.Pending[0].Reason, "under the floor") {
+		t.Errorf("runs %+v, pending %+v; want run 101 read and run 102 left by the budget", first.Runs, first.Pending)
 	}
-	if len(f.requests) != 1 {
-		t.Errorf("requests %v, want the first alone", f.requests)
+	if first.Complete || len(first.Unread) != 1 || first.Unread[0].Run != 102 || !strings.Contains(first.Unread[0].Reason, "the next reading reads it") {
+		t.Errorf("complete %v, unread %+v; want run 102 named unread", first.Complete, first.Unread)
+	}
+	if first.Cost.Runs != 2 || !strings.Contains(first.Cost.Left, "under the floor") || len(f.requests) != 4 {
+		t.Errorf("cost %+v after requests %v; want 2 runs to read, the budget's refusal, and no request after it", first.Cost, f.requests)
+	}
+
+	// The next reading, a process of its own, starts where the first ended and reads the run it
+	// left.
+	f.remaining = 14000
+	next := f.serve(t)
+	next.KeepBudget(gh.SharedFloor)
+	second := collected(t, next, collectOptions{from: first.Through, through: windowEnd.Add(time.Hour), carried: first.Pending, workers: 1})
+	if len(second.Runs) != 1 || second.Runs[0].ID != 102 || len(second.Pending) != 0 || !second.Complete || len(second.Invocations) != 1 {
+		t.Errorf("second reading: runs %+v, pending %+v, complete %v, %d invocations; want run 102 read whole", second.Runs, second.Pending, second.Complete, len(second.Invocations))
+	}
+
+	// A reading past its time limit starts no run, and leaves each to the next one.
+	late := collected(t, next, collectOptions{from: from, through: windowEnd, workers: 1, stopAt: time.Now().Add(-time.Minute)})
+	if len(late.Runs) != 0 || len(late.Pending) != 2 || !strings.Contains(late.Cost.Left, "time limit") {
+		t.Errorf("past the time limit: runs %+v, pending %+v, left %q; want both runs left to the next reading", late.Runs, late.Pending, late.Cost.Left)
 	}
 }
 
@@ -311,7 +353,7 @@ func TestAPullRequestRunIsHeldToTheMergeCommitItTested(t *testing.T) {
 	f.tested[105] = merge1
 	f.artifact(t, 1051, 105, "bazel-bep-envoy-go-alone-1", "", "failure")
 	client := f.serve(t)
-	file := collect(context.Background(), client, collectOptions{repository: "o/r", from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2, scratch: t.TempDir()}, time.Now)
+	file := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2})
 
 	if len(file.Invocations) != 1 || file.Invocations[0].Artifact != 1011 || file.Invocations[0].Commit != merge1 {
 		t.Errorf("invocations %+v, want artifact 1011 alone, which tested %s", file.Invocations, merge1)
@@ -350,7 +392,7 @@ func TestAnInvocationWithNoBuildEventsIsUnreadAndDiagnosticsAloneAreNoInvocation
 	// Diagnostics alone, and an empty request: no invocation, and nothing unread.
 	f.store(t, 1014, 101, "bazel-bep-pi-envoy-1", map[string][]byte{"setup.log": []byte("bazelisk download failed\n"), "x/targets.txt": []byte("\n")})
 	client := f.serve(t)
-	file := collect(context.Background(), client, collectOptions{repository: "o/r", from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2, scratch: t.TempDir()}, time.Now)
+	file := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2})
 	if len(file.Invocations) != 1 || file.Invocations[0].Artifact != 1011 {
 		t.Errorf("invocations %+v, want the control's alone", file.Invocations)
 	}

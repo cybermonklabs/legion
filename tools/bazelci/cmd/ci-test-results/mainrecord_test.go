@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -151,37 +152,62 @@ func TestThePublisherRefusesARunOffMainAndADryRunTakesARehearsal(t *testing.T) {
 	}
 }
 
-func TestPreviousRowsTakeEachUncoveredDayOfTheDailyRunOnMain(t *testing.T) {
+func TestPreviousRowsChainTheReadingsOfTheDailyRunOnMainBackOverTheWindow(t *testing.T) {
 	t.Parallel()
 	f := newFakeGitHub()
-	rows := func(back, days int, complete bool) rowsFile {
-		from := windowEnd.Add(-time.Duration(back) * 24 * time.Hour)
-		return rowsFile{Version: rowsVersion, Repository: "o/r", From: from, Through: from.Add(time.Duration(days) * 24 * time.Hour), Complete: complete}
+	at := func(hours int) time.Time { return windowEnd.Add(time.Duration(hours) * time.Hour) }
+	rows := func(from, through int, complete bool) rowsFile {
+		return rowsFile{Version: rowsVersion, Repository: "o/r", From: at(from), Through: at(through), Complete: complete}
 	}
-	published := windowEnd.Add(time.Hour)
-	// Day -2: the later, complete copy wins.
-	f.publish(t, 1, 11, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, published.Add(-48*time.Hour), rows(2, 1, false))
-	f.publish(t, 2, 12, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, published.Add(-47*time.Hour), rows(2, 1, true))
-	// Day -3: read later, but incomplete, so the earlier complete copy wins.
-	f.publish(t, 3, 13, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, published.Add(-70*time.Hour), rows(3, 1, true))
-	f.publish(t, 4, 14, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, published.Add(-69*time.Hour), rows(3, 1, false))
-	// The day the caller holds, a multi-day diagnosis on main and a branch's run: none is taken.
-	f.publish(t, 5, 15, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, published, rows(1, 1, true))
-	f.publish(t, 6, 16, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, published, rows(7, 7, true))
-	f.publish(t, 7, 17, dailyWorkflow, "scratch", "success", rowsArtifact, rowsMember, published, rows(4, 1, true))
+	// The reading before the caller's: the complete one of two with one end wins, though older.
+	f.publish(t, 1, 11, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-19), rows(-44, -20, true))
+	f.publish(t, 2, 12, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-18), rows(-44, -20, false))
+	// The one before it, incomplete but alone, and the one before that, which starts before the
+	// window's start, where the chain ends.
+	f.publish(t, 3, 13, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-43), rows(-70, -44, false))
+	f.publish(t, 4, 14, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-69), rows(-200, -70, true))
+	// A branch's reading with the chain's end, and a reading of main off the chain: none is taken.
+	f.publish(t, 5, 15, dailyWorkflow, "scratch", "success", rowsArtifact, rowsMember, at(-1), rows(-44, -20, true))
+	f.publish(t, 6, 16, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-24), rows(-30, -25, true))
 	client := f.serve(t)
-	have := rows(1, 1, true)
-	got, missing := previousRows(context.Background(), client, t.TempDir(), windowEnd.Add(-7*24*time.Hour), windowEnd, []*rowsFile{&have})
-	var days []string
+	have := rows(-20, 0, true)
+	got, missing := previousRows(context.Background(), client, t.TempDir(), at(-168), windowEnd, []*rowsFile{&have})
+	var chain []string
 	for _, r := range got {
-		state := "incomplete"
-		if r.Complete {
-			state = "complete"
-		}
-		days = append(days, r.From.Format("01-02")+" "+state)
+		chain = append(chain, fmt.Sprintf("%v..%v %v", r.From.Sub(windowEnd).Hours(), r.Through.Sub(windowEnd).Hours(), r.Complete))
 	}
-	slices.Sort(days)
-	if want := []string{"12-12 complete", "12-13 complete"}; !slices.Equal(days, want) || len(missing) != 0 {
-		t.Errorf("days %v, unread %+v; want %v and nothing unread", days, missing, want)
+	if want := []string{"-44..-20 true", "-70..-44 false", "-200..-70 true"}; !slices.Equal(chain, want) || len(missing) != 0 {
+		t.Errorf("chain %v, unread %+v; want %v and nothing unread", chain, missing, want)
+	}
+	// analyze takes the chain whole: the reading that starts before the window is read, and the
+	// window is covered with no gap.
+	files := append([]*rowsFile{&have}, got...)
+	ev, err := analyze(files, analyzeOptions{repository: "o/r", from: at(-168), through: windowEnd, failure: at(-24), join: joinKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ev.Intervals) != 4 || slices.ContainsFunc(ev.Unread, func(u unread) bool { return strings.HasPrefix(u.Reason, "no rows") }) {
+		t.Errorf("intervals %+v, unread %+v; want all four readings and no gap", ev.Intervals, ev.Unread)
+	}
+}
+
+func TestARunALaterReadingReadIsNoLongerUnread(t *testing.T) {
+	t.Parallel()
+	at := func(hours int) time.Time { return windowEnd.Add(time.Duration(hours) * time.Hour) }
+	left := unread{Run: 9, Reason: "the API budget is under the floor this reader keeps; the next reading reads it"}
+	first := &rowsFile{Version: rowsVersion, Repository: "o/r", From: at(-48), Through: at(-24), Unread: []unread{left}, Pending: []pendingRun{{ID: 9}}}
+	second := &rowsFile{Version: rowsVersion, Repository: "o/r", From: at(-24), Through: windowEnd, Complete: true, Runs: []runFacts{{ID: 9, Read: "none"}}}
+	o := analyzeOptions{repository: "o/r", from: at(-48), through: windowEnd, failure: at(-24), join: joinKey}
+	ev, err := analyze([]*rowsFile{first, second}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ev.Complete || len(ev.Unread) != 0 {
+		t.Errorf("complete %v, unread %+v; want run 9, read by the later reading, no longer unread", ev.Complete, ev.Unread)
+	}
+	// The control: while no later reading reads it, it stays unread.
+	second.Runs = nil
+	if ev, err := analyze([]*rowsFile{first, second}, o); err != nil || ev.Complete || len(ev.Unread) != 1 {
+		t.Errorf("complete %v, unread %+v, %v; want run 9 unread", ev.Complete, ev.Unread, err)
 	}
 }

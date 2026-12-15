@@ -131,7 +131,7 @@ func unwrapURL(err error) error {
 // get reads the repository's path, refusing an answer other than 200: a 404 is ErrNotFound.
 // Transport errors unwrap *url.Error so redirected signed storage URLs never appear in error text.
 func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
-	if err := c.budget.check(ctx); err != nil {
+	if err := c.budget.check(); err != nil {
 		return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, err)
 	}
 	req, err := c.newRequest(ctx, http.MethodGet, path, nil)

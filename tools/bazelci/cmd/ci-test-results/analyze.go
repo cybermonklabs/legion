@@ -272,24 +272,46 @@ func analyze(files []*rowsFile, o analyzeOptions) (*evidence, error) {
 		ev.Control = "target-only-join"
 	}
 	slices.SortFunc(files, func(a, b *rowsFile) int { return a.From.Compare(b.From) })
+	// Each reading continues the one before it, so the earliest of the window's can start before
+	// the window: its rows are read whole.
 	cursor := o.from
+	var held []*rowsFile
 	for _, f := range files {
 		if f.Version != rowsVersion || f.Repository != o.repository {
 			return nil, fmt.Errorf("rows of %s..%s: version %d of %s, want version %d of %s", f.From.Format(time.RFC3339), f.Through.Format(time.RFC3339), f.Version, f.Repository, rowsVersion, o.repository)
 		}
-		if f.From.Before(o.from) || f.Through.After(o.through) || !f.From.Before(f.Through) {
-			return nil, fmt.Errorf("rows of %s..%s reach outside the window %s..%s", f.From.Format(time.RFC3339), f.Through.Format(time.RFC3339), o.from.Format(time.RFC3339), o.through.Format(time.RFC3339))
+		if f.Through.After(o.through) || !f.From.Before(f.Through) {
+			return nil, fmt.Errorf("rows of %s..%s reach past the window's end %s", f.From.Format(time.RFC3339), f.Through.Format(time.RFC3339), o.through.Format(time.RFC3339))
 		}
-		if f.From.Before(cursor) {
+		if !f.Through.After(o.from) {
+			continue
+		}
+		if len(held) > 0 && f.From.Before(held[len(held)-1].Through) {
 			return nil, fmt.Errorf("rows of %s..%s overlap the rows before them", f.From.Format(time.RFC3339), f.Through.Format(time.RFC3339))
 		}
 		if f.From.After(cursor) {
 			ev.Unread = append(ev.Unread, unread{Reason: fmt.Sprintf("no rows of %s..%s", cursor.Format(time.RFC3339), f.From.Format(time.RFC3339))})
 		}
 		cursor = f.Through
+		held = append(held, f)
+	}
+	files = held
+	// A run one reading names unread because the API budget refused it is read by a later one.
+	readBy := map[int64]int{}
+	for i, f := range files {
+		for _, r := range f.Runs {
+			readBy[r.ID] = i
+		}
+	}
+	for i, f := range files {
 		ev.Intervals = append(ev.Intervals, interval{From: f.From, Through: f.Through, CollectedAt: f.CollectedAt, Complete: f.Complete,
 			Explicit: f.Explicit, Runs: len(f.Runs), Invocations: len(f.Invocations)})
-		ev.Unread = append(ev.Unread, f.Unread...)
+		for _, u := range f.Unread {
+			if j, read := readBy[u.Run]; u.Run != 0 && read && j != i {
+				continue
+			}
+			ev.Unread = append(ev.Unread, u)
+		}
 		if !f.Complete && len(f.Unread) == 0 {
 			ev.Unread = append(ev.Unread, unread{Reason: fmt.Sprintf("the rows of %s..%s say they are incomplete and name nothing unread", f.From.Format(time.RFC3339), f.Through.Format(time.RFC3339))})
 		}
@@ -438,26 +460,28 @@ func preferred(pool []observation, run int64) observation {
 	return best
 }
 
-// previousRows reads, for each day of the window that no file of have overlaps, the newest rows
-// artifact of the daily workflow on main of this repository that holds that day alone, from 00:00
-// UTC: a complete one before an incomplete one. A candidate it cannot read is unread.
+// previousRows reads the readings of the daily workflow on main of this repository that came
+// before the earliest file of have, each the one whose end is the next one's start, back over the
+// window's start: of two readings with one end, a complete one before an incomplete one, then the
+// newer. A candidate it cannot read is unread; where the chain breaks, analyze names the gap.
 func previousRows(ctx context.Context, client *gh.Client, scratch string, from, through time.Time, have []*rowsFile) ([]*rowsFile, []unread) {
+	if len(have) == 0 {
+		return nil, nil
+	}
 	artifacts, err := client.NamedArtifacts(ctx, rowsArtifact)
 	if err != nil {
 		return nil, []unread{{Reason: "the earlier ci-test-rows artifacts: " + err.Error()}}
-	}
-	covered := func(f *rowsFile) bool {
-		return slices.ContainsFunc(have, func(h *rowsFile) bool { return f.From.Before(h.Through) && h.From.Before(f.Through) })
 	}
 	producers := map[int64]bool{}
 	type candidate struct {
 		artifact gh.Artifact
 		file     *rowsFile
 	}
-	best := map[time.Time]candidate{}
+	// The readings by their end; a reading is written after its end, which follows the window's
+	// start.
+	byEnd := map[time.Time]candidate{}
 	var missing []unread
 	for _, a := range artifacts {
-		// An interval's rows are written after its end, which is at or after the window's start.
 		if a.Expired || a.CreatedAt.Before(from) || a.WorkflowRun.HeadBranch != "main" || a.WorkflowRun.RepositoryID != a.WorkflowRun.HeadRepositoryID {
 			continue
 		}
@@ -479,18 +503,23 @@ func previousRows(ctx context.Context, client *gh.Client, scratch string, from, 
 			missing = append(missing, unread{Run: a.WorkflowRun.ID, Artifact: a.ID, Name: a.Name, Reason: err.Error()})
 			continue
 		}
-		day := f.Through.Sub(f.From) == 24*time.Hour && f.From.Equal(f.From.Truncate(24*time.Hour))
-		if !day || covered(f) || len(f.Explicit) > 0 || f.From.Before(from) || f.Through.After(through) {
+		if len(f.Explicit) > 0 || f.Through.After(through) || !f.From.Before(f.Through) {
 			continue
 		}
-		old, ok := best[f.From]
+		old, ok := byEnd[f.Through]
 		if !ok || f.Complete && !old.file.Complete || f.Complete == old.file.Complete && (a.CreatedAt.After(old.artifact.CreatedAt) || a.CreatedAt.Equal(old.artifact.CreatedAt) && a.ID > old.artifact.ID) {
-			best[f.From] = candidate{a, f}
+			byEnd[f.Through] = candidate{a, f}
 		}
 	}
+	start := slices.MinFunc(have, func(a, b *rowsFile) int { return a.From.Compare(b.From) }).From
 	var out []*rowsFile
-	for _, c := range best {
+	for start.After(from) {
+		c, ok := byEnd[start]
+		if !ok {
+			break
+		}
 		out = append(out, c.file)
+		start = c.file.From
 	}
 	return out, missing
 }

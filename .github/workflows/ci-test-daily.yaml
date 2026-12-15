@@ -1,38 +1,37 @@
 name: CI test daily
 
 # The daily reading of the flaky-test record (docs/testing/the-flaky-test-record.md). collect reads
-# one day's test results of ci.yaml's runs from their bazel-bep-* artifacts into the artifact
-# ci-test-rows; analyze joins those rows with the six days before them and writes main-confirmed:
-# each test that failed and passed at one input key that a run on main shows, and each failure at
-# main's key. .github/workflows/ci-main-record.yaml publishes the merge bot's record from it.
+# the test results of ci.yaml's runs from their bazel-bep-* artifacts into the artifact
+# ci-test-rows: the runs created since the last reading on main ended, and the runs it left
+# pending. analyze joins those rows with the readings before them over a week and writes
+# main-confirmed: each test that failed and passed at one input key that a run on main shows, and
+# each failure at main's key. .github/workflows/ci-main-record.yaml publishes the merge bot's
+# record from it.
 #
 # The job reads with its own GITHUB_TOKEN, read-only, and keeps headroom in the hourly budget every
-# run of this repository shares: under the smaller of 5,000 calls and half the limit it waits for
-# the budget's reset, and once it can wait no longer it names each artifact it did not read, which
-# leaves the reading incomplete.
+# run of this repository shares: under the smaller of 5,000 calls and half the limit it makes no
+# more calls and never waits for the reset, and after 50 minutes it starts no more runs. Each run
+# it leaves is named unread and pending, and the next reading reads it.
 #
-# Only a run on main feeds a later reading and the record: analyze --previous and main-record take
-# artifacts of this workflow's runs on main alone. A dispatch of another branch is a reading to
-# diagnose with, of up to the window's seven days at once.
+# Only a run on main feeds a later reading and the record: collect --continue, analyze --previous
+# and main-record take artifacts of this workflow's runs on main alone. A dispatch with `days` is a
+# reading to diagnose with, of up to seven days at once, which continues no reading.
 on:
   schedule:
-    # 06:17 UTC reads the day that ended at 00:00: that day's runs of ci.yaml have ended by then
-    # (ci-ok holds a failing merge group for up to 189 minutes), and no other daily schedule starts
-    # at that minute.
+    # 06:17 UTC: no other daily schedule starts at that minute.
     - cron: "17 6 * * *"
   workflow_dispatch:
     inputs:
       through:
-        description: >-
-          The end of the days to read, RFC 3339 at 00:00Z; empty for today's. A dispatch for an
-          earlier day writes that day's rows where its daily run left them incomplete or missing.
+        description: The end of the reading, RFC 3339 at a whole hour; empty for the start of this hour.
         type: string
         required: false
       days:
-        description: The days before `through` that collect reads, 1 to 7.
-        type: choice
-        options: ["1", "2", "3", "4", "5", "6", "7"]
-        default: "1"
+        description: >-
+          Empty to continue the last reading on main; 1 to 7 to read that many days before
+          `through` instead, as a diagnosis.
+        type: string
+        required: false
       failure-hours:
         description: The hours before `through` in which a failure can confirm a flaky test.
         type: string
@@ -47,9 +46,7 @@ concurrency:
 jobs:
   read:
     runs-on: ubuntu-24.04
-    # The reading may wait out the hourly budget's reset more than once: collect reads for at most
-    # 300 minutes, within the step's 320 and GitHub's 360 for a job.
-    timeout-minutes: 350
+    timeout-minutes: 90
     permissions:
       actions: read
       contents: read
@@ -69,25 +66,31 @@ jobs:
         timeout-minutes: 4
         run: GOWORK=off go -C tools build -o "$RUNNER_TEMP/ci-test-results" ./bazelci/cmd/ci-test-results
 
-      # Read once, so that collect and analyze take one end even when the reading crosses 00:00Z.
-      - name: Fix the end of the days to read
+      # Read once, so that collect and analyze take one end.
+      - name: Fix the end of the reading
         id: end
         env:
           THROUGH: ${{ inputs.through }}
-        run: echo "through=${THROUGH:-$(date -u +%Y-%m-%dT00:00:00Z)}" >> "$GITHUB_OUTPUT"
+        run: echo "through=${THROUGH:-$(date -u +%Y-%m-%dT%H:00:00Z)}" >> "$GITHUB_OUTPUT"
 
-      - name: Read the days' test results
-        timeout-minutes: 320
+      - name: Read the test results
+        timeout-minutes: 60
         env:
           GITHUB_TOKEN: ${{ github.token }}
           THROUGH: ${{ steps.end.outputs.through }}
-          DAYS: ${{ inputs.days || '1' }}
+          DAYS: ${{ inputs.days }}
         run: |
+          set -euo pipefail
+          case "$DAYS" in
+            "") interval=(--continue) ;;
+            [1-7]) interval=(--hours "$((24 * DAYS))") ;;
+            *) echo "::error::days must be empty or 1 to 7, not $DAYS" >&2; exit 2 ;;
+          esac
           mkdir -p "$RUNNER_TEMP/rows"
-          "$RUNNER_TEMP/ci-test-results" collect --through "$THROUGH" --hours "$((24 * DAYS))" --read-for 300m \
+          "$RUNNER_TEMP/ci-test-results" collect --through "$THROUGH" "${interval[@]}" --workers 8 --stop-after 50m \
             --out "$RUNNER_TEMP/rows/rows.json"
 
-      - name: Keep the days' rows
+      - name: Keep the rows
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ci-test-rows
