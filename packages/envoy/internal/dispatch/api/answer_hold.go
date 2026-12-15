@@ -252,6 +252,21 @@ func (s *server) answerCandidates(ctx context.Context, encoding string, body []b
 	return plain, &candidates, nil
 }
 
+// holdAnswer is body, a JSON answer under the content coding encoding, held to what viewer sees:
+// the scan and the hold the answer hold runs (answerHoldWriter.heldBody), for a caller that holds
+// its viewer already and writes its frames itself, such as a live feed. persons is whether logins
+// are read.
+func (s *server) holdAnswer(ctx context.Context, viewer model.Viewer, persons bool, encoding string, body []byte) ([]byte, bool, error) {
+	plain, candidates, err := s.answerCandidates(ctx, encoding, body)
+	if err != nil {
+		return nil, false, err
+	}
+	if candidates == nil {
+		return body, false, nil
+	}
+	return s.heldAnswerBytes(ctx, viewer, persons, plain, body, *candidates)
+}
+
 // heldAnswerBytes is body held to what viewer sees, and whether holding changed it: body itself
 // where it did not, and otherwise the held values encoded compactly, each closed by the newline
 // encoding/json writes, and uncoded. persons is whether logins are read; plain is body under no
