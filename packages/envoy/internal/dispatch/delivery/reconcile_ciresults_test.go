@@ -12,49 +12,40 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
 // The CI-results repair cases run through the delivery reconcile's runOnce and check what the
 // pass asked GitHub and what it stored; the GitHub-read recorder tells a tolerated 404 from a
 // failed listing without swapping the process-wide logger in these parallel tests.
-func TestAPassRecordsACIResultsRunNoEventBrought(t *testing.T) {
+//
+// GitHub holds completed runs of ci-results.yaml that no event brought and no read is recorded
+// of, and no failed read owes any of them: the intake reads each run its event names, and
+// Dispatch's webhook redelivery brings an event that never arrived. Two passes, the second past a
+// restart, ask GitHub nothing and record nothing: no listing of either workflow's runs and no read
+// of a run. A pass that lists the workflows' runs fails naming each request it sent.
+func TestAPassThatOwesNoCIResultsReadAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	h := newRepairRig(t)
 	start := h.moments.Now()
 	h.github.addAt(8001, "completed", start.Add(-3*time.Hour))
 	h.github.addAt(8002, "completed", start.Add(-2*time.Hour))
-	h.github.addAt(8003, "in_progress", start.Add(-time.Hour))
-	if _, err := specresults.RefuseRead(h.ctx, h.pool, specresults.RunRead{
-		RunKey: specresults.RunKey{Repository: deliveryRepo, RunID: 8002, Attempt: 1}, Project: repairProject,
-		WorkflowPath: contracts.CIResultsPath, Event: "schedule", HeadSHA: ciResultsHead,
-	}, "RUN_NOT_THE_PAIRS", "an earlier read refused it"); err != nil {
-		t.Fatalf("record the read of run 8002: %v", err)
-	}
-	if stored, found := h.readOf(8001); found {
-		t.Fatalf("before any event or pass, run 8001 has read %+v; want none", stored)
-	}
 
 	h.pass()
-	h.requireRecorded(8001)
-	results, err := specresults.Results(h.ctx, h.pool, repairProject, ciResultsHead, "")
-	if err != nil || len(results) != 1 || results[0].Attestation.Predicate.Check != "widget-passes" || results[0].Attestation.Predicate.Verdict != "pass" {
-		t.Fatalf("the results = %+v, %v; want widget-passes pass alone", results, err)
-	}
-	if asked := h.github.countPath(0, repairRunRead(8002)) + h.github.countPath(0, repairRunRead(8003)); asked != 0 {
-		t.Fatalf("the pass read run 8002 or 8003 from GitHub %d times, want none: one is read already, the other not completed", asked)
-	}
-	h.requireReads(1)
-
+	h.restart()
+	h.advance(ReconcileInterval)
 	h.pass()
-	if again := h.github.countPath(h.lastSent, repairRunRead(8001)); again != 0 {
-		t.Fatalf("the second pass read run 8001 from GitHub %d times, want none", again)
+
+	if sent := h.github.since(0); len(sent) != 0 {
+		t.Fatalf("the passes asked GitHub %d CI-results requests %+v, want none: no read is owed", len(sent), sent)
 	}
-	h.requireReads(0)
+	for _, id := range []int64{8001, 8002} {
+		if stored, found := h.readOf(id); found {
+			t.Fatalf("the passes recorded %+v of run %d, want no read", stored, id)
+		}
+	}
 }
 
 func TestARateLimitEndsAPassAtTheCIResultsRuns(t *testing.T) {
@@ -536,60 +527,126 @@ func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
 	}
 }
 
+// A read the GitHub intake makes of the run an envelope names, and that fails (GitHub answers
+// 500) or is pending, owes the run in Postgres: one row, keyed by the repository, the run and the
+// attempt, however often the same envelope fails. The delivery reconcile's repair reads the run at
+// the next pass, of a process restarted since: a read that records the run deletes the row, and no
+// later pass reads it. A read that fails again keeps the row, read once; the pass before its
+// backoff has passed asks GitHub nothing of it, and the first pass after reads it and deletes the
+// row.
 func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T) {
 	t.Parallel()
-	for _, pending := range []bool{false, true} {
-		name := "a failed read"
-		if pending {
-			name = "a pending read"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name                string
+		pending, failsAgain bool
+	}{
+		{name: "a failed read"},
+		{name: "a pending read", pending: true},
+		{name: "a failed read that fails again", failsAgain: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newRepairRig(t)
 			start := h.moments.Now()
-			h.github.addAt(8001, "completed", start.Add(-time.Hour))
-			h.pass()
-			h.requireRecorded(8001)
-
-			h.github.addAt(8002, "completed", start.Add(time.Minute))
-			if pending {
+			h.github.addAt(8002, "completed", start.Add(-time.Hour))
+			if row.pending {
 				h.github.setStatus(8002, "in_progress")
 			} else {
-				h.github.answerStatus(repairRunRead(8002), http.StatusBadGateway)
+				h.github.answerStatus(repairRunRead(8002), http.StatusInternalServerError)
 			}
-			// This is intake's real reader, not a read fabricated in the repair rig.
-			intake := NewCIResults(h.pool, h.github.client, refs.Renames{})
-			waits := clocktest.New(start)
-			intake.clock = waits
-			var read CIRunRead
-			var err error
-			movePastPageRetries(t, waits, func() {
-				read, err = intake.Read(h.ctx, repairProject, specresults.RunKey{Repository: deliveryRepo, RunID: 8002, Attempt: 1})
-			})
-			if pending && (err != nil || read.Outcome != CIRunPending) || !pending && err == nil {
-				t.Fatalf("the intake's read of run 8002 = %+v, %v; want %s", read, err, name)
+			envelope := repairEnvelope(t, "8002", "1", start)
+			for delivery := 1; delivery <= 2; delivery++ {
+				if err := h.deliver(envelope); err == nil {
+					t.Fatalf("delivery %d: the intake answered no failure of its %s of run 8002", delivery, row.name)
+				}
+				if owed := h.owedRuns(); !slices.Equal(owed, []string{"8002 1 0"}) {
+					t.Fatalf("after delivery %d of the envelope whose read failed, the owed runs are %q, want run 8002 attempt 1 owed once, read 0 times", delivery, owed)
+				}
 			}
 			if stored, found := h.readOf(8002); found {
-				t.Fatalf("the intake's %s recorded %+v, want no read stored", name, stored)
+				t.Fatalf("the intake's %s recorded %+v, want no read stored", row.name, stored)
 			}
-			h.github.answerStatus(repairRunRead(8002), 0)
-			h.github.setStatus(8002, "completed")
+			if !row.failsAgain {
+				h.github.answerStatus(repairRunRead(8002), 0)
+				h.github.setStatus(8002, "completed")
+			}
 
+			h.restart()
 			h.advance(ReconcileInterval)
 			h.pass()
-			h.requireRecorded(8002)
 			h.requireReads(1)
-			if again := h.github.countPath(h.lastSent, repairRunRead(8002)); again != 1 {
-				t.Fatalf("the pass asked GitHub for run 8002 %d times, want once", again)
+			if row.failsAgain {
+				if owed := h.owedRuns(); !slices.Equal(owed, []string{"8002 1 1"}) {
+					t.Fatalf("after the repair's read failed again, the owed runs are %q, want run 8002 attempt 1 still owed, read once", owed)
+				}
+				h.github.answerStatus(repairRunRead(8002), 0)
+				h.advance(ReconcileInterval)
+				h.pass()
+				if again := h.github.countPath(h.lastSent, repairRunRead(8002)); again != 0 {
+					t.Fatalf("the pass inside the backoff after the failed read asked GitHub for run 8002 %d times, want none", again)
+				}
+				h.advance(ReconcileInterval)
+				h.pass()
+				h.requireReads(1)
+			}
+			h.requireRecorded(8002)
+			if owed := h.owedRuns(); len(owed) != 0 {
+				t.Fatalf("after the repair recorded the read, the owed runs are %q, want none", owed)
 			}
 
 			h.advance(ReconcileInterval)
 			h.pass()
-			h.requireReads(0)
 			if again := h.github.countPath(h.lastSent, repairRunRead(8002)); again != 0 {
-				t.Fatalf("the pass after it asked GitHub for run 8002 %d times, want no read", again)
+				t.Fatalf("the pass after the read was recorded asked GitHub for run 8002 %d times, want none", again)
 			}
 		})
+	}
+}
+
+// An envelope of a completed run whose run_attempt is malformed names no run the intake can read.
+// The intake owes one listing of the envelope's workflow, over the day before the run's completion
+// as the envelope gives it (updated_at), once however often the envelope comes. The next pass
+// lists that window alone, once, reads the completed run of it no read is recorded of, and owes
+// nothing after: the pass after it asks GitHub nothing. A run created before the window is not read.
+func TestAnEnvelopeThatNamesNoRunOwesOneListingOfItsWindow(t *testing.T) {
+	t.Parallel()
+	h := newRepairRig(t)
+	start := h.moments.Now()
+	completed := start.Add(-10 * time.Minute)
+	window := repairWindow{since: completed.Add(-24 * time.Hour), until: completed}
+	h.github.addAt(8001, "completed", window.since.Add(-time.Hour))
+	h.github.addAt(8002, "completed", completed.Add(-30*time.Minute))
+	envelope := repairEnvelope(t, "8002", "2147483648", completed)
+	want := []string{fmt.Sprintf("%s %s %s 0", contracts.CIResultsPath, window.since.Format(time.RFC3339), window.until.Format(time.RFC3339))}
+	for delivery := 1; delivery <= 2; delivery++ {
+		if err := h.deliver(envelope); err == nil || !strings.Contains(err.Error(), "malformed run_attempt") {
+			t.Fatalf("delivery %d: the intake answered %v, want its malformed run_attempt", delivery, err)
+		}
+		if owed := h.owedListings(); !slices.Equal(owed, want) {
+			t.Fatalf("after delivery %d of the envelope that names no run, the owed listings are %q, want %q", delivery, owed, want)
+		}
+	}
+	if owed := h.owedRuns(); len(owed) != 0 {
+		t.Fatalf("the envelope that names no run owes the runs %q, want none", owed)
+	}
+
+	h.pass()
+	if asked := h.github.windows(0); len(asked) != 1 || !asked[0].since.Equal(window.since) || !asked[0].until.Equal(window.until) {
+		t.Fatalf("the pass listed the windows %v, want the owed window %v alone", asked, window)
+	}
+	h.requireReads(1)
+	h.requireRecorded(8002)
+	if stored, found := h.readOf(8001); found {
+		t.Fatalf("the pass recorded %+v of run 8001, created before the owed window; want no read", stored)
+	}
+	if owed := h.owedListings(); len(owed) != 0 {
+		t.Fatalf("after the owed listing read every run of its window, the owed listings are %q, want none", owed)
+	}
+
+	h.advance(ReconcileInterval)
+	h.pass()
+	if sent := h.github.since(h.lastSent); len(sent) != 0 {
+		t.Fatalf("the pass after the owed listing asked GitHub %+v, want nothing", sent)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -397,4 +400,70 @@ func (h *repairRig) requireAttempt(succeeded bool, cause string) {
 	if len(h.attempts) != 1 || h.attempts[0].succeeded != succeeded || !strings.Contains(h.attempts[0].cause, cause) {
 		h.t.Fatalf("the pass recorded %+v, want one GitHub-read attempt with succeeded=%v and cause holding %q", h.attempts, succeeded, cause)
 	}
+}
+
+// deliver hands the GitHub intake payload, a workflow envelope, as the intake routes one
+// (Intake.route), with no delivery settings: its reader of CI-results runs reads the rig's GitHub,
+// waits between its tries on the rig's waits, and takes its moment from the rig's moments, as the
+// rig's reconcile does. It answers route's error.
+func (h *repairRig) deliver(payload string) error {
+	h.t.Helper()
+	tuning := tuningFor(h.t)
+	tuning.clock = clocktest.WithNow(h.waits, h.moments.Now)
+	intake := newIntake(tuning, nil, h.pool, nil, h.github.client, events.NewBroker(), nil, unrenamed())
+	var err error
+	movePastPageRetries(h.t, h.waits, func() { _, err = intake.route(h.ctx, nil, &contracts.Envelope{Payload: payload}) })
+	return err
+}
+
+// repairEnvelope is the listener's envelope of a completed run of ci-results.yaml of the rig's
+// repository, naming runID and attempt as given, and updated, GitHub's time of the run's
+// completion: every member a string, as contracts.GithubEnvelopes writes one.
+func repairEnvelope(t *testing.T, runID, attempt string, updated time.Time) string {
+	t.Helper()
+	encoded, err := json.Marshal(map[string]string{
+		"kind": "workflow", "action": "completed", "repo": deliveryRepo, "path": contracts.CIResultsPath, "event": "schedule",
+		"branch": "main", "head_branch": "main", "status": "completed", "conclusion": "success", "head_sha": ciResultsHead,
+		"run_id": runID, "run_attempt": attempt, "updated_at": updated.UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatalf("encode the workflow envelope: %v", err)
+	}
+	return string(encoded)
+}
+
+// owedRuns is each read of a run ci_results_runs_owed holds, as "<run id> <attempt> <reads>",
+// by run and attempt.
+func (h *repairRig) owedRuns() []string {
+	h.t.Helper()
+	rows, err := h.pool.Query(h.ctx, `select run_id || ' ' || attempt || ' ' || reads from ci_results_runs_owed order by run_id, attempt`)
+	if err != nil {
+		h.t.Fatalf("read the owed CI-results runs: %v", err)
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		h.t.Fatalf("read the owed CI-results runs: %v", err)
+	}
+	return owed
+}
+
+// owedListings is each listing ci_results_listings_owed holds, as "<workflow path> <created since>
+// <created until> <reads>", the times in RFC 3339 UTC, by the end of the window.
+func (h *repairRig) owedListings() []string {
+	h.t.Helper()
+	rows, err := h.pool.Query(h.ctx, `select workflow_path, created_since, created_until, reads from ci_results_listings_owed order by created_until`)
+	if err != nil {
+		h.t.Fatalf("read the owed listings of CI-results runs: %v", err)
+	}
+	owed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var path string
+		var since, until time.Time
+		var reads int64
+		err := row.Scan(&path, &since, &until, &reads)
+		return fmt.Sprintf("%s %s %s %d", path, since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339), reads), err
+	})
+	if err != nil {
+		h.t.Fatalf("read the owed listings of CI-results runs: %v", err)
+	}
+	return owed
 }
