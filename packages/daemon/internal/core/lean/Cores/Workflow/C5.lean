@@ -10,33 +10,43 @@ and every event:
 - (a) `open_once`: each triggering event emits `Open` once. Every non-resent `owe_task` or
   `owe_entry` effect is followed at once by one `Open` of kind `step` whose subject is the owed run's
   `<issue>/<task>/<place>/<role>/<entry>`, episode the owe effect's id, owner `s.owner` (the issue's
-  architect), work limit `DeliverBound`, until 0. The `stop` of a task stops (a failed step with no
-  step to return to) is followed at once by one `Open` of kind `notice`, subject `workflow:<issue>/<task>`,
-  episode the stop's id, owner `s.owner`, work limit `NoticeBound`, until 0. No other `Open` is
-  emitted: each `Open` follows its trigger at once. A resent owe does not open another obligation.
-  An applied retry emits nothing, and a report the step takes is an applied retry after it.
+  architect), work limit `DeliverBound`, until 0. Every `await_agent` (a busy agent holds the entry's
+  start) is followed at once by one `Open` of kind `start`, subject
+  `<issue>/<task>/<place>/<role>/agent-wait`, episode the await's id, work limit `StartBound`. The
+  `stop` of a task stops (a failed step with no step to return to) is followed at once by one `Open` of
+  kind `notice`, subject `workflow:<issue>/<task>`, episode the stop's id, owner `s.owner`, work limit
+  `NoticeBound`, until 0. No other `Open` is emitted: each `Open` follows its trigger at once. A resent
+  owe does not open another obligation. An applied retry emits nothing, and a report the step takes is
+  an applied retry after it.
 - (a) `refused_again_opens_nothing`: a report the step refuses without spending its key (rules 2, 4,
   7, 8a, 8b, 8c, 14 to 16, a `returnTo` below 0, a merger's report of no run), sent again, opens
   nothing. 8c owes the current entry's task the first time; on a repeat it resends the owe without
   opening another obligation.
-- (b) `close_only_at_outcome`: a `Close` is emitted only for an owed task in `s.owed`, with outcome
-  `delivered` only on a delivered event naming its effect, and `advanced` only on a taken report of
-  that task's run.
-- (c) `moot_only_at_withdrawal`: a `Moot` is emitted only for a task owed before the step or by an
-  owe effect in it, by `Core.TaskStopped` where the step stops that task, or by
-  `Core.EntrySuperseded` where the step owes the task's place and role again, asks it to rejoin,
-  takes its merge, or enters a merge place after the pull request merged into the issue base.
-- (d) `work_point_closes_nothing`: on a `work_point` event the step emits nothing and changes nothing.
+- (b) `close_only_at_outcome`: a `Close` of kind `step` is emitted only for an owed task in `s.owed`,
+  with outcome `delivered` only on a delivered event naming its effect, and `advanced` only on a taken
+  report of that task's run. A `Close` of kind `start` has outcome `started`, a nonzero episode, and
+  comes only at an agent-available fact of the state's generation or at that start's work point.
+- (c) `moot_only_at_withdrawal`: a `Moot` comes only at a withdrawing event (a report, a pull request
+  event, an agent-available fact, a withdrawal of held starts, a held start's work point). A `Moot` of
+  kind `step` names a task owed before the step or by an owe effect in it, by `Core.TaskStopped` where
+  the step stops that task, or by `Core.EntrySuperseded` where the step owes the task's place and role
+  again or holds its start (`await_agent`), asks it to rejoin, takes its merge, or enters a merge place
+  after the pull request merged into the issue base. A `Moot` of kind `start` names a withdrawal word;
+  it does not yet name an open start or the event that withdraws it.
+- (d) `work_point_closes_nothing`: the work point of a step's delivery or of a notice changes nothing
+  and emits nothing; the work point of a held start closes only that start, `started`.
 
 Each statement is a `def` over a step function, so a planted fault refutes it: `Faults/OpenTwice.lean`,
-`Faults/CloseEarly.lean`, `Faults/MootAnyBy.lean`, `Faults/WorkPointCloses.lean` and
-`Faults/OweAgain.lean`.
+`Faults/CloseEarly.lean`, `Faults/MootAnyBy.lean`, `Faults/WorkPointCloses.lean`, `Faults/OweAgain.lean`,
+`Faults/OpenOnResend.lean` and `Faults/RestartMoots.lean`.
 
 The proof shows that every stepping the step passes through is `Ok`: the issue, its owner and the
 applied keys kept, every owed task owed before the step or by an owe effect of it, and the effects so
 far `Good`, (a) to (c) on their own. `ok_step` proves a helper keeps `Ok` by the head of each term of
-its body; the three places a helper withdraws tasks (`enter`, `rejoinAttester`, `returnWork`'s stop)
-and the one place it rewrites an emitted owe (`returnAttested`) have their own lemmas.
+its body; the places a helper withdraws tasks (`enterReady`, a busy entry's `waitAgent`,
+`rejoinAttester`, the stops) and the one place it rewrites an emitted owe (`returnAttested`) have their
+own lemmas. The held start's loops are proved by `forIn_inv`: its waiter-only functions keep every
+field `Ok` reads (`Keeps`), and its withdrawals append only start moots (`StartMoots`).
 -/
 
 namespace Workflow
@@ -2406,6 +2416,30 @@ def mergedWithOwed : State :=
     owed := [{ effect := 9, claim := "m", task := "a", place := 2, role := Merger, entry := 1 }]
     lastEffect := 9 }
 
+/-- Task `a`'s implementer step runs as planned agent `x`, which task `b`'s running step holds. -/
+def busyLine : List LineStep :=
+  [ { (default : LineStep) with phase := Planning, role := Planner, claim := "p" },
+    { (default : LineStep) with
+      phase := Implementing, role := Implementer, claim := "i", implements := true, agent := "x" } ]
+
+def busy : State :=
+  { at_ 1 with
+    tasks := [{ (default : Task) with id := "a", line := busyLine, «at» := 1, state := TaskRunning },
+              { (default : Task) with
+                id := "b", «at» := 1, state := TaskRunning,
+                line := [{ (default : LineStep) with
+                  phase := Implementing, role := Implementer, claim := "j", implements := true, agent := "x" }] }] }
+
+/-- After the planner's pass, task `a` holds its start (episode 1) for agent `x`. -/
+def waiting : State := (step busy (NewReport 200 planner)).1
+
+/-- `waiting` once task `b` has passed, so agent `x` is free. -/
+def freed : State :=
+  { waiting with tasks := waiting.tasks.map fun t => if t.id == "b" then { t with state := TaskPassed } else t }
+
+/-- The work point of task `a`'s held start. -/
+def startPoint : Event := NewWorkPoint 300 "start" (startSubject "L-7" "a" 2 Implementer) 1
+
 end C5Witness
 
 open C5Witness
@@ -2524,6 +2558,39 @@ theorem work_point_closes_nothing_coverage :
     (owing (at_ 2) (owedAt 2 Implementer "i")).owed.any (fun o => o.effect == 9) := by
   decide
 
+/-- An entry whose agent is busy holds its start: `await_agent`, then at once its `Open` of kind `start`. -/
+theorem start_open_coverage :
+    (kinds (step busy (NewReport 200 planner)).2).take 2 = [EffectAwaitAgent, EffectOpen] ∧
+    expects busy ((step busy (NewReport 200 planner)).2.getD 0 default) =
+      some ((step busy (NewReport 200 planner)).2.getD 1 default).open := by
+  decide
+
+/-- Once the agent is free, an agent-available fact of the generation, or the start's work point,
+closes the held start `started`. -/
+theorem start_close_coverage :
+    (step freed (NewAgentAvailable 300 3)).2.any
+      (fun f => f.kind == EffectClose && f.close.kind == "start" && f.close.outcome == Core.Started) ∧
+    (step freed startPoint).2.any
+      (fun f => f.kind == EffectClose && f.close.kind == "start" && f.close.episode == 1 &&
+        f.close.outcome == Core.Started) := by
+  decide
+
+/-- A withdrawal of the generation's held starts moots task `a`'s start by its word. -/
+theorem start_moot_coverage :
+    (step waiting (NewAgentWaitsWithdrawn 300 3 Core.Backlog)).2.any
+      (fun f => f.kind == EffectMoot && f.moot.kind == "start" && f.moot.by_ == Core.Backlog) := by
+  decide
+
+/-- C5 (d) as stated before the port: every work point changes nothing. -/
+def OldWorkPointClosesNothing (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (e : Event), e.kind = EventWorkPoint → stepFn s e = (s, [])
+
+/-- The held start's work point, once its agent is free, closes the start and owes its task. -/
+theorem start_point_refutes_old_work_point_contract : ¬ OldWorkPointClosesNothing step := by
+  intro h
+  have hr := congrArg (fun r => r.2.length) (h freed startPoint rfl)
+  exact absurd hr (by decide)
+
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
 /-- info: 'Workflow.step_good' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -2576,5 +2643,25 @@ info: 'Workflow.restart_changes_nothing_coverage' depends on axioms: [propext, C
 #guard_msgs in #print axioms restart_changes_nothing_coverage
 /-- info: 'Workflow.refused_again_opens_nothing_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refused_again_opens_nothing_coverage
+/-- info: 'Workflow.Ok.enterReady' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Ok.enterReady
+/-- info: 'Workflow.Ok.mootAgentTask' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Ok.mootAgentTask
+/-- info: 'Workflow.ok_moot_waitAgent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ok_moot_waitAgent
+/-- info: 'Workflow.good_agentAvailable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms good_agentAvailable
+/-- info: 'Workflow.good_agentWaitsWithdrawn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms good_agentWaitsWithdrawn
+/-- info: 'Workflow.start_open_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms start_open_coverage
+/-- info: 'Workflow.start_close_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms start_close_coverage
+/-- info: 'Workflow.start_moot_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms start_moot_coverage
+/--
+info: 'Workflow.start_point_refutes_old_work_point_contract' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms start_point_refutes_old_work_point_contract
 
 end Workflow
