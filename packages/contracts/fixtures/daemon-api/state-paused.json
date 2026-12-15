@@ -166,6 +166,7 @@
             },
             "pluginContract": 46,
             "updateState": "none",
+            "lastTurnStart": "2126-09-22T09:14:00Z",
             "wake": {
               "kind": "plugin-refresh",
               "dueAt": "2126-09-22T09:17:56Z"
@@ -1495,7 +1496,7 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 0,
+  "claimsToRefresh": 1,
   "paused": {
     "id": 1,
     "since": "2126-09-22T09:18:00Z",
