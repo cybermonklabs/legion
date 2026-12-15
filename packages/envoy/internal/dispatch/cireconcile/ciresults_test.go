@@ -271,13 +271,15 @@ func (g *ciResultsRuns) setStatus(id int64, status string) {
 }
 
 // withoutJobs makes GitHub list no job of any attempt of run id, as it lists none of a run it left
-// queued for good; withJobs makes it list the one job again.
+// queued for good.
 func (g *ciResultsRuns) withoutJobs(id int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.jobless[id] = true
 }
 
+// withJobs makes GitHub list the one job of each attempt of run id again, as it does once it gives
+// a run it held queued its jobs.
 func (g *ciResultsRuns) withJobs(id int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1480,6 +1482,45 @@ func TestAStopAtTheJobsListingLeavesTheRunHolding(t *testing.T) {
 				t.Fatalf("the passes listed the jobs of run 8002 %d times, want %d", listed, jobs)
 			}
 		})
+	}
+}
+
+// TestThePassBoundAtTheJobsListingLeavesTheRunHolding: the pass's bound ends while GitHub holds back
+// its answer to the listing of the jobs of a run queued since 8 days ago, and the pass ends there,
+// as it ends at a read of a run its bound cut short. The run counts as neither abandoned nor failed
+// and is named at no WARN, no answer about it is kept, and the sweep stays where it was: the next
+// pass lists from CIResultsSweepReach ago again and lists the run's jobs again.
+func TestThePassBoundAtTheJobsListingLeavesTheRunHolding(t *testing.T) {
+	t.Parallel()
+	const unlisted = "ci reconcile did not list the jobs of a CI-results run GitHub holds queued; the next pass lists them again"
+	h := newHarness(t, verdictAppID)
+	start := time.Now().UTC().Truncate(time.Second)
+	advance := h.clockAt(start)
+	runs := newCIResultsRuns(t, h)
+	runs.addAt(8001, "completed", start.Add(-9*24*time.Hour))
+	runs.addAt(8002, "queued", start.Add(-8*24*time.Hour))
+	runs.withoutJobs(8002)
+	h.reconciler.PassTimeout = Interval
+	h.boundEndsAtTheStall()
+	h.github.stall(jobsRead(8002, 1))
+
+	h.pass()
+	first := h.passLine()
+	if first["deadline_reached"] != true || first["rate_limited"] != false || number(t, first, "ci_results_runs_abandoned") != 0 || number(t, first, "ci_results_runs_failed") != 0 {
+		t.Fatalf("the first pass line = %v, want deadline_reached true, rate_limited false, and no run abandoned or failed", first)
+	}
+	if lines := h.lines(unlisted); len(lines) != 0 {
+		t.Fatalf("the first pass logged %q as %v, want no line: its own bound ended the listing of the jobs", unlisted, lines)
+	}
+	asked := len(runs.windows(0))
+
+	advance(Interval)
+	h.pass()
+	if next, from := runs.windows(asked), start.Add(Interval-CIResultsSweepReach); len(next) == 0 || !next[0].since.Equal(from) {
+		t.Fatalf("the second pass asked for %v, want windows from %s, where the sweep the bound cut short began", next, from)
+	}
+	if listed := h.github.countPath(jobsRead(8002, 1)); listed != 2 {
+		t.Fatalf("the passes listed the jobs of run 8002 %d times, want 2: one at each pass", listed)
 	}
 }
 
