@@ -26,6 +26,7 @@ go_library(
 go_test(
     name = "legionagents_test",
     srcs = [
+        "callers_loss_recovery_test.go",
         "export_test.go",
         "malformed_record_test.go",
         "project_test.go",

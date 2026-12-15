@@ -31,6 +31,7 @@ go_library(
         "proxy.go",
         "relay.go",
         "replicating_write.go",
+        "reply_hold.go",
         "responsetimer.go",
         "routed_subscription.go",
         "serverwrite.go",
