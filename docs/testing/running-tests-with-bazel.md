@@ -59,11 +59,13 @@ With both `services` and `tools`, `_run` also holds the declared tools, and runs
 `services` defaults to empty, so existing targets keep their rules, tags, environment and job services.
 
 The wrapper drops the target's `no-sandbox`, `requires-network` and `local` and runs in the sandbox; unless the target also reads a job's server (`job_services`), it is tagged `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
+`.bazelrc` disables network access by default for sandboxed build and test actions; an action that reads a job's server or another network input needs `requires-network`.
+This requires a sandbox implementation that isolates the network, such as CI's linux-sandbox; processwrapper-sandbox does not enforce it.
 Every CI job that builds or tests runs its sandboxed actions under linux-sandbox, a container job's included, and refuses to run without it: `setup-bazel` adds the option lines of `.github/actions/setup-bazel/sandbox.bazelrc` to `~/.bazelrc` once it has a user namespace (`.github/ci-notes/ci-caches.md#the-sandbox`).
 `--config=ci` pins no sandbox, so it runs on any machine, the plan and list above included.
 `bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:sandboxcanary_test` runs the canary under CI's sandbox options; it is tagged `manual` so that no wildcard runs it, those options stop Bazel at its start on a machine without unprivileged user namespaces (macOS, a host that restricts them), and without them, since they block the host's sockets inside the sandbox, the canary fails on a host that has those sockets.
 A target that names `services` and reads no job's server, with no `no-sandbox`, `requires-network` or `local` of its own, carries no `external`, so its results are reused like any other test's.
-One that also reads a job's server names it in `job_services` and stays `external`, and so does one tagged `no-sandbox`, `requires-network` or `local`.
+One that also reads a job's server names it in `job_services` and receives `requires-network` and `external`; one tagged `no-sandbox`, `requires-network` or `local` also stays `external`.
 
 `bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
 `bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
