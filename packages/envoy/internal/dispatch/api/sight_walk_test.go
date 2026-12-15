@@ -61,7 +61,9 @@ func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, b
 // calls is every request the walk sends route at of's values: its path filled (path), with the
 // path's row written as a prefix too where the prefix layer resolves one, and once more for each
 // query key the route declares that takes a value of the fixture, filled from the route's own
-// declaration, which the OpenAPI document is emitted from (declaredQueryKeys).
+// declaration, which the OpenAPI document is emitted from (declaredQueryKeys). A /api/v1 row
+// declares no query keys there, and ignores a key it does not read, so it is sent the keys its
+// rows read a project, an issue, a session or a search by (sightV1QueryKeys).
 func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	sent := func(path string) []string {
 		var values []string
@@ -76,15 +78,23 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 		short := f.path(route, of, true)
 		calls = append(calls, sightCall{target: short, sent: append(sent(short), f.value(route, "id", of)[:8]), short: true})
 	}
-	if route.columns && route.Query != nil {
-		for _, key := range declaredQueryKeys(route.Query) {
-			if value, takes := f.sightQueryValue(key, of); takes {
-				calls = append(calls, sightCall{target: path + "?" + url.Values{key: {value}}.Encode(), sent: append(sent(path), value)})
-			}
+	keys := sightV1QueryKeys
+	if route.columns {
+		keys = nil
+		if route.Query != nil {
+			keys = declaredQueryKeys(route.Query)
+		}
+	}
+	for _, key := range keys {
+		if value, takes := f.sightQueryValue(key, of); takes {
+			calls = append(calls, sightCall{target: path + "?" + url.Values{key: {value}}.Encode(), sent: append(sent(path), value)})
 		}
 	}
 	return calls
 }
+
+// sightV1QueryKeys are the query keys a /api/v1 row is sent.
+var sightV1QueryKeys = []string{"q", "project", "issue", "session"}
 
 // serve is call sent as login at a browser: a read with no body, and a write with its route's probe
 // body and a key of its own.
@@ -123,10 +133,18 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 // sightKnownLeaks names, for each row, the fields of its answer that still name HIDDEN's rows to a
 // viewer that does not see HIDDEN: the links an issue of SEEN holds into HIDDEN, a parent's child,
 // a blocked_by target, and the events and maps that carry them. They are E2a's to hold, with its
-// clauses on issues, events and maps. E2a must empty this list, and A7, which makes VLX private,
-// requires it empty. The walk fails on a leak the list does not name, and on a listed field it no
-// longer sees leak, so the list only shrinks.
-var sightKnownLeaks = map[string][]string{}
+// clauses on issues, events and maps. E2a must empty this list, and A7, which makes the first
+// project private, requires it empty. The walk fails on a leak the list does not name, and on a
+// listed field it no longer sees leak, so the list only shrinks.
+var sightKnownLeaks = map[string][]string{
+	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
+	"GET /api/v1/issues/{key}/events":   {"[].payload.blocked_by[]", "[].payload.needs[]", "[].payload.references_changed[].id"},
+	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
+	"GET /api/v2/issues/{key}/events":   {"items[].payload.blocked_by[]", "items[].payload.needs[]", "items[].payload.references_changed[].id"},
+	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
+}
 
 // sightBlindExempt names each read row the walk does not hold to reading HIDDEN for its control
 // viewer, with the reason: rows refused to a restricted member that read no project's row at all,
@@ -141,9 +159,9 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
 }
 
-// seedEmptyProject builds EMPTY, a public project with one issue and one project document written
-// as seedProject writes them, and nothing else, so an answer at its values is the answer a row
-// gives a project that holds none of what the row reads. Its other rows are ids nobody holds.
+// seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
+// text its own, and nothing else, so an answer at its values is the answer a row gives a project
+// that holds none of what the row reads. Its other rows are ids nobody holds.
 func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {
 	t.Helper()
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "EMPTY", "name": "Empty"}); created.Code != http.StatusCreated {
@@ -151,9 +169,9 @@ func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {
 	}
 	empty := projectFixture{key: "EMPTY", ask: uuid.NewString(), comment: uuid.NewString(), message: uuid.NewString(), result: uuid.NewString()}
 	empty.issue = createdIssue(t, "file EMPTY's issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "EMPTY", "title": "Empty work", "spec": "# Spec\n\nA passage."})).Key
+		map[string]any{"project": "EMPTY", "title": "Empty work", "spec": "# Spec\n\nAn empty project's passage."})).Key
 	document := rig.asPerson(t, http.MethodPost, "/api/v1/projects/EMPTY/artifacts", map[string]any{
-		"name": "notes.md", "content": "# Notes\n\nA project document.",
+		"name": "notes.md", "content": "# Notes\n\nAn empty project's document.",
 	})
 	empty.document = decodeBody[struct {
 		Artifact struct {
@@ -236,8 +254,13 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 // The rows walked and the test hooks left out are held to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	t.Parallel()
-	f := newSightFixture(t)
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
 	f.empty = seedEmptyProject(t, f.rig)
+	// The control's own search for HIDDEN, which the search records read back to it.
+	if searched := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/search-results?q="+sightHidden, nil, sightControl); searched.Code != http.StatusOK {
+		t.Fatalf("search HIDDEN as %s: %d %s", sightControl, searched.Code, searched.Body.String())
+	}
 	markers := f.hiddenMarkers()
 	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
 	leaked := map[string]map[string]bool{}

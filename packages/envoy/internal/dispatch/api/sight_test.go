@@ -54,7 +54,13 @@ const sightHiddenSession = "session-of-HIDDEN-0001"
 // largest any server mounts.
 func newSightFixture(t *testing.T) *sightFixture {
 	t.Helper()
-	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+	return sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true}), nil)
+}
+
+// sightFixtureOn builds the fixture on rig's server, with seed, where it is not nil, run on the
+// fixture before HIDDEN turns private, so its writes are made while every agent may make them.
+func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture)) *sightFixture {
+	t.Helper()
 	fixture := &sightFixture{rig: rig, hiddenSession: sightHiddenSession}
 	fixture.seen = seedProject(t, rig, sightSeen, "Seen")
 	fixture.hidden = seedCheckResult(t, rig, seedProject(t, rig, sightHidden, "Hidden"))
@@ -72,6 +78,9 @@ func newSightFixture(t *testing.T) *sightFixture {
 	seedExec(t, rig.database, "place the session in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
 		sightHiddenSession, sightHidden)
 	seedExec(t, rig.database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	if seed != nil {
+		seed(fixture)
+	}
 	ctx := context.Background()
 	by := model.Actor{Kind: "user", ID: "alice"}
 	accessWrite(t, rig.database, "make HIDDEN private", func(tx pgx.Tx) error {
@@ -142,7 +151,7 @@ func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture)
 }
 
 // sightHandoffPhase is the phase of the handoff the mounted walk's seeds write on HIDDEN's issue.
-const sightHandoffPhase = "implement"
+const sightHandoffPhase = "plan"
 
 // lookup is the one text value query answers for arg, or x where it answers none.
 func (f *sightFixture) lookup(query, arg string) string {

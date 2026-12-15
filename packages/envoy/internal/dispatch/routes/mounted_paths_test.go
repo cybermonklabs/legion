@@ -42,7 +42,7 @@ var anonymousCensus = map[string]int{
 // does not name fails, as does a census entry no route answers for.
 func TestEveryMountOutsideTheTableSaysWhatItAnswersWithoutACredential(t *testing.T) {
 	t.Parallel()
-	handler, _ := newTestRouter(t)
+	handler := storeRouter(t, storetest.Open(t))
 	asked := map[string]bool{}
 	for _, row := range routing.All() {
 		if row.Mux != routing.RouterMux {
