@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -124,6 +125,40 @@ func (f copiedAsk) edges(t *testing.T, blocks ...string) (string, string) {
 	return citing, "/api/v1/references?" + url.Values{"from": {"dispatch://" + citing + "/comment/" + comment}}.Encode()
 }
 
+// v2ReplyTrees reads the issue's v2 comment page with its trees, failing where it does not answer
+// or leaves out a comment replies names.
+func v2ReplyTrees(t *testing.T, handler http.Handler, issue string, replies map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	page := treesRequest(t, handler, "/api/v2/issues/"+issue+"/comments", true)
+	if page.Code != http.StatusOK {
+		t.Fatalf("GET the issue's v2 comments: status=%d body=%s", page.Code, page.Body.String())
+	}
+	for id := range replies {
+		v2ItemIndex(t, page, id)
+	}
+	return page
+}
+
+// v2ItemIndex is the index in a v2 page's items of the item whose id is id.
+func v2ItemIndex(t *testing.T, page *httptest.ResponseRecorder, id string) int {
+	t.Helper()
+	var read struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(page.Body.Bytes(), &read); err != nil {
+		t.Fatalf("decode the v2 page: %v", err)
+	}
+	for index, item := range read.Items {
+		if item.ID == id {
+			return index
+		}
+	}
+	t.Fatalf("the v2 page holds no item %s: %s", id, page.Body.String())
+	return -1
+}
+
 // edgeAt picks the edge at the node id of kind.
 func edgeAt(kind, id string) func(model.GraphNode) bool {
 	return func(node model.GraphNode) bool { return node.Kind == kind && node.ID == id }
@@ -219,6 +254,9 @@ func TestACopyOfABlockAsksTextDrawsAsItsFlatTextWhereItsSourcesFail(t *testing.T
 		if etag := list.Header().Get("ETag"); etag != "" {
 			t.Fatalf("the comment list that drew its copies flat carries the ETag %s, want none", etag)
 		}
+		// The v2 page that drew its copies flat goes out validated by its own bytes, and is kept by
+		// no one: the read after the sources answer is drawn from them again.
+		v2ReplyTrees(t, fixture.handler, fixture.issue, replies)
 
 		warned := func(message string) bool {
 			return slices.ContainsFunc(strings.Split(logged.String(), "\n"), func(line string) bool {
@@ -239,6 +277,14 @@ func TestACopyOfABlockAsksTextDrawsAsItsFlatTextWhereItsSourcesFail(t *testing.T
 		list, trees = listedReplyTrees(t, fixture.handler, fixture.issue, replies)
 		if list.Header().Get("ETag") == "" {
 			t.Fatalf("the comment list read from its sources carries no ETag")
+		}
+		pageV2 := v2ReplyTrees(t, fixture.handler, fixture.issue, replies)
+		for id, block := range replies {
+			tree, _ := valueAt(t, pageV2, fmt.Sprintf("items.%d.reply_block.text_tree", v2ItemIndex(t, pageV2, id)))
+			var got, want any
+			if json.Unmarshal(tree, &got) != nil || json.Unmarshal(trees[id], &want) != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("the v2 comment page's reply_block.text_tree of block %s once its sources answer is %s, want the v1 list's %s", block, tree, trees[id])
+			}
 		}
 		for id, block := range replies {
 			what := "the comment list's reply_block.text_tree of block " + block + " once its sources answer"

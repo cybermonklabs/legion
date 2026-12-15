@@ -810,7 +810,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, basis.keeps())
+	s.writeListAnswer(w, kept, encoded, withoutValidator(w, basis.keeps(), reader.degradedAnswer()))
 }
 
 // createArtifactCommentV2 answers POST /api/v2/artifacts/{id}/comments: the comment POST
