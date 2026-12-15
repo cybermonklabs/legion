@@ -223,10 +223,11 @@ class SaveGate {
 }
 
 /** Holds the error replies the pane it is given to posts, once its mode is set: `hang` never posts
- *  one, and `land, then hang` posts it, so Dispatch holds it, and never answers, as a process
- *  that dies there does. */
+ *  one, `land, then hang` posts it, so Dispatch holds it, and never answers, as a process that dies
+ *  there does, and `refuse` fails it unposted, as a post Dispatch gave no answer past the reply
+ *  route's retries does. */
 class ReplyPosts {
-  mode: "pass" | "hang" | "land, then hang" = "pass"
+  mode: "pass" | "hang" | "land, then hang" | "refuse" = "pass"
   held = 0
 }
 
@@ -234,6 +235,10 @@ class ReplyPosts {
  *  Dispatch, as Dispatch's answer to that reply records (`message_delivery.go`), across the panes
  *  of one directory. */
 const failedAtDispatch = new Set<string>()
+
+/** The scratch directories whose Send's attempt Dispatch holds written, which its answer to a
+ *  recovery of the attempt then says. */
+const writtenAtDispatch = new Set<string>()
 
 /** A pane session behind the bridge's inbox at `directory`, with a Dispatch that records each
  *  write of the Send's attempt. `nativeRows` are the user row ids the restore's read of Claude
@@ -281,7 +286,9 @@ async function pane(
     },
     recoverMessageDelivery: async (id: string, attempt: number) => {
       dispatchCalls.push(["recover", id, attempt])
-      return accepted(id)
+      return writtenAtDispatch.has(directory)
+        ? { ...accepted(id), write_receipt: "written" }
+        : accepted(id)
     },
     confirmMessageDeliveryWritten: async (id: string, attempt: number) => {
       dispatchCalls.push(["written", id, attempt])
@@ -337,6 +344,7 @@ async function pane(
             if (replyPosts !== undefined && replyPosts.mode !== "pass" && "error" in result) {
               replyPosts.held += 1
               if (replyPosts.mode === "hang") return new Promise<undefined>(() => undefined)
+              if (replyPosts.mode === "refuse") throw new Error("Dispatch gave no answer")
             }
             replies.push({ target, result })
             posts.push(["reply", result])
@@ -1656,6 +1664,58 @@ for (const drop of ["hook", undefined] as const) {
       expect(inbox.notices()).toHaveLength(1)
       const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
       expect(saved.receipt_states).toContainEqual([KEY, "confirmed"])
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+// A give-up's error reply that Dispatch does not answer past the reply route's retries is owed in
+// the session's turn file, and the frame goes back to the stream, since nobody was told. The next
+// recovery pass, in this process or at the next start, posts it where Dispatch answers the attempt
+// accepted and unsettled, with no reason, so Dispatch fails the attempt with its words, and records
+// the attempt settled, so a later pass posts nothing more. A written receipt Dispatch holds by then
+// settles the attempt instead, and nothing is posted.
+for (const then of [
+  "a later pass posts it once",
+  "the next start posts it once",
+  "a written receipt cancels it",
+] as const) {
+  test(`a give-up's error reply Dispatch does not answer is owed in the turn file, and ${then}`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), undefined)
+    inbox.dropEach("hook")
+    const replyPosts = new ReplyPosts()
+    let session = await pane(directory, undefined, { replyPosts })
+    try {
+      expect(await session.deliver(1)).toBe("nak")
+      expect(await session.deliver(2)).toBe("nak")
+      replyPosts.mode = "refuse"
+      expect(await session.deliver(3)).toBe("nak")
+      expect(replyPosts.held).toBe(1)
+      expect(session.replies).toEqual([])
+      replyPosts.mode = "pass"
+      if (then === "the next start posts it once") {
+        const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+        expect(saved.given_up).toEqual([[KEY, "hook"]])
+        await session.close()
+        resetUserTurnAcceptsForTests()
+        session = await pane(directory, undefined, { replyPosts })
+      }
+      if (then === "a written receipt cancels it") writtenAtDispatch.add(directory)
+      await session.router().recover()
+      await session.router().recover()
+      const replies = session.posts.filter(([kind]) => kind === "reply")
+      if (then === "a written receipt cancels it") expect(replies).toEqual([])
+      else {
+        expect(replies).toEqual([
+          ["reply", { error: GIVEN_UP_REPLIES.hook, followUp: expect.any(Boolean) }],
+        ])
+      }
+      const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+      expect(saved.given_up).toBeUndefined()
+      expect(saved.receipt_states).toContainEqual([KEY, "confirmed"])
+      expect(inbox.takes()).toBe(0)
     } finally {
       await session.close()
     }

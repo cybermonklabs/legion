@@ -100,7 +100,7 @@ import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { NativeRowSync, RowSyncFailure, RowSyncFailures } from "./claude-transcript"
 import { ATTEMPT_MAX, inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
-import type { InboxHold } from "./legion-inbox"
+import type { InboxDrop, InboxHold } from "./legion-inbox"
 import { replayStateFile } from "./replay-state"
 import { roleStateFile } from "./session-identity"
 import {
@@ -167,6 +167,9 @@ interface Withdrawal {
  * release's among them, holds no such wait, and a reader of an earlier release writes none.
  * `late_writes` names the watched Sends answered `transcript_unread`; a reader of an earlier
  * release ignores it and writes none, so after a rollback those Sends keep their cannot-tell reply.
+ * `given_up` names the reservations whose give-up error reply is owed (`oweGivenUpReply`); a
+ * reader of an earlier release ignores it and writes none, so after a rollback those Sends wait
+ * as they did before.
  * `row_uuids` names the row id the bridge handed an attempt's line over again under; a reader of an
  * earlier release ignores it and writes none, so after a rollback a restart no longer finds such a
  * row, and only a row recorded in `rows` keeps its tag.
@@ -197,6 +200,9 @@ export const UserTurnStateSchema = z.object({
   /** The row id the Legion bridge handed each attempt's line over again under
    *  (`UserTurnState.saveRowUuid`), as `[attempt key, row id]`. */
   row_uuids: z.array(z.tuple([z.string(), z.string()])).optional(),
+  /** Reservations whose give-up error reply is owed, with the lasting drop it names
+   *  (`UserTurnState.oweGivenUpReply`), as `[attempt key, drop]`. */
+  given_up: z.array(z.tuple([z.string(), z.string()])).optional(),
   /** Reserved attempts whose transcript row a failed fsync may have dropped (`NativeRowSync`). */
   sync_failed: z.array(z.string()).optional(),
   /** Transcript files whose fsync failed (`RowSyncFailure`). */
@@ -539,6 +545,14 @@ export interface UserTurnState {
   lateRowRead(uuid: string): boolean
   /** Saves `watches` as those, behind the state's other writes. */
   saveLateWrites(watches: readonly LateWrite[]): Promise<void>
+  /** Records that the give-up error reply of the reservation `key` names, which names the lasting
+   *  drop `drop`, is owed: its post failed past the reply route's retries. In memory at once, then
+   *  on disk (`given_up`); a write that fails rejects, and the next write saves it. */
+  oweGivenUpReply(key: string, drop: InboxDrop): Promise<void>
+  /** The lasting drop the owed give-up error reply of the attempt `key` names
+   *  (`oweGivenUpReply`), while its reservation is reserved and not counted written; undefined
+   *  once any answer settles it, a written receipt, a reply or that error reply. */
+  givenUpReply(key: string): InboxDrop | undefined
   /** The row id the Legion bridge handed the line of the attempt `key` names over again under
    *  (`saveRowUuid`), or undefined. */
   rowUuid(key: string): string | undefined
@@ -758,6 +772,13 @@ export function userTurnState(
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let inboxHolds: readonly InboxHold[] = restored.inbox_holds ?? []
   let lateWrites: readonly LateWrite[] = restored.late_writes ?? []
+  const givenUp = new Map<string, InboxDrop>(
+    (restored.given_up ?? []).flatMap(([key, drop]): [string, InboxDrop][] =>
+      drop === "hook" || drop === "prompt_check" ? [[key, drop]] : [],
+    ),
+  )
+  const owesGivenUp = (key: string): boolean =>
+    givenUp.has(key) && receipts.get(key) === "reserved" && !recoverNative.has(key)
   /** The reservations whose receipt waits for the Legion bridge's take (`takePending`), with
    *  entries whose reservation has since settled, which `awaitsTake` and the file leave out. */
   const takePending = new Set(restored.take_pending ?? [])
@@ -839,6 +860,7 @@ export function userTurnState(
         : [[key, withdrawal.recordedAt]],
     )
     const unknownWrites = [...stopUnknown].filter((key) => receipts.get(key) === "reserved")
+    const givenUpOwed = [...givenUp].filter(([key]) => owesGivenUp(key))
     const syncFailedKeys = [...syncFailed].filter((key) => receipts.get(key) === "reserved")
     const awaitingTake = [...takePending].filter(awaitsTake)
     const afterWrite = [...withdrawals]
@@ -869,6 +891,7 @@ export function userTurnState(
       ...(awaitingTake.length === 0 ? {} : { take_pending: awaitingTake }),
       ...(lateWrites.length === 0 ? {} : { late_writes: [...lateWrites] }),
       ...(rowUuids.size === 0 ? {} : { row_uuids: [...rowUuids] }),
+      ...(givenUpOwed.length === 0 ? {} : { given_up: givenUpOwed }),
       ...(syncFailedKeys.length === 0 ? {} : { sync_failed: syncFailedKeys }),
       ...(rowSyncFailures.size === 0 ? {} : { row_sync_failures: [...rowSyncFailures.values()] }),
       // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
@@ -1393,6 +1416,11 @@ export function userTurnState(
       lateWrites = watches
       return write()
     },
+    oweGivenUpReply(key, drop) {
+      givenUp.set(key, drop)
+      return write()
+    },
+    givenUpReply: (key) => (owesGivenUp(key) ? givenUp.get(key) : undefined),
     rowUuid: (key) => rowUuids.get(key),
     rowUuidAttempt: (row) => rowUuidAttempts.get(row),
     saveRowUuid(key, row) {

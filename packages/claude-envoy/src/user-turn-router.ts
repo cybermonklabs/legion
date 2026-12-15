@@ -635,7 +635,9 @@ export interface UserTurnRouter {
    *  Code's lasting drop `drop` of it, and records that Dispatch holds the attempt's outcome. It posts
    *  nothing where this session holds no unsettled reservation of the attempt, or holds its write,
    *  a write it cannot tell, a Stop's withdrawal or the Send itself. Answers whether Dispatch holds
-   *  the reply; a post that fails is a warning. A host whose Sends never reach a bridge has none. */
+   *  the reply. A post that fails is a warning, and the reply is saved owed
+   *  (`UserTurnState.oweGivenUpReply`), which each recovery pass posts until an answer settles
+   *  the attempt. A host whose Sends never reach a bridge has none. */
   answerGivenUp?(delivery: DispatchDelivery, drop: InboxDrop): Promise<boolean>
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
@@ -1951,6 +1953,35 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     })
   }
 
+  /** Posts the owed give-up error reply of each reservation whose post failed past the reply
+   *  route's retries (`UserTurnState.givenUpReply`), as the cannot-tell reply is posted
+   *  (`recoverUnknownWrites`): one error reply, then its record, only where Dispatch answers the
+   *  attempt accepted and unsettled, so a written receipt or a reply Dispatch holds settles the
+   *  reservation instead and nothing is posted. A reply that fails again stays owed for the next
+   *  pass and the next start. */
+  const recoverGivenUpReplies = async (actorId: string): Promise<void> => {
+    const owed = (): readonly string[] =>
+      reconciled.receiptAttempts().filter((key) => state.givenUpReply(key) !== undefined)
+    if (owed().length === 0) return
+    await recoverReservations({
+      actorId,
+      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      state: { ...reconciled, receiptAttempts: owed },
+      recovery: {
+        kind: "handoff",
+        handoff: async ({ delivery }) => {
+          const drop = state.givenUpReply(handledAttemptKey(delivery.id, delivery.attempt))
+          if (drop !== undefined)
+            await errorReplyRecorded(delivery, GIVEN_UP_REPLIES[drop], recordReply)
+        },
+      },
+      withdrawals,
+      commandRunning: (key) => state.command(key) === "started",
+      warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
+      queued: (step) => logQueuedRecovery(options.log, step),
+    })
+  }
+
   /** The reads of Dispatch's thread under way for an answer `taken` of a bridge without the guard
    *  (`messageTagWrite`), by attempt key, which overlapping calls for one attempt share. */
   const messageTagWrites = new Map<string, Promise<void>>()
@@ -2292,8 +2323,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           if (options.sessionId() !== actorId) return
           await recoverCommandReplies(options, undefined, actorId)
           await recoverUnknownWrites(actorId)
+          await recoverGivenUpReplies(actorId)
           if (options.sessionId() !== actorId) return
-          const asked = reconciled.receiptAttempts().filter(passRecovers)
+          const asked = reconciled
+            .receiptAttempts()
+            .filter((key) => state.givenUpReply(key) === undefined && passRecovers(key))
           await recoverNativeOnly(actorId, () =>
             reconciled.receiptAttempts().filter((key) => asked.includes(key)),
           )
@@ -2347,7 +2381,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           return true
         } catch (error) {
           warn(replyWarning(delivery.id, error))
-          return error instanceof ReplyNotRecordedError
+          if (error instanceof ReplyNotRecordedError) return true
+          // Each recovery pass posts it again while Dispatch holds the attempt unsettled.
+          await state.oweGivenUpReply(key, drop).catch((saveError: unknown) => {
+            warn(
+              `could not save the owed give-up reply of attempt ${key}: ${messageFor(saveError)}`,
+            )
+          })
+          return false
         }
       })
     },
