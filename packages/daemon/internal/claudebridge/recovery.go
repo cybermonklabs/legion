@@ -933,7 +933,8 @@ func (b *bridge) heldAttempt(message string) (delivery, cardHold) {
 // behind undecided input, which leaves the attempt as it is (refuseHeld), since an unanswered card
 // would hold back every later delivery of that client; and otherwise no answer until the attempt
 // is decided, at most its bound, which answers the card with it (settleWaiting). A card of a Send a
-// stop withdrew is answered withdrawn again. A card of a Send of which the loaded snapshot of the
+// stop withdrew is answered withdrawn again, and one a stop meant to withdraw before any read of
+// the transcript had succeeded is decided by such a read (answeredTargetedCard). A card of a Send of which the loaded snapshot of the
 // transcript holds a row of any attempt (ranAsAttempt) is answered taken: the Send reached Claude
 // Code, whatever attempt of it the journal still holds after its rewrites. A card is sent only once
 // a snapshot is loaded (sendable), and the send asks again (sendNext). Any other card is answered
@@ -955,6 +956,9 @@ func (b *bridge) answeredAsCard(d delivery) bool {
 			b.refusedLine(delivery{id: d.id, uuid: d.uuid, message: message}, false)
 			d.refuse("withdrawn", reason)
 			return true
+		}
+		if s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]; s != nil && s.stopIntent() {
+			return b.answeredTargetedCard(d, message, s)
 		}
 		if b.ranAsAttempt(message) {
 			b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, of which the native transcript holds a row: it is answered taken, and never handed to Claude Code", d.id, message)
@@ -989,6 +993,49 @@ func (b *bridge) answeredAsCard(d delivery) bool {
 	case cardTaken:
 		line.respond(nil)
 	}
+	return true
+}
+
+// answeredTargetedCard answers d, claude-envoy 7.3.0's card of message, which a stop meant to
+// withdraw (s.stopTarget) while no read of the transcript had succeeded: Claude Code may have run
+// that Send before a restart. Until a read succeeds d is not answered, and waits in the queue as any
+// frame does for that read (sendable). A read that finds a row of the Send (ranAsAttempt) or of the
+// card answers it taken: withdrawn, it would tell the person to send again what already ran. One
+// that finds none withdraws it with the stop's words, once that withdrawal is durable, and posts
+// the withdrawal to Dispatch, which no stop's answer told.
+func (b *bridge) answeredTargetedCard(d delivery, message string, s *attemptState) bool {
+	if b.native == nil {
+		return false
+	}
+	if _, written := b.native[d.uuid]; written || b.ranAsAttempt(message) {
+		b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, which a stop meant to withdraw and of which the native transcript holds a row: it is answered taken", d.id, message)
+		taken := func(w delivery) {
+			b.retireHeld(w)
+			w.respond(nil)
+		}
+		taken(d)
+		b.settleWaiting(d.uuid, taken)
+		return true
+	}
+	reason := s.stopTarget.Reason
+	b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, which a stop meant to withdraw and of which the native transcript holds no row: it is withdrawn once that withdrawal is durable", d.id, message)
+	withdrawal := JournalRecord{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, Message: message, Reason: reason}
+	b.record(&journalOp{records: []JournalRecord{withdrawal},
+		durable: func() {
+			if b.withdrawnSends == nil {
+				b.withdrawnSends = make(map[string]string)
+			}
+			b.withdrawnSends[message] = reason
+			withdrawn := func(w delivery) {
+				b.retireHeld(w)
+				b.refusedLine(delivery{id: w.id, uuid: w.uuid, message: message}, false)
+				w.refuse("withdrawn", reason)
+			}
+			withdrawn(d)
+			b.settleWaiting(d.uuid, withdrawn)
+			b.replyWithdrawals([]JournalRecord{withdrawal})
+		},
+		unwritable: keepTrying})
 	return true
 }
 
