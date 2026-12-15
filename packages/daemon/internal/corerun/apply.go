@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -124,6 +125,40 @@ func (r *Runner[S, E, F]) Subjects(ctx context.Context) ([]string, error) {
 		subjects = slices.DeleteFunc(subjects, func(subject string) bool { return !filter.IsIssueSubject(subject) })
 	}
 	return subjects, nil
+}
+
+// NextDue is how long from runner time until the earliest kept deadline, or, for a composed core
+// that is a PointSource, the earliest obligation point, of a subject the runner holds (Owning) is
+// due, and whether there is one. One already due answers zero or less. The daemon arms its timer
+// for it, so Sweep delivers each at its due time (internal/daemon's workflowRuntime.wakeAtCorePoints).
+func (r *Runner[S, E, F]) NextDue(ctx context.Context) (time.Duration, bool, error) {
+	now := r.now()
+	query := `select subject, due from core_effects where core = $1 and due <> 0`
+	if _, ok := r.core.(PointSource[E]); ok && r.composed != nil {
+		query += ` union all select issue, due from core_obligation_points where core = $1`
+	}
+	due, err := store.ReadOnly(ctx, r.pool, "read the next due time", func(ctx context.Context, tx pgx.Tx) ([]deadlineDue, error) {
+		rows, err := tx.Query(ctx, query+` order by 2`, r.core.Name())
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowToStructByPos[deadlineDue])
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("read the next due time of %s: %w", r.core.Name(), err)
+	}
+	for _, d := range due {
+		if r.owned(d.Subject) {
+			return time.Duration(d.Due-now) * time.Millisecond, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
+// deadlineDue is a kept deadline's or a point's subject and due time (NextDue).
+type deadlineDue struct {
+	Subject string
+	Due     core.Time
 }
 
 type deadline struct {
@@ -263,6 +298,9 @@ func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (
 }
 
 func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held) (Result[F], error) {
+	if r.applied != nil {
+		store.OnCommit(ctx, r.applied)
+	}
 	name := r.core.Name()
 	var at core.Time
 	var stored []byte

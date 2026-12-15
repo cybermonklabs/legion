@@ -130,6 +130,8 @@ type Runner[S, E, F any] struct {
 	clock    Clock
 	// owns is the subjects the runner holds (Owning); nil holds every subject.
 	owns func(subject string) bool
+	// applied is called after each apply of the runner commits (OnApplied); nil calls nothing.
+	applied func()
 }
 
 // New is a runner of step through c on pool, reading time from clock.Real.
@@ -161,4 +163,14 @@ func (r *Runner[S, E, F]) Owning(owns func(subject string) bool) *Runner[S, E, F
 // owned says whether r holds subject (Owning).
 func (r *Runner[S, E, F]) owned(subject string) bool {
 	return r.owns == nil || r.owns(subject)
+}
+
+// OnApplied is r calling applied after each of its applies commits, the delivery of a deadline or
+// of a point included, since an apply can keep a deadline or schedule a point earlier than any
+// before it: the daemon re-arms its timer at the next due time then (NextDue, internal/daemon's
+// workflowRuntime.wakeAtCorePoints). applied runs once the transaction has committed, so what it
+// reads includes the apply, and it must not block.
+func (r *Runner[S, E, F]) OnApplied(applied func()) *Runner[S, E, F] {
+	r.applied = applied
+	return r
 }

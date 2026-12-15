@@ -248,6 +248,10 @@ type workflowRuntime struct {
 	// entrySweep is tickEntrySweep's period, zero being entrySweepInterval; a test shortens it
 	// so it waits out its own period rather than the daemon's minute.
 	entrySweep time.Duration
+	// coreRearm asks the core's timer to read the next due time again (rearmCore,
+	// wakeAtCorePoints); openWorkflow makes it, and nil, in a runtime a test builds by hand, is no
+	// timer.
+	coreRearm chan struct{}
 	// lingerWake carries the deadline each admission pass that judges the block reports (admit's
 	// block rule, Admission.Apply), the next moment that block can change with no write, to the
 	// daemon's one timer for it (wakeAtLingerDeadlines); openWorkflow registers it with the
@@ -1000,6 +1004,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.IssueLocks = w.issueLocks
 	w.engine = workflow.New(w.records, engineCfg, log)
 	adapter := workflowcore.New(w.records, w.engine)
+	w.coreRearm = make(chan struct{}, 1)
 	w.runner = w.coreRunner(adapter)
 	w.engine.UseCoreEvents(workflowcore.NewEvents(w.pool, w.runner, adapter))
 	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
@@ -3323,7 +3328,7 @@ func (w *workflowRuntime) restartCore(ctx context.Context, key string) error {
 // daemon's clock, the engine's, and owning the issues of this daemon's project alone
 // (ownsCoreSubject): the issues its boot restarts and every sweep delivers.
 func (w *workflowRuntime) coreRunner(adapter workflowcore.Core) *corerun.Runner[coredaemon.WorkflowDeliveryState, coredaemon.WorkflowDeliveryEvent, coredaemon.WorkflowDeliveryEffect] {
-	return workflowcore.Runner(w.pool, adapter).WithClock(w.engine).Owning(w.ownsCoreSubject)
+	return workflowcore.Runner(w.pool, adapter).WithClock(w.engine).Owning(w.ownsCoreSubject).OnApplied(w.rearmCore)
 }
 
 // ownsCoreSubject says whether subject, a subject of the workflow core's runner, is an issue of this
@@ -3336,13 +3341,80 @@ func (w *workflowRuntime) ownsCoreSubject(subject string) bool {
 
 // sweepCore delivers what is due of this project's issues in the workflow core's runner
 // (corerun.Runner.Sweep, coreRunner): its kept deadlines and the work, controller and outage points
-// of its obligations, which fire nowhere else. The boot sweeps after its restart (booted), and the
-// entry sweep's tick sweeps every period after (tickEntrySweep). A sweep that fails is logged, and
+// of its obligations, which fire nowhere else. The boot sweeps after its restart (booted), the
+// entry sweep's tick sweeps every period after (tickEntrySweep), and the core's timer sweeps at each
+// due time between (wakeAtCorePoints), which each sweep re-arms. A sweep that fails is logged, and
 // holds up neither the boot nor the tick: what it did not deliver stays kept, and the next sweep
 // delivers it.
 func (w *workflowRuntime) sweepCore(ctx context.Context) {
 	if _, err := w.runner.Sweep(ctx); err != nil && ctx.Err() == nil {
 		w.log.Warn("sweep the workflow core's due deadlines and obligation points failed", "error", err)
+	}
+	w.rearmCore()
+}
+
+// rearmCore asks the core's timer to read the next due time again (wakeAtCorePoints): after each
+// apply of the core's runner commits (coreRunner's OnApplied) and after each sweep. It never
+// blocks, and in a runtime with no timer it does nothing.
+func (w *workflowRuntime) rearmCore() {
+	select {
+	case w.coreRearm <- struct{}{}:
+	default:
+	}
+}
+
+// coreTimerRetry is the least wait the core's timer takes after a timer's sweep that delivered
+// nothing, by failing or finding nothing due: the runner's allowance (coredaemon.DefaultLimits'
+// Runner, r). A point due and not deliverable is retried at that pace, not in a loop.
+const coreTimerRetry = 10 * time.Second
+
+// coreTimerRunner is what wakeAtCorePoints asks of the workflow core's runner. A test substitutes
+// one whose next due time it sets.
+type coreTimerRunner interface {
+	NextDue(ctx context.Context) (time.Duration, bool, error)
+	Sweep(ctx context.Context) (int, error)
+}
+
+// wakeAtCorePoints holds the daemon's one timer for the workflow core until ctx ends, armed for the
+// earliest kept deadline or obligation point of this project's issues (corerun.Runner.NextDue), so
+// each is delivered at its due time and not up to a tick late: the composed step's deadline_met
+// assumes a point is delivered within the runner's allowance r, ten seconds, and the outage point
+// falls r before the deadline. It reads the next due time again at each re-arm (rearmCore): after
+// each apply commits, which can keep an earlier one, and after each sweep, the boot's included. At
+// the due time it sweeps. The entry sweep's tick still sweeps every period, as the fallback.
+func (w *workflowRuntime) wakeAtCorePoints(ctx context.Context) {
+	w.wakeAtCorePointsOf(ctx, w.runner)
+}
+
+func (w *workflowRuntime) wakeAtCorePointsOf(ctx context.Context, runner coreTimerRunner) {
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+	var floor time.Duration
+	for {
+		timer.Stop()
+		if next, ok, err := runner.NextDue(ctx); err != nil {
+			if ctx.Err() == nil {
+				w.log.Warn("read the workflow core's next due time failed; the entry sweep's tick sweeps it", "error", err)
+			}
+		} else if ok {
+			timer.Reset(max(next, floor))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.coreRearm:
+			floor = 0
+		case <-timer.C:
+			delivered, err := runner.Sweep(ctx)
+			if err != nil && ctx.Err() == nil {
+				w.log.Warn("sweep the workflow core's due deadlines and obligation points failed", "error", err)
+			}
+			floor = 0
+			if err != nil || delivered == 0 {
+				floor = coreTimerRetry
+			}
+		}
 	}
 }
 
@@ -3642,6 +3714,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.tickEntrySweep(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.wakeAtCorePoints(store.ForConcurrentWorker(running))
 		return nil
 	})
 	if w.rates != nil {

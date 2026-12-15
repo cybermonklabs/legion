@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,5 +127,46 @@ func TestAnOwningRunnerSweepsAndAnswersOnlyItsOwnSubjects(t *testing.T) {
 	}
 	if n := count(t, pool, `select count(*) from core_effects where kind = 'timer'`) + count(t, pool, `select count(*) from core_obligation_points`); n != 0 {
 		t.Fatalf("timers and points left after both sweeps = %d, want none", n)
+	}
+}
+
+// An apply that keeps a deadline earlier than the runner's next due time moves NextDue to it, and
+// OnApplied is called once each apply commits, so the daemon's timer is re-armed for it. A point
+// already due answers a due time not after now. The control, in the same run: an earlier deadline of
+// a subject the runner does not own leaves NextDue where it was.
+func TestNextDueMovesToAnEarlierDeadlineAnApplyKeeps(t *testing.T) {
+	t.Parallel()
+	pool := tallyPool(t)
+	c := clocktest.New(epoch)
+	adapter := pointTally{}
+	var applied atomic.Int32
+	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](pool, adapter, adapter).WithClock(c).
+		Owning(func(subject string) bool { return subject != "other" }).OnApplied(func() { applied.Add(1) })
+	next := func() (time.Duration, bool) {
+		t.Helper()
+		d, ok, err := runner.NextDue(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d, ok
+	}
+	if d, ok := next(); ok {
+		t.Fatalf("NextDue with nothing kept = %s, want none", d)
+	}
+	apply(t, runner, "s", "later", tallyEvent{Kind: "add", N: 1, Timer: ms(epoch.Add(time.Hour))})
+	if d, ok := next(); !ok || d != time.Hour || applied.Load() != 1 {
+		t.Fatalf("after keeping a deadline an hour out, NextDue = %s, %v with %d applies told; want 1h, true, 1", d, ok, applied.Load())
+	}
+	apply(t, runner, "other", "sooner", tallyEvent{Kind: "add", N: 1, Timer: ms(epoch.Add(time.Minute))})
+	if d, _ := next(); d != time.Hour {
+		t.Fatalf("after another subject's earlier deadline, NextDue = %s, want the hour of its own", d)
+	}
+	apply(t, runner, "s", "sooner", tallyEvent{Kind: "add", N: 1, Timer: ms(epoch.Add(10 * time.Second))})
+	if d, ok := next(); !ok || d != 10*time.Second || applied.Load() != 3 {
+		t.Fatalf("after keeping a deadline ten seconds out, NextDue = %s, %v with %d applies told; want 10s, true, 3", d, ok, applied.Load())
+	}
+	seedPoint(t, pool, "s", 1)
+	if d, ok := next(); !ok || d > 0 {
+		t.Fatalf("with a point due now, NextDue = %s, %v; want at most zero, true", d, ok)
 	}
 }
