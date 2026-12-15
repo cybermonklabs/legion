@@ -149,10 +149,14 @@ The shard unit expands the six lane suites into their group test targets. The
 planner sorts those labels and gives the six legs contiguous runs of equal count
 (`tools/bazelci/cmd/bazel-shards/plan.go`, `share`), then keeps the groups a
 change reaches. Each group's label starts with the leg that
-`packages/dispatch/browser-legs.bzl` places it on, longest measured full-lane cold time first onto the least loaded leg with room, so the sorted
-split puts it there and a pull request that reaches every group has legs of
-about equal length. The workflow starts only the legs that hold a selected
-group. A direct call uses all six suites, which hold the same legs.
+`packages/dispatch/browser-legs.bzl` places it on, so the sorted split puts it
+there. It places the groups by their measured cold seconds in both lanes: the
+longest pull-request leg first, since a pull request waits on its legs, and
+then the longest full leg. With every group reached, the pull-request legs are
+then within about 150 s of each other; `stub_layout`'s three shards, one after
+another, and the three shortest groups beside them are the longest. The
+workflow starts only the legs that hold a selected group. A direct call uses
+all six suites, which hold the same legs.
 
 The embedder job's unit is its one target, a unit of each of the two jobs whose lanes run it, and each job's own step files (`//.github/ci/jobs:<job>_steps`, which a change to one of its actions or scripts reaches, running the job whole).
 They stand in this unit and not in the first, the shard legs: those run in the CI container, and the embedder job on the runner whose python3 the target's check (bazel/sh/job-steps.sh) runs with.

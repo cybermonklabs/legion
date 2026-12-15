@@ -476,13 +476,46 @@ _BROWSER_GROUP_MODULES = {
 # the pull-request lane use the same labels and so the same legs.
 _SHARDS = 6
 
-# Seconds of each group's test in the full lane, cold: run 49453977908, the BEP's test times;
-# stub_layout is the sum of its three shards, which run one after another like every group
-# (cpu:4 on 4-CPU runners). Balancing these also balances the pull-request lane, where each
-# group's time is mostly its start (run 49460531350): modelled longest leg 1,097 s full and
-# 316 s pull-request, against 1,701 s and 473 s with the legs in name order. Re-measure when a
+# Seconds of each group's test, cold, as the BEP reports them; stub_layout is the sum of its
+# three shards, which run one after another like every group (cpu:4 on 4-CPU runners).
+# Pull-request lane: run 49483814443, where every group ran. Full lane: run 49453977908.
+# browser_legs places the groups for the pull-request lane first, since a pull request waits on
+# its legs: modelled longest leg 319 s pull-request and 1,065 s full, against the 366 s and
+# 1,097 s that run 49483814443 had with placement by the full lane alone. stub_layout (245 s)
+# and the three shortest groups on a leg of four are the pull-request floor. Re-measure when a
 # group's specs change much.
-_GROUP_SECONDS = {
+_GROUP_SECONDS_PULL_REQUEST = {
+    "long_0": 26,
+    "long_1": 40,
+    "long_2": 26,
+    "real_0": 29,
+    "real_112": 32,
+    "real_128": 40,
+    "real_144": 35,
+    "real_16": 46,
+    "real_160": 26,
+    "real_176": 40,
+    "real_192": 73,
+    "real_208": 46,
+    "real_224": 36,
+    "real_240": 31,
+    "real_256": 38,
+    "real_272": 29,
+    "real_288": 25,
+    "real_304": 35,
+    "real_32": 48,
+    "real_320": 22,
+    "real_48": 42,
+    "real_64": 41,
+    "real_80": 30,
+    "real_96": 38,
+    "stub_0": 198,
+    "stub_16": 50,
+    "stub_32": 115,
+    "stub_layout": 245,
+}
+
+_GROUP_SECONDS_FULL = {
     "long_0": 192,
     "long_1": 440,
     "long_2": 310,
@@ -514,7 +547,8 @@ _GROUP_SECONDS = {
 }
 
 _BROWSER_LEG = browser_legs(
-    _GROUP_SECONDS,
+    _GROUP_SECONDS_PULL_REQUEST,
+    _GROUP_SECONDS_FULL,
     [group["id"] for group in _BROWSER_GROUPS],
     _SHARDS,
 )
