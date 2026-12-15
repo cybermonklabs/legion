@@ -10,6 +10,7 @@ import (
 )
 
 func TestGitHubBudgetSweepDropsOnlyExpiredHours(t *testing.T) {
+	t.Parallel()
 	m, _, grant, _ := twoNameGrant(t, "read the service")
 	now := time.Now().UTC().Truncate(time.Hour)
 	if ok, err := m.ReserveGitHubBudget(t.Context(), grant, now, 3); err != nil || !ok {
