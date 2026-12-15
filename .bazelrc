@@ -127,6 +127,11 @@ build:rbe --jobs=200
 # (toplevel): their steps run what they built.
 test:rbe --remote_download_minimal
 build:rbe --remote_download_regex=.*/testlogs/.*
+# Each command's build events go to BuildBuddy too, through the same credential helper, so it
+# records the invocation with its cache statistics (the bytes it read and wrote), which its API
+# answers for the invocation id the build-event file names, and the link it prints.
+build:rbe --bes_backend=grpcs://remote.buildbuddy.io
+build:rbe --bes_results_url=https://app.buildbuddy.io/invocation/
 build:rbe-x86_64 --config=rbe
 build:rbe-x86_64 --extra_execution_platforms=//bazel/rbe:linux_x86_64
 build:rbe-aarch64 --config=rbe
