@@ -11925,7 +11925,9 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	}
 	leftCalls, rightCalls := maps.Clone(left.Calls), maps.Clone(right.Calls)
 	rightProbes := maps.Clone(right.Probes)
-	if cfg.Effects.InterestReads != "" {
+	// The rule takes reads out of the listener log B observed; a log B never observed stays absent
+	// rather than appearing as an observed empty log on one side.
+	if _, observed := rightCalls["listener"]; observed && cfg.Effects.InterestReads != "" {
 		kept, taken := identifierInterestReads(right, cfg.Effects.InterestReads, res)
 		rightCalls["listener"] = kept
 		if _, ok := rightProbes["listener_requests"]; ok {
@@ -12983,24 +12985,24 @@ func TestIdentifierRefusalBuildBindingsRejectOtherSources(t *testing.T) {
 				Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win,
 			}
 		}
-		check := func(wResponse, bResponse any) (bool, int) {
+		check := func(wResponse, bResponse any) (identifierComparisonResult, int) {
 			w, b := answer(wBody, lWin, nil), answer(bBody, rWin, nil)
 			w.Status, b.Status = http.StatusCreated, http.StatusCreated
 			w.RequestEffects, b.RequestEffects = stored(lWin, wResponse), stored(rWin, bResponse)
 			rules := identifierRefusalBuildWToBRules(identifierWToBCase{Method: http.MethodPost, Path: "/api/v1/me/agent-tokens", Keyed: true, W: w, B: b, BEffects: b.RequestEffects})
-			return equal(w, b, identifierRefusalBuildWToBConfig(w, b, identifierRefusalBuildWToB{Rules: rules})), len(rules.TableCompat)
+			return compareIdentifierAnswersUnrecorded(w, b, identifierRefusalBuildWToBConfig(w, b, identifierRefusalBuildWToB{Rules: rules})), len(rules.TableCompat)
 		}
-		if ok, clauses := check(nil, nil); !ok || clauses != 0 {
-			t.Fatalf("an answer neither side stored must take no WB-1 storage clause and compare equal: equal=%v clauses=%d", ok, clauses)
+		if res, clauses := check(nil, nil); !res.Equal || clauses != 0 {
+			t.Fatalf("an answer neither side stored must take no WB-1 storage clause and compare equal: clauses=%d differences=%v", clauses, res.Differences)
 		}
-		if ok, _ := check(nil, identifierEffectPayload([]byte(bBody))); ok {
+		if res, _ := check(nil, identifierEffectPayload([]byte(bBody))); res.Equal {
 			t.Fatal("W storing no answer while B stores one must fail")
 		}
-		if ok, _ := check(identifierEffectPayload([]byte(wBody)), nil); ok {
+		if res, _ := check(identifierEffectPayload([]byte(wBody)), nil); res.Equal {
 			t.Fatal("B storing no answer while W stores one must fail")
 		}
-		if ok, clauses := check(identifierEffectPayload([]byte(wBody)), identifierEffectPayload([]byte(bBody))); !ok || clauses != 1 {
-			t.Fatalf("answers both sides stored, B's with write_recipients appended, must meet WB-1's storage clause: equal=%v clauses=%d", ok, clauses)
+		if res, clauses := check(identifierEffectPayload([]byte(wBody)), identifierEffectPayload([]byte(bBody))); !res.Equal || clauses != 1 {
+			t.Fatalf("answers both sides stored, B's with write_recipients appended, must meet WB-1's storage clause: clauses=%d differences=%v", clauses, res.Differences)
 		}
 	})
 
