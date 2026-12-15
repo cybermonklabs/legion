@@ -22,7 +22,8 @@ Returning the route means re-proving `BindInv`, `BindingsHeld`, `StopOnly` and t
 
 The Go route now admits more of the recipient's stream than its copy does, so that an earlier turn's end cannot carry a notice a later turn showed (`TestWorkflowStopNoticeIsNotCarriedByAnEarlierTurnsEnd`): the `turn_started` and `connected` of a launch one of its notices was sent to, which move delivery's `Seen` past every earlier frame of that launch, and the `turn_ended` of a turn whose start it admitted (`allowsDelivery`, `sentTo` and `inTurn` in `route_workflow_delivery.go`; `TestWorkflowDeliveryRejectsUnrelatedEvents`, `TestWorkflowStopRouteEndsTheTurnsItLetStart`).
 Before the route returns, its copy and its proofs must follow this change: `allowsWorkflowDelivery` in `WorkflowDelivery.lean`, and `Cores/Daemon/WorkflowDelivery*.lean`, whose invariant and `StopOnly` assume the old admitted set, with their cites of `route_workflow_delivery.go` lines.
-The Go comparison (`workflow_delivery_lean_test.go`) sends none of these three events, so it agrees with the copy today without checking them; its sequence must add them when the copy follows.
+The Go comparison (`workflow_delivery_lean_test.go`) sends none of these three events, so it agrees with the copy today without checking them.
+Before the route returns, its sequences must send `turn_started`, `connected` and `turn_ended` of launches the route admits and of launches it refuses, with coverage rules that fail when a sequence leaves one unreached, as `wfRules` does for the workflow route (`workflow_lean_test.go:515-533`, checked at `:729-733`).
 
 ## Files
 
