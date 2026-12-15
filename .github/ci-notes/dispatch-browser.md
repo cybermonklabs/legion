@@ -1501,7 +1501,7 @@ The target lists each selection with `--list` before it executes that selection.
 Where the target runs.
 In ci.yaml it is a `test-x86_64` test the graph selects, with the tags of //packages/dispatch:e2e_multiprocess: `x86_64`, `exclusive`, `leg-prepare:dispatch-host`, `no-sandbox` and `requires-network`.
 It carries neither `slow` nor `merge-group-placement`, so a pull request whose change reaches it runs it, and so do the merge-group and full routes: its runs are under the 600 s above which `targets` requires `slow` ([its budget](#verified-github-budget) reads them).
-Its data are :e2e_data and //packages/envoy:dispatch_e2e_verified_github_binaries, which Bazel builds from the listener, fixturebuckets and cmd/dispatch's go_test target (its test files, iap_fixture_entry_test.go among them, and every package they import).
+Its data are :e2e_data and //packages/envoy:dispatch_e2e_verified_github_binaries, which Bazel builds from the listener, fixturebuckets and cmd/dispatch's Go test binary, //packages/envoy/cmd/dispatch:dispatch_test_inner, which `dispatch_test`'s deadline wraps (its test files, iap_fixture_entry_test.go among them, and every package they import).
 Only this target names those binaries, so a change to cmd/listener, internal/testnats/cmd/fixturebuckets or cmd/dispatch's tests reaches it and none of the shard, alone, multiprocess, embedder or visual targets.
 In this file's nightly run the verified-github job runs it by name, and the merge job's verdict reads that job's result ([Verdict](#verdict)).
 Its traces upload on a failure as the two-process job's do ([why](#multiprocess-traces)).
@@ -1878,7 +1878,7 @@ thing and stay: a step's condition is about the steps before it, not about the r
 ## Merge dependencies
 
 The merge job waits for the shard and alone blob reports and the multiprocess, verified GitHub,
-embedder and visual jobs. Its verdict reads the shard, alone, multiprocess, visual and verified
+two-process witness, embedder and visual jobs. Its verdict reads the shard, alone, multiprocess, visual and verified
 GitHub results.
 
 ## Merge runner
