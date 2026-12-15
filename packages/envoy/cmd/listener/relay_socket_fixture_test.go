@@ -730,6 +730,8 @@ type heldWrites struct {
 	gate chan struct{}
 	// waiting counts the writes waiting at the gate.
 	waiting atomic.Int32
+	// dataOnly leaves control frames alone, so a ping cannot reach the gate before the data write.
+	dataOnly bool
 }
 
 // listen is newRelaySocketRig's: every connection the server accepts writes through the gate.
@@ -816,7 +818,7 @@ func (c *heldConn) setWriteDeadline(at time.Time) {
 }
 
 func (c *heldConn) Write(p []byte) (int, error) {
-	if gate := c.held.current(); gate != nil {
+	if gate := c.held.current(); gate != nil && (!c.held.dataOnly || len(p) > 0 && p[0]&0x0f == websocket.TextMessage) {
 		reached := time.Now()
 		c.held.waiting.Add(1)
 		<-gate

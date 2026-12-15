@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -413,13 +414,11 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 	rig.open(t, "ses_edge_one_token")
 }
 
-// A socket whose client reads nothing, with a data frame's write blocked on it, is closed within
-// relaySocketCloseGrace of the close's start: after a revoke, its connection is dropped within one
-// check and the grace of the broker's answer changing, and the listener's stop returns within the
-// grace. A write blocked on such a client holds the connection for up to relaySocketWriteWait, so
-// neither the close nor the watch's ping may wait for it. Control: end taking the data writers'
-// lock, or the watch writing its ping in line; the socket stays open until the blocked write's 10 s
-// run out, and the row fails naming how long it took.
+// A socket with a data write held inside the connection, as by a client that reads nothing,
+// closes within relaySocketCloseGrace of the close's start. The gate holds the data writer until
+// the connection is dropped, so neither kernel buffer sizes nor the data write's deadline decide
+// whether the precondition was reached. Control: end taking the data writer's lock, or the watch
+// writing its ping in line; the connection stays open while the write is held.
 func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 	// Not parallel: it requires the listener's stop to return within 2 s (relaySocketCloseGrace +
 	// 1 s) and the socket to drop within 2.2 s of a revoke.
@@ -441,24 +440,30 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// Limits that hold every frame, so no slow consumer closes the socket first.
-			rig := newRelaySocketRig(t, withPendingLimits(1<<16, 1<<30))
+			held := &heldWrites{dataOnly: true}
+			rig := newRelaySocketRig(t, withPendingLimits(1<<16, 1<<30), withHeldWrites(held))
 			const session = "ses_edge_reads_nothing"
 			token := "access-token-of-a-client-that-reads-nothing"
 			rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
-			// The client sends its sub and reads nothing from here on, and far more than the
-			// connection's buffers hold is published: the socket's write blocks, and the rest wait
-			// in its queue.
-			_, socket := rig.dialStalled(t, session, token)
-			flood(t, rig.owner.url, session, 60)
-			awaitBlockedWrite(t, socket)
+			conn, _ := rig.dialStalled(t, session, token)
+			held.hold(t)
+			flood(t, rig.owner.url, session, 1)
+			held.waitHeld(t, "the socket's data write to wait at the gate")
 
 			started := time.Now()
 			row.close(t, rig, token)
-			if !testwait.Holds(row.within, 10*time.Millisecond, func() bool { return rig.holds(session) == 0 }) {
-				t.Fatalf("the socket was still open %s after %s, want it dropped within %s", time.Since(started).Round(time.Millisecond), row.name, row.within)
+			if err := conn.SetReadDeadline(started.Add(row.within)); err != nil {
+				t.Fatalf("set the close deadline: %v", err)
 			}
-			t.Logf("the socket was dropped %s after %s", time.Since(started).Round(time.Millisecond), row.name)
+			if _, _, err := conn.ReadMessage(); err == nil {
+				t.Fatal("the client received a data frame while its write was held")
+			} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+				t.Fatalf("the connection was still open %s after %s, want it dropped within %s", time.Since(started).Round(time.Millisecond), row.name, row.within)
+			}
+			held.release()
+			if !testwait.Holds(row.within, 10*time.Millisecond, func() bool { return rig.holds(session) == 0 }) {
+				t.Fatalf("the socket remained held after its connection closed and the writer was released")
+			}
 		})
 	}
 }
