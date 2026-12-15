@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -110,9 +111,32 @@ var inboxListedAsks = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)
 		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
 
+// inboxAskSeenBy is the test that the viewer viewerParam binds (access.VisibilityArgument) may read
+// the ask aliased a, over its issue i and its own document ar: an ask is its owner's
+// (access.OwnedRowClause), its issue's project, else its document's, and for an ask on an agent's
+// conversation file, which no project owns, that file's session's conversation.
+func inboxAskSeenBy(viewerParam string) string {
+	return access.OwnedRowClause("coalesce(i.project_key, ar.project_key)", "ar.session_id", viewerParam)
+}
+
+// issuePrioritySeenBy is refs.IssuePriorityResolved and refs.IssuePrioritySource for the viewer
+// viewerParam binds: a priority that comes from an issue of a project the viewer does not see is
+// none to it, so a row neither names that issue nor is ordered by its priority.
+func issuePrioritySeenBy(viewerParam string) (resolved, source string) {
+	seen := `(` + refs.IssuePrioritySource + ` is null or ` +
+		access.IssueProjectClause(refs.IssuePrioritySource, viewerParam) + `)`
+	return `(case when ` + seen + ` then ` + refs.IssuePriorityResolved + ` end)`,
+		`(case when ` + seen + ` then ` + refs.IssuePrioritySource + ` end)`
+}
+
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
+		return
+	}
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
@@ -154,7 +178,9 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// filter's person nor nobody, so it is in no ?assignee= answer.
 	//
 	// The caller's login is bound only where the snooze join that reads it is added, and the join
-	// names it by the place it is appended at, so no other argument moves it.
+	// names it by the place it is appended at, so no other argument moves it. A caller that does
+	// not see every row binds its viewer after it, and both the asks the read lists and the
+	// issues its walk climbs from are held to it (inboxAskSeenBy).
 	_, atCut := asof.CutFrom(r.Context())
 	args := []any{project, assigneeMode, assigneeLogin}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
@@ -163,24 +189,33 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
 	}
+	listed, priorities, priority := inboxListedAsks, refs.IssuePriorityColumns, refs.IssuePriorityResolved
+	if held {
+		args = append(args, access.VisibilityArgument(viewer))
+		seen := `$` + strconv.Itoa(len(args))
+		listed += `
+		  and ` + inboxAskSeenBy(seen)
+		resolved, source := issuePrioritySeenBy(seen)
+		priorities, priority = resolved+`, `+source, resolved
+	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		with recursive subjects as (
 			select distinct i.key
 			from asks a
 			join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxListedAsks+`
+			where `+listed+`
 		), `+refs.IssuePriorityTerms+`
 		select `+askReadColumns+`,
-		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
+		       i.key, i.title, i.assignee, i.priority, `+priorities+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
 		`+askReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
-		where `+inboxListedAsks+`
+		where `+listed+`
 		  and ($2 = ''
 		       or ($2 = 'unassigned' and `+askedOfPersonExpression+` is null)
 		       or ($2 = 'login' and `+askedOfPersonExpression+` = $3))
-		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
+		order by `+priority+` asc nulls last, waiting_on desc,
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
 	`, args...)
 	if err != nil {

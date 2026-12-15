@@ -7,7 +7,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -40,6 +42,13 @@ const (
 	agentArtifactsSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1
 		order by created_at desc, id desc limit $2`
 )
+
+// agentArtifactsHeldSQL is agentArtifactsSQL for a viewer that does not see every row, bound at
+// $3: it lists only the files that viewer may read (access.DocumentClause), so the limit counts
+// none it may not.
+var agentArtifactsHeldSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1
+		and ` + access.DocumentClause("artifacts", "$3") + `
+		order by created_at desc, id desc limit $2`
 
 // agentArtifactsListMax is the most files and images GET /api/v1/agents/{session_id}/artifacts
 // answers: the newest ones, each with its versions. The list is what a reference picker opens
@@ -95,13 +104,43 @@ func (target artifactTarget) ownsEvents() bool {
 
 // loadAgentArtifact reads the artifact the request's session_id and slug name. A conversation
 // holds no document, so its artifacts are read by slug alone, with no filename falling back to a
-// document as an issue's or a project's reference does (loadArtifactByDocumentReference).
+// document as an issue's or a project's reference does (loadArtifactByDocumentReference). A file
+// a viewer that does not see every row may not read (access.DocumentClause, as it stands now) is
+// answered as a slug nobody holds.
 func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
 	session, err := requestSessionID(r)
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	return s.loadArtifactByRefKey(ctx, q, agentOwnerKey(session)+"/"+r.PathValue("slug"))
+	artifact, err := s.loadArtifactByRefKey(ctx, q, agentOwnerKey(session)+"/"+r.PathValue("slug"))
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	if held {
+		readable, err := artifactReadableNow(ctx, q, viewer, artifact.ID)
+		if err != nil {
+			return model.Artifact{}, err
+		}
+		if !readable {
+			return model.Artifact{}, errorf(apicode.ArtifactNotFound, "artifact not found")
+		}
+	}
+	return artifact, nil
+}
+
+// artifactReadableNow reports whether viewer may read the artifact id (access.DocumentClause) as
+// it stands now, whatever cut ctx reads at; false for an id no artifact has.
+func artifactReadableNow(ctx context.Context, q queryer, viewer model.Viewer, id string) (bool, error) {
+	var readable bool
+	if err := q.QueryRow(asof.WithoutCut(ctx), `select exists (select 1 from artifacts a where a.id = $1::uuid and `+
+		access.DocumentClause("a", "$2")+`)`, id, access.VisibilityArgument(viewer)).Scan(&readable); err != nil {
+		return false, fmt.Errorf("read whether the caller may read artifact %s: %w", id, err)
+	}
+	return readable, nil
 }
 
 // POST /api/v1/agents/{session_id}/artifacts
@@ -145,6 +184,15 @@ func (s *server) listAgentArtifacts(w http.ResponseWriter, r *http.Request) {
 	session, err := requestSessionID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if held {
+		s.writeArtifactList(w, r, agentArtifactsHeldSQL, session, agentArtifactsListMax, access.VisibilityArgument(viewer))
 		return
 	}
 	s.writeArtifactList(w, r, agentArtifactsSQL, session, agentArtifactsListMax)

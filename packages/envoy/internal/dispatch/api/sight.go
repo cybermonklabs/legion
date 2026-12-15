@@ -235,7 +235,7 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 			named = append(named, finding.Issue)
 		}
 	}
-	hidden, err := hiddenIssueKeys(ctx, q, named)
+	hidden, err := unseenIssueKeys(ctx, q, named)
 	if err != nil {
 		return nil, nil, specFormList{}, err
 	}
@@ -278,9 +278,9 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 	}), list, nil
 }
 
-// hiddenIssueKeys is each of keys ctx's viewer may not read (issueKeyHiddenSQL, read through
+// unseenIssueKeys is each of keys ctx's viewer may not read (issueKeyHiddenSQL, read through
 // seenIssueKeys), as a set; empty for a viewer that sees every row.
-func hiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[string]bool, error) {
+func unseenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[string]bool, error) {
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	seen, err := seenIssueKeys(ctx, q, keys)

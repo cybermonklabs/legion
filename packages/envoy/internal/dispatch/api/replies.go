@@ -8,12 +8,14 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -347,24 +349,115 @@ func dismissedAbove(markColumn, idColumn string, first int) string {
 }
 
 // myRepliesDismissedForwardQuery is the Reply half's page of the Dismissed view read forward from
-// an after, below before where it is given.
-func myRepliesDismissedForwardQuery(before *myRepliesCursor) string {
+// an after, below before where it is given, with seen (myRepliesSeenQueries) among its tests.
+func myRepliesDismissedForwardQuery(before *myRepliesCursor, seen string) string {
 	query, next := myRepliesPage+myRepliesDismissed, 5
 	if before != nil {
 		query, next = query+myRepliesDismissedCursor, 7
 	}
-	return query + dismissedAbove("u.dismissed_at", "u.thread_id", next) + myRepliesDismissedForwardCut +
+	return query + dismissedAbove("u.dismissed_at", "u.thread_id", next) + seen + myRepliesDismissedForwardCut +
 		myRepliesPageRows + myRepliesPageRest
 }
 
 // myAgentDismissedForwardQuery is the Agent half's page of the Dismissed view read forward from an
-// after, below before where it is given.
-func myAgentDismissedForwardQuery(before *myRepliesCursor) string {
+// after, below before where it is given, with seen (myAgentSeenPageQuery) among its tests.
+func myAgentDismissedForwardQuery(before *myRepliesCursor, seen string) string {
 	query, next := myAgentDismissedRootsHead, 5
 	if before != nil {
 		query, next = query+myAgentDismissedCursor, 7
 	}
-	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + myAgentDismissedForwardCut + myAgentRowsSelect
+	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + seen + myAgentDismissedForwardCut + myAgentRowsSelect
+}
+
+// myRepliesSeenBy holds a Reply read's rows to the viewer bound at param (access.ProjectClause): a
+// Reply row is a thread of the project user_threads.project_key names, which no route moves
+// (project_scope.go), whatever kind of thread it is.
+func myRepliesSeenBy(param int) string {
+	return `
+	  and ` + access.ProjectClause("u.project_key", "$"+strconv.Itoa(param))
+}
+
+// myAgentRootSeenBy is the test that the viewer viewerParam binds may read the one-off message root
+// names and the thread under it: a message by its conversation's parties (access.MessageClause),
+// which holds the session it was sent to to the content rule too, since that session's replies can
+// hold whatever it read.
+func myAgentRootSeenBy(root, viewerParam string) string {
+	return `exists (select 1 from messages seen_root where seen_root.id = ` + root + ` and ` +
+		access.MessageClause("seen_root", viewerParam) + `)`
+}
+
+// myRepliesSeenQueries is myRepliesQueries, or the forward read of the Dismissed view where
+// forward, with each Reply row held to the viewer in the step that cuts the page
+// (myRepliesSeenBy): bound after the count's own three parameters, and at pageParam on the page.
+func myRepliesSeenQueries(state string, from *myRepliesCursor, forward bool, pageParam int) (count, page string) {
+	seen := myRepliesSeenBy(pageParam)
+	switch {
+	case forward:
+		return "", myRepliesDismissedForwardQuery(from, seen)
+	case state == myRepliesStateDismissed:
+		filter := myRepliesDismissed
+		if from != nil {
+			filter += myRepliesDismissedCursor
+		}
+		return "", myRepliesPage + filter + seen + myRepliesDismissedCut + myRepliesPageRows + myRepliesPageRest
+	}
+	filter := myRepliesUnread
+	if state == myRepliesStateInbox {
+		filter = myRepliesInbox
+	}
+	return myRepliesCount + filter + myRepliesSeenBy(4) + myRepliesCountRest,
+		myRepliesPage + filter + seen + myRepliesPageCut + myRepliesPageRows + myRepliesPageRest
+}
+
+// myAgentSeenPageQuery is myAgentPageQuery, or the forward read of the Dismissed view where
+// forward, with each root held to the viewer bound at param (myAgentRootSeenBy) before the page is
+// cut: in the step that cuts the Dismissed view's marks, and ahead of the order and the limit of
+// the Inbox's own two states, whose total then counts the roots it keeps.
+func myAgentSeenPageQuery(state string, from *myRepliesCursor, forward, counted bool, param int) string {
+	viewerParam := "$" + strconv.Itoa(param)
+	if state == myRepliesStateDismissed {
+		seen := `
+		  and ` + myAgentRootSeenBy("d.message_id", viewerParam)
+		if forward {
+			return myAgentDismissedForwardQuery(from, seen)
+		}
+		head := myAgentDismissedRootsHead
+		if from != nil {
+			head += myAgentDismissedCursor
+		}
+		return head + seen + myAgentDismissedPageCut + myAgentRowsSelect
+	}
+	roots, rows := myAgentUnreadRoots, myAgentRowsSelect
+	if state == myRepliesStateInbox {
+		roots = myAgentInboxRoots
+	}
+	if counted {
+		rows = myAgentCountedRowsSelect
+	}
+	return roots + rows + `
+	where ` + myAgentRootSeenBy("r.root_id", viewerParam) + myAgentRowsOrder
+}
+
+// myRepliesHidePriorities leaves out of each row of rows a priority its issue takes from an issue
+// of a project viewer does not see, and that issue's key, as issuePrioritySeenBy does in a
+// statement.
+func myRepliesHidePriorities(ctx context.Context, q queryer, viewer model.Viewer, rows []displaymodel.MyReplyRow) error {
+	var from []string
+	for index := range rows {
+		if key := rows[index].PriorityFrom; key != nil {
+			from = append(from, *key)
+		}
+	}
+	hidden, err := hiddenIssueKeys(ctx, q, viewer, from)
+	if err != nil {
+		return err
+	}
+	for index := range rows {
+		if key := rows[index].PriorityFrom; key != nil && hidden[*key] {
+			rows[index].PriorityFrom, rows[index].ResolvedPriority = nil, nil
+		}
+	}
+	return nil
 }
 
 // myDismissedReachesQuery answers whether the caller has dismissed a thread at or above one
@@ -727,12 +820,26 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// that read took. Its total is the page it answers (contracts' MyRepliesResponse), which GET
 	// /api/v2/me/threads answers as null (listMyThreadsV2).
 	counted := limit != nil && state != myRepliesStateDismissed
+	// A caller whose viewer, as the sight gate carried it on ctx, does not see every row has each
+	// half held to that viewer, bound after the statement's own parameters, before any page is cut
+	// or row counted.
+	viewer, _ := viewerFrom(ctx)
+	held := viewerHidesRows(ctx)
+	var visibility []byte
+	if held {
+		visibility = access.VisibilityArgument(viewer)
+	}
 	if wantReply {
 		countQuery, pageQuery := myRepliesQueries(state, from)
 		if forward {
-			pageQuery = myRepliesDismissedForwardQuery(from)
+			pageQuery = myRepliesDismissedForwardQuery(from, "")
 		}
 		countArgs := []any{login, read.issue, read.artifact}
+		pageArgs := withAfter(myRepliesPageArgs(countArgs, reach, from), after)
+		if held {
+			countQuery, pageQuery = myRepliesSeenQueries(state, from, forward, len(pageArgs)+1)
+			countArgs, pageArgs = append(countArgs, visibility), append(pageArgs, visibility)
+		}
 		if counted {
 			var total int
 			if err := tx.QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
@@ -740,7 +847,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			}
 			response.Total += total
 		}
-		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, withAfter(myRepliesPageArgs(countArgs, reach, from), after))
+		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, pageArgs)
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
 		}
@@ -752,10 +859,14 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		args := unreadDirectRepliesArgs(caller.ID, nil)
 		pageQuery := myAgentPageQuery(state, from, counted)
 		if forward {
-			pageQuery = myAgentDismissedForwardQuery(from)
+			pageQuery = myAgentDismissedForwardQuery(from, "")
 		}
-		agentRows, total, err := s.readMyAgentRows(ctx, tx,
-			pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after), counted)
+		pageArgs := withAfter(myRepliesPageArgs(args, reach, from), after)
+		if held {
+			pageQuery = myAgentSeenPageQuery(state, from, forward, counted, len(pageArgs)+1)
+			pageArgs = append(pageArgs, visibility)
+		}
+		agentRows, total, err := s.readMyAgentRows(ctx, tx, pageQuery, pageArgs, counted)
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
 		}
@@ -823,6 +934,11 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			if session := row.Session; session != nil {
 				session.Name = delivery.SessionTitle(titles, session.ID)
 			}
+		}
+	}
+	if held {
+		if err := myRepliesHidePriorities(ctx, tx, viewer, rows); err != nil {
+			return displaymodel.MyRepliesResponse{}, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1131,7 +1247,8 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 // caller's own RFC3339 text, already checked, and answers, where it moved, the event that
 // announces it, for its caller to append: the work of PUT /api/v1/me/threads/{id}/read and of a
 // thread mark's write under /api/v2. A thread the caller has no row for writes nothing, and
-// neither does a mark already at or past readThrough.
+// neither does a mark already at or past readThrough, nor a thread of a project the viewer ctx
+// carries does not see (ctxHidesProject), which is answered as a thread the caller has no row for.
 //
 // The two lock orders differ. PUT /api/v1/me/threads/{id}/read takes the thread's owner here and
 // then, only once the mark moves, its project. Under /api/v2 the write of every mark has taken the
@@ -1157,6 +1274,9 @@ func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 	}
 	if err != nil {
 		return nil, err
+	}
+	if ctxHidesProject(ctx, project) {
+		return nil, nil
 	}
 	// A closed issue is not refused: reading a thread on a closed issue is reading it. The lock
 	// is the one every reader and writer of the thread's rows takes (store.OwnerOf), and it is

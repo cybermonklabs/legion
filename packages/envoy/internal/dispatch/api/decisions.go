@@ -578,10 +578,14 @@ func headingKeep(ctx context.Context, q queryer, artifactID, blockID string) (*m
 }
 
 // getDocumentRead is GET /api/v1/me/documents/{id}/read: the caller's last read version of the
-// document, null when they have read none. It is per-person state, as GET /api/v1/me/state is.
+// document, null when they have read none. It is per-person state, as GET /api/v1/me/state is. A
+// document the caller does not see is answered as one nobody holds (requireDocumentReadSeen).
 func (s *server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
+		return
+	}
+	if !s.requireDocumentReadSeen(w, r) {
 		return
 	}
 	document, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
@@ -612,7 +616,8 @@ type documentReadInput struct {
 // document through that version. It is the caller's own view state, written as PUT
 // /api/v1/me/issues/{key}/state is, and announces nothing. The version is 0 or more and fits
 // user_document_reads.version, an integer column (fitsIntegerColumn); anything else is refused
-// 400 INVALID_STATE before the write.
+// 400 INVALID_STATE before the write. A document the caller does not see is answered as one
+// nobody holds, and written nothing (requireDocumentReadSeen).
 func (s *server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -627,6 +632,9 @@ func (s *server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidState, fmt.Sprintf("version must be a whole number from 0 to %d", maxIntegerColumn))
 		return
 	}
+	if !s.requireDocumentReadSeen(w, r) {
+		return
+	}
 	document, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -638,6 +646,31 @@ func (s *server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, read)
+}
+
+// requireDocumentReadSeen answers whether the caller sees the document the path's {id} names, one
+// nobody holds passing to the route's own read, and where it does not writes the 404 of a document
+// nobody holds before the document is read, so a deleted document it does not see is no 410.
+func (s *server) requireDocumentReadSeen(w http.ResponseWriter, r *http.Request) bool {
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if sees == nil {
+		return true
+	}
+	id := r.PathValue("id")
+	hidden, err := markTargetHidden(r.Context(), s.deps.Store.Pool, *sees, "document", id)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if hidden {
+		s.writeHandlerError(w, r, markTargetMissing("document", id))
+		return false
+	}
+	return true
 }
 
 // writeDocumentRead records, through q, that login has read the document artifactID names through

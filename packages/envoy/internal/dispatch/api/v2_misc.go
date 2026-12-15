@@ -143,6 +143,10 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if items, err = s.heldSessionAnswers(r, items); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if query.To != nil {
 		items = slices.DeleteFunc(items, func(item model.SessionAnswer) bool { return !item.At.Before(*query.To) })
 	}
@@ -179,7 +183,16 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[blockLinksV2Query](r)
-	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var sees *model.Viewer
+	if held {
+		sees = &viewer
+	}
+	documents, err := s.blockLinkDocuments(r.Context(), caller, sees, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

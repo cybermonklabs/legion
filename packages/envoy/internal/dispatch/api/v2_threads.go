@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -335,10 +336,16 @@ func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id str
 }
 
 // requireMessageV2 answers whether the message id names exists, and where it does not writes 404
-// MESSAGE_NOT_FOUND (requireHeldV2).
+// MESSAGE_NOT_FOUND (requireHeldV2, messageMissingV2).
 func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	return s.requireHeldV2(w, r, id, "message", `select exists (select 1 from messages where id = $1)`,
-		errorf(apicode.MessageNotFound, "no message has the id %s", id))
+		messageMissingV2(id))
+}
+
+// messageMissingV2 is the 404 a /api/v2 route answers for an id no message has, and so for the
+// id of a message in a conversation its caller may not read (readableThreadAs).
+func messageMissingV2(id string) error {
+	return errorf(apicode.MessageNotFound, "no message has the id %s", id)
 }
 
 // requireBearerCaller answers whether the request carries a bearer credential, and where it does
@@ -931,6 +938,34 @@ func (s *server) createIssueMessageV2(w http.ResponseWriter, r *http.Request) {
 	s.postIssueMessage(w, r, actor, human, v2Body[createMessageInput](r))
 }
 
+// agentConversationCount and agentConversationPage are GET /api/v2/agents/{session_id}/messages's
+// total and page over agentConversationRootsCTE: $4 keeps only the conversations holding a reply
+// the caller has not read, and $5 and $6 are the page's limit and offset. Their Held forms are the
+// same for a viewer that does not see every row, bound after those: they keep only the roots that
+// viewer may read (access.MessageClause), so neither the total nor the page counts one it may not.
+var (
+	agentConversationCount = agentConversationRootsCTE + `
+		select count(*) from roots where not $4::boolean or unread
+	`
+	agentConversationCountHeld = agentConversationRootsCTE + `
+		select count(*) from roots where (not $4::boolean or unread) and ` + access.MessageClause("roots", "$5") + `
+	`
+	agentConversationPage = agentConversationRootsCTE + `
+		select ` + messageColumns + `, unread
+		from roots
+		where not $4::boolean or unread
+		order by moved desc, id desc
+		limit $5 offset $6
+	`
+	agentConversationPageHeld = agentConversationRootsCTE + `
+		select ` + messageColumns + `, unread
+		from roots
+		where (not $4::boolean or unread) and ` + access.MessageClause("roots", "$7") + `
+		order by moved desc, id desc
+		limit $5 offset $6
+	`
+)
+
 // listAgentMessagesV2 answers GET /api/v2/agents/{session_id}/messages: the session's
 // conversations GET /api/v1/agents/{session_id}/messages reads (agentConversationRootsCTE), every
 // one of them paged by limit and offset in its one activity order rather than /api/v1's window of
@@ -947,22 +982,28 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.MessageInput, "session id is required")
 		return
 	}
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	query := v2Query[agentMessagesV2Query](r)
 	args := append(unreadDirectRepliesArgs(actor.ID, &sessionID), query.Unread)
+	countStatement, countArgs := agentConversationCount, args
+	pageStatement, pageArgs := agentConversationPage, append(slices.Clip(args), query.Limit, query.Offset)
+	var sees *model.Viewer
+	if held {
+		visibility := access.VisibilityArgument(viewer)
+		countStatement, countArgs = agentConversationCountHeld, append(slices.Clip(args), visibility)
+		pageStatement, pageArgs = agentConversationPageHeld, append(pageArgs, visibility)
+		sees = &viewer
+	}
 	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), agentConversationRootsCTE+`
-		select count(*) from roots where not $4::boolean or unread
-	`, args...).Scan(&total); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), countStatement, countArgs...).Scan(&total); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("count the session's conversations: %w", err))
 		return
 	}
-	reads, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`
-		select `+messageColumns+`, unread
-		from roots
-		where not $4::boolean or unread
-		order by moved desc, id desc
-		limit $5 offset $6
-	`, append(args, query.Limit, query.Offset), wantsDisplayTrees(r))
+	reads, err := s.readAgentConversations(r.Context(), actor, sees, pageStatement, pageArgs, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -996,13 +1037,23 @@ func (s *server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.actingPerson(w, r); !ok {
 		return
 	}
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	query := v2Query[broadcastsV2Query](r).pageQuery
+	countStatement, args := `select count(*) from broadcasts`, []any(nil)
+	var sees *model.Viewer
+	if held {
+		countStatement, args, sees = broadcastCountHeld, []any{access.VisibilityArgument(viewer)}, &viewer
+	}
 	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from broadcasts`).Scan(&total); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), countStatement, args...).Scan(&total); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("count the broadcasts: %w", err))
 		return
 	}
-	summaries, err := s.broadcastSummaries(r.Context(), wantsDisplayTrees(r), query.Limit, query.Offset)
+	summaries, err := s.broadcastSummaries(r.Context(), sees, wantsDisplayTrees(r), query.Limit, query.Offset)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

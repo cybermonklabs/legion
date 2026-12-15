@@ -670,21 +670,32 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 // no statement of its own. Only a reader who may see the document is refused: the refusal names
 // it and says who deleted it and when, so a reader who may not see it is answered as for any
 // document hidden from them, deleted or not (questionMapTag), as an id no row holds is answered,
-// with no question. A document of a project caller does not read now (callerReads) is answered as
-// one no row holds too: read by its id, a map with no question and no validator, and read through a
-// source of another kind, the 404 of a source on no document. caller is the request's credential as
-// optionalActor resolves it, whose recorded actor the map is read for. It writes a refusal itself
-// and answers false.
-func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
-	answer, _, ok := s.readQuestionMapWithTag(w, r, caller, kind, id, human)
+// with no question. It is read for who and holds the document to no viewer of its own: its one
+// caller holds the source and the document its text belongs to its caller's viewer itself
+// (askSourceHidden, askSourceRowHidden), by the rule of a document's sight
+// (access.DocumentClause). It writes a refusal itself and answers false.
+func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
+	answer, _, ok := s.questionMapFor(w, r, who, nil, kind, id, human)
 	return answer, ok
 }
 
 // readQuestionMapWithTag is readQuestionMap with the state a 200's ETag seals (questionMapTag):
-// nil for a read by an id prefix and for a map that carries no tag.
+// nil for a read by an id prefix and for a map that carries no tag. Its route holds no row to its
+// caller's viewer (sightUntilPrivate), so it holds the document to caller, the request's
+// credential as optionalActor resolves it, whose recorded actor the map is read for: a document of
+// a project caller does not read now (callerReads) is answered as one no row holds, read by its id
+// a map with no question and no validator, and read through a source of another kind the 404 of a
+// source on no document.
 func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (referenceQuestions, *questionMapTagState, bool) {
+	return s.questionMapFor(w, r, caller.Recorded(), func(ctx context.Context, project string) (bool, error) {
+		return s.callerReads(ctx, caller, project)
+	}, kind, id, human)
+}
+
+// questionMapFor is the read of readQuestionMap and readQuestionMapWithTag for who, the document
+// held to reads, whether the caller reads its project, where reads is not nil.
+func (s *server) questionMapFor(w http.ResponseWriter, r *http.Request, who model.Actor, reads func(context.Context, string) (bool, error), kind, id string, human bool) (referenceQuestions, *questionMapTagState, bool) {
 	ctx := r.Context()
-	who := caller.Recorded()
 	isPrefix := mentions.IsIDPrefix(id)
 	if isPrefix {
 		// A prefix nothing carries is left as written, and the read below answers this route's
@@ -703,13 +714,13 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return referenceQuestions{}, nil, false
 	}
-	if mapMeta.ProjectKey != "" {
-		reads, err := s.callerReads(ctx, caller, mapMeta.ProjectKey)
+	if reads != nil && mapMeta.ProjectKey != "" {
+		readsProject, err := reads(ctx, mapMeta.ProjectKey)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return referenceQuestions{}, nil, false
 		}
-		if !reads {
+		if !readsProject {
 			mapMeta = refs.QuestionMapMeta{}
 			if kind != "artifact" {
 				scope.Document = ""

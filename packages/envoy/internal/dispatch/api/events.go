@@ -1,12 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -97,12 +100,23 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // It goes out under an ETag over the cut and its own bytes, and is kept under no key
 // (writePastListAnswer). It leaves out what the records at the cut do not give
 // (eventPageAtTheCut).
+//
+// The gate answers an issue its caller does not see as missing (sightPath), and every event of
+// the feed is the issue's own. A payload can still name a row of a project the caller does not
+// see, a blocker or a child say, and the page leaves each such name out (leaveOutHiddenNames).
+// So the answer differs by sight: its validator names the sight (eventFeedSight) as its kept entry
+// does (listAnswerKeyFor).
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
 	options, err := parseEventListOptions(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	viewer, holds, err := s.heldViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -117,7 +131,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.eventFeedETag(lastSeq, createdAt, options, trees)
+		etag := s.eventFeedETag(lastSeq, createdAt, options, trees, eventFeedSight(r, holds))
 		if answerNotModified(w, r, etag) {
 			return
 		}
@@ -135,6 +149,12 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	if err := eventPageAtTheCut(r.Context(), events); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if holds {
+		if err := s.leaveOutHiddenNames(r.Context(), viewer, events); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	// One pass over the page: the reader takes each payload's texts as the shaping registers
 	// them, reads their stored trees in one query and fills what the table did not hold.
@@ -170,7 +190,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 // reaches again too (commentListETag). It is the same fact, read the same way, that tells the
 // event relay an event log that was reset under its cursor from one that merely went quiet
 // (events.EventLogWasReset).
-func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, trees bool) string {
+//
+// sight is the caller's (eventFeedSight), written only where it is not empty, so the validator of
+// a caller that sees every row is the one it was before any row could hide.
+func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, trees bool, sight string) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
 		createdAt.UnixMicro(), lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
@@ -180,7 +203,22 @@ func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventLi
 	for _, kind := range options.excludeTypes {
 		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
 	}
+	if sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
+	}
 	return s.listETag(hash, trees)
+}
+
+// eventFeedSight is the sight an issue feed's validator names for the caller of r: empty where its
+// handler holds nothing (heldViewer), and otherwise the sight its kept entry is keyed by
+// (listAnswerSight). The names a payload leaves out depend on what the caller sees, so a
+// validator one sight was given never answers 304 to a caller of another, who may have lost a row
+// the answer it holds names.
+func eventFeedSight(r *http.Request, holds bool) string {
+	if !holds {
+		return ""
+	}
+	return listAnswerSight(r.Context())
 }
 
 // issueEventSequence is the newest event sequence of the issue key names and the created_at that
@@ -204,10 +242,12 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 	return lastSeq, createdAt, true, nil
 }
 
-// listEventLog pages the whole event log by id, whatever owns each event: an issue, a document,
-// a project or nothing. It answers the events after ?after= (default 0) in ascending id order,
-// at most ?limit= of them. Any authenticated caller may read it, as the events view on a page's
-// live socket carries every event to them.
+// listEventLog pages the event log by id, whatever owns each event: an issue, a document, a
+// project or nothing. It answers the events after ?after= (default 0) in ascending id order, at
+// most ?limit= of them. A caller that does not see every row (heldViewer) is answered the events
+// it sees (eventSeenClause), each with the names of the rows it does not see left out of its
+// payload (leaveOutHiddenNames). The clause is in the statement, so limit counts only the events
+// the caller sees.
 //
 // Ids are not commit order (events.Broker.Append), so a caller that pages by the id of the last
 // row it was answered would step over a lower id still open and never see it. The page is
@@ -234,6 +274,11 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	viewer, holds, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -247,7 +292,12 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		}
 		through = min(through, newest)
 	}
-	events, err := s.readEventsAfterID(r.Context(), who, after, through, limit)
+	var events []model.Event
+	if holds {
+		events, err = s.readSeenEventsAfterID(r.Context(), who, viewer, after, through, limit)
+	} else {
+		events, err = s.readEventsAfterID(r.Context(), who, after, through, limit)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -255,6 +305,12 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	if err := eventPageAtTheCut(r.Context(), events); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if holds {
+		if err := s.leaveOutHiddenNames(r.Context(), viewer, events); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	WriteJSON(w, http.StatusOK, events)
 }
@@ -375,6 +431,54 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 		where e.id > $1 and e.id <= $2
 		order by e.id asc limit $3
 	`, after, through, limit)
+}
+
+// eventSeenClause passes an event row of eventSelect (e, its issue i, its document ar) to the
+// viewer viewerParam binds, by what owns the event:
+//   - an issue's or a project's event, by that project (access.ProjectClause);
+//   - a document's or a conversation file's, by the document (access.DocumentClause), and one whose
+//     document no row holds, by nothing;
+//   - an event of no owner, by what it is about. A message's event (message.*) is read by its
+//     message: a receipt names the message under message_id, and every other one is the message,
+//     under id. A broadcast's copy is read by the broadcast (access.BroadcastClause), and every
+//     other message by access.MessageClause. A late index's publication is read by the document it
+//     publishes, and a person's mark on a session's conversation by access.OpenClause and by that
+//     session (access.SessionClause). Every other one, a priority's or a group's write, is read by
+//     access.OpenClause, so a restricted member reads none of them.
+func eventSeenClause(viewerParam string) string {
+	return `(case
+		when e.issue_key is not null or e.project_key is not null then ` +
+		access.ProjectClause("coalesce(e.project_key, i.project_key)", viewerParam) + `
+		when e.artifact_id is not null then ar.id is not null and ` + access.DocumentClause("ar", viewerParam) + `
+		when e.type like 'message.%' then exists (
+			select 1 from messages seen_message
+			where seen_message.id::text = coalesce(e.payload->>'message_id', e.payload->>'id')
+				and case when seen_message.broadcast_id is null then ` + access.MessageClause("seen_message", viewerParam) + `
+					else ` + access.BroadcastClause("seen_message.broadcast_id", viewerParam) + ` end)
+		when e.type = 'references.published' then exists (
+			select 1 from artifacts published
+			where published.id::text = e.payload->>'artifact_id' and ` + access.DocumentClause("published", viewerParam) + `)
+		when e.type = 'user_agent_state.updated' then ` + access.OpenClause(viewerParam) + ` and ` +
+		access.SessionClause("e.payload->>'session_id'", viewerParam) + `
+		else ` + access.OpenClause(viewerParam) + `
+	end)`
+}
+
+// eventLogSeenClause is eventSeenClause as both reads of the whole log bind it: the viewer is
+// their third parameter, after the two ids that bound the page.
+var eventLogSeenClause = eventSeenClause("$3")
+
+// seenEventsAfterIDStatement is readEventsAfterID's statement held to the viewer at $3, with the
+// limit at $4.
+var seenEventsAfterIDStatement = eventSelect + `
+		where e.id > $1 and e.id <= $2 and ` + eventLogSeenClause + `
+		order by e.id asc limit $4
+	`
+
+// readSeenEventsAfterID is readEventsAfterID for a caller that does not see every row: the page
+// holds only the events viewer sees, and limit counts only those.
+func (s *server) readSeenEventsAfterID(ctx context.Context, who model.Actor, viewer model.Viewer, after, through int64, limit int) ([]model.Event, error) {
+	return s.readEventRows(ctx, who, seenEventsAfterIDStatement, after, through, access.VisibilityArgument(viewer), limit)
 }
 
 // readEventsAfterIDOnLog is readEventsAfterID for a reader whose cursor after is the id of an event
@@ -973,6 +1077,239 @@ func (s *server) attachAskDocumentArtifacts(ctx context.Context, eventPayloads [
 		}
 	}
 	return nil
+}
+
+// namedRow is the kind of row an event's payload names besides the event's own owner, which
+// leaveOutHiddenNames reads: an issue by its key, and an ask or a document by its id.
+type namedRow int
+
+const (
+	namedIssueKey namedRow = iota
+	namedAskID
+	namedDocumentID
+)
+
+// rowNames is a set of names of each kind of row (namedRow).
+type rowNames [3]map[string]bool
+
+// eventIssueKeyFields are the payload fields whose value is one issue's key: an issue's parent and
+// the issue its resolved priority comes from (model.Issue), a child's key on its parent's child.*
+// events, the issues a pull request left and reached (issue.pull_request_attribution_changed), and
+// the issue a check result was recorded on and the one its check is on (result.*). A field of one
+// of these names in another payload holds no issue's key, and so names no issue that could hide.
+var eventIssueKeyFields = []string{"parent", "priority_from", "child_key", "from", "to", "issue", "check_issue"}
+
+// eventIssueKeyListFields are the payload fields whose value is a list of issues' keys: an issue's
+// blocked_by and needs, and its parent chain (ancestors).
+var eventIssueKeyListFields = []string{"blocked_by", "needs", "ancestors"}
+
+// eventNamingKeys are the keys of every payload field leaveOutNames reads, as both spellings of a
+// payload write a key (the database's and encoding/json's): its name in quotes and the colon. A
+// payload that holds none of them names no row a read could leave out, and is not decoded.
+var eventNamingKeys = func() [][]byte {
+	fields := slices.Concat(eventIssueKeyFields, eventIssueKeyListFields,
+		[]string{"forced", model.ReferencesChangedKey, "anchor", "scope_artifact_id"})
+	keys := make([][]byte, len(fields))
+	for index, field := range fields {
+		keys[index] = []byte(`"` + field + `":`)
+	}
+	return keys
+}()
+
+// hiddenNodesStatement is which of the asks ($1) and the documents ($2), each named by its id as
+// text, the viewer bound at $3 does not see: an ask by the issue or the document that owns it
+// (access.OwnedRowClause over the owner it joins, ItemOwnerClause's rule), and a document by its
+// project or its conversation (access.DocumentClause). An id no row holds is none of them. Each id
+// is matched as text, through asks_id_text and artifacts_id_text, so an id in a payload that is no
+// uuid fails nothing. Every table is named by its schema, so a read at a cut reads them as they
+// stand now, as hiddenIssueKeys does.
+var hiddenNodesStatement = `select 'ask', a.id::text from public.asks a
+		left join public.issues ask_issue on ask_issue.key = a.issue_key
+		left join public.artifacts ask_document on ask_document.id = a.artifact_id
+		where a.id::text = any($1::text[]) and not ` +
+	access.OwnedRowClause("coalesce(ask_issue.project_key, ask_document.project_key)", "ask_document.session_id", "$3") + `
+	union all
+	select 'document', d.id::text from public.artifacts d
+		where d.id::text = any($2::text[]) and not ` + access.DocumentClause("d", "$3")
+
+// leaveOutHiddenNames leaves out of the payload of each of events every name of a row viewer does
+// not see, for a handler that holds its rows to viewer (heldViewer). An event the caller sees can
+// name a row of a project it does not see: an issue's blocker, parent, child or ancestor, the
+// issue a check result or a pull request was recorded on, a node a write moved the references of
+// (model.ChangedReference), or the document an ask or a comment anchors. Each such name is left out
+// (leaveOutNames), and every other payload stays as the database returned it. Which rows hide is
+// read as it stands now, at a cut too (hiddenIssueKeys), and a name of no row hides nothing.
+func (s *server) leaveOutHiddenNames(ctx context.Context, viewer model.Viewer, events []model.Event) error {
+	payloads := make([]map[string]any, len(events))
+	named := rowNames{{}, {}, {}}
+	for index := range events {
+		raw, ok := events[index].Payload.(json.RawMessage)
+		if !ok {
+			return fmt.Errorf("decode %s payload: expected raw JSON", events[index].Type)
+		}
+		if !slices.ContainsFunc(eventNamingKeys, func(key []byte) bool { return bytes.Contains(raw, key) }) {
+			continue
+		}
+		// A number keeps the text it has, so a payload written again reads each one unchanged.
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&payloads[index]); err != nil {
+			// A payload that is no object names no row this reads.
+			payloads[index] = nil
+			continue
+		}
+		leaveOutNames(payloads[index], func(kind namedRow, name string) bool {
+			named[kind][name] = true
+			return false
+		})
+	}
+	hidden, err := s.hiddenRowNames(ctx, viewer, named)
+	if err != nil {
+		return err
+	}
+	if len(hidden[namedIssueKey]) == 0 && len(hidden[namedAskID]) == 0 && len(hidden[namedDocumentID]) == 0 {
+		return nil
+	}
+	for index, payload := range payloads {
+		if payload == nil || !leaveOutNames(payload, func(kind namedRow, name string) bool { return hidden[kind][name] }) {
+			continue
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("encode %s payload: %w", events[index].Type, err)
+		}
+		events[index].Payload = json.RawMessage(encoded)
+	}
+	return nil
+}
+
+// hiddenRowNames is each of named that names a row viewer does not see: an issue by its project
+// (hiddenIssueKeys), and an ask and a document in one statement (hiddenNodesStatement), which runs
+// only for a page that names one.
+func (s *server) hiddenRowNames(ctx context.Context, viewer model.Viewer, named rowNames) (rowNames, error) {
+	issues, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, viewer, slices.Collect(maps.Keys(named[namedIssueKey])))
+	if err != nil {
+		return rowNames{}, err
+	}
+	hidden := rowNames{issues, {}, {}}
+	if len(named[namedAskID]) == 0 && len(named[namedDocumentID]) == 0 {
+		return hidden, nil
+	}
+	rows, err := s.deps.Store.Pool.Query(asof.WithoutCut(ctx), hiddenNodesStatement, slices.Collect(maps.Keys(named[namedAskID])),
+		slices.Collect(maps.Keys(named[namedDocumentID])), access.VisibilityArgument(viewer))
+	if err != nil {
+		return rowNames{}, fmt.Errorf("read which named asks and documents the caller does not see: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, id string
+		if err := rows.Scan(&kind, &id); err != nil {
+			return rowNames{}, fmt.Errorf("read which named asks and documents the caller does not see: %w", err)
+		}
+		if kind == "ask" {
+			hidden[namedAskID][id] = true
+		} else {
+			hidden[namedDocumentID][id] = true
+		}
+	}
+	return hidden, rows.Err()
+}
+
+// leaveOutNames passes hides each name payload holds of a row besides its event's own owner, every
+// one of them, and leaves out each one hides answers true for. A field that holds one issue's key
+// (eventIssueKeyFields) reads null, and a check result whose issue hides reads no result_id either.
+// A list of keys (eventIssueKeyListFields, a forced create's past) and references_changed keep
+// every other entry. An anchor on a hidden document reads null, with no anchor_artifact, since its
+// quote is that document's text, and an ask's scope_artifact_id, absent from a payload of no
+// document, is left out. It reports whether it left out any.
+func leaveOutNames(payload map[string]any, hides func(kind namedRow, name string) bool) bool {
+	names := func(kind namedRow, value any) bool {
+		name, ok := value.(string)
+		return ok && hides(kind, name)
+	}
+	left, resultHidden := false, false
+	for _, field := range eventIssueKeyFields {
+		if names(namedIssueKey, payload[field]) {
+			payload[field], left = nil, true
+			resultHidden = resultHidden || field == "issue" || field == "check_issue"
+		}
+	}
+	if _, carried := payload["result_id"]; resultHidden && carried {
+		payload["result_id"] = nil
+	}
+	issueKey := func(value any) bool { return names(namedIssueKey, value) }
+	for _, field := range eventIssueKeyListFields {
+		if list, ok := payload[field].([]any); ok {
+			if kept, dropped := withoutHiddenValues(list, issueKey); dropped {
+				payload[field], left = kept, true
+			}
+		}
+	}
+	if forced, ok := payload["forced"].(map[string]any); ok {
+		if past, ok := forced["past"].([]any); ok {
+			if kept, dropped := withoutHiddenValues(past, issueKey); dropped {
+				forced["past"], left = kept, true
+			}
+		}
+	}
+	if references, ok := payload[model.ReferencesChangedKey].([]any); ok {
+		if kept, dropped := withoutHiddenValues(references, func(value any) bool { return changedReferenceHides(value, names) }); dropped {
+			payload[model.ReferencesChangedKey], left = kept, true
+		}
+	}
+	if anchor, ok := payload["anchor"].(map[string]any); ok && names(namedDocumentID, anchor["artifact_id"]) {
+		payload["anchor"], left = nil, true
+		delete(payload, "anchor_artifact")
+	}
+	if names(namedDocumentID, payload["scope_artifact_id"]) {
+		delete(payload, "scope_artifact_id")
+		left = true
+	}
+	return left
+}
+
+// changedReferenceHides reports whether the references_changed entry value names a row names
+// answers true for: the node it is, by its kind (an issue by its key, an ask or a document by its
+// id, a block by its document's artifact_id), or the issue or the document whose list holds an
+// ask's row.
+func changedReferenceHides(value any, names func(kind namedRow, value any) bool) bool {
+	entry, ok := value.(map[string]any)
+	if !ok {
+		return false
+	}
+	hides := false
+	switch entry["kind"] {
+	case "issue":
+		hides = names(namedIssueKey, entry["id"])
+	case "ask":
+		hides = names(namedAskID, entry["id"])
+	case "artifact":
+		hides = names(namedDocumentID, entry["id"])
+	}
+	// Each name is passed whatever the one before it answered, so a pass that reads the names of a
+	// page meets every one of them.
+	hides = names(namedIssueKey, entry["issue_key"]) || hides
+	return names(namedDocumentID, entry["artifact_id"]) || hides
+}
+
+// withoutHiddenValues is values with each value hidden answers true for left out, and whether any
+// was. It asks hidden of every value, and copies values only once one is left out.
+func withoutHiddenValues(values []any, hidden func(any) bool) ([]any, bool) {
+	var kept []any
+	for index, value := range values {
+		switch {
+		case hidden(value):
+			if kept == nil {
+				kept = append(make([]any, 0, len(values)), values[:index]...)
+			}
+		case kept != nil:
+			kept = append(kept, value)
+		}
+	}
+	if kept == nil {
+		return values, false
+	}
+	return kept, true
 }
 
 func parseNonNegativeInt(raw, field string) (int64, error) {

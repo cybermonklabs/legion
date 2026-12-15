@@ -18,11 +18,33 @@ type issueRefResolved struct {
 	Key string `json:"key"`
 }
 
+// resolveIssue answers GET /api/v1/issues/resolve: the one issue ref names, of those the caller
+// sees where it does not see every row, so a ref naming an issue it does not see answers as one
+// naming no issue.
 func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	key, err := s.resolveIssueRef(r.Context(), r.URL.Query().Get("ref"))
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	ref := r.URL.Query().Get("ref")
+	keys, err := s.issueRefKeys(r.Context(), ref)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if sees != nil {
+		hidden, err := hiddenIssueKeys(r.Context(), s.deps.Store.Pool, *sees, keys)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		keys = withoutHidden(keys, hidden)
+	}
+	key, err := issueRefKey(ref, keys)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -37,6 +59,12 @@ func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error
 	if err != nil {
 		return "", err
 	}
+	return issueRefKey(ref, keys)
+}
+
+// issueRefKey is the one key of keys, the issues ref names (issueRefKeys): none is pgx.ErrNoRows,
+// and more than one 400 AMBIGUOUS_ISSUE_REF naming them.
+func issueRefKey(ref string, keys []string) (string, error) {
 	switch len(keys) {
 	case 0:
 		return "", pgx.ErrNoRows
@@ -55,7 +83,7 @@ func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error
 // issueRefKeys is every issue an issue reference names, in key order: the issue a native key
 // names, and each issue that links the GitHub issue or pull request an owner/repo#n names. A
 // reference that names none answers none, and one that is neither is 400 INVALID_ISSUE_REF. GET
-// /api/v1/issues/resolve answers the one key it names (resolveIssueRef), and GET
+// /api/v1/issues/resolve answers the one key it names (issueRefKey), and GET
 // /api/v2/issues?ref= lists each of them.
 func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error) {
 	ref = strings.TrimSpace(ref)

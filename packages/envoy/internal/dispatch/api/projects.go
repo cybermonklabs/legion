@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -25,12 +26,23 @@ import (
 // catch-up tick that states it on the node; R3 holds the reads that show an answer to the node,
 // and a count shows none. It reads each project's rank revision through one joined read too
 // (store.ProjectRankRevisionJoin).
-const projectListQuery = `
-		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
-			p.created_at, ` + deliveryrank.SettingColumn + ` as rank_order, ` + store.ProjectRankRevisionColumn + ` as rank_revision
-		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + store.ProjectRankRevisionJoin + `
+const projectListQuery = projectListRows + `
 		order by p.key
 	`
+
+// projectListHeldQuery is projectListQuery for a caller that does not see every project, $1 its
+// viewer: the projects it sees (access.ProjectClause). The open-ask count of a project it sees
+// counts the asks of that project alone, so it needs no clause of its own.
+var projectListHeldQuery = projectListRows + `
+		where ` + access.ProjectClause("p.key", "$1") + `
+		order by p.key
+	`
+
+// projectListRows are the rows GET /api/v1/projects lists, unordered (projectListQuery).
+const projectListRows = `
+		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
+			p.created_at, ` + deliveryrank.SettingColumn + ` as rank_order, ` + store.ProjectRankRevisionColumn + ` as rank_revision
+		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + store.ProjectRankRevisionJoin
 
 // projectOpenAsksJoin joins each project row `p` to its open asks' count, open_asks.total, in one
 // grouped read: an ask belongs to the project of its issue, else of its document, as the inbox
@@ -74,7 +86,16 @@ func (s *server) listProjects(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), projectListQuery)
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	statement, arguments := projectListQuery, []any(nil)
+	if held {
+		statement, arguments = projectListHeldQuery, []any{access.VisibilityArgument(viewer)}
+	}
+	rows, err := s.deps.Store.Pool.Query(r.Context(), statement, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

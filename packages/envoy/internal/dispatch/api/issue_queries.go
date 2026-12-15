@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -55,12 +56,15 @@ var issueStatusOutsidePlace = len(model.IssueStatuses) + 1
 var issueStatusCase = issueStatusOrderSQL("i.status", false)
 
 // The texts of a listing at a cut (asof): the unpaged and the paged text written for a cut, which
-// read the priorities live at the cut and no component member (listingAtCut). A pinned listing at
-// a cut is refused (refuseListingFilterAtCut), so it has no such text, and /api/v2 answers no
-// listing at a cut (v2AsOf), so it has none either.
+// read the priorities live at the cut and no component member (listingAtCut), each beside its form
+// for a caller that does not see every row (issueListingQuery's held). A pinned listing at a cut is
+// refused (refuseListingFilterAtCut), so it has no such text, and /api/v2 answers no listing at a
+// cut (v2AsOf), so it has none either.
 var (
-	listIssuesQueryAtCut     = issueSummaryQuery(false, false, true, listingAtCut)
-	listIssuesPageQueryAtCut = issueSummaryQuery(false, true, true, listingAtCut)
+	listIssuesQueryAtCut         = issueSummaryQuery(false, false, true, listingAtCut)
+	listIssuesPageQueryAtCut     = issueSummaryQuery(false, true, true, listingAtCut)
+	listIssuesQueryAtCutHeld     = issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, true, false, false, true, listingAtCut)
+	listIssuesPageQueryAtCutHeld = issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, true, false, true, true, listingAtCut)
 )
 
 // listingShapes are the four texts of one source a listing of the present picks from (pick):
@@ -90,14 +94,17 @@ func (shapes listingShapes) pick(pinned, paged bool) string {
 
 // listingShapesV1 are the four texts of source that /api/v1's listing sends (issueSummaryQuery),
 // and listingShapesV2 the four of /api/v2's, over its filters (issueListFiltersV2): the same
-// joins, order and page cut, so the two versions answer the same rows for the same filters.
-func listingShapesV1(source issueListingSource) listingShapes {
-	return listingShapesOf(func(pinned, paged bool) string { return issueSummaryQuery(pinned, paged, true, source) })
+// joins, order and page cut, so the two versions answer the same rows for the same filters. held
+// writes them for a caller that does not see every row (issueListingQuery).
+func listingShapesV1(source issueListingSource, held bool) listingShapes {
+	return listingShapesOf(func(pinned, paged bool) string {
+		return issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, held, pinned, paged, true, source)
+	})
 }
 
-func listingShapesV2(source issueListingSource) listingShapes {
+func listingShapesV2(source issueListingSource, held bool) listingShapes {
 	return listingShapesOf(func(pinned, paged bool) string {
-		return issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, pinned, paged, true, source)
+		return issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, held, pinned, paged, true, source)
 	})
 }
 
@@ -125,17 +132,28 @@ type listingTexts struct {
 }
 
 // listingTextsV1 are the texts listIssues picks from for a listing of the present, and
-// listingTextsV2 the texts answerIssueListV2 picks from.
+// listingTextsV2 the texts answerIssueListV2 picks from; listingTextsV1Held and listingTextsV2Held
+// are theirs for a caller that does not see every row.
 var (
 	listingTextsV1 = listingTexts{
-		walk:     listingShapesV1(listingWalk),
-		stored:   listingShapesV1(listingStored),
-		resolved: listingShapesV1(listingResolved),
+		walk:     listingShapesV1(listingWalk, false),
+		stored:   listingShapesV1(listingStored, false),
+		resolved: listingShapesV1(listingResolved, false),
 	}
 	listingTextsV2 = listingTexts{
-		walk:     listingShapesV2(listingWalk),
-		stored:   listingShapesV2(listingStored),
-		resolved: listingShapesV2(listingResolved),
+		walk:     listingShapesV2(listingWalk, false),
+		stored:   listingShapesV2(listingStored, false),
+		resolved: listingShapesV2(listingResolved, false),
+	}
+	listingTextsV1Held = listingTexts{
+		walk:     listingShapesV1(listingWalk, true),
+		stored:   listingShapesV1(listingStored, true),
+		resolved: listingShapesV1(listingResolved, true),
+	}
+	listingTextsV2Held = listingTexts{
+		walk:     listingShapesV2(listingWalk, true),
+		stored:   listingShapesV2(listingStored, true),
+		resolved: listingShapesV2(listingResolved, true),
 	}
 )
 
@@ -254,7 +272,7 @@ func (s *server) listingSource(ctx context.Context, namesAdvances bool) issueLis
 // source is where the text reads the `advances` filter's members, each row's `advances`, and each
 // row's components, repository and priority from (issueListingSource).
 func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSource) string {
-	return issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, pinned, paged, readAdvances, source)
+	return issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, false, pinned, paged, readAdvances, source)
 }
 
 // issueListingSource is where a listing text reads the `advances` filter's members and each
@@ -337,8 +355,22 @@ const issueResolvedJoin = `left join listed_resolved res on res.issue_key = i.ke
 // project arm (issuePriorityFilterTermsOver): the pinned login and the page bind the parameters
 // after them. /api/v1 passes issueListFilters and issuePriorityFilterTerms, /api/v2
 // issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape.
-func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource) string {
+//
+// held writes the text for a caller that does not see every row, whose viewer binds the parameter
+// after filters', before the pinned login and the page: `matched` keeps its issues of the projects
+// it sees and none under a parent= it does not see (issueListHeldTerms), so the page and its total
+// count those alone, and each row's progress counts those of its children alone
+// (issueChildrenSeen). The priority filter's candidates stay as they are: they hold every issue
+// `matched` lets through, which is all a test of membership in them needs.
+func issueListingQuery(filters, priorityTerms string, parameters int, held, pinned, paged, readAdvances bool, source issueListingSource) string {
 	parameter := parameters + 1
+	childrenSeen := ""
+	if held {
+		viewer := fmt.Sprintf("$%d", parameter)
+		filters += issueListHeldTerms(viewer)
+		childrenSeen = issueChildrenSeen(viewer)
+		parameter++
+	}
 	pinnedJoin := ""
 	if pinned {
 		pinnedJoin = fmt.Sprintf("\n\t\tjoin user_issue_state s on s.issue_key = i.key and s.login = $%d and s.pinned", parameter)
@@ -384,7 +416,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	), ` + reads.walk + terms + `
 	select ` + columns + `
 	from ` + from + `
-	` + issueSummaryJoins(readAdvances, values, issueMovedJoin) + `
+	` + issueSummaryJoins(readAdvances, values, issueMovedJoin, childrenSeen) + `
 	order by ` + issueListOrder + `
 `
 }
@@ -544,6 +576,22 @@ const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilter
 
 // issueListFiltersV2Parameters is the last parameter issueListFiltersV2 binds.
 const issueListFiltersV2Parameters = 19
+
+// issueListHeldTerms are the arms a listing for a caller that does not see every row adds to
+// `matched` (issueListingQuery's held), its viewer bound at viewer: an issue of a project the
+// caller sees (access.ProjectClause), and none under a parent= ($3 in both versions' filters) of a
+// project it does not see, which answers as a parent= no issue holds.
+func issueListHeldTerms(viewer string) string {
+	return `
+		  and ` + access.ProjectClause("i.project_key", viewer) + `
+		  and ($3 = '' or ` + access.IssueProjectClause("$3", viewer) + `)`
+}
+
+// issueChildrenSeen is what a count of an issue's children over the child aliased `c` adds for a
+// caller that does not see every row, its viewer bound at viewer: a child of a project it sees.
+func issueChildrenSeen(viewer string) string {
+	return ` and ` + access.ProjectClause("c.project_key", viewer)
+}
 
 // issueListProjectFilter and issueListOpenFilter are the project ($1) and `open` ($6) arms of
 // issueListFilters, over `issues i`, each written once: `matched` reads them, and so does the
@@ -991,14 +1039,15 @@ const issueSummaryPrimaryArtifactJoin = `left join (
 // rule stays in the select list: a closed issue reports 0 open asks however many it has. The
 // `advances` join is the one a text may leave out (issueSummaryQuery's readAdvances), since
 // nothing else reads its terms. values names the joins of the components, repository and
-// priority (listingValues).
+// priority (listingValues). childrenSeen is what the count of each row's children adds for a caller
+// that does not see every row (issueChildrenSeen), "" for one that does.
 //
 // The open-ask count reads the ask's row's state, not its node's: the one writer of an answer
 // state writes the two in one transaction (asks.Settle), so they differ only inside a roll's
 // window, between a process of the release before writing an answer state to the row alone and
 // the decisions step's catch-up tick that states it on the node; R3 holds the reads that show an
 // answer to the node, and a count shows none.
-func issueSummaryJoins(readAdvances bool, values listingValues, moved string) string {
+func issueSummaryJoins(readAdvances bool, values listingValues, moved, childrenSeen string) string {
 	joins := `left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
 		from issue_links l
@@ -1015,7 +1064,7 @@ func issueSummaryJoins(readAdvances bool, values listingValues, moved string) st
 	left join (
 		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
 		from issues c
-		where c.parent_key in (select key from subjects)
+		where c.parent_key in (select key from subjects)` + childrenSeen + `
 		group by c.parent_key
 	) progress on progress.parent_key = i.key
 	`
@@ -1329,6 +1378,11 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	} else if !s.requireAuthenticated(w, r) {
 		return
 	}
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	project := strings.TrimSpace(query.Get("project"))
 	statuses := parseStatusFilter(query["status"])
 	parent := strings.TrimSpace(query.Get("parent"))
@@ -1410,6 +1464,11 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	arguments := []any{project, statuses, parent, store.MicrosecondCeiling(updatedSince), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(closedSince), store.MicrosecondCeiling(closedBefore), advances, noAdvances, anyAdvances, moved, own,
 		labelsFrom, labelsTo}
+	texts, unpagedAtCut, pagedAtCut := listingTextsV1, listIssuesQueryAtCut, listIssuesPageQueryAtCut
+	if sees != nil {
+		arguments = append(arguments, access.VisibilityArgument(*sees))
+		texts, unpagedAtCut, pagedAtCut = listingTextsV1Held, listIssuesQueryAtCutHeld, listIssuesPageQueryAtCutHeld
+	}
 	if pinned {
 		arguments = append(arguments, login)
 	}
@@ -1424,7 +1483,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	// was requested. A cursor (`after`) pages that statement alone.
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); !atCut && onePriority {
 		if source, served := s.priorityPageSource(r.Context()); served {
-			s.listPriorityPage(w, r, source, priority, open, page)
+			s.listPriorityPage(w, r, source, priority, open, page, sees)
 			return
 		}
 		if page != nil && page.after != nil {
@@ -1442,17 +1501,17 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	var listQuery string
 	switch {
 	case atCut && inSQL:
-		listQuery = listIssuesPageQueryAtCut
+		listQuery = pagedAtCut
 	case atCut:
-		listQuery = listIssuesQueryAtCut
+		listQuery = unpagedAtCut
 	default:
 		source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
-		listQuery = listingTextsV1.selectText(pinned, inSQL, source)
+		listQuery = texts.selectText(pinned, inSQL, source)
 	}
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, sees)
 	if !ok {
 		return
 	}
@@ -1472,10 +1531,10 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // readIssueListing is the listing both versions of GET issues read once each has parsed its
 // query into a statement and its arguments: the rows listQuery answers - one page and the count
 // of every row the filters match where inSQL, the statement cutting the page, and every matching
-// row otherwise - finished as finishIssueListing finishes them. It writes a refusal itself and
-// answers false.
+// row otherwise - finished as finishIssueListing finishes them, for sees as there. It writes a
+// refusal itself and answers false.
 func (s *server) readIssueListing(
-	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string, sees *model.Viewer,
 ) ([]model.IssueSummary, int, bool) {
 	var issues []model.IssueSummary
 	total := 0
@@ -1489,7 +1548,7 @@ func (s *server) readIssueListing(
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false
 	}
-	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus)
+	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus, sees)
 	return issues, total, ok
 }
 
@@ -1497,10 +1556,19 @@ func (s *server) readIssueListing(
 // where inSQL: each routed row's reach read from the Envoy roster, and the rows whose route does
 // not stand in routeStatus left out where the request names one, or, at a cut, each row as it
 // stood then. A route_status read cuts its page itself from what is left, since that filter runs
-// here, after the read. It writes a refusal itself and answers false.
+// here, after the read. Where sees is not nil, the viewer of a caller that does not see every row,
+// whose statement listed the rows of the projects it sees alone, each row leaves out the keys it
+// names of issues sees does not see (holdIssueSummaries). It writes a refusal itself and answers
+// false.
 func (s *server) finishIssueListing(
-	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string, sees *model.Viewer,
 ) ([]model.IssueSummary, bool) {
+	if sees != nil {
+		if err := holdIssueSummaries(r.Context(), s.deps.Store.Pool, *sees, issues); err != nil {
+			s.writeHandlerError(w, r, err)
+			return nil, false
+		}
+	}
 	var err error
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
 		// At a cut the listing reads no route roster, and the request carries no route_status
@@ -1548,6 +1616,46 @@ func (s *server) finishIssueListing(
 		})
 	}
 	return issues, true
+}
+
+// holdIssueSummaries leaves out of each listing row of issues the keys it names of issues viewer
+// does not see, read in one statement (hiddenIssueKeys): its blocked_by and needs, its parent, and
+// the issue its resolved priority comes from, which the walk up its chain finds in any project.
+// The row keeps every value of its own, its resolved priority among them.
+func holdIssueSummaries(ctx context.Context, q queryer, viewer model.Viewer, issues []model.IssueSummary) error {
+	var keys []string
+	for index := range issues {
+		keys = namedKeys(append(keys, issues[index].BlockedBy...), issues[index].Parent, issues[index].PriorityFrom)
+	}
+	hidden, err := hiddenIssueKeys(ctx, q, viewer, keys)
+	if err != nil {
+		return err
+	}
+	for index := range issues {
+		issue := &issues[index]
+		issue.BlockedBy = withoutHidden(issue.BlockedBy, hidden)
+		model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
+		issue.Parent, issue.PriorityFrom = keptKey(issue.Parent, hidden), keptKey(issue.PriorityFrom, hidden)
+	}
+	return nil
+}
+
+// namedKeys is keys and each key of named that is not nil.
+func namedKeys(keys []string, named ...*string) []string {
+	for _, key := range named {
+		if key != nil {
+			keys = append(keys, *key)
+		}
+	}
+	return keys
+}
+
+// keptKey is key, and nil where key names an issue hidden holds (hiddenIssueKeys).
+func keptKey(key *string, hidden map[string]bool) *string {
+	if key != nil && hidden[*key] {
+		return nil
+	}
+	return key
 }
 
 // actorDecodeCache decodes each distinct raw JSONB actor payload once per listing response and
@@ -2068,11 +2176,22 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	trees := wantsDisplayTrees(r)
 	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, counted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if sees != nil {
+		if err := holdIssueRead(r.Context(), s.deps.Store.Pool, *sees, &read.Issue, &read.Progress, &read.Blocks, &read.Children); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	// One roster read serves both answers beside the issue: where its route reaches, and what
 	// state the session holding its claim is in. An issue with neither costs no listener call.
@@ -2257,6 +2376,46 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	}
 	reader.resolve()
 	return read, nil
+}
+
+// holdIssueRead leaves out of an issue's read the keys it names of issues viewer does not see, read
+// in one statement (hiddenIssueKeys): the issue's own as a listing row leaves them out
+// (holdIssueSummaries), the issues it blocks, and each child of a project viewer does not see, with
+// the keys each child it keeps waits on. Where the read read the children (children not nil), the
+// count of them its progress carries counts those it keeps, as the list beside it does. Each kept
+// child's counts of its own subtree stay as the read counted them.
+func holdIssueRead(ctx context.Context, q queryer, viewer model.Viewer, issue *model.Issue, progress *model.IssueProgress, blocks *[]string, children *[]model.IssueChild) error {
+	keys := namedKeys(slices.Concat(issue.BlockedBy, *blocks), issue.Parent, issue.PriorityFrom)
+	for _, child := range *children {
+		keys = append(append(keys, child.Key), child.Needs...)
+	}
+	hidden, err := hiddenIssueKeys(ctx, q, viewer, keys)
+	if err != nil {
+		return err
+	}
+	issue.BlockedBy = withoutHidden(issue.BlockedBy, hidden)
+	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
+	issue.Parent, issue.PriorityFrom = keptKey(issue.Parent, hidden), keptKey(issue.PriorityFrom, hidden)
+	*blocks = withoutHidden(*blocks, hidden)
+	if *children == nil {
+		return nil
+	}
+	kept, done := []model.IssueChild{}, 0
+	for _, child := range *children {
+		if hidden[child.Key] {
+			continue
+		}
+		child.Needs = withoutHidden(child.Needs, hidden)
+		if child.Status == "done" {
+			done++
+		}
+		kept = append(kept, child)
+	}
+	*children, progress.Children = kept, nil
+	if len(kept) > 0 {
+		progress.Children = &model.ProgressCount{Done: done, Total: len(kept)}
+	}
+	return nil
 }
 
 // readIssueParts is the database work of an issue's read, both versions': its two batches, each

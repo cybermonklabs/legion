@@ -433,7 +433,7 @@ func (r *specFormRefusal) heldFrom(ctx context.Context, q queryer, reader string
 	held := *r
 	held.findings, held.unread = findings, list.Unread
 	if r.moreIssue != "" {
-		hidden, err := hiddenIssueKeys(ctx, q, []string{r.moreIssue})
+		hidden, err := unseenIssueKeys(ctx, q, []string{r.moreIssue})
 		if err != nil {
 			return nil, err
 		}

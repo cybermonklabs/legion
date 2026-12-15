@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -111,12 +112,20 @@ var (
 		  and ` + askedOfPersonExpression + ` = $2`
 	inboxCountRowsOfSessions = inboxCountRowsStatement + `
 		  and a.author->>'kind' = 'session'`
+	// inboxCountRowsOfCallerSeen and inboxCountRowsOfSessionsSeen are the two held to the viewer $3
+	// binds, as the Inbox holds a caller that does not see every row (inboxAskSeenBy), so they
+	// count the asks that read lists.
+	inboxCountRowsOfCallerSeen = inboxCountRowsOfCaller + `
+		  and ` + inboxAskSeenBy("$3")
+	inboxCountRowsOfSessionsSeen = inboxCountRowsOfSessions + `
+		  and ` + inboxAskSeenBy("$3")
 )
 
-// readInboxCountRows accepts a count-specific statement over the shared Inbox projection.
-// An empty project includes every project; login must already be canonical.
-func (s *server) readInboxCountRows(ctx context.Context, statement, project, login string) ([]inboxCountRow, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, project, login)
+// readInboxCountRows accepts a count-specific statement over the shared Inbox projection, with the
+// arguments it binds: the project ($1, empty for every project), the caller's canonical login ($2)
+// and, for a statement held to a viewer, that viewer ($3).
+func (s *server) readInboxCountRows(ctx context.Context, statement string, args ...any) ([]inboxCountRow, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +177,12 @@ func (s *server) getProjectAsksWaitingCount(w http.ResponseWriter, r *http.Reque
 
 func (s *server) answerAsksWaitingCount(w http.ResponseWriter, r *http.Request, caller model.Actor, project string) {
 	login := model.CanonicalLogin(caller.ID)
-	asks, err := s.readInboxCountRows(r.Context(), inboxCountRowsOfCaller, project, login)
+	statement, args, err := s.inboxCountStatement(r, inboxCountRowsOfCaller, inboxCountRowsOfCallerSeen, project, login)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	asks, err := s.readInboxCountRows(r.Context(), statement, args...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -182,10 +196,25 @@ func (s *server) getSessionAskCounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	login := model.CanonicalLogin(caller.ID)
-	asks, err := s.readInboxCountRows(r.Context(), inboxCountRowsOfSessions, "", login)
+	statement, args, err := s.inboxCountStatement(r, inboxCountRowsOfSessions, inboxCountRowsOfSessionsSeen, "", login)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	asks, err := s.readInboxCountRows(r.Context(), statement, args...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, sessionAskCountsRead{Sessions: sessionAskCounts(asks, login, s.clock().Now())})
+}
+
+// inboxCountStatement is the count statement r's read binds and its arguments: statement, or seen,
+// its form held to a viewer, where r's caller does not see every row (heldViewer).
+func (s *server) inboxCountStatement(r *http.Request, statement, seen, project, login string) (string, []any, error) {
+	viewer, held, err := s.heldViewer(r)
+	if err != nil || !held {
+		return statement, []any{project, login}, err
+	}
+	return seen, []any{project, login, access.VisibilityArgument(viewer)}, nil
 }

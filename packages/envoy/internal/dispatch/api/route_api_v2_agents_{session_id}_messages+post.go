@@ -7,7 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Auth: authAny, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Description: "Send an issue-less targeted message to a session" +
 			", which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +
 			"of this session's conversation in in_reply_to. It is answered 201 once its own " +
@@ -16,7 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the listener knows nothing about is queued by Dispatch itself on that session's " +
 			"own subject, the attempt " +
 			"recorded queued too, and its attempt fails with \"no live session <id>\" only where Dispatch cannot publish " +
-			"that copy or the send asks for a session running now. connected_only asks for a " +
+			"that copy or the send asks for a session running now. While a project is private, and for a restricted " +
+			"member always, a send to a session the caller may not see, and so to one neither Dispatch nor the " +
+			"listener holds a record of, is 400 MESSAGE_INPUT, nothing stored. connected_only asks for a " +
 			"session running now and fails the attempt with \"the session is stopped\", nothing stored, as a person's own " +
 			"Send or Aside whose whole body is one /model or /effort line always does. A repeat under its Idempotency-Key " +
 			"answers the message as it stands, its owed attempt sent first. 400 INVALID_MESSAGE or MESSAGE_INPUT for a " +

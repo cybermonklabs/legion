@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -17,12 +18,17 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	limit, offset, err := parseMyAnswersPage(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyReviews(r, caller, limit, offset)
+	response, err := s.readMyReviews(r, caller, sees, limit, offset)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -37,15 +43,24 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 // review's columns itself, not docs.ReviewColumns: those unqualified names (id, kind,
 // created_at) are ambiguous beside the joined artifacts and events, created_at here
 // is the time of the review's event where it has one, and docs.ScanReview scans no
-// joined column.
-func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (model.MyReviewsResponse, error) {
+// joined column. Where sees is not nil it reads only the reviews of documents that viewer
+// sees, as readMyAnswers holds its rows.
+func (s *server) readMyReviews(r *http.Request, caller model.Actor, sees *model.Viewer, limit, offset int) (model.MyReviewsResponse, error) {
 	response := model.MyReviewsResponse{Rows: []model.MyReviewRow{}, Limit: limit, Offset: offset}
 	filters, err := parseHistoryFilters(r)
 	if err != nil {
 		return response, err
 	}
+	hidden, err := s.hiddenHistoryRoot(r, sees, filters)
+	if hidden || err != nil {
+		return response, err
+	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
 	where := filters.where(&args, "ar.project_key", "ar.issue_key", "review.actor->'act'", "coalesce(e.created_at, review.created_at)")
+	if sees != nil {
+		args = append(args, access.VisibilityArgument(*sees))
+		where += " and " + access.DocumentClause("ar", fmt.Sprintf("$%d", len(args)))
+	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
@@ -93,5 +108,17 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 		row.Ref += "@v" + strconv.Itoa(row.Version)
 		response.Rows = append(response.Rows, row)
 	}
-	return response, rows.Err()
+	if err := rows.Err(); err != nil {
+		return response, err
+	}
+	if sees != nil {
+		roots := make([]*string, len(response.Rows))
+		for index := range response.Rows {
+			roots[index] = &response.Rows[index].Root
+		}
+		if err := withoutHiddenRoots(r.Context(), s.deps.Store.Pool, *sees, roots); err != nil {
+			return response, err
+		}
+	}
+	return response, nil
 }
