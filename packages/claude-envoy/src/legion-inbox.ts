@@ -46,8 +46,7 @@ export type InboxRows = "attempt" | "message"
  *  proves no write (`UserTurnState.legacyConflict`). A guarded bridge answers `legacy_unknown` for
  *  a line of an attempt's own id, and `superseded` for a line under the message's tag that came
  *  after one of an attempt's own id: it held the line back and wrote nothing, since an earlier
- *  release's line of its message, written with no row found or still waiting, may be the same
- *  Send; where the transcript holds that line's row, it takes the attempt's line on it instead. A bridge
+ *  release's row or line of its message, written or still waiting, may be the same Send. A bridge
  *  answers `transcript_unread` for a Send it wrote whose step ended without the Send's echo once
  *  no read of Claude Code's transcript has decided the Send within 30 s of that step's end,
  *  whether the reads failed or one never ended. It gives each later Send of that row id the same

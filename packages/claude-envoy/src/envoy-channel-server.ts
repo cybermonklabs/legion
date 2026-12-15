@@ -38,7 +38,6 @@ import {
   createDeliveryLedger,
   type DeliveryLedger,
   envoyNoticeText,
-  type FailureNoticeEnvelope,
   failureNoticeFields,
   releasedOnResume,
 } from "@legion/envoy-client/delivery-ledger"
@@ -168,7 +167,6 @@ import {
 } from "./claude-transcript"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
-import { inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
 import {
   endPane,
@@ -761,19 +759,6 @@ export const DELIVERY_FAILED_LINE = "envoy-channel: a delivery failed — "
 class ClosedRelayError extends Error {
   constructor() {
     super("the delivery's relay is closed")
-  }
-}
-
-/** The failure of a frame of a person's Send (`delivery`), as a turn or as its card: the notice of
- *  its give-up names the Send without its words (`reportFailed`). Its message is the failure's. */
-class PersonSendFailedError extends Error {
-  override readonly name = "PersonSendFailedError"
-
-  constructor(
-    readonly delivery: DispatchDelivery,
-    cause: unknown,
-  ) {
-    super(messageFor(cause), { cause })
   }
 }
 
@@ -2431,70 +2416,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     },
   })
 
-  /** Whether the transcript of the session `sessionID` holds a row of the person's Send `send`:
-   *  its attempt's own row, which the router recorded or a read of the transcript finds, or a row
-   *  under its message's tag, an earlier release's line or card of it. A read that fails finds
-   *  none. */
-  const transcriptHoldsSend = async (
-    sessionID: string,
-    send: DispatchDelivery,
-  ): Promise<boolean> => {
-    if (routing?.state.nativeWritten(handledAttemptKey(send.id, send.attempt)) === true) return true
-    const read = options.nativeUserRows
-    if (read === undefined) return false
-    try {
-      const rows = await read(sessionID)
-      return (
-        rows.has(inboxAttemptUUID({ messageId: send.id, attempt: send.attempt })) ||
-        rows.has(inboxUserUUID(send.id))
-      )
-    } catch (error) {
-      sessionStderr(`envoy-channel: ${nativeWritesUnread(error)}\n`)
-      return false
-    }
-  }
-
-  /**
-   * Reports a frame the relay or the bridge gave up on (`DeliveryLedger.liveFailed`). The notice of
-   * a person's Send's frame (`PersonSendFailedError`), a turn or its card, never carries the Send's
-   * words into the session, since the frame's summary is those words: where the transcript holds a
-   * row of the Send, the session has it, so no notice is shown and the frame is recorded as shown;
-   * otherwise the notice names the Send's message and attempt in place of its words.
-   */
-  const reportFailed = async (
-    sessionID: string,
-    envelope: FailureNoticeEnvelope,
-    error: unknown,
-  ): Promise<boolean> => {
-    if (!(error instanceof PersonSendFailedError)) {
-      return await ledger.liveFailed(sessionID, envelope, error)
-    }
-    const send = error.delivery
-    if (await transcriptHoldsSend(sessionID, send)) {
-      sessionStderr(
-        `envoy-channel: the transcript holds a row of Dispatch message ${send.id}, so no notice of its frame is shown\n`,
-      )
-      return await ledger.recordDeliveredFor(sessionID, envelope)
-    }
-    // In place of the words, which Dispatch keeps, the message and attempt `dispatch read` shows
-    // them by.
-    const summary = `a person's message, Dispatch message ${send.id} attempt ${send.attempt}; its words are not shown here`
-    return await ledger.liveFailed(
-      sessionID,
-      { ...envelope, payload_summary: summary },
-      error.cause,
-    )
-  }
-
-  /** `error`, a failure of `frame`, as the failure of the person's Send the frame is
-   *  (`PersonSendFailedError`), and as it is for any other frame. */
-  const frameFailure = (owner: Relay, frame: ConsumerFrame, error: unknown): unknown => {
-    const rendered = renderInbound(frame.data, owner.sessionID, frame.subject)
-    return isUserTurnCandidate(rendered)
-      ? new PersonSendFailedError(rendered.delivery, error)
-      : error
-  }
-
   const restoreDelivery = async (): Promise<readonly string[]> => {
     const sessionId = identity.id
     const file = replayStateFile(options.stateDirectory, sessionId)
@@ -2674,8 +2595,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     sessionStderr(`envoy-channel: ${error.message}; this session gets its failure notice\n`)
     const { envelope } = renderInbound(frame.data, owner.sessionID, frame.subject)
     const told =
-      envelope !== undefined &&
-      (await reportFailed(owner.sessionID, envelope, frameFailure(owner, frame, error)))
+      envelope !== undefined && (await ledger.liveFailed(owner.sessionID, envelope, error))
     if (!told) {
       frame.nak()
       return
@@ -2748,7 +2668,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         frame.nak()
         return
       }
-      throw frameFailure(owner, frame, error)
+      throw error
     } finally {
       owner.handoffs.delete(handoff)
     }
@@ -2781,7 +2701,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     closeRelay()
     const consumer: ConsumerDelivery = createConsumerDelivery({
       sessionID,
-      ledger: { delivered: ledger.delivered, liveFailed: reportFailed },
+      ledger,
       host: {
         deliver: (frame) => deliverRelayed(owner, frame),
         gap: tellGapNotice,
