@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 )
 
@@ -116,9 +117,10 @@ type ghKeyedWrites struct {
 	uid          int
 	now          func() time.Time
 	stderr       io.Writer
-	// owners are the owners this deployment holds a GitHub App bundle for, lower-cased: a comment
-	// on any other owner's repository is relayed as the agent wrote it (ours).
-	owners map[string]bool
+	// ownersDir is LEGION_GH_OWNERS_DIR, the GitHub App bundle the daemon writes from its
+	// configured installations: a comment on a repository of an owner it holds no directory for
+	// is relayed as the agent wrote it (ours).
+	ownersDir string
 }
 
 func newGhKeyedWrites(env map[string]string, stderr io.Writer) *ghKeyedWrites {
@@ -128,32 +130,23 @@ func newGhKeyedWrites(env map[string]string, stderr io.Writer) *ghKeyedWrites {
 		return nil
 	}
 	return &ghKeyedWrites{dir: filepath.Join(base, "legion-gh", "writes"), session: session, uid: os.Getuid(), now: time.Now,
-		stderr: stderr, owners: ghDeploymentOwners(env)}
+		stderr: stderr, ownersDir: env["LEGION_GH_OWNERS_DIR"]}
 }
 
-// ghDeploymentOwners are the owners this deployment holds a GitHub App bundle for, lower-cased, as
-// the directories of LEGION_GH_OWNERS_DIR name them, which the daemon writes from its configured
-// installations (ghCallOwner, controllerGHDir). A directory it cannot read names none, and then
-// nothing is keyed.
-func ghDeploymentOwners(env map[string]string) map[string]bool {
-	owners := map[string]bool{}
-	entries, err := os.ReadDir(env["LEGION_GH_OWNERS_DIR"])
-	if err != nil {
-		return owners
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			owners[strings.ToLower(entry.Name())] = true
-		}
-	}
-	return owners
-}
-
-// ours says whether owner is one this deployment holds a bundle for. A comment of any other
-// repository carries no marker and goes out byte for byte as the agent wrote it: a marker shows in
-// a comment's raw markdown, and a comment an outside reader is shown is sent as it was approved.
+// ours says whether owner is one this deployment holds a bundle for, by the rule `legion gh`
+// routes every call with (ghroute.DirFor): the owner's directory under the bundle, lower-cased,
+// read through any link, as a pod's Secret volume shows each owner as a link into its `..data`.
+// So the owners keyed and the owners routed cannot differ. A name starting with a dot is no
+// GitHub login, and the kubelet's own `..data` and `..<timestamp>` are none. A comment of any
+// other repository carries no marker and goes out byte for byte as the agent wrote it: a marker
+// shows in a comment's raw markdown, and a comment an outside reader is shown is sent as it was
+// approved.
 func (w *ghKeyedWrites) ours(owner string) bool {
-	return owner != "" && w.owners[strings.ToLower(owner)]
+	if owner == "" || w.ownersDir == "" || strings.HasPrefix(owner, ".") || strings.ContainsAny(owner, `/\`) {
+		return false
+	}
+	_, err := ghroute.DirFor(w.ownersDir, strings.ToLower(owner), "")
+	return err == nil
 }
 
 // ghKeyedWrite is one keyed write the relay is about to send.

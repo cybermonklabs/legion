@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -494,31 +495,78 @@ func TestARefusedPostIsAnsweredSoTheNextRunPostsAtOnce(t *testing.T) {
 	}
 }
 
+// ghRelayKeyedWritesOver is the session's keyed writes of a call whose owners' bundle is root.
+func ghRelayKeyedWritesOver(t *testing.T, root string) *ghKeyedWrites {
+	t.Helper()
+	writes := newGhKeyedWrites(map[string]string{
+		"LEGION_GH_OWNERS_DIR": root, "DISPATCH_HOST": "omp", "DISPATCH_SESSION_ID": "owners-session", "XDG_STATE_HOME": t.TempDir(),
+	}, io.Discard)
+	if writes == nil {
+		t.Fatal("the call has no journal: its session and state home are both set")
+	}
+	return writes
+}
+
 // A comment is keyed only on a repository of an owner this deployment holds a GitHub App bundle
-// for, as the directories of LEGION_GH_OWNERS_DIR name them: the marker shows in a comment's raw
-// markdown, and a comment on any other repository goes out byte for byte as the agent wrote it.
-// `legion gh` refuses a call naming an owner it holds no bundle for ("the role's GitHub App is not
-// installed on"), so no comment of another owner reaches GitHub through the relay at all.
+// for, by the rule routing reads that bundle with (ghroute.DirFor: the owner's directory under
+// LEGION_GH_OWNERS_DIR, lower-cased, read through any link), so the keyed set and the routed set
+// cannot differ. The marker shows in a comment's raw markdown, and a comment on any other
+// repository goes out byte for byte as the agent wrote it. `legion gh` refuses a call naming an
+// owner it holds no bundle for ("the role's GitHub App is not installed on"), so no comment of
+// another owner reaches GitHub through the relay at all.
 func TestOnlyTheDeploymentsOwnOwnersAreKeyed(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	for _, owner := range []string{"acme", "Cybermonklabs"} {
-		if err := os.MkdirAll(filepath.Join(root, owner), 0o700); err != nil {
+	t.Run("a pane's bundle", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		for _, owner := range []string{"acme", "cybermonklabs"} {
+			if err := os.MkdirAll(filepath.Join(root, owner), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(root, "hosts.yml"), []byte("acme:\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.WriteFile(filepath.Join(root, "hosts.yml"), []byte("acme:\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	writes := &ghKeyedWrites{owners: ghDeploymentOwners(map[string]string{"LEGION_GH_OWNERS_DIR": root})}
-	for owner, want := range map[string]bool{"acme": true, "ACME": true, "cybermonklabs": true, "outside": false, "hosts.yml": false, "": false} {
-		if got := writes.ours(owner); got != want {
-			t.Errorf("ours(%q) = %t, want %t: the owners are the bundle's directories", owner, got, want)
+		writes := ghRelayKeyedWritesOver(t, root)
+		for owner, want := range map[string]bool{"acme": true, "ACME": true, "Cybermonklabs": true, "outside": false, "hosts.yml": false, "": false, "..": false, ".": false} {
+			if got := writes.ours(owner); got != want {
+				t.Errorf("ours(%q) = %t, want %t: the owners are the bundle's directories", owner, got, want)
+			}
 		}
-	}
-	if none := (&ghKeyedWrites{owners: ghDeploymentOwners(map[string]string{})}); none.ours("acme") {
-		t.Error("a call with no bundle directory keys acme's comments, want none keyed")
-	}
+	})
+	// A pod mounts the bundle as a Secret volume: the kubelet writes its items under a
+	// `..<timestamp>` directory, links `..data` to it, and shows each item's top directory as a
+	// link into `..data` (ghconfig's comment on the pod's layout). An owner there is a link to a
+	// directory, which routing reads through, and the kubelet's own `..` names are no owners.
+	t.Run("a pod's Secret volume", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		stamp := "..2026_12_15_07_30_00.123456789"
+		if err := os.MkdirAll(filepath.Join(root, stamp, "acme"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, stamp, "acme", "hosts.yml"), []byte("github.com:\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(stamp, filepath.Join(root, "..data")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("..data", "acme"), filepath.Join(root, "acme")); err != nil {
+			t.Fatal(err)
+		}
+		writes := ghRelayKeyedWritesOver(t, root)
+		for owner, want := range map[string]bool{"acme": true, "ACME": true, "..data": false, stamp: false, "outside": false} {
+			if got := writes.ours(owner); got != want {
+				t.Errorf("ours(%q) = %t, want %t over a kubelet-shaped bundle: an owner is a link into ..data, and the kubelet's own names are none", owner, got, want)
+			}
+		}
+	})
+	t.Run("no bundle", func(t *testing.T) {
+		t.Parallel()
+		if ghRelayKeyedWritesOver(t, "").ours("acme") {
+			t.Error("a call with no bundle directory keys acme's comments, want none keyed")
+		}
+	})
 	if match := ghIssueComments.FindStringSubmatch("/repos/outside/widgets/issues/7/comments"); match == nil || match[1] != "outside" {
 		t.Errorf("the comments path names the owner %v, want outside", match)
 	}
