@@ -1197,6 +1197,9 @@ func TestVisibilityUsesProjectDaemonAndFallsBack(t *testing.T) {
 			if err != nil || got != Private {
 				t.Errorf("Visibility = %q, %v; want daemon's private answer", got, err)
 			}
+			if _, err := os.Lstat(guard.privateVisibilityCachePath(theRepo)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("daemon answer was copied to the local keep: stat error %v", err)
+			}
 		}
 		if got := requests.Load(); got != 2 {
 			t.Errorf("daemon requests = %d, want 2", got)
