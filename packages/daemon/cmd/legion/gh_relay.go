@@ -56,6 +56,9 @@ type ghRelays struct {
 	stderr io.Writer
 	cache  *ghRelayCache
 	call   *ghCallRecord
+	// writes journals the comments the call's gh posts (ghKeyedWrites), nil where the call has
+	// no agent session or state home.
+	writes *ghKeyedWrites
 
 	mu       sync.Mutex
 	dir      string
@@ -78,7 +81,7 @@ type ghRelay struct {
 }
 
 func newGhRelays(stderr io.Writer, call *ghCallRecord) *ghRelays {
-	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call}
+	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call, writes: newGhKeyedWrites(call.env, stderr)}
 }
 
 // child takes ghChildEnviron's result BEFORE GH_CONFIG_DIR is replaced. In particular, the
@@ -234,6 +237,11 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		r.failed(upstream, err)
 		panic(http.ErrAbortHandler)
 	}
+	write := r.owner.writes.prepare(r, upstream)
+	defer write.done()
+	if write.recover(r, w, upstream) {
+		return
+	}
 	cache := r.owner.cache.request(upstream, r.owner.call.cacheError)
 	if upstream.Context().Err() != nil {
 		panic(http.ErrAbortHandler)
@@ -281,6 +289,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			if capture != nil {
 				_, _ = capture.Write(buffer[:n])
 			}
+			write.observe(buffer[:n])
 		}
 		if readErr != nil {
 			if readErr != io.EOF {
@@ -288,6 +297,13 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			}
 			break
 		}
+	}
+	if write != nil {
+		// A keyed write is answered only once GitHub's whole answer has left for gh.
+		if err := controller.Flush(); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		write.answered(upstream.Context(), response.StatusCode)
 	}
 	// net/http can hold a known-length tail until this handler returns.
 	// Deliver it before a contended cache store waits for its finalization deadline.

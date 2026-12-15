@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  An issue's references read (`GET /api/v1/issues/{key}/references` and its `/api/v2` form) reads
+  the links into the blocks of the issue's own documents and items with one range read per document
+  or item, where it read them with one index probe per block in each of the five link tables. Its
+  in statement also groups the links by their source before it names each source, and leaves the
+  issue's own nodes out by an anti-join over only the targets that are not blocks. Its out statement
+  leaves out a document's or an ask's own mention of a target that one of its blocks already links
+  with an anti-join against the block links it has read, where it probed `block_refs` or
+  `ask_block_refs` once per mention. So the read's probes of the link tables grow with the issue's
+  documents and items, not with their blocks. An issue with ten times as many blocks as documents
+  and items takes a tenth of the probes, and such an issue's read had passed its 2 s bound and
+  answered `503 REFERENCES_TIMEOUT`. The answer is the same for every reader.
+
+  Migrations `20261215080457` to `20261215080501` build one partial index on each link table
+  (`refs`, `block_refs`, `ask_block_refs`, `comment_block_refs`, `message_block_refs`) of the links
+  into blocks, keyed on `to_id` in byte order (`collate "C"`), which the range read needs because
+  the database's collation orders text ignoring punctuation. Each is built `concurrently`, so it
+  holds off no write of its table.
+time: 2026-12-15T08:04:57Z
+custom:
+    Issue: INFRA-4847

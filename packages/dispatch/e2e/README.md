@@ -206,9 +206,8 @@ The complete result also includes the writer-comparison report, the progress-upg
 records, and the separate browser-parser and Go-parser control Jobs; the attachments alone do
 not claim those checks ran.
 
-For a spec you add or change, the browser CI checks that run it must pass at the head to prove
-the change: `dispatch-browser-pr` on a pull request, and `dispatch-browser` under the
-`lane:dispatch_browser` label and in the merge queue.
+For a spec you add or change, the [browser test legs](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)
+of CI that run its Bazel target must pass at the head to prove the change.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -747,6 +746,73 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
   --grep='every list of options a reader picks from holds a text box that narrows it, at 1440 and 390'
 ```
 
+### The c-doc-links driver
+
+`e2e/doc-links.e2e.ts` drives `c-doc-links` in Chromium at 1280 by 800.
+It runs all eight steps against the real stack, with fresh contexts where the check requires them, and skips unless `DOC_LINKS_MODE` is set.
+The fixture has the two documents, linked records, 40 ask blocks and Conversation posts the check names.
+The 40 block asks and the Conversation's ask are open, so the issue margin's Needs you list draws a card for each, and the seed writes two replies with known text on the ask of block `q5` before any load.
+It seeds through the API except for the second feed cut: `scale-seed.ts::writeCommentsWithEvents` inserts 3,050 comments and their real events in one transaction, so the writes can finish within the 20-second cut.
+Each cut restores the network on its own 20-second schedule and fails if its writes have not finished.
+
+Run the same five `e2e/doc-links*.ts` files first at the commit of `main` the change starts from, then at the pull request's head.
+Every load opens with the review margin open; the run records its state for each context, the base fails if it is not open, and at the head it fails the step.
+The base run records each link's text, title and target, and each margin card's question, options, option titles and thread, with minted ids normalized to tokens.
+It must observe both negative controls: on the first load at least 150 linked single-comment reads, 40 ask-map reads, and two single reads of each of the 40 open block asks, which the margin's cards send; and the Conversation's linked post reads repeated after a tab is hidden for 35 seconds.
+The base writes its ledger before it asserts those controls, so the head checks them too: it refuses a base ledger unless `negative_controls` holds exactly `s1` and `s5`, each with `pass: true`, and its error names each control that is missing or did not observe its failure.
+The base also fails unless the margin draws a card for each open ask and the card of `q5`'s ask shows both replies' text.
+At the base, the document's ask blocks share the margin cards' query keys, so the ledger counts single reads of the open asks without naming the surface that sent each.
+The head compares its links and margin cards with that ledger and requires all eight steps to pass.
+Step (1) counts every request that reads several records, and every single read of the kinds the check names from any part of the page, the margin's open-ask cards and the page's own issue summary included.
+It lists, and does not count, only the shortened id's graph read and a graph read of an address no link writes.
+Every nonfinal batch is checked against every later item on the same route, including prefix-dependent and `#id` reads; every batch must keep both bounds.
+Step (4) holds every request that reads several records, plus the single reads and question-map reads a base build sends in their place.
+While they are held, each margin card must draw its question and as many options as at the base; within 5 seconds of the release, each card's thread must match the base and the `q5` card must show both replies.
+The same deadline holds every link title, every ask-block `#id` title and every margin option title to the base.
+Before the release, step (4) starts recording the editor's links and pointers and the margin's cards in the page: one drawing at once, which is the held drawing, each changed drawing in the first frame after a mutation, and one last drawing when it stops.
+Each of its four drawings counts at the first recorded drawing by that deadline that meets the same comparison with the base, and one already drawn at the release counts as drawn then.
+A drawing that met its deadline also fails if the last recorded drawing no longer meets that comparison.
+The ledger's `s4` records each drawing's time from the release as the page timed it, `timed_by`, both clocks and every recorded drawing's time from the release as `drawing_times_ms`, and beside them the driver's own reading times as `driver_read_ms`, which decide nothing.
+Step (6) records the editor before the three writes start, taking one drawing at once, each changed drawing in a frame after a mutation, and one last drawing when it stops.
+Each edit keeps its own 5-second deadline from the test process's write answer, but its hold is timed by the page's `Date.now()` rather than the delayed answer to a driver reading.
+A drawing counts only if it meets the same changed-title and base-drawing tests and every required read was sent between the write and that drawing.
+The ledger records `held_ms`, `timed_by` and the driver's own first hold time, `read_ms`, plus both clocks at recorder installation, the bounds on the page-minus-process difference, and the normalized drawing history under `s6.drawings`.
+Steps (4) and (6) compare raw `Date.now()` values, and step (6) compares each drawing's page time with each read's browser request start time (`browser_sent_at`, else the driver's send time where Playwright gives none), on the assumption that Chromium and the test process share the same host wall clock; the recorded offset range is diagnostic only, with no offset correction.
+Each recorder stops in its step's `finally`, including on failure; the other steps keep their reading times.
+Step (8) also opens a Conversation-only issue with no document links and no open asks.
+Its failed comment, ask and message references must recover through their own single reads on focus, with no gathered observer that can fill the same cache keys.
+The ledger's schema is `c-doc-links/3`, and a head refuses a base ledger of any other schema.
+
+From `packages/dispatch`:
+
+```bash
+mkdir -p "$TMPDIR/doc-links/base" &&
+  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DOC_LINKS_MODE=base \
+  DOC_LINKS_OUT="$TMPDIR/doc-links/base" \
+  bun run e2e -- --project=chromium --workers=1 --retries=0 \
+  --output="$TMPDIR/doc-links/base/playwright" e2e/doc-links.e2e.ts \
+  2>"$TMPDIR/doc-links/base/run.stderr"
+mkdir -p "$TMPDIR/doc-links/head" &&
+  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DOC_LINKS_MODE=head \
+  DOC_LINKS_OUT="$TMPDIR/doc-links/head" DOC_LINKS_BASE="$TMPDIR/doc-links/base/doc-links-base.json" \
+  bun run e2e -- --project=chromium --workers=1 --retries=0 \
+  --output="$TMPDIR/doc-links/head/playwright" e2e/doc-links.e2e.ts \
+  2>"$TMPDIR/doc-links/head/run.stderr"
+```
+
+The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts`, `doc-links-page.ts` and `doc-links-focus.ts` under `e2e/` before it runs.
+`DOC_LINKS_OUT` is an absolute output directory; `DOC_LINKS_BASE` names the base ledger in head mode.
+Optional `DOC_LINKS_COMMIT` names the served commit in the ledger.
+Run outside the issue pod: the driver builds the stack, waits through the specified focus windows and cuts, and writes the replay fixture.
+`--retries=0` preserves the first attempt's evidence.
+`scripts/e2e/dispatch-doc-links.sh` runs these commands on a stack built at a given commit, with every `e2e/doc-links*.ts` file of its own checkout copied over that commit's tree, for the after-merge check `c-doc-links-production` and its negative control.
+It adds that check's assertion that no first load sends a single comment, ask or message read for a link written with a whole id or for an open-ask card (`scripts/e2e/docs/dispatch-doc-links.md`).
+
+Each mode writes `doc-links-<mode>.json`, `doc-links-<mode>-network.jsonl` and the steps' screenshots before asserting the verdict, including on failure; the row's trace is the one the Playwright configuration records.
+The JSON records each step, excluded reads, bounds, batch fullness, response bytes, headers and browser resource timings.
+Each initial batch carries its own User-Agent, `doc-links/<mode>/<context>/multi-<n>`, so its server access-log line supplies `elapsed_ms`, `db_ms`, `db_wait_ms` and `bytes`.
+Browser resource timing is not server time; a one-stack run writes the server's log to its own stderr.
+
 ## The concurrent-edit witness
 
 `e2e/witness/` drives a concurrent edit of a document on the real stack and records what each surface a person reads keeps.
@@ -1198,16 +1264,16 @@ A `MANIFEST` line holds one distinct transform-cache state a process started in,
 The `RECORD` and `OBSERVATION` lines name their context, and a process start names its manifest; the `END` footer holds the SHA-256 of the header and every payload, each followed by LF, and the count of each kind.
 A frame is a line that begins with `DISPATCH_E2E_MODULE_TIMING_` as it was written, or after one GitHub Actions envelope and its one space (`<timestamp> `, or `gh run view --log`'s `<job>\t<step>\t<timestamp> `), with ANSI codes, a trailing CR, and one U+FEFF at the line's start or just before its `<timestamp>` removed.
 The marker anywhere else, as in quoted JSON metadata or after an indentation, is ordinary output; an unknown kind at the start of a message is malformed framing.
-CI browser runs through `.github/actions/bazel-test` retain each target's complete output, whether it passes or fails.
-In `.github/workflows/dispatch-browser.yaml`, calls that pass `ci-ok-changes` use this action for the Bazel browser targets.
-Download the job's `bazel-bep-<job>-<unit>-<leg>` artifact.
-Each complete log is at `testlogs/<package>/<target>/test.log`, for example `testlogs/packages/dispatch/e2e_multiprocess/test.log`.
+CI's graph legs retain each target's complete output, whether it passes or fails, through `.github/scripts/leg-evidence.sh`.
+Find the target label in `ordinary/bep.json` across the run's `bazel-bep-*` artifacts (`bazel-bep-<job>-<leg>`).
+The matching artifact holds `ordinary/testlogs/<package>/<target>/test.log`, `test.xml` and `test.outputs/`.
+Use the test result's `test.log` URI to locate its directory if the configuration changes its path; packing can move a target between legs.
 With `--test_output=errors` in `.bazelrc`, a passing target's output is absent from the GitHub job log.
 A failed target's complete log appears there.
 
-For the full-lane `e2e_multiprocess` target, download `bazel-bep-dispatch-browser-multiprocess-1`.
-The two cross-build targets run through the `bazel-test` action in `.github/workflows/ci-job-dispatch-two-builds.yaml`.
-Their complete logs are in `bazel-bep-dispatch-two-builds-browser-1`.
+For the full-lane `//packages/dispatch:e2e_multiprocess` target, look in the `test-x86_64` legs' artifacts by label, not by leg number.
+The cross-build labels `//packages/dispatch:e2e_cross_build_first_rollout` and `//packages/dispatch:e2e_cross_build_previous` also run in `test-x86_64`, on merge-group and daily routes rather than pull requests.
+Their complete logs are retained in the same layout.
 
 The call in `.github/workflows/dispatch-browser-nightly.yaml` passes no `ci-ok-changes`.
 Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no passing target's `test.log`.
