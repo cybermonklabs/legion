@@ -69,15 +69,26 @@ def CloseOK (s : State) (e : Event) (f : Effect) : Prop :=
     (f.close.outcome = Core.Delivered ∧ e.kind = EventDelivered ∧ o.effect = e.effect ∨
      f.close.outcome = Core.Advanced ∧ e.kind = EventReport ∧ Taken s e.report ∧ runMatch s e.report o = true)
 
-def MootOK (s : State) (effs : List Effect) (f : Effect) : Prop :=
+def MergeTakeCause (effs : List Effect) (o : Owed) : Prop :=
+  ∃ g ∈ effs, g.kind = EffectTakeMerge ∧ g.step.task = o.task ∧
+    g.step.place = o.place ∧ g.step.role = o.role
+
+def MergeBaseCause (s : State) (e : Event) (o : Owed) : Prop :=
+  let pr := if e.kind == EventPullRequest && e.pullRequest.own then e.pullRequest.pullRequest else s.pullRequest
+  pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = true ∧
+    ∃ t ∈ s.tasks, t.id = o.task ∧ (stepAt t o.place).1.phase = Merging ∧
+      (stepAt t o.place).1.role = o.role
+
+def MootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
   ∃ o, (o ∈ s.owed ∨ OwedBy effs o) ∧
     f.moot = { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
                episode := o.effect, by_ := f.moot.by_ } ∧
     (f.moot.by_ = Core.TaskStopped ∧
        (∃ g ∈ effs, g.kind = EffectStop ∧ g.notice.kind = NoticeTaskStopped ∧ g.notice.task = o.task) ∨
      f.moot.by_ = Core.EntrySuperseded ∧
-       (∃ g ∈ effs, g.kind = EffectOweTask ∧ g.owe.task = o.task ∧ g.owe.place = o.place ∧ g.owe.role = o.role ∨
-         g.kind = EffectJoin ∧ g.join.task = o.task))
+       ((∃ g ∈ effs, g.kind = EffectOweTask ∧ g.owe.task = o.task ∧ g.owe.place = o.place ∧ g.owe.role = o.role ∨
+         g.kind = EffectJoin ∧ g.join.task = o.task) ∨
+        MergeTakeCause effs o ∨ MergeBaseCause s e o))
 
 def Paired (s : State) : List Effect → Prop
   | [] => True
@@ -90,7 +101,7 @@ def Paired (s : State) : List Effect → Prop
 
 def Good (s : State) (e : Event) (effs : List Effect) : Prop :=
   Paired s effs ∧ (∀ f ∈ effs, f.kind = EffectClose → CloseOK s e f) ∧
-    (∀ f ∈ effs, f.kind = EffectMoot → MootOK s effs f)
+    (∀ f ∈ effs, f.kind = EffectMoot → MootOK s e effs f)
 
 /-- The invariant of a stepping of `e` from `s` whose applied keys are `A`. -/
 structure Ok (s : State) (e : Event) (A : List Applied) (st : Stepping) : Prop where
@@ -221,8 +232,8 @@ theorem OwedBy.mono {effs l : List Effect} {o : Owed} (h : OwedBy effs o) : Owed
   obtain ⟨g, hg, rest⟩ := h
   exact ⟨g, List.mem_append_left _ hg, rest⟩
 
-theorem MootOK.mono {s : State} {l l' : List Effect} {f : Effect} (hs : ∀ g ∈ l, g ∈ l') (h : MootOK s l f) :
-    MootOK s l' f := by
+theorem MootOK.mono {s : State} {e : Event} {l l' : List Effect} {f : Effect} (hs : ∀ g ∈ l, g ∈ l') (h : MootOK s e l f) :
+    MootOK s e l' f := by
   obtain ⟨o, ho, hf, h⟩ := h
   refine ⟨o, ho.imp id fun ⟨g, hg, r⟩ => ⟨g, hs g hg, r⟩, hf, ?_⟩
   exact h.imp (fun ⟨hb, g, hg, hk⟩ => ⟨hb, g, hs g hg, hk⟩) (fun ⟨hb, g, hg, hk⟩ => ⟨hb, g, hs g hg, hk⟩)
@@ -231,7 +242,7 @@ theorem good_nil {s : State} {e : Event} : Good s e [] := ⟨trivial, by simp, b
 
 /-- `l` appended after `effs`: its closes are allowed, and its moots are of tasks owed before or in `effs ++ l`. -/
 theorem good_append {s : State} {e : Event} {effs l : List Effect} (h1 : Good s e effs) (hp : Paired s l)
-    (hc : ∀ f ∈ l, f.kind = EffectClose → CloseOK s e f) (hm : ∀ f ∈ l, f.kind = EffectMoot → MootOK s (effs ++ l) f) :
+    (hc : ∀ f ∈ l, f.kind = EffectClose → CloseOK s e f) (hm : ∀ f ∈ l, f.kind = EffectMoot → MootOK s e (effs ++ l) f) :
     Good s e (effs ++ l) := by
   refine ⟨paired_append s _ _ h1.1 hp, ?_, ?_⟩
   · intro f hf hk
@@ -867,8 +878,8 @@ theorem OwedBy.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {o :
     (congrArg (fun x => x.owe.task) he).trans h3, (congrArg (fun x => x.owe.place) he).trans h4,
     (congrArg (fun x => x.owe.role) he).trans h5, (congrArg (fun x => x.owe.entry) he).trans h6⟩
 
-theorem MootOK.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {f : Effect} (h : MootOK s l f) :
-    MootOK s l' f := by
+theorem MootOK.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {f : Effect} (h : MootOK s e l f) :
+    MootOK s e l' f := by
   obtain ⟨o, ho, hf, hw⟩ := h
   refine ⟨o, ho.imp id (OwedBy.strip hm), hf, ?_⟩
   rcases hw with ⟨hb, g, hg, h1, h2, h3⟩ | ⟨hb, g, hg, hr⟩
@@ -913,7 +924,7 @@ theorem ok_oweFailedFrom {x : Stepping} {«from» : Nat} {id : String} {why : Fa
     exact this
   · intro f hf hk
     obtain ⟨g, hg, he⟩ := mem_strip hm.symm hf
-    have : MootOK s x.effects (Workflow.strip g) :=
+    have : MootOK s e x.effects (Workflow.strip g) :=
       h.good.2.2 g hg ((congrArg (fun x => x.kind) he).trans hk)
     rw [he] at this
     exact MootOK.strip hm this
@@ -1314,7 +1325,7 @@ included.
 -/
 def MootOnlyAtWithdrawal (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), ∀ f ∈ (stepFn s e).2, f.kind = EffectMoot →
-    (e.kind = EventReport ∨ e.kind = EventPullRequest) ∧ MootOK s (stepFn s e).2 f
+    (e.kind = EventReport ∨ e.kind = EventPullRequest) ∧ MootOK s e (stepFn s e).2 f
 
 /-- C5 (d) over a step function. -/
 def WorkPointClosesNothing (stepFn : State → Event → State × List Effect) : Prop :=
@@ -1739,7 +1750,7 @@ theorem work_point_closes_nothing_coverage :
 #guard_msgs in #print axioms work_point_closes_nothing
 /-- info: 'Workflow.restart_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms restart_changes_nothing
-/-- info: 'Workflow.refused_again_opens_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.refused_again_opens_nothing' does not depend on any axioms -/
 #guard_msgs in #print axioms refused_again_opens_nothing
 /-- info: 'Workflow.open_once_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms open_once_coverage
