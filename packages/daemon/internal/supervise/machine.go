@@ -1608,7 +1608,7 @@ type Deps struct {
 	// its issue (plan.ReviewWorker over the claim's roleCommits), so the wait reads no role's
 	// definition. source names the held thing, so the daemon holds one record for each: a machine
 	// names its pending task by PendingTaskHold, the one source it has, since it holds at most one
-	// pending task and a take-back gives that task a new id; the outbox names each row by its own
+	// pending task, whatever id that task carries; the outbox names each row by its own
 	// id (deliverHeld). The task stays pending and charged nothing, and the next decision asks
 	// again (sendPending). nil holds no delivery back.
 	DeliveryWaits func(c Claim, reviews bool, source string) error
