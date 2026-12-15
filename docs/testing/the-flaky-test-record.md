@@ -37,7 +37,8 @@ The first invocation's results are cached as in any other run; Bazel uploads no 
 The native verdict is the first invocation's: a failed test fails the group and the run, whatever the second invocation does.
 The second invocation writes into the leg's `evidence/` directory, which the leg's `bazel-bep-*` artifact holds; before it starts, the first invocation's test logs of each test it runs again are kept in the leg's `testlogs/`, and after it ends, its own in `evidence/testlogs/`.
 A pull request's run and the daily run take no evidence attempt.
-The attempt lengthens a failing group by the time its failed tests take once more, and starts only where that time, as the first invocation measured it, fits before the end of the `bazel-test` step's own limit less two minutes; otherwise the leg's log says why it did not start.
+The attempt lengthens a failing group by the time its failed tests take once more, and starts only where that time, as the first invocation measured it, fits before the end of the `bazel-test` step's own limit less two minutes, counted from the start of `bazel-shards run`; otherwise the leg's log says why it did not start.
+The time the job spent before `bazel-shards run` started is not subtracted, so the bound is an estimate, which the measured time and the two minutes mostly absorb.
 
 ## The daily reading
 
@@ -53,6 +54,7 @@ Each reading continues the last one on `main` (`collect --continue`): it lists t
 A `bazel-bep-*` artifact is named for its job's caller, unit and leg, and a job's name gives only its caller, whose prefix can also start another caller's names (`dispatch-browser-` and `dispatch-browser-pr-`).
 So a failed job's artifacts are those its caller's prefix names that were created while the job ran, give or take a minute; a job with no recorded time keeps every artifact its prefix names.
 A job named for its leg, `(leg N)`, keeps only leg N's artifacts: the catalog's check (`tools/bazelci/configurations`) refuses a job named `(leg ${{ matrix.leg }})` whose bazel-test steps pass another leg, and a job named for a leg in any other form.
+The failed jobs are those of every attempt of the run, each with its own time: a re-run job that failed before its upload, in setup say, leaves the earlier attempt's artifact in place, created while the earlier attempt's job ran.
 Every rule reads more, never less.
 A failed job with no artifact ran no Bazel test invocation, such as `ci-ok` or a lint, and holds no result to read.
 
@@ -60,7 +62,7 @@ A run of a pull request tests the merge of its head into its base, which GitHub 
 A pull-request run whose jobs all passed is read not at all, which spares one call for each, and contributes no witness either way.
 It reads no run of a fork.
 An artifact's invocation is the leg's, at the archive's root, or a directory with an `invocation.json` of its own, such as `evidence/`, which `bazel-shards run` writes before Bazel starts; each needs `bep.json` and the compact log.
-One Bazel did not finish (no build events, no compact log, a log cut short or one that names no invocation) can never be read, since the run it belongs to has concluded and its artifact is final: it is named in the rows' `skipped` list where its run was cancelled, which stopped it, and in the `unreadable` list otherwise, as after a lost runner, a step limit, a leg that failed before Bazel started, or an evidence attempt that died.
+One Bazel did not finish (no build events, no compact log, a log cut short or one that names no invocation) can never be read, since the run it belongs to has concluded and its artifact is final: it is named in the rows' `skipped` list where its run was cancelled, which stopped it, and in the `unreadable` list where its run concluded any other way (failure, timed out or success), as after a lost runner, a step limit, a leg that failed before Bazel started, or an evidence attempt that died.
 Build events whose identity or pair does not match their run are unread.
 Build events in a subdirectory with no `invocation.json` of its own were written by another tool in the same job, such as the uncached pass's `uncached/`: they are read under the leg's `invocation.json` where the compact log is beside them, and are named in the rows' `foreign` list otherwise.
 `bazel-shards run` writes `invocation.json` before Bazel starts, so build events at the leg's root with neither `invocation.json` nor a compact log were written by another tool too, such as a branch's own changed CI, and are `foreign`; with a compact log beside them, they are this repository's own and unread.

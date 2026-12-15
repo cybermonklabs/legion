@@ -80,10 +80,10 @@ type rowsFile struct {
 	// Skipped names the invocations of a cancelled run that Bazel did not finish writing: the run
 	// was stopped, so they hold no evidence, and the file is complete without them.
 	Skipped []unread `json:"skipped"`
-	// Unreadable names the invocations of a run that concluded failure or timed_out whose files
-	// Bazel did not finish (a cut or id-less log, a leg that failed before Bazel started, an
-	// evidence attempt that died): the run is over and its artifact final, so no later read can
-	// read them, and the file is complete without them.
+	// Unreadable names the invocations of a run that concluded without being cancelled (failure,
+	// timed_out, success or any other conclusion) whose files Bazel did not finish (a cut or id-less
+	// log, a leg that failed before Bazel started, an evidence attempt that died): the run is over
+	// and its artifact final, so no later read can read them, and the file is complete without them.
 	Unreadable []unread    `json:"unreadable"`
 	Cost       collectCost `json:"cost"`
 }
@@ -455,15 +455,21 @@ func readRun(ctx context.Context, client *gh.Client, tested *testedCommits, spen
 	case len(o.runs) > 0 || r.facts.MainCommit != "":
 		r.facts.Read = "whole"
 	case run.Conclusion == "failure" || run.Conclusion == "cancelled" || run.Conclusion == "timed_out":
-		jobs, err := client.Jobs(ctx, run.ID, run.RunAttempt)
-		if err != nil {
-			failed("its jobs", err)
-			return r
-		}
-		for _, j := range jobs {
-			if j.Conclusion == "failure" || j.Conclusion == "timed_out" {
-				r.facts.FailedJobs = append(r.facts.FailedJobs, j.Name)
-				failedJobs = append(failedJobs, newFailedJob(j))
+		// Each attempt's failed jobs, each with its own time: a re-run job that failed before its
+		// upload leaves the earlier attempt's artifact in place, created in that attempt's window.
+		for attempt := 1; attempt <= max(run.RunAttempt, 1); attempt++ {
+			jobs, err := client.Jobs(ctx, run.ID, attempt)
+			if err != nil {
+				failed(fmt.Sprintf("its attempt %d's jobs", attempt), err)
+				return r
+			}
+			for _, j := range jobs {
+				if j.Conclusion == "failure" || j.Conclusion == "timed_out" {
+					if !slices.Contains(r.facts.FailedJobs, j.Name) {
+						r.facts.FailedJobs = append(r.facts.FailedJobs, j.Name)
+					}
+					failedJobs = append(failedJobs, newFailedJob(j))
+				}
 			}
 		}
 		if len(failedJobs) > 0 {
@@ -732,7 +738,8 @@ type artifactRead struct {
 	foreign []unread
 	// skipped names each invocation of a cancelled run that Bazel did not finish writing.
 	skipped []unread
-	// unreadable names each invocation of a run that concluded otherwise that Bazel did not finish.
+	// unreadable names each invocation that Bazel did not finish of a run that concluded without
+	// being cancelled.
 	unreadable []unread
 	// left is why the run is left to the next reading (leftOver), "" where it is not; the read
 	// then holds nothing else.

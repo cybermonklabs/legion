@@ -24,12 +24,15 @@ import (
 // fakeGitHub answers the REST routes collect, analyze --previous and main-record read, from the
 // maps a test fills. Every answer carries the rate headers of budget.
 type fakeGitHub struct {
-	mu        sync.Mutex
-	commits   []map[string]any
-	runs      map[int64]map[string]any
-	jobs      map[int64][]map[string]any
-	artifacts map[int64][]map[string]any
-	archives  map[int64][]byte
+	mu      sync.Mutex
+	commits []map[string]any
+	runs    map[int64]map[string]any
+	jobs    map[int64][]map[string]any
+	// attemptJobs answers one attempt's jobs, keyed "run/attempt", where a test gives them; jobs
+	// answers every other attempt.
+	attemptJobs map[string][]map[string]any
+	artifacts   map[int64][]map[string]any
+	archives    map[int64][]byte
 	// gitCommits answers /git/commits/{sha}; tested, the commit a run's invocations name where it
 	// is not the run's head.
 	gitCommits map[string]map[string]any
@@ -41,7 +44,7 @@ type fakeGitHub struct {
 }
 
 func newFakeGitHub() *fakeGitHub {
-	return &fakeGitHub{runs: map[int64]map[string]any{}, jobs: map[int64][]map[string]any{}, artifacts: map[int64][]map[string]any{}, archives: map[int64][]byte{},
+	return &fakeGitHub{runs: map[int64]map[string]any{}, jobs: map[int64][]map[string]any{}, attemptJobs: map[string][]map[string]any{}, artifacts: map[int64][]map[string]any{}, archives: map[int64][]byte{},
 		gitCommits: map[string]map[string]any{}, tested: map[int64]string{}, bad: map[string]int{}, remaining: 14000}
 }
 
@@ -109,7 +112,11 @@ func (f *fakeGitHub) serve(t *testing.T) *gh.Client {
 			http.NotFound(w, r)
 		case len(parts) == 6 && parts[1] == "runs" && parts[5] == "jobs":
 			id, _ := strconv.ParseInt(parts[2], 10, 64)
-			answer(map[string]any{"total_count": len(f.jobs[id]), "jobs": f.jobs[id]})
+			jobs, ok := f.attemptJobs[parts[2]+"/"+parts[4]]
+			if !ok {
+				jobs = f.jobs[id]
+			}
+			answer(map[string]any{"total_count": len(jobs), "jobs": jobs})
 		case len(parts) == 4 && parts[1] == "runs" && parts[3] == "artifacts":
 			id, _ := strconv.ParseInt(parts[2], 10, 64)
 			answer(map[string]any{"total_count": len(f.artifacts[id]), "artifacts": f.artifacts[id]})
@@ -733,5 +740,31 @@ func TestAFailedLegJobReadsOnlyItsLegsArtifacts(t *testing.T) {
 	// 1303 is leg 4 of a longer caller's name: read, since the name cannot say whose it is.
 	if want := []int64{1301, 1303}; !slices.Equal(slices.Compact(read), want) {
 		t.Errorf("artifacts read %v, want %v: leg 4's, not leg 2's", read, want)
+	}
+}
+
+func TestAnEarlierAttemptsFailureIsReadWhereTheReRunFailedBeforeBazel(t *testing.T) {
+	t.Parallel()
+	f := newFakeGitHub()
+	at := windowEnd.Add(-5 * time.Hour)
+	f.commits = []map[string]any{}
+	stamp := func(minutes int) string {
+		return at.Add(time.Duration(minutes) * time.Minute).UTC().Format(time.RFC3339)
+	}
+	// Attempt 1's job failed its tests and uploaded its artifact; attempt 2 re-ran the job, which
+	// failed in setup, before Bazel, and uploaded nothing.
+	f.run(140, "workflow_dispatch", "scratch", strings.Repeat("d", 40), "", "completed", "failure", at, false)
+	f.runs[140]["run_attempt"] = 2
+	f.attemptJobs["140/1"] = []map[string]any{{"id": 1, "name": "envoy-go / envoy-go-alone (1)", "conclusion": "failure", "started_at": stamp(0), "completed_at": stamp(10)}}
+	f.attemptJobs["140/2"] = []map[string]any{{"id": 2, "name": "envoy-go / envoy-go-alone (1)", "conclusion": "failure", "started_at": stamp(60), "completed_at": stamp(62)}}
+	f.artifact(t, 1401, 140, "bazel-bep-envoy-go-alone-1", "", "failure")
+	f.artifacts[140][0]["created_at"] = stamp(5)
+	client := f.serve(t)
+	file := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 1})
+	if len(file.Invocations) != 1 || file.Invocations[0].Artifact != 1401 || file.Invocations[0].RunAttempt != 1 {
+		t.Fatalf("invocations %+v, want attempt 1's artifact 1401 read", file.Invocations)
+	}
+	if !slices.Contains(f.requests, "/repos/o/r/actions/runs/140/attempts/1/jobs") || !slices.Equal(file.Runs[0].FailedJobs, []string{"envoy-go / envoy-go-alone (1)"}) {
+		t.Errorf("requests %v, failed jobs %v: want attempt 1's jobs read and the job named once", f.requests, file.Runs[0].FailedJobs)
 	}
 }

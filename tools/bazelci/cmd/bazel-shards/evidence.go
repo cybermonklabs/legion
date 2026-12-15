@@ -26,8 +26,11 @@ const evidenceMargin = 2 * time.Minute
 // at a failure's key is evidence that the test is flaky at that key; it never changes the group's
 // verdict, which the first invocation decided, and no later run is served it.
 //
-// It runs only where the failed targets' own measured time fits before deadline, the end of the
-// step's time less evidenceMargin, so the attempt never makes the step overrun its limit.
+// It runs only where the failed targets' own measured time fits before deadline: the bazel-test
+// step's limit, counted from the start of `bazel-shards run` rather than from the step's or the
+// job's own start, less evidenceMargin. The time the job spent before `bazel-shards run` started is
+// not subtracted, so the bound is an estimate; the targets' measured time and the margin absorb
+// most of the difference.
 //
 // Bazel writes the second invocation's test logs over the first's, so it first keeps every test
 // log directory of the targets it reruns in dir/testlogs, where the bazel-test action keeps each

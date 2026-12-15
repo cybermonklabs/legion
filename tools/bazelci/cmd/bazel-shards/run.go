@@ -199,7 +199,8 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	}
 	// The evidence attempt must end before the bazel-test step's own limit: it starts only where
 	// its failed targets' measured time fits before this deadline. The limit is read from the
-	// workflow file of the checkout the leg tests.
+	// workflow file of the checkout the leg tests, and counted from this command's start, not from
+	// the step's or the job's: the time spent before it is not subtracted.
 	start := time.Now()
 	deadline := start
 	if slices.ContainsFunc(e.Groups, func(g group) bool { return len(g.Evidence) > 0 }) {
