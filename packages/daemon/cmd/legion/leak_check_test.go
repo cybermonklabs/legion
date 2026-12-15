@@ -865,8 +865,8 @@ func writeLegacyRemote(t *testing.T, dir, kind, name, content string) {
 // none. The rows are the four spellings of a local path the
 // hook clears (an absolute path, one from ./ and from ../, and a file URL with no host), each from
 // a repository with no remote and from one whose remotes origin and upstream are local paths; a
-// push from a bare repository, where git runs the hook in the git directory with GIT_DIR=. and
-// GIT_IMPLICIT_WORK_TREE=0 in its environment; a push with GIT_DIR
+// push from a bare repository, where git runs the hook in the git directory (with the environment
+// git itself gives that hook in TestPrePushResolvesTheSourceAfterEveryCheck); a push with GIT_DIR
 // naming the repository from another directory, as `jj git push` runs git; a push from a
 // repository whose legacy remote files name local paths; and a push under GIT_SSH_COMMAND, which
 // release-push.sh exports for every deploy push and which no push to a local path runs.
@@ -910,8 +910,6 @@ func TestLeakCheckPrePushClearsAPushThatCanOnlyWriteToALocalPath(t *testing.T) {
 			fixture.Run(root, fixturegit.InitBare(bare, "main")...)
 			fixture.Run(dir, "git", "push", "--quiet", bare, "main")
 			t.Chdir(bare)
-			t.Setenv("GIT_DIR", ".")
-			t.Setenv("GIT_IMPLICIT_WORK_TREE", "0")
 			return line, filepath.Join(root, "remote.git")
 		}},
 		row{"an absolute path with GIT_DIR naming the repository from another directory", func(t *testing.T, root string) (string, string) {

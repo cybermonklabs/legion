@@ -719,7 +719,7 @@ func standInRuns(t *testing.T, log string) []standInRun {
 // gave bazel/prepush.sh the pushed commit and refs/remotes/origin/HEAD, the remote-tracking ref of
 // the destination's default branch, as its two arguments, which the stand-in hands the check
 // (PREPUSH_STANDIN_COMMIT, PREPUSH_STANDIN_REF) with the merge base it read of the two
-// (PREPUSH_STANDIN_BASE), the merge base the test computes apart; none of PREPUSH_DIR and the eight
+// (PREPUSH_STANDIN_BASE), the merge base the test computes apart; none of PREPUSH_DIR and the nine
 // Git context variables; the runtime's git settings and GIT_TERMINAL_PROMPT as the push set them;
 // and no variable the push did not carry but those prepushAdded names, and no value of the push's
 // own changed but PATH's, so the step gave the checks no secret.
@@ -781,7 +781,7 @@ func (r *prepushRig) checkRuns(t *testing.T, repo string, res prepushResult, com
 // contract has the script make its worktrees, under the push's TMPDIR, outside the checkout's
 // working tree; its HEAD is detached; and it is a worktree of repo's own repository, which
 // bazel/prepush.sh found from the root of repo's working tree, where the step runs it; and the check
-// saw none of the eight Git context variables.
+// saw none of the nine Git context variables.
 func (r *prepushRig) checkWorktrees(t *testing.T, repo string, res prepushResult, commits []string) []standInRun {
 	t.Helper()
 	var ran []string

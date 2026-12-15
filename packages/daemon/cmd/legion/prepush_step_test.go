@@ -486,8 +486,9 @@ func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
 // step's start keeps exec from starting the step: exec.Cmd.Start answers the context's error. The
 // command reports that as the signal, 128 plus it, and prints no "could not start" line, since the
 // step was stopped by the signal and not unable to run. The context here has ended with the SIGHUP
-// hangupCancels names before run is called. The step is a script that notes it ran: the path an
-// in-process test links names no file, and a start of it fails whatever the context.
+// hangupCancels names before run is called. The step is a script that notes it ran: the path
+// TestMain gives every in-process test, noPrepushCheck, names no file, and a start of it fails
+// whatever the context.
 func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
 	// Not parallel: it sets the package variable prepushCheckPath.
 	dir := t.TempDir()

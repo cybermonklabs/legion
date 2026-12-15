@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -43,6 +45,9 @@ const (
 	// sourceAmbiguous is a source that two refs of the class that decides match, which git's push
 	// refuses as well: the push is refused as a setup failure that says so.
 	sourceAmbiguous
+	// sourceSignalled is a SIGTERM to the command while it holds the push: the command ends with
+	// 128 plus the signal and starts no reread, and the remote receives nothing.
+	sourceSignalled
 )
 
 // A push over smart HTTP names its source a second time after the pre-push hook returns: git's
@@ -53,16 +58,27 @@ const (
 // no check, after that clearing; it refuses one that names another object then:
 // the refusal names the source's object when checked and now, says nothing was sent and to push
 // again, and the remote receives nothing. A source that names what it named when checked goes
-// out as checked, and a source that two refs of the class that decides now match, which git's
-// push refuses as well, is refused as a setup failure. Each row pushes its source to
-// refs/heads/result while a check, the push step of a trusted destination, or for a push to a
-// local path the hook itself holds the push, and changes the repository in that time, after which
-// it expects one outcome of the reread (sourceOutcome). The pre-push hook runs this test binary as
-// `legion` (TestMain), and a trusted row names it a push step and a trusted list of the row's own
-// (testPrepushListEnv, testPrepushCheckEnv).
+// out as checked, a branch beside a ref whose name is the branch's full name included, and a
+// source that two refs of the class that decides now match, which git's push refuses as well, is
+// refused as a setup failure. Each row pushes its source to refs/heads/result while a check, the
+// push step of a trusted destination, or for a push to a local path the clearing itself holds the
+// push, and changes the repository in that time, after which it expects one outcome of the reread
+// (sourceOutcome). The pre-push hook runs this test binary as `legion` (TestMain), and a trusted
+// row names it a push step and a trusted list of the row's own (testPrepushListEnv,
+// testPrepushCheckEnv). A push from inside a bare repository runs the hook with the environment git
+// gives it there, which the command must know to clear the push as local.
 func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 	t.Parallel()
 	head := func(sourceCommits) string { return "HEAD" }
+	branch := func(sourceCommits) string { return "main" }
+	// beside makes ref at main's commit. git names main to the hook by its full name,
+	// refs/heads/main, and its native transport sends that ref's object whatever else the full name
+	// matches: refs/<full name>, refs/tags/<full name> or refs/heads/<full name>.
+	beside := func(ref string) func(fixturegit.Runner, string, sourceCommits) {
+		return func(git fixturegit.Runner, repo string, c sourceCommits) {
+			git.Run(repo, "git", "update-ref", ref, c.third)
+		}
+	}
 	for _, tc := range []struct {
 		name string
 		// source is the push's source.
@@ -76,9 +92,12 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 		// passes at once.
 		trusted bool
 		// local makes the destination the bare repository's path, which the hook clears with no
-		// check, so the hook holds the push before the command starts, and a check that ran would
-		// refuse the push.
+		// check, and a check that ran would refuse the push. A git first on the command's PATH
+		// holds the push inside that clearing, at its first `git remote get-url`
+		// (leakguard's Guard.StaysLocal), and records every git the command starts.
 		local bool
+		// bare pushes from inside a bare repository that holds the work tree's branches.
+		bare bool
 	}{
 		{name: "an unchanged source", source: head},
 		{
@@ -180,13 +199,23 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 		},
 		{name: "an unchanged source passes the trusted push step", source: head, trusted: true},
 		{
-			name: "a commit made while the hook holds a push to a local path", source: head, local: true,
+			name: "a commit made while the hook clears a push to a local path", source: head, local: true,
 			during: func(git fixturegit.Runner, repo string, _ sourceCommits) sourceOutcome {
 				git.Run(repo, "git", "commit", "--allow-empty", "-qm", "during the hook")
 				return sourceOutcome{kind: sourceMoves, now: git.Run(repo, "git", "rev-parse", "HEAD")}
 			},
 		},
 		{name: "an unchanged source pushed to a local path", source: head, local: true},
+		{
+			name: "a SIGTERM to the command while it clears a push to a local path", source: head, local: true,
+			during: func(fixturegit.Runner, string, sourceCommits) sourceOutcome {
+				return sourceOutcome{kind: sourceSignalled}
+			},
+		},
+		{name: "an unchanged source pushed to a local path from inside a bare repository", source: head, local: true, bare: true},
+		{name: "main beside refs/heads/refs/heads/main, pushed to a local path", source: branch, local: true, before: beside("refs/heads/refs/heads/main")},
+		{name: "main beside refs/tags/refs/heads/main, pushed to a local path", source: branch, local: true, before: beside("refs/tags/refs/heads/main")},
+		{name: "main beside refs/refs/heads/main, pushed to a local path", source: branch, local: true, before: beside("refs/refs/heads/main")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, repo := t.TempDir(), t.TempDir()
@@ -216,14 +245,21 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 				t.Cleanup(server.Close)
 				url = server.URL + "/remote.git"
 			}
-			git.Run(repo, "git", "remote", "add", "origin", url)
+			pushFrom, hooks := repo, filepath.Join(repo, ".git", "hooks")
+			if tc.bare {
+				pushFrom, hooks = filepath.Join(root, "source.git"), filepath.Join(root, "source.git", "hooks")
+				git.Run(root, fixturegit.InitBare(pushFrom, "main")...)
+				git.Run(repo, "git", "push", "--quiet", pushFrom, "refs/heads/*:refs/heads/*")
+			}
+			git.Run(pushFrom, "git", "remote", "add", "origin", url)
 			marker, release := filepath.Join(root, "holding"), filepath.Join(root, "release")
 			holds := "cat > " + shellprefix.Literal(marker+".tmp") + "\nmv " + shellprefix.Literal(marker+".tmp") + " " + shellprefix.Literal(marker) + "\nwhile [ ! -f " + shellprefix.Literal(release) + " ]; do sleep 0.05; done\n"
 			check := leakguardtest.Write(t, t.TempDir(), holds)
 			// The hook's `legion` is this test binary (TestMain), bounded by its deadline.
 			env := slices.Concat(git.Env, []string{"GIT_ALLOW_PROTOCOL=http:file", testMainEnv + "=1"}, testDeadlineEnviron())
-			command := "exec " + shellprefix.Literal(legionCopy(t)) + " leak-check pre-push \"$@\""
-			hook := command + "\n"
+			legion := shellprefix.Literal(legionCopy(t)) + " leak-check pre-push \"$@\""
+			hook := "exec " + legion + "\n"
+			lines, status, calls, pid := filepath.Join(root, "lines"), filepath.Join(root, "status"), filepath.Join(root, "calls"), filepath.Join(root, "pid")
 			switch {
 			case tc.trusted:
 				check = leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes)
@@ -237,13 +273,19 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 				env = append(env, testPrepushListEnv+"="+list, testPrepushCheckEnv+"="+step)
 			case tc.local:
 				check = leakguardtest.Write(t, t.TempDir(), leakguardtest.Refuses)
-				hook = holds + command + " < " + shellprefix.Literal(marker) + "\n"
+				bin := t.TempDir()
+				held := "printf '%s\\n' \"$PPID\" > " + shellprefix.Literal(pid) + "\ncp " + shellprefix.Literal(lines) + " " + shellprefix.Literal(marker+".tmp") + "\nmv " + shellprefix.Literal(marker+".tmp") + " " + shellprefix.Literal(marker) + "\nwhile [ ! -f " + shellprefix.Literal(release) + " ]; do sleep 0.05; done\n"
+				wrapper := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shellprefix.Literal(calls) + "\ncase \" $* \" in *\" remote get-url \"*)\nif [ ! -e " + shellprefix.Literal(marker) + " ]; then\n" + held + "fi\nesac\nexec " + shellprefix.Literal(fixturegit.CompiledGit(t)) + " \"$@\"\n"
+				if err := execfile.Write(filepath.Join(bin, "git"), []byte(wrapper), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				hook = "cat > " + shellprefix.Literal(lines) + "\nPATH=" + shellprefix.Literal(bin) + ":$PATH " + legion + " < " + shellprefix.Literal(lines) + "\nstatus=$?\necho \"$status\" > " + shellprefix.Literal(status) + "\nexit \"$status\"\n"
 			}
-			if err := execfile.Write(filepath.Join(repo, ".git", "hooks", "pre-push"), []byte("#!/bin/sh\n"+hook), 0o700); err != nil {
+			if err := execfile.Write(filepath.Join(hooks, "pre-push"), []byte("#!/bin/sh\n"+hook), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			cmd := exec.CommandContext(testwait.Context(t), "git", "push", "origin", source+":refs/heads/result")
-			cmd.Dir = repo
+			cmd.Dir = pushFrom
 			cmd.Env = append(env, leakguard.CheckVar+"="+check)
 			var output bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &output, &output
@@ -279,6 +321,19 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			if tc.during != nil {
 				outcome = tc.during(git, repo, c)
 			}
+			if outcome.kind == sourceSignalled {
+				text, err := os.ReadFile(pid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				held, err := strconv.Atoi(strings.TrimSpace(string(text)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := syscall.Kill(held, syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := os.WriteFile(release, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -287,6 +342,19 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			switch outcome.kind {
 			case sourceAmbiguous:
 				words = []string{"LEAK CHECK SETUP ERROR: the push to origin: the source ref " + source + " could not be reread", "the source matches more than one ref"}
+			case sourceSignalled:
+				if got, err := os.ReadFile(status); err != nil || strings.TrimSpace(string(got)) != strconv.Itoa(128+int(syscall.SIGTERM)) {
+					t.Errorf("the command held in its clearing ended with %q (%v) on a SIGTERM, want %d", got, err, 128+int(syscall.SIGTERM))
+				}
+				started, err := os.ReadFile(calls)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for call := range strings.Lines(string(started)) {
+					if slices.Contains(strings.Fields(call), "for-each-ref") {
+						t.Errorf("the command a SIGTERM stopped in its clearing started the reread's git, which comes after the clearing and must not start: %q", call)
+					}
+				}
 			case sourceClears:
 				if pushed != nil {
 					t.Fatalf("a source that names what was checked: push %v: %s", pushed, output.String())

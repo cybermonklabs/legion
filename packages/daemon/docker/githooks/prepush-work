@@ -68,6 +68,7 @@ while read -r c; do
     env -u PREPUSH_DIR -u PREPUSH_EVIDENCE_DIR \
       -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
       -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_CONFIG_PARAMETERS \
+      -u GIT_IMPLICIT_WORK_TREE \
       PREPUSH_SCRATCH_PARENT="$run" PREPUSH_FAILURE_MARKER="$run/native-failures" \
       bash "$run/prepush.sh" "$c" "$3" </dev/null
     st=$?

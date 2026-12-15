@@ -430,14 +430,14 @@ func TestPushStepRunsNothingForALocalPush(t *testing.T) {
 	})
 }
 
-// A clean push with all eight Git context variables and PREPUSH_EVIDENCE_DIR exported by the
-// caller, six of the eight naming the checkout, GIT_ALTERNATE_OBJECT_DIRECTORIES naming an empty
-// objects directory and GIT_CONFIG_PARAMETERS naming user.name, reaches Q, and no stand-in run saw
-// any of them (checkRuns, and PREPUSH_EVIDENCE_DIR here), while each saw the runtime's
-// GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n, GIT_CONFIG_VALUE_n and GIT_TERMINAL_PROMPT as the push set
-// them. The recorder shows where the eight went: the environment the step started the commit's
-// bazel/prepush.sh with, `bash <the commit's own directory>/prepush.sh <commit> <ref>`, holds none
-// of them, where the hook's own holds each one the push carried to it.
+// A clean push with all nine Git context variables and PREPUSH_EVIDENCE_DIR exported by the
+// caller, six of the nine naming the checkout, GIT_ALTERNATE_OBJECT_DIRECTORIES naming an empty
+// objects directory, GIT_CONFIG_PARAMETERS naming user.name and GIT_IMPLICIT_WORK_TREE=0, reaches
+// Q, and no stand-in run saw any of them (checkRuns, and PREPUSH_EVIDENCE_DIR here), while each
+// saw the runtime's GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n, GIT_CONFIG_VALUE_n and GIT_TERMINAL_PROMPT
+// as the push set them. The recorder shows where the nine went: the environment the step started
+// the commit's bazel/prepush.sh with, `bash <the commit's own directory>/prepush.sh <commit>
+// <ref>`, holds none of them, where the hook's own holds each one the push carried to it.
 func TestPushStepGivesTheChecksNoCallerGitContext(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
@@ -455,6 +455,7 @@ func TestPushStepGivesTheChecksNoCallerGitContext(t *testing.T) {
 			"GIT_DIR": gitDir, "GIT_WORK_TREE": repo, "GIT_INDEX_FILE": filepath.Join(gitDir, "index"),
 			"GIT_OBJECT_DIRECTORY": filepath.Join(gitDir, "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects,
 			"GIT_COMMON_DIR": gitDir, "GIT_PREFIX": repo, "GIT_CONFIG_PARAMETERS": "'user.name'='caller'",
+			"GIT_IMPLICIT_WORK_TREE": "0",
 		}
 		var env []string
 		for _, name := range prepushGitContext {

@@ -117,7 +117,7 @@ It carries:
   Such a push copies bytes already on the pod's disk, and a later push of them to a host through the git wrapper meets the hook again.
   A cleared push runs the destination repository's own hooks, and a hook there that pushes onward runs the real git with no wrapper and no leak guard, since git puts its own exec path (`/usr/lib/git-core`) first on a hook's `PATH`.
   Every other push gets the leak guard, then the push step below where the destination is listed.
-  Every push the hook lets go, a cleared one included, ends with one reread of its sources as git's push resolves them, the local refs matched first and an object name read only where none matches; a source that moved after git named it to the hook is refused.
+  Every push the hook lets go, a cleared one included, ends with one reread of its sources as git's push resolves them: a source git names by the full name of a ref that exists, as it names a branch or a tag, reads that ref; any other source is matched against the local refs first, and read as an object name only where none matches; a source that moved after git named it to the hook is refused.
   A source can still move between that reread and the transport sending the push, after the hook exits;
 
 - the push step that hook runs once the leak guard clears a push that is not local, for a destination on the deployment's trusted list (`prepush-repositories.txt`, [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), which is empty, so that no push runs the step, until the deployment lists a repository:
@@ -225,7 +225,7 @@ It carries:
   For a push the guard cleared to a destination on the trusted list, a nonzero push-step status is the hook's; a zero status goes on to the source reread (the push step, above).
   A SIGINT, SIGTERM or SIGHUP that reaches the hook before the push step starts ends the hook with 128 plus the signal and starts no step; one that reaches it while the step runs is sent on to the step, whose 128 plus the signal is then the hook's, as it is for a step that exits 0 after it, and a step that has not ended 240 seconds after it, the length of its own bound, is killed.
   A signal sent to the hook's process alone reaches the step once; a terminal's signal goes to the whole foreground group, the step among it, so the step gets it twice, and the step's `stop` ignores the repeat.
-  `scripts/e2e/leak-guard-image-job.sh` drives all of this on a published digest, such a push included, as one Job of this section's own shape ([Running a workload in the cluster from a role](#running-a-workload-in-the-cluster-from-a-role));
+  `scripts/e2e/leak-guard-image-job.sh` drives the guard's answers on a published digest, an unmoved push to a local path included, as one Job of this section's own shape ([Running a workload in the cluster from a role](#running-a-workload-in-the-cluster-from-a-role)); none of its cases moves a source while the hook runs, which the package's tests cover (`TestPrePushResolvesTheSourceAfterEveryCheck`);
 
 - `mise` at `/usr/local/bin/mise`, the binary the Dockerfile's `tools` stage checks against `ARG MISE_SHA256` (the build itself resolves no pin with it):
   two scripts a role runs, `scripts/e2e/lib/install-plugin-profile.sh` and the skill-scenario rig (`packages/pi-legion/scripts/skill-scenarios/rig.sh`), resolve the Oh My Pi pin with `mise where` and `mise x`.

@@ -42,14 +42,16 @@ const (
 	prepushTrustPath           = "PREPUSH_HARNESS_TRUST_PATH"
 )
 
-// prepushGitContext is the eight Git context variables that the push step takes out of the
+// prepushGitContext is the nine Git context variables that the push step takes out of the
 // environment it starts bazel/prepush.sh with: a check that inherited one would read the caller's
-// repository, index or objects in place of its own worktree's. It is the one table of them that
+// repository, index or objects in place of its own worktree's, or, with GIT_IMPLICIT_WORK_TREE=0
+// and a GIT_DIR of its own, find no work tree. It is the one table of them that
 // the harness exports (TestPushStepGivesTheChecksNoCallerGitContext) and that every stand-in run
 // is held to, so a script that leaves out any one fails.
 var prepushGitContext = []string{
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
 	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_CONFIG_PARAMETERS",
+	"GIT_IMPLICIT_WORK_TREE",
 }
 
 // prepushAdded is every name a stand-in run may see that its push did not carry, and who adds it:

@@ -213,30 +213,26 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 // (Guard.pushSourceObject), and refuses the push where a source names another object than the one
 // checked. A push over a remote helper resolves each source by name again after the hook returns,
 // so a source can move between the checks and the send; git's native transport, which a push to a
-// local path takes, sends the object it named to the hook, and its sources are read again by the
-// same rules. The refs any source can match are read with one git for the whole push
+// local path or over ssh takes, sends the object it named to the hook, and its sources are read
+// again by the same rules. The refs any source can match are read with one git for the whole push
 // (Guard.pushSourceRefs), and a push of deletions alone reads nothing. A read that fails, and a
 // source that matches more than one ref, refuse as a setup failure.
 func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 	what := PushName(req.Remote)
-	notReread := func(update Update, err error) error {
-		return &SetupFailure{What: what, Why: "the source ref " + shownText(update.LocalRef) + " could not be reread", Err: err}
+	if !slices.ContainsFunc(req.Updates, func(update Update) bool { return !update.deletion() }) {
+		return nil
 	}
-	var refs map[string]string
+	refs, err := g.pushSourceRefs(ctx, req.Dir, req.Updates)
+	if err != nil {
+		return &SetupFailure{What: what, Why: "the push's source refs could not be reread", Err: err}
+	}
 	for _, update := range req.Updates {
 		if update.deletion() {
 			continue
 		}
-		if refs == nil {
-			read, err := g.pushSourceRefs(ctx, req.Dir, req.Updates)
-			if err != nil {
-				return notReread(update, err)
-			}
-			refs = read
-		}
 		now, err := g.pushSourceObject(ctx, req.Dir, refs, update.LocalRef)
 		if err != nil {
-			return notReread(update, err)
+			return &SetupFailure{What: what, Why: "the source ref " + shownText(update.LocalRef) + " could not be reread", Err: err}
 		}
 		if now != update.LocalSHA {
 			return &Refusal{What: what, By: byMovedRef, Lines: []string{
@@ -292,26 +288,21 @@ func pushSourceRefNames(updates []Update) (names []string, wanted map[string]boo
 // pushSourceRefs is the object each ref names that the sources of updates can match
 // (pushSourceRefNames), kept for those refs alone; a ref that does not exist is absent. One git
 // for-each-ref reads them: by name, the names on its standard input, where there are at most
-// pushSourcePatternLimit names, and by one listing of every ref where there are more.
+// pushSourcePatternLimit names, and by one listing of every ref where there are more. Its
+// --stdin came in git 2.41; an older git fails the read, which refuses the push.
 func (g *Guard) pushSourceRefs(ctx context.Context, dir string, updates []Update) (map[string]string, error) {
 	names, wanted := pushSourceRefNames(updates)
 	refs := make(map[string]string, len(names))
 	// A name also lists the refs below it (git-for-each-ref(1), <pattern>), and a listing every
 	// ref: only the refs a source can match are kept.
 	read := func(out io.Reader) error {
-		lines := bufio.NewReader(out)
-		for {
-			line, err := lines.ReadString('\n')
-			if object, ref, ok := strings.Cut(strings.TrimSuffix(line, "\n"), " "); ok && wanted[ref] {
-				refs[ref] = object
+		return eachField(out, '\n', func(line []byte) error {
+			object, ref, ok := bytes.Cut(bytes.TrimSuffix(line, []byte{'\n'}), []byte{' '})
+			if ok && wanted[string(ref)] {
+				refs[string(ref)] = string(object)
 			}
-			if err == io.EOF {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-		}
+			return nil
+		})
 	}
 	c := child{dir: dir}
 	args := []string{"for-each-ref", "--format=%(objectname) %(refname)"}
@@ -326,13 +317,20 @@ func (g *Guard) pushSourceRefs(ctx context.Context, dir string, updates []Update
 }
 
 // pushSourceObject is the object git's push sends for source, the local ref of a pre-push hook's
-// line, given refs, the objects of the refs it can match (Guard.pushSourceRefs). git's push
-// matches that name against the local refs first (remote.c's count_refspec_match), and reads it
-// as an object name only where no ref matches (get_oid), with replacement objects, so a full
-// object name beside a ref one level under refs/ is still the object. One strong match
+// line, given refs, the objects of the refs it can match (Guard.pushSourceRefs). A source that is
+// the full name of a ref that still exists is that ref: git names a branch or a tag to the hook by
+// its full name, its native transport sends the object it named, and where a remote helper
+// matches the name again it finds the ref itself strong and refuses the push where another strong
+// ref matches too, such as refs/heads/refs/heads/main beside refs/heads/main. Otherwise git's push
+// matches the name against the local refs first (remote.c's count_refspec_match), and reads it as
+// an object name only where no ref matches (get_oid), with replacement objects, so a full object
+// name beside a ref one level under refs/ is still the object. One strong match
 // (pushSourceMatches) is the ref git sends; with no strong match, one weak match is; and two of
 // the class that decides are an ambiguous source, which git's push refuses as well.
 func (g *Guard) pushSourceObject(ctx context.Context, dir string, refs map[string]string, source string) (string, error) {
+	if object, ok := refs[source]; ok {
+		return object, nil
+	}
 	strong, weak := pushSourceMatches(source)
 	object, matched := matchedRef(refs, strong[:])
 	if matched == 0 {

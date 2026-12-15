@@ -22,13 +22,14 @@
 #     from git's update line; <ref> is $3, the remote-tracking ref of the destination's default
 #     branch, which it has checked names an object here. Its working directory is the root of the
 #     working tree and its standard input /dev/null, so that no check reads the list of commits.
-#   - Its environment is the caller's less PREPUSH_DIR, PREPUSH_EVIDENCE_DIR and the eight Git
+#   - Its environment is the caller's less PREPUSH_DIR, PREPUSH_EVIDENCE_DIR and the nine Git
 #     context variables (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY,
-#     GIT_ALTERNATE_OBJECT_DIRECTORIES, GIT_COMMON_DIR, GIT_PREFIX and GIT_CONFIG_PARAMETERS), with
-#     PREPUSH_SCRATCH_PARENT the commit's own directory and PREPUSH_FAILURE_MARKER the file
-#     native-failures in it. So each commit's native evidence takes its own default place, and the
-#     script keeps whatever must outlive the push (its tools and caches) outside PREPUSH_DIR, which
-#     this step removes.
+#     GIT_ALTERNATE_OBJECT_DIRECTORIES, GIT_COMMON_DIR, GIT_PREFIX, GIT_CONFIG_PARAMETERS and
+#     GIT_IMPLICIT_WORK_TREE, which git sets to 0 for a push from inside a git directory and which
+#     would leave a script that names its own GIT_DIR no work tree), with PREPUSH_SCRATCH_PARENT
+#     the commit's own directory and PREPUSH_FAILURE_MARKER the file native-failures in it. So each
+#     commit's native evidence takes its own default place, and the script keeps whatever must
+#     outlive the push (its tools and caches) outside PREPUSH_DIR, which this step removes.
 #   - The verdict is the script's exit status, and none of its output: 0 is a pass, 1 a FAIL, 3
 #     incomplete, and any other status incomplete with that status named; a nonempty native
 #     failure record (below) makes the commit a FAIL whatever that status. A commit whose tree
