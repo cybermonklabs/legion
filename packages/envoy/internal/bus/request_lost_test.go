@@ -2,6 +2,7 @@ package bus
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1379,8 +1380,10 @@ type confirmedRequestForm struct {
 	name string
 	// prefix is the subject the request is sent on, whose answer a hold can withhold.
 	prefix string
-	setUp  func(t *testing.T, owner *Client)
-	call   func(ctx context.Context, client *Client) error
+	// setUp prepares the server for the request and returns served, which reports, once the request
+	// has answered, how many times the server took the request in (reachedServer).
+	setUp func(t *testing.T, owner *Client) (served func(t *testing.T, client *Client) int)
+	call  func(ctx context.Context, client *Client) error
 	// retries is whether the call makes its request again once its connection is back, after its
 	// request answered that it sent nothing (sentNothingWhileDown); a stored forward answers that.
 	retries bool
@@ -1397,15 +1400,37 @@ func (f confirmedRequestForm) marked(ctx context.Context) context.Context {
 }
 
 // confirmedRequestForms are the three requests whose publish a flush confirms: a stored read, a
-// stored forward to session's agent subject and a core request.
+// stored forward to session's agent subject and a core request. Each form's served counts what
+// reached the server, each as the server shows it: the stored reads a subscription of the owner's
+// on the stored-message API saw that name the read's subject, the copies of the forward the stream
+// holds, and the requests the core responder took.
 func confirmedRequestForms(session string) []confirmedRequestForm {
 	return []confirmedRequestForm{
 		{
 			name:   "stored read",
 			prefix: storedMessageAPI,
-			setUp: func(t *testing.T, owner *Client) {
+			setUp: func(t *testing.T, owner *Client) func(*testing.T, *Client) int {
 				if _, err := owner.JS().Publish(KeptRoleSubject("flush-after-drop"), []byte(`{"copy":1}`)); err != nil {
 					t.Fatalf("store a kept copy: %v", err)
+				}
+				reads := make(chan *nats.Msg, 64)
+				if _, err := owner.Connection().ChanSubscribe(storedMessageAPI, reads); err != nil {
+					t.Fatalf("subscribe the owner to the stored-message API: %v", err)
+				}
+				flushConn(t, "the owner's subscription to the stored-message API", owner.Connection())
+				return func(t *testing.T, client *Client) int {
+					reachedServer(t, client, owner)
+					served := 0
+					for {
+						select {
+						case read := <-reads:
+							if bytes.Contains(read.Data, []byte(KeptRoleSubject("flush-after-drop"))) {
+								served++
+							}
+						default:
+							return served
+						}
+					}
 				}
 			},
 			call: func(ctx context.Context, client *Client) error {
@@ -1417,7 +1442,26 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 		{
 			name:   "stored forward",
 			prefix: contracts.LegacyAgentSubject(session),
-			setUp:  func(*testing.T, *Client) {},
+			setUp: func(_ *testing.T, owner *Client) func(*testing.T, *Client) int {
+				return func(t *testing.T, client *Client) int {
+					// The client's own acknowledged publish to the stream, made on the connection the
+					// forward would have gone out on, is stored after anything the client sent before it.
+					if client.Connection().IsConnected() {
+						if _, err := client.JS().Publish(KeptRoleSubject("forward-barrier"), []byte(`{}`), nats.Context(testwait.Context(t))); err != nil {
+							t.Fatalf("publish the client's barrier to the stream: %v", err)
+						}
+					}
+					_, err := owner.LastStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(session))
+					switch {
+					case err == nil:
+						return 1
+					case errors.Is(err, nats.ErrMsgNotFound):
+						return 0
+					}
+					t.Fatalf("read the stream's copy of the forward: %v", err)
+					return 0
+				}
+			},
 			call: func(ctx context.Context, client *Client) error {
 				item := contracts.Envelope{EventID: "evt-flush-after-drop", Topic: contracts.LegacyAgentSubject(session)}
 				forward, err := client.StartRequestStoredWithin(ctx, contracts.LegacyAgentSubject(session), item, "flush-after-drop-1", Keep{})
@@ -1431,14 +1475,21 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 		{
 			name:   "core request",
 			prefix: "notifications.test.flush-after-drop",
-			setUp: func(t *testing.T, owner *Client) {
+			setUp: func(t *testing.T, owner *Client) func(*testing.T, *Client) int {
+				var taken atomic.Int64
 				if _, err := owner.Connection().Subscribe("notifications.test.flush-after-drop", func(msg *nats.Msg) {
+					taken.Add(1)
 					_ = msg.Respond([]byte("answer"))
 				}); err != nil {
 					t.Fatalf("subscribe the core responder: %v", err)
 				}
-				if err := owner.Connection().FlushWithContext(testwait.Context(t)); err != nil {
-					t.Fatalf("flush the core responder: %v", err)
+				flushConn(t, "the core responder", owner.Connection())
+				// The responder counts a request before it answers it, and answers the requests of
+				// one subscription in order, so once the request has its answer the count holds
+				// every request before it.
+				return func(t *testing.T, client *Client) int {
+					reachedServer(t, client, owner)
+					return int(taken.Load())
 				}
 			},
 			call: func(ctx context.Context, client *Client) error {
@@ -1448,6 +1499,25 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 			retries: true,
 		},
 	}
+}
+
+// flushConn flushes conn within the test's deadline, failing the test naming what the flush was for.
+func flushConn(t *testing.T, what string, conn *nats.Conn) {
+	t.Helper()
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush %s: %v", what, err)
+	}
+}
+
+// reachedServer makes what client sent before it reach owner's subscriptions: a flush of client's
+// connection, while it is up, returns once the server has handed on everything client sent before
+// it, and a flush of owner's then returns once owner has taken in what the server handed it.
+func reachedServer(t *testing.T, client, owner *Client) {
+	t.Helper()
+	if conn := client.Connection(); conn.IsConnected() {
+		flushConn(t, "the client's connection", conn)
+	}
+	flushConn(t, "the owner's connection", owner.Connection())
 }
 
 // A confirmed request whose connection is lost after the watch of it was taken and before its
@@ -1470,13 +1540,21 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 // once the connection reads down. Every request must answer before its own window,
 // flushAfterDropWindow, ends; every other wait is the test's own deadline (testwait).
 //
-// The negative controls are publishConfirmedOn making the publish under the caller's context
-// rather than the watch's, where a request is sent on the connection that came back and answers
-// the loss, sent, unless the server's reply is already in its inbox (readyReply), which each
-// reconnecting row fails on, and connForRequest waiting for the connection under the caller's
-// lock, where each still-down row waits out its window. A still-down row passes the first
-// control: with the connection down, nats.go refuses the publish (`bus: NATS is reconnecting`),
-// and the request's wait for its connection answers the same loss.
+// Each row also measures what reached the server once the request has answered (the forms'
+// served): exactly once for a request that made itself again on a connection that came back, and
+// never otherwise; and how many confirmed publishes the request began: the held one, and one more
+// only for a request that made itself again.
+//
+// The negative controls are, first, publishConfirmedOn making the publish under the caller's
+// context rather than the watch's, where a request is sent on the connection that came back and
+// answers the loss, sent, unless the server's reply is already in its inbox (readyReply), and
+// begins one confirmed publish only; second, publishConfirmedOn making the publish under the watch
+// that ended and then answering that it sent nothing, where the server takes the request in once
+// more than it should; and third, connForRequest waiting for the connection under the caller's
+// lock, where each still-down row waits out its window. Each reconnecting row fails the first two,
+// and each still-down row the third. A still-down row passes the first two: with the connection
+// down, nats.go refuses the publish (`bus: NATS is reconnecting`), and the request's wait for its
+// connection answers the same loss.
 func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnderThatWatch(t *testing.T) {
 	t.Parallel()
 	type lossCase struct {
@@ -1505,7 +1583,7 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 				t.Fatalf("connect the stream's owner: %v", err)
 			}
 			t.Cleanup(owner.Close)
-			form.setUp(t, owner)
+			served := form.setUp(t, owner)
 			hold := testnats.StartReplyHold(t, uri)
 			client, err := Connect([]string{hold.URL()}, WithStreamSubjectsRefresh(time.Hour))
 			if err != nil {
@@ -1515,9 +1593,11 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 			conn := client.Connection()
 			entered, release := make(chan struct{}), make(chan struct{})
 			var first, released sync.Once
+			var attempts atomic.Int64
 			letGo := func() { released.Do(func() { close(release) }) }
 			t.Cleanup(letGo)
 			begins := func(watched context.Context) {
+				attempts.Add(1)
 				held := false
 				first.Do(func() { held = true })
 				if !held {
@@ -1551,19 +1631,31 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 			}
 			letGo()
 			got := testwait.Receive(t, "the request's answer", answers)
+			// wantServed is how many times the server must have taken the request in, and
+			// wantAttempts how many confirmed publishes the request must have begun: the held one,
+			// which sends nothing, and on a connection that came back one more for a request that
+			// makes itself again.
+			wantServed, wantAttempts := 0, int64(1)
 			switch {
 			case lost.down:
 				if !errors.Is(got, ErrRequestLostWithConnection) || !RequestUnsent(got) || errors.Is(got, nats.ErrConnectionClosed) || ctx.Err() != nil {
-					t.Fatalf("a request made under its caller's lock whose connection was lost before its publish and is still down answered %v (its window ended: %v), want the loss, unsent, and not nats.ErrConnectionClosed, before its window ended", got, ctx.Err())
+					t.Errorf("a request made under its caller's lock whose connection was lost before its publish and is still down answered %v (its window ended: %v), want the loss, unsent, and not nats.ErrConnectionClosed, before its window ended", got, ctx.Err())
 				}
 			case form.retries:
+				wantServed, wantAttempts = 1, 2
 				if got != nil || ctx.Err() != nil {
-					t.Fatalf("a request whose connection was lost before its publish answered %v (its window ended: %v), want its reply, the request made again on the connection that came back", got, ctx.Err())
+					t.Errorf("a request whose connection was lost before its publish answered %v (its window ended: %v), want its reply, the request made again on the connection that came back", got, ctx.Err())
 				}
 			default:
 				if !(errors.Is(got, ErrReconnecting) || (errors.Is(got, ErrRequestLostWithConnection) && RequestUnsent(got))) || ctx.Err() != nil {
-					t.Fatalf("a forward whose connection was lost before its publish answered %v (its window ended: %v), want ErrReconnecting or the loss, unsent", got, ctx.Err())
+					t.Errorf("a forward whose connection was lost before its publish answered %v (its window ended: %v), want ErrReconnecting or the loss, unsent", got, ctx.Err())
 				}
+			}
+			if took := served(t, client); took != wantServed {
+				t.Errorf("the server took in the request %d times, want %d: the publish held as the connection was lost must send nothing", took, wantServed)
+			}
+			if began := attempts.Load(); began != wantAttempts {
+				t.Errorf("the request began %d confirmed publishes, want %d: the held one, which sends nothing, and one more only for a request that makes itself again on a connection that came back", began, wantAttempts)
 			}
 		})
 	}
