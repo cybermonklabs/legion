@@ -38,10 +38,10 @@ const (
 	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules. A
 	// credential that holds it and not ScopePerson and names one project creates in that project
 	// alone (api's refuseIssueCreateWithoutScope). A Dispatch sign-in holds it where its person
-	// approved it, and the personal token APIs mint or edit a token to hold it only where the
-	// request names it. Of the secrets broker's other tokens, it grants it to a project
-	// controller's own token alone (BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS), and Dispatch reads it
-	// from the broker's answer (brokerTokenActor).
+	// approved it. The personal token APIs grant it to no token (api's tokenWords), and a
+	// personal token whose row holds it already keeps it. Of the secrets broker's other tokens,
+	// it grants it to a project controller's own token alone (BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS),
+	// and Dispatch reads it from the broker's answer (brokerTokenActor).
 	ScopeIssueCreate = oauthwire.ScopeIssueCreate
 )
 

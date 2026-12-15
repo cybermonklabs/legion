@@ -195,68 +195,65 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
   }
 });
 
+// Dispatch names issue-create among a browser's scopes, but no token API grants a token that
+// scope: a page that does not know the word sends a token's whole set without it on the token's
+// next change, so a token holding it would lose it there. So Settings draws no Create issues box,
+// once whoami has answered (Set P0 is drawn), and the mint it sends names no issue-create; and the
+// API refuses a mint and a change that name it, 400 TOKEN_SCOPES_INPUT, writing nothing.
 // This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
 // (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
-test("Settings mints Create issues and saves its removal and addition on a token", async ({
+test("Settings offers no Create issues box, and the token API grants no issue-create", async ({
   page,
 }) => {
   const label = "Issue filer";
   const path = "/api/v1/me/agent-tokens";
-  const withCreation = ["person", "approve", "issue-create"];
-  const withoutCreation = ["person", "approve"];
-  /** The one token Dispatch lists for alice, read through her signed-in session after a save:
-   *  it is labelled `label` and holds `scopes`. Answers its id. */
-  const savedScopes = async (scopes: readonly string[]): Promise<string> => {
-    const listed = await page.request.get(path);
-    expect(listed.status(), "GET /api/v1/me/agent-tokens after saving").toBe(200);
-    const tokens = (await listed.json()) as AgentToken[];
-    expect(tokens.length, "the saved token list holds one token").toBe(1);
-    const [saved] = tokens;
-    if (saved === undefined) throw new Error("the saved token is missing from the list");
-    expect(saved.name, "the saved token's label").toBe(label);
-    expect(saved.scopes, "the token list's saved scopes").toEqual([...scopes]);
-    return saved.id;
+  /** The tokens Dispatch lists for alice, read through her signed-in session. */
+  const listed = async (): Promise<AgentToken[]> => {
+    const answer = await page.request.get(path);
+    expect(answer.status(), "GET /api/v1/me/agent-tokens").toBe(200);
+    return (await answer.json()) as AgentToken[];
   };
 
   await page.goto("/settings");
   await expect(page.getByText("No agent tokens yet.")).toBeVisible();
-  const newChoice = page.getByRole("checkbox", {
-    exact: true,
-    name: "Create issues (new token)",
+  const whoami = await page.request.get("/api/v1/whoami");
+  expect(whoami.status(), "GET /api/v1/whoami").toBe(200);
+  expect(await whoami.json(), "the scopes whoami names for alice's browser").toMatchObject({
+    scopes: expect.arrayContaining(["issue-create"]),
   });
-  // A build before the Create issues choice draws no such box on the mint form, so it fails here.
-  await expect(newChoice, 'the mint form has a "Create issues (new token)" box').toBeVisible();
-  await expect(newChoice).not.toBeChecked();
-  await newChoice.click();
-  await expect(newChoice).toBeChecked();
+  await expect(
+    page.getByRole("checkbox", { exact: true, name: "Set P0 (new token)" })
+  ).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /^Create issues/ })).toHaveCount(0);
   await page.getByLabel("Token label").fill(label);
   const minting = answerTo(page, "POST", path);
   await page.getByRole("button", { name: "New token" }).click();
   const minted = await minting;
   expect(minted.status(), "POST /api/v1/me/agent-tokens").toBe(201);
-  expect(keyedWrite(minted.request()).input).toEqual({ name: label, scopes: withCreation });
-  const id = await savedScopes(withCreation);
-  await expect(newChoice).not.toBeChecked();
-
-  const choice = page.getByRole("checkbox", {
-    exact: true,
-    name: `Create issues (${label})`,
+  expect(keyedWrite(minted.request()).input).toEqual({
+    name: label,
+    scopes: ["person", "approve"],
   });
-  await expect(choice).toBeChecked();
-  for (const [checked, scopes] of [
-    [false, withoutCreation],
-    [true, withCreation],
+  // One read is settled: the mint answered 201 above, so the token is stored before this list.
+  const [saved] = await listed();
+  if (saved === undefined) throw new Error("the minted token is missing from the list");
+  await expect(
+    page.getByRole("checkbox", { exact: true, name: `Set P0 (${label})` })
+  ).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /^Create issues/ })).toHaveCount(0);
+
+  for (const [method, target, body] of [
+    ["POST", path, { name: "Refused filer", scopes: ["issue-create"] }],
+    ["PATCH", `${path}/${saved.id}`, { scopes: ["person", "issue-create"] }],
   ] as const) {
-    const saving = answerTo(page, "PATCH", `${path}/${id}`);
-    await choice.click();
-    const saved = await saving;
-    expect(saved.status(), "PATCH the token's scopes").toBe(200);
-    expect(keyedWrite(saved.request()).input).toEqual({ scopes });
-    expect(await savedScopes(scopes), "the scope change keeps the same token").toBe(id);
-    await expect(choice).toBeChecked({ checked });
+    const answer = await page.request.fetch(target, { data: body, method });
+    expect(answer.status(), `${method} ${target} naming issue-create`).toBe(400);
+    expect(await answer.json()).toMatchObject({ code: "TOKEN_SCOPES_INPUT" });
   }
-  await page.reload();
-  await expect(choice).toBeChecked();
+  expect(
+    (await listed()).map(({ name, scopes }) => ({ name, scopes })),
+    "alice's tokens after the refused requests"
+  ).toEqual([{ name: label, scopes: ["person", "approve"] }]);
 });
 
 /** The `--priority` row of a command's help: the flag's own line and the lines of its

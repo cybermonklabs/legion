@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real-process/browser c-issue-create-clients and eight independent source controls.
+# Real-process/browser c-issue-create-clients and six independent source controls.
 # Build runner only: LEGION_TEST_PG_DSN=... TMPDIR=<private scratch> bash scripts/e2e/issue-create-clients.sh
 # Needs Go, Bun, Git, tar, patch, curl, openssl, Python 3, libpq, Chromium's OS libraries,
 # and loopback PostgreSQL with pgvector, with a login that creates and drops databases.
@@ -187,7 +187,7 @@ print_log "$evidence/baseline.log"
 [ "$status" -eq 0 ] || fail "real-process/browser baseline exited $status"
 missing=$(go_tests_passed "$evidence/baseline.log" TestIssueCreateClientsLive) || fail "no actual PASS for $missing"
 if [ "$baseline_only" = true ]; then
-  printf 'Baseline only: eight mutation families were not run. This is not c-issue-create-clients.\n'
+  printf 'Baseline only: six mutation families were not run. This is not c-issue-create-clients.\n'
   run_end
   exit 0
 fi
@@ -197,7 +197,7 @@ mkdir "$work/source" || fail 'create private control source tree'
 (set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=node_modules --exclude=.codegraph --exclude=e2e-evidence --exclude=dist -cf - . | tar -x -C "$work/source") || fail 'copy control build inputs'
 (cd "$work/source" && timed control-dependencies bun install --frozen-lockfile --ignore-scripts) || fail 'install private control dependencies'
 (cd "$work/source" && timed control-gen-api bun packages/contracts/scripts/gen-api.ts) || fail 'generate private control API types'
-for control in signin-scopes old-constraint edit-drops read-beside p0 mint-authority read-only settings-drops; do
+for control in signin-scopes grant p0 mint-authority read-only settings-offers; do
   stage="control-$control"
   fixture=$root/scripts/e2e/testdata/issue-create-clients-$control.patch
   patch --batch --fuzz=0 -p1 -d "$work/source" <"$fixture" || fail 'apply independent control'
@@ -216,14 +216,14 @@ for control in signin-scopes old-constraint edit-drops read-beside p0 mint-autho
       ;;
   esac
   case "$control" in
-    signin-scopes | settings-drops)
+    signin-scopes | settings-offers)
       # A type failure is setup failure, never a behavioral control result.
       (cd "$work/source/packages/dispatch" && timed "$control-types" bunx tsc -b web/tsconfig.app.json --force) || fail 'mutant dashboard did not typecheck'
       (cd "$work/source/packages/dispatch" && DISPATCH_BUILD="$head_commit-$control" timed "$control-dashboard" bun run build:web) || fail 'mutant dashboard did not build'
       web=$work/source/packages/dispatch/web/dist
       ;;
   esac
-  if [ "$control" != settings-drops ]; then
+  if [ "$control" != settings-offers ]; then
     binary=$work/bin/dispatch-$control
     timed "$control-dispatch" go -C "$work/source/packages/envoy" build -buildvcs=false -o "$binary" ./cmd/dispatch || fail 'mutant Dispatch did not compile'
   fi
@@ -237,13 +237,11 @@ for control in signin-scopes old-constraint edit-drops read-beside p0 mint-autho
   [ "$status" -ne 0 ] || fail 'mutation passed the real-process/browser proof'
   case "$control" in
     signin-scopes) assertions=('cli-consent-grants-exactly-issue-create') ;;
-    old-constraint) assertions=('api-v1-mint-issue-create-only' 'api-v2-mint-issue-create-only') ;;
-    edit-drops) assertions=('api-v1-restore-stored' 'api-v2-restore-stored' 'api-v1-restored-v1-creates-once' 'api-v1-restored-v2-creates-once' 'api-v2-restored-v1-creates-once' 'api-v2-restored-v2-creates-once') ;;
-    read-beside) assertions=('api-v1-read-plus-issue-create-refuses' 'api-v2-read-plus-issue-create-refuses') ;;
+    grant) assertions=('api-v1-mint-issue-create-only-refuses' 'api-v2-mint-issue-create-only-refuses' 'api-v1-change-to-issue-create-refuses' 'api-v2-change-to-issue-create-refuses' 'api-v1-read-plus-issue-create-refuses' 'api-v2-read-plus-issue-create-refuses') ;;
     p0) assertions=('issue-create-only-v1-p0-refuses' 'issue-create-only-v2-p0-refuses') ;;
     mint-authority) assertions=('issue-create-only-v1-mint-refuses' 'issue-create-only-v2-mint-refuses') ;;
     read-only) assertions=('read-plus-person-v1-write-refuses' 'read-plus-person-v2-write-refuses') ;;
-    settings-drops) assertions=('settings-tick-person-real-patch' 'settings-tick-person-stored' 'settings-untick-person-real-patch' 'settings-untick-person-stored' 'settings-final-v1-creates-once' 'settings-final-v2-creates-once') ;;
+    settings-offers) assertions=('settings-offers-no-create-issues') ;;
   esac
   for assertion in "${assertions[@]}"; do
     grep -F -- "ASSERT $assertion FAIL" "$evidence/$control.log" || fail 'mutation missed its intended live assertion'

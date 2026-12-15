@@ -130,18 +130,18 @@ If no exception applies, Dispatch refuses a credential without `p0` with `403 OA
 This refusal precedes the refusals that read the stored issue, such as `409 ISSUE_CLOSED`, and changes no issue field or event.
 A close whose priorities move between the `PATCH`'s first read and its owner's lock can settle the issue's documents and is then refused (`PATCH /api/v1/issues/{key}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 A person's browser sign-in holds `person`, `approve`, `p0` and `issue-create`.
-A personal token holds `p0` or `issue-create` only where its maker gave it, at the mint or at a later change of its scopes, and may hold either alone.
+A personal token holds `p0` only where its maker gave it, at the mint or at a later change of its scopes, and may hold it alone; no token API grants `issue-create` (`400 TOKEN_SCOPES_INPUT`), since an earlier release's Settings page cannot draw it and drops it from every token it saves, and a token whose row already holds it keeps it.
 A mint that names no scopes gives every scope its maker holds except `p0` and `issue-create`, for a browser and for a token alike; a browser's default remains `["person", "approve"]`.
 A caller can grant only scopes it holds, even when editing a token that already holds them.
 A Dispatch sign-in's broker-issued token holds `p0` only where its person ticked it on the machine-login page, which starts it unticked.
 The page starts a requested `issue-create` ticked.
-Dispatch sign-ins and personal tokens can receive `issue-create` with `DISPATCH_ISSUE_CREATE_SCOPE` on or off.
+Dispatch sign-ins can receive `issue-create` with `DISPATCH_ISSUE_CREATE_SCOPE` on or off.
 That setting controls enforcement, not grants, and is off by default.
 With it on, issue creation requires `person` or `issue-create` within existing project access; with it off, existing create behavior remains.
 Neither scope bypasses P0 or parent rules.
 Apart from Dispatch sign-ins and marked controller tokens, no broker-issued token holds `issue-create`; only a Dispatch sign-in's may hold `p0`.
 No shared token or service-account token holds either.
-Personal tokens cannot combine `read` with `approve`, `p0` or `issue-create`; both token API versions refuse those combinations with `400 TOKEN_SCOPES_INPUT` before storage.
+Personal tokens cannot combine `read` with `approve` or `p0`, and no token API grants `issue-create`; both token API versions refuse those sets with `400 TOKEN_SCOPES_INPUT` before storage.
 
 A read-only token is any token that holds `read`, and it may only read.
 The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`): that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.

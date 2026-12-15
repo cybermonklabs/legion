@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/agent_tokens.go
++++ b/packages/envoy/internal/dispatch/api/agent_tokens.go
+@@ -272,7 +272,7 @@
+ // readers keep the issue-create a token's row already holds, but these APIs grant it to no token,
+ // because a Settings page that does not know the word sends a token's whole set without it on
+ // that token's next change, and the token would lose the scope there without its owner asking.
+-var tokenWords = []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeRead}
++var tokenWords = []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeIssueCreate, model.ScopeRead}
+ 
+ // tokenScopes is the set a mint or an edit gives a token: the one the body names, or, where it
+ // names none, the caller's default mintable set (callerScopes). It writes its own

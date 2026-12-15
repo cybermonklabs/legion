@@ -30,11 +30,11 @@ The nightly run and an explicit `e2e` label selection also run it.
 It never runs automatically on push or pull-request synchronization and is not a required check.
 
 The script builds the pre-migration producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
-It reuses that compiled driver and producer for the baseline and all eight independent controls.
+It reuses that compiled driver and producer for the baseline and all six independent controls.
 Controls run serially.
 Each real-process run keeps the receiver proof's `-test.timeout 12m` bound.
 The registration's 45-minute outer limit permits twice the 1350-second elapsed time of one complete off-pod run; its timed stages totaled 1323 seconds.
-That run passed the baseline and all eight controls.
+That run passed the baseline and the eight controls the proof then had; the six of today rebuild no more than those did.
 This is one observation, not a percentile or a GitHub-hosted measurement.
 Before nesting the work and Go test directories, the launcher creates one short mode-0700 browser temporary directory directly below its original `TMPDIR`.
 It passes this path through the private proof input and overrides `TMPDIR` only in Chromium's child environment, keeping Chromium's Unix socket path short.
@@ -48,7 +48,7 @@ No container, deployed service or private credential is needed.
 That binary must support the real consent and personal-token APIs and must not carry migration `20261211035406`.
 `BASE_BIN`, `DISPATCH_BIN`, `BROKER_BIN`, `WEB_DIST`, `CHROMIUM` and `RELEASED_CLI_TGZ` can supply existing inputs.
 The controls still rebuild the components their patch touches from a private source copy.
-`--baseline-only` runs the real client matrix without the eight controls and does not represent the complete check.
+`--baseline-only` runs the real client matrix without the six controls and does not represent the complete check.
 
 ## Previous released CLI
 
@@ -74,17 +74,17 @@ Chromium navigates `/auth/start` through the local OIDC issuer to `/auth/callbac
 The browser opens `/credentials/machine`, types the code, runs Look up, confirms only `Create issues` is offered and selected, approves it and records the exact broker introspection and `whoami` scopes (`["issue-create"]` only, no `person`, `approve` or `p0`).
 That real DPoP-bound broker credential creates once through `/api/v1/issues` and once through `/api/v2/issues`.
 
-5. Through both `/api/v1/me/agent-tokens` and `/api/v2/me/agent-tokens`, the person mints an `issue-create`-only token, verifies stored scopes and creates through both issue APIs.
-The person removes the grant through each token-edit API, verifies stored scopes are empty and requires both issue APIs to return 403 `ISSUE_CREATE_SCOPE_REQUIRED` with unchanged state.
-The person restores `issue-create` through each token-edit API, verifies stored scopes and requires both issue APIs to create once.
+5. No token API grants a personal token `issue-create`: a Settings page that does not know the word sends a token's whole set without it on the token's next change.
+Through both `/api/v1/me/agent-tokens` and `/api/v2/me/agent-tokens`, minting `["issue-create"]` or `["person", "issue-create"]` returns 400 `TOKEN_SCOPES_INPUT` and leaves both token collections unchanged.
+The person then mints a `["person", "approve"]` token, and changing it to `["person", "issue-create"]` through each token-edit API returns 400 `TOKEN_SCOPES_INPUT` and leaves its stored scopes unchanged.
 
-6. In the real Settings editor on `/settings`, the person starts with an `issue-create`-only token, keeps `Create issues` selected, ticks `Act as you` (`person`) and then unticks `Act as you`.
-The driver captures both real PATCH responses, verifies stored scopes after each autosave (`["person", "issue-create"]` then `["issue-create"]`) and creates through both issue APIs afterward.
+6. In the real Settings editor on `/settings`, though `GET /api/v1/whoami` names `issue-create` for the person, neither the mint form nor a token's row draws a `Create issues` box once `Set P0` is drawn.
+The person unticks `Approve` on a `["person", "approve"]` token; the driver captures the real PATCH and verifies it sent, answered and stored `["person"]`.
 
 7. Through both token APIs, requesting `["read", "issue-create"]` must return 400 `TOKEN_SCOPES_INPUT` and leave both `agent_tokens` and `agent_read_tokens` collections and counts unchanged.
 
-8. With an `issue-create`-only token, attempting priority 0 on both issue APIs must return 403 `OAUTH_SCOPE_REQUIRED` naming `p0` and create no issue.
-Attempting personal-token minting on both token APIs with that token must return 403 and mint no token.
+8. With the `issue-create`-only Dispatch sign-in of case 4, attempting priority 0 on both issue APIs must return 403 `OAUTH_SCOPE_REQUIRED` naming `p0` and create no issue.
+Attempting personal-token minting on both token APIs with that credential must return 403 and mint no token.
 Child creation under an ordinary parent succeeds on both issue APIs, child creation without a priority under a P0 parent returns 403 naming `p0`, and creation into a missing project returns 404 `NOT_FOUND` with unchanged state.
 
 9. Minting `["read", "person"]` through the real token API stores a read-only token, and posting issues through both issue APIs must return 403 `READ_ONLY_TOKEN` with unchanged issue, link, event and graph counts.
@@ -97,17 +97,15 @@ Each control must compile (and typecheck for TypeScript mutants), retain real br
 | Patch | Mutation | Required failed live assertions |
 | --- | --- | --- |
 | `signin-scopes` | Removes `issue-create` from advertised `DISPATCH_SIGN_IN_SCOPES` while staying type-correct | `cli-consent-grants-exactly-issue-create` |
-| `old-constraint` | Retains the pre-widening `agent_tokens.scopes` check constraint on the real migration path | `api-v1-mint-issue-create-only`, `api-v2-mint-issue-create-only` |
-| `edit-drops` | Drops `issue-create` in `updateAgentTokenScopesFrom` (shared by v1 and v2 token PATCH) | `api-v1-restore-stored`, `api-v2-restore-stored`, `api-v1-restored-v1-creates-once`, `api-v1-restored-v2-creates-once`, `api-v2-restored-v1-creates-once`, `api-v2-restored-v2-creates-once` |
-| `read-beside` | Omits `issue-create` from `tokenScopes` read-beside-write refusal | `api-v1-read-plus-issue-create-refuses`, `api-v2-read-plus-issue-create-refuses` |
+| `grant` | Adds `issue-create` to the words the token APIs accept (`tokenWords`) | `api-v1-mint-issue-create-only-refuses`, `api-v2-mint-issue-create-only-refuses`, `api-v1-change-to-issue-create-refuses`, `api-v2-change-to-issue-create-refuses`, `api-v1-read-plus-issue-create-refuses`, `api-v2-read-plus-issue-create-refuses` |
 | `p0` | Lets `issue-create` pass `makesP0WithoutScope` | `issue-create-only-v1-p0-refuses`, `issue-create-only-v2-p0-refuses` |
 | `mint-authority` | Treats `issue-create` as `person` and `approve` on personal-token minting | `issue-create-only-v1-mint-refuses`, `issue-create-only-v2-mint-refuses` |
 | `read-only` | Removes the read-only write fence in `refuseLimitedToken` | `read-plus-person-v1-write-refuses`, `read-plus-person-v2-write-refuses` |
-| `settings-drops` | Drops `issue-create` from the scope list saved by `AgentTokensSection` | `settings-tick-person-real-patch`, `settings-tick-person-stored`, `settings-untick-person-real-patch`, `settings-untick-person-stored`, `settings-final-v1-creates-once`, `settings-final-v2-creates-once` |
+| `settings-offers` | Draws `Create issues` on the Settings mint form and token rows (`DISPATCH_TOKEN_SCOPES` and `AgentTokensSection`) | `settings-offers-no-create-issues` |
 
 ## Evidence, screenshots and credential safety
 
-`ISSUE_CREATE_CLIENTS_EVIDENCE_DIR` holds `versions-and-hashes.txt`, `timings.tsv`, the baseline and control logs, before/after `agent_tokens` snapshots, credential-checked process logs and safe screenshots (`machine-consent.png`, `settings-before.png`, `settings-tick-person.png`, `settings-untick-person.png`).
+`ISSUE_CREATE_CLIENTS_EVIDENCE_DIR` holds `versions-and-hashes.txt`, `timings.tsv`, the baseline and control logs, before/after `agent_tokens` snapshots, credential-checked process logs and safe screenshots (`machine-consent.png`, `settings-without-create-issues.png`).
 Private scratch stays outside the evidence directory at mode 0700 with secret files at mode 0600 and is removed on exit.
 Chromium's short temporary directory also stays outside evidence and is removed by the same exit cleanup on success, failure or interruption.
 No browser trace, HAR, video, storage dump or raw subprocess diagnostic is exported.
@@ -119,4 +117,4 @@ Before exporting structured output or process logs, the Go driver rejects any by
 Short database passwords are checked in DSN context (`user:password@` and `password=<value>`), and bare passwords are checked when at least 8 characters long.
 Both shell entry points use [`lib/print-log.sh`](lib/print-log.md) to copy each sanitized log in full, restoring blocking output and propagating a copy failure.
 
-A complete result requires executing the baseline and all eight independent controls on the same candidate tree.
+A complete result requires executing the baseline and all six independent controls on the same candidate tree.

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -172,225 +173,149 @@ func (r *brokerTokenRig) requireCreateRefused(t *testing.T, request func() *http
 	requireIssueCreateRefused(t, r.database, response, before)
 }
 
-func TestPersonalTokenAPIsMintIssueCreateOnlyWhenNamed(t *testing.T) {
+// The personal token APIs grant no issue-create: a Settings page that cannot draw the scope sends a
+// token's whole set without it on every change, so a token holding it would lose it there. Through
+// /api/v1 and /api/v2, from alice's browser and from a token of hers that holds issue-create
+// itself, a mint naming issue-create, alone or beside person or read, and a change of a token's
+// scopes to a set naming it, also for a token that holds it already, are 400 TOKEN_SCOPES_INPUT,
+// and write no token and no scope. Each names the scopes these APIs grant, but a change naming read,
+// which is refused for read first, as every change to read only is. A mint that names no scopes
+// is the control: it answers 201 with person and approve, never issue-create.
+func TestPersonalTokenAPIsGrantNoIssueCreate(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	holder := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeIssueCreate)
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, send := range []tokenSender{browserSender(handler), bearerSender(handler, holder)} {
-			for _, scopes := range [][]string{
-				nil,
-				{model.ScopeIssueCreate},
-				{model.ScopePerson, model.ScopeIssueCreate},
-			} {
-				body := map[string]any{"name": "issue creation"}
-				want := scopes
-				if scopes == nil {
-					want = []string{model.ScopePerson, model.ScopeApprove}
-				} else {
-					body["scopes"] = scopes
-				}
-				response := send(t, http.MethodPost, prefix+"/me/agent-tokens", body)
-				if response.Code != http.StatusCreated {
-					t.Fatalf("%s mint %q: status %d, want %d", prefix, scopes, response.Code, http.StatusCreated)
-				}
-				minted := decodeTokenAnswer[createAgentTokenResponse](t, response)
-				if minted.Token == "" || !slices.Equal(minted.Scopes, want) {
-					t.Fatalf("mint answered token present=%t scopes=%q, want %q", minted.Token != "", minted.Scopes, want)
-				}
-				if got := listedTokenScopes(t, handler)[minted.ID]; !slices.Equal(got, want) {
-					t.Errorf("listed scopes = %q, want %q", got, want)
-				}
-			}
-		}
-	}
-}
-
-func TestPersonalTokenAPIsRemoveAndRestoreIssueCreate(t *testing.T) {
-	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
-	if response := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
-		"key": brokerTestProject, "name": "Token creation authority",
-	}); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status %d, want %d", response.Code, http.StatusCreated)
-	}
-	holder := personalTokenHolding(t, rig.database, model.ScopePerson, model.ScopeApprove, model.ScopeIssueCreate)
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, send := range []tokenSender{browserSender(rig.handler), bearerSender(rig.handler, holder)} {
-			path := prefix + "/me/agent-tokens"
-			response := send(t, http.MethodPost, path, map[string]any{
-				"name": "creator", "scopes": []string{model.ScopeIssueCreate},
-			})
-			if response.Code != http.StatusCreated {
-				t.Fatalf("mint creator: status %d, want %d", response.Code, http.StatusCreated)
-			}
-			minted := decodeTokenAnswer[createAgentTokenResponse](t, response)
-			for step, scopes := range [][]string{
-				{model.ScopeIssueCreate}, {}, {model.ScopeIssueCreate},
-			} {
-				if step > 0 {
-					changed := send(t, http.MethodPatch, path+"/"+minted.ID, map[string]any{"scopes": scopes})
-					if changed.Code != http.StatusOK {
-						t.Fatalf("change creator to %q: status %d, want %d", scopes, changed.Code, http.StatusOK)
-					}
-					if got := decodeTokenAnswer[model.AgentToken](t, changed).Scopes; !slices.Equal(got, scopes) {
-						t.Errorf("changed scopes = %q, want %q", got, scopes)
-					}
-				}
-				if got := listedTokenScopes(t, rig.handler)[minted.ID]; !slices.Equal(got, scopes) {
-					t.Errorf("listed scopes = %q, want %q", got, scopes)
-				}
-				created := agentRequest(t, rig.handler, http.MethodPost, prefix+"/issues", map[string]any{
-					"project": brokerTestProject, "title": fmt.Sprintf("Creator %s step %d", minted.ID, step),
-					"force": true, "actor": sessionActor(),
-				}, minted.Token)
-				if len(scopes) == 0 {
-					refusal := decodeTokenAnswer[refusalAnswer](t, created)
-					if created.Code != http.StatusForbidden || refusal.Code != apicode.IssueCreateScopeRequired.V1Name() {
-						t.Errorf("create without authority: status %d, want %d %s", created.Code, http.StatusForbidden, apicode.IssueCreateScopeRequired.V1Name())
-					}
-				} else if created.Code != http.StatusCreated {
-					t.Fatalf("create with restored authority: status %d, want %d", created.Code, http.StatusCreated)
-				}
-			}
-		}
-	}
-}
-
-func TestPersonalTokenAPIsBoundIssueCreateDelegation(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	caller := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
 	targets := []string{
-		"",
 		personalTokenID(t, database, personalTokenHolding(t, database, model.ScopePerson)),
 		personalTokenID(t, database, personalTokenHolding(t, database, model.ScopePerson, model.ScopeIssueCreate)),
 	}
+	type attempt struct {
+		method, route string
+		body          map[string]any
+	}
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		path := prefix + "/me/agent-tokens"
-		for _, target := range targets {
-			method, route := http.MethodPatch, path+"/"+target
-			body := map[string]any{"scopes": []string{model.ScopePerson, model.ScopeIssueCreate}}
-			if target == "" {
-				method, route = http.MethodPost, path
-				body["name"] = "not delegated"
-			}
-			before := listedTokenScopes(t, handler)
-			response := agentRequest(t, handler, method, route, body, caller)
-			refusal := decodeTokenAnswer[refusalAnswer](t, response)
-			if response.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.V1Name() {
-				t.Errorf("delegation: status %d, want %d %s", response.Code, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
-			}
-			if !strings.Contains(refusal.Error, model.ScopeIssueCreate) {
-				t.Error("delegation refusal names no issue-create scope")
-			}
-			if got, want := response.Header().Get("WWW-Authenticate"), `Bearer error="insufficient_scope", scope="issue-create"`; got != want {
-				t.Errorf("delegation challenge = %q, want %q", got, want)
-			}
-			requireTokensUnchanged(t, handler, before)
-		}
-	}
-}
-
-func TestPersonalTokenAPIsRefuseReadBesideIssueCreateBeforeStorage(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	browser := browserSender(handler)
-	writer := personalTokenID(t, database, personalTokenHolding(t, database, model.ScopePerson))
-	minted := browser(t, http.MethodPost, agentTokensPath, map[string]any{
-		"name": "reader", "scopes": []string{model.ScopeRead, model.ScopePerson},
-	})
-	if minted.Code != http.StatusCreated {
-		t.Fatalf("mint reader: status %d, want %d", minted.Code, http.StatusCreated)
-	}
-	reader := decodeTokenAnswer[createAgentTokenResponse](t, minted).ID
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		path := prefix + "/me/agent-tokens"
-		for _, attempt := range []struct {
-			method, route string
-			scopes        []string
+		for _, sender := range []struct {
+			name string
+			send tokenSender
 		}{
-			{http.MethodPost, path, []string{model.ScopeRead, model.ScopeIssueCreate}},
-			{http.MethodPost, path, []string{model.ScopeRead, model.ScopePerson, model.ScopeIssueCreate}},
-			{http.MethodPatch, path + "/" + reader, []string{model.ScopeRead, model.ScopeIssueCreate}},
-			{http.MethodPatch, path + "/" + writer, []string{model.ScopeRead, model.ScopeIssueCreate}},
-			{http.MethodPatch, path + "/" + reader, []string{model.ScopeIssueCreate}},
+			{"alice's browser", browserSender(handler)},
+			{"a token of alice's holding issue-create", bearerSender(handler, holder)},
 		} {
-			before := listedTokenScopes(t, handler)
-			writers := countRows(t, database, "select count(*) from agent_tokens")
-			readers := countRows(t, database, "select count(*) from agent_read_tokens")
-			body := map[string]any{"scopes": attempt.scopes}
-			if attempt.method == http.MethodPost {
-				body["name"] = "invalid combination"
-			}
-			response := browser(t, attempt.method, attempt.route, body)
-			refusal := decodeTokenAnswer[refusalAnswer](t, response)
-			if response.Code != http.StatusBadRequest || refusal.Code != apicode.TokenScopesInput.V1Name() {
-				t.Errorf("%s %s: status %d, want %d %s", attempt.method, attempt.route, response.Code, http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
-			}
-			requireTokensUnchanged(t, handler, before)
-			if got := countRows(t, database, "select count(*) from agent_tokens"); got != writers {
-				t.Errorf("refused request left %d writing tokens, want %d", got, writers)
-			}
-			if got := countRows(t, database, "select count(*) from agent_read_tokens"); got != readers {
-				t.Errorf("refused request left %d read-only tokens, want %d", got, readers)
-			}
+			t.Run(prefix+" from "+sender.name, func(t *testing.T) {
+				for _, scopes := range [][]string{
+					{model.ScopeIssueCreate},
+					{model.ScopePerson, model.ScopeIssueCreate},
+					{model.ScopeRead, model.ScopeIssueCreate},
+				} {
+					attempts := []attempt{{http.MethodPost, path, map[string]any{"name": "issue creation", "scopes": scopes}}}
+					for _, target := range targets {
+						attempts = append(attempts, attempt{http.MethodPatch, path + "/" + target, map[string]any{"scopes": scopes}})
+					}
+					for _, attempt := range attempts {
+						before := listedTokenScopes(t, handler)
+						writers := countRows(t, database, "select count(*) from agent_tokens")
+						readers := countRows(t, database, "select count(*) from agent_read_tokens")
+						response := sender.send(t, attempt.method, attempt.route, attempt.body)
+						// A mint's answer holds the token's plaintext, so a failure names the status,
+						// the code and the refusal's text, never the body.
+						refusal := decodeTokenAnswer[refusalAnswer](t, response)
+						named := attempt.method == http.MethodPatch && slices.Contains(scopes, model.ScopeRead) ||
+							strings.Contains(refusal.Error, "the scopes are person, approve, p0 and read")
+						if response.Code != http.StatusBadRequest || refusal.Code != apicode.TokenScopesInput.V1Name() || !named {
+							t.Errorf("%s %s naming %q: status %d code %q %q, want 400 %s naming the scopes these APIs grant",
+								attempt.method, attempt.route, scopes, response.Code, refusal.Code, refusal.Error, apicode.TokenScopesInput.V1Name())
+						}
+						requireTokensUnchanged(t, handler, before)
+						if got := countRows(t, database, "select count(*) from agent_tokens"); got != writers {
+							t.Errorf("%s %s naming %q left %d writing tokens, want %d", attempt.method, attempt.route, scopes, got, writers)
+						}
+						if got := countRows(t, database, "select count(*) from agent_read_tokens"); got != readers {
+							t.Errorf("%s %s naming %q left %d read-only tokens, want %d", attempt.method, attempt.route, scopes, got, readers)
+						}
+					}
+				}
+				response := sender.send(t, http.MethodPost, path, map[string]any{"name": "default scopes"})
+				if response.Code != http.StatusCreated {
+					t.Fatalf("mint with no scopes: status %d, want %d", response.Code, http.StatusCreated)
+				}
+				want := []string{model.ScopePerson, model.ScopeApprove}
+				if got := listedTokenScopes(t, handler)[decodeTokenAnswer[createAgentTokenResponse](t, response).ID]; !slices.Equal(got, want) {
+					t.Errorf("a mint with no scopes gave %q, want %q", got, want)
+				}
+			})
 		}
 	}
 }
 
-func TestPersonalIssueCreateTokensKeepAuthorityBoundaries(t *testing.T) {
+// A personal token that holds issue-create already, as a build whose token APIs granted it wrote
+// it, keeps that authority and no more: with DISPATCH_ISSUE_CREATE_SCOPE on it creates issues, is
+// refused P0 (403 OAUTH_SCOPE_REQUIRED naming p0) and a mint (it holds no person); a change that
+// leaves issue-create out removes it, after which a create is 403 ISSUE_CREATE_SCOPE_REQUIRED; and
+// a change that names it again is 400 TOKEN_SCOPES_INPUT, leaving the token without it. A
+// read-only token is refused a create 403 READ_ONLY_TOKEN.
+func TestAHeldPersonalIssueCreateKeepsItsBoundsAndIsRemovable(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
 	if response := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
-		"key": brokerTestProject, "name": "Creation authority boundaries",
+		"key": brokerTestProject, "name": "Held creation authority",
 	}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status %d, want %d", response.Code, http.StatusCreated)
 	}
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		path := prefix + "/me/agent-tokens"
-		creatorResponse := rig.asPerson(t, http.MethodPost, path, map[string]any{
-			"name": "creator", "scopes": []string{model.ScopeIssueCreate},
+		t.Run(prefix, func(t *testing.T) {
+			path := prefix + "/me/agent-tokens"
+			creator := personalTokenHolding(t, rig.database, model.ScopeIssueCreate)
+			id := personalTokenID(t, rig.database, creator)
+			create := func(t *testing.T, title string, extra map[string]any) *httptest.ResponseRecorder {
+				t.Helper()
+				body := map[string]any{"project": brokerTestProject, "title": title + " " + prefix, "force": true, "actor": sessionActor()}
+				maps.Copy(body, extra)
+				return agentRequest(t, rig.handler, http.MethodPost, prefix+"/issues", body, creator)
+			}
+			if created := create(t, "Held authority", nil); created.Code != http.StatusCreated {
+				t.Fatalf("create with a held issue-create: status %d, want %d", created.Code, http.StatusCreated)
+			}
+			p0 := create(t, "Held authority at P0", map[string]any{"priority": 0})
+			requireRefused(t, p0, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
+			if got, want := p0.Header().Get("WWW-Authenticate"), `Bearer error="insufficient_scope", scope="`+model.ScopeP0+`"`; got != want {
+				t.Errorf("P0 challenge = %q, want %q", got, want)
+			}
+			before := listedTokenScopes(t, rig.handler)
+			mint := agentRequest(t, rig.handler, http.MethodPost, path, map[string]any{
+				"name": "cannot mint", "scopes": []string{model.ScopePerson},
+			}, creator)
+			if refusal := decodeTokenAnswer[refusalAnswer](t, mint); mint.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.V1Name() {
+				t.Errorf("a mint by a token holding issue-create alone: status %d code %q, want 403 %s", mint.Code, refusal.Code, apicode.OAuthScopeRequired.V1Name())
+			}
+			requireTokensUnchanged(t, rig.handler, before)
+
+			removed := rig.asPerson(t, http.MethodPatch, path+"/"+id, map[string]any{"scopes": []string{}})
+			if removed.Code != http.StatusOK {
+				t.Fatalf("remove issue-create: status %d, want %d", removed.Code, http.StatusOK)
+			}
+			if got := listedTokenScopes(t, rig.handler)[id]; len(got) != 0 {
+				t.Errorf("after the removal the token holds %q, want none", got)
+			}
+			requireRefused(t, create(t, "Removed authority", nil), http.StatusForbidden, apicode.IssueCreateScopeRequired.V1Name())
+			restored := rig.asPerson(t, http.MethodPatch, path+"/"+id, map[string]any{"scopes": []string{model.ScopeIssueCreate}})
+			requireRefused(t, restored, http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
+			if got := listedTokenScopes(t, rig.handler)[id]; len(got) != 0 {
+				t.Errorf("after a refused restore the token holds %q, want none", got)
+			}
+
+			readerResponse := rig.asPerson(t, http.MethodPost, path, map[string]any{
+				"name": "reader", "scopes": []string{model.ScopeRead, model.ScopePerson},
+			})
+			if readerResponse.Code != http.StatusCreated {
+				t.Fatalf("mint a reader: status %d, want %d", readerResponse.Code, http.StatusCreated)
+			}
+			reader := decodeTokenAnswer[createAgentTokenResponse](t, readerResponse).Token
+			readOnly := agentRequest(t, rig.handler, http.MethodPost, prefix+"/issues", map[string]any{
+				"project": brokerTestProject, "title": "Read only " + prefix, "force": true, "actor": sessionActor(),
+			}, reader)
+			requireRefused(t, readOnly, http.StatusForbidden, apicode.ReadOnlyToken.V1Name())
 		})
-		readerResponse := rig.asPerson(t, http.MethodPost, path, map[string]any{
-			"name": "reader", "scopes": []string{model.ScopeRead, model.ScopePerson},
-		})
-		if creatorResponse.Code != http.StatusCreated || readerResponse.Code != http.StatusCreated {
-			t.Fatalf("mint boundary tokens: creator status %d; reader status %d; want both %d",
-				creatorResponse.Code, readerResponse.Code, http.StatusCreated)
-		}
-		creator := decodeTokenAnswer[createAgentTokenResponse](t, creatorResponse).Token
-		reader := decodeTokenAnswer[createAgentTokenResponse](t, readerResponse).Token
-		body := map[string]any{
-			"project": brokerTestProject, "title": "Scope boundaries " + prefix, "priority": 0,
-			"actor": sessionActor(),
-		}
-		p0 := agentRequest(t, rig.handler, http.MethodPost, prefix+"/issues", body, creator)
-		p0Refusal := decodeTokenAnswer[refusalAnswer](t, p0)
-		if p0.Code != http.StatusForbidden || p0Refusal.Code != apicode.OAuthScopeRequired.V1Name() {
-			t.Errorf("create P0: status %d, want %d %s", p0.Code, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
-		}
-		if got, want := p0.Header().Get("WWW-Authenticate"), `Bearer error="insufficient_scope", scope="`+model.ScopeP0+`"`; got != want {
-			t.Errorf("P0 challenge = %q, want %q", got, want)
-		}
-		if !strings.Contains(p0Refusal.Error, model.ScopeP0) {
-			t.Error("P0 refusal names no p0 scope")
-		}
-		before := listedTokenScopes(t, rig.handler)
-		mint := agentRequest(t, rig.handler, http.MethodPost, path, map[string]any{
-			"name": "cannot mint", "scopes": []string{model.ScopeIssueCreate},
-		}, creator)
-		refusal := decodeTokenAnswer[refusalAnswer](t, mint)
-		if mint.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.V1Name() {
-			t.Errorf("mint without person: status %d, want %d %s", mint.Code, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
-		}
-		requireTokensUnchanged(t, rig.handler, before)
-		delete(body, "priority")
-		readOnly := agentRequest(t, rig.handler, http.MethodPost, prefix+"/issues", body, reader)
-		refusal = decodeTokenAnswer[refusalAnswer](t, readOnly)
-		if readOnly.Code != http.StatusForbidden || refusal.Code != apicode.ReadOnlyToken.V1Name() {
-			t.Errorf("create with read-only token: status %d, want %d %s", readOnly.Code, http.StatusForbidden, apicode.ReadOnlyToken.V1Name())
-		}
 	}
 }
 
