@@ -1166,7 +1166,7 @@ func restoredRowOf(data []byte) (restoredRow, bool) {
 	switch {
 	case row.Type == "user":
 		r.words = comparableWords(contentText(row.Message.Content))
-	case row.Type == "attachment" && row.Attachment.Type == "queued_command" && len(row.Rendered) > 0:
+	case row.Type == "attachment" && row.Attachment.Type == "queued_command_control" && len(row.Rendered) > 0:
 		text, ok := midTurnMessage(contentText(row.Rendered[0].Content))
 		if !ok {
 			return restoredRow{}, false
