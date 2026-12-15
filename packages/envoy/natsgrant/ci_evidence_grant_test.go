@@ -16,9 +16,10 @@ import (
 // Payload routes belong only to the two readers, with their calls, and to Topology, which makes the
 // declared row. The metadata and management routes listed for other grants are the reach they
 // already hold over every stream. Two indirect routes stay outside this matrix. A grant that can
-// create or update a stream outside the table can source this bucket into that stream until
-// dispatch://INFRA-8495's cut. In the single account $G, any JetStream request can name a reply
-// subject a stream captures (operatorReleased's comment).
+// create or update a stream outside the table can source this bucket into that stream until the
+// production cut that takes every stream create and update from the serving grants. In the single
+// account $G, any JetStream request can name a reply subject a stream captures (operatorReleased's
+// comment).
 func TestOnlyTheWebhookListenerAndDispatchReachTheEvidenceBucket(t *testing.T) {
 	routes := []struct {
 		class, name, subject string

@@ -122,7 +122,7 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndOneDurable(t *testing.T) {
 		{"envoy_ci_evidence byte limit", evidence.MaxBytes, int64(151_960_682_496)},
 		{"envoy_ci_evidence storage", evidence.Storage, nats.FileStorage},
 		{"envoy_ci_evidence replicas", evidence.Replicas, 3},
-		{"envoy_ci_evidence owner", stores[4].Owner, "dispatch://INFRA-8376"},
+		{"envoy_ci_evidence owner", stores[4].Owner, "cybermonklabs/legion#8560"},
 		{"KV_envoy_ci_evidence subjects", evidenceStream.Subjects, []string{"$KV.envoy_ci_evidence.>"}},
 		{"KV_envoy_ci_evidence discard", evidenceStream.Discard, nats.DiscardNew},
 		{"KV_envoy_ci_evidence subject-delete-marker TTL (none)", evidenceStream.SubjectDeleteMarkerTTL, time.Duration(0)},
@@ -253,7 +253,7 @@ func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
 
 // The evidence bucket's byte limit is D16's budget, B = ⌈10 × [P(2s + 4,096) + 8,192A + 4,096X +
 // 1,024W + 65,536] ÷ 0.7⌉ bytes rounded up to a whole MiB with P = X = W = 2N and A = 3N, at the
-// inputs INFRA-8376 posted on dispatch://INFRA-8727.
+// posted inputs N = 107,851 heads and s = 13,905 bytes.
 func TestTheEvidenceLimitIsD16sBudgetAtThePostedInputs(t *testing.T) {
 	t.Parallel()
 	const heads int64 = 107_851

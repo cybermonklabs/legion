@@ -1184,8 +1184,8 @@ const ReplyRoot = "_INBOX_envoy"
 const MeasureInbox = ReplyRoot + "._measure"
 
 // ListenerCIEvidenceInbox is the inbox prefix (nats.CustomInboxPrefix) of the webhook listener's
-// connection to the CI evidence bucket (topology.CIEvidenceBucket), under ReplyRoot. Every
-// listener and Host user subscribes _INBOX.>, so an evidence read answered there would reach each
+// connection to the CI evidence bucket (topology.CIEvidenceBucket), under ReplyRoot. Listener,
+// ListenerHost and Host subscribe _INBOX.>, so an evidence read answered there would reach each
 // session on a shared host user.
 const ListenerCIEvidenceInbox = ReplyRoot + "._listener_ci_evidence"
 

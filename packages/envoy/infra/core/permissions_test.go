@@ -179,8 +179,8 @@ func TestListenerHostPermissions(t *testing.T) {
 // The webhook listener's set takes GitHub's lane off the listener-host set's deny, then adds the
 // CI revisions' subjects, on which its revision loop sends each head's CI revision into the stream
 // ENVOY_CI_REVISIONS, then the CI evidence reader's calls and reply prefix. It still publishes no
-// Dispatch event, and no shared host user receives that private prefix, though every
-// listener-based set keeps _INBOX.> for its other connections.
+// Dispatch event, and no shared host user receives that private prefix, though the set keeps
+// _INBOX.> for its other connections.
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{

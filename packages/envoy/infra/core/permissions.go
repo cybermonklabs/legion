@@ -68,8 +68,7 @@ func DispatchDurables() []string {
 // DispatchPermissions is the grant of Dispatch's one NATS user, which envoy-dispatch and the
 // envoy-listener beside it share (natsgrant.Dispatch). Its CI evidence connection uses its own
 // reply prefix (natsgrant.DispatchCIEvidenceInbox), since a reply on _INBOX.> reaches every shared
-// Host user. Its evidence entries are interim until dispatch://INFRA-6722 stops its reconcile
-// writing that bucket.
+// Host user. Its evidence entries last only until its reconcile stops writing that bucket.
 func DispatchPermissions(machineID string) Permissions {
 	return rules(natsgrant.Dispatch(machineID))
 }
