@@ -180,11 +180,13 @@ type StreamLateRefusal struct {
 // (fenceOutcome), and every rendering of the news takes a new id (currentNews, currentRootTask).
 // Started is what the runtime answered when this send started the working copy at its branch
 // first (Delivery.StartAt), nil for a send that started nothing; the fence keeps it on the pending
-// delivery (keepStarted).
+// delivery (keepStarted). SendID is the send's request id (runtime.Send): a refusal of that send
+// that reached the machine first is read once the acknowledgement is decided (takeRefusedEarly).
 type PromptAcked struct {
 	Claim      claim.Token
 	Generation uint64
 	DeliveryID string
+	SendID     string
 	Started    *runtime.StartedAt
 }
 
@@ -193,7 +195,8 @@ type PromptAcked struct {
 // its adoption or its prompt has still moved the working copy, so the next send does not move it
 // again and still says it moved. SendID is the send's request id (runtime.Send), which a held
 // prompt keeps (keepHeldPrompt) so that only a refusal of that send reads as its refusal
-// (answersEarlierSend).
+// (answersEarlierSend), and by which a refusal of the send that reached the machine first is read
+// once this outcome is decided (takeRefusedEarly).
 type PromptRefused struct {
 	Claim      claim.Token
 	Generation uint64
@@ -2103,7 +2106,12 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 // longer exists, where the report itself disarmed the wait (judge) and a parked relaunch's
 // refused turn arms none (watchAgain). The prompt is still recorded outstanding, and the task
 // still marked read, as for every acknowledgement; the relaunch sends the task again.
-func acked(m *Machine, ctx context.Context, ev Event) error {
+//
+// A refusal of the send that reached the machine before this acknowledgement did (one the shim
+// replayed on a later connection) is read once the acknowledgement is decided, as though it came
+// then (takeRefusedEarly, readRefusedEarly): it clears the read mark this acknowledgement set.
+func acked(m *Machine, ctx context.Context, ev Event) (err error) {
+	defer m.readRefusedEarly(ctx, m.takeRefusedEarly(ev.(PromptAcked).SendID), &err)
 	p := m.takeAck(ev)
 	if !p.ConfirmedAt.IsZero() {
 		// The task's turn started and ended before this acknowledgement reached the machine, which
@@ -2164,13 +2172,15 @@ func (m *Machine) takeAck(_ Event) *Delivery {
 // flight (compactStart), and the handoff aborts no turn, so this is the prompt taken as any other
 // is, and it is recorded as acked records one. The wait for its turn that acked arms is ignored
 // by a working claim, and the compaction's end arms it again, from the moment the turn can start
-// (compactEnded).
-func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
+// (compactEnded). A refusal of the send that came first is read once this is decided, as acked
+// reads one.
+func ackedInTurn(m *Machine, ctx context.Context, ev Event) (err error) {
+	defer m.readRefusedEarly(ctx, m.takeRefusedEarly(ev.(PromptAcked).SendID), &err)
 	if m.compacting != nil && m.claim.Pending.ConfirmedAt.IsZero() {
 		return acked(m, ctx, ev)
 	}
 	p := m.takeAck(ev)
-	_, err := m.recordSessionAgent(ctx, p)
+	_, err = m.recordSessionAgent(ctx, p)
 	return err
 }
 
@@ -2299,13 +2309,21 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // protocol negotiation (startSend) — since no prompt went out: the task is not sent, waits for the
 // next send, and no turn is taken for its own on the strength of a prompt that does not exist.
 //
+// A refusal of this send's own prompt that reached the machine before this outcome did
+// (Machine.refusedEarly) is read once the outcome is decided, as though it came then
+// (readRefusedEarly). The order the two reach the machine in then decides nothing: a refusal of
+// the prompt the outcome keeps as the held one takes the task back at once (lateRefused), rather
+// than leave it to the wait for that prompt's turn, and any other is decided as it would have been
+// had it come after the outcome.
+//
 // A send failed by the daemon's store — the issue's mark of its start at the branch not read or
 // written (runtime.OutcomeBranchStartMarkUnavailable, markUnavailable), or the prompt not recorded
 // on the worker lane (runtime.OutcomeWorkerEventUnavailable, laneUnavailable) — is logged as the
 // store's failure at Warn, or as the daemon's stop cutting the store's call short, at Info
 // (storeFailureLine).
-func refused(m *Machine, ctx context.Context, ev Event) error {
+func refused(m *Machine, ctx context.Context, ev Event) (err error) {
 	r := ev.(PromptRefused)
+	defer m.readRefusedEarly(ctx, m.takeRefusedEarly(r.SendID), &err)
 	held := m.heldSend == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
 	m.heldSend = ""
 	if held {
@@ -2355,16 +2373,16 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	p.SendFailures++
 	p.LastSendFailureAt = m.deps.Clock.Now()
 	p.LastSendError = m.logFarSideError(ctx, level, msg, r.Err, args...)
-	var err error
+	var written error
 	if untold || handshakeMoved {
-		err = m.saved(m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
+		written = m.saved(m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
 	} else {
-		err = m.putPending(ctx)
+		written = m.putPending(ctx)
 	}
-	if err != nil {
+	if written != nil {
 		m.carryTakeBack(cleared)
 		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again and the charge goes on",
-			"delivery", r.DeliveryID, "error", err)
+			"delivery", r.DeliveryID, "error", written)
 	}
 	if err := m.chargePrompt(ctx, outcome); err != nil {
 		return err

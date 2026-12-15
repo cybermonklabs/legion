@@ -2142,6 +2142,16 @@ type Machine struct {
 	// the prompt still on its way to its turn. Its outcome reads the mark (refused) and clears it,
 	// and so do a new send and a let-go (startSend, forgetSend). It is memory only.
 	heldSend string
+	// refusedEarly is an unawaited refusal of the send in flight, by its request id, that reached
+	// the machine before the send's outcome did (fence, sending.request). The outcome comes from the
+	// send's goroutine after a store write, and the refusal from the stream's queue, so either can
+	// be first; before its outcome the send is no held prompt and has set no read mark, and the
+	// fence would drop a refusal of it. The row that decides the outcome reads it once decided, as
+	// though it came then (acked, ackedInTurn, refused: takeRefusedEarly, readRefusedEarly). An
+	// outcome no row decides — dropped at the fence, or ignored by a claim with no process to
+	// prompt — leaves it unread, and a new send, a let-go and a rebuild forget it, as they do
+	// heldSend. It is memory only.
+	refusedEarly *StreamLateRefusal
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
 	// it the store did not take (saved), a row a rotation the daemon never heard of left under
 	// another id (retirePending), or the copy of an unconfirmed task's news that letGo dropped in
@@ -2786,10 +2796,11 @@ type Machine struct {
 	launchWritten chan struct{}
 }
 
-// sending is the send in flight (startSend): its delivery id and generation, and whether an answer
-// has made its outcome moot (resulted). What its prompt carries of news of the approved design is
-// the pending delivery's own while the id is the pending one's (startSend says why), so the send
-// keeps no copy of it.
+// sending is the send in flight (startSend): its delivery id, its request id (request, the
+// runtime.Send its prompt carries), its generation, and whether an answer has made its outcome
+// moot (resulted). What its prompt carries of news of the approved design is the pending
+// delivery's own while the id is the pending one's (startSend says why), so the send keeps no copy
+// of it.
 //
 // The send's outcome reaches the machine from the send's own goroutine, and the turn its prompt
 // starts, that turn's end and the prompt's result reach it from the stream's queue. Oh My Pi
@@ -2799,9 +2810,11 @@ type Machine struct {
 // lateRefused), or a result that reports a turn of an earlier prompt of the same task
 // (promptResulted). In each case the send's outcome ends the send and decides nothing about the
 // task it was sent for (fenceOutcome), and a send whose prompt is still to be written writes none
-// (startSend).
+// (startSend). An unawaited refusal of this send's own prompt can come first too, once its wait
+// ran out; it is kept for the outcome to read (Machine.refusedEarly).
 type sending struct {
 	id         string
+	request    string
 	generation uint64
 	resulted   bool
 }
@@ -2937,7 +2950,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
-	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
+	m.send, m.helloDuringSend, m.heldSend, m.refusedEarly, m.unsaved, m.owedWrite = nil, false, "", nil, false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
 	m.completedTask = ""
@@ -4394,10 +4407,20 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		// earlier send (answersEarlierSend): a refusal of its connection's acknowledged prompt, or
 		// of the task's held prompt, which is outstanding. So does one that takes back a task a
 		// turn not its own confirmed (takesBackConfirmed). Any other unawaited refusal answers an
-		// earlier send, and the pending id may be the one its connection re-sent.
+		// earlier send, and the pending id may be the one its connection re-sent. An unawaited
+		// refusal of the send still in flight, by its request id, is kept instead, for that send's
+		// outcome to read (Machine.refusedEarly): it came first, and only the outcome says whether
+		// the send is the task's held prompt, whose refusal this is.
 		named := pending != nil && pending.MarkedBy == ev.DeliveryID
 		pendingNamed := pending != nil && (pending.ID == ev.DeliveryID || m.outstandingPrompt(ev.DeliveryID)) && !m.answersEarlierSend(ev)
 		if pending == nil || !(named || pendingNamed || m.takesBackConfirmed(ev)) {
+			if send := m.send; ev.Unawaited && ev.SendID != "" && send != nil && send.request == ev.SendID {
+				early := ev
+				m.refusedEarly = &early
+				m.log.Info("supervise: a refusal of the send in flight came before the send's outcome; the outcome reads it",
+					"delivery", ev.DeliveryID, "send", ev.SendID, "outcome", string(ev.Outcome))
+				return false, nil
+			}
 			m.dropStale("StreamLateRefusal", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
@@ -7524,7 +7547,7 @@ func (m *Machine) disarmAll() {
 // forgetSend drops everything the machine knew about talking to the agent it had: a new process,
 // or none, has no memory of the old one's prompts.
 func (m *Machine) forgetSend() {
-	m.send, m.helloDuringSend, m.askFirst, m.heldSend = nil, false, false, ""
+	m.send, m.helloDuringSend, m.askFirst, m.heldSend, m.refusedEarly = nil, false, false, "", nil
 }
 
 // write runs one store write of a decision under the claim-write deadline (bounded), derived from

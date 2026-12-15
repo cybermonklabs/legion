@@ -2551,8 +2551,8 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
 		p.Prompted = true
 	}
-	send := &sending{id: d.ID, generation: generation}
-	m.send, m.helloDuringSend, m.heldSend = send, false, ""
+	send := &sending{id: d.ID, request: prompted.ID, generation: generation}
+	m.send, m.helloDuringSend, m.heldSend, m.refusedEarly = send, false, "", nil
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
 	}
@@ -2609,7 +2609,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		if m.sendAsked != nil {
 			m.sendAsked()
 		}
-		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, Started: started}
+		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, SendID: prompted.ID, Started: started}
 		if err != nil {
 			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, SendID: prompted.ID, Err: err, Started: started}
 		}
@@ -3596,6 +3596,43 @@ func (m *Machine) keepHeldPrompt(r PromptRefused) {
 	if m.compacting == nil && p.ConfirmedAt.IsZero() && !m.processGone {
 		m.disarm(TimerTurn)
 		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
+	}
+}
+
+// takeRefusedEarly takes the refusal of send that reached the machine before send's outcome did
+// (Machine.refusedEarly), and clears the field whichever send it names. Each row that decides a
+// send's outcome (acked, ackedInTurn, refused) takes it before it decides, and reads it once the
+// decision is made (readRefusedEarly).
+func (m *Machine) takeRefusedEarly(send string) *StreamLateRefusal {
+	early := m.refusedEarly
+	m.refusedEarly = nil
+	if early == nil || early.SendID != send {
+		return nil
+	}
+	return early
+}
+
+// readRefusedEarly reads early, a refusal of a send's own prompt that reached the machine before
+// the send's outcome (takeRefusedEarly), once that outcome is decided, as though it came then:
+// through the fence, and the late refusal's row for the state the outcome left (lateRefused,
+// refusedUnprompted), joining what that returns to *err. So the order the two reach the machine
+// in decides nothing. An outcome that kept the send as the task's held prompt lets it through as
+// that prompt's refusal (answersEarlierSend), so the task goes back at once; an acknowledgement
+// that marked the task read lets it through to clear the mark (refusedElsewhere). It reads nothing
+// where early is nil, or after a decision the store refused, which the rebuild replaces.
+func (m *Machine) readRefusedEarly(ctx context.Context, early *StreamLateRefusal, err *error) {
+	if early == nil || m.refusal != nil {
+		return
+	}
+	m.log.Info("supervise: a refusal of the send's prompt came before the send's outcome; it is read now",
+		"delivery", early.DeliveryID, "send", early.SendID)
+	pass, fenced := m.fence(ctx, *early)
+	if !pass {
+		*err = errors.Join(*err, fenced)
+		return
+	}
+	if row := table[key{m.claim.State, kindOf(*early)}]; row.act != nil {
+		*err = errors.Join(*err, row.act(m, ctx, *early))
 	}
 }
 
