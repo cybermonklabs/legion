@@ -437,7 +437,9 @@ func (r *rig) holdTranscript() string {
 // while that file stays a file: a read waits on the pipe before it reads the fake's rows where
 // project's name sorts before "project", and after it where it sorts after. It also makes the
 // empty project directory failRead fails a read in (unreadableProject), here, before any read
-// lists the project directories, which a read does once, as it starts (nativeWrites).
+// lists the project directories, which a read does once, as it starts (nativeWrites). A read the
+// bridge starts that no transcriptRead meets waits in its open of the pipe, so the cleanup opens
+// and closes a write end, which ends that read before the rig's own cleanup ends the bridge.
 func (r *rig) holdTranscriptIn(project string) string {
 	r.t.Helper()
 	projects := filepath.Join(filepath.Dir(r.record), "projects")
@@ -451,6 +453,11 @@ func (r *rig) holdTranscriptIn(project string) string {
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		r.t.Fatal(err)
 	}
+	r.t.Cleanup(func() {
+		if end, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = end.Close()
+		}
+	})
 	return path
 }
 

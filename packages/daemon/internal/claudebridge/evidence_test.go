@@ -1481,8 +1481,13 @@ func TestARedeliveryOfASendAStopEndedUnechoedIsHeldUndecided(t *testing.T) {
 	b.queue = append(b.queue, send, delivery{id: "n", uuid: cancelN, message: "dispatch-n", content: "words", receipts: true, mark: true, answer: n})
 	b.startQueued()
 	settle()
-	if got := testwait.Receive(t, "the redelivery's answer", again); got.OK || got.Code != codeUndecided {
-		t.Fatalf("the redelivery got %+v, want undecided", got)
+	select {
+	case got := <-again:
+		if got.OK || got.Code != codeUndecided {
+			t.Fatalf("the redelivery got %+v, want undecided", got)
+		}
+	default:
+		t.Fatalf("the redelivery has no answer once the journal holds what it recorded, want undecided; announcing %+v, queue %+v", b.rehanding, b.queue)
 	}
 	if h := b.handed[dispatchUUID]; h == nil || !h.undecided || !b.framesHold() || b.rehanding != nil {
 		t.Fatalf("the redelivery is not held undecided as its line's frame: handed %+v, announcing %+v", h, b.rehanding)
