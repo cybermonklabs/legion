@@ -402,7 +402,7 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 						if stack.Role != "B" && !strings.HasPrefix(stack.Role, "B-") {
 							parsed, err := parseDispatchLogOutput([]byte(strings.Join(logs, "\n")))
 							if err != nil || len(parsed.Warnings) != 0 {
-								t.Errorf("%s %s %s label read emitted %d warnings, want 0 (Decision 1)", stack.Role, method, pat, len(parsed.Warnings))
+								t.Errorf("%s %s %s label read emitted %d warnings, want 0: the head build warns on no read", stack.Role, method, pat, len(parsed.Warnings))
 							}
 						}
 						if h.Inputs.Mode == idRefModeComplete && actRowLegacy.IssueKey != "" && method == http.MethodGet {

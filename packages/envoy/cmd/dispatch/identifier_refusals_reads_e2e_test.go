@@ -302,7 +302,7 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	if parseErr != nil {
 		t.Errorf("%s %s (%s): parse logs: %v", stack.Role, entry.ID, form, parseErr)
 	} else if stack.Input.Role != "W" && stack.Input.Role != "B" && len(parsed.Warnings) != 0 {
-		t.Errorf("%s %s (%s): read emitted %d identifier warnings, want 0 (Decision 1 removes read warnings)", stack.Role, entry.ID, form, len(parsed.Warnings))
+		t.Errorf("%s %s (%s): read emitted %d identifier warnings, want 0: the head build warns on no read", stack.Role, entry.ID, form, len(parsed.Warnings))
 	}
 	cleanObs := identifierObservedAnswer{
 		Method: entry.Method, Status: cleanAnswer.status, Header: cleanAnswer.header,
