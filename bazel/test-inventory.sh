@@ -1,23 +1,71 @@
 #!/usr/bin/env bash
 # Every test file git tracks runs in a Bazel test target, or EXCLUDED below names it with the
-# reason (the lint-fast job's step "Check image triggers cover every image input, then every test
-# file is in a Bazel test target", .github/workflows/ci-job-lint.yaml, runs this). A test file that no
-# target holds would stop running with no failure, so such a file fails this check with its path
-# and the target it joins.
+# reason. A test file that no target holds would stop running with no failure,
+# so such a file fails this check with its path and the target it joins.
 #
 # A test file is one of:
 # - a Go test file: a *_test.go file outside the directories the go command ignores (a testdata
 #   directory, or one whose name starts with a dot or an underscore). It counts when it is in
 #   the srcs of a go_test target, which is where Gazelle writes each test file of a Go package.
+#   A wrapped Go test's files are in the srcs of its inner go_test (bazel/go/defs.bzl), whose
+#   public test is an sh_test; the inner is tagged manual, which keeps a target out of a build's
+#   or a test's wildcard but not out of a query's, so the query of every go_test reads it.
 # - a Bun test file (*.test.ts, *.test.tsx), a shell harness (*.test.sh) or a Python test
 #   (*_test.py, test_*.py). It counts when it is in the srcs of a test target, or in the data
 #   of an sh_test: the Bun macros of bazel/bun/defs.bzl hold their runner in srcs and the test
 #   files in data, and harness_test (bazel/sh/defs.bzl) holds its runner in srcs and the harness
-#   in data (a harness of another package in srcs).
+#   in data (a harness of another package in srcs; with a deadline, bazel/sh/deadline.sh is the
+#   src, and the runner and the harness are both in data).
 #
-# The labels come from bazel query with --output=label, one label a line, so nothing here parses
-# a structured output. A file a filegroup holds does not count: such a file is an input of the
-# target, not a test it runs.
+# The test-file labels come from bazel query with --output=label, one label a line, so nothing of
+# that check parses a structured output. A file a filegroup holds does not count: such a file is
+# an input of the target, not a test it runs.
+#
+# It then checks the inner tests of the wrappers (bazel/go/defs.bzl, bazel/sh/defs.bzl): a test
+# tagged ci-inner is the work of a public wrapper, which alone is selected and run. Internal
+# service tests and runners are manual and reached by the public service wrapper, not selected.
+# Each ci-inner test
+# - is tagged manual, so no wildcard builds or runs it apart from its wrapper;
+# - is in the data of at least one test that is not ci-inner, which runs it;
+# - is not tagged daily-compare, which the daily comparison reads off the tests it selects, so it
+#   goes on the wrapper;
+# - sets none of WRAPPER_ATTRS that a test holding it in its data does not: Bazel applies each
+#   only to the test it runs, or keys the run by it, and that test is the wrapper. A tag but
+#   ci-inner and manual, a list's or a dict's entry, and a size or timeout set at all, on the inner
+#   alone, each fail naming the inner, the attribute and the wrapper.
+# A test tagged manual that a test holds in its data is a wrapper's inner too, and must be tagged
+# ci-inner: the legs select every test not tagged ci-inner and run it by its label
+# (--target_pattern_file), which manual does not stop, so an inner tagged manual alone would run
+# apart from its wrapper as well as in it. It fails naming the inner and the tests that hold it.
+# The query also reads service and test links to distinguish those intermediates from manual tests
+# leaked through data, and reads the service's environment for a timed service wrapper. The test a
+# service_test names in `test`, and the service a timed_service_test names in `service`, must be
+# tagged ci-service-inner, as bazel/go/defs.bzl and bazel/sh/defs.bzl tag them: the legs select
+# every test but ci-inner and ci-service-inner ones, so one without it would run alone, without the
+# environment and servers its wrapper gives it. Each such test fails naming it and its wrapper.
+#
+# Then it checks what the graph must hold for bazel-diff, which picks each run's tests, to reach a
+# Bun or Go test when a lock file it reads but names in no rule of its own changes:
+# - lock inputs: bun.lock, the root package.json, each workspace's package.json, each file:
+#   tarball a manifest installs and each file under patches/ are inputs of every Bun test target
+#   that installs (a test whose srcs is the runner of bazel/bun/defs.bzl and that is not tagged
+#   bun-no-install, the tag of install = False, which runs with no node_modules and reads none of
+#   them);
+# - bazel-diff's own answers for the lock files: bazel/testdata/f1/go-sum.txt (an empty line after
+#   packages/daemon/go.sum's last) and module-bazel-lock.txt (the same after MODULE.bazel.lock's)
+#   are bazel-diff's answers for those scratch changes, as bazel/affected.sh printed them from the
+#   commit each names. Each starts with "# changed: <path>", the file the change edits, which git
+#   must still track, and each "# expect: <label>" line is a test the answer must name: the tests
+#   that read that file at the commit it was captured at. Every other line is a label the tool
+#   printed. The expectation is the capture's, not the head's: a test added later is in no answer
+#   captured before it, and the fixture is evidence of the tool's answer, which a change to these
+#   files captures again.
+# The pins, bazel-diff's answer for go.work's go line, REPO.bazel's ignored directories and the
+# tree aggregates are the graph-input audit's (.github/scripts/graph_inputs.py); the one command
+# .github/scripts/graph-checks.sh runs both, this one under its 360 s ceiling.
+# The lock checks run in one python3 program that asks Bazel through bazel/bazel_patterns.py:
+# one query for each list of files (rdeps of every file at once, intersected), and one more for
+# each file only where a target misses one, to name it.
 #
 # Usage: bazel/test-inventory.sh
 # BAZEL names the Bazel command to run (default: bazel).
@@ -46,16 +94,22 @@ scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today: the program behind //go:build capture that writes testdata/stream-info-*.json of the bus tests from a three-member NATS cluster, which a developer runs by hand with go test -tags capture
 packages/daemon/docker/omp-plugins/codegraph-text.test.ts the worker image build runs it, in the codegraph-text-check stage of worker.Dockerfile, against the installed @bopstack/pi-codegraph and the CodeGraph CLI of the image, which no Bun target holds: //packages/daemon:worker_image builds that image, and the file is in its data through //packages/daemon:context_tree
-.github/scripts/ci-bazel-jobs.test.sh a step of the lint job runs it: the inventory harness, which asks Bazel about the tree it runs in, so it runs beside Bazel, never inside a Bazel test
 '
 
+# The patterns of EXCLUDED, read once: reading the here-string again for each of the ten thousand
+# test files took 9.6 s on a runner, where the loops below now take 0.7 s.
+excluded_patterns=()
+while read -r pattern _; do
+  [ -n "$pattern" ] || continue
+  excluded_patterns+=("$pattern")
+done <<< "$EXCLUDED"
+
 excluded() {
-  local path=$1 pattern reason
-  while read -r pattern reason; do
-    [ -n "$pattern" ] || continue
+  local pattern
+  for pattern in "${excluded_patterns[@]}"; do
     # shellcheck disable=SC2053 # the right-hand side is a pattern on purpose
-    [[ $path == $pattern ]] && return 0
-  done <<< "$EXCLUDED"
+    [[ $1 == $pattern ]] && return 0
+  done
   return 1
 }
 
@@ -67,7 +121,7 @@ query() {
     exit 1
   fi
   # A label of the main repository names the file //package:path, which is package/path.
-  grep '^//' <<< "$out" | sed -e 's#^//##' -e 's#^:##' -e 's#:#/#' | LC_ALL=C sort -u
+  { grep '^//' <<< "$out" || true; } | sed -e 's#^//##' -e 's#^:##' -e 's#:#/#' | LC_ALL=C sort -u
 }
 
 # package_of PATH: the Bazel package that holds PATH, the nearest directory above it with a
@@ -130,25 +184,23 @@ tracked=$(git ls-files)
 go_tests=$(grep -E '(^|/)[^/]*_test\.go$' <<< "$tracked" | grep -Ev '(^|/)(testdata|[._][^/]*)/' || true)
 other_tests=$(grep -E '(\.test\.(ts|tsx|sh)|_test\.py)$|(^|/)test_[^/]*\.py$' <<< "$tracked" || true)
 
-: > "$scratch/go"
-: > "$scratch/other"
 excluded_count=0
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   if excluded "$path"; then
     excluded_count=$((excluded_count + 1))
   else
-    echo "$path" >> "$scratch/go"
+    printf '%s\n' "$path"
   fi
-done <<< "$go_tests"
+done <<< "$go_tests" > "$scratch/go"
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   if excluded "$path"; then
     excluded_count=$((excluded_count + 1))
   else
-    echo "$path" >> "$scratch/other"
+    printf '%s\n' "$path"
   fi
-done <<< "$other_tests"
+done <<< "$other_tests" > "$scratch/other"
 
 query 'labels(srcs, kind("^go_test rule$", //...))' > "$scratch/go-held"
 query 'labels(srcs, tests(//...)) + labels(data, kind("^sh_test rule$", //...))' > "$scratch/other-held"
@@ -168,11 +220,215 @@ while IFS= read -r path; do
   echo "::error file=$path::$path is in no Bazel test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
 done < "$scratch/other-missing"
 
+failed=0
 if [ "$missing" -gt 0 ]; then
   count() { grep -cE "$1" "$scratch/go-missing" "$scratch/other-missing" | awk -F: '{ n += $2 } END { print n }'; }
   echo "::error::$missing of $checked test files are in no Bazel test target" \
     "(Go $(wc -l < "$scratch/go-missing"), Bun $(count '\.test\.tsx?$'), shell $(count '\.test\.sh$')," \
     "Python $(count '\.py$')); $excluded_count more are excluded with a reason"
+  failed=1
+else
+  echo "every test file git tracks is in a Bazel test target ($checked files; $excluded_count excluded with a reason)"
+fi
+
+# The attributes of a test that its wrapper carries for it (bazel/go/defs.bzl says why).
+WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
+
+# Also read service owners and their manual service/runner tests: service_test names its runner in
+# test, and timed_service_test names its service in service. Those edges are not data edges.
+wrappers_query='let t = tests(//...) in let inners = attr(tags, "\bci-inner\b", $t) + (attr(tags, "\bmanual\b", $t) intersect labels(data, $t)) + labels(test, kind("^service_test rule$", $t)) + labels(service, kind("^timed_service_test rule$", $t)) in $inners + rdeps($t, $inners, 1)'
+if ! "$bazel" query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations \
+  "--proto:output_rule_attrs=$WRAPPER_ATTRS,test,service" "$wrappers_query" > "$scratch/wrappers.jsonl" 2> "$scratch/query.err"; then
+  echo "::error::bazel query '$wrappers_query' failed, so this check cannot say how the wrappers hold their inner tests:" >&2
+  cat "$scratch/query.err" >&2
   exit 1
 fi
-echo "every test file git tracks is in a Bazel test target ($checked files; $excluded_count excluded with a reason)"
+
+# Each rule as its name, class and attributes; then one line for each problem of a ci-inner test,
+# and one for each manual test held in data outside its service wrapper.
+# shellcheck disable=SC2016 # a jq program, whose $ are jq's
+wrapper_problems='
+def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
+[inputs | select(.type == "RULE") | .rule | {
+  name, class: .ruleClass,
+  attrs: ([.attribute[]? | {key: .name, value: {
+    set: (.explicitlySpecified // false),
+    values: (if .stringListValue then .stringListValue
+             elif .stringDictValue then [.stringDictValue[] | "\(.key)=\(.value)"]
+             elif .stringValue then [.stringValue]
+             else [] end)
+  }}] | from_entries)
+}] as $rules
+| [$rules[] | select(.class == "timed_service_test") | .attrs.service.values[]?] as $service_internals
+| [$rules[] | select(.class == "service_test") | .attrs.test.values[]?] as $run_internals
+| [$rules[] | select(.name as $n | (($service_internals + $run_internals) | index($n)) == null)
+            | select(tagged("ci-inner") | not)] as $outer
+| ($rules[] | select(tagged("manual") and (tagged("ci-inner") | not)) | . as $held
+   | [$rules[] | select((.attrs.data.values // []) | any(.[]; . == $held.name))
+      | select((.class == "timed_service_test" and
+                ((.attrs.service.values // []) | index($held.name) != null)) | not)] as $holders
+   | select($holders | length > 0)
+   | "\($held.name) is tagged manual but not ci-inner, and \([$holders[].name] | join(", ")) holds it in its data: the legs select every test not tagged ci-inner and run it by its label, which manual does not stop, so it runs apart from that test too; tag it ci-inner as well"),
+  ($rules[] | select(.class == "service_test") | . as $wrapper | (.attrs.test.values // [])[] as $run
+   | [$rules[] | select(.name == $run)][0] as $runner
+   | select($runner != null and ($runner | tagged("ci-service-inner") | not))
+   | "\($run) is the test of the service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run without the environment and servers \($wrapper.name) gives it; tag it ci-service-inner and manual"),
+  ($rules[] | select(.class == "timed_service_test") | . as $wrapper | (.attrs.service.values // [])[] as $svc
+   | [$rules[] | select(.name == $svc)][0] as $service
+   | select($service != null and ($service | tagged("ci-service-inner") | not))
+   | "\($svc) is the service of the timed service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run outside the deadline \($wrapper.name) gives it; tag it ci-service-inner and manual"),
+  ($rules[] | select(tagged("ci-inner")) | . as $inner
+  | [$outer[] | select((.attrs.data.values // []) | any(.[]; . == $inner.name))] as $wrappers
+  | (if tagged("manual") then empty else
+       "\($inner.name) is tagged ci-inner but not manual: tag it manual too, so that no wildcard builds or runs it apart from its wrapper"
+     end),
+    (if ($wrappers | length) > 0 then empty else
+       "\($inner.name) is tagged ci-inner, and no test that is not ci-inner holds it in its data, so nothing runs it: put it in the data of the test that wraps it, or drop the tag"
+     end),
+    (if tagged("daily-compare") then
+       "\($inner.name) is tagged ci-inner and daily-compare: the daily comparison pairs only the tests it selects, so the tag goes on the test that wraps it\(if ($wrappers | length) > 0 then " (" + ([$wrappers[].name] | join(", ")) + ")" else "" end), never on its inner"
+     else empty end),
+    ($wrappers[] as $wrapper
+     | ($attrs | split(","))[] as $attr
+     | ($inner.attrs[$attr] // {set: false, values: []}) as $i
+     | select($i.set)
+     | (if $wrapper.class == "timed_service_test" and ($attr == "env" or $attr == "env_inherit") then
+          ([$rules[] | select(.name as $n | ($wrapper.attrs.service.values // []) | index($n) != null)][0].attrs[$attr] // {set: false, values: []})
+        else ($wrapper.attrs[$attr] // {set: false, values: []}) end) as $w
+     | (if $attr == "size" or $attr == "timeout" then (if $w.set then [] else $i.values end)
+        else [$i.values[]
+              | select($attr != "tags" or (. != "ci-inner" and . != "manual"))
+              | select(. as $v | $w.values | any(.[]; . == $v) | not)]
+        end) as $missing
+     | select($missing | length > 0)
+     | "\($inner.name) sets \($attr) \($missing | join(" ")) and its wrapper \($wrapper.name) does not: Bazel selects and runs the wrapper, never the inner, so the wrapper carries all of the test; put it on \($wrapper.name)"))
+'
+jq -rn --arg attrs "$WRAPPER_ATTRS" "$wrapper_problems" < "$scratch/wrappers.jsonl" > "$scratch/wrapper-problems"
+inners=$(jq -n '[inputs | select(.type == "RULE") | .rule | select(any(.attribute[]? | select(.name == "tags") | .stringListValue[]?; . == "ci-inner"))] | length' < "$scratch/wrappers.jsonl")
+problems=$(wc -l < "$scratch/wrapper-problems")
+
+while IFS= read -r problem; do
+  echo "::error::$problem"
+done < "$scratch/wrapper-problems"
+if [ "$problems" -gt 0 ]; then
+  echo "::error::$problems problems with the $inners inner tests of wrappers (tag ci-inner)"
+  failed=1
+else
+  echo "each of the $inners inner tests of wrappers (tag ci-inner) is manual, run by a test that holds it in its data, and sets nothing that test does not"
+fi
+
+# The lock inputs and bazel-diff's answers for the lock files (the header says each): one problem
+# a line on stdout, and a failing exit where there is any.
+read -r -d '' GRAPH_INPUTS <<'PY' || true
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "bazel")
+from bazel_patterns import QueryFailed, query  # noqa: E402
+
+BUN_RUNNER = "//bazel/bun:runner.sh"
+BUN_TARGETS = f'attr(srcs, "{re.escape(BUN_RUNNER)}", tests(//...))'
+INSTALLING = f'{BUN_TARGETS} except attr(tags, "bun-no-install", tests(//...))'
+F1 = Path("bazel/testdata/f1")
+problems = []
+tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
+
+
+def ask(text):
+    """The labels bazel query prints for text, or None where it fails, which is a problem."""
+    try:
+        return query(text)
+    except QueryFailed as error:
+        problems.append(f"bazel query {text[:200]} fails: {error.reason}")
+        return None
+
+
+def label_of(path):
+    """The label of a tracked file: its name under the nearest directory with a BUILD file."""
+    parts = path.split("/")
+    for cut in range(len(parts) - 1, -1, -1):
+        package = "/".join(parts[:cut])
+        if cut == 0 or any(Path(package, name).is_file() for name in ("BUILD.bazel", "BUILD")):
+            return f"//{package}:{'/'.join(parts[cut:])}"
+
+
+def held_by(paths, universe, what):
+    """Each path is an input of every target of universe: one query asks it of every path at
+    once; only where some target misses one does a query a path say which."""
+    matched = []
+    for path in paths:
+        if path in tracked:
+            matched.append(path)
+        else:
+            problems.append(f"{path}: git tracks no such file, so {what} cannot hold it")
+    if not matched:
+        return
+    # Quoted: a file's name may hold a character the query language does not read bare (%).
+    every = " intersect ".join(f'rdeps($u, "{label_of(path)}")' for path in matched)
+    if ask(f"let u = {universe} in $u except ({every})") in ([], None):
+        return
+    for path in matched:
+        label = label_of(path)
+        for target in ask(f'({universe}) except rdeps({universe}, "{label}")') or []:
+            problems.append(f"{target}: {label} is no input of it, and {what} must hold it")
+
+
+def workspace_inputs():
+    root = json.loads(Path("package.json").read_text())
+    inputs = ["bun.lock", "package.json"]
+    for workspace in root.get("workspaces") or []:
+        manifest = f"{workspace}/package.json"
+        inputs.append(manifest)
+        data = json.loads(Path(manifest).read_text()) if Path(manifest).is_file() else {}
+        for field in ("dependencies", "devDependencies", "optionalDependencies"):
+            for spec in (data.get(field) or {}).values():
+                if isinstance(spec, str) and spec.startswith("file:"):
+                    inputs.append(os.path.normpath(f"{workspace}/{spec[len('file:'):]}"))
+    return inputs + sorted(path for path in tracked if path.startswith("patches/"))
+
+
+def f1(name):
+    """bazel-diff's answer in F1/<name> names each test its expect lines list."""
+    path = F1 / name
+    if not path.is_file():
+        problems.append(f"{path}: no such fixture (bazel-diff's answer for a scratch change)")
+        return
+    lines = path.read_text().splitlines()
+    changed = next((line.split(":", 1)[1].strip() for line in lines if line.startswith("# changed:")), None)
+    if not changed:
+        problems.append(f"{path}: no '# changed: <path>' line says which file its change edits")
+        return
+    if changed not in tracked:
+        problems.append(f"{path}: its change edits {changed}, which git tracks no more: capture it again over a file that is")
+    expected = {line.split(":", 1)[1].strip() for line in lines if line.startswith("# expect:")}
+    answered = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
+    if not expected:
+        problems.append(f"{path}: no '# expect: <label>' line names a test the change to {changed} must reach, which tests nothing")
+    for target in sorted(expected - answered):
+        problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
+
+
+bun = ask(BUN_TARGETS)
+if bun == []:
+    problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
+elif bun is not None:
+    held_by(workspace_inputs(), INSTALLING, "every Bun test target that installs")
+for name in ("go-sum.txt", "module-bazel-lock.txt"):
+    f1(name)
+for problem in problems:
+    print(problem)
+sys.exit(1 if problems else 0)
+PY
+if graph_problems=$(BAZEL="$bazel" PYTHONDONTWRITEBYTECODE=1 python3 -c "$GRAPH_INPUTS" 2>&1); then
+  echo "every Bun test target that installs holds the lock inputs, and bazel-diff's answers for the lock files name the tests they expect"
+else
+  while IFS= read -r problem; do
+    echo "::error::$problem"
+  done <<< "$graph_problems"
+  failed=1
+fi
+exit "$failed"

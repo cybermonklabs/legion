@@ -215,6 +215,10 @@ type workflowRuntime struct {
 	// each moment it delivers and at no other, in place of both its timers. nil, in production, is
 	// the timers.
 	controllerTicks <-chan time.Time
+	// keptSweepTicks is overrides.keptSweepTicks, the intake consumers' KeptSweepTicks (connect):
+	// when not nil, the deletion pass of kept facts runs once per moment it delivers. nil, in
+	// production, is the pass's ticker.
+	keptSweepTicks <-chan time.Time
 	// idlePeriod is how long an issue pod must have had no turn in progress and no turn due
 	// before the daemon releases it (runtime.kubernetes.idle_release.idle_minutes); zero turns
 	// release off, as `idle_minutes: 0` and every runtime but Kubernetes do. idleStore is the
@@ -970,6 +974,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ReadMergeState, engineCfg.HearRepository, engineCfg.LinksTaken = w.queueMergeStateOf, w.hearRecorded, w.linksTaken
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.ReadBaseMergeStates = w.queueBaseMergeStates
+	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
 	// The one wake the engine causes is the catch-up a start writes in place of a launch
@@ -990,8 +995,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// issue, which the API's routes and the outbox's status rows share (issueLocks).
 	w.issueLocks = &issuelock.Locks{}
 	engineCfg.IssueLocks = w.issueLocks
-	w.engine = workflow.New(w.records, engineCfg, log)
-	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
+	var handlers []intake.Handler
+	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, clock, log)
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
 	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).
@@ -1018,7 +1023,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
 	// exists for, and admission runs second in any case.
-	w.handlers, w.reviewAppLogin = admit.Handlers(w.records, cfg.Project, w.engine, w.admission), reviewAppLogin
+	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot, before its first
 	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
@@ -1785,6 +1790,16 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	}
 }
 
+// composeWorkflow is the workflow engine over records from engineCfg, its admission from cfg on
+// the daemon's one clock (workflowAdmission), and the chain every fact applies through
+// (admit.Handlers): the composition openWorkflow boots with. The runtime rig of the kept-facts
+// tests composes its handlers with it too, so it runs the daemon's own chain.
+func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {
+	engine := workflow.New(records, engineCfg, log)
+	admission := workflowAdmission(records, engine, cfg, clock, log)
+	return engine, admission, admit.Handlers(records, cfg.Project, engine, admission)
+}
+
 // workflowAdmission is the workflow's admission over records and engine, as openWorkflow builds it
 // from cfg, on the daemon's one clock. The state's architect-stalled arms are this admission's
 // reading (source.architectStalls), so the state fixtures build theirs with it too
@@ -1925,7 +1940,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
-		NakDelay: time.Second, Logger: w.log,
+		NakDelay: time.Second, Logger: w.log, Now: w.clockNow, KeptSweepTicks: w.keptSweepTicks,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
@@ -3076,7 +3091,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
-	w.outbox.openPullRequestsOn, w.outbox.heardSpelling = w.openPullRequestsOn, w.heardSpelling
+	w.outbox.openPullRequestsOn, w.outbox.heardSpelling, w.outbox.streamAt = w.openPullRequestsOn, w.heardSpelling, w.streamAt
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
 	w.outbox.alerts = w.alerts
@@ -3336,17 +3351,42 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 // that owns its issue's current phase and that the daemon or its own exit suspended. The fact
 // carries what the boot read of the pull requests each running issue links (readLinksAtBoot), which
 // the workflow applies before it sweeps (dispatch://INFRA-5910 decision 9): the read is made once
-// the boot's other stages are done and before the fact is applied, and a boot that retries reads
-// again.
+// the boot's other stages are done and before the fact is applied (applyBoot), and a boot that
+// retries reads again.
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
-	fact := intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)}
-	source, eventID := w.bootFact(bootID)
-	if _, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...); err != nil {
-		return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
+	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)})
+}
+
+// applyBoot applies fact, the boot's, under the boot's event id (bootFact). A pull request a
+// review kept for it holds back (intake.KeptReviewHold: the review's read failed, or a review was
+// still kept after the last of the recorder's attempts) does not hold back the boot: the fact is
+// applied again at once without that pull request's read (intake.BootWithout), which leaves it
+// unrecorded with
+// its facts kept, its link read queued by the boot. Each run leaves out one more read, so the boot
+// applies at most once more than it has reads.
+func (w *workflowRuntime) applyBoot(ctx context.Context, fact intake.DaemonBooted) error {
+	source, eventID := w.bootFact(fact.Boot)
+	for {
+		_, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...)
+		if err == nil {
+			break
+		}
+		var held *intake.KeptReviewHold
+		without, left := fact, false
+		if errors.As(err, &held) {
+			without, left = intake.BootWithout(fact, held)
+		}
+		if !left {
+			return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
+		}
+		w.log.Warn("legion daemon's boot leaves out a pull request a kept review holds back; it stays unrecorded with its facts kept, and its link read is queued",
+			"source", source, "event_id", eventID, "repo", held.PullRequest.Repo, "number", held.PullRequest.Number, "error", err)
+		fact = without
 	}
 	if fact.Links != nil {
-		// The pull requests the boot read are recorded now, and the decoder's index holds their links
-		// (linksTaken), so each takes the head branch and the repository GitHub showed.
+		// The pull requests whose reads the boot applied are recorded now, and the decoder's index
+		// holds their links (linksTaken), so each takes the head branch and the repository GitHub
+		// showed. One the boot left out takes them from the link read that records it.
 		for _, read := range fact.Links.Reads {
 			if read.Branch != "" {
 				w.setLinkHead(read.Repo, read.Number, read.BaseRepo, read.Branch)

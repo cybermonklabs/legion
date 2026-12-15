@@ -152,7 +152,7 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 		table:          "search_items_bm25_fill",
 		failedLine:     "dispatch: BM25 count fill failed",
 		doneFailedLine: "dispatch: reading BM25 count fill progress failed",
-		goneLine:       "dispatch: BM25 count fill has no progress row, so it cannot resume",
+		goneLine:       "dispatch: BM25 count fill cannot read its progress row, or a table or function it uses is missing, so it cannot resume",
 	}
 	if _, err := database.ReopenStaleBM25CountsFill(ctx); err != nil {
 		if ctx.Err() != nil || loop.progressRowGone(err) {

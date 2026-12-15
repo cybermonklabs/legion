@@ -8,12 +8,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // switchTo is a Switch whose helper is the shell script body: `legion worker-shim host <op>` is
@@ -24,20 +26,14 @@ func switchTo(t *testing.T, body string) paneuser.Switch {
 	return paneusertest.StandIn(t, paneuser.Account{Name: "pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}, body).Switch
 }
 
-// hosted runs the self-test op through host and answers how it ended, failing t where the call
-// outlives bound: a Host that holds its caller is the defect each row below reads, so a row that
-// waited for it without a bound would hold the whole run.
-func hosted(t *testing.T, ctx context.Context, bound time.Duration, host paneuser.Switch, answer func(line []byte) error) error {
+// hosted runs the self-test op through host and answers how it ended. Its wait has no span of its
+// own (testwait.Receive): a Host that holds its caller fails the row as the test binary's deadline
+// nears, and one a loaded machine makes slow still passes.
+func hosted(t *testing.T, ctx context.Context, host paneuser.Switch, answer func(line []byte) error) error {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- host.Host(ctx, paneuser.OpSelfTest, nil, answer) }()
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(bound):
-		t.Fatalf("the op was still running %s after it started; a helper of the pane user's holds nothing of the daemon's", bound)
-		return nil
-	}
+	return testwait.Receive(t, "the self-test op's answer", done)
 }
 
 // Host stops at its context and bounds what it reads: the helper runs as the pane user, so how
@@ -45,20 +41,23 @@ func hosted(t *testing.T, ctx context.Context, bound time.Duration, host paneuse
 // output is are all the pane user's to choose, and none of them may hold the daemon or grow its
 // memory.
 func TestHostStopsAtItsContext(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it gives the self-test op a bound that ends after the test binary's deadline
+	// (paneusertest.Bound), so a Host that holds its caller until that bound fails a row when
+	// testwait gives up, rather than answering at the bound as a Host that let go would.
+	span := 24 * time.Hour
+	if deadline, ok := t.Deadline(); ok {
+		span = time.Until(deadline) + time.Hour
+	}
+	paneusertest.Bound(t, paneuser.OpSelfTest, span)
 
 	t.Run("a helper that runs on past the context's end", func(t *testing.T) {
 		t.Parallel()
-		host := switchTo(t, "sleep 30\n")
-		ctx, stop := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		callerEnded := errors.New("the caller's context ended")
+		host := switchTo(t, "exec sleep 86400\n")
+		ctx, stop := context.WithTimeoutCause(context.Background(), 200*time.Millisecond, callerEnded)
 		defer stop()
-		started := time.Now()
-		err := hosted(t, ctx, 15*time.Second, host, func([]byte) error { return nil })
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("the op answered %v, want the context's own error", err)
-		}
-		if took := time.Since(started); took > 5*time.Second {
-			t.Errorf("the op took %s past a 200ms deadline, want its end soon after that deadline", took)
+		if err := hosted(t, ctx, host, func([]byte) error { return nil }); !errors.Is(err, callerEnded) {
+			t.Errorf("the op answered %v, want the end of the caller's context: %v", err, callerEnded)
 		}
 	})
 
@@ -68,21 +67,37 @@ func TestHostStopsAtItsContext(t *testing.T) {
 		// once, and leaves a process of the pane user's holding its output: the daemon may signal
 		// none of them. A helper that exited before it read its request would fail the daemon's
 		// write of it, which is no case this row reads.
-		host := switchTo(t, "read -r _\necho '{\"kind\":\"done\"}'\nsleep 30 &\n")
+		holderFile := filepath.Join(t.TempDir(), "holder")
+		holder := func() (int, error) {
+			written, err := os.ReadFile(holderFile)
+			if err != nil {
+				return 0, err
+			}
+			return strconv.Atoi(strings.TrimSpace(string(written)))
+		}
+		t.Cleanup(func() {
+			if pid, err := holder(); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
+		host := switchTo(t, "read -r _\necho '{\"kind\":\"done\"}'\nsleep 86400 &\necho $! >"+shellprefix.Literal(holderFile)+"\n")
 		var lines []string
-		started := time.Now()
-		err := hosted(t, context.Background(), 15*time.Second, host, func(line []byte) error {
+		err := hosted(t, context.Background(), host, func(line []byte) error {
 			lines = append(lines, string(line))
 			return nil
 		})
+		pid, pidErr := holder()
+		if pidErr != nil {
+			t.Fatalf("the holder's pid: %v; the op answered %v", pidErr, err)
+		}
 		if err != nil {
 			t.Errorf("the op answered %v, want the helper's own answer and no error", err)
 		}
 		if len(lines) != 1 {
 			t.Errorf("the op read the lines %q, want the one the helper wrote", lines)
 		}
-		if took := time.Since(started); took > 10*time.Second {
-			t.Errorf("the op took %s, want its end once the helper itself had gone", took)
+		if state, running := paneusertest.Running(pid); !running {
+			t.Errorf("the process holding the helper's output was gone (state %q) when the op answered: the op waited for it", state)
 		}
 	})
 
@@ -91,7 +106,7 @@ func TestHostStopsAtItsContext(t *testing.T) {
 		// One line of 8 MiB and no newline in it, which the daemon must refuse rather than hold.
 		host := switchTo(t, "yes 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' | tr -d '\\n' | head -c 8388608\n")
 		var read int
-		err := hosted(t, context.Background(), 60*time.Second, host, func(line []byte) error {
+		err := hosted(t, context.Background(), host, func(line []byte) error {
 			read += len(line)
 			return nil
 		})
@@ -118,7 +133,7 @@ func TestHostStopsAtItsContext(t *testing.T) {
 		ctx, stop := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer stop()
 
-		err := hosted(t, ctx, time.Minute, helper.Switch, func([]byte) error { return nil })
+		err := hosted(t, ctx, helper.Switch, func([]byte) error { return nil })
 
 		if err == nil {
 			t.Fatal("the op answered no error, want the end of its context and what the end answered")
