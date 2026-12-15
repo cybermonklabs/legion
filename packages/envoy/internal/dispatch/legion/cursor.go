@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // holdAtLeast is the shortest time a message that holds its project's owed read goes back to the
@@ -34,8 +36,8 @@ const holdAtLeast = time.Second
 // deliveries past the cap, beside the runner, which makes no read and goes back, due or not
 // (judgeCrowded). The cursor counts the hand-backs beside the holder (cursor.readHolds): 1 when it
 // records the message as the holder, one more at each hand-back after it (owe), and 0 once it names
-// no holder. A take-over creates the durable again, which starts the message's own NumDelivered
-// again at 1, and keeps the cursor's count, so the bound holds for the message across every
+// no holder. A take-over that creates the durable again starts the message's NumDelivered again
+// at 1; every take-over keeps the cursor's count, so the bound holds for the message across every
 // take-over. Neither a take-over's call for the read nor a settings change's makes a read while the
 // message holds it, a starting read's included, and neither defers a call for it (cursor.readFor,
 // Intake.startingPoint), so neither adds a read to the hold. A write of the setting, a delete
@@ -778,10 +780,10 @@ func (c cursor) reset(stateURL string) cursor {
 }
 
 // readPosition reads project's setting and then its cursor (cursorColumns, scanCursor) through db,
-// the pool or a transaction (RowQueryer): inside a transaction with the setting `for share` and the
+// the pool or a transaction: inside a transaction with the setting `for share` and the
 // cursor `for update` where locked is set (lockPosition), and outside any transaction with no lock
 // otherwise (position). found is false for a project with no setting.
-func readPosition(ctx context.Context, db RowQueryer, project string, locked bool) (stateURL string, current cursor, found bool, err error) {
+func readPosition(ctx context.Context, db store.Queryer, project string, locked bool) (stateURL string, current cursor, found bool, err error) {
 	settingLock, query := "", cursorQuery
 	if locked {
 		settingLock, query = " for share", lockedCursorQuery

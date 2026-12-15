@@ -16,10 +16,12 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { controlBar } from "../../__tests__/chips-line";
+import { stubFailedCopy } from "../../__tests__/clipboard";
 import { installCountingStorage } from "../../__tests__/counting-storage";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { watchMoves } from "../../__tests__/laid-out-rows";
 import { pick, pickNamed } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -79,6 +81,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     progress: { tasks: null, children: null },
     parent: null,
     blocked_by: [],
+    needs: [],
     primary_artifact_id: "artifact-1",
     assignee: null,
     claim: null,
@@ -317,6 +320,7 @@ const patched: Issue = {
   number: 1,
   parent: null,
   blocked_by: [],
+  needs: [],
   assignee: null,
   claim: null,
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -624,14 +628,16 @@ test("the board's scroller takes tabindex -1, and a card's link keeps its Tab st
 // Each swimlane's scroller likewise takes tabindex -1 while the lane draws a card, its link a Tab
 // stop. A lane that draws none - no card at all, or only a collapsed rail's - keeps the browser's
 // default, so a reader can still reach it and scroll it by keys, since the board's keys rove
-// within one lane and never into another.
-test("a lane's scroller takes tabindex -1 while it draws a card, and none while it draws none", async () => {
+// within one lane and never into another; that stop is a group named for the lane's columns.
+test("a lane's scroller takes tabindex -1 while it draws a card, and is a named group with no tabindex while it draws none", async () => {
   const doneP2 = issue({ key: "CORE-4", priority: 2, rank: "d", status: "done", title: "Done" });
   const { cleanup } = renderBoard({}, undefined, [...laneIssues, doneP2], "/projects/CORE", true);
   try {
     const p0Lane = await screen.findByRole("region", { name: "P0 lane" });
     const p0 = within(p0Lane).getByTestId("board-lane-scroll-container");
     expect(p0.getAttribute("tabindex")).toBe("-1");
+    expect(p0.hasAttribute("role")).toBe(false);
+    expect(p0.hasAttribute("aria-label")).toBe(false);
     expect(
       within(p0)
         .getByRole("link", { name: /CORE-1/ })
@@ -639,14 +645,14 @@ test("a lane's scroller takes tabindex -1 while it draws a card, and none while 
     ).toBe(false);
     const p1Lane = screen.getByRole("region", { name: "P1 lane" });
     expect(within(p1Lane).queryAllByRole("article")).toHaveLength(0);
-    expect(within(p1Lane).getByTestId("board-lane-scroll-container").hasAttribute("tabindex")).toBe(
-      false
-    );
+    const p1 = within(p1Lane).getByRole("group", { name: "P1 lane columns" });
+    expect(p1).toBe(within(p1Lane).getByTestId("board-lane-scroll-container"));
+    expect(p1.hasAttribute("tabindex")).toBe(false);
     const p2Lane = screen.getByRole("region", { name: "P2 lane" });
     expect(within(p2Lane).getByRole("region", { name: "Done (collapsed)" })).toHaveTextContent("1");
-    expect(within(p2Lane).getByTestId("board-lane-scroll-container").hasAttribute("tabindex")).toBe(
-      false
-    );
+    const p2 = within(p2Lane).getByRole("group", { name: "P2 lane columns" });
+    expect(p2).toBe(within(p2Lane).getByTestId("board-lane-scroll-container"));
+    expect(p2.hasAttribute("tabindex")).toBe(false);
   } finally {
     cleanup();
   }
@@ -800,6 +806,7 @@ test("a resolved-priority event moves the board card to P1 with its source and s
         ...updated,
         labels: [],
         blocked_by: [],
+        needs: [],
         external_links: [],
         claim: null,
         components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -2273,6 +2280,56 @@ describe("the Board's hand-off after a checked keyboard move, for each kind of t
     });
   }
 
+  // The focus that follows the card takes back no scroll the reader made while the dry run was
+  // out: where their wheel moved the window, or the card's own sideways box, by more than 1 px
+  // between the press and the placing of the card, the focus asks for none (`preventScroll`), so
+  // they stay where they scrolled. Where it scrolled nothing, the focus scrolls as the browser's
+  // own does, which brings the card into the box's view in its new column. happy-dom scrolls
+  // nothing, so each case sets where the wheel took the page as it sends the wheel.
+  const scrolls: readonly (readonly [string, (pressed: HTMLElement) => void, FocusOptions?])[] = [
+    [
+      "a wheel over the card that scrolls the window down",
+      () => window.scrollTo(0, 240),
+      { preventScroll: true },
+    ],
+    [
+      "a sideways wheel over the card that scrolls the board's box",
+      (pressed) => {
+        const box = pressed.closest<HTMLElement>('[data-layout-scroll="board"]');
+        if (box === null) throw new Error("the card stands in no sideways box of the board");
+        box.scrollLeft = 240;
+      },
+      { preventScroll: true },
+    ],
+    ["a wheel over the card that scrolls nothing", () => undefined],
+  ];
+  for (const [what, scroll, asked] of scrolls) {
+    test(`the focus that follows the card asks for no scroll where the reader scrolled while the dry run was out, and for the browser's own where they did not (the reader: ${what})`, async () => {
+      const moves = watchMoves();
+      let pressedCard: HTMLElement | undefined;
+      try {
+        const landed = await afterCheckedMove(async ({ pressed }) => {
+          pressedCard = pressed;
+          act(() => {
+            pressed.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+            scroll(pressed);
+          });
+        });
+        expect(landed).toBe("CORE-1 Parent in in_progress");
+        const followed = moves.focused.filter(
+          ({ target }) => target !== pressedCard && target.dataset.boardCard === "CORE-1"
+        );
+        expect(
+          followed.map(({ options }) => options),
+          "the focus that followed the card asked for another scroll"
+        ).toEqual([asked]);
+      } finally {
+        moves.restore();
+        window.scrollTo(0, 0);
+      }
+    });
+  }
+
   // A press of the reader's on a blank spot moves the focus off the card onto the body while the
   // card is still drawn: that body is theirs, not the place the press left, so the focus stays
   // there once the card is placed, whether the press ends in its click or the engine cancels it.
@@ -2812,6 +2869,31 @@ test("Shift+H of a card with an open child, its question's Move them with it lan
     cleanup();
     patchIssue.mockRestore();
     statusChanges.mockRestore();
+  }
+});
+
+// When neither the clipboard nor the legacy fallback can copy a focused card's reference or key,
+// the board announces that the copy failed rather than saying it copied.
+test("y and Shift+Y announce copy failure rather than Copied when copying fails", async () => {
+  const user = userEvent.setup();
+  const restoreCopy = stubFailedCopy();
+  const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const status = within(board).getByRole("status", { name: "Board announcements" });
+    const alpha = within(board).getByRole("article", { name: "CORE-1 Alpha" });
+    act(() => alpha.focus());
+
+    await user.keyboard("y");
+    await waitFor(() => expect(status.textContent).toBe("Copy failed - dispatch://CORE-1"));
+    expect(status.textContent).not.toContain("Copied");
+
+    await user.keyboard("{Shift>}Y{/Shift}");
+    await waitFor(() => expect(status.textContent).toBe("Copy failed - CORE-1"));
+    expect(status.textContent).not.toContain("Copied");
+  } finally {
+    cleanup();
+    restoreCopy();
   }
 });
 

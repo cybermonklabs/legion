@@ -106,14 +106,16 @@
 # PRIVATE_NAME_SCAN_ROOT names: private-names.yaml's job checks the base branch out beside the
 # pull request's head and runs the base's copy of this script over the head that way, so the head's
 # files are read as data and its own copy of this script never runs. With arguments it scans each
-# named directory or file instead, tracked or not (find -print0), and runs no git, so its root
-# need be no repository: .github/actions/private-names-packed-plugin lays a packed plugin's dist/
-# and legion/ out at their repository path below a directory of its own, names that directory
-# PRIVATE_NAME_SCAN_ROOT and passes it the two, so each path is read from that root as the
-# repository's own. docs-site.yaml's build job passes it the built site (docs/site/dist), whose
+# named directory or file instead, tracked or not (find -print0, which lists a dot directory's
+# files too), and runs no git, so its root need be no repository:
+# .github/actions/private-names-packed-plugin lays a packed Claude Code plugin's dist/ and legion/,
+# or a packed Codex plugin's whole package, out at their repository path below a directory of its
+# own for that package, names that directory PRIVATE_NAME_SCAN_ROOT and passes it
+# packages/claude-envoy, so each path is read from that root as the repository's own.
+# docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # generated reference pages and copied media captions exist only after the build, and
-# check-pr-text.sh a pull request's title, body, branch name, commits (each one's
-# message, author and committer), issue comments, reviews and review comments. The first two
+# check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
+# comments, reviews and review comments. The first two
 # rules and the fifth also read every listed path, directories included, as git and find print it
 # unquoted. The contents read are the listed regular files: a symbolic link is not followed,
 # binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose
@@ -134,12 +136,17 @@
 # too, which is why the check needs no exception for itself.
 #
 # Run from anywhere: .github/scripts/check-private-names.sh [path...]
+# Outside Actions, where a secrets broker holds the deployment's list under the same name, run it
+# under the broker's client, so the fifth rule runs too; a names run outside Actions with no list
+# names this command in its warning:
+#   agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]
 # CI runs it with the deployment's list over a pull request's head and its title, body, branch
 # name, commits, issue comments, reviews and review comments, with the base branch's copy of this
 # script and of check-pr-text.sh, in .github/workflows/private-names.yaml; over the built site
 # before it deploys, in docs-pages.yaml's site_names job; over the packed Claude Code plugin's
 # dist/ and legion/ through .github/actions/private-names-packed-plugin, in release.yaml's
-# claude_envoy_names job; and over each release's rendered changelog entries, the file its publish
+# claude_envoy_names job, and over the whole packed Codex plugin through it, in that job too; and
+# over each release's rendered changelog entries, the file its publish
 # job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
 # in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
 # PRIVATE_NAME_TERMS from its own `release` Environment.
@@ -151,7 +158,9 @@
 # check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft,
 # when a draft is marked ready and on the merge queue's group, and
 # pr-title.yaml when the pull request is edited); and in its tests, in ci.yaml's test job and its
-# private-names-port job, which run with placeholder terms of their own and no secret.
+# private-names-port job, which run with placeholder terms of their own and no release
+# credential: the test job receives no secret, and the private-names-port job only the three
+# cache secrets.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.
@@ -475,8 +484,14 @@ elif [ ${#terms[@]} -eq 0 ]; then
   case ${GITHUB_EVENT_NAME:-} in
     '' | pull_request | pull_request_review)
       if [ "$rules" = names ]; then
+        # Outside Actions the run is a person's or an agent's: name the command that reads the list.
+        local_list=''
+        if [ -z "${GITHUB_EVENT_NAME:-}" ]; then
+          local_list=". Where a secrets broker holds the list under that name, run the check under it:"
+          local_list+=" agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]"
+        fi
         echo "::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the" \
-          "rules this script spells ran, and no term of the deployment's own list was checked" >&2
+          "rules this script spells ran, and no term of the deployment's own list was checked$local_list" >&2
       elif [ ${#keys[@]} -eq 0 ]; then
         echo "::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so no issue" \
           "key of the deployment's own projects was checked" >&2

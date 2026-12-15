@@ -209,7 +209,7 @@ func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, su
 // The names each harness offers its three tools under: a shell command, a subagent and the `legion`
 // tool. Each comes first as this chain's stand-ins call it, then as another build of the harness
 // may offer it. Claude Code prefixes its one MCP server's name. Oh My Pi offers a tool under a
-// spelling of its own (late_completion_live_test.go, callFor).
+// spelling of its own (late_completion_live_test.go, legionAt).
 var (
 	claudeTools = [3][]string{{"Bash"}, {"Task", "Agent"}, {"mcp__legion__legion"}}
 	ompTools    = [3][]string{{"bash"}, {"task"}, {"legion"}}
@@ -994,7 +994,8 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	r.home = filepath.Join(r.work, "omp-home")
 	r.profile = "legion-step-models-" + strings.ToLower(r.cfg.Project)
 	installProofPlugins(t, r.root, r.work, r.home, r.profile, omp)
-	r.pluginDir = r.buildClaudeEnvoy()
+	r.pluginDir = buildClaudeEnvoy(t, r.root, r.work, r.bun)
+	r.note("built the claude-envoy plugin this checkout ships into %s", r.pluginDir)
 
 	r.setUpDispatch()
 	r.mintReader()
@@ -1015,20 +1016,18 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	return r
 }
 
-// buildClaudeEnvoy builds the claude-envoy plugin this run's Claude panes load, from this
+// buildClaudeEnvoy builds the claude-envoy plugin the live proofs' Claude panes load, from this
 // checkout, as packages/claude-envoy/tests/legion-phase-hook-claude.test.ts builds it. The daemon
 // resolves it from LEGION_CLAUDE_PLUGIN_DIR in its own environment (resolveClaude), which
 // overrides.environ carries.
-func (r *stepModelsLive) buildClaudeEnvoy() string {
-	t := r.t
+func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 	t.Helper()
-	out := filepath.Join(r.work, "claude-envoy")
-	build := exec.Command(r.bun, filepath.Join(r.root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
-	build.Dir = r.root
+	out := filepath.Join(work, "claude-envoy")
+	build := exec.Command(bun, filepath.Join(root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
+	build.Dir = root
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the claude-envoy plugin into %s: %v\n%s", out, err, output)
 	}
-	r.note("built the claude-envoy plugin this checkout ships into %s", out)
 	return out
 }
 
@@ -1401,11 +1400,17 @@ func (r *stepModelsLive) boot() {
 // names the pinned Claude Code, the bun its MCP server runs on and the claude-envoy build. The boot
 // resolves its Claude Code launch from that environment (resolveClaude). That environment is the
 // daemon's alone, not the process's.
+//
+// The boot of a tmux deployment refuses a PATH that does not lead with its launcher directory
+// (readTmux, tmux.CheckLauncherFirst), so the environment ends with tmuxBootEnviron's PATH, which
+// outranks the process's own: a later entry of the same name is the one the daemon reads
+// (envValue).
 func (r *stepModelsLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens, o.githubAPI = r.tokens, r.githubAPI
 	o.environ = append(os.Environ(),
 		toolEnv("claude")+"="+r.claude, toolEnv("bun")+"="+r.bun, claudePluginDirEnv+"="+r.pluginDir)
+	o.environ = append(o.environ, tmuxBootEnviron(r.cfg.StateDir)...)
 	return o
 }
 

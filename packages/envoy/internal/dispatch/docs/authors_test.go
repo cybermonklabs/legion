@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An edit a browser makes after a settlement has read the document it versions is not in that
@@ -355,7 +356,7 @@ func TestAnAskInTheRoomBeforeASettlementsTakeKeepsItsAuthor(t *testing.T) {
 // through the room's own (possibly stale) contentMarkdown bookkeeping.
 func currentLiveMarkdown(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
-	tree, err := service.liveTree(artifactID, service.srv.GetDoc(artifactID))
+	tree, err := service.liveTree(service.srv.GetDoc(artifactID))
 	if err != nil {
 		t.Fatalf("read live tree: %v", err)
 	}
@@ -368,8 +369,8 @@ func currentLiveMarkdown(t *testing.T, service *Service, artifactID string) stri
 
 // holdObserver runs write on a goroutine of its own and returns once its mutation has reached the
 // room - and its update observer has reached hook, one of the observer's test hooks, held there -
-// so write is in the live document but not yet reflected in the room's rendered replica or its
-// ask-block bookkeeping. release lets the held observer go on and returns once write has finished.
+// so write is in the live document but not yet delivered to the room's ask-block bookkeeping.
+// release lets the held observer go on and returns once write has finished.
 func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(room string), write func() error) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
@@ -386,27 +387,18 @@ func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(
 	}
 	done := make(chan error, 1)
 	go func() { done <- write() }()
-	select {
-	case <-held:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the held write never reached its observer hook")
-	}
+	testwait.Receive(t, "the held write to reach its observer hook", held)
 	return func() {
 		t.Helper()
 		let()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("held write: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("the held write never finished applying")
+		if err := testwait.Receive(t, "the held write to finish applying", done); err != nil {
+			t.Fatalf("held write: %v", err)
 		}
 	}
 }
 
 // A service write (ReplaceText, distinct from ApplyOps below) is held at its own update observer -
-// its publish is in the room, but the room's rendered replica has not caught up to it yet. A
+// its publish is in the room, but the room's update observer has not delivered it yet. A
 // browser's edit then lands and is observed immediately: that observer's catch-up absorbs the
 // still-unobserved service write's change too, which a render keyed on whichever observer's own
 // origin happens to run first would misattribute to the browser (round 5's regression). Each

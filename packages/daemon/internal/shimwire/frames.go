@@ -749,7 +749,8 @@ func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(g
 // for at the secrets broker, and nothing else: under it the client reads no bearer from any source
 // (packages/envoy-client's dispatch-config.ts, brokerRouteForced), and the role's worker shim
 // refuses a providers-Secret key that would hand it the shared one (shim.ReadProviderEnv). The
-// Sandbox runtime tells it, as 1, under dispatch_token_broker alone.
+// Sandbox runtime tells it, as 1, to every trading role under dispatch_token_broker and to
+// the controller alone under controller_only_exchange.
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
 
 // SessionRefusal is why a launcher refused a start over the session it was asked to resume. It is
@@ -898,6 +899,9 @@ type AgentStart struct {
 // is the frame that arrives chunked.
 type AgentEnd struct{}
 
+// PromptStatusCompleted names the status a successfully ended prompt reports.
+const PromptStatusCompleted = "completed"
+
 // PromptResult is Oh My Pi reporting how one prompt's work ended, and the only frame that names
 // the prompt a turn belonged to: ID is the `prompt` command's own request id, where AgentEnd
 // carries no prompt identity at all ("that frame carries no prompt identity, so correlate
@@ -905,15 +909,21 @@ type AgentEnd struct{}
 // either as `data.agentInvoked: false` on its response — it finished locally and started no turn
 // — or as this frame, always written after that response.
 //
-// AgentInvoked is false for a prompt that ran no turn of its own, and Error is Oh My Pi's reason
-// when the work ended in one — an object, never a string (PromptError). Oh My Pi's own
-// prompt_result carries more than these three members — `status`, its word for how the work
-// ended, and `sessionSettled` among them — which nothing in the daemon reads; the decode drops
-// them.
+// AgentInvoked is false for a prompt that ran no turn. Status is the optional result status
+// the sender reports; older senders omit it. Error is the sender's error object, when present.
+//
+// TurnSequence is the sequence of the turn report the Claude Code bridge sent for the prompt's
+// turn (claim.TurnOutcomeRequest.Sequence), and 0 where no report names the turn: Oh My Pi
+// sends none. The bridge numbers a report by when the provider answered the turn's newest own
+// step, so a clean result whose report is numbered before a refused report of another turn ended
+// before that refusal, and ends no run of provider errors that refusal is part of (supervise's
+// promptResulted).
 type PromptResult struct {
 	ID           string       `json:"id"`
 	AgentInvoked bool         `json:"agentInvoked"`
+	Status       string       `json:"status,omitempty"`
 	Error        *PromptError `json:"error,omitempty"`
+	TurnSequence uint64       `json:"turnSequence,omitempty"`
 }
 
 // PromptError is how a prompt's work failed, as the pinned Oh My Pi declares it: `{message,
@@ -1074,10 +1084,11 @@ type WorkspaceWorkResult struct {
 }
 
 // StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
-// the issue's branch, for the issue's next change. Base is the branch the issue's last pull request
-// merged into, and MergedHead is the pull request's final head, not the merge or squash commit
-// GitHub writes on the base; it is required, the commit the start subtracts, without which the
-// start cannot tell that pull request's commits from work only the workspace holds (Validate,
+// the issue's branch, for the issue's next change. Base is the branch the merge the next change
+// starts from went into (the newest merge of the run in the issue's own repository), and MergedHead
+// is the final head of that merge's pull request, not the merge or squash commit GitHub writes on
+// the base; it is required, the commit the start subtracts, without which the start cannot tell
+// that pull request's commits from work only the workspace holds (Validate,
 // workspace.StartAtBranch).
 // The daemon names the two branches, the merged head and the budget, never a command or a path: the
 // shim works in the one workspace its environment names, with the jj and the git credential its

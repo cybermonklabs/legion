@@ -119,21 +119,29 @@ export function inboxApprovalDrawn(page: Page): Locator {
     .filter({ hasText: /\S/ });
 }
 
-/** A document drawn: its connection dot once its socket is up, and its editor. The dot's
- *  accessible name is its `title` (`web/src/features/doc/ConnectionDot.tsx`), which reads
- *  "connected" only in that state, so it matches nothing while the page still draws "Connecting
- *  to the document…"; it is drawn in the document's header, so it proves the header is on the
- *  screen as well as connected. The editor has its role and name from
- *  `web/src/features/doc/editor.ts` only once it is built and bound, after the dot reads
- *  "connected", so it proves the document body is drawn. Both are spelled here rather than
- *  imported from `./editor`, which locates the same two: `./editor` reaches no `./psql`, so the
- *  container rule would allow it, but it pulls `@hocuspocus/provider`, `lib0` and
- *  `web/src/api/live-socket` - and so React and @tanstack/react-query - into a module of data and
- *  locators that a bun unit test imports. */
+/** A document drawn: its connection dot once its socket is up, its editor, and the mark of its
+ *  finished build. The dot's accessible name is its `title`
+ *  (`web/src/features/doc/ConnectionDot.tsx`), which reads "connected" only in that state, so it
+ *  matches nothing while the page still draws "Connecting to the document…"; it is drawn in the
+ *  document's header, so it proves the header is on the screen as well as connected. The editor
+ *  carries its role and name from `web/src/features/doc/editor.ts` before its build, but its root
+ *  stays hidden until the build's first batch shows it, so the named textbox proves only that the
+ *  document's first blocks are on the screen: later batches may still be building. The
+ *  document's article carries `data-document-drawn="true"` (`DOCUMENT_DRAWN_ATTRIBUTE`,
+ *  `web/src/features/doc/ProofDocument.tsx`) only once `createEditor` has answered its handle,
+ *  after the build's last batch, so the article with that mark proves every block is built;
+ *  `openDocument` (`./document-pages`) waits for the same mark. The dot and the editor are
+ *  spelled here rather than imported from `./editor`, which locates the same two: `./editor`
+ *  reaches no `./psql`, so the container rule would allow it, but it pulls
+ *  `@hocuspocus/provider`, `lib0` and `web/src/api/live-socket` - and so React and
+ *  @tanstack/react-query - into a module of data and locators that a bun unit test imports. */
 function documentDrawn(page: Page): readonly Locator[] {
   return [
     page.getByRole("status", { name: "connected" }),
     page.getByRole("textbox", { name: "Document editor" }),
+    page
+      .getByRole("article", { exact: true, name: "Document" })
+      .and(page.locator('[data-document-drawn="true"]')),
   ];
 }
 
@@ -293,8 +301,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "issue-children",
     path: (seed) => `/issues/${seed.issue}/children`,
     pattern: "/issues/:key/*",
-    // The child's own row, not the panel: the panel is in the DOM while another tab is open.
-    ready: (page) => [page.locator("#issue-children-panel").getByRole("listitem").first()],
+    // Inside the tab's panel, which is in the DOM while another tab is open: the first row of the
+    // list of children, read in that list alone and never in the map above it; and the map's first
+    // card, which its own chunk draws once the map's read has answered, after the list.
+    ready: (page) => {
+      const panel = page.locator("#issue-children-panel");
+      return [
+        panel.locator(":scope > ul > li").first(),
+        panel.getByTestId("issue-map").locator("[data-map-card]").first(),
+      ];
+    },
   },
   {
     kind: "reviewed",
@@ -608,7 +624,10 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "machine",
     path: (seed) => `/machines/${encodeURIComponent(seed.machine)}`,
     pattern: "/machines/:machine",
-    ready: (page) => [page.getByRole("heading", { level: 1 })],
+    // Scoped to the page's own root: the shell draws a heading too in the fallback it shows while
+    // this lazy page loads (`IssuePageFallback`, web/src/app.tsx), and `MachinePage` draws its
+    // root only once the registry has answered.
+    ready: (page) => [page.getByTestId("machine-page").getByRole("heading", { level: 1 })],
   },
   {
     kind: "excluded",
@@ -673,6 +692,34 @@ export const shotRoutes: readonly ReviewedRoute[] = reviewedRoutes.filter((route
 export const phoneShotRoutes: readonly ReviewedRoute[] = reviewedRoutes.filter((route) =>
   route.layers.includes("shoot-phone")
 );
+
+/** The route group of `route`: the first segment of the router path it stands for, so the pages
+ *  of one part of the dashboard share a row; the catch-all route `*` is a group of its own. */
+export function routeGroup(route: ReviewedRoute): string {
+  return route.pattern.split("/")[1] ?? route.pattern;
+}
+
+/** Every reviewed route of `reviewRoutes`, in rows of at most `perRow`, in the list's order: a
+ *  group's routes (`routeGroup`) share a row, consecutive groups share one while they fit, and a
+ *  group larger than a row is split into rows of its own, whose last part may share the next
+ *  group's row. No route is left out. */
+export function routeRows(perRow: number): ReviewedRoute[][] {
+  const groups = new Map<string, ReviewedRoute[]>();
+  for (const route of reviewedRoutes) {
+    const group = routeGroup(route);
+    groups.set(group, [...(groups.get(group) ?? []), route]);
+  }
+  const rows: ReviewedRoute[][] = [];
+  for (const group of groups.values()) {
+    for (let start = 0; start < group.length; start += perRow) {
+      const part = group.slice(start, start + perRow);
+      const last = rows.at(-1);
+      if (last !== undefined && last.length + part.length <= perRow) last.push(...part);
+      else rows.push(part);
+    }
+  }
+  return rows;
+}
 
 /** Waits until `route`'s page has settled, which is more than drawn.
  *
@@ -756,16 +803,18 @@ const INBOX_COUNT_QUIET_MS = 500;
 const INBOX_COUNT_PENDING = "[data-inbox-count-pending]";
 
 /** Whether a request to `url` feeds the shell's one Inbox number
- *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are the asks
- *  (`GET /api/v1/inbox`) counted for the viewer `/auth/whoami` names, the pending credential
- *  requests, and the unread total of `GET /api/v1/me/replies`. The writes are the viewer's own read
- *  state under `/api/v1/me/`: the broadcast page's read mark (`PUT /api/v1/me/agents/{session}/state`,
- *  `useMarkShownRepliesRead` in `web/src/features/agents/unread.ts`) is one, and the reads under
- *  that prefix answer the number too. */
+ *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are its three parts: the
+ *  count of the asks waiting on the viewer (`GET /api/v1/me/asks/waiting-count`, asked once
+ *  `/auth/whoami` says the viewer is a person), the pending credential requests the viewer may
+ *  still decide, and the unread total of `GET /api/v1/me/replies`. No page's number reads the
+ *  Inbox's own list (`GET /api/v1/inbox`), which only the Inbox page and its drawer read. The
+ *  writes are the viewer's own read state under `/api/v1/me/`: the broadcast page's read mark
+ *  (`PUT /api/v1/me/agents/{session}/state`, `useMarkShownRepliesRead` in
+ *  `web/src/features/agents/unread.ts`) is one, and the reads under that prefix, the waiting
+ *  count among them, answer the number too. */
 function feedsInboxCount(url: string): boolean {
   const { pathname } = new URL(url);
   return (
-    pathname === "/api/v1/inbox" ||
     pathname === "/api/v1/credential-requests" ||
     pathname === "/auth/whoami" ||
     pathname.startsWith("/api/v1/me/")

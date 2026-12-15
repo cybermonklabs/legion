@@ -23,6 +23,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/clock",
@@ -48,7 +49,6 @@ go_test(
         "client_test.go",
         "close_token_test.go",
         "commits_test.go",
-        "conclusion_test.go",
         "contents_token_test.go",
         "deliveries_link_test.go",
         "deliveries_test.go",
@@ -61,6 +61,7 @@ go_test(
         "limit_record_context_test.go",
         "limits_classify_test.go",
         "limits_test.go",
+        "native_receipts_test.go",
         "objects_test.go",
         "pages_test.go",
         "poll_test.go",
@@ -76,6 +77,9 @@ go_test(
         "token_bound_test.go",
     ],
     embed = [":githubapp"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/clock",
@@ -88,6 +92,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_google_go_github_v93//github",

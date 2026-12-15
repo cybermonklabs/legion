@@ -327,8 +327,7 @@ test("named versions, the version picker, and the diff stay current across users
   }
 });
 
-// @pr: The live document: an agent's edit has to land in every open editor.
-test("an agent edit lands live in every open editor @pr", async ({ browser }) => {
+test("an agent edit lands live in every open editor", async ({ browser }) => {
   await createProject({ key: "LIVE", name: "Live updates" });
   const issue = await createIssue({
     project: "LIVE",
@@ -506,8 +505,7 @@ test("moving between issue documents leaves one open document connection, not on
 // end its session.
 // SLOW(>=2s): two browser contexts and the provider's own reconnect after the drop, which no
 // page clock can bring forward: the socket it reopens is a real one.
-// @pr: The live document: a dropped transport reconnects the mounted editor and leaves one connection, not one per drop.
-test("a dropped document transport reconnects the mounted editor and leaves one connection @pr", async ({
+test("a dropped document transport reconnects the mounted editor and leaves one connection", async ({
   browser,
 }) => {
   await createProject({ key: "BLIP", name: "Blip" });

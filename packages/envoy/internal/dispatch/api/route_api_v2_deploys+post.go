@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -28,8 +28,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "deploys", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: deployInput{}},
 		Shape: routeShape{
-			Status: http.StatusCreated, Response: model.Deploy{},
-			Also: []routeAnswer{{Status: http.StatusOK, Body: model.Deploy{}}},
+			Status: http.StatusCreated, Response: displaymodel.Deploy{},
+			Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
 		},
 		Scope: scopeDeployment,
 		Refusals: []apicode.Refusal{

@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -160,11 +161,12 @@ const refusedLine = "legion intake: the database refuses a state message for goo
 // holds its project's owed whole read (cursor.readFor), at INFO, once each time it goes back: once
 // a ReadRetryAfter for each project that owes a read, and more often only where the message comes
 // back before the read is due. It names the read the message calls for (reason, "" for none), how
-// many times this durable has delivered the message (delivery, which a take-over starts again at
-// 1), and which of the hold's hand-backs this is as the cursor counts them (handBack, which a
-// take-over keeps; stateMaxHolds). It is logged only for a hand-back HandBackAfter admits
-// (delivery.HeldMessage.HandBackAfter), and such a delivery logs no line of reportEvery and no
-// refusedLine; a whole read it made logs its own line before it (finishWhole).
+// many times this durable has delivered the message (delivery, which a take-over that creates the
+// durable again starts again at 1), and which of the hold's hand-backs this is as the cursor counts
+// them (handBack, which every take-over keeps; stateMaxHolds). It is logged only for a hand-back
+// HandBackAfter admits (delivery.HeldMessage.HandBackAfter), once that hand-back is made, so the
+// message's next delivery can log its own line first. Such a delivery logs no line of reportEvery
+// and no refusedLine; a whole read it made logs its own line before it (finishWhole).
 const heldLine = "legion intake: a state message goes back to the stream until its project's owed whole read is due"
 
 // writeReleasedLine is the log line of a message whose hold of its project's owed whole read a
@@ -190,9 +192,14 @@ const (
 )
 
 // A database step that fails is tried again in place, after applyFirstRetry and twice as long
-// after each failure after it, up to applyLastRetry, for as long as the handling lasts, unless the
-// database refused it for good (refusedForGood). NewIntake gives each intake these two as its
-// firstRetry and lastRetry, which a test shrinks on its own intake.
+// after each failure after it, up to applyLastRetry (Intake.applyBackoff), for as long as the
+// handling lasts, unless the database refused it for good (refusedForGood). NewIntake gives each
+// intake these two as its firstRetry and lastRetry, which a test shrinks on its own intake.
+// applyFirstRetry, the base, is how soon a step whose failure was brief is tried again, so such a
+// failure holds its project's runner about a second. applyLastRetry, the cap, bounds what a
+// database that keeps refusing costs, one try and one InProgress every 30 s for each project held,
+// and keeps the InProgress that each wait sends well inside stateAckWait, so NATS does not
+// redeliver a message still in hand.
 const (
 	applyFirstRetry = time.Second
 	applyLastRetry  = 30 * time.Second
@@ -648,11 +655,13 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 
 // untilDone runs step until it answers with no error, at once again for outcomeAgain, and after a
 // wait for an error: a database step that fails is retried in place, so a runner never moves past
-// a message it could not apply. While it waits it tells NATS the message is still in hand
+// a message it could not apply. Its waits run on the real clock, doubling from in.firstRetry up to
+// in.lastRetry (applyBackoff). While it waits it tells NATS the message is still in hand
 // (InProgress), so the ack wait does not redeliver it. It reports false when ctx, the handling,
 // ended first.
 func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string, step func(context.Context) (outcome, error)) (outcome, bool) {
-	wait := in.firstRetry
+	backoff := in.applyBackoff()
+	wait := backoff.Next(0)
 	for ctx.Err() == nil {
 		result, err := step(ctx)
 		if err == nil {
@@ -666,15 +675,18 @@ func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string
 		}
 		in.logger().Warn("legion intake: a database step failed; trying it again", "project", project, "retry_in", wait, "error", err)
 		in.inProgress(msg)
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-		case <-timer.C:
+		if clock.Real().Sleep(ctx, wait) != nil {
+			break
 		}
-		wait = min(2*wait, in.lastRetry)
+		wait = backoff.Next(wait)
 	}
 	return outcomeDone, false
+}
+
+// applyBackoff is untilDone's schedule of waits between the tries of a database step that failed,
+// read by the wait it last used (Next): in.firstRetry doubling up to in.lastRetry.
+func (in *Intake) applyBackoff() retry.Backoff {
+	return retry.Backoff{Base: in.firstRetry, Cap: in.lastRetry}
 }
 
 // inProgress tells NATS a message is still in hand, which restarts its ack wait. nil is work that

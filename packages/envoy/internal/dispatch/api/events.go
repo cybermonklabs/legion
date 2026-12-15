@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -163,7 +164,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 // apart: a reader of the new issue would be answered 304, or written the bytes this server kept
 // for the old one. That is what the browser harness does between scenarios - it empties `issues`
 // and restarts each project's numbering, so every scenario's issues take the keys of the last
-// one's (packages/dispatch/e2e/seed.ts) - and it is the reading a restored database gives a
+// one's (packages/dispatch/e2e/reset.ts) - and it is the reading a restored database gives a
 // process that outlived the restore. So the row's birth stamp is hashed in beside the column, as
 // the comment list's validator hashes it beside its own counters, which a new issue under the key
 // reaches again too (commentListETag). It is the same fact, read the same way, that tells the
@@ -379,7 +380,7 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 // readEventsAfterIDOnLog is readEventsAfterID for a reader whose cursor after is the id of an event
 // it read with created_at afterAt (0 and the zero time before the first): the page holds rows only
 // while that row still carries that created_at, in the statement's own snapshot. A reset of the log
-// (e2e/seed.ts's delete with the table's sequence restarted, or `truncate events restart
+// (e2e/reset.ts's delete with the table's sequence restarted, or `truncate events restart
 // identity`) holds an ACCESS EXCLUSIVE lock on events until it commits, and the statement holds its
 // ACCESS SHARE lock until it ends, so the reset lands wholly before or wholly after this read. A
 // page read after a reset is therefore empty, never a page of the new log above the old cursor,
@@ -411,8 +412,23 @@ func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
 
 // eventFeedHeadWait bounds how long eventFeedHead waits on a process that has proven no horizon
 // yet, while no mark it keeps counts (an event insert of this database open since before every
-// mark). It waits nowhere else.
-const eventFeedHeadWait = 2 * time.Second
+// mark), measured on the server's poll clock (Deps.PollClock). It waits nowhere else.
+//
+// While it waits it marks again after each wait of eventFeedHeadBackoff: eventFeedHeadFirstWait,
+// doubling up to eventFeedHeadLongestWait. eventFeedHeadFirstWait is how soon a whoami held by an
+// insert that ends at once marks again, so such a hold costs it about 10 ms;
+// eventFeedHeadLongestWait bounds what a held whoami costs the database, one mark and the reads
+// that judge it every 250 ms until the insert ends or eventFeedHeadWait has passed, and how late
+// past the insert's end it answers.
+const (
+	eventFeedHeadWait        = 2 * time.Second
+	eventFeedHeadFirstWait   = 10 * time.Millisecond
+	eventFeedHeadLongestWait = 250 * time.Millisecond
+)
+
+// eventFeedHeadBackoff is eventFeedHead's schedule of waits between its marks, read by the wait it
+// last used (Next).
+var eventFeedHeadBackoff = retry.Backoff{Base: eventFeedHeadFirstWait, Cap: eventFeedHeadLongestWait}
 
 // ErrEventHeadUnproven is eventFeedHead's answer when it has no id it can vouch for: GET
 // /auth/whoami answers it, and only it, 503 EVENT_HEAD_UNAVAILABLE, which the page asks again for
@@ -433,17 +449,19 @@ var ErrEventHeadUnproven = errors.New("no event id is proven final yet: an event
 //
 // It never answers 0 for a log it cannot vouch for: a process with no mark counting and no horizon
 // proven or persisted (a first boot, a reset log) would send its page to replay the whole log. That
-// one waits, eventFeedHeadWait at most, marking again, and past it answers ErrEventHeadUnproven,
-// which is logged and which the page asks again for.
+// one waits, eventFeedHeadWait at most, marking again after each wait of eventFeedHeadBackoff, and
+// past it answers ErrEventHeadUnproven, which is logged and which the page asks again for. The
+// waits and their bound run on the server's poll clock (Deps.PollClock).
 func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 	floor, ok, _, err := s.writerFloor(ctx)
 	if err != nil || ok || floor > 0 {
 		return floor, err
 	}
-	deadline := time.Now().Add(eventFeedHeadWait)
-	for wait := 10 * time.Millisecond; time.Now().Before(deadline); wait = min(2*wait, 250*time.Millisecond) {
-		if !waitFor(ctx, wait) {
-			return 0, ctx.Err()
+	polls := s.pollClock()
+	deadline := polls.Now().Add(eventFeedHeadWait)
+	for wait := eventFeedHeadBackoff.Next(0); polls.Now().Before(deadline); wait = eventFeedHeadBackoff.Next(wait) {
+		if err := polls.Sleep(ctx, wait); err != nil {
+			return 0, err
 		}
 		if floor, ok, _, err = s.writerFloor(ctx); err != nil || ok || floor > 0 {
 			return floor, err
@@ -459,7 +477,12 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 		return nil, err
 	}
 	defer rows.Close()
+	// The loop only copies each row out, and the actors are decoded once the rows are read: pgx
+	// holds the statement, and the pooled connection under it, until the last row is read, so
+	// work done inside the loop keeps the connection from the pool and counts as database time
+	// (store.requestTimer). A replay reads up to maxLiveReplay rows here.
 	events := []model.Event{}
+	actors := [][]byte{}
 	for rows.Next() {
 		var event model.Event
 		var actor, payload []byte
@@ -477,14 +500,17 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 		); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(actor, &event.Actor); err != nil {
-			return nil, fmt.Errorf("decode event actor: %w", err)
-		}
 		event.Payload = json.RawMessage(payload)
 		events = append(events, event)
+		actors = append(actors, actor)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	for index, actor := range actors {
+		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
+			return nil, fmt.Errorf("decode event actor: %w", err)
+		}
 	}
 	if err := s.attachAskEventFields(ctx, who, events); err != nil {
 		return nil, err
@@ -804,7 +830,7 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	return nil
 }
 
-// askEventShell is the ask attachAskPartIDs matches the stored parts against: its id and the
+// askEventShell is the ask refs.QueueAskPartIDs matches the stored parts against: its id and the
 // options and the answer this payload itself carries, as the write recorded them. Their text is
 // what identifies a part, so a payload the ask has moved past - an ask.opened whose options an
 // edit has since replaced, an ask.answered superseded by another answer - matches no part of the
@@ -821,11 +847,11 @@ func askEventShell(askID string, raw json.RawMessage) (model.Ask, error) {
 	return model.Ask{ID: askID, Options: shell.Options, Answer: shell.Answer}, nil
 }
 
-// attachAskEventPartIDs writes the part ids attachAskPartIDs read onto the payload's own options
+// attachAskEventPartIDs writes the part ids refs.QueueAskPartIDs read onto the payload's own options
 // and answer, with the ask's part revision beside them, so a payload names each option it shows
 // as every other read of the ask names it. An option or an answer no part of the ask stands for
 // now - an ask.opened of an ask whose options an edit has since replaced, a superseded answer -
-// carries no id, and an ask whose parts are not indexed yet no revision either: attachAskPartIDs
+// carries no id, and an ask whose parts are not indexed yet no revision either: that read
 // filled neither.
 func attachAskEventPartIDs(payload map[string]any, ask model.Ask) {
 	if ask.Revision > 0 {

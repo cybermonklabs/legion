@@ -56,11 +56,12 @@ type runAt struct {
 // ancestor's tree. settled says the fact's runs are settled already: an engine and the admission
 // that holds it share one fact.
 type factRuns struct {
-	ends     map[runAt]StepEnd
-	closed   map[string]bool
-	unrested []string
-	settled  bool
-	owesSlot bool
+	ends          map[runAt]StepEnd
+	closed        map[string]bool
+	unrested      []string
+	settled       bool
+	owesSlot      bool
+	parentChanged bool
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -96,6 +97,16 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 		ctx = context.WithValue(ctx, factRunsKey{}, &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}})
 	}
 	return record.WithIssueWrites(ctx)
+}
+
+// DispatchParentChangedInFact says the workflow saw a newer observation change its issue's
+// parent, or first recorded an issue as a child of a live tree. That first recording can make
+// queued roots adoptable even when their Dispatch ancestry is unchanged. Admission reads this
+// after the workflow, when the stored parent and sequence may already be the observation's, so
+// that write cannot hide a synchronous pass.
+func DispatchParentChangedInFact(ctx context.Context) bool {
+	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
+	return runs != nil && runs.parentChanged
 }
 
 // SettleFact settles the record the fact left, once its last handler has applied it, in its
@@ -197,14 +208,15 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 // starts through Engine.start, the start of every step, which ends its wait where it waited longest
 // for its agent (waitForAgent) and starts it under that agent's claim, raising the entry and
 // telling the task the start that waited kept on its task's row (record.PlanTask.WaitedStart):
-// a move back's report, reason and mark, a move forward's report of the step before, a return's
-// task as written, with the phase the move left. Only a step waits for its agent, so the role it
-// reads is the role of a step place, never the architect's at admitted. It clears no handoff: the
-// caller whose start left the step waiting cleared the role's row where the task stands
-// (clearHandoff) just before that start, which this start makes again. The row this start raises
-// holds what was written on it during the wait: a person's decision of the round, which stands,
-// and no review-App review, which decides nothing for a step that waits for its agent
-// (earlierRound).
+// a move back's report, reason and mark, a move forward's report of the step before (only the
+// commit of a deployment step whose verdict and summary the standing names, which this start reads
+// again: deploymentReportInStanding), a return's task as written, with the phase the move left.
+// Only a step waits for its agent, so the role it reads is the role of a step place, never the
+// architect's at admitted. It clears no handoff: the caller whose start left the step waiting
+// cleared the role's row where the task stands (clearHandoff) just before that start, which this
+// start makes again. The row this start raises holds what was written on it during the wait: a
+// person's decision of the round, which stands, and no review-App review, which decides nothing
+// for a step that waits for its agent (earlierRound).
 func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -602,21 +614,18 @@ func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.
 }
 
 // mergeCanLand says whether member's merge, which awaits its landing in the tree root lingers, can
-// still land there: while the linger runs and no fact has closed it, while the pull request of its
-// task that merges is open, or where the close of root's linger handed it over, whose re-admission
-// ends the merge's run instead. The pull request's state is all it reads, so it reads the row alone
-// (record.Store.MergePullRequestRow), with none of what the pull request remembers of its settled
-// heads; an open pull request of another task of member's plan is no merge that can land.
+// still land there: while the linger runs and no fact has closed it, while member is left with a
+// merge to land (mergeToLand: the pull request of its task that merges is open, or a link of its
+// set holds its close), in merging or held from it for any reason, or where the close of root's
+// linger handed it over, whose re-admission ends the merge's run instead. An open pull request of
+// another task of member's plan is no merge that can land.
 func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, member, root record.Issue) (bool, error) {
 	if record.Lingering(root, e.now()) && !runs.closed[root.Tree] {
 		return true, nil
 	}
-	pr, err := e.store.MergePullRequestRow(ctx, tx, member.Key)
-	if err != nil {
-		return false, err
-	}
-	if pr != nil && pr.State == record.PullRequestOpen {
-		return true, nil
+	toLand, err := e.mergeToLand(ctx, tx, member)
+	if err != nil || toLand {
+		return toLand, err
 	}
 	handover, err := e.store.Handover(ctx, tx, member.Key)
 	if err != nil {

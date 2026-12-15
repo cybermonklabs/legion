@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -35,10 +34,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -64,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // signInEnvironment is a cookie-identity boot environment with all four sign-in settings.
@@ -393,6 +396,13 @@ func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("%s set: err = %v, want it to name %q", name, err, want)
 			}
+		}
+	}
+	// The status-scope switch is refused at either value it took, so neither on nor off boots.
+	for _, value := range []string{"on", "off"} {
+		_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{"DISPATCH_LEGION_STATUS_SCOPE": value})))
+		if err == nil || !strings.Contains(err.Error(), "DISPATCH_LEGION_STATUS_SCOPE is no longer read and must be unset") {
+			t.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%s: err = %v, want a refusal naming it as removed", value, err)
 		}
 	}
 }
@@ -976,7 +986,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 
 func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 	t.Parallel()
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -987,15 +997,18 @@ func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 	if nats, found := health["nats"]; !found || nats != nil {
 		t.Fatalf("healthz nats = %#v, want null", nats)
 	}
+	if missing, found := health["missing_streams"]; !found || missing != nil {
+		t.Fatalf("healthz missing_streams = %#v (present %t), want null", missing, found)
+	}
 }
 
 // A process whose NATS is not connected serves every request that does not need the bus, so the
-// probe answers 200 with `ok` true and reports the bus in `nats` alone: a readiness probe that
-// failed with the bus would take every server process out of service at once.
+// probe answers 200 with `ok` true and reports the disconnected bus as `nats: false`. Failing
+// the probe when the bus disconnects would take every process out of service at once.
 func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, &bus.Client{}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown)}, nil, nil, "", nil, nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -1008,6 +1021,91 @@ func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	}
 	if nats, ok := health["nats"].(bool); !ok || nats {
 		t.Fatalf("healthz nats = %#v, want false", health["nats"])
+	}
+	if missing, found := health["missing_streams"]; !found || missing != nil {
+		t.Fatalf("healthz missing_streams = %#v (present %t), want null", missing, found)
+	}
+}
+
+// The cached stream reading changes just its own field: the database still decides readiness
+// even if NATS is disabled or the notification stream is absent.
+func TestHealthzNamesAMissingStream(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	for _, row := range []struct {
+		name     string
+		presence *streamPresence
+		want     string
+	}{
+		{"NATS disabled", nil, "null"},
+		{"unknown", newStreamPresence(streamUnknown), "null"},
+		{"present", newStreamPresence(streamPresent), "[]"},
+		{"missing", newStreamPresence(streamMissing), `["ENVOY_NOTIFICATIONS"]`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var client *bus.Client
+			if row.presence != nil {
+				client = &bus.Client{}
+			}
+			for _, db := range []struct {
+				store  *store.Store
+				status int
+				ok     string
+			}{{database, http.StatusOK, "true"}, {nil, http.StatusServiceUnavailable, "false"}} {
+				response := httptest.NewRecorder()
+				handler := dispatchHandler(http.NewServeMux(), metrics.New(), db.store, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: row.presence}, nil, nil, "", nil, nil, issuers{}, nil)
+				handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+				var body map[string]json.RawMessage
+				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if response.Code != db.status || string(body["ok"]) != db.ok || string(body["missing_streams"]) != row.want {
+					t.Errorf("/healthz = %d %s, want %d, ok %s, missing_streams %s", response.Code, response.Body, db.status, db.ok, row.want)
+				}
+			}
+		})
+	}
+}
+
+func TestTheStreamMetricFollowsPresence(t *testing.T) {
+	t.Parallel()
+	const family = "envoy_dispatch_nats_stream_missing"
+	presence := newStreamPresence(streamUnknown)
+	registry := metrics.New()
+	registerStreamMetric(registry, presence)
+	disabled := metrics.New()
+	registerStreamMetric(disabled, nil)
+	for _, row := range []struct {
+		name     string
+		state    streamState
+		registry *metrics.Registry
+		want     string
+	}{
+		{"unknown", streamUnknown, registry, ""},
+		{"missing", streamMissing, registry, family + "{stream=\"ENVOY_NOTIFICATIONS\"} 1\n"},
+		{"present", streamPresent, registry, family + "{stream=\"ENVOY_NOTIFICATIONS\"} 0\n"},
+		{"unknown again", streamUnknown, registry, ""},
+		{"NATS disabled", streamUnknown, disabled, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			presence.current.Store(uint32(row.state))
+			response := httptest.NewRecorder()
+			row.registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			body := response.Body.String()
+			registered := strings.Contains(body, "# TYPE "+family+" gauge\n")
+			if registered != (row.registry == registry) {
+				t.Errorf("gauge registered = %t: %s", registered, body)
+			}
+			var samples strings.Builder
+			for line := range strings.Lines(body) {
+				if strings.HasPrefix(line, family) {
+					samples.WriteString(line)
+				}
+			}
+			if got := samples.String(); got != row.want {
+				t.Errorf("stream metric sample = %q, want %q", got, row.want)
+			}
+		})
 	}
 }
 
@@ -1024,7 +1122,7 @@ func TestDispatchHandlerLivezAnswersWithoutDependencies(t *testing.T) {
 		t.Errorf("the router served %s %s", r.Method, r.URL.Path)
 	})
 	response := httptest.NewRecorder()
-	dispatchHandler(router, metrics.New(), nil, nil, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	dispatchHandler(router, metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/livez", nil))
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("GET /livez status = %d, want %d", response.Code, http.StatusNoContent)
 	}
@@ -1047,7 +1145,7 @@ func TestDispatchHandlerServesMetrics(t *testing.T) {
 	failures.Inc([2]string{"reason", "denied"})
 
 	response := httptest.NewRecorder()
-	dispatchHandler(router, registry, nil, nil, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	dispatchHandler(router, registry, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /metrics status = %d, want %d", response.Code, http.StatusOK)
 	}
@@ -1069,7 +1167,7 @@ func TestDispatchHandlerReportsTheFileStore(t *testing.T) {
 	probe := func(store files.Store) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, store, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, store, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -1100,7 +1198,7 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	probe := func(configured issuers) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, nil, configured, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, configured, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -1114,8 +1212,8 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	signInIssuer.EnableCodeFlow(signInIssuer.PublishKey(t, "signing-key"), "dispatch-client", "client-secret")
 	serviceTokenIssuer.PublishKey(t, "signing-key")
 	configured := issuers{
-		signIn:        oidc.NewCodeFlow(signInIssuer.URL(), "dispatch-client", "client-secret", ""),
-		serviceTokens: oidc.NewLazyVerifier(serviceTokenIssuer.URL(), "dispatch"),
+		signIn:        oidc.NewCodeFlow(signInIssuer.URL(), "dispatch-client", "client-secret", "", oidc.WithWaitArm(testwait.BoundArm(t))),
+		serviceTokens: oidc.NewLazyVerifier(serviceTokenIssuer.URL(), "dispatch", oidc.WithWaitArm(testwait.BoundArm(t))),
 	}
 	if status, health := probe(configured); status != http.StatusOK || health["ok"] != true || health["signin"] != false || health["service_tokens"] != false {
 		t.Fatalf("healthz before either issuer is discovered: %d %v, want 200 ok with signin and service_tokens false", status, health)
@@ -1140,7 +1238,7 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const commit = "0123456789abcdef0123456789abcdef01234567"
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, commit, nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, nil, issuers{}, nil)
 	probe := func() map[string]any {
 		t.Helper()
 		response := httptest.NewRecorder()
@@ -1179,13 +1277,13 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	t.Parallel()
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	dispatchHandler(http.NewServeMux(), metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health map[string]any
 	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 		t.Fatalf("decode health response: %v", err)
 	}
 	want := map[string]any{
-		"ok": false, "db": false, "nats": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
+		"ok": false, "db": false, "nats": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false,
 		"idempotency_keys": true,
 	}
@@ -1289,7 +1387,7 @@ type gitHubReadsHealth struct {
 func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (int, gitHubReadsHealth) {
 	t.Helper()
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, nil, issuers{}, reads).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, reads).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health gitHubReadsHealth
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
 		t.Fatalf("decode health response %s: %v", response.Body.String(), err)
@@ -1347,6 +1445,7 @@ func jsonObjectKeys(t *testing.T, raw json.RawMessage) []string {
 func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	database := storetest.Open(t)
 	type process struct {
 		outbox  *outbox.Outbox
@@ -1355,7 +1454,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	}
 	start := func(database *store.Store, stoodBy func()) *process {
 		t.Helper()
-		client, err := bus.ConnectOwningStream([]string{url})
+		client, err := bus.Connect([]string{url})
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}
@@ -1373,7 +1472,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		go func() { publisher.Run(ctx); close(done) }()
 		stop := func() { cancel(); <-done }
 		t.Cleanup(stop)
-		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, client, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
+		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
 	}
 	probe := func(p *process) bool {
 		t.Helper()
@@ -1436,7 +1535,7 @@ func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 		"no database":       {nil, http.StatusServiceUnavailable},
 	} {
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), probe.database, nil, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), probe.database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		if response.Code != probe.status {
 			t.Errorf("healthz with %s: status %d, want %d", name, response.Code, probe.status)
 		}
@@ -1498,7 +1597,7 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 		defer connection.Release()
 	}
 
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	client := &http.Client{Timeout: 3 * time.Second}
 	started := time.Now()
@@ -1553,7 +1652,9 @@ func TestHealthzAnswersWhilePostgresStopsAnswering(t *testing.T) {
 		database.Pool.Close()
 	})
 
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, nil, issuers{}, nil))
+	// The zero clock.Deadline keeps the probe's bound at store.HealthProbeTimeout on the real clock,
+	// as main arms it: that bound is what this row tests.
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	// The shared pool's own round trip is the control: the link works right up to the outage.
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -1616,7 +1717,9 @@ func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) 
 		database.Pool.Close()
 	})
 	bucket := unansweringBucket{filestest.NewMemory()}
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, bucket, "", nil, nil, issuers{}, nil))
+	// The zero clock.Deadline keeps the probe's bound at store.HealthProbeTimeout on the real clock,
+	// as main arms it: that bound is what this row tests.
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, natsHealth{}, nil, bucket, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 
 	client := &http.Client{Timeout: 3 * time.Second}
@@ -1780,36 +1883,6 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 	}
 }
 
-// slowPostgresFirstMessage returns postgresDelay for the health pool's startup and
-// postgresForward for another application's startup or a CancelRequest. It returns
-// postgresRejectSSL for an SSLRequest.
-// The fixtures come from pgx v5.13.0 through a recording proxy (INFRA-6336's plan, "The fixtures of
-// the slow proxy"). The other application's message is the health message with dispatch-health
-// replaced by dispatch and its length field rewritten. Dispatch's shared pool sets no
-// application_name of its own.
-func TestTheSlowPostgresProxyReadsEachFirstMessagePgxWrites(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name, wire string
-		want       postgresFirstAction
-	}{
-		{"health startup", "00000050000300006461746162617365006c6567696f6e5f74657374006170706c69636174696f6e5f6e616d650064697370617463682d6865616c74680075736572006c6567696f6e5f746573740000", postgresDelay},
-		{"another application's startup", "00000049000300006461746162617365006c6567696f6e5f74657374006170706c69636174696f6e5f6e616d650064697370617463680075736572006c6567696f6e5f746573740000", postgresForward},
-		{"SSLRequest", "0000000804d2162f", postgresRejectSSL},
-		{"CancelRequest", "0000001004d2162e000044ddd66b8be0", postgresForward},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			message, err := hex.DecodeString(tt.wire)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := slowPostgresFirstMessage(message); got != tt.want {
-				t.Fatalf("slowPostgresFirstMessage = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 // proxyPostgresConnection completes the client's handshake even while the link is black-holed,
 // before it dials upstream, which is what a dropped SYN-ACK path leaves a client holding: a
 // connected socket nobody is answering on. The kernel completes that handshake on the listening
@@ -1883,15 +1956,27 @@ const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 // its tests measure processes' memory against a runner's 16 GB and were sized at that default.
 var dispatchTestParallelism = 8
 
+var twoBuildCLIDir string
+
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
-// parsing the command line, so an explicit -parallel still wins. It starts selected builds, and
-// makes Open's template under storetest.MainEager, before running the tests, so no test pays for
-// the template. Only TestMain makes a server of a copy a test starts: without it, such a copy runs
-// the tests, each of which starts copies that run them again. dispatchCopy refuses to start a copy
-// in such a process (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a
-// build by name.
+// parsing the command line, so an explicit -parallel still wins. It starts selected builds, and,
+// before running the tests, makes Open's template and the package's two filled templates, the boot
+// test's (issueSessionsBootTemplate) and restoreTemplate
+// (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under storetest.MainEager, so no test pays
+// for them: made by that test's OpenFilled, restoreTemplate's write and fill of the short specs
+// would be in the test's own time. So making it here moves them out of that test, and saves no
+// work. Every run of the binary that runs the tests pays for it, 0.45 to 0.7 s in the pod, where
+// the write and the fill took about 0.35 s in the test's first leaf: the rest is the template's
+// copy of Open's and storetest's checks of it. That is paid by a run of other tests by name too,
+// such as the run of the rows whose bound is on time alone in CI's step "Test the rows whose bound
+// is on time, alone" (.github/workflows/ci-job-envoy-go.yaml). A copy run as the server makes
+// neither template: it runs main and exits before MainEager. Only TestMain makes a server of a copy
+// a test starts: without it, such a copy runs the tests, each of which starts copies that run them
+// again. dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
+// TestACopyStartedAsTheServerRunsMain fails in such a build by name.
 func TestMain(m *testing.M) {
+	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
 		os.Exit(0)
@@ -1904,11 +1989,19 @@ func TestMain(m *testing.M) {
 	flag.Parse()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
-		code := storetest.MainEager(m)
+		code := storetest.MainEager(m, issueSessionsBootTemplate, restoreTemplate)
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {
 				fmt.Fprintf(os.Stderr, "remove the newer build's overlay: %v\n", err)
+				if code == 0 {
+					code = 1
+				}
+			}
+		}
+		if twoBuildCLIDir != "" {
+			if err := os.RemoveAll(twoBuildCLIDir); err != nil {
+				fmt.Fprintf(os.Stderr, "remove the current CLI bundle: %v\n", err)
 				if code == 0 {
 					code = 1
 				}
@@ -2016,8 +2109,9 @@ func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
 	if code := rebuildRefs(context.Background(), "postgres://unused", "  ", text.Origins{}, &output); code != 1 {
 		t.Fatalf("rebuild-refs without server URL exited %d, want 1", code)
 	}
-	if !strings.Contains(output.String(), "dispatch.server_url is required") {
-		t.Fatalf("rebuild-refs refusal = %q", output.String())
+	got := output.String()
+	if !strings.Contains(got, "DISPATCH_SERVER_URL") || !strings.Contains(got, "dispatch.serverUrl") || strings.Contains(got, "dispatch.server_url") {
+		t.Fatalf("rebuild-refs refusal = %q, want DISPATCH_SERVER_URL and dispatch.serverUrl, not dispatch.server_url", got)
 	}
 	output.Reset()
 	if code := rebuildRefs(context.Background(), "", "https://dispatch.example", text.NewOrigins("https://dispatch.example"), &output); code != 1 || !strings.Contains(output.String(), "DATABASE_URL is required") {
@@ -2026,9 +2120,9 @@ func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
 }
 
 // An argument envoy-dispatch does not know is refused, never served: the server migrates the
-// database at boot, so `envoy-dispatch census` on an image that predates the subcommand would
-// otherwise apply the very migrations the census was to inspect. backfill-embeddings is one such
-// argument now: the server's embedding queue keeps coverage itself.
+// database at boot, so a subcommand an image does not know would otherwise apply its migrations.
+// backfill-embeddings is one such argument now: the server's embedding queue keeps coverage
+// itself.
 func TestRunSubcommandRefusesAnUnknownSubcommand(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"cenus", "backfill-embeddings"} {
@@ -2045,90 +2139,6 @@ func TestRunSubcommandRefusesAnUnknownSubcommand(t *testing.T) {
 		if strings.Contains(stderr.String(), "DATABASE_URL") || strings.Contains(stderr.String(), "backfill-embeddings,") {
 			t.Errorf("%s: stderr %q reads like a boot, or still lists backfill-embeddings", name, stderr.String())
 		}
-	}
-}
-
-// The census exits 2 when it could not be taken and 0 when nothing refuses, and prints the report
-// to stdout.
-func TestCensusSubcommandExitCodes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	var out, errOut bytes.Buffer
-	if code := census(ctx, nil, "", &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "DATABASE_URL is required") {
-		t.Errorf("no URL: exit %d, stderr %q", code, errOut.String())
-	}
-	errOut.Reset()
-	if code := census(ctx, nil, "postgres://nobody:nothing@127.0.0.1:1/none?sslmode=disable&connect_timeout=1", &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "census: connect") {
-		t.Errorf("unreachable: exit %d, stderr %q", code, errOut.String())
-	}
-	if out.Len() != 0 {
-		t.Errorf("a census that could not be taken printed a report: %q", out.String())
-	}
-	database := storetest.Open(t)
-	out.Reset()
-	errOut.Reset()
-	if code := census(ctx, nil, database.Pool.Config().ConnString(), &out, &errOut); code != 0 {
-		t.Fatalf("migrated database: exit %d, stderr %q, stdout %q", code, errOut.String(), out.String())
-	}
-	if !strings.Contains(out.String(), "no pending migration") || !strings.HasSuffix(strings.TrimSpace(out.String()), "census: ok") {
-		t.Errorf("stdout:\n%s", out.String())
-	}
-}
-
-// pgmigrate.Census already prefixes its errors with "census:", so the command prints that
-// prefix once when a census cannot be taken.
-func TestCensusSubcommandPrintsACensusErrorWithOnePrefix(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	var out, errOut bytes.Buffer
-	if code := census(context.Background(), nil, database.Pool.Config().ConnString()+"&search_path=nosuch", &out, &errOut); code != 2 {
-		t.Fatalf("exit %d, want 2; stderr %q", code, errOut.String())
-	}
-	const want = "census: the connection's search_path names no schema that exists, so current_schema() is null: the census would find neither schema_migrations nor any table, and the runner can create neither; name an existing schema in the search_path\n"
-	if got := errOut.String(); got != want {
-		t.Errorf("stderr = %q, want %q", got, want)
-	}
-}
-
-// A database at 52 holding a row 0053's check refuses is refused by the embedded 0053 census,
-// exit 1, and the report names the migration, the count and the census file.
-func TestCensusSubcommandExitsOneWhenAPendingMigrationsCensusCountsRows(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		alter table asks drop constraint asks_approval_kind_check;
-		delete from schema_migrations where version >= 53;
-		-- The template already applied 0068, which dropped users, and 0111, which dropped
-		-- delivery_settings.production_job_name; a database at 52 still has both.
-		create table users (login text primary key);
-		alter table delivery_settings add column production_job_name text;
-		-- CORE's default assignee has signed in, so 20261116015736's census counts no project
-		-- the owner fill would leave without an owner, and 0053's is the one refusal.
-		insert into people (email) values ('alice');
-		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
-		insert into issues (key, project_key, number, title, created_by, rank)
-			values ('CORE-1', 'CORE', 1, 'Spec', '{"kind":"session","id":"s"}', 'U');
-		insert into asks (issue_key, author, question, options, kind, approval)
-			values ('CORE-1', '{"kind":"session","id":"s"}', 'A question?', '[]', 'question', '{}');
-	`); err != nil {
-		t.Fatalf("seed a database at 52 with a row 0053 refuses: %v", err)
-	}
-	var out, errOut bytes.Buffer
-	if code := census(ctx, nil, database.Pool.Config().ConnString(), &out, &errOut); code != 1 {
-		t.Fatalf("exit %d, want 1; stderr %q, stdout:\n%s", code, errOut.String(), out.String())
-	}
-	for _, want := range []string{
-		"census: schema version 52 (schema_migrations); pending: 0053_asks_approval_kind_check.up.sql, 0054_message_delivery_acceptance.up.sql, 0055_broadcast_idempotency_keys.up.sql",
-		"census: REFUSED 0053_asks_approval_kind_check.up.sql: its census counts 1 (0053_asks_approval_kind_check.census.sql)",
-		"census: 0055_broadcast_idempotency_keys.up.sql touches broadcasts: 0 rows, ",
-	} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("stdout lacks %q:\n%s", want, out.String())
-		}
-	}
-	if last := strings.TrimSpace(out.String()); !strings.HasSuffix(last, "census: REFUSED (1 reason)") {
-		t.Errorf("stdout does not end with the verdict:\n%s", out.String())
 	}
 }
 
@@ -2744,20 +2754,6 @@ func TestBackfillFilesRefusesWhileAProcessWithoutABucketIsLive(t *testing.T) {
 	}
 }
 
-// keywordRestoreScale is the issues of TestKeywordVersionsRestoreWritesEachWholeVectorBack's
-// fixture (textversionstest.WriteProductionShape): 24, whose replaced issue versions the sweep
-// narrows hold more vector bytes than one batch of the restore reads (keywordRestoreBatchBytes), so
-// the restore writes them in more than one batch.
-const keywordRestoreScale = 24
-
-// keywordRestoreBatchBytes is the vector bytes one batch of the restore reads at most, the first
-// row whatever its bytes (textversions' sweepBytes, 2 MB, which it shares with the pass), and
-// keywordRestoreBatchRows the rows (textversions' sweepRows, 200).
-const (
-	keywordRestoreBatchBytes = 2 << 20
-	keywordRestoreBatchRows  = 200
-)
-
 // runKeywordVersionsRestore runs envoy-dispatch keyword-versions-restore against database and
 // returns its exit code and what it wrote to stdout and stderr.
 func runKeywordVersionsRestore(t *testing.T, database *store.Store) (int, string) {
@@ -2769,231 +2765,248 @@ func runKeywordVersionsRestore(t *testing.T, database *store.Store) (int, string
 }
 
 // envoy-dispatch keyword-versions-restore is the rollback of the keyword table's spec vectors: it
-// writes each issue version the pass narrowed whole again and deletes every mark. The fixture is
-// of production's shape (textversionstest.WriteProductionShape), filled with every row whole
-// (textversions.FillToHorizon) and swept (textversions.SweepToEnd). While a live process of this
-// build serves and none of an earlier build does, the restore exits 1 naming that process and
-// writes nothing. Beside a process of the earlier build (textversionstest.HoldSpecVectors), which
-// holds every pass, it runs: with one spec version's vector gone, it writes every other version
-// marked 'version' whole again, in batches of at most 200 rows, each one transaction and more than
-// one, and exits 1 naming each row that names the gone vector, which keeps its mark; once the
-// vector is back, a second run writes those and exits 0, and a third writes nothing. No mark is
-// left then, each row of the table holds the vector it held before the sweep, and at each cut of
-// the fixture the relation a search at a past time reads (store.TextVersions) answers the same
-// issue versions with the same vectors as it did with every row whole and after the sweep. Each
-// run's line counts no mark of a table a reset emptied (stale=0): every mark carries the token of
-// the cursor row the fill wrote.
+// writes each issue version the pass narrowed whole again and deletes every mark. The test runs the
+// subcommand as the binary does (runKeywordVersionsRestore) over a fixture of short specs that
+// holds each kind of version the pass and the restore handle, and a comment, a message and an ask
+// (textversionstest.WriteVersionKinds), filled with every row whole (textversions.FillToHorizon):
+// a clone of restoreTemplate, which the binary writes and fills once, before the tests. It has four
+// leaves over that one database, each starting from the state the one before it leaves, so each
+// runs only where the one before it passed.
+//
+// The first sweeps the fixture (textversions.SweepToEnd): the sweep narrows replaced versions and
+// marks them 'version', and keeps whole, marked 'row', the rows of the version whose stored
+// document vector differs and of the version with no markdown. At each cut of the fixture the
+// relation a search at a past time reads (store.TextVersions) answers the same issue versions with
+// the same vectors after the sweep as with every row whole.
+//
+// The second registers a live process of this build (processes.Register), whose pass would narrow
+// each version again, beside none of an earlier build: the restore exits 1 naming that process's
+// id and commit, and writes no row and deletes no mark.
+//
+// Before the third, the parent holds every pass with a process of the earlier build
+// (textversionstest.HoldSpecVectors), beside which the restore runs from then on. The third takes
+// away the vector of the spec version a row in the middle of the marks names: the restore writes
+// every other row marked 'version' whole and exits 1 naming each row that names the gone vector,
+// which keeps its mark. The fixture's narrowed rows fit one batch of the restore's default bounds,
+// so it writes them in one transaction: the check of that fails only where the rows bound is
+// lowered below their count or the byte bound below their bytes, a zero byte bound among them. A
+// zero rows bound would make each batch read no mark, so the restore would never end.
+// textversions' TestTheRestoreWritesInBatchesWithinItsBounds proves the batches themselves, with
+// low bounds.
+//
+// The fourth gives the vector back: a run writes the rows that name it and exits 0, and the next
+// writes nothing. No mark is left, each row of the table, the posts' rows included, holds the
+// vector it held before the sweep, and each cut answers as with every row whole.
+//
+// The registration and the hold both stand until the parent test ends, whose cleanups deregister
+// and delete them: a hold deleted when the third leaf ends would leave the fourth beside the process
+// of this build alone, which the restore refuses. Each run's line counts no mark of a table a reset
+// emptied (stale=0): every mark carries the token of the cursor row the fill wrote.
 func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	textversionstest.SeedProject(t, database)
-	textversionstest.WriteProductionShape(t, database, events.NewBroker(), keywordRestoreScale)
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
-		t.Fatalf("fill the fixture: %v", err)
-	}
-	whole := keywordRowVectors(t, database)
-	cuts := keywordFixtureCuts(t, database)
-	atCuts := issueVersionsAtCuts(t, database, cuts)
-	swept, err := textversions.SweepToEnd(ctx, database)
-	if err != nil || swept.Narrowed == 0 || swept.KeptWhole == 0 {
-		t.Fatalf("the sweep did %+v, %v; want rows narrowed and rows kept whole", swept, err)
-	}
-	requireIssueVersionsAtCuts(t, database, cuts, atCuts, "after the sweep")
-	narrowed := keywordMarked(t, database, "version")
-	if len(narrowed) != swept.Narrowed || len(keywordMarked(t, database, "row")) != swept.KeptWhole {
-		t.Fatalf("the sweep narrowed %d rows and kept %d whole; the table holds %d marked 'version' and %d marked 'row'",
-			swept.Narrowed, swept.KeptWhole, len(narrowed), len(keywordMarked(t, database, "row")))
-	}
-	sweptVectors := keywordRowVectors(t, database)
+	database := storetest.OpenFilled(t, restoreTemplate)
+	parent := t
+	// What a leaf leaves for the ones after it: the md5 of each row's vector with every row whole
+	// and after the sweep, the fixture's cuts and the issue versions at each with every row whole,
+	// the rows marked 'version', and the spec version whose vector the third leaf takes away, with
+	// its markdown and the rows that name it.
+	var (
+		whole, sweptVectors map[string]string
+		cuts                []time.Time
+		atCuts              []string
+		narrowed            []string
+		artifact, markdown  string
+		number              int
+		gone                []string
+	)
 
-	// A live process of this build, and none of an earlier build: its pass would narrow again.
-	var serving string
-	if err := database.Pool.QueryRow(ctx, `
-		with registered as (
-			insert into server_processes (instance, commit, signing_keys)
-			values (gen_random_uuid(), 'restore0commit', '{fingerprint}') returning instance
-		), keywords as (
-			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
-			select instance, $1::integer from registered
-		)
-		select instance::text from registered`,
-		processes.KeywordSpecVectors).Scan(&serving); err != nil {
-		t.Fatalf("add a live server process of this build: %v", err)
+	if !t.Run("the sweep narrows each replaced version and every cut answers as with each row whole", func(t *testing.T) {
+		ctx := t.Context()
+		whole = textversionstest.RowVectors(t, database)
+		cuts = keywordFixtureCuts(t, database)
+		atCuts = issueVersionsAtCuts(t, database, cuts)
+		swept, err := textversions.SweepToEnd(ctx, database)
+		if err != nil || swept.Narrowed == 0 || swept.KeptWhole == 0 {
+			t.Fatalf("the sweep did %+v, %v; want rows narrowed and rows kept whole", swept, err)
+		}
+		requireIssueVersionsAtCuts(t, database, cuts, atCuts, "after the sweep")
+		narrowed = textversionstest.MarkedKeys(t, database, "version")
+		kept := textversionstest.MarkedKeys(t, database, "row")
+		if len(narrowed) != swept.Narrowed || len(kept) != swept.KeptWhole {
+			t.Fatalf("the sweep narrowed %d rows and kept %d whole; the table holds %d marked 'version' and %d marked 'row'",
+				swept.Narrowed, swept.KeptWhole, len(narrowed), len(kept))
+		}
+		for _, special := range []struct {
+			what    string
+			version textversionstest.SpecVersion
+		}{{"a differing stored document vector", restoreKinds.Differing}, {"no markdown", restoreKinds.NoMarkdown}} {
+			marks := keywordSpecVersionMarks(t, database, special.version)
+			if len(marks) == 0 || slices.ContainsFunc(marks, func(mark string) bool { return !strings.HasSuffix(mark, "=row") }) {
+				t.Errorf("the issue rows that name the version with %s (%+v) are marked %v; want one or more, each 'row'", special.what, special.version, marks)
+			}
+		}
+		sweptVectors = textversionstest.RowVectors(t, database)
+		t.Logf("the sweep narrowed %d rows and kept %d whole; %d cuts compared", swept.Narrowed, swept.KeptWhole, len(cuts))
+	}) {
+		return
 	}
-	code, out := runKeywordVersionsRestore(t, database)
-	if code != 1 || !strings.Contains(out, "keyword-versions-restore: written=0 failed=0 stale=0\n") ||
-		!strings.Contains(out, "keyword-versions-restore: refused: ") || !strings.Contains(out, serving+" (commit restore0commit, started ") {
-		t.Fatalf("keyword-versions-restore beside a live process of this build: exit %d, want exit 1 naming %s and writing nothing:\n%s", code, serving, out)
-	}
-	if !maps.Equal(keywordRowVectors(t, database), sweptVectors) || !slices.Equal(keywordMarked(t, database, "version"), narrowed) {
-		t.Fatalf("keyword-versions-restore wrote while it refused:\n%s", out)
-	}
-	t.Logf("the refused run printed:\n%s", out)
 
-	// Beside a process of the earlier build, which holds every pass, it runs. The spec version a
-	// row in the middle of the marks names loses its vector first, with the markdown its trigger
-	// makes it of, as TestTheSpecVectorSweepNamesAVectorThatChanged takes one away.
+	if !t.Run("beside a live process of this build it refuses and writes nothing", func(t *testing.T) {
+		// A live process of this build, and none of an earlier build: its pass would narrow again.
+		// It is deregistered when the parent test ends, so the later leaves restore beside it too.
+		const commit = "restore0commit"
+		registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{
+			Commit: commit, SigningKeys: []string{"keyword-versions-restore-test-key"},
+		})
+		if err != nil {
+			t.Fatalf("register a live server process of this build: %v", err)
+		}
+		parent.Cleanup(func() {
+			if err := registration.Deregister(context.Background()); err != nil {
+				parent.Errorf("deregister the live server process of this build: %v", err)
+			}
+		})
+		code, out := runKeywordVersionsRestore(t, database)
+		if code != 1 || !strings.Contains(out, "keyword-versions-restore: written=0 failed=0 stale=0\n") ||
+			!strings.Contains(out, "keyword-versions-restore: refused: ") || !strings.Contains(out, registration.ID+" (commit "+commit+", started ") {
+			t.Fatalf("keyword-versions-restore beside a live process of this build: exit %d, want exit 1 naming %s (commit %s) and writing nothing:\n%s",
+				code, registration.ID, commit, out)
+		}
+		if !maps.Equal(textversionstest.RowVectors(t, database), sweptVectors) || !slices.Equal(textversionstest.MarkedKeys(t, database, "version"), narrowed) {
+			t.Fatalf("keyword-versions-restore wrote while it refused:\n%s", out)
+		}
+		t.Logf("the refused run printed:\n%s", out)
+	}) {
+		return
+	}
+
+	// From here on a process of the earlier build holds every pass, so the restore runs beside it.
+	// The hold is the parent test's, whose cleanup deletes its row, so the fourth leaf restores
+	// beside it too.
 	textversionstest.HoldSpecVectors(t, database)
-	var artifact, markdown string
-	var number int
-	middle := narrowed[len(narrowed)/2]
-	if err := database.Pool.QueryRow(ctx, `
-		select v.spec_artifact_id::text, v.spec_version, av.markdown
-		  from search_text_versions v join artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
-		 where v.kind = 'issue' and v.id = $1 and v.event_seq = $2`, middle.id, middle.seq).Scan(&artifact, &number, &markdown); err != nil {
-		t.Fatalf("read the spec version %s names: %v", middle, err)
-	}
-	var gone []string
-	if err := database.Pool.QueryRow(ctx, `
-		select array_agg(s.id || '/' || s.event_seq order by s.id, s.event_seq)
-		  from search_text_versions_spec s join search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
-		 where s.spec_vector = 'version' and v.spec_artifact_id = $1::uuid and v.spec_version = $2`, artifact, number).Scan(&gone); err != nil {
-		t.Fatalf("read the rows that name spec version %d of %s: %v", number, artifact, err)
-	}
-	if len(gone) == 0 || len(gone) > 10 {
-		t.Fatalf("%d rows marked 'version' name spec version %d of %s (%v); the line names ten at most, and the test needs one to ten", len(gone), number, artifact, gone)
-	}
-	var versionBytes int64
-	if err := database.Pool.QueryRow(ctx, `
-		select coalesce(sum(pg_column_size(v.search) + coalesce(pg_column_size(av.search), 0)), 0)
-		  from search_text_versions_spec s join search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
-		  left join artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
-		 where s.spec_vector = 'version'`).Scan(&versionBytes); err != nil {
-		t.Fatalf("read the bytes of the narrowed rows' vectors: %v", err)
-	}
-	if versionBytes <= keywordRestoreBatchBytes {
-		t.Fatalf("the narrowed rows' vectors hold %d bytes, one batch's %d at most; the test needs more than one batch", versionBytes, keywordRestoreBatchBytes)
-	}
-	if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`, artifact, number); err != nil {
-		t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
-	}
-	code, out = runKeywordVersionsRestore(t, database)
-	want := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=0 failed_rows=%s\n", len(narrowed)-len(gone), len(gone), strings.Join(gone, ","))
-	if code != 1 || !strings.Contains(out, want) {
-		t.Fatalf("keyword-versions-restore with spec version %d of %s gone: exit %d, want exit 1 and the line %q:\n%s", number, artifact, code, want, out)
-	}
-	left := keywordMarked(t, database, "version")
-	if keys := keywordKeyStrings(left); !slices.Equal(keys, gone) || len(keywordMarked(t, database, "row")) != 0 {
-		t.Fatalf("after the restore the table holds the 'version' marks %v and %d 'row' marks; want the marks of %v alone",
-			keys, len(keywordMarked(t, database, "row")), gone)
-	}
-	t.Logf("the run with a spec vector gone printed:\n%s", out)
 
-	// The rows it wrote, each in the transaction of its batch.
-	var ids []string
-	var seqs []int32
-	for _, key := range narrowed {
-		if !slices.Contains(left, key) {
-			ids, seqs = append(ids, key.id), append(seqs, key.seq)
+	if !t.Run("with one spec vector gone it writes every other narrowed version in one transaction and names the rows it left", func(t *testing.T) {
+		ctx := t.Context()
+		// The spec version a row in the middle of the marks names loses its vector first, with the
+		// markdown its trigger makes it of, as TestTheSpecVectorSweepNamesAVectorThatChanged takes
+		// one away.
+		middle := narrowed[len(narrowed)/2]
+		if err := database.Pool.QueryRow(ctx, `
+			select v.spec_artifact_id::text, v.spec_version, av.markdown
+			  from search_text_versions v join artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
+			 where v.kind = 'issue' and v.id || '/' || v.event_seq = $1`, middle).Scan(&artifact, &number, &markdown); err != nil {
+			t.Fatalf("read the spec version %s names: %v", middle, err)
 		}
-	}
-	var batches, largest int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*), coalesce(max(b.n), 0)
-		  from (select count(*) as n
-		          from search_text_versions v
-		          join unnest($1::text[], $2::integer[]) as r (id, event_seq) on v.kind = 'issue' and v.id = r.id and v.event_seq = r.event_seq
-		         group by v.xmin::text) b`, ids, seqs).Scan(&batches, &largest); err != nil {
-		t.Fatalf("read the transactions that wrote the restored rows: %v", err)
-	}
-	if batches < 2 || largest > keywordRestoreBatchRows {
-		t.Errorf("the restore wrote %d rows, whose vectors held %d bytes, in %d transactions, the largest of %d rows; want more than one, each of %d rows at most",
-			len(ids), versionBytes, batches, largest, keywordRestoreBatchRows)
-	}
-
-	// The vector back, as its trigger makes it: a second run writes the rows that name it, and a
-	// third has nothing left to write.
-	if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`, artifact, number, markdown); err != nil {
-		t.Fatalf("give spec version %d of %s its markdown back: %v", number, artifact, err)
-	}
-	code, out = runKeywordVersionsRestore(t, database)
-	if want := fmt.Sprintf("keyword-versions-restore: written=%d failed=0 stale=0\n", len(gone)); code != 0 || !strings.Contains(out, want) {
-		t.Fatalf("keyword-versions-restore with the vector back: exit %d, want exit 0 and the line %q:\n%s", code, want, out)
-	}
-	if code, out := runKeywordVersionsRestore(t, database); code != 0 || !strings.Contains(out, "keyword-versions-restore: written=0 failed=0 stale=0\n") {
-		t.Fatalf("keyword-versions-restore over a table with no mark: exit %d, want exit 0 writing nothing:\n%s", code, out)
-	}
-	if marks := len(keywordMarked(t, database, "version")) + len(keywordMarked(t, database, "row")); marks != 0 {
-		t.Fatalf("after the restore the table holds %d marks; want none", marks)
-	}
-	restored := keywordRowVectors(t, database)
-	var differing []string
-	for key, vector := range whole {
-		if restored[key] != vector {
-			differing = append(differing, key)
+		if err := database.Pool.QueryRow(ctx, `
+			select array_agg(s.id || '/' || s.event_seq order by s.id, s.event_seq)
+			  from search_text_versions_spec s join search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
+			 where s.spec_vector = 'version' and v.spec_artifact_id = $1::uuid and v.spec_version = $2`, artifact, number).Scan(&gone); err != nil {
+			t.Fatalf("read the rows that name spec version %d of %s: %v", number, artifact, err)
 		}
-	}
-	slices.Sort(differing)
-	if len(differing) > 0 || len(restored) != len(whole) {
-		t.Errorf("after the restore the table holds %d rows, of which %d hold another vector than before the sweep (the first: %v); want its %d rows each as it was",
-			len(restored), len(differing), differing[:min(len(differing), 10)], len(whole))
-	}
-	requireIssueVersionsAtCuts(t, database, cuts, atCuts, "after the restore")
-	t.Logf("the sweep narrowed %d rows and kept %d whole; the restore wrote %d rows, whose vectors held %d bytes, in %d transactions, and %d once the vector was back; %d cuts compared",
-		swept.Narrowed, swept.KeptWhole, len(ids), versionBytes, batches, len(gone), len(cuts))
-}
+		if len(gone) == 0 || len(gone) > 10 {
+			t.Fatalf("%d rows marked 'version' name spec version %d of %s (%v); the line names ten at most, and the test needs one to ten", len(gone), number, artifact, gone)
+		}
+		if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`, artifact, number); err != nil {
+			t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+		}
+		code, out := runKeywordVersionsRestore(t, database)
+		want := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=0 failed_rows=%s\n", len(narrowed)-len(gone), len(gone), strings.Join(gone, ","))
+		if code != 1 || !strings.Contains(out, want) {
+			t.Fatalf("keyword-versions-restore with spec version %d of %s gone: exit %d, want exit 1 and the line %q:\n%s", number, artifact, code, want, out)
+		}
+		left := textversionstest.MarkedKeys(t, database, "version")
+		if !slices.Equal(left, gone) || len(textversionstest.MarkedKeys(t, database, "row")) != 0 {
+			t.Fatalf("after the restore the table holds the 'version' marks %v and %d 'row' marks; want the marks of %v alone",
+				left, len(textversionstest.MarkedKeys(t, database, "row")), gone)
+		}
+		t.Logf("the run with a spec vector gone printed:\n%s", out)
 
-// keywordKey is a row of the keyword table's issue kind, by its key: the issue's and its version's
-// event_seq.
-type keywordKey struct {
-	id  string
-	seq int32
-}
-
-// String is the key as the restore's line names it: "<key>/<event_seq>".
-func (k keywordKey) String() string { return fmt.Sprintf("%s/%d", k.id, k.seq) }
-
-// keywordKeyStrings is each of keys as the restore's line names it.
-func keywordKeyStrings(keys []keywordKey) []string {
-	named := make([]string, len(keys))
-	for index, key := range keys {
-		named[index] = key.String()
+		// The rows it wrote, all in the one transaction of its one batch: the fixture's narrowed
+		// rows fit one batch of the restore's default bounds (textversions' newFiller).
+		var written []string
+		for _, key := range narrowed {
+			if !slices.Contains(left, key) {
+				written = append(written, key)
+			}
+		}
+		var transactions int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(distinct v.xmin::text)
+			  from search_text_versions v
+			 where v.kind = 'issue' and v.id || '/' || v.event_seq = any($1::text[])`,
+			written).Scan(&transactions); err != nil {
+			t.Fatalf("read the transactions that wrote the restored rows: %v", err)
+		}
+		if transactions != 1 {
+			t.Errorf("the restore wrote %d rows in %d transactions; want one, since they fit one batch of the restore's default bounds", len(written), transactions)
+		}
+	}) {
+		return
 	}
-	return named
-}
 
-// keywordMarked is the rows search_text_versions_spec marks specVector ('version' or 'row'), in
-// its primary key's order.
-func keywordMarked(t *testing.T, database *store.Store, specVector string) []keywordKey {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select id, event_seq from search_text_versions_spec where spec_vector = $1 order by id, event_seq`, specVector)
-	if err != nil {
-		t.Fatalf("read the marks %q: %v", specVector, err)
-	}
-	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (keywordKey, error) {
-		var key keywordKey
-		err := row.Scan(&key.id, &key.seq)
-		return key, err
+	t.Run("with the vector back it writes those rows, then nothing, and each row and each cut is as before the sweep", func(t *testing.T) {
+		// The vector back, as its trigger makes it: a run writes the rows that name it, and the next
+		// has nothing left to write.
+		if _, err := database.Pool.Exec(t.Context(), `update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`, artifact, number, markdown); err != nil {
+			t.Fatalf("give spec version %d of %s its markdown back: %v", number, artifact, err)
+		}
+		code, out := runKeywordVersionsRestore(t, database)
+		if want := fmt.Sprintf("keyword-versions-restore: written=%d failed=0 stale=0\n", len(gone)); code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("keyword-versions-restore with the vector back: exit %d, want exit 0 and the line %q:\n%s", code, want, out)
+		}
+		if code, out := runKeywordVersionsRestore(t, database); code != 0 || !strings.Contains(out, "keyword-versions-restore: written=0 failed=0 stale=0\n") {
+			t.Fatalf("keyword-versions-restore over a table with no mark: exit %d, want exit 0 writing nothing:\n%s", code, out)
+		}
+		if marks := len(textversionstest.MarkedKeys(t, database, "version")) + len(textversionstest.MarkedKeys(t, database, "row")); marks != 0 {
+			t.Fatalf("after the restore the table holds %d marks; want none", marks)
+		}
+		restored := textversionstest.RowVectors(t, database)
+		kinds := map[string]int{}
+		var differing []string
+		for key, vector := range whole {
+			kind, _, _ := strings.Cut(key, "/")
+			kinds[kind]++
+			if restored[key] != vector {
+				differing = append(differing, key)
+			}
+		}
+		slices.Sort(differing)
+		if len(differing) > 0 || len(restored) != len(whole) {
+			t.Errorf("after the restore the table holds %d rows, of which %d hold another vector than before the sweep (the first: %v); want its %d rows each as it was",
+				len(restored), len(differing), differing[:min(len(differing), 10)], len(whole))
+		}
+		// The posts' rows are among those compared: the restore writes issue rows alone, and leaves
+		// each of theirs as the fill wrote it.
+		for _, post := range []string{"comment", "message", "ask"} {
+			if kinds[post] == 0 {
+				t.Errorf("the table held no %s row before the sweep (its rows by kind: %v); the fixture must hold one", post, kinds)
+			}
+		}
+		requireIssueVersionsAtCuts(t, database, cuts, atCuts, "after the restore")
+		t.Logf("once the vector was back the restore wrote %d rows; each row, by kind %v, holds its vector from before the sweep; %d cuts compared",
+			len(gone), kinds, len(cuts))
 	})
-	if err != nil {
-		t.Fatalf("read the marks %q: %v", specVector, err)
-	}
-	return keys
 }
 
-// keywordRowVectors is the md5 of each row's stored search in the keyword table, by its kind, id
-// and event_seq.
-func keywordRowVectors(t *testing.T, database *store.Store) map[string]string {
+// keywordSpecVersionMarks is the mark search_text_versions_spec holds for each issue row of the
+// keyword table that names version, in key order, each as "<key>/<event_seq>=<mark>", the mark
+// empty for a row it does not mark.
+func keywordSpecVersionMarks(t *testing.T, database *store.Store, version textversionstest.SpecVersion) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select kind || '/' || id || '/' || event_seq, md5(search::text) from search_text_versions`)
+		select v.id || '/' || v.event_seq || '=' || coalesce(s.spec_vector, '')
+		  from search_text_versions v
+		  left join search_text_versions_spec s on s.id = v.id and s.event_seq = v.event_seq
+		 where v.kind = 'issue' and v.id = $1 and v.spec_artifact_id = $2::uuid and v.spec_version = $3
+		 order by v.id, v.event_seq`, version.Issue, version.Artifact, version.Number)
 	if err != nil {
-		t.Fatalf("read the keyword table's vectors: %v", err)
+		t.Fatalf("read the marks of the issue rows that name %+v: %v", version, err)
 	}
-	vectors := map[string]string{}
-	for rows.Next() {
-		var key, vector string
-		if err := rows.Scan(&key, &vector); err != nil {
-			t.Fatalf("read the keyword table's vectors: %v", err)
-		}
-		vectors[key] = vector
+	marks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the marks of the issue rows that name %+v: %v", version, err)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the keyword table's vectors: %v", err)
-	}
-	return vectors
+	return marks
 }
 
 // keywordFixtureCuts is the time of each event of database's log, in order: each a cut of the
@@ -3058,6 +3071,30 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial
 	}
 }
 
+// A pg_textsearch migration error keeps Postgres's words and names the server setup needed
+// when the extension is unavailable or its library is not preloaded.
+func TestExplainMigrateErrorNamesWhatTheServerNeedsForPgTextsearch(t *testing.T) {
+	t.Parallel()
+	for name, pgErr := range map[string]*pgconn.PgError{
+		"no pg_textsearch on the server": {Code: "0A000", Message: `extension "pg_textsearch" is not available`},
+		"its library not preloaded": {Code: "P0001",
+			Message: "pg_textsearch library not loaded. Add pg_textsearch to shared_preload_libraries and restart."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			original := fmt.Errorf("apply migration 20261208053027: execute migration: migration 20261208053027_pg_textsearch.up.sql: %w", pgErr)
+			explained := explainMigrateError(original)
+			if !errors.Is(explained, original) {
+				t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
+			}
+			for _, want := range []string{"shared_preload_libraries", "cloudsql.enable_pg_textsearch"} {
+				if !strings.Contains(explained.Error(), want) {
+					t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
+				}
+			}
+		})
+	}
+}
+
 func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.T) {
 	t.Parallel()
 	cases := map[string]error{
@@ -3068,6 +3105,14 @@ func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.
 		"42501 but not about the vector extension": fmt.Errorf(
 			"apply migration 43: execute migration: migration 0043_other.up.sql: %w",
 			&pgconn.PgError{Code: "42501", Message: `permission denied for table widgets`},
+		),
+		"0A000 about another extension": fmt.Errorf(
+			"apply migration 44: execute migration: migration 0044_other.up.sql: %w",
+			&pgconn.PgError{Code: "0A000", Message: `extension "widgets" is not available`},
+		),
+		"P0001 raised by another statement": fmt.Errorf(
+			"apply migration 45: execute migration: migration 0045_other.up.sql: %w",
+			&pgconn.PgError{Code: "P0001", Message: `a widget must have a name`},
 		),
 		"no PgError in the chain at all": errors.New(
 			`apply migration 72: execute migration: migration 0072_embeddings_core.up.sql: ERROR: permission denied to create extension "vector"`,
@@ -3140,28 +3185,25 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	liveWindow := 3 * quickProcessHeartbeat
 	wait := liveWindow + quickProcessHeartbeat
 	// The test reads the database every 250 ms until the process exits, so it sees each moment of
-	// the wait in which a fill could take the hold and write.
-	stillRunning := observed.Add(wait + 30*time.Second)
-	for waiting := true; waiting; {
-		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", time.Since(observed).Round(time.Millisecond)))
+	// the wait in which a fill could take the hold and write; each read counts three tables, too
+	// costly to ask a hundred times a second.
+	testwait.UntilPolling(t, 250*time.Millisecond, "the refused process to exit after its first refusal", func() (withOutput[time.Duration], bool) {
+		since := time.Since(observed)
+		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
+		exited := false
 		select {
 		case <-process.Exited:
-			waiting = false
-		case <-time.After(250 * time.Millisecond):
-			if time.Now().After(stillRunning) {
-				t.Fatalf("the refused process still runs %v after the test read its first refusal:\n%s", time.Since(observed).Round(time.Millisecond), process.Output.String())
-			}
+			exited = true
+		default:
 		}
-	}
+		return readWith(since, process.Output), exited
+	})
 	gaveUpLine := []string{`msg="dispatch: register this server process"`, "signing key set does not match a live server process"}
 	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(gaveUpLine...) {
 		t.Fatalf("the refused process exited %d; want 1, with the refusal of the registry logged:\n%s", code, process.Output.String())
 	}
-	// How long the process waited, by its own clock: the moment it logged its first refusal and
-	// the moment it logged the refusal it gave up on. The test's own reads of the output are a
-	// hang guard above and no part of this reading, since a loaded runner stretches them either
-	// way: late, a whole wait would read as a short one, and a stalled read would let an exit
-	// after one heartbeat read as a whole wait.
+	// Measure the admission wait by the process's own log timestamps. The test's observations
+	// above are no part of it: a loaded runner can stretch them either way.
 	gaveUpAt := process.loggedAt(t, gaveUpLine...)
 	if waited := gaveUpAt.Sub(process.loggedAt(t, registryRefusalLine)); waited < liveWindow {
 		t.Fatalf("the refused process gave up %v after its first refusal; the wait is a live window and a heartbeat, %v, and the test needs at least the window, %v:\n%s",

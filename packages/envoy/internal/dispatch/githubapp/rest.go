@@ -92,21 +92,25 @@ func (c *Client) buildREST() error {
 	}
 	c.apiOrigin = origin
 
-	// Requests without a REST call (GraphQL and artifact storage) still use the same
-	// connection pool and counter. Their own readers decide how to handle the answer.
+	// From the network out: the request observer and the native receipts, which each record an
+	// answer when its headers arrive, before any body read; the limit classifier and the body
+	// bound (readRESTAnswer); then the rate counter, which reads the bounded answer they leave
+	// (restAnswer.Bytes). Requests without a REST call (GraphQL and artifact storage) share the
+	// observer, the receipts and the counter, and read their own answers.
+	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
+	if c.rate != nil {
+		network = c.rate.ReceiptTransport(network)
+	}
 	var counted http.RoundTripper = restTransport(func(req *http.Request) (*http.Response, error) {
-		response, err := base.RoundTrip(req)
+		response, err := network.RoundTrip(req)
 		if call, _ := req.Context().Value(restCallKey{}).(*restCall); call != nil && err == nil {
 			c.readRESTAnswer(req, response, call)
 		}
 		return response, err
 	})
 	if c.rate != nil {
-		counted = c.rate.Transport(counted)
+		counted = c.rate.CountingTransport(counted)
 	}
-	// Observe actual round trips after the shared hold and before REST handling
-	// can replace GitHub's response with a body or status error.
-	counted = requestObserverTransport{client: c, base: counted, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
 		if call == nil {

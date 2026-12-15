@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,6 +51,15 @@ func captureLog(t *testing.T) *logBuffer {
 	return logged
 }
 
+// serverLog is a buffer and the logger that writes to it as the deployment's own logger writes:
+// a text handler, the one cmd/dispatch installs. A test hands the logger to the server it reads
+// the lines of (testServerOptions.logger, Deps.Logger), so the buffer holds that server's lines
+// and no other test's, and the test runs beside the others.
+func serverLog() (*logBuffer, *slog.Logger) {
+	logged := &logBuffer{}
+	return logged, slog.New(slog.NewTextHandler(logged, nil))
+}
+
 // accessLines are the access-log lines a buffer holds, in order.
 func accessLines(t *testing.T, logged *logBuffer) []string {
 	t.Helper()
@@ -59,16 +70,16 @@ func accessLines(t *testing.T, logged *logBuffer) []string {
 // client wrote it and the answer, and no request after it writes a second line for the same
 // request.
 func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	seedTestProject(t, database)
-	logged := captureLog(t)
 
 	response := dispatchRequest(t, handler, http.MethodGet, "http://B.Example.Test:8443/api/v1/issues?project=ACCESS", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/issues = %d: %s", response.Code, response.Body.String())
 	}
-	line := oneAccessLogLine(t, logged)
+	line := oneAccessLogLine(t, logged, 0)
 	for _, want := range []string{
 		`level=INFO`,
 		`method=GET`,
@@ -90,10 +101,10 @@ func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 // A bearer's write is named by the session it acts as, never by the token it sent, and the line
 // holds neither the token nor the body the caller wrote.
 func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	seedTestProject(t, database)
-	logged := captureLog(t)
 
 	body, err := json.Marshal(map[string]any{
 		"project": "ACCESS",
@@ -111,7 +122,7 @@ func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("POST /api/v1/issues = %d: %s", response.Code, response.Body.String())
 	}
-	line := oneAccessLogLine(t, logged)
+	line := oneAccessLogLine(t, logged, 0)
 	for _, want := range []string{`method=POST`, `route=/api/v1/issues`, `caller_kind=session`, `caller=session-0123456789abcdef`, `credential=shared-token`, `status=201`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("access-log line %q does not carry %q", line, want)
@@ -127,9 +138,9 @@ func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
 // A request no credential authenticates is logged with its refusal, its Host and no caller, so a
 // flood of refused requests is visible too, at the address it was sent to.
 func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler := newTestHandler(t)
-	logged := captureLog(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, _, _ := newTestServer(t, testServerOptions{logger: logger})
 
 	request := httptest.NewRequest(http.MethodGet, "http://old.example.test/api/v1/issues", nil)
 	request.Header.Set("Authorization", "Bearer not-a-token")
@@ -138,7 +149,7 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("GET /api/v1/issues with an unknown bearer = %d, want 401", response.Code)
 	}
-	line := oneAccessLogLine(t, logged)
+	line := oneAccessLogLine(t, logged, 0)
 	for _, want := range []string{`caller_kind=anonymous`, `host=old.example.test `, `status=401`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("access-log line %q does not carry %q", line, want)
@@ -149,9 +160,11 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 	}
 }
 
-func oneAccessLogLine(t *testing.T, logged *logBuffer) string {
+// oneAccessLogLine is the one access-log line logged holds past its first before lines (a count
+// accessLines read before the request was sent), failing the test on none or more than one.
+func oneAccessLogLine(t *testing.T, logged *logBuffer, before int) string {
 	t.Helper()
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	if len(lines) != 1 {
 		t.Fatalf("one request wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
@@ -159,8 +172,9 @@ func oneAccessLogLine(t *testing.T, logged *logBuffer) string {
 }
 
 func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	const filenamePrefix = "private-attachment-name-"
 	const fileText = "private attachment content"
 	const unknownSource = "private unrecognized upload source"
@@ -233,7 +247,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 			}
 			send := func(t *testing.T, body *bytes.Buffer, contentType, key string) (*httptest.ResponseRecorder, string) {
 				t.Helper()
-				logged := captureLog(t)
+				before := len(accessLines(t, logged))
 				r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body.Bytes()))
 				r.Header.Set("Content-Type", contentType)
 				r.Header.Set("X-Dispatch-User", "alice")
@@ -252,7 +266,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 				if _, found := response.Result().Header[storedFilePickerUpload]; found {
 					t.Error("response carries private upload metadata")
 				}
-				return response, oneAccessLogLine(t, logged)
+				return response, oneAccessLogLine(t, logged, before)
 			}
 			var unmarked *bytes.Buffer
 			var unmarkedType string
@@ -340,12 +354,13 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 }
 
 func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	testcleanup.Add(t, listener.Close)
+	logged, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, logger: logger})
 	issue := createTestIssue(t, handler, "ACTN", "Conversation action logs")
 	const body = "private reply body"
 	const agentPath = "/api/v1/agents/s1/messages"
@@ -367,7 +382,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 		{"issue message", "/api/v1/issues/" + issue + "/messages", "issue-1", "live-view", "", http.StatusCreated, false, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			logged := captureLog(t)
+			before := len(accessLines(t, logged))
 			web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				r.Header.Set("User-Agent", "Mozilla/5.0")
 				r.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-ask.js")
@@ -384,7 +399,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 			if response.Code != row.wantStatus {
 				t.Fatalf("send: status=%d, want %d: %s", response.Code, row.wantStatus, response.Body)
 			}
-			line := oneAccessLogLine(t, logged)
+			line := oneAccessLogLine(t, logged, before)
 			if strings.Contains(line, body) || strings.Contains(line, unknownSource) {
 				t.Errorf("access-log line carries request text: %s", line)
 			}
@@ -703,22 +718,28 @@ func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 
 // Each own write that dismisses its writer's thread names the count on its own line
 // (inbox_dismissed): every write of ownDismissInventory that a drive reaches, a write that
-// dismisses naming inbox_dismissed=1 and one that does not naming no field or 0. Beside them, a
-// reply under an Agent row whose root holds no unread reply and one under a root that holds two
-// each dismiss one thread and name 1, where the Agent statement's last insert counts reply rows,
-// 0 and 2; and a person's reply in a thread nobody else wrote in dismisses none and names 0, as
-// does a reply in a Reply thread and one under an Agent row the person had already dismissed,
-// whose thread stays dismissed: it was not in the Inbox. The write's line is the drive's last line
-// of a request that is no read: a drive's seeding writes come before its write, and its Inbox
-// reads are reads. No line carries an id or a text the test seeded.
+// dismisses naming inbox_dismissed=1, an own close that dismissed none (closesNone) naming
+// inbox_dismissed=0, and every other write, each comment and message among them, naming no such
+// field. Beside them, a reply under an Agent row whose root holds no unread reply and one under a
+// root that holds two each keep the row in the Inbox, read, and name no field; so does a person's
+// reply in a thread nobody else wrote in, which is in no Inbox; and a reply in a Reply thread and
+// one under an Agent row the person had already dismissed name none either and leave the thread
+// dismissed: a person's own write never brings it back. An answer to an ask whose thread the
+// person had already dismissed moves the mark to the answer and names 0: its thread was not in
+// the Inbox. The write's line is the drive's last line of a request that is no read: a drive's
+// seeding writes come before its write, and its Inbox reads are reads. No line carries an id or a
+// text the test seeded.
 func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	f := newOwnDismissFixture(t)
 	type ownWriteRow struct {
 		name  string
 		drive func(*testing.T) ownWrite
-		// want is the field the write's line names, and empty for no field or inbox_dismissed=0.
+		// want is the inbox_dismissed field the write's line names, and empty where it names
+		// none.
 		want string
+		// keeps is a person's own reply, which leaves its thread in their Inbox, read.
+		keeps bool
 		// dismissedBefore is a row whose thread the person dismissed before the write, which
 		// leaves it dismissed.
 		dismissedBefore bool
@@ -729,13 +750,16 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			continue
 		}
 		want := ""
-		if row.dismisses {
+		switch {
+		case row.dismisses:
 			want = "inbox_dismissed=1"
+		case row.closesNone:
+			want = "inbox_dismissed=0"
 		}
-		rows = append(rows, ownWriteRow{name: row.name, drive: row.drive, want: want})
+		rows = append(rows, ownWriteRow{name: row.name, drive: row.drive, want: want, keeps: row.keeps})
 	}
 	rows = append(rows,
-		ownWriteRow{name: "reply under an Agent row whose root holds no unread reply", want: "inbox_dismissed=1",
+		ownWriteRow{name: "reply under an Agent row whose root holds no unread reply", keeps: true,
 			drive: func(t *testing.T) ownWrite {
 				root, answer := agentThread(t, f.handler, "btw", "Can you rerun the flaky job?", "Rerunning it.")
 				read := dispatchRequest(t, f.handler, http.MethodPut, "/api/v1/me/agents/s1/state",
@@ -745,26 +769,26 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 				if row := replyRow(t, getMyReplies(t, f.handler, "alice", "?kind=agent&state=inbox"), root.ID); row.Unread || row.UnreadCount != 0 {
 					t.Fatalf("before alice's reply her Agent row is %#v, want no unread reply", row)
 				}
-				reply := ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", answer.ID, "Thanks, it passed.", "")
-				return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt, agent: true}
+				ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", answer.ID, "Thanks, it passed.", "")
+				return ownWrite{person: "alice", rootID: root.ID, agent: true}
 			}},
-		ownWriteRow{name: "reply under an Agent row whose root holds two unread replies", want: "inbox_dismissed=1",
+		ownWriteRow{name: "reply under an Agent row whose root holds two unread replies", keeps: true,
 			drive: func(t *testing.T) ownWrite {
 				root, first := agentThread(t, f.handler, "btw", "Can you check the canary?", "Checking it now.")
 				requireOwnWriteStatus(t, replyTo(t, f.handler, root.ID, "The canary is green."), http.StatusCreated)
 				if row := replyRow(t, getMyReplies(t, f.handler, "alice", "?kind=agent&state=inbox"), root.ID); !row.Unread || row.UnreadCount != 2 {
 					t.Fatalf("before alice's reply her Agent row is %#v, want two unread replies", row)
 				}
-				reply := ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", first.ID, "Thanks for both updates.", "")
-				return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt, agent: true}
+				ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", first.ID, "Thanks for both updates.", "")
+				return ownWrite{person: "alice", rootID: root.ID, agent: true}
 			}},
-		ownWriteRow{name: "a person's reply in a thread nobody else wrote in", want: "inbox_dismissed=0",
+		ownWriteRow{name: "a person's reply in a thread nobody else wrote in",
 			drive: func(t *testing.T) ownWrite {
 				root := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Note to self: rerun the soak test."}, "alice")
-				reply := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "The soak test passed.", "reply_to": root.ID}, "alice")
-				return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt}
+				createThreadComment(t, f.handler, f.issue, map[string]any{"body": "The soak test passed.", "reply_to": root.ID}, "alice")
+				return ownWrite{person: "alice", rootID: root.ID}
 			}},
-		ownWriteRow{name: "a person's reply in a Reply thread they had already dismissed", want: "inbox_dismissed=0", dismissedBefore: true,
+		ownWriteRow{name: "a person's reply in a Reply thread they had already dismissed", dismissedBefore: true,
 			drive: func(t *testing.T) ownWrite {
 				root := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Is the rollback rehearsed?"}, "alice")
 				createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Rehearsed on Monday.", "reply_to": root.ID}, "bob")
@@ -772,18 +796,28 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 				if dismissed := dismissRows(t, f.handler, f.database, "alice", inboxDismissReplyPrefix+root.ID); dismissed != 1 {
 					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", root.ID, dismissed)
 				}
-				reply := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Good, then it can ship.", "reply_to": root.ID}, "alice")
-				return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt}
+				createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Good, then it can ship.", "reply_to": root.ID}, "alice")
+				return ownWrite{person: "alice", rootID: root.ID}
 			}},
-		ownWriteRow{name: "a reply under an Agent row the person had already dismissed", want: "inbox_dismissed=0", dismissedBefore: true,
+		ownWriteRow{name: "a reply under an Agent row the person had already dismissed", dismissedBefore: true,
 			drive: func(t *testing.T) ownWrite {
 				root, answer := agentThread(t, f.handler, "btw", "Can you tag the release?", "Tagged it.")
 				f.requireInboxThread(t, root.ID)
 				if dismissed := dismissRows(t, f.handler, f.database, "alice", inboxDismissAgentPrefix+root.ID); dismissed != 1 {
 					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", root.ID, dismissed)
 				}
-				reply := ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", answer.ID, "Thanks, I saw the tag.", "")
-				return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt, agent: true}
+				ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", answer.ID, "Thanks, I saw the tag.", "")
+				return ownWrite{person: "alice", rootID: root.ID, agent: true}
+			}},
+		ownWriteRow{name: "an answer to an ask whose thread the person had already dismissed", want: "inbox_dismissed=0", dismissedBefore: true,
+			drive: func(t *testing.T) ownWrite {
+				ask := f.createAsk(t, "bob", "v1")
+				f.seedAskWithReaderThread(t, f.issue, ask.ID)
+				if dismissed := dismissRows(t, f.handler, f.database, "alice", inboxDismissReplyPrefix+ask.ID); dismissed != 1 {
+					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", ask.ID, dismissed)
+				}
+				answerAskForChange(t, f.handler, ask.ID, "alice", "Ship", nil)
+				return f.answeredWrite(t, ask.ID)
 			}},
 	)
 	for _, row := range rows {
@@ -799,27 +833,31 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			if line == "" {
 				t.Fatalf("the drive wrote no access-log line of a write:\n%s", strings.Join(accessLines(t, logged), "\n"))
 			}
-			switch row.want {
-			case "":
-				if named := fieldsNamed(line, "inbox_dismissed"); len(named) > 1 || (len(named) == 1 && named[0] != "inbox_dismissed=0") {
-					t.Errorf("the write's line names inbox_dismissed as %q, want no field or inbox_dismissed=0: %s", named, line)
-				}
-			default:
+			if row.want == "" {
+				requireNoInboxFields(t, line, "inbox_dismissed")
+			} else {
+				requireInboxFields(t, line, row.want)
+			}
+			// The write is the person's own where it dismisses, keeps or meets a dismissed thread;
+			// an own close that dismissed none can be another person's (carol's answer), whose
+			// drive names the thread of the person it leaves alone.
+			if row.want == "inbox_dismissed=1" || row.keeps || row.dismissedBefore {
 				if fields := strings.Fields(line); !slices.Contains(fields, "caller_kind=user") || !slices.Contains(fields, "caller="+written.person) {
 					t.Fatalf("the drive's last write is not %s's own: %s", written.person, line)
 				}
-				switch {
-				case row.dismissedBefore:
-					if mark := projectedDismissal(t, f.database, written); mark == nil ||
-						slices.Contains(threadsInState(t, f.handler, written.person, myRepliesStateInbox), written.rootID) {
-						t.Errorf("%s's own write brought %s back into the Inbox (mark %v), want it still dismissed", written.person, written.rootID, mark)
-					}
-				case row.want == "inbox_dismissed=0":
-					requireNoOwnDismissal(t, f, written)
-				default:
-					requireOwnDismissal(t, f, written)
+			}
+			switch {
+			case row.dismissedBefore:
+				if mark := projectedDismissal(t, f.database, written); mark == nil ||
+					slices.Contains(threadsInState(t, f.handler, written.person, myRepliesStateInbox), written.rootID) {
+					t.Errorf("%s's own write brought %s back into the Inbox (mark %v), want it still dismissed", written.person, written.rootID, mark)
 				}
-				requireInboxFields(t, line, row.want)
+			case row.want == "inbox_dismissed=1":
+				requireOwnDismissal(t, f, written)
+			case row.keeps:
+				requireOwnReplyKeeps(t, f, written)
+			default:
+				requireNoOwnDismissal(t, f, written)
 			}
 			requireNoInboxFields(t, line, inboxFieldNames[1:]...)
 			requireLineCarriesNoSeededText(t, f.database, line)
@@ -896,7 +934,7 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 				t.Fatalf("the request line names no %s: %s", row.caller, line)
 			}
 			if row.first {
-				page := decodeBody[model.MyRepliesResponse](t, response)
+				page := decodeBody[displaymodel.MyRepliesResponse](t, response)
 				if len(page.Rows) != myRepliesDismissedPage || page.NextCursor == "" {
 					t.Fatalf("the first Dismissed page answered %d rows and next_cursor %q, want %d rows and a cursor",
 						len(page.Rows), page.NextCursor, myRepliesDismissedPage)
@@ -950,7 +988,7 @@ func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 	})
 	t.Run("an empty Inbox's threads", func(t *testing.T) {
 		response, line := read(t, repliesRoute, "?state=inbox")
-		if page := decodeBody[model.MyRepliesResponse](t, response); len(page.Rows) != 0 {
+		if page := decodeBody[displaymodel.MyRepliesResponse](t, response); len(page.Rows) != 0 {
 			t.Fatalf("GET %s?state=inbox answered %d threads on a server nobody wrote on", repliesRoute, len(page.Rows))
 		}
 		requireInboxFields(t, line, "inbox_gated=0", "inbox_quoted=0")
@@ -1005,7 +1043,7 @@ func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 	})
 	t.Run("three threads", func(t *testing.T) {
 		response, line := read(t, repliesRoute, "?state=inbox")
-		page := decodeBody[model.MyRepliesResponse](t, response)
+		page := decodeBody[displaymodel.MyRepliesResponse](t, response)
 		if len(page.Rows) != len(threads) {
 			t.Fatalf("GET %s?state=inbox answered %d threads, want %d", repliesRoute, len(page.Rows), len(threads))
 		}
@@ -1073,36 +1111,33 @@ func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
 	}
 }
 
-// An own reply that waited for a restore of its thread names the dismissal it then wrote: its line
-// names inbox_dismissed=1, and the thread is dismissed at the reply's moment. Alice has dismissed a
-// Reply thread on an issue and her Agent row, and a restore of both, through POST
-// /api/v1/me/inbox/dismiss and through the filter form of PATCH /api/v2/me/marks, is held before
-// its commit: the test holds the owner lock of the issue's project, which the restore takes for
-// its Reply thread's event only once it has cleared that thread's mark and deleted the Agent
-// row's (commitInboxMarks). Her reply under the Agent row then waits inside its dismissal
-// statement, on the restore's transaction id: the restore holds her marks lock shared, as the
-// reply does, and no root lock. Her reply in the Reply thread waits before its dismissal
-// statement, on the issue's owner lock, which the restore holds shared. Each wait is read off the
-// reply's own backend (oneConnectionHandler). Once the restore commits, each reply dismisses the
-// thread the restore put back, and the restore's own line names inbox_dismissed=0. No line
-// carries an id or a text the test seeded.
-func TestAnOwnReplyThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
+// An own answer that waited for a restore of its thread names the dismissal it then wrote: its line
+// names inbox_dismissed=1, and the thread is dismissed at the answer's moment. Alice has dismissed
+// the thread of an ask on an issue, and a restore of it, through POST /api/v1/me/inbox/dismiss and
+// through the filter form of PATCH /api/v2/me/marks, is held before its commit: the test holds the
+// owner lock of the issue's project, which the restore takes for the thread's event only once it
+// has cleared the thread's mark (commitInboxMarks). Her answer then waits before its dismissal
+// statement, on the issue's owner lock, which the restore holds shared; the wait is read off the
+// answer's own backend (oneConnectionHandler). Once the restore commits, the answer dismisses the
+// thread the restore put back, and the restore's own line names inbox_dismissed=0. No line carries
+// an id or a text the test seeded.
+func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const project = "RSTR"
 	for _, row := range []struct {
 		name, method, route string
-		// body is the restore's, which puts back the Reply thread and the Agent row it is given,
-		// and restored how many threads the restore answers it changed.
-		body     func(thread, root string) map[string]any
+		// body is the restore's, which puts back the ask's thread it is given, and restored how
+		// many threads the restore answers it changed.
+		body     func(thread string) map[string]any
 		restored func(*testing.T, *httptest.ResponseRecorder) int
 	}{
 		{name: "a restore through the dismiss route", method: http.MethodPost, route: "/api/v1/me/inbox/dismiss",
-			body: func(thread, root string) map[string]any {
-				return map[string]any{"threads": []string{inboxDismissReplyPrefix + thread, inboxDismissAgentPrefix + root}, "restore": true}
+			body: func(thread string) map[string]any {
+				return map[string]any{"threads": []string{inboxDismissReplyPrefix + thread}, "restore": true}
 			},
 			restored: dismissedBy},
 		{name: "a restore through the marks route's filter form", method: http.MethodPatch, route: "/api/v2/me/marks",
-			body: func(string, string) map[string]any { return map[string]any{"set": map[string]any{"dismissed": false}} },
+			body: func(string) map[string]any { return map[string]any{"set": map[string]any{"dismissed": false}} },
 			restored: func(t *testing.T, response *httptest.ResponseRecorder) int {
 				return decodeBody[markUpdatesV2](t, response).Updated
 			}},
@@ -1111,86 +1146,66 @@ func TestAnOwnReplyThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
 			live := true
 			var sent []map[string]any
 			listener := sessionListener(t, &live, &sent)
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
-			issue := createInteractionIssue(t, handler, project, "Restores beside own replies", "A spec")
+			issue := createInteractionIssue(t, handler, project, "Restores beside own answers", "A spec")
+			assignIssue(t, handler, issue.Key, "bob")
 			f := &ownDismissFixture{handler: handler, database: database, issue: issue.Key}
-			thread := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Is the rollback rehearsed?"}, "alice")
-			createThreadComment(t, handler, issue.Key, map[string]any{"body": "Rehearsed on Monday.", "reply_to": thread.ID}, "bob")
-			root, sessionReply := agentThread(t, handler, "btw", "Can you tag the release?", "Tagged it.")
-			f.requireInboxThread(t, thread.ID)
-			f.requireInboxThread(t, root.ID)
-			if dismissed := dismissRows(t, handler, database, "alice",
-				inboxDismissReplyPrefix+thread.ID, inboxDismissAgentPrefix+root.ID); dismissed != 2 {
-				t.Fatalf("alice's dismissal of her Reply thread and her Agent row changed %d threads, want 2", dismissed)
+			ask := f.createAsk(t, "bob", "v1")
+			f.seedAskWithReaderThread(t, issue.Key, ask.ID)
+			if dismissed := dismissRows(t, handler, database, "alice", inboxDismissReplyPrefix+ask.ID); dismissed != 1 {
+				t.Fatalf("alice's dismissal of the ask's thread changed %d threads, want 1", dismissed)
 			}
 			restoreHandler, restorePID := heldDismissalHandler(t, deps)
-			agentHandler, agentPID := oneConnectionHandler(t, deps)
-			commentHandler, commentPID := oneConnectionHandler(t, deps)
+			answerHandler, answerPID := oneConnectionHandler(t, deps)
 
 			hold := beginGateHold(t, database, "the project's owner lock")
 			if err := store.LockOwner(t.Context(), hold.tx, store.ProjectOwner(project)); err != nil {
 				t.Fatalf("hold %s's owner lock: %v", project, err)
 			}
 			logged := captureLog(t)
-			restore := serveRequest(t, restoreHandler, row.method, row.route, row.body(thread.ID, root.ID), "alice")
+			restore := serveRequest(t, restoreHandler, row.method, row.route, row.body(ask.ID), "alice")
 			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, restorePID, restore); early {
 				t.Fatalf("the restore answered %d %s before it queued behind %s's owner lock", response.Code, response.Body.String(), project)
 			}
-			agentReply := startOwnAgentReply(t, agentHandler, sessionReply.ID)
-			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, agentPID, agentReply); early {
-				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind the restore", response.Code, response.Body.String())
+			answer := serveRequest(t, answerHandler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+				map[string]any{"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt}, "alice")
+			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, answerPID, answer); early {
+				t.Fatalf("the answer answered %d %s before it queued behind the restore", response.Code, response.Body.String())
 			}
-			requireWaitsOnBackend(t, hold, agentPID, restorePID, "transactionid", "the reply under the Agent row")
-			commentReply := serveRequest(t, commentHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
-				map[string]any{"body": "Good, then it can ship.", "reply_to": thread.ID}, "alice")
-			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, commentPID, commentReply); early {
-				t.Fatalf("the reply in the Reply thread answered %d %s before it queued behind the restore", response.Code, response.Body.String())
-			}
-			requireWaitsOnBackend(t, hold, commentPID, restorePID, "advisory", "the reply in the Reply thread")
+			requireWaitsOnBackend(t, hold, answerPID, restorePID, "advisory", "the answer")
 			hold.release()
 
 			restoreAnswer := awaitResponse(t, restore)
 			if restoreAnswer.Code != http.StatusOK {
 				t.Fatalf("the restore: status=%d body=%s, want 200", restoreAnswer.Code, restoreAnswer.Body.String())
 			}
-			if changed := row.restored(t, restoreAnswer); changed != 2 {
-				t.Fatalf("the restore answered it changed %d threads, want 2: the Reply thread and the Agent row", changed)
+			if changed := row.restored(t, restoreAnswer); changed != 1 {
+				t.Fatalf("the restore answered it changed %d threads, want 1: the ask's thread", changed)
 			}
-			agentAnswer := awaitResponse(t, agentReply)
-			requireOwnWriteStatus(t, agentAnswer, http.StatusCreated)
-			commentAnswer := awaitResponse(t, commentReply)
-			requireOwnWriteStatus(t, commentAnswer, http.StatusCreated)
+			requireOwnWriteStatus(t, awaitResponse(t, answer), http.StatusOK)
 
 			requireDismissedFieldAlone(t, database, oneRouteLine(t, logged, row.method, row.route), "inbox_dismissed=0")
 			requireDismissedFieldAlone(t, database,
-				oneRouteLine(t, logged, http.MethodPost, "/api/v1/agents/{session_id}/messages"), "inbox_dismissed=1")
-			requireDismissedFieldAlone(t, database,
-				oneRouteLine(t, logged, http.MethodPost, "/api/v1/issues/{key}/comments"), "inbox_dismissed=1")
-			requireOwnDismissal(t, f, ownWrite{
-				person: "alice", rootID: root.ID, at: decodeBody[model.Message](t, agentAnswer).CreatedAt, agent: true,
-			})
-			requireOwnDismissal(t, f, ownWrite{
-				person: "alice", rootID: thread.ID, at: decodeBody[model.Comment](t, commentAnswer).CreatedAt,
-			})
+				oneRouteLine(t, logged, http.MethodPost, "/api/v1/asks/{id}/answer"), "inbox_dismissed=1")
+			requireOwnDismissal(t, f, f.answeredWrite(t, ask.ID))
 		})
 	}
 }
 
-// A Dismiss that waited for the person's own reply under its Agent row names no dismissal on its
-// line: the reply took the thread out of the Inbox first, and the Dismiss only moved the reply's
-// mark. The test holds the session reply alice answers `for update`: her reply takes the thread's
-// root `for update` and then waits at its insert, whose foreign key takes that parent. A Dismiss
-// of the root, through POST /api/v1/me/inbox/dismiss and through the filter form of PATCH
+// A Dismiss that waited for the person's own reply under its Agent row names its dismissal, and the
+// reply names nothing: the reply marks the row's replies read and leaves the row in the Inbox. The
+// test holds the session reply alice answers `for update`: her reply takes the thread's root `for
+// update`, for its read marks, and then waits at its insert, whose foreign key takes that parent. A
+// Dismiss of the root, through POST /api/v1/me/inbox/dismiss and through the filter form of PATCH
 // /api/v2/me/marks, then waits at the root on the reply's transaction id
-// (inboxDismissLockAgentRoots), so the reply's dismissal commits before the Dismiss writes. Each
-// wait is read off the request's own backend (oneConnectionHandler, heldDismissalHandler). Once
-// the test lets go, the reply commits the thread's dismissal and names inbox_dismissed=1, and the
-// Dismiss passes its check and moves that mark to its own later moment: it answers that it changed
-// the thread, and its line names inbox_dismissed=0. The filter form's dismissed_through is read
-// once the reply has queued, so it is later than the reply's moment and the upsert moves the mark
-// rather than leaving it. No line carries an id or a text the test seeded.
-func TestADismissThatWaitedForAnOwnReplyNamesNoDismissal(t *testing.T) {
+// (inboxDismissLockAgentRoots). Each wait is read off the request's own backend
+// (oneConnectionHandler, heldDismissalHandler). Once the test lets go, the reply commits and its
+// line names no Inbox field, and the Dismiss passes its check and takes the row out of the Inbox
+// at its own moment, later than the reply's: it answers that it changed the thread, and its line
+// names inbox_dismissed=1. The filter form's dismissed_through is read once the reply has queued,
+// so it is later than the reply's moment. No line carries an id or a text the test seeded.
+func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	for _, row := range []struct {
 		name, method, route string
@@ -1221,7 +1236,7 @@ func TestADismissThatWaitedForAnOwnReplyNamesNoDismissal(t *testing.T) {
 			live := true
 			var sent []map[string]any
 			listener := sessionListener(t, &live, &sent)
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 			root, sessionReply := agentThread(t, handler, "btw", "Can you tag the release?", "Tagged it.")
 			body := row.draw(t, database, root.ID)
@@ -1249,7 +1264,7 @@ func TestADismissThatWaitedForAnOwnReplyNamesNoDismissal(t *testing.T) {
 			dismissAnswer := awaitResponse(t, dismiss)
 			requireOwnWriteStatus(t, dismissAnswer, http.StatusOK)
 			if changed := row.dismissed(t, dismissAnswer); changed != 1 {
-				t.Fatalf("the Dismiss answered it changed %d threads, want 1: the Agent row whose mark it moved", changed)
+				t.Fatalf("the Dismiss answered it changed %d threads, want 1: the Agent row", changed)
 			}
 			if mark := agentThreadDismissal(t, database, "alice", root.ID); mark == nil || !mark.After(written.CreatedAt) {
 				t.Fatalf("alice's Agent row is dismissed at %v after the Dismiss committed, want later than the reply's moment %s",
@@ -1257,9 +1272,68 @@ func TestADismissThatWaitedForAnOwnReplyNamesNoDismissal(t *testing.T) {
 			}
 
 			requireDismissedFieldAlone(t, database,
-				oneRouteLine(t, logged, http.MethodPost, "/api/v1/agents/{session_id}/messages"), "inbox_dismissed=1")
-			requireDismissedFieldAlone(t, database, oneRouteLine(t, logged, row.method, row.route), "inbox_dismissed=0", marks...)
+				oneRouteLine(t, logged, http.MethodPost, "/api/v1/agents/{session_id}/messages"), "")
+			requireDismissedFieldAlone(t, database, oneRouteLine(t, logged, row.method, row.route), "inbox_dismissed=1", marks...)
 		})
+	}
+}
+
+// A Dismiss of an Agent row that waited at the row's root for another Dismiss of it names no
+// dismissal on its line, though it answers that it changed the row: the first Dismiss took the row
+// out of the Inbox, and the second only moved the row's mark to its own later moment
+// (inboxDismissMarkAgentThreads). The first Dismiss names a Reply thread beside the Agent row and
+// is held at that thread's row (holdGateThread) once it holds the Agent row's root; the second,
+// naming the Agent row alone, waits at that root. Once the test lets go, the first names
+// inbox_dismissed=2 and the second inbox_dismissed=0. No line carries an id or a text the test
+// seeded.
+func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	seed := seedHeldInboxRead(t)
+	first := dismissBody(t, seed.database, "alice", []string{
+		inboxDismissReplyPrefix + seed.document, inboxDismissAgentPrefix + seed.agent,
+	})
+	second := dismissBody(t, seed.database, "alice", []string{inboxDismissAgentPrefix + seed.agent})
+	held := holdGateThread(t, seed.database, seed.document)
+	logged := captureLog(t)
+	firstAnswer := serveRequest(t, seed.handler, http.MethodPost, "/api/v1/me/inbox/dismiss", first, "alice")
+	// When the first Dismiss queues on the Reply thread's row, it already holds the Agent root.
+	storetest.WaitForStatementBehind(t, seed.database, held.tx, inboxReadLockThreads)
+	secondAnswer := serveRequest(t, seed.handler, http.MethodPost, "/api/v1/me/inbox/dismiss", second, "alice")
+	awaitWaitersBehind(t, held.tx, 2, "both Dismisses", "the Reply thread's row", func() {
+		select {
+		case response := <-firstAnswer:
+			t.Fatalf("the first Dismiss answered %d %s before the second queued behind it", response.Code, response.Body.String())
+		case response := <-secondAnswer:
+			t.Fatalf("the second Dismiss answered %d %s without queuing at the root the first holds", response.Code, response.Body.String())
+		default:
+		}
+	})
+	held.release()
+
+	for _, answer := range []struct {
+		what     string
+		response <-chan *httptest.ResponseRecorder
+		changed  int
+	}{{"the first Dismiss", firstAnswer, 2}, {"the second Dismiss", secondAnswer, 1}} {
+		response := awaitResponse(t, answer.response)
+		requireOwnWriteStatus(t, response, http.StatusOK)
+		if changed := dismissedBy(t, response); changed != answer.changed {
+			t.Fatalf("%s answered it changed %d threads, want %d", answer.what, changed, answer.changed)
+		}
+	}
+	lines := routeLines(t, logged, http.MethodPost, "/api/v1/me/inbox/dismiss")
+	if len(lines) != 2 {
+		t.Fatalf("%d access-log lines name the dismiss route, want 2:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	var named []string
+	for _, line := range lines {
+		named = append(named, fieldsNamed(line, "inbox_dismissed")...)
+		requireNoInboxFields(t, line, inboxFieldNames[1:]...)
+		requireLineCarriesNoSeededText(t, seed.database, line)
+	}
+	slices.Sort(named)
+	if !slices.Equal(named, []string{"inbox_dismissed=0", "inbox_dismissed=2"}) {
+		t.Errorf("the two Dismisses name %q, want inbox_dismissed=2 for the first and inbox_dismissed=0 for the second", named)
 	}
 }
 
@@ -1275,7 +1349,7 @@ func heldDismissalHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	served.inboxStatementBound = pastTheRun
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return mux, pid
 }
 
@@ -1308,11 +1382,11 @@ func requireWaitsOnBackend(t *testing.T, hold gateHold, pid, holder uint32, lock
 // heartbeats are the server's own, at the production interval, on the server's clock: a fake the
 // handler moves through ten of them (driveHeartbeats), each only once the socket has armed it.
 func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
-	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
-	logged := captureLog(t)
+	logged, logger := serverLog()
+	_, _, deps := newTestServer(t, testServerOptions{clock: fake, logger: logger})
 	served := directServer(deps)
 	heartbeat := deps.StreamHeartbeat
 	var resolved atomic.Int32
@@ -1320,7 +1394,7 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 		defer resolved.Add(1)
 		return served.callerStillResolves(r)
 	}
-	socket := accesslog.Handler("/ws/live", served.whileCallerResolves(stillResolves, func(w http.ResponseWriter, r *http.Request) {
+	socket := accesslog.HandlerOn("/ws/live", served.whileCallerResolves(stillResolves, func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSharedToken, "")
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-0123456789abcdef")
 		// The socket arms its next heartbeat as each one fires, before it resolves its caller
@@ -1334,7 +1408,7 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 			n := resolved.Load()
 			return n, n >= 10
 		})
-	}))
+	}), nil, logger)
 	request := httptest.NewRequest(http.MethodGet, "/ws/live", nil)
 	request.Header.Set("Authorization", "Bearer agent-token")
 	socket.ServeHTTP(httptest.NewRecorder(), request)
@@ -1356,7 +1430,7 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 // that. A list with no routed issue reads no roster, and its line carries 0 there. Both lines
 // count the statements their reads ran.
 func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	const late = 40 * time.Millisecond
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/sessions" {
@@ -1366,14 +1440,15 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 		testwait.Pause(late)
 		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// The listener client's window and the roster read's timeout run on the wall clock, and the row
 	// needs neither to end it: both are set past the run, out of reach on any machine.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: pastTheRun})
+	logged, logger := serverLog()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: pastTheRun, logger: logger})
 	served.rosters.ttl, served.rosters.silenceTTL, served.rosters.timeout = 0, 0, pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 	seedTestProject(t, database)
-	logged := captureLog(t)
+	before := len(accessLines(t, logged))
 
 	routed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice")
 	if routed.Code != http.StatusOK {
@@ -1389,7 +1464,7 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 		t.Fatalf("GET /api/v1/issues?project=ACCESS = %d: %s", unrouted.Code, unrouted.Body.String())
 	}
 
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	if len(lines) != 2 {
 		t.Fatalf("two requests wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
@@ -1481,20 +1556,17 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 
 // A search's request line names the keyed hash of its request as search_key, 16 hex characters,
 // and the statement it chose as search_shape, in each shape a search takes: keywords alone,
-// keywords because no embedder answered, each of the three meaning statements, a broadened run
-// of a keyword and of a meaning search, and none for a query of stop words alone, which runs no
-// statement. A keyword fallback is recorded separately from the original meaning shape.
+// keywords because no embedder answered, each of the three meaning statements, and none for a
+// query of stop words alone, which runs no statement. A keyword fallback is recorded separately
+// from the original meaning shape.
 // The line holds no query text and no hash of it a reader could make without the key
 // (R5b): not the SHA-256 of q, not the SHA-256 of the normalized request, and not its HMAC under
 // the empty key. The fixture is TestEverySearchStatementRunsInsideItsBoundedTransaction's, which
 // reaches each shape.
 func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	const degradedQuery, broadenedQuery = "lighthouse keeper", "lighthouse zzzabsent"
-	embedder := refusingQueryEmbedder{
-		fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{broadenedQuery: queryVector()}},
-		refused:      degradedQuery,
-	}
+	const degradedQuery = "lighthouse keeper"
+	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, refused: degradedQuery}
 	// The query's embedding runs under searchEmbedTimeout on the server's clock (embedQuery),
 	// which a held clock never makes due, so a slow machine cannot end it and turn a meaning
 	// shape into a keyword one.
@@ -1521,10 +1593,6 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 			url.Values{"q": {"lighthouse"}, "project": {"SHAPE"}}, "meaning-scoped"},
 		{"meaning joined for a filtered search", "/api/v1/search/results",
 			url.Values{"q": {"lighthouse"}, "author": {"alice"}}, "meaning-joined"},
-		{"keywords only, broadened", "/api/v1/search/results",
-			url.Values{"q": {broadenedQuery}, "keywords_only": {"true"}}, "keyword+broadened"},
-		{"meaning, broadened", "/api/v1/search",
-			url.Values{"q": {broadenedQuery}}, "meaning-every+broadened"},
 		{"stop words alone", "/api/v1/search",
 			url.Values{"q": {"the of"}}, "none"},
 	} {
@@ -1543,7 +1611,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		// it runs under a budget of the wall clock (searchFallbackAllowance), which a loaded machine
 		// must not end before the fallback answers: the row sets it past the run.
 		served.searchFallbackBudget = pastTheRun
-		endSearchStatementsAt(t, 100*time.Millisecond)
+		endSearchStatementsAt(t, served, 100*time.Millisecond)
 		release := holdMeaningStatements(t, database)
 		defer release()
 		query := url.Values{"q": {"lighthouse"}, "kind": {"issue"}}
@@ -1563,10 +1631,10 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		// The warning this row reads is logged only while the fallback's budget has not ended
 		// (runMeaningSearchWithFallback), so the row sets that budget past the run as well.
 		served.searchFallbackBudget = pastTheRun
-		endSearchStatementsAt(t, bound)
+		endSearchStatementsAt(t, served, bound)
 		settings := searchKeywordScan
 		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
-		t.Cleanup(func() { searchKeywordScan = settings })
+		testcleanup.Add(t, func() { searchKeywordScan = settings })
 		release := holdMeaningStatements(t, database)
 		defer release()
 		before := len(accessLines(t, logged))
@@ -1589,10 +1657,10 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		// ended when it failed, however late the search reads the failure.
 		const hedge, bound = 100 * time.Millisecond, 2 * time.Second
 		w := newHedgeWorld(t, hedge)
-		endSearchStatementsAt(t, bound)
+		endSearchStatementsAt(t, w.served, bound)
 		settings := searchKeywordScan
 		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
-		t.Cleanup(func() { searchKeywordScan = settings })
+		testcleanup.Add(t, func() { searchKeywordScan = settings })
 		release := holdMeaningStatements(t, w.database)
 		defer release()
 		before := len(accessLines(t, logged))
@@ -1709,10 +1777,11 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 // rows and decides no verdict. The query's embedding runs under searchEmbedTimeout on the server's
 // clock (embedQuery), which this row holds, so the bound never ends it.
 func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	const degradedQuery = "lighthouse keeper"
 	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{}}, refused: degradedQuery}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
+	logged, logger := serverLog()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), logger: logger})
 	issue := createInteractionIssue(t, handler, "CUTSHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
@@ -1720,7 +1789,6 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	awaitSafeHorizon(t, served)
 	cut := databaseCut(t, database)
 	awaitTextVersionsPast(t, database, cut)
-	logged := captureLog(t)
 
 	at := func(query url.Values) url.Values {
 		query.Set(asOfParameter, cut.String())
@@ -1776,8 +1844,9 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 // another process that no test clock reaches; it bounds statements over the row's few rows and
 // decides no verdict.
 func TestEachSearchParameterMovesTheKey(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
 	createInteractionIssue(t, handler, "MOVE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	awaitBackgroundWrites(t, served)
 	awaitSafeHorizon(t, served)
@@ -1787,7 +1856,6 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 		return cut, cut.Time().After(earlier.Time())
 	})
 	awaitTextVersionsPast(t, database, later)
-	logged := captureLog(t)
 	base := func() url.Values { return url.Values{"q": {"lighthouse"}} }
 	_, baseKey := sendSearch(t, handler, logged, "/api/v1/search", base(), false)
 	if _, again := sendSearch(t, handler, logged, "/api/v1/search", base(), false); again != baseKey {
@@ -1890,14 +1958,15 @@ func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
 // shape either, and the going line carries neither field. The search finds the issue, so a
 // statement ran and would have been noted.
 func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	const goingRoute = "/api/v1/going/requests"
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	logged, logger := serverLog()
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
 	issue := createInteractionIssue(t, handler, "GOING", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	logged := captureLog(t)
+	before := len(accessLines(t, logged))
 	found := 0
-	accesslog.HandlerFunc(goingRoute, func(w http.ResponseWriter, r *http.Request) {
-		hits, err := served.goingSearch(searchorigin.ForAnswerRun(r), "GOING", model.Actor{})(r.Context(), "lighthouse")
+	accesslog.HandlerFuncOn(goingRoute, func(w http.ResponseWriter, r *http.Request) {
+		hits, err := served.goingSearch(searchorigin.ForAnswerRun(r), "GOING", model.Actor{}, model.BrowserActor("alice"))(r.Context(), "lighthouse")
 		if err != nil {
 			t.Errorf("the answerer's search: %v", err)
 		}
@@ -1906,11 +1975,11 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 				found++
 			}
 		}
-	}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, goingRoute, nil))
+	}, nil, logger).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, goingRoute, nil))
 	if found == 0 {
 		t.Fatalf("the answerer's search did not find %s, so no statement ran", issue.Key)
 	}
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	if len(lines) != 1 {
 		t.Fatalf("the going request wrote %d request lines, want one:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
@@ -1924,14 +1993,14 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 // A read served without a cut, including either identity read, logs no cut. The 403 from
 // refuseLimitedToken and the two 400s from asOfGate also log no cut.
 func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	rig := newAsOfRig(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	rig := newAsOfRigLoggingTo(t, logger)
 	issue := createInteractionIssue(t, rig.handler, "CUTLOG", "Read at a cut", "")
 	rig.settle(t)
 	cut := rig.cut(t)
 	awaitDatabasePast(t, rig.database, cut.Time())
 	token := rig.cutCaller(t, cut)
-	logged := captureLog(t)
 
 	target := "/api/v1/issues/" + issue.Key
 	const agents = "/api/v1/agents"

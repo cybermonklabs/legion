@@ -123,9 +123,9 @@ type Settings struct {
 	// three hour keys above are in hours, because the bound is tens of minutes and the file takes
 	// it that way (config's readMinutes).
 	WorkerSilenceMinutes float64 `json:"worker_silence_minutes"`
-	// WorkerBackgroundHours is `worker_background_hours`: the age of a running activity
-	// report before the daemon notifies the architect, including when it blocks working-copy
-	// adoption. The notice does not release the hold.
+	// WorkerBackgroundHours is `worker_background_hours`: the age of a running activity report or
+	// a turn/send hold on working-copy adoption before the daemon notifies the architect.
+	// The notice does not release the hold.
 	WorkerBackgroundHours float64 `json:"worker_background_hours"`
 	// PodUpdateMaxOpenRounds and PodUpdateRoundsPerMinute are `pod_update_max_open_rounds` and
 	// `pod_update_rounds_per_minute`: how many issues may hold an open update round at once, and
@@ -154,6 +154,12 @@ type Settings struct {
 	// RolePromptFiles lists the configured built-in step role prompt paths, never their contents.
 	// It is absent while the file names none.
 	RolePromptFiles map[string]string `json:"role_prompt_files,omitempty"`
+	// Models are the models a role an owner's plan defines may name (config.Config.ListedModels):
+	// `models`, then each model a role of `roles` names that `models` lacks, in the file's order,
+	// the list the owner is told and register_plan judges a plan by, each shown as
+	// config.Config.ModelsShown shows it. It is absent while there is no such model, as
+	// `github_apps` is absent while the file configures no App.
+	Models []string `json:"models,omitempty"`
 	// WorkerStallBackstopHours is `worker_stall_backstop_hours`, how long after a role's last
 	// recorded step the daemon ends that turn itself, by role, in hours as the file names them,
 	// 0 being the backstop off for that role. It is absent while the file names no role's
@@ -353,7 +359,8 @@ type TolerationSettings struct {
 }
 
 // PodResourcesSettings is the settled reservations of the two pods the daemon builds: every issue
-// pod's, whose one container runs all six workflow roles, and the controller's pod's.
+// pod's, whose one container runs Legion's six workflow roles and each role of the deployment,
+// and the controller's pod's.
 type PodResourcesSettings struct {
 	Issue      ReservationSettings `json:"issue"`
 	Controller ReservationSettings `json:"controller"`
@@ -646,6 +653,7 @@ func SettingsOf(cfg config.Config) Settings {
 		Capabilities:                            CapabilitiesSettings{Decided: make(map[string]string, len(cfg.Capabilities.Decided))},
 		WorkerBackends:                          make(map[string]string, len(cfg.WorkerBackends)),
 		RoleConfigFiles:                         make(map[string][]string, len(cfg.RoleConfigFiles)),
+		Models:                                  cfg.ModelsShown(),
 		RepositoryRenames:                       repositoryRenamesOf(cfg.RepositoryRenames),
 		Hooks:                                   hooksSettingsOf(cfg.Hooks),
 	}

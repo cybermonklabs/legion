@@ -28,6 +28,7 @@ go_test(
     timeout = "long",  # keep
     srcs = [
         "access_test.go",
+        "check_constraints_test.go",
         "clause_answers_test.go",
         "credential_covers_test.go",
         "document_clause_test.go",
@@ -47,6 +48,9 @@ go_test(
         "store_test.go",
     ],
     embed = [":access"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/events",

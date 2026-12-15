@@ -115,9 +115,8 @@ func (a routeAnswer) refused(t *testing.T, what string, status int, code string)
 
 // sendHeld posts body to the daemon's path, as a plugin does, from a goroutine of its own and
 // answers on the channel it returns once the daemon answers, so the test acts on Dispatch while
-// the route waits at a held call (callHold). The request ends with testwait.Context rather than
-// the harness client's ten seconds, since a held call outlasts those, and a stop of the Dispatch
-// process can happen inside it.
+// the route waits at a held call (callHold). The request ends with testwait.Context, and a stop
+// of the Dispatch process can happen inside it.
 func sendHeld(t *testing.T, d *daemon, path string, body any) <-chan routeAnswer {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -1219,7 +1218,10 @@ func TestBasisGateRefusals(t *testing.T) {
 	r.requestApproval(root.PrimaryArtifactID, "The beacon names its fallback now.")
 	cases.refused("a changes request on R's last version followed by a version with an open approval request", call(), http.StatusConflict,
 		"ROOT_CHANGES_REQUESTED", fmt.Sprintf("changes request on version %d by user:smoke", rv-1), "whatever its approval shows")
-	r.approve(root.PrimaryArtifactID)
+	// The next registration must keep this approval, so let the daemon apply it before editing
+	// the document again. Otherwise registration can advance the gate past the pending event.
+	laterApproval := r.approve(root.PrimaryArtifactID)
+	r.applied(r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == laterApproval.Version }))
 	rv = r.editDocument(root.PrimaryArtifactID, insertParagraph("The old lamp is tested weekly."))
 	cases.opens("a changes request on one version followed by the person's approval of the next, with R one past it", call(), func(gate record.DesignGate) bool {
 		kept := gate.ApprovedByPerson()

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -158,7 +159,8 @@ var (
 // (graphstoretest.WriteFunctions), the one list graphstore's register of the store's write sites
 // reads too (TestEveryStoreWriteCallSiteIsListed). Among them are the node writes a projection row
 // follows (Write, QueueWrite, QueueNodes) and the append of what a write stated under its event
-// (Caused, QueueCaused), which gives a link's tuple its legacy_source_seq.
+// (Caused, QueueCaused), which records a link's legacy_source_seq independently of its cause
+// when a late index's refs.QueueStamp publishes it at that transaction's own event.
 var storeWriters = func() []string {
 	var calls []string
 	for _, name := range graphstoretest.WriteFunctions() {
@@ -549,20 +551,12 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/refs/rebuild.go#refs.OwedQueue.settleOwedStatement: delete from queue.table": {},
 	// The daemon's kept decisions and approvals, parked_decisions and readmitted_approvals, in a
 	// database of its own.
-	"packages/daemon/internal/record/store.go#record.*Postgres.MoveKeptClaims: update table":      {},
-	"packages/daemon/internal/store/kept_decisions.go#store.tellKeptDecisions: delete from table": {},
-	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table":   {},
-	// The repository rename pass (store.RewriteRenamedRepositories): it writes a renamed repository's
-	// name or URL into the issues, projects, check, delivery, pull request head, branch commit,
-	// architecture source, CI reconcile and CI-results read tables, and deletes the rows the new
-	// name would collide with in them, none of which is projected.
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.nameWrite: update table":         {},
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.urlWrite: update table":          {},
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisionsOn: delete from table": {},
+	"packages/daemon/internal/record/store.go#record.*Postgres.MoveKeptClaims: update table":    {},
+	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table": {},
 	// The advance of a boot fill's cursor and done flag (CursorFill.batch) over its own progress
-	// row: priority_members_fill, priority_members_fields_fill or issue_resolved_fill, none of them
-	// projected, for the fills cursorFillTables declares alone (requireEveryCursorFillDeclared,
-	// which requireEveryWriteIsOnTheStorePath calls).
+	// row: priority_members_fill, priority_members_fields_fill, priority_members_order_fill or
+	// issue_resolved_fill, none of them projected, for the fills cursorFillTables declares alone
+	// (requireEveryCursorFillDeclared, which requireEveryWriteIsOnTheStorePath calls).
 	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
@@ -575,6 +569,11 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.RunIdentityChecks: update table":                   {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: update table":      {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: insert into table": {},
+	// A consumer-name family's selection records and sentinel (consumernames/pgstore's put, the
+	// store of Dispatch's and the daemons' families): intake_consumers
+	// (consumernames.IntakeConsumersTable), which is not projected.
+	"packages/envoy/consumernames/pgstore/pgstore.go#pgstore.*Store.put: insert into table": {},
+	"packages/envoy/consumernames/pgstore/pgstore.go#pgstore.*Store.put: update table":      {},
 	// The writer hold's tables in cipher's own database (natshold.Store, created by
 	// internal/cipher/store/migrations/0044_nats_hold.up.sql), each named by its schema at runtime
 	// (Store.table): nats_hold and its log, the hold records and their deletes, and the cutover
@@ -1065,7 +1064,7 @@ func newProjectionRun(t *testing.T) *projectionRun {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// The run's pool reports every statement to connectionWatch, so a watched write's statements
 	// are read on the connection each of them ran on, the ones a helper ran outside the
 	// transaction it was handed among them.
@@ -1125,9 +1124,11 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 	// prolang is the oid of a pg_language row, so the language is named through pg_language.
 	// An internal function's body is the name of a C entry point, not statements, so it is left
 	// out. 'internal'::regtype::oid is the oid of the type named internal (2281), which no
-	// language has, so comparing prolang with it left nothing out.
+	// language has, so comparing prolang with it left nothing out. A function whose body is
+	// stored parsed (begin atomic, or return) has an empty prosrc, and its statements are what
+	// pg_get_function_sqlbody prints, so each scan reads both.
 	functions, read := catalogueProjectionWrites(t, ctx, run, `
-		select p.proname, p.prosrc
+		select p.proname, p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
 		from pg_proc p
 		join pg_namespace n on n.oid = p.pronamespace
 		where n.nspname = current_schema()
@@ -1146,7 +1147,7 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 		select c.relname || '.' || t.tgname
 				|| case when t.tgdeferrable then ' (deferrable constraint trigger)' else '' end
 				|| ' -> ' || p.proname,
-			p.prosrc
+			p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
 		from pg_trigger t
 		join pg_class c on c.oid = t.tgrelid
 		join pg_namespace n on n.oid = c.relnamespace
@@ -1759,7 +1760,7 @@ func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *
 		t.Logf("%s: %d rows, each with its node and the facts its own transaction stated", table, written)
 	}
 	for _, comment := range run.comments {
-		node, found, err := graphstore.ReadNode(ctx, run.database.Pool, graphstore.KindComment, comment)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, run.database.Pool, graphstore.KindComment, comment)
 		if err != nil || !found {
 			t.Fatalf("read the node of comment %s: found %v, %v", comment, found, err)
 		}
@@ -2066,7 +2067,7 @@ func projectionCensus(ctx context.Context, database *store.Store) (int, error) {
 
 // --- small readers ------------------------------------------------------------------------
 
-func readStrings(ctx context.Context, q graphstore.Queryer, sql string, args ...any) ([]string, error) {
+func readStrings(ctx context.Context, q store.Queryer, sql string, args ...any) ([]string, error) {
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err

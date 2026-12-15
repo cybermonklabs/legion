@@ -630,17 +630,21 @@ func keptMarks(t testing.TB, client *bus.Client, role, mark string) (int, int) {
 	return marked, len(messages)
 }
 
-// holdRouteBounds puts d's /v1 routes on a clocktest.Held fake that nothing moves
-// (listenerDeps.clock), and the session delivery's consumer calls with them
-// (sessionDelivery.clock), as knownSessionRig.stillClock does, so no budget or read bound those
-// routes arm on it ends by itself: a row's request is answered by the bus and the code under test,
-// never by a bound a loaded machine outlasted. None of the routes waits on that clock for anything
-// but a bound - no pause, retry or liveness reads it - and Held reads the wall clock, so the
-// moments the routes stamp from it (a warning's minute) are the machine's, as on the real clock. A
-// row that asserts one of the bounds puts a fake of its own there and moves it. It is called
-// before the rig's first request, and returns d.
+// holdRouteBounds puts every bound d's /v1 routes arm (listenerDeps.clock), and the session
+// delivery's consumer calls' (sessionDelivery.clock), on a fake that nothing moves, as
+// knownSessionRig.stillClock does, so none of them ends by itself: a row's request is answered by
+// the bus and the code under test, never by a bound a loaded machine outlasted. That holds for a
+// bound armed at a moment counted from the request's arrival as well as for one armed for a span:
+// the registration's confirm and settle are armed again at its budget's end (withoutCancel), and
+// on a fake whose moment is the wall clock (clocktest.Held) such a deadline ends at once once the
+// machine has passed it. The fake's moment stays still and Now reads the wall clock
+// (clocktest.WithNow), so the moments the routes stamp (a warning's minute) and the moments they
+// count a deadline from are the machine's, as on the real clock. None of the routes waits on that
+// clock for anything but a bound - no pause, retry or liveness reads it. A row that asserts one of
+// the bounds puts a fake of its own there and moves it. It is called before the rig's first
+// request, and returns d.
 func holdRouteBounds(d *listenerDeps) *listenerDeps {
-	held := clocktest.Held()
+	held := clocktest.WithNow(clocktest.New(time.Unix(0, 0)), time.Now)
 	d.clock = held
 	if d.consumers != nil {
 		d.consumers.clock = held
@@ -670,13 +674,15 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 // handover's resolution, a keep and a forward are answered by the bus and the code under test,
 // however long a loaded machine takes over them, and never by one of those bounds that machine
 // outlasted: each product timer a row depends on reads the row's clock. Other bounds read no clock
-// of the configuration. A kept-lane walk's and lane read's window (roleKeepDrainWindow) runs on the
-// machine's clock, as its claim's hold does (its doc says why). The session relays' own bounds - a
-// frame's receipt wait (relayReceiptWait), the budget of each consumer call
-// (sessionConsumerCallTimeout) and of each gap-mark write (repositoryGapWriteTimeout) - read the
-// relays' clock (sessionRelays.clock), which the crash, copies, deliverer and lost-lane rigs and
-// the relay bench set to a newRelayBounds. A delivery configuration takes newHeldBounds, so every
-// moment its work stamps or judges from Now is the machine's.
+// of the configuration. A kept-lane walk's and lane-head read's window (roleKeepDrainWindow) runs
+// on the machine's clock, as its claim's hold does (its doc says why). The one use of that window
+// on the configuration's clock is lane discovery (keptRoleLanes), which claims nothing. The
+// session relays' own bounds - a frame's receipt wait (relayReceiptWait), the budget of each
+// consumer call (sessionConsumerCallTimeout) and of each gap-mark write
+// (repositoryGapWriteTimeout) - read the relays' clock (sessionRelays.clock), which the crash,
+// copies, deliverer and lost-lane rigs and the relay bench set to a newRelayBounds. A delivery
+// configuration takes newHeldBounds, so every moment its work stamps or judges from Now is the
+// machine's.
 //
 // Its pauses (Sleep) and its timers (After, NewTimer, AfterFunc) are clock.Real's. A pause of
 // the configuration's work delays a row and never decides it: a publish's wait while the stream

@@ -6,8 +6,8 @@
 # manifest is the one place a row's version, its pinned digest and both of its addresses are
 # written.
 #
-# IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so ci.yaml's lint job runs it beside
-# `.github/scripts/check-ci-images.sh tree`, and lint runs on every non-draft run.
+# IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so ci.yaml's lint-fast job runs it beside
+# `.github/scripts/check-ci-images.sh tree` on pull requests and merge groups.
 # It has no mode that reads the package.
 # .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job,
 # and it is the only judge of a copy's state.
@@ -93,8 +93,8 @@
 #      stage installs the two release binaries those ARGs name, as .github/actions/setup-bazel
 #      installs these rows on a runner, so the row and the image install one tool and check one
 #      binary.
-#      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre and bazel-diff rows are their
-#      own pins.
+#      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazel-diff and nats-server
+#      rows are their own pins.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on

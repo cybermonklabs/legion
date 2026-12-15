@@ -552,7 +552,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 		withheld++
 	}
 	logTo(logger).Warn("dispatch: settlement withholds restored answers from their blocks", "room", artifactID,
-		"withheld", withheld, "answers", len(r.inStep), "reason", err)
+		"withheld", withheld, "answers", len(r.inStep), "reason", LoggedError(err))
 	r.repairs = withoutIndexes(r.repairs, droppedRepairs)
 	r.events = withoutIndexes(r.events, droppedEvents)
 	r.inStep = nil
@@ -724,6 +724,14 @@ func settlementRetraction(resolution model.AskResolution) bool {
 // issue's reopen opens the ask again (api.prepareRestoration).
 func closeWithdrawn(ask model.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionWithdrawn
+}
+
+// deleteWithdrawn reports whether ask is resolved as the delete of its document withdrew it
+// (model.AskResolutionDocumentDeleted). That resolution is no decision on the ask's question
+// either: the document's restore opens the ask again (api.restoreDocumentAsks), so the ask is no
+// source of a copy (readCopiedAskSources).
+func deleteWithdrawn(ask model.Ask) bool {
+	return ask.State == "resolved" && ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionDocumentDeleted
 }
 
 // reconcileAskBlocks makes the asks rows and the ask blocks of tree, the document settlement read,
@@ -1050,7 +1058,7 @@ func (s *Service) reconcileAskBlocks(
 			switch {
 			case err != nil:
 				s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
-					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", err)
+					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", LoggedError(err))
 			case changed:
 				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(ask)))
 				reworded = true
@@ -1148,7 +1156,7 @@ func (s *Service) reconcileAskBlocks(
 	// lock, before this settlement's repairs append its update and lock its own pending row: the
 	// copy lock and every other document's pending row come before this document's own pending row
 	// and before any event.
-	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, documentAsks{
+	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, nil, documentAsks{
 		artifactID: artifactID, owner: owner, asks: slices.Concat(reconciled.retracted, restoredDecided),
 	})
 	if err != nil {
@@ -1455,6 +1463,8 @@ func parseAskBlock(node *pmdoc.Node) (askBlock, error) {
 // Every other refusal of the parse is given here, so a block read this way and one read strictly
 // differ in their question alone. The ask-edit route reads a block leniently to repair it, since
 // an ask edit carrying a question writes one into the block (SetAskBlockText).
+// Text copied into the ask's row uses line feeds, including a CR decoded from a character
+// reference in the document: this extraction stores plain text without passing through Render.
 func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 	blockID := node.ID()
 	view := pmdoc.AskOf(node)
@@ -1471,7 +1481,7 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 	for _, child := range content {
 		switch child.Type {
 		case "paragraph":
-			questionParts = append(questionParts, strings.TrimSpace(pmdoc.TextContent(child)))
+			questionParts = append(questionParts, strings.TrimSpace(pmdoc.LineFeeds(pmdoc.TextContent(child))))
 		case "bullet_list":
 			for _, item := range child.Children {
 				if len(item.Children) == 0 {

@@ -3,7 +3,7 @@
 # pi_legion_build job), which is also that job's build: the manifest pointed at the one bundle,
 # then scripts/pi-plugin-prepack.sh, which bundles legion.ts, writes dist/THIRD_PARTY_NOTICES
 # (failing the pack on a bundled package whose license cannot be determined) and stages this
-# plugin's six skills. The listing shows the tarball ships those, its agents/, and nothing of the
+# plugin's role-catalog skills. The listing shows the tarball ships those, its agents/, and nothing of the
 # Envoy plugin's: no envoy.js, none of its skills. The manifest declares this tree's daemon API
 # contract as `legion.daemonApiVersion` (scripts/daemon-contract.sh), as every pack writes it: the
 # committed manifest names none, and the daemon built from this tree requires it.
@@ -32,10 +32,10 @@ tar -xzOf "${tarballs[0]}" package/package.json |
   jq -e --argjson contract "$contract" '.legion.daemonApiVersion == $contract' > /dev/null ||
   { echo "::error::the pi-legion tarball's package.json does not declare legion.daemonApiVersion $contract" >&2; exit 1; }
 tar tzf "${tarballs[0]}" > "$scratch/listing"
-for shipped in package/dist/legion.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/legion-worker/SKILL.md package/agents/deep-worker.md; do
+for shipped in package/dist/legion.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/legion-pr-state/SKILL.md package/dist/skills/legion-stalled-work/SKILL.md package/dist/skills/legion-retro/SKILL.md package/agents/deep-worker.md; do
   grep -qxF "$shipped" "$scratch/listing" || { echo "::error::the pi-legion tarball does not ship $shipped" >&2; exit 1; }
 done
-for envoy in package/dist/envoy.js package/dist/skills/dispatch/; do
+for envoy in package/dist/envoy.js package/dist/skills/dispatch-first/ package/dist/skills/using-dispatch/ package/dist/skills/asking-well/; do
   if grep -qF "$envoy" "$scratch/listing"; then
     echo "::error::the pi-legion tarball ships $envoy, which is the Envoy plugin's" >&2
     exit 1

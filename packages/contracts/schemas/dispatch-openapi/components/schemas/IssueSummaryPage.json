@@ -12,6 +12,9 @@
     "limit": {
       "type": "integer"
     },
+    "next_after": {
+      "type": "string"
+    },
     "offset": {
       "type": "integer"
     },

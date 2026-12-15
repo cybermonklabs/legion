@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -380,6 +381,8 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 		}
 		return record.EventMark{Seq: seq, At: created}
 	}
+	// The captured issue events carry external_links: [], so each names the links, and they are
+	// none (DispatchIssue.LinksKnown).
 	cases := []struct {
 		name    string
 		subject string
@@ -390,19 +393,22 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "Dispatch issue created",
 			subject: "notifications.dispatch.issue.CAPTURE-4.issue.created",
 			file:    "dispatch/issue-created.json",
-			want:    DispatchIssue{Key: "CAPTURE-4", Seq: 1, Type: "issue.created", Status: "triage", Title: "Captured approval issue", Rank: "UUUU", Labels: []string{}, PersonActor: "smoke"},
+			want: DispatchIssue{Key: "CAPTURE-4", Seq: 1, Type: "issue.created", Status: "triage", Title: "Captured approval issue", Rank: "UUUU", Labels: []string{},
+				PersonActor: "smoke", LinksKnown: true},
 		},
 		{
 			name:    "Dispatch issue updated",
 			subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
 			file:    "dispatch/issue-updated.json",
-			want:    DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepo: "sjawhar/legion", Labels: []string{}, PersonActor: "smoke"},
+			want: DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepo: "sjawhar/legion",
+				Labels: []string{}, PersonActor: "smoke", LinksKnown: true},
 		},
 		{
 			name:    "Dispatch issue closed",
 			subject: "notifications.dispatch.issue.CAPTURE-4.issue.closed",
 			file:    "dispatch/issue-closed.json",
-			want:    DispatchIssue{Key: "CAPTURE-4", Seq: 6, Type: "issue.closed", Status: "done", Title: "Captured approval issue", Rank: "UUUU", ResolvedRepo: "sjawhar/legion", Labels: []string{}, PersonActor: "smoke"},
+			want: DispatchIssue{Key: "CAPTURE-4", Seq: 6, Type: "issue.closed", Status: "done", Title: "Captured approval issue", Rank: "UUUU", ResolvedRepo: "sjawhar/legion",
+				Labels: []string{}, PersonActor: "smoke", LinksKnown: true, StatusChanged: true},
 		},
 		{
 			name:    "Dispatch artifact version",
@@ -504,7 +510,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			file:    "dispatch/issue-updated-resolved-only.json",
 			want: DispatchIssue{Key: "CAPTURE-12", Seq: 3, Type: "issue.updated", Status: "todo", Title: "Captured child issue", Parent: "CAPTURE-7", Rank: "f",
 				Resolved: record.Resolved{Priority: record.P0, From: "OTHER-5", Known: true}, ResolvedOnly: true, Labels: []string{}, ResolvedRepo: "sjawhar/legion",
-				Blockers: []string{}, ClaimKnown: true, PersonActor: "alice"},
+				Blockers: []string{}, ClaimKnown: true, PersonActor: "alice", LinksKnown: true},
 		},
 		{
 			name:    "pull request opened",
@@ -569,7 +575,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read captured envelope: %v", err)
 			}
-			got, err := decodeMessage(tc.subject, "CAPTURE", capturedRepositories, data, nil)
+			got, err := decodeMessage(tc.subject, "CAPTURE", capturedRepositories, nil, data, nil)
 			if err != nil {
 				t.Fatalf("decode captured envelope: %v", err)
 			}
@@ -583,7 +589,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 func TestCapturedIssueUpdatedEnvelopeDecodes(t *testing.T) {
 	t.Parallel()
 	data := capturedIssueUpdatedEnvelope(t)
-	if _, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, data, nil); err != nil {
+	if _, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil, data, nil); err != nil {
 		t.Fatalf("decode captured issue.updated envelope: %v", err)
 	}
 }
@@ -605,11 +611,11 @@ func TestIssueEventIgnoresFieldsTheDaemonDoesNotConsume(t *testing.T) {
 		t.Fatal("captured issue.created fixture has no empty labels field to widen beside")
 	}
 	subject := "notifications.dispatch.issue.CAPTURE-4.issue.created"
-	want, err := decodeMessage(subject, "CAPTURE", capturedRepositories, []byte(original), nil)
+	want, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, []byte(original), nil)
 	if err != nil {
 		t.Fatalf("decode captured issue.created: %v", err)
 	}
-	got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, []byte(widened), nil)
+	got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, []byte(widened), nil)
 	if err != nil {
 		t.Fatalf("decode issue.created with a priority and a field the fixture lacks: %v", err)
 	}
@@ -646,7 +652,7 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 		name, data string
 		before     string
 	}{{"neither", older, ""}, {"before alone", noSender, "head-before"}} {
-		got, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, []byte(tc.data), nil)
+		got, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, nil, []byte(tc.data), nil)
 		if err != nil {
 			t.Fatalf("%s: decode: %v", tc.name, err)
 		}
@@ -663,7 +669,7 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 	if unsent == string(push) {
 		t.Fatal("captured push fixture carries no sender to take out")
 	}
-	got, err := decodeMessage("notifications.github.sjawhar.legion.push", "CAPTURE", capturedRepositories, []byte(unsent), nil)
+	got, err := decodeMessage("notifications.github.sjawhar.legion.push", "CAPTURE", capturedRepositories, nil, []byte(unsent), nil)
 	if err != nil {
 		t.Fatalf("decode a push without sender: %v", err)
 	}
@@ -715,7 +721,7 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 		{name: "on a branch that is no issue's", branch: "feature/faster-builds", head: "head-captured"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, envelope(tc.branch, tc.head), nil)
+			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelope(tc.branch, tc.head), nil)
 			if err != nil {
 				t.Fatalf("decode the dequeued event: %v", err)
 			}
@@ -742,13 +748,13 @@ func TestAPullRequestEventFromATasksBranchIsAFactOfItsIssue(t *testing.T) {
 		if !bytes.Contains(captured, issueBranch) {
 			t.Fatalf("%s names no head_ref legion/LEGION-208 to replace", file)
 		}
-		onIssue, err := decodeMessage(subject, "CAPTURE", capturedRepositories, captured, nil)
+		onIssue, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, captured, nil)
 		if err != nil || onIssue.Fact == nil {
 			t.Fatalf("%s on the issue's own branch decoded %#v, %v; want its fact, the row's own premise", file, onIssue.Fact, err)
 		}
 		for _, branch := range []string{"legion/LEGION-208.b", "legion/LEGION-208.b.2"} {
 			onTask := bytes.ReplaceAll(captured, issueBranch, []byte(`\"head_ref\":\"`+branch+`\"`))
-			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, onTask, nil)
+			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, onTask, nil)
 			if err != nil {
 				t.Fatalf("decode %s from %s: %v", file, branch, err)
 			}
@@ -770,7 +776,7 @@ func TestADispatchIssueEventCarriesTheKeysItIsBlockedBy(t *testing.T) {
 	if blocked == original {
 		t.Fatal("captured issue.updated fixture has no empty labels field to widen")
 	}
-	got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, []byte(blocked), nil)
+	got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, []byte(blocked), nil)
 	if err != nil {
 		t.Fatalf("decode issue.updated with blocked_by: %v", err)
 	}
@@ -778,7 +784,7 @@ func TestADispatchIssueEventCarriesTheKeysItIsBlockedBy(t *testing.T) {
 	if blockers := got.Fact.(DispatchIssue).Blockers; !reflect.DeepEqual(blockers, want) {
 		t.Fatalf("blockers = %#v, want %#v in Dispatch's own order", blockers, want)
 	}
-	got, err = decodeMessage(subject, "CAPTURE", capturedRepositories, []byte(original), nil)
+	got, err = decodeMessage(subject, "CAPTURE", capturedRepositories, nil, []byte(original), nil)
 	if err != nil {
 		t.Fatalf("decode captured issue.updated: %v", err)
 	}
@@ -794,7 +800,7 @@ func TestADispatchIssueEventCarriesTheKeysItIsBlockedBy(t *testing.T) {
 func TestADispatchIssueEventResolvesHandedOverFromItsLabels(t *testing.T) {
 	t.Parallel()
 	data := strings.Replace(string(capturedIssueUpdatedEnvelope(t)), `\"labels\":[]`, `\"labels\":[\"frontend\",\"Legion\"]`, 1)
-	got, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, []byte(data), nil)
+	got, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil, []byte(data), nil)
 	if err != nil {
 		t.Fatalf("decode labeled issue.updated envelope: %v", err)
 	}
@@ -816,16 +822,17 @@ func TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing(t
 	if older == original {
 		t.Fatal("captured issue.updated fixture carries no resolved_repo to remove")
 	}
-	decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, []byte(older), nil)
+	decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil, []byte(older), nil)
 	if err != nil {
 		t.Fatalf("decode of an event without resolved_repo = %v, want it decoded", err)
 	}
-	want := DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepoMissing: true, Labels: []string{}, PersonActor: "smoke"}
+	want := DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepoMissing: true, Labels: []string{},
+		PersonActor: "smoke", LinksKnown: true}
 	if !reflect.DeepEqual(decoded.Fact, want) {
 		t.Fatalf("fact = %#v, want %#v", decoded.Fact, want)
 	}
 	none := strings.Replace(original, `\"resolved_repo\":\"sjawhar/legion\"`, `\"resolved_repo\":null`, 1)
-	decoded, err = decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, []byte(none), nil)
+	decoded, err = decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil, []byte(none), nil)
 	if err != nil || decoded.Fact.(DispatchIssue).ResolvedRepoMissing || decoded.Fact.(DispatchIssue).ResolvedRepo != "" {
 		t.Fatalf("decode of an event resolving to none = %#v, %v; want an empty repository, not missing", decoded.Fact, err)
 	}
@@ -837,7 +844,7 @@ func TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing(t
 func TestAGitHubEventOfAHeardRepositoryInAnotherCaseIsDecoded(t *testing.T) {
 	t.Parallel()
 	heard := []ghrepo.Repository{ghrepo.MustParse("SJawhar/Legion")}
-	decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", heard, capturedGitHubEnvelope(t, "pr-opened.json"), nil)
+	decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", heard, nil, capturedGitHubEnvelope(t, "pr-opened.json"), nil)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -944,7 +951,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	if err := consumers.SetRepositories(context.Background(), capturedRepositories); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
-	if decoded, err := decodeMessage("notifications.github.acme.widgets.pr.42", spec.Project, consumers.repositories(), []byte(opened), nil); err != nil || decoded.Fact != nil {
+	if decoded, err := decodeMessage("notifications.github.acme.widgets.pr.42", spec.Project, consumers.repositories(), nil, []byte(opened), nil); err != nil || decoded.Fact != nil {
 		t.Fatalf("decode of an unlisted repository's event = %#v, %v; want no fact", decoded.Fact, err)
 	}
 	// A daemon serving no repository hears none: the consumer filters on a subject no repository's
@@ -955,7 +962,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	if got := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects; !slices.Equal(got, []string{"notifications.github.-.-"}) {
 		t.Fatalf("GitHub consumer filters hearing none = %v, want the one no repository publishes on", got)
 	}
-	if decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", spec.Project, consumers.repositories(), capturedGitHubEnvelope(t, "pr-opened.json"), nil); err != nil || decoded.Fact != nil {
+	if decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", spec.Project, consumers.repositories(), nil, capturedGitHubEnvelope(t, "pr-opened.json"), nil); err != nil || decoded.Fact != nil {
 		t.Fatalf("decode while hearing none = %#v, %v; want no fact", decoded.Fact, err)
 	}
 }
@@ -1082,7 +1089,7 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				decoded, err := decodeMessage(golden.Topic, "GOLDEN", []ghrepo.Repository{repository}, envelope, nil)
+				decoded, err := decodeMessage(golden.Topic, "GOLDEN", []ghrepo.Repository{repository}, nil, envelope, nil)
 				if err != nil {
 					t.Fatalf("decode %s: %v", golden.Topic, err)
 				}
@@ -1181,7 +1188,7 @@ func TestAWorkflowRunEnvelopeIsNoFact(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		decoded, err := decodeMessage(subject, "GOLDEN", capturedRepositories, envelope, nil)
+		decoded, err := decodeMessage(subject, "GOLDEN", capturedRepositories, nil, envelope, nil)
 		if err != nil {
 			t.Fatalf("decode %s: %v, want no poison", subject, err)
 		}
@@ -1198,7 +1205,7 @@ func TestDecodeChecksForADottedRepository(t *testing.T) {
 	data := capturedGitHubEnvelope(t, "checks.json")
 	data = bytes.ReplaceAll(data, []byte("sjawhar/legion"), []byte("sjawhar/legion.x"))
 	data = bytes.ReplaceAll(data, []byte("sjawhar.legion."), []byte("sjawhar.legion_x."))
-	decoded, err := decodeMessage("notifications.github.sjawhar.legion_x.pr.42.checks", "CAPTURE", []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion.x")}, data, nil)
+	decoded, err := decodeMessage("notifications.github.sjawhar.legion_x.pr.42.checks", "CAPTURE", []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion.x")}, nil, data, nil)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -1213,7 +1220,7 @@ func TestDecodeChecksIgnoresAMalformedSettledAt(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.pr.42.checks"
 	captured := capturedGitHubEnvelope(t, "checks.json")
-	want, err := decodeMessage(subject, "CAPTURE", capturedRepositories, captured, nil)
+	want, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, captured, nil)
 	if err != nil || want.Fact == nil {
 		t.Fatalf("decode the captured settlement: fact %#v, err %v", want.Fact, err)
 	}
@@ -1222,7 +1229,7 @@ func TestDecodeChecksIgnoresAMalformedSettledAt(t *testing.T) {
 		if bytes.Equal(data, captured) {
 			t.Fatal("the captured settlement carries no settled_at to replace")
 		}
-		got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, data, nil)
+		got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, data, nil)
 		if err != nil {
 			t.Fatalf("settled_at %s: decode: %v", settledAt, err)
 		}
@@ -1246,7 +1253,7 @@ func TestAJobEnvelopeIsNoFact(t *testing.T) {
 	if filter := githubFilters(capturedRepositories)[0]; !strings.HasPrefix(subject, strings.TrimSuffix(filter, ">")) {
 		t.Fatalf("the repository's filter %s does not take the job subject %s, so this proves nothing", filter, subject)
 	}
-	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, envelopeJSON(t, "job-1", "github", payload), nil)
+	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelopeJSON(t, "job-1", "github", payload), nil)
 	if err != nil {
 		t.Fatalf("decode a job envelope: %v", err)
 	}
@@ -1262,7 +1269,7 @@ func TestAJobEnvelopeIsNoFact(t *testing.T) {
 func TestADispatchServerStartedMessageIsNoFact(t *testing.T) {
 	t.Parallel()
 	const build = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c"
-	decoded, err := decodeMessage("notifications.dispatch.server.started", "CAPTURE", capturedRepositories,
+	decoded, err := decodeMessage("notifications.dispatch.server.started", "CAPTURE", capturedRepositories, nil,
 		envelopeJSON(t, "dispatch-server-started-1", "dispatch", `{"commit":"`+build+`","started_at":"2026-10-19T06:00:00Z"}`), nil)
 	if decoded.Fact != nil {
 		t.Fatalf("fact = %#v, want none", decoded.Fact)
@@ -1285,7 +1292,7 @@ func deployedEvent(issue, payload string) string {
 func TestADispatchIssueDeployedEventIsNoFact(t *testing.T) {
 	t.Parallel()
 	const payload = `{"repo":"sjawhar/legion","number":1300,"run_id":38230245571,"completed_at":"2026-10-19T06:12:00Z"}`
-	decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-4.issue.deployed", "CAPTURE", capturedRepositories,
+	decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-4.issue.deployed", "CAPTURE", capturedRepositories, nil,
 		envelopeJSON(t, "dispatch-31", "dispatch", deployedEvent("CAPTURE-4", payload)), nil)
 	if err != nil {
 		t.Fatalf("decode issue.deployed: %v, want no poison", err)
@@ -1515,7 +1522,7 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 				}
 				data = replaced
 			}
-			decoded, err := decodeMessage("notifications.github.sjawhar.legion.push.branch.x", "CAPTURE", capturedRepositories, data, nil)
+			decoded, err := decodeMessage("notifications.github.sjawhar.legion.push.branch.x", "CAPTURE", capturedRepositories, nil, data, nil)
 			if err != nil {
 				t.Fatalf("decode: %v", err)
 			}
@@ -1731,12 +1738,75 @@ var capturedRepositories = []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"
 
 func consumerSpec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{
-		Project:      "CAPTURE",
-		Repositories: capturedRepositories,
-		AckWait:      200 * time.Millisecond,
-		NakDelay:     25 * time.Millisecond,
-		Logger:       slog.New(slog.NewTextHandler(logs, nil)),
+		Project:                  "CAPTURE",
+		Repositories:             capturedRepositories,
+		AckWait:                  200 * time.Millisecond,
+		NakDelay:                 25 * time.Millisecond,
+		Logger:                   slog.New(slog.NewTextHandler(logs, nil)),
+		ReadDispatchEvent:        readCapturedEvent,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the captured consumers"),
 	}
+}
+
+// capturedEvents is the event feed of the fake Dispatch consumerSpec reads Dispatch facts back
+// from (ConsumerSpec.ReadDispatchEvent): the event each captured envelope of testdata/dispatch
+// carries, as Dispatch's feed stores it, by its issue key and id, for each envelope whose event_id
+// names it (dispatch-<id>, the form Dispatch's publisher writes). A row that publishes one of those
+// envelopes sees its event read back and applied; any other Dispatch event is one this Dispatch
+// does not store, and is dropped.
+var capturedEvents = sync.OnceValues(func() (map[feedRead]json.RawMessage, error) {
+	files, err := filepath.Glob(filepath.Join("testdata", "dispatch", "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	events := map[feedRead]json.RawMessage{}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		var envelope struct {
+			EventID string `json:"event_id"`
+			Payload string `json:"payload"`
+		}
+		var event struct {
+			ID       int64  `json:"id"`
+			IssueKey string `json:"issue_key"`
+		}
+		if json.Unmarshal(data, &envelope) != nil || json.Unmarshal([]byte(envelope.Payload), &event) != nil ||
+			envelope.EventID != fmt.Sprintf("dispatch-%d", event.ID) {
+			continue
+		}
+		events[feedRead{event.IssueKey, event.ID}] = json.RawMessage(envelope.Payload)
+	}
+	return events, nil
+})
+
+// readCapturedEvent is consumerSpec's reader of Dispatch's events: the captured event of key's id
+// (capturedEvents) and true, false where none is captured.
+func readCapturedEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	events, err := capturedEvents()
+	if err != nil {
+		return nil, false, fmt.Errorf("read the captured Dispatch events: %w", err)
+	}
+	event, ok := events[feedRead{key, id}]
+	return bytes.Clone(event), ok, nil
+}
+
+// capturedFeed is a fake Dispatch's feed (dispatchFeed) that stores every captured event
+// (capturedEvents), as consumerSpec's reader serves them, for a row that stores events of its own
+// beside them.
+func capturedFeed(t *testing.T) *dispatchFeed {
+	t.Helper()
+	events, err := capturedEvents()
+	if err != nil {
+		t.Fatalf("read the captured Dispatch events: %v", err)
+	}
+	feed := newDispatchFeed()
+	for read, event := range events {
+		feed.store(read.key, read.id, event)
+	}
+	return feed
 }
 
 func startConsume(t *testing.T, js jetstream.JetStream, spec ConsumerSpec, pool *pgxpool.Pool, handlers ...Handler) func() {
@@ -1754,7 +1824,7 @@ func runConsumers(t *testing.T, consumers *Consumers, handlers ...Handler) func(
 	done := make(chan error, 1)
 	go func() { done <- consumers.Run(ctx, handlers...) }()
 	var once sync.Once
-	return func() {
+	stop := func() {
 		once.Do(func() {
 			cancel()
 			if err := <-done; err != nil {
@@ -1762,6 +1832,8 @@ func runConsumers(t *testing.T, consumers *Consumers, handlers ...Handler) func(
 			}
 		})
 	}
+	t.Cleanup(stop)
+	return stop
 }
 
 func testJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
@@ -2117,7 +2189,7 @@ func TestDecodeReopenedPullRequestAsOpened(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, reopened, nil)
+	got, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, nil, reopened, nil)
 	if err != nil {
 		t.Fatalf("decode reopened: %v", err)
 	}
@@ -2151,14 +2223,14 @@ func TestDecodeDispatchIssueNamesASessionActor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, byAgent, nil)
+	got, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil, byAgent, nil)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if issue, ok := got.Fact.(DispatchIssue); !ok || issue.ActorSession != "ses-impl" {
 		t.Fatalf("fact = %#v, want the session actor ses-impl", got.Fact)
 	}
-	human, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, data, nil)
+	human, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil, data, nil)
 	if err != nil {
 		t.Fatalf("decode the captured event: %v", err)
 	}
@@ -2170,7 +2242,7 @@ func TestDecodeDispatchIssueNamesASessionActor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	daemon, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, byDaemon, nil)
+	daemon, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil, byDaemon, nil)
 	if err != nil {
 		t.Fatalf("decode the daemon's own write: %v", err)
 	}
@@ -2182,7 +2254,7 @@ func TestDecodeDispatchIssueNamesASessionActor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherDaemon, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, byOtherDaemon, nil)
+	otherDaemon, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil, byOtherDaemon, nil)
 	if err != nil {
 		t.Fatalf("decode the write of another project's daemon: %v", err)
 	}
@@ -2197,7 +2269,7 @@ func TestDecodeDispatchIssueNamesASessionActor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	elsewhere, err := decodeMessage("notifications.dispatch.issue.OTHER-3.issue.updated", "CAPTURE", capturedRepositories, ofOther, nil)
+	elsewhere, err := decodeMessage("notifications.dispatch.issue.OTHER-3.issue.updated", "CAPTURE", capturedRepositories, nil, ofOther, nil)
 	if err != nil {
 		t.Fatalf("decode the daemon's write on another project's issue: %v", err)
 	}
@@ -2235,7 +2307,7 @@ func TestDecodingCarriesTheReviewOrder(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode %s: %v", name, err)
 		}
-		return decodeMessage(subject, "CAPTURE", capturedRepositories, data, nil)
+		return decodeMessage(subject, "CAPTURE", capturedRepositories, nil, data, nil)
 	}
 	reviewSubject := "notifications.github.sjawhar.legion.pr.42.review"
 
@@ -2290,10 +2362,11 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 	review := PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: "a-writer", CommitID: "head"}
 	var asked []string
 	answering := func(canWrite bool, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReviewPermission: func(_ context.Context, review PullRequestReview) (bool, error) {
-			asked = append(asked, fmt.Sprintf("%s#%d %s", review.Repo, review.Number, review.Author))
-			return canWrite, err
-		}}
+		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review permission's spec"),
+			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review permission's spec"), ReviewPermission: func(_ context.Context, review PullRequestReview) (bool, error) {
+				asked = append(asked, fmt.Sprintf("%s#%d %s", review.Repo, review.Number, review.Author))
+				return canWrite, err
+			}}
 	}
 	withAuthor := func(review PullRequestReview, author string) PullRequestReview {
 		review.Author = author
@@ -2317,7 +2390,8 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 		{name: "a comment, which decides nothing whoever writes it", fact: withState(review, "commented"), spec: answering(true, nil),
 			wantAsks: nil},
 		{name: "an approval with no author", fact: withAuthor(review, ""), spec: answering(true, nil), wantAsks: nil},
-		{name: "a daemon with no reader", fact: review, spec: ConsumerSpec{}, wantAsks: nil},
+		{name: "a daemon with no reader", fact: review, spec: ConsumerSpec{ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review permission's spec"),
+			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review permission's spec")}, wantAsks: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			asked = nil
@@ -2355,10 +2429,11 @@ func TestResolveReviewBodyRestoresATruncatedReviewsBody(t *testing.T) {
 		Body: "a capped body", BodyTruncated: true}
 	var asked []PullRequestReview
 	answering := func(body string, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReviewBody: func(_ context.Context, review PullRequestReview) (string, error) {
-			asked = append(asked, review)
-			return body, err
-		}}
+		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec"),
+			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review body's spec"), ReviewBody: func(_ context.Context, review PullRequestReview) (string, error) {
+				asked = append(asked, review)
+				return body, err
+			}}
 	}
 	t.Run("a truncated review is replaced with the answer and BodyTruncated is cleared", func(t *testing.T) {
 		asked = nil
@@ -2401,7 +2476,8 @@ func TestResolveReviewBodyRestoresATruncatedReviewsBody(t *testing.T) {
 		}
 	})
 	t.Run("a daemon with no reader leaves the capped body", func(t *testing.T) {
-		got, err := resolveReviewBody(context.Background(), ConsumerSpec{}, truncated)
+		got, err := resolveReviewBody(context.Background(), ConsumerSpec{ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec"),
+			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review body's spec")}, truncated)
 		if err != nil {
 			t.Fatalf("resolve the review's body: %v", err)
 		}
@@ -2433,11 +2509,12 @@ func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
 	view := dispatch.Issue{Key: "LEGION-755", Status: "backlog", HandedOver: true, PrimaryArtifactID: "art-1"}
 	var asked []DispatchArtifact
 	answering := func(issue *dispatch.Issue, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, PrepareArtifact: func(_ context.Context, artifact DispatchArtifact) (DispatchArtifact, error) {
-			asked = append(asked, artifact)
-			artifact.Issue = issue
-			return artifact, err
-		}}
+		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the artifact preparation's spec"),
+			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the artifact preparation's spec"), PrepareArtifact: func(_ context.Context, artifact DispatchArtifact) (DispatchArtifact, error) {
+				asked = append(asked, artifact)
+				artifact.Issue = issue
+				return artifact, err
+			}}
 	}
 	t.Run("a review is the fact the preparer returns", func(t *testing.T) {
 		asked = nil
@@ -2454,7 +2531,8 @@ func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
 		}
 	})
 	t.Run("a daemon with no preparer applies the review as decoded", func(t *testing.T) {
-		got, err := prepareArtifact(context.Background(), ConsumerSpec{AckWait: time.Second}, approval)
+		got, err := prepareArtifact(context.Background(), ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the artifact preparation's spec"),
+			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the artifact preparation's spec")}, approval)
 		if err != nil || !reflect.DeepEqual(got, Fact(approval)) {
 			t.Fatalf("with no preparer = %#v, %v; want the review unchanged", got, err)
 		}
@@ -2578,7 +2656,7 @@ func withState(review PullRequestReview, state string) PullRequestReview {
 func TestAMergeGroupEnvelopeIsNoFact(t *testing.T) {
 	t.Parallel()
 	message := []byte(`{"event_id":"merge-group-1","source":"github","source_event_id":"merge-group-1","dedupe_key":"github.merge-group-1","trace_id":"merge-group-1","issued_at":1795000000,"payload_summary":"merge_group checks_requested","topic":"notifications.github.sjawhar.legion.merge_group","payload":"{\"kind\":\"merge_group\",\"action\":\"checks_requested\",\"repo\":\"sjawhar/legion\",\"head_sha\":\"group\",\"head_ref\":\"queue\",\"base_sha\":\"base\",\"base_ref\":\"refs/heads/main\"}"}`)
-	fact, err := decodeMessage("notifications.github.sjawhar.legion.merge_group", "CAPTURE", capturedRepositories, message, nil)
+	fact, err := decodeMessage("notifications.github.sjawhar.legion.merge_group", "CAPTURE", capturedRepositories, nil, message, nil)
 	if err != nil || fact.Fact != nil || len(fact.Unread) != 0 {
 		t.Fatalf("merge group became a daemon fact or unread state: %v, %v", fact, err)
 	}

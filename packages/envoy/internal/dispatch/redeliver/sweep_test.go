@@ -72,6 +72,7 @@ func (b *lockedBuffer) count(msg string, attrs ...string) int {
 type harness struct {
 	t        *testing.T
 	webhook  *githubtest.Webhook
+	pemText  string
 	client   *githubapp.Client
 	state    bus.KeyValue
 	database *store.Store
@@ -82,6 +83,19 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	h := newHarnessWithoutClient(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
+		githubapp.WithLimits(h.limits), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+	if err != nil {
+		t.Fatalf("App client: %v", err)
+	}
+	h.client = client
+	return h
+}
+
+// newHarnessWithoutClient leaves client construction to its caller.
+func newHarnessWithoutClient(t *testing.T) *harness {
+	t.Helper()
 	database := storetest.Open(t)
 	state := openState(t)
 	key, pemText := githubtest.Key(t)
@@ -89,12 +103,7 @@ func newHarness(t *testing.T) *harness {
 	fake := clocktest.New(time.Now().UTC().Truncate(time.Second))
 	webhook.SetClock(fake.Now)
 	limits := ratelimit.New(database.Pool)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: pemText}, webhook.URL(),
-		githubapp.WithLimits(limits), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), fake.Now)))
-	if err != nil {
-		t.Fatalf("App client: %v", err)
-	}
-	return &harness{t: t, webhook: webhook, client: client, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
+	return &harness{t: t, webhook: webhook, pemText: pemText, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
 }
 
 // openState opens the sweep's state bucket on the package's shared NATS server, in a JetStream
@@ -173,7 +182,7 @@ func (h *harness) keys() []string {
 	if _, err := kvwatch.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
 		held = append(held, entry.Key)
 		return nil
-	}, jetstream.MetaOnly(), jetstream.IgnoreDeletes()); err != nil {
+	}, kvwatch.ScanMetaOnly()); err != nil {
 		h.t.Fatalf("read the state bucket: %v", err)
 	}
 	return held
@@ -1510,7 +1519,7 @@ func TestDryRunReportsWithoutActing(t *testing.T) {
 	if _, err := kvwatch.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", kvwatch.ScanIdleTimeout, slog.New(slog.DiscardHandler), func(entry kvwatch.Entry) error {
 		written = append(written, entry.Key)
 		return nil
-	}, jetstream.MetaOnly(), jetstream.IgnoreDeletes()); err != nil || len(written) != 0 {
+	}, kvwatch.ScanMetaOnly()); err != nil || len(written) != 0 {
 		t.Fatalf("a dry run wrote state %v (listing: %v)", written, err)
 	}
 	if h.logs.count("webhook delivery expired undelivered") != 0 {

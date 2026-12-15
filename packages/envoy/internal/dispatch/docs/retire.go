@@ -58,12 +58,13 @@ func (e *RetiredDocumentError) Error() string {
 func (e *RetiredDocumentError) Unwrap() error { return ErrDocumentRetired }
 
 // retiredWriteRefusal refuses a write into artifactID, whose owner lockArtifactOwner read in tx,
-// the write's transaction: a RetiredDocumentError, logged at Info naming the document, where the
-// read found it retired (artifactOwner.Retired), and nil where it stands. The refusal is an input a
-// route answers with a documented 409 in ordinary use - an agent that still holds a retired
-// decisions document's address writes to it - and no fault, so it logs no warning. The retirement
-// takes the same lock, so it committed before that read or waits for the write's transaction.
-func retiredWriteRefusal(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner) error {
+// the write's transaction: a RetiredDocumentError, logged at Info naming the document to the
+// service's logger (log), where the read found it retired (artifactOwner.Retired), and nil where
+// it stands. The refusal is an input a route answers with a documented 409 in ordinary use - an
+// agent that still holds a retired decisions document's address writes to it - and no fault, so
+// it logs no warning. The retirement takes the same lock, so it committed before that read or
+// waits for the write's transaction.
+func (s *Service) retiredWriteRefusal(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner) error {
 	if !owner.Retired {
 		return nil
 	}
@@ -71,7 +72,7 @@ func retiredWriteRefusal(ctx context.Context, tx pgx.Tx, artifactID string, owne
 	if err != nil {
 		return err
 	}
-	slog.Info("dispatch: refuse a write into a retired document", "document", artifactID)
+	s.log().Info("dispatch: refuse a write into a retired document", "document", artifactID)
 	return &RetiredDocumentError{ID: artifactID, Name: owner.Name, Slug: owner.Slug, IssueKey: owner.IssueKey, LatestVersion: latest}
 }
 
@@ -170,6 +171,9 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err := tx.QueryRow(ctx, insertArtifactRetirement, artifactID, first).Scan(&versionsThrough); err != nil {
 		return Retirement{}, fmt.Errorf("retire the document: %w", err)
 	}
+	// The retirement is written at once, so the owner lockArtifactOwner kept above reads the
+	// document standing, and a later call reads the row again.
+	queueFor(ctx, tx).forgetHeldOwner(artifactID)
 	if _, err := tx.Exec(ctx, `update artifacts set role = null where id = $1`, artifactID); err != nil {
 		return Retirement{}, fmt.Errorf("clear the retired document's role: %w", err)
 	}
@@ -270,7 +274,7 @@ func (r *documentRetirement) putBack(ctx context.Context, tx pgx.Tx, artifactID 
 
 // documentRetired is whether the document whose id is room is retired (artifact_retirements),
 // read from q.
-func documentRetired(ctx context.Context, q Queryer, room string) (bool, error) {
+func documentRetired(ctx context.Context, q store.Queryer, room string) (bool, error) {
 	var retired bool
 	if err := q.QueryRow(ctx, `select exists (select 1 from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1`, room).Scan(&retired); err != nil {
 		return false, fmt.Errorf("read whether the document is retired: %w", err)
@@ -322,7 +326,7 @@ func writeRetiredNode(ctx context.Context, tx pgx.Tx, refKey, project string, se
 	if !graphstore.AddressFits(refKey) {
 		return graphstore.Uncaused{}, nil
 	}
-	node, held, err := graphstore.ReadNode(ctx, tx, graphstore.KindArtifact, refKey)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindArtifact, refKey)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}

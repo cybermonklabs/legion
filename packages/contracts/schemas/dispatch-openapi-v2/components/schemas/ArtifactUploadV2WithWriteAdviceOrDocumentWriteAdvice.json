@@ -16,6 +16,9 @@
     },
     "version": {
       "$ref": "#/components/schemas/Version"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

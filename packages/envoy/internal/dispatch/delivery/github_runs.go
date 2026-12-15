@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -95,19 +96,24 @@ type ReferencedWorkflow struct {
 // CheckRunID is the id of the job's check run, read from the check_run_url GitHub gives each job
 // (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not document that a job's
 // id is its check run's, so the check run is read from that URL alone. HeadSHA is the commit the
-// job ran at.
+// job ran at. Status is GitHub's status of the job (queued, in_progress, completed, ...), empty
+// where GitHub sent none.
 type FetchedJob struct {
 	CheckRunID  int64
 	Name        string
 	HeadSHA     string
+	Status      string
 	StartedAt   *time.Time
 	CompletedAt *time.Time
 	Conclusion  *string
 	Steps       []FetchedStep
 }
 
+// FetchedStep is one step of a FetchedJob: its name, GitHub's status of it (empty where GitHub
+// sent none) and its conclusion (nil before it completes).
 type FetchedStep struct {
 	Name       string
+	Status     string
 	Conclusion *string
 }
 
@@ -240,7 +246,55 @@ func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Cl
 			return askGitHubPage(ctx, waits, ask)
 		}
 	}
+	return walkWindowed(since, until, scope, maxRuns, workflowRunsWindows(ctx, client, askPage, owner, repo, workflowPath, "", maxRuns), visit)
+}
+
+// ListWorkflowEventRuns answers every run of the workflow at workflowPath in owner/repo that event
+// started (GitHub's event filter: merge_group, push, ...) and that was created in [since, until],
+// both ends included, oldest window first and in GitHub's order within a window. It walks the
+// range as ListWorkflowRuns does (walkWindowed, windows of at most githubResultCap runs), and it
+// refuses a window whose pages end before the runs GitHub named for it, so a reader that judges a
+// day by its runs reads every one of them or none. A range that ends before the request is made
+// is a closed listing: a run created later is outside it, so no page moves under the walk. Its
+// pages wait between their tries on the real clock (pageRetry): the merge bot's shadow read, its
+// one caller, passes none.
+func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time) ([]FetchedRun, error) {
+	scope := fmt.Sprintf("%s %s runs for %s/%s", workflowPath, event, owner, repo)
+	windows := workflowRunsWindows(ctx, client, pageRetry(clock.Real()), owner, repo, workflowPath, event, githubResultCap)
+	// named is the total GitHub gave for the window being listed. walkWindowed lists a window and
+	// visits it before it lists the next window, so at each visit it is the visited window's own.
+	named := 0
 	newFetcher := func(since, until time.Time) func() ([]FetchedRun, int, error) {
+		fetch, first := windows(since, until), true
+		return func() ([]FetchedRun, int, error) {
+			runs, total, err := fetch()
+			if first {
+				named, first = total, false
+			}
+			return runs, total, err
+		}
+	}
+	var runs []FetchedRun
+	err := walkWindowed(since, until, scope, githubResultCap, newFetcher, func(windowUntil time.Time, window []FetchedRun) error {
+		if len(window) < named {
+			return fmt.Errorf("%s: GitHub's listing of the window ending %s ended at %d of the %d runs it named",
+				scope, formatWindowBound(windowUntil), len(window), named)
+		}
+		runs = append(runs, window...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return runs, nil
+}
+
+// workflowRunsWindows is walkWindowed's fetcher of the workflow's runs that event started, or of
+// every event where it is empty: each window's first call lists the window through the client's
+// listing helper, and a later call answers nothing. A window holding more runs than walkWindowed
+// visits whole (wholeWindowLimit) stops after its first page, since walkWindowed then halves it.
+func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage githubapp.PageRetry, owner, repo, workflowPath, event string, maxRuns int) func(since, until time.Time) func() ([]FetchedRun, int, error) {
+	return func(since, until time.Time) func() ([]FetchedRun, int, error) {
 		splitAt := wholeWindowLimit(since, until, maxRuns)
 		consumed := false
 		return func() ([]FetchedRun, int, error) {
@@ -249,7 +303,7 @@ func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Cl
 			}
 			consumed = true
 			var runs []FetchedRun
-			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, since, until, splitAt, askPage, func(body []byte) (int, int, error) {
+			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, event, since, until, splitAt, askPage, func(body []byte) (int, int, error) {
 				var payload workflowRunsPayload
 				if err := json.Unmarshal(body, &payload); err != nil {
 					return 0, 0, err
@@ -262,7 +316,6 @@ func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Cl
 			return runs, total, err
 		}
 	}
-	return walkWindowed(since, until, scope, maxRuns, newFetcher, visit)
 }
 
 // FetchWorkflowRun fetches one run by id via GET /repos/{owner}/{repo}/actions/runs/{run_id} --
@@ -326,6 +379,7 @@ type jobItem struct {
 	CheckRunURL string     `json:"check_run_url"`
 	Name        string     `json:"name"`
 	HeadSHA     string     `json:"head_sha"`
+	Status      string     `json:"status"`
 	Conclusion  *string    `json:"conclusion"`
 	StartedAt   *time.Time `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
@@ -334,6 +388,7 @@ type jobItem struct {
 
 type stepItem struct {
 	Name       string  `json:"name"`
+	Status     string  `json:"status"`
 	Conclusion *string `json:"conclusion"`
 }
 
@@ -393,10 +448,10 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 	for i, j := range payload.Jobs {
 		steps := make([]FetchedStep, len(j.Steps))
 		for n, step := range j.Steps {
-			steps[n] = FetchedStep{Name: step.Name, Conclusion: step.Conclusion}
+			steps[n] = FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion}
 		}
 		jobs[i] = FetchedJob{
-			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA,
+			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status,
 			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
 		}
 	}

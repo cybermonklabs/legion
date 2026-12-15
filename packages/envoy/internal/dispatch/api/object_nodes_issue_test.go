@@ -56,7 +56,7 @@ func quoteLiteral(value string) string { return "'" + value + "'" }
 func requireObjectNode(t *testing.T, database *store.Store, kind, id, supertag, project string, parties []string, event int64) {
 	t.Helper()
 	ctx := context.Background()
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, kind, id)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, kind, id)
 	if err != nil || !held {
 		t.Fatalf("the store holds no node %s/%s (held %t, err %v)", kind, id, held, err)
 	}
@@ -238,7 +238,7 @@ func blockNodesOfDocument(t *testing.T, database *store.Store, artifactID string
 	if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, artifactID).Scan(&refKey); err != nil {
 		t.Fatalf("read the ref_key of %s: %v", artifactID, err)
 	}
-	nodes, err := graphstore.NodesOfKind(ctx, database.Pool, "block")
+	nodes, err := graphstore.NodesOfKind[graphstore.NoAttributes](ctx, database.Pool, "block")
 	if err != nil {
 		t.Fatalf("read the block nodes: %v", err)
 	}

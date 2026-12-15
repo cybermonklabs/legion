@@ -22,7 +22,6 @@ go_library(
         "testdata/compare-diverged.json",
         "testdata/compare-identical.json",
         "testdata/compare-not-available.json",
-        "testdata/github-conclusions.json",
         "testdata/github-names.json",
         "testdata/installations-active.json",
         "testdata/installations-repository.json",

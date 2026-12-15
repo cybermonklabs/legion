@@ -691,9 +691,12 @@ async function theReaderClicksIn(view: EditorView): Promise<Text> {
 /** The first block's text on the page. */
 function firstBlocksText(view: EditorView): Text {
   const block = view.dom.querySelector("[data-block-id]");
-  const text = block?.firstChild?.firstChild ?? block?.firstChild ?? null;
-  expect(text?.nodeType, "the first block holds no text").toBe(3);
-  return text as Text;
+  if (!block) throw new Error("the editor holds no first block");
+  const walker = view.dom.ownerDocument.createTreeWalker(block, window.NodeFilter.SHOW_TEXT);
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    if (text.parentElement?.isContentEditable === true) return text as Text;
+  }
+  throw new Error("the first block holds no text a caret can enter");
 }
 
 /** The browser's reports of a selection change, which a row holds back until the write it
@@ -1009,15 +1012,8 @@ describe("an act of the reader the browser has not reported, at each write of th
     });
   });
 
-  // The adoption writes nothing to the page: the plugins `collabService.connect()` adds - the
-  // sync plugin, its undo plugin and its keymap - bring no node view and no decoration, and the
-  // sync plugin, given the batches' mapping, draws nothing. Given no mapping, it rerenders the
-  // editor from the fragment, and the document it makes equals the editor's, with the selection
-  // kept. Either way ProseMirror's `updateState` neither redraws the editor nor writes its
-  // selection (`updateStateInner`), so these two rows pass with or without the adoption's read
-  // of the page. An adoption that changes what the editor draws - a plugin among those
-  // `connect()` adds that puts a node decoration on the first block - redraws the editor and
-  // writes its selection to the page: these two rows fail without that read, and pass with it.
+  // These rows cover adoption without a new node view or decoration.
+  // They do not cover an adoption that redraws the page because a new plugin adds a decoration.
   test("keeps a caret move the browser has not yet reported when the binding adopts", async () => {
     const update = await theDocumentAsAnUpdate();
     await withAPage(async (window) => {
@@ -1422,6 +1418,227 @@ describe("another person's change right after a focus of the built editor", () =
           view.state.doc.firstChild?.textContent,
           "their later change is not in the editor"
         ).toBe(`${THEIRS}${THEIRS}${words}`);
+      } finally {
+        throwFromSelection = false;
+        warn.mockRestore();
+        await handle.destroy();
+      }
+    });
+  });
+});
+
+/** Runs `act` with a held clock (`createHeldClock`) standing in for the bare global `setTimeout`
+ *  and `clearTimeout`, which ProseMirror's focus timer is set with (`handlers.focus`). `act` is
+ *  handed `everyHeldTimer`, which runs every timer that clock holds, each as it falls due. */
+function withTheHeldClock(
+  act: (everyHeldTimer: () => Promise<void>) => Promise<void>
+): Promise<void> {
+  const clock = createHeldClock();
+  const everyHeldTimer = async (): Promise<void> => {
+    while (await clock.runNext()) {
+      // Step every timer until none remain.
+    }
+  };
+  return withStandIn(globalThis, "setTimeout", clock.setTimeout, () =>
+    withStandIn(globalThis, "clearTimeout", clock.clearTimeout, () => act(everyHeldTimer))
+  );
+}
+
+/** Where the page's caret is, as a position of `view`'s document: the focus of the page's
+ *  selection, or -1 where the page holds none. */
+function thePagesCaret(view: EditorView): number {
+  const page = view.dom.ownerDocument.getSelection();
+  if (page === null || page.focusNode === null) return -1;
+  return view.posAtDOM(page.focusNode, page.focusOffset);
+}
+
+async function anEditorTheReaderLeft(
+  window: HappyWindow,
+  update: Uint8Array,
+  beforeTheClick?: (view: EditorView) => void
+): Promise<{ handle: ProofEditorHandle; text: Text; view: EditorView }> {
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(ydoc, update);
+  const { building, letGo, view } = await startTheHeldBuild(window, ydoc, {
+    onBatch: undefined,
+    resumesOn: (released) => released,
+  });
+  let handle: ProofEditorHandle | undefined;
+  try {
+    beforeTheClick?.(view);
+    await theReaderClicksIn(view);
+    letGo();
+    handle = await building;
+    view.dom.blur();
+    expect(view.state.selection.head, "the editor's caret is not where the reader clicked").toBe(
+      1 + CLICKED_AT
+    );
+    return { handle, text: firstBlocksText(view), view };
+  } catch (error) {
+    letGo();
+    try {
+      await (handle ?? (await building)).destroy();
+    } catch (cleanupError) {
+      if (cleanupError !== error) {
+        throw new AggregateError(
+          [error, cleanupError],
+          "anEditorTheReaderLeft: its setup failed, and so did its cleanup",
+          { cause: error }
+        );
+      }
+    }
+    throw error;
+  }
+}
+
+// `src/caret-on-focus.ts` says why it has ProseMirror read the page in a microtask after the
+// editable takes the focus. These rows hold back the browser's reports and run ProseMirror's
+// focus timer on a held clock.
+describe("a focus of the built editor over a caret the browser has not reported", () => {
+  test("keeps the caret a click put in as the editable took the focus, through ProseMirror's focus timer", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const { handle, text, view } = await anEditorTheReaderLeft(window, update);
+      const clicked = (text.textContent ?? "").length;
+      try {
+        await withTheHeldClock(async (everyHeldTimer) => {
+          reports.holdBack();
+          // The reader presses at the end of the first block's words. ProseMirror records the
+          // press (`handlers.mousedown`) and leaves the caret to the browser, which puts it there
+          // and then focuses the editable.
+          text.parentNode?.dispatchEvent(
+            new window.MouseEvent("mousedown", {
+              bubbles: true,
+              cancelable: true,
+              clientX: 40,
+              clientY: 30,
+            }) as unknown as Event
+          );
+          text.ownerDocument.getSelection()?.collapse(text, clicked);
+          view.dom.focus();
+          // The focus's task ends, and ProseMirror's focus timer runs before the browser's report.
+          await turn();
+          await everyHeldTimer();
+          reports.letThrough();
+        });
+        expect(
+          thePagesCaret(view),
+          "ProseMirror's focus timer put the page's caret back where the editor's was"
+        ).toBe(1 + clicked);
+        expect(
+          view.state.selection.head,
+          "the editor's caret is not where the reader clicked"
+        ).toBe(1 + clicked);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("keeps the selection view.focus() writes over a caret ProseMirror has not read", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const { handle, text, view } = await anEditorTheReaderLeft(window, update);
+      const words = text.textContent ?? "";
+      const written = 1 + words.length;
+      try {
+        await withTheHeldClock(async (everyHeldTimer) => {
+          reports.holdBack();
+          // The page holds a caret ProseMirror has not read, after the block's number. A caller
+          // writes the editor's selection at the end of the block's words while the editable has
+          // no focus, which leaves the page's caret where it is, and then calls `view.focus()`,
+          // which focuses the editable and writes that selection over the page's.
+          text.ownerDocument.getSelection()?.collapse(text, words.indexOf(" of"));
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, written)));
+          view.focus();
+          await turn();
+          await everyHeldTimer();
+          reports.letThrough();
+        });
+        expect(
+          view.state.selection.head,
+          "the editor took the page's caret in place of the selection view.focus() wrote"
+        ).toBe(written);
+        expect(
+          thePagesCaret(view),
+          "the page's caret is not the selection view.focus() wrote"
+        ).toBe(written);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("writes the editor's caret over the page's where a focus with no click found it at the document's start", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const { handle, text, view } = await anEditorTheReaderLeft(window, update);
+      try {
+        await withTheHeldClock(async (everyHeldTimer) => {
+          reports.holdBack();
+          // The reader comes back to the editable with the keyboard, with no press, and the
+          // browser puts the caret at the document's start as the editable takes the focus.
+          text.ownerDocument.getSelection()?.collapse(text, 0);
+          view.dom.focus();
+          await turn();
+          await everyHeldTimer();
+          reports.letThrough();
+        });
+        expect(
+          view.state.selection.head,
+          "the editor took the caret the browser put at the document's start for the focus"
+        ).toBe(1 + CLICKED_AT);
+        expect(thePagesCaret(view), "the page's caret is not the editor's").toBe(1 + CLICKED_AT);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("keeps the editor's caret, and warns, where another plugin's createSelectionBetween throws as the focus is read", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const thrown = new Error("Called contentMatchAt on a node with invalid content");
+      let throwFromSelection = false;
+      const { handle, text, view } = await anEditorTheReaderLeft(window, update, (built) =>
+        built.setProps({
+          plugins: [
+            ...(built.props.plugins ?? []),
+            new Plugin({
+              props: {
+                createSelectionBetween: () => {
+                  if (throwFromSelection) throw thrown;
+                  return null;
+                },
+              },
+            }),
+          ],
+        })
+      );
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        await withTheHeldClock(async (everyHeldTimer) => {
+          reports.holdBack();
+          // The keyboard focus of the row above, with the other plugin throwing only while the
+          // focus and the read after it run.
+          text.ownerDocument.getSelection()?.collapse(text, 0);
+          throwFromSelection = true;
+          view.dom.focus();
+          await turn();
+          throwFromSelection = false;
+          await everyHeldTimer();
+          reports.letThrough();
+        });
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("caretOnFocusPlugin"), thrown);
+        expect(
+          view.state.selection.head,
+          "the editor's caret is not where it was before the focus"
+        ).toBe(1 + CLICKED_AT);
+        expect(thePagesCaret(view), "the page's caret is not the editor's").toBe(1 + CLICKED_AT);
       } finally {
         throwFromSelection = false;
         warn.mockRestore();

@@ -3,6 +3,7 @@ package githubapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -229,13 +230,26 @@ type ActionsPageDecode func([]byte) (count, total int, err error)
 // runs measured on GitHub was 79,943 bytes, so ten fit in the 1 MiB bound.
 const workflowRunsPageSize = 10
 
-// ListWorkflowRuns lists runs in a created window. When splitAt is nonnegative and
-// the first page reports more runs, it stops after that page so the caller can
-// narrow the window without paying to fetch the remaining pages.
-func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow string, since, until time.Time, splitAt int, retry PageRetry, decode ActionsPageDecode) (int, error) {
+// ListWorkflowRuns lists runs in a created window, of the runs event started where event is not
+// empty and of every event where it is. When splitAt is nonnegative and the first page reports
+// more runs, it stops after that page so the caller can narrow the window without paying to fetch
+// the remaining pages.
+func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, event string, since, until time.Time, splitAt int, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	created := since.UTC().Format(time.RFC3339) + ".." + until.UTC().Format(time.RFC3339)
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?created=" + url.QueryEscape(created)
+	if event != "" {
+		path += "&event=" + url.QueryEscape(event)
+	}
 	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", workflowRunsPageSize, splitAt, false, retry, decode)
+}
+
+// ListWorkflowRunsAtHead lists the runs of workflow that event started at headSHA, and requires a
+// whole listing.
+func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workflow, event, headSHA string, retry PageRetry, decode ActionsPageDecode) error {
+	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?event=" + url.QueryEscape(event) + "&head_sha=" + url.QueryEscape(headSHA)
+	what := fmt.Sprintf("%s runs of %s/%s at %s", event, owner, repo, headSHA)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, workflowRunsPageSize, -1, true, retry, decode)
+	return err
 }
 
 // ListWorkflowRunJobs lists the latest attempt's jobs. A short listing is valid.
@@ -310,6 +324,41 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 	return total, err
 }
 
+// ListPullRequestFiles visits each page of pull request number's files, 100 to a page, following
+// GitHub's next-page links, and reads at most maxPages pages. Each page asks for its own
+// installation token, and a page GitHub refuses ends the listing with CheckRepositoryResponse's
+// error.
+func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, number, maxPages int, retry PageRetry, visit func([]byte) error) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	path := RepoPath(owner, repo) + fmt.Sprintf("/pulls/%d/files", number)
+	return c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages}, func(target string, page int) (*github.Response, bool, error) {
+		token, err := c.RepositoryToken(ctx, owner, repo)
+		if err != nil {
+			return nil, false, fmt.Errorf("mint installation token for the files of %s/%s PR #%d (page %d): %w", owner, repo, number, page, err)
+		}
+		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, retry)
+		if err == nil {
+			err = CheckRepositoryResponse(status, header, body, owner+"/"+repo, target)
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("list the files of %s/%s PR #%d (page %d): %w", owner, repo, number, page, err)
+		}
+		if err := visit(body); err != nil {
+			return nil, false, fmt.Errorf("decode the files of %s/%s PR #%d (page %d): %w", owner, repo, number, page, ShownErr(err))
+		}
+		return response, false, nil
+	})
+}
+
+// ErrCommitPageUndecodable marks a page of a pull request's commits whose body does not decode as
+// GitHub's commit list: PullRequestCommitMessages wraps it beside the decoder's error, and its
+// words open that error's text ("decode commits of PR #<n> page <p>: <the decoder's error>"). The
+// same read meets the same body again, so the delivery attribution counts it among the commit
+// reads GitHub refuses for good.
+var ErrCommitPageUndecodable = errors.New("decode commits")
+
 // PullRequestCommitMessages reads messages in commit order. The request count
 // includes a page that failed to read, but not a token mint that failed before it.
 func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) ([]string, int, error) {
@@ -338,7 +387,7 @@ func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo stri
 			} `json:"commit"`
 		}
 		if err := json.Unmarshal(body, &commits); err != nil {
-			return nil, false, fmt.Errorf("decode commits of PR #%d page %d: %w", number, page, ShownErr(err))
+			return nil, false, fmt.Errorf("%w of PR #%d page %d: %w", ErrCommitPageUndecodable, number, page, ShownErr(err))
 		}
 		for _, commit := range commits {
 			messages = append(messages, commit.Commit.Message)

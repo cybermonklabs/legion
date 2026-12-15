@@ -258,15 +258,13 @@ func (f closedSettlementFixture) waitFor(t *testing.T, description string, condi
 }
 
 // requireEnds is requireEnds, failing with the document's settlement state (settlementState). It
-// reads roomWait once: read again for the failure text, it fails the test itself once the test
-// binary's deadline is what bounds the wait, and the state is not reported.
+// reads the socket's end as true or false (testwait.Received) rather than through
+// testwait.Receive, whose give-up fails the test itself, so the state is read and reported when
+// the wait gives up.
 func (f closedSettlementFixture) requireEnds(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
-	wait := roomWait(t)
-	select {
-	case <-peer.Ended:
-	case <-time.After(wait):
-		t.Fatalf("%s: the browser's socket was still open after %v\n%s", what, wait, f.settlementState())
+	if _, ended := testwait.Received(t, peer.Ended); !ended {
+		t.Fatalf("%s: the browser's socket was still open by the test's deadline\n%s", what, f.settlementState())
 	}
 }
 
@@ -496,7 +494,7 @@ type refusalWatch struct {
 func (w *refusalWatch) let() { w.once.Do(func() { close(w.release) }) }
 
 // watchRefusals installs f's refusalWatch. The parked close is let go before the service shuts
-// down: cleanups run in reverse, and Shutdown joins it (evictWG).
+// down: cleanups run in reverse, and Shutdown joins it (evictions).
 func (f closedSettlementFixture) watchRefusals(t *testing.T) *refusalWatch {
 	t.Helper()
 	watch := &refusalWatch{failedNow: make(chan struct{}), parked: make(chan struct{}), release: make(chan struct{})}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -414,7 +415,7 @@ func TestHeldReadTransportEnvironment(t *testing.T) {
 				"env -0 > "+shQuote(environ)+"\n"+
 				cannotConnect)
 			gh := ghconfig.Dir(owners, "invented-org")
-			if _, err := ghconfig.Write(gh, ghconfig.Render(directoryPlaceholder, "implement", time.Time{})); err != nil {
+			if _, err := ghconfig.Write(gh, ghconfig.Render(directoryPlaceholder, "implement", time.Time{}), paneuser.Modes{}); err != nil {
 				t.Fatal(err)
 			}
 			kept := slices.Concat(fixtureenv.Home(t.TempDir()), []string{
@@ -568,8 +569,8 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 	want := (&SetupFailure{What: PushName(req.Remote), Why: heldReadWhy,
 		Err: errors.New("git ls-remote " + redact.URLCredentials(req.URL) + ": git ran ")}).Error()
 	says(t, failed, strings.TrimSpace(want), "and was stopped by its bound")
-	if got := stopBound(t, err); got > 2 {
-		t.Errorf("git was stopped by a bound of %d s, want at most %s", got, heldReadBound)
+	if got := stopBound(t, err); got > heldReadBound {
+		t.Errorf("git was stopped by a bound of %s, want at most %s", spoken(got), heldReadBound)
 	}
 	wantNoHeldCredential(t, failed)
 }

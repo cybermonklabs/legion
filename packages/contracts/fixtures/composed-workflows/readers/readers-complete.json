@@ -1,0 +1,16 @@
+{
+  "case": "readers",
+  "complete": true,
+  "creatable_since": 18,
+  "database_created_by": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+  "execution_writers": false,
+  "previous_producer": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+  "previous_reader_overlay": "packages/daemon/internal/dispatch/composed_previous_reader_test.go",
+  "previous_readers_on_current_server": [
+    "dispatch doc-read",
+    "dispatch doc-read --blocks",
+    "daemon dispatch.PlanDocument"
+  ],
+  "reader_schema": 17,
+  "writer": "same production binary with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CREATE_STAGED=1"
+}

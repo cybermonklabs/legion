@@ -3,6 +3,7 @@ import {
   type ComponentProps,
   memo,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
@@ -39,10 +40,11 @@ import { focusedNodeOf, IssueTree, landOnRow, useReleaseFocus } from "../IssueTr
 import { heldBy, type NodeChip, type TreeNode } from "../issue-tree";
 import { useRowOnScreen } from "../NodeRow";
 import { lineOrKindWord, useNodeLine } from "../node-line";
-import type { FailedRead, OutlineReads } from "../outline-reads";
+import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
+import type { FailedRead } from "../tree-read-state";
 import { moveToRow, treeEnterKey } from "../useTreeKeymap";
 import {
   needsChip,
@@ -63,7 +65,7 @@ export type PlanRead = "plan" | "statements";
 /** A read that failed before it first answered, with the press that asks that read alone again:
  *  whether it runs again (`retrying`), and which failure it is (`failure`), as the slot reads
  *  them (`slots/view-plan.tsx`). Those three mean what they mean on the outline's line
- *  (`outline-reads.ts`'s `FailedRead`); `read` says which of the view's two reads failed. */
+ *  (`tree-read-state.ts`'s `FailedRead`); `read` says which of the view's two reads failed. */
 export type PlanFailedRead = Pick<FailedRead, "failure" | "retry" | "retrying"> & {
   readonly read: PlanRead;
 };
@@ -123,10 +125,11 @@ export type PlanReads =
  *   and not the plan's.
  * - **A bar's place** is worked out here from the `needs` the plan document holds, since no read
  *   gives a task its place.
- * - **A bar's length** is the task's size, and the `plan_task` block declares none, so every
- *   bar is one unit long and its row says "No size". The points of work and the longest path
- *   the picture names need sizes, so the view draws neither; the axis draws its units as lines
- *   and no numbers, since a number would be a size nobody recorded.
+ * - **A bar's length** uses no task size: a `plan_task` block may hold one (`size`, in whole
+ *   minutes), but the chart reads none, so every bar is one unit long and its row says "No
+ *   size". The points of work and the longest path the picture names need sizes, so the view
+ *   draws neither; the axis draws its units as lines and no numbers, since a number would be a
+ *   size the chart does not have.
  * - **A step's state** is drawn nowhere: the model holds none, so the page draws none, and the
  *   states the pictures show are made up.
  * - **Who carries a step out**, and a parent's children's tasks in its own Plan filter, are
@@ -355,6 +358,7 @@ export function PlanFilterBody({
         </>
       ) : (
         <PlanChart
+          {...(tree.addressActs === undefined ? {} : { addressActs: tree.addressActs })}
           entries={entries}
           holdsEscape={tree.holdsEscape}
           inView={inView}
@@ -371,7 +375,7 @@ export function PlanFilterBody({
 
 /** What the body says of each read that failed before it first answered: the outline's own
  *  words for that read, since the outline reads the same blocks and draws the same failure on
- *  load (`outline-reads.ts`), the plan for the plan document's blocks, which hold its tasks, and
+ *  load (`useIssueTree.ts`), the plan for the plan document's blocks, which hold its tasks, and
  *  the spec for the spec's blocks, which hold the statements. */
 const UNREADABLE_LINES: Readonly<Record<PlanRead, string>> = {
   plan: STATE_LINES.plan_unreadable,
@@ -555,6 +559,7 @@ interface DrawnPlace {
  * stays at the top of the page.
  */
 function PlanChart({
+  addressActs,
   entries,
   holdsEscape,
   inView,
@@ -563,6 +568,7 @@ function PlanChart({
   readings,
   reveal,
 }: {
+  addressActs?: RefObject<AbortController | undefined>;
   entries: readonly PlanEntry[];
   /** Whether the page takes Escape from a row before the chart is left: the words filter's,
    *  which comes first in the key table's order (`slots/view-plan.tsx`). */
@@ -635,9 +641,8 @@ function PlanChart({
   // row (Enter goes to the conversation), so no edit holds the focus.
   const leave = useCallback(() => setFocused(undefined), []);
   const releaseFocus = useReleaseFocus({ editing: false, onLeave: leave });
-  // An address that names a task puts the focus on its row, a cycle's included, and holds the
-  // row on screen until the reader acts, by the outline's own landing (`IssueTree.tsx`'s
-  // `landOnRow`): the rows around it are still arriving and push it down the page.
+  // The chart passes the following's acts to its landing, including the frame before focus;
+  // see the module doc of `components/focus-place.ts`.
   const landingHold = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => landingHold.current?.abort(), []);
   useEffect(() => {
@@ -647,8 +652,8 @@ function PlanChart({
     );
     if (row == null) return;
     onLanded(land);
-    landOnRow(row, landingHold);
-  }, [land, onLanded, rows]);
+    landOnRow(row, landingHold, undefined, addressActs?.current?.signal);
+  }, [addressActs, land, onLanded, rows]);
 
   // The lines between a bar and the bars it needs, from where the browser laid the bars out:
   // from the end of the needed bar to the start of the one that needs it (the prototype's
@@ -914,7 +919,7 @@ function PlanChart({
       {/* Decoration over the rows: the words on each row say what a step needs. The lines of
           the step the reader is on are drawn heavier in the step's colour, as the prototype's
           are, and the rest in the quiet grey: the prototype's ink marks its longest path, which
-          today's model holds no sizes to find. */}
+          this chart cannot find: it reads no task's duration. */}
       <svg
         aria-hidden="true"
         className="pointer-events-none absolute top-0 left-0 overflow-visible max-[761px]:hidden"
@@ -987,9 +992,9 @@ function CycleRow({
 }
 
 /** The axis: one faint line per unit of the chart (the prototype's `.grid-l`). It draws no
- *  number: a unit is a size, and today's plan holds none. The last line is drawn against the
- *  column's right edge, so every line stands inside the column that holds the axis: at
- *  `left: 100%` it would be one pixel past it. */
+ *  number: a unit is a size, and this chart reads no task's duration. The last line is drawn
+ *  against the column's right edge, so every line stands inside the column that holds the
+ *  axis: at `left: 100%` it would be one pixel past it. */
 const Units = memo(function Units({ end }: { end: number }): ReactNode {
   const unit = 100 / end;
   return (

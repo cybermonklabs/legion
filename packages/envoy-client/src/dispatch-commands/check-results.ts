@@ -29,6 +29,8 @@ import { lengthOfFirst } from "./observed-text";
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
 
+const NO_PULL_REQUEST_ON_BRANCHES = "no pull request matches the check's branches";
+
 /** Escapes, in one printed line, each character `printable` escapes (`ESCAPED`: the control,
  *  format and separator characters and each lone surrogate): `\n` as `\n`, a point of the basic
  *  plane as `\uXXXX` and one past it as `\u{X…}`; and, as `printable` does, the `[` of every `##[`
@@ -58,6 +60,9 @@ const COMPARISON_REASONS: Readonly<
   Record<NonNullable<CheckBlock["compared_nothing"]>, (repo: string | undefined) => string>
 > = {
   no_pull_request_or_branch: () => "the issue has no pull request and no branch to compare with",
+  no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES,
+  not_yet_due: () =>
+    "the check names no branch and a part of the issue is open, so it is not yet due",
   repository_unreadable: (repo = "the repository") => `Dispatch cannot read ${repo}`,
   read_failed: (repo) =>
     repo === undefined
@@ -105,11 +110,7 @@ function branchName(basis: CheckBasis): string {
 function basisText(basis: CheckBasis): string {
   const learned = basis.learned_at === undefined ? "" : ` (${learnedText(basis.learned_at)})`;
   if (basis.kind === "pull_request") {
-    const pullRequest =
-      basis.pull_request === undefined
-        ? "pull request "
-        : `${pullRequestName(basis, basis.pull_request)} `;
-    return `the head of ${pullRequest}at ${basis.commit ?? "an unnamed commit"}${learned}`;
+    return `${basisPlace(basis)} at ${basis.commit ?? "an unnamed commit"}${learned}`;
   }
   if (basis.kind === "branch") {
     // A branch an after_merge check reads at its work's merge names that merge, and the repository
@@ -122,12 +123,15 @@ function basisText(basis: CheckBasis): string {
 }
 
 /** Where a result's commit stands, as the basis it matched names that place. The head line has
- *  already printed each basis whole, so this names it short. */
+ *  already printed each basis whole, so this names it short. A merged pull request's head is named
+ *  as its final head. */
 function basisPlace(basis: CheckBasis): string {
   if (basis.kind === "pull_request") {
+    const head = basis.merged === true ? "the final head of" : "the head of";
+    const merged = basis.merged === true ? "merged " : "";
     return basis.pull_request === undefined
-      ? "the head of a pull request"
-      : `the head of ${pullRequestName(basis, basis.pull_request)}`;
+      ? `${head} a ${merged}pull request`
+      : `${head} ${merged}${pullRequestName(basis, basis.pull_request)}`;
   }
   if (basis.kind === "branch") return `on branch ${branchName(basis)}`;
   return "the commit you named";
@@ -179,21 +183,20 @@ function checkWordsText(check: CheckBlock, result: CheckResult, asOf: string | u
     : `The check's words did not move after this result (${versions})`;
 }
 
-/** `<k> of <n> heads read yes` for the subjects of a check. A head is a commit of one repository,
- *  and its state belongs to that commit, so pull requests whose heads are one commit are one head
- *  however many of them there are, and one commit in two repositories is two heads: the basis
- *  names its repository where it is another than the issue's. A head reads yes where each subject
- *  at it does. A subject that names no commit is a head of its own, since nothing else can be said
- *  to be at it. */
-function headsReadYes(subjects: readonly PassStandsSubject[]): string {
+/** How many heads the subjects of a check name, and how many of them read yes. A head is a
+ *  commit of one repository, and its state belongs to that commit, so pull requests whose heads
+ *  are one commit are one head however many of them there are, and one commit in two repositories
+ *  is two heads: the basis names its repository where it is another than the issue's. A head reads
+ *  yes where each subject at it does. A subject that names no commit is a head of its own, since
+ *  nothing else can be said to be at it. */
+function headsCounted(subjects: readonly PassStandsSubject[]): { yes: number; heads: number } {
   const heads = new Map<string, boolean>();
   subjects.forEach((subject, index) => {
     const { commit, repo } = subject.basis;
     const head = commit === undefined ? `subject ${index}` : `${repo ?? ""} ${commit}`;
     heads.set(head, (heads.get(head) ?? true) && subject.answer === "yes");
   });
-  const yes = [...heads.values()].filter((reads) => reads).length;
-  return `${yes} of ${heads.size} heads read yes`;
+  return { heads: heads.size, yes: [...heads.values()].filter((reads) => reads).length };
 }
 
 /** Whether `check` is compared with a branch: an after_merge or default_branch check read with no
@@ -267,23 +270,34 @@ function branchPassStandsText(
 }
 
 /** Whether a pass of one check stands, and from which roles. A check with subjects, the heads a
- *  pass must stand at, says how many of the heads read yes where the answer is no, or not known
- *  for a reason the server names (`headsReadYes`); each subject's own line follows
- *  (`subjectLines`). An unknown the server gives no reason for, such as a pass held up only by a
- *  commit Dispatch could not place, is no matter of how many heads read yes, so it keeps the words
- *  any check's unknown gets. A check compared with a branch names the fact that decides it
+ *  pass must stand at, says how many of the heads read yes (`headsCounted`) where the answer is
+ *  no, or not known for a reason the server names; each subject's own line follows
+ *  (`subjectLines`). Not known for `read_failed` there is a discovery of the check's heads that
+ *  did not answer, which may have missed a head, so the words name that cause first and count the
+ *  heads Dispatch knows. An unknown the server gives no reason for, such as a pass held up only by
+ *  a commit Dispatch could not place, is no matter of how many heads read yes, so it keeps the
+ *  words any check's unknown gets. A check compared with a branch names the fact that decides it
  *  (`branchPassStandsText`). Any other answer that names the result that decided it, such as a
  *  branch check read at a commit you named, names that result, or the one Dispatch could not
  *  place, at its commit. A check whose answer names no `pass_stands` gets no such words at all
  *  (`checkLines`). */
 function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: string): string {
+  if (check.when === "before_merge" && pass.answer === "no") {
+    if (pass.reason === "not_yet_due") return "A pass stands: no, as the check is not yet due";
+    if (pass.reason === "no_pull_request_on_branches")
+      return `A pass stands: no, as ${NO_PULL_REQUEST_ON_BRANCHES}`;
+  }
   const from = passFromWords(pass);
   const yes = `A pass stands: yes${from === "" ? "" : `, ${from}`}`;
   const subjects = pass.subjects ?? [];
   if (subjects.length > 0) {
     if (pass.answer === "yes") return yes;
-    const read = headsReadYes(subjects);
+    const counted = headsCounted(subjects);
+    const read = `${counted.yes} of ${counted.heads} heads read yes`;
     if (pass.answer === "no") return `A pass stands: no, as ${read}`;
+    if (pass.reason === "read_failed") {
+      return `A pass stands: not known, as ${reasonText("read_failed")}, so a head may be missing; ${counted.yes} of the ${counted.heads} heads Dispatch knows read yes`;
+    }
     if ((pass.reason ?? "") !== "") return `A pass stands: not known, as ${read}`;
   }
   if (comparedWithBranch(check)) {
@@ -309,7 +323,7 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
       // read that names a commit, a `before_merge` check whose merged pull requests Dispatch
       // cannot order. For a check CI proves its own `ci` is the read that did not answer, and its
       // head line names that read and why; a check with no `ci` names no read here.
-      return "A pass stands: not known, as a read Dispatch made did not answer";
+      return `A pass stands: not known, as ${reasonText("read_failed")}`;
     default:
       return "A pass stands: not known";
   }
@@ -378,8 +392,9 @@ function resultLines(
   // A recorder phrase that names an issue is closed by a comma, so the commit after it reads apart
   // from the issue.
   const recorder = result.role === "" ? `${recorderPhrase(result)},` : recorderPhrase(result);
+  const session = result.role !== "" && result.session ? ` by session ${result.session}` : "";
   const lines = [
-    `  - ${result.verdict} by ${recorder} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
+    `  - ${result.verdict} by ${recorder} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}${session}. Result ${result.id}.`,
   ];
   const retracted = result.retracted;
   if (retracted !== undefined) {
@@ -432,7 +447,7 @@ function ciCheckLines(
   const heads = subjectLines(check);
   if (derived === undefined) {
     return [
-      `- ${check.block_id} (${check.when}): no result: ${ci.detail} ${check.text}`,
+      `${checkHeading(check)}: no result: ${ci.detail} ${check.text}`,
       passStandsLine,
       ...heads,
       ...pullRequestLine,
@@ -441,13 +456,18 @@ function ciCheckLines(
   }
   const stands = commitStandsText(derived.commit_stands, undefined);
   return [
-    `- ${check.block_id} (${check.when}): ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (CI run ${ci.run}, ${ci.case}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
+    `${checkHeading(check)}: ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (CI run ${ci.run}, ${ci.case}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
     passStandsLine,
     ...heads,
     ...pullRequestLine,
     readingLine(derived, brief, "  "),
     ...recorded,
   ];
+}
+
+function checkHeading(check: CheckBlock): string {
+  const branches = (check.branches ?? []).join(" ");
+  return `- ${check.block_id} (${check.when}${branches === "" ? "" : `, branches ${branches}`})`;
 }
 
 /** One check: a head line naming what it compared with and whether a pass of it stands, the line
@@ -502,7 +522,7 @@ function checkLines(
   const results = check.results ?? [];
   const deploy = pass?.deploy;
   return [
-    `- ${check.block_id} (${check.when}). ${compared}.${passWords}`,
+    `${checkHeading(check)}. ${compared}.${passWords}`,
     ...(deploy === undefined
       ? []
       : [
@@ -525,9 +545,9 @@ function checkLines(
  *  list: Dispatch answers `verification_artifact_id` "" for such an issue, never null, so that is
  *  what is compared.
  *  `repositories` names each check owner's repository, by issue key, where a check's answer names
- *  it and its bases do not (`resultsCommand`, issues.ts). At a cut (`asOf`) what GitHub and the
- *  deploys say now is left out. `at` is the commit the read named (`--at`), at which a check CI
- *  proves is read.
+ *  it and its bases do not (`resultsCommand`, result-commands.ts). At a cut (`asOf`) what GitHub
+ *  and the deploys say now is left out. `at` is the commit the read named (`--at`), at which a
+ *  check CI proves is read.
  *
  *  Every string of the answer is text this command did not write: a CI run's output, a role's
  *  reading, a check's words, a reason. Each line this prints is escaped whole (`escapeLineText`),

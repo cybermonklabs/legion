@@ -1,25 +1,31 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { graphNode } from "../../__tests__/graph-fixture";
+import {
+  endAsAReload,
+  newQueryClient,
+  STOPPED_NOTES,
+  signedInAsReader,
+} from "../../__tests__/draft-matrix-fixture";
+import { jump, realClock } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { answerThreadReads } from "../../__tests__/send-answers";
-import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
-import { ApiError, api } from "../../api/client";
+import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
-import { SendStoppedError } from "../writes/keyed-write";
+import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import type { Thread } from "./useMarginItems";
@@ -304,14 +310,18 @@ test("an agent author and resolver link to their live conversations", async () =
 
 test("the author can edit a comment and an edited comment carries its marker", async () => {
   const user = userEvent.setup();
-  // The margin's edit reads the comment's blocks; this comment is not indexed, so the save
-  // carries no block ids.
-  const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
-    blocks: [],
-    indexed: false,
-    item: graphNode({ id: root.id, issue_key: "CORE-1", kind: "comment" }),
+  // The margin's edit reads the comment's body with its ETag; this comment is not indexed, so the
+  // save carries no block ids.
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+    answer: { blocks: [], body: root.body, id: root.id, indexed: false },
+    etag: '"0"',
   });
-  const onEdit = spyOn({ call: async () => undefined }, "call");
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue(undefined);
+  // The host's save wraps the request the press made, which it neither sees nor moves.
+  const onEdit = spyOn(
+    { call: async (_id: string, save: () => Promise<unknown>) => save() },
+    "call"
+  );
   const view = renderCard(undefined, { onEdit: onEdit });
 
   try {
@@ -323,15 +333,20 @@ test("the author can edit a comment and an edited comment carries its marker", a
       throw new Error("The root comment has no Edit button.");
     }
     await user.click(rootEdit);
-    expect(screen.getByRole("button", { name: "Save" })).not.toBeNull();
+    // Save names itself once the comment-body read the editor is held to is in.
+    expect(await screen.findByRole("button", { name: "Save" })).not.toBeNull();
     const field = screen.getByLabelText("Edit comment");
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("Updated root");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(onEdit).toHaveBeenCalledWith(root.id, "Updated root", undefined, keyedAttempt)
+      expect(saveCommentBody).toHaveBeenCalledWith(
+        commentBodyRequest(root.id, { body: "Updated root" }, '"0"'),
+        keyedAttempt
+      )
     );
+    expect(onEdit).toHaveBeenCalledWith(root.id, expect.any(Function));
 
     view.rerender(
       <QueryClientProvider client={new QueryClient()}>
@@ -362,7 +377,8 @@ test("the author can edit a comment and an edited comment carries its marker", a
   } finally {
     view.unmount();
     onEdit.mockRestore();
-    commentBlocks.mockRestore();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
   }
 });
 
@@ -432,9 +448,10 @@ const replyKey = marginReplySendKey(root.id);
 /** What a refusal Dispatch gave says in the reply composer. */
 const refusedText = "Couldn't send — the server is down";
 
-/** What a send the reader stopped says in its composer at its own address: Dispatch has not
- *  confirmed it, and its Retry asks again under its own key. */
-const stoppedText = new SendStoppedError().message;
+/** What a send the reader stopped says in its composer at its own address, in a comment's words:
+ *  Dispatch has not confirmed it, it may have been posted, and its Retry asks again under its own
+ *  key. */
+const stoppedText = STOPPED_NOTES.comment;
 
 /** The thread's reply, as a stopped send answers it (`stopReplySend`). */
 const rootReply = { actor: root.author, excerpt: "", id: root.id, parentKind: "comment" } as const;
@@ -442,7 +459,7 @@ const rootReply = { actor: root.author, excerpt: "", id: root.id, parentKind: "c
 // Cancel reply is the reader's own move, and a margin thread has no other composer to take the
 // reply to: the reply is kept under its own send name, the card says so until the reader goes on
 // with it, and the card's Reply puts it back in the field - its text, a refusal's note, and a
-// stopped send's note that it may have been delivered. Nothing is sent until the reader presses:
+// stopped send's note that it may have been posted. Nothing is sent until the reader presses:
 // a refusal's Retry then goes under a key of its own, and a stopped send's under the key it went
 // out under, at the address it went to.
 for (const kept of ["typed", "refused", "stopped"] as const) {
@@ -1114,6 +1131,197 @@ for (const kept of ["typed", "refused", "stopped"] as const) {
   });
 }
 
+// A reply a reload interrupted before any request of it went out never reached Dispatch: the spy
+// on `api.createComment` never tells the page a request went out (`WriteBounds.sent`) and never
+// answers. Pressed longer ago than a page makes it again on its own, the page the reload loads
+// holds it refused, not sent; under a root deleted since, the card draws it saying it was not
+// sent, never that it may have been posted, with Discard my draft. Nothing is sent.
+test("a margin reply a reload interrupted before it went out, under a root deleted since, says it was not sent", async () => {
+  const createComment = spyOn(api, "createComment").mockImplementation(
+    () => new Promise<Comment>(() => {})
+  );
+  const body = "Reply a reload interrupted, then the root's delete";
+  jest.useFakeTimers();
+  let view: RenderResult | undefined;
+  try {
+    const before = signedInAsReader(newQueryClient());
+    act(() => {
+      heldSends(before).send(replyKey, sentRequest(body, rootReply));
+    });
+    await jump(KEPT_SEND_RESUME_MS + 1);
+    endAsAReload(() => {});
+    const after = signedInAsReader(newQueryClient());
+    const sent = createComment.mock.calls.length;
+    view = renderCard(
+      thread({ root: { comment: deletedRoot, kind: "comment" } }),
+      { replyMutationKey: replyKey },
+      after
+    );
+    const card = screen.getByTestId(`margin-comment-${root.id}`);
+
+    expect({
+      lines: statusLines(card),
+      sent: createComment.mock.calls.length - sent,
+    }).toEqual({
+      lines: [
+        "The comment by alice that your reply answered was deleted, so it takes no reply. " +
+          `Your reply is kept here:${body}` +
+          "Not sent: this page was closed before your reply went out.",
+      ],
+      sent: 0,
+    });
+    expect(card).not.toHaveTextContent(/may have been posted/);
+    expect(within(card).getByRole("button", { name: "Discard my draft" })).toBeTruthy();
+  } finally {
+    view?.unmount();
+    realClock();
+    createComment.mockRestore();
+  }
+});
+
+/** A pending suggestion's card under its host: the host decides the suggestion as the margin
+ *  does once the reader's Accept or Reject lands, since its next read of the thread comes back
+ *  resolved by the reader, the suggestion accepted or rejected; and it opens and closes the card
+ *  as `open` says, as the margin's list does when the reader opens another thread and comes
+ *  back. */
+function DecidingCard({ open }: { open: boolean }) {
+  const [current, setCurrent] = useState(() => suggestionThread());
+  return (
+    <EditableCard
+      actionFailure={undefined}
+      artifactSlug="spec"
+      expanded={open}
+      hovered={false}
+      isClosed={false}
+      onAction={(_id, action) => {
+        if (action !== "accept" && action !== "reject") return;
+        const decided = suggestionThread({
+          resolved: true,
+          resolved_at: "2026-09-10T00:02:00Z",
+          resolved_by: { id: "alice", kind: "user" },
+          suggestion: { accepted: action === "accept", replace_with: "Replacement" },
+        });
+        setCurrent({ ...decided, resolved: true });
+      }}
+      onEdit={async () => undefined}
+      onRetryAction={() => {}}
+      onToggle={() => {}}
+      owner={{ key: "CORE-1", kind: "issue" }}
+      pendingAction={false}
+      replyMutationKey={replyKey}
+      thread={current}
+      viewerLogin="alice"
+    />
+  );
+}
+
+// A decided suggestion's thread offers no reply: its reply composer only finishes a send of its
+// own still out, or that send's refusal (`finishing`), and draws no field. A reply the reader
+// typed on the pending suggestion and never sent stays on screen once their Accept or Reject
+// lands, the card open and closed: its exact words, once, with Discard my draft, saying the
+// suggestion was decided - never that it was deleted - and naming no Reply that would open no
+// field. Discard my draft, pressed on the open card or the closed one, drops it where it is kept.
+// Switching between open and closed cards after Discard must not restore the words, either on
+// screen or in storage.
+// Nothing is sent.
+for (const decision of ["accept", "reject"] as const) {
+  for (const where of ["open", "closed"] as const) {
+    const decided = decision === "accept" ? "accepted" : "rejected";
+    test(`unsent work: a reply typed on a suggestion the reader then ${decided} stays on screen open and closed, until Discard my draft on the ${where} card drops it`, async () => {
+      const user = userEvent.setup();
+      const queryClient = new QueryClient({
+        defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+      });
+      const body = `Typed before the ${decision}, never sent`;
+      const createComment = spyOn(api, "createComment").mockResolvedValue({
+        ...reply,
+        body,
+        id: "reply-2",
+      });
+      const tree = (open: boolean) => (
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <DecidingCard open={open} />
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      const view = render(tree(true));
+      const card = () => screen.getByTestId(`margin-comment-${root.id}`);
+      /** What the card shows of the reply - its status lines, how many times its exact words are
+       *  drawn, and whether a reply field, a Reply and Discard my draft are there - and what the
+       *  thread's reply send name keeps of it. */
+      const reading = () => ({
+        copies: within(card()).queryAllByText(body).length,
+        discard: within(card()).queryByRole("button", { name: "Discard my draft" }) !== null,
+        field: within(card()).queryByRole("textbox", { name: "Reply" }) !== null,
+        lines: statusLines(card()),
+        reply: within(card()).queryByRole("button", { name: "Reply" }) !== null,
+        stored: unsentDraftsOf(queryClient).read(hashKey(replyKey))?.body ?? null,
+      });
+      const kept = {
+        copies: 1,
+        discard: true,
+        field: false,
+        lines: [
+          `The suggestion by alice that your reply answered was ${decided}, so its thread offers no reply. ` +
+            `Your reply is kept here:${body}`,
+        ],
+        reply: false,
+        stored: body,
+      };
+      const gone = {
+        copies: 0,
+        discard: false,
+        field: false,
+        lines: [],
+        reply: false,
+        stored: null,
+      };
+
+      try {
+        await user.type(within(card()).getByRole("textbox", { name: "Reply" }), body);
+        const typed = reading().stored;
+        await user.click(
+          within(card()).getByRole("button", {
+            name: decision === "accept" ? "Accept suggestion" : "Reject suggestion",
+          })
+        );
+        const open = reading();
+        view.rerender(tree(false));
+        const closed = reading();
+        if (where === "open") view.rerender(tree(true));
+        // Pressed where it is drawn, so a card that draws none fails in the comparison below,
+        // which says what the card drew instead.
+        const discard = within(card()).queryByRole("button", { name: "Discard my draft" });
+        if (discard !== null) await user.click(discard);
+        const discardedHere = reading();
+        view.rerender(tree(where !== "open"));
+        const discardedThere = reading();
+        view.rerender(tree(where === "open"));
+        const drawnAgain = reading();
+
+        expect({
+          closed,
+          discarded: { drawnAgain, here: discardedHere, there: discardedThere },
+          open,
+          sent: createComment.mock.calls.length,
+          typed,
+        }).toEqual({
+          closed: kept,
+          discarded: { drawnAgain: gone, here: gone, there: gone },
+          open: kept,
+          sent: 0,
+          typed: body,
+        });
+        expect(card()).not.toHaveTextContent(/deleted/);
+      } finally {
+        view.unmount();
+        createComment.mockRestore();
+      }
+    });
+  }
+}
+
 /** The line a kept edit over a comment deleted since is announced by, which says it is the
  *  reader's own. */
 const KEPT_EDIT_LINE =
@@ -1133,11 +1341,11 @@ for (const kept of ["typed", "refused"] as const) {
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
-    // This comment is not indexed, so the save carries no block ids.
-    const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
-      blocks: [],
-      indexed: false,
-      item: graphNode({ id: root.id, issue_key: "CORE-1", kind: "comment" }),
+    // The editor reads the comment's body with its ETag; this comment is not indexed, so the
+    // save carries no block ids.
+    const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+      answer: { blocks: [], body: root.body, id: root.id, indexed: false },
+      etag: '"0"',
     });
     const onEdit = jest.fn(async () => {
       throw new ApiError(409, { code: "POST_DELETED", error: "the comment was deleted" });
@@ -1238,7 +1446,7 @@ for (const kept of ["typed", "refused"] as const) {
       expect(card()).not.toHaveTextContent("Root comment");
     } finally {
       view.unmount();
-      commentBlocks.mockRestore();
+      getCommentBody.mockRestore();
     }
   });
 }
@@ -1250,10 +1458,9 @@ async function editKeptOverDeletedRoot(draft: string) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
-    blocks: [],
-    indexed: false,
-    item: graphNode({ id: root.id, issue_key: "CORE-1", kind: "comment" }),
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+    answer: { blocks: [], body: root.body, id: root.id, indexed: false },
+    etag: '"0"',
   });
   const tree = (current: Thread) => (
     <MemoryRouter>
@@ -1290,7 +1497,7 @@ async function editKeptOverDeletedRoot(draft: string) {
     card,
     done: () => {
       view.unmount();
-      commentBlocks.mockRestore();
+      getCommentBody.mockRestore();
     },
     kept: () =>
       unsentDraftsOf(queryClient).readAway(hashKey(["comment-edit", root.id]), null) !== undefined,
@@ -1474,10 +1681,9 @@ test("an edit that added to a comment deleted since draws none of the comment's 
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
-    blocks: [],
-    indexed: false,
-    item: graphNode({ id: root.id, issue_key: "CORE-1", kind: "comment" }),
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+    answer: { blocks: [], body: root.body, id: root.id, indexed: false },
+    etag: '"0"',
   });
   const tree = (current: Thread) => (
     <MemoryRouter>
@@ -1519,6 +1725,6 @@ test("an edit that added to a comment deleted since draws none of the comment's 
     expect(card()).not.toHaveTextContent(root.body);
   } finally {
     view.unmount();
-    commentBlocks.mockRestore();
+    getCommentBody.mockRestore();
   }
 });

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -74,7 +75,7 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	}
 
 	listener.answer("ses_controller", notify.StateUnresponsive)
-	clock = clock.Add(record.RetryBackoffMost + time.Second)
+	clock = clock.Add(fault.BackoffMost + time.Second)
 	attempt("while the registered controller session holds the role unresponsive")
 	if got := listener.publishedTopics(); len(got) != 0 {
 		t.Fatalf("published to %v while the controller role's holder is unresponsive, want nothing", got)
@@ -84,7 +85,7 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	}
 
 	listener.answer("ses_controller", notify.StateLive)
-	clock = clock.Add(record.RetryBackoffMost + time.Second)
+	clock = clock.Add(fault.BackoffMost + time.Second)
 	attempt("once the registered controller session holds the role live")
 	published := listener.publishes()
 	if len(published) != 1 {
@@ -321,10 +322,11 @@ type controllerRoleListener struct {
 }
 
 type controllerRolePublish struct {
-	Topic     string `json:"topic"`
-	Message   string `json:"message"`
-	DedupeKey string `json:"dedupe_key"`
-	Keep      *bool  `json:"keep"`
+	Topic     string  `json:"topic"`
+	Message   string  `json:"message"`
+	Payload   *string `json:"payload"`
+	DedupeKey string  `json:"dedupe_key"`
+	Keep      *bool   `json:"keep"`
 }
 
 func newControllerRoleListener() *controllerRoleListener { return &controllerRoleListener{} }

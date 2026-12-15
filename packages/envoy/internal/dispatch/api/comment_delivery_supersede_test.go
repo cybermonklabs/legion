@@ -13,6 +13,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -216,7 +217,7 @@ func aRetryStillInFlightWhenTheLaneArrives(
 	t.Helper()
 	lane := aMentionQueuedBehindAStalledSend(t, "")
 	reached, releaseRetry := lane.listener.stall("s1")
-	t.Cleanup(releaseRetry)
+	testcleanup.Add(t, releaseRetry)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- dispatchRequest(t, lane.handler, http.MethodPost,
@@ -439,7 +440,7 @@ func TestARetryInAnotherModeThatTimedOutLeavesTheRecipientOneCopy(t *testing.T) 
 	// The Retry's frame reaches s1 and its answer is held until the test moves the server's clock
 	// past the window the listener client gives the call, below.
 	landed, answerRetry := lane.listener.holdAnswer("s1")
-	t.Cleanup(answerRetry)
+	testcleanup.Add(t, answerRetry)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- dispatchRequest(t, lane.handler, http.MethodPost,

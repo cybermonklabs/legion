@@ -21,6 +21,9 @@ go_test(
     name = "deliveryaudit_test",
     srcs = ["deliveryaudit_test.go"],
     data = glob(["testdata/**"]),
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         ":deliveryaudit",
         "//packages/envoy/internal/bus",

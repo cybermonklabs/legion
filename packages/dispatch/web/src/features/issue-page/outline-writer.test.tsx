@@ -1,13 +1,16 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
+import { framesByHand } from "./outline-fixtures";
 import {
   type Landing,
   newOwnNode,
@@ -131,6 +134,60 @@ function drawWriter(
     writer: () => held.writer,
   };
 }
+
+/** A control that sets the line to write on the issue, as the issue's own Reply does
+ *  (`NodeRow.tsx`), which puts the focus in the line a frame on. */
+function WriteOnIssue(): ReactNode {
+  const writer = useOutlineWriter();
+  return (
+    <button onClick={() => writer?.writeOnIssue()} type="button">
+      Write on the issue
+    </button>
+  );
+}
+
+// A Reply, an Answer or an option's press puts the focus in the line a frame on, once the line is
+// drawn. A reader who acts before that frame - a press in another field, and words typed there -
+// has put the focus where they want it, and a late frame that took it into the line would leave
+// the rest of their words there. Here that frame is held until the reader has typed, as a loaded
+// machine holds it.
+test("a reader who moves to another field before the line's frame keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  const reads = [
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listIssueMessages").mockResolvedValue([]),
+  ];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>
+        <WriteOnIssue />
+        <section {...{ [FOOT_BOX_ATTRIBUTE]: "" }} data-testid={FOOT_BOX_TEST_ID}>
+          <textarea aria-label="Comment" />
+        </section>
+        <input aria-label="Elsewhere" />
+      </OutlineWriterProvider>
+    </QueryClientProvider>
+  );
+  const frames = framesByHand();
+  try {
+    await user.click(screen.getByRole("button", { name: "Write on the issue" }));
+    const elsewhere = screen.getByRole<HTMLInputElement>("textbox", { name: "Elsewhere" });
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    await frames.run();
+    expect(document.activeElement, "the line's frame took the focus from the other field").toBe(
+      elsewhere
+    );
+    expect(elsewhere.value).toBe("ab");
+  } finally {
+    frames.restore();
+    view.unmount();
+    for (const read of reads) read.mockRestore();
+    client.clear();
+  }
+});
 
 // When the writer unmounts while its `focus()` is waiting on an animation frame for a field to
 // draw, that frame is cancelled: a box mounted afterwards does not lose the reader's focus to
@@ -338,3 +395,98 @@ test("a landing's first look notes every node under it, and each later look take
     "a later landing went on from the last one's look"
   ).toBe(true);
 });
+
+test.each(["reader act", "unrelated focus loss"] as const)(
+  "a writer focus retry yields after a %s",
+  async (after) => {
+    const page = drawWriter([], []);
+    const frames = framesByHand();
+    const controls = render(
+      <div>
+        <button type="button">Reply source</button>
+        <button type="button">Elsewhere</button>
+      </div>
+    );
+    let fieldView: RenderResult | undefined;
+    try {
+      const writer = page.writer();
+      if (writer === undefined) throw new Error("the provider drew no writer");
+      const source = controls.getByRole("button", { name: "Reply source" });
+      act(() => {
+        source.focus();
+        writer.focus();
+      });
+      expect(frames.asked()).toHaveLength(1);
+      await frames.run();
+      expect(frames.asked()).toHaveLength(1);
+      if (after === "reader act") {
+        act(() => window.dispatchEvent(new WheelEvent("wheel")));
+      } else {
+        const elsewhere = controls.getByRole("button", { name: "Elsewhere" });
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        elsewhere.remove();
+        expect(document.body).toHaveFocus();
+      }
+      fieldView = render(
+        <section {...{ [FOOT_BOX_ATTRIBUTE]: "" }}>
+          <textarea aria-label="Comment" />
+        </section>
+      );
+      for (let frame = 0; frame < 12; frame += 1) await frames.run();
+      expect(document.activeElement, "the expired writer focus retry took the focus").toBe(
+        after === "reader act" ? source : document.body
+      );
+    } finally {
+      fieldView?.unmount();
+      controls.unmount();
+      page.unmount();
+      frames.restore();
+    }
+  }
+);
+
+test.each(["focus", "reply", "statement", "edit", "write on issue"] as const)(
+  "the writer's %s keeps its own-act caret landing while the reader stays",
+  async (action) => {
+    const page = drawWriter([], []);
+    const frames = framesByHand();
+    let fieldView: RenderResult | undefined;
+    try {
+      const writer = page.writer();
+      if (writer === undefined) throw new Error("the provider drew no writer");
+      act(() => {
+        if (action === "focus") writer.focus();
+        else if (action === "edit") writer.edit("comment-1", "My earlier words.");
+        else if (action === "write on issue") writer.writeOnIssue();
+        else if (action === "statement")
+          writer.replyTo({
+            artifact: "spec",
+            id: "spec#b-r1",
+            kind: "statement",
+            text: "One rule.",
+          });
+        else
+          writer.replyTo({
+            author: { id: "alice", kind: "user" },
+            id: "comment-1",
+            kind: "comment",
+            text: "My earlier words.",
+          });
+      });
+      await frames.run();
+      expect(frames.asked()).toHaveLength(1);
+      fieldView = render(
+        <section {...{ [FOOT_BOX_ATTRIBUTE]: "" }}>
+          <textarea aria-label="Comment" />
+        </section>
+      );
+      await frames.run();
+      expect(fieldView.getByRole("textbox", { name: "Comment" })).toHaveFocus();
+    } finally {
+      fieldView?.unmount();
+      page.unmount();
+      frames.restore();
+    }
+  }
+);

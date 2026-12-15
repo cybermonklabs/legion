@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerAskAnswers } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type {
   AnswerAskInput,
@@ -73,6 +74,8 @@ function answerRow(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
     edited_at: null,
     kind: "answer",
     owner: { issue: { key: "CORE-1", title: "Release train" } },
+    project: "CORE",
+    root: "CORE-1",
     question: "Which release path?",
     ref: "/issues/CORE-1/asks/ask-1",
     ...overrides,
@@ -445,7 +448,7 @@ test("a row's Change answer opens the seeded form; after Save the row and the ca
           }
   );
   const sent: AnswerAskInput[] = [];
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async (_id, input) => {
+  const answerAsk = answerAskAnswers().mockImplementation(async (_id, input) => {
     sent.push(input);
     changed = true;
     return after;

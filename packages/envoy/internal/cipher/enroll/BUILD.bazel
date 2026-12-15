@@ -39,6 +39,7 @@ go_test(
         "enroll_test.go",
         "holds_for_its_session_test.go",
         "identity_policy_test.go",
+        "issuers_test.go",
         "kept_member_kind_test.go",
         "machine_credential_test.go",
         "operator_test.go",
@@ -62,6 +63,9 @@ go_test(
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":enroll"],
+    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/exchange",

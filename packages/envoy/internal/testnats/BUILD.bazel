@@ -6,6 +6,7 @@ go_library(
         "buckets.go",
         "callout.go",
         "callout_image.go",
+        "campaign.go",
         "cluster.go",
         "cluster_reload.go",
         "connections.go",
@@ -25,17 +26,21 @@ go_library(
         "nats.go",
         "nkeys.go",
         "ordered_loss.go",
+        "process.go",
         "procnet.go",
         "proxy.go",
         "relay.go",
         "replicating_write.go",
         "responsetimer.go",
+        "routed_subscription.go",
         "serverwrite.go",
         "snapshot.go",
         "socketqueues.go",
         "stall.go",
         "statistics.go",
+        "stream_delete_cleanup.go",
         "streams.go",
+        "timing.go",
         "unanswered_relay.go",
     ],
     embedsrcs = [
@@ -157,7 +162,6 @@ go_test(
         "connections_test.go",
         "consumerstate_test.go",
         "delete_streams_test.go",
-        "gate_test.go",
         "grant_test.go",
         "handshake_attempt_test.go",
         "handshake_hold_test.go",
@@ -169,12 +173,14 @@ go_test(
         "past_give_up_test.go",
         "proxy_test.go",
         "relay_test.go",
+        "reply_test.go",
         "responsetimer_test.go",
         "silent_websocket_test.go",
         "stall_test.go",
         "start_wait_test.go",
         "statistics_test.go",
         "stream_create_test.go",
+        "stream_delete_cleanup_test.go",
         "update_stream_test.go",
     ],
     data = glob(["testdata/**"]),
@@ -305,8 +311,7 @@ go_test(
 )
 
 # The NATS image pin the jobs' pull-test-images steps read (its consts input), for their step
-# targets (//.github/ci/jobs), and that scripts/e2e/lib/claude-backend-choices.test.ts reads, itself
-# and through lib/nats-image.sh (//scripts/e2e/lib:bun_test).
+# targets (//.github/ci/jobs).
 # keep
 exports_files(
     [
@@ -314,6 +319,5 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
     ],
 )

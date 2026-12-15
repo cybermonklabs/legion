@@ -216,8 +216,8 @@ func TestOnlyAnApprovedNameIsANounOfTheSystem(t *testing.T) {
 	}
 }
 
-// The stated limits of the form, each pinned: the README says each, and R49 leaves what a program
-// cannot refuse to the reviewer of R25.
+// The description of POST /api/v1/artifacts/{id}/approval-requests states these limits.
+// R49 leaves what a program cannot refuse to the reviewer of R25.
 func TestTheStatedLimitsOfTheForm(t *testing.T) {
 	for _, test := range []struct {
 		name, body string

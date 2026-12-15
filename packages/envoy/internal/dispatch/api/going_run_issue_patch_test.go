@@ -108,7 +108,7 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 	// those there are.
 	shape := func(what string) (graphstore.Node, string, int) {
 		t.Helper()
-		node, found, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindIssue, issue)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindIssue, issue)
 		if err != nil || !found {
 			t.Fatalf("read the issue's node %s: found %t, %v", what, found, err)
 		}

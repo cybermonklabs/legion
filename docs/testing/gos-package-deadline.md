@@ -8,7 +8,7 @@ cd packages/envoy
 go test -timeout 20m ./internal/dispatch/api
 ```
 
-A Legion issue pod does not run that whole package: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
+A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
 CI runs that package under `-race` in `envoy-go-race-api`, the job that runs it by itself, which gives it 70 minutes (`.github/workflows/ci-job-envoy-go-race-api.yaml`, which holds that job's steps);
 `envoy-go` leaves it out of its unit legs, and `text-checks` runs its nineteen source-guard tests by name.
@@ -29,14 +29,17 @@ A stalled read moves the intake's clock on by `RequestTimeout` and then ends at 
 A test checks that something did not happen after a barrier on the project's runner (`rig.drained`), or once the rig is quiet (`rig.quiet`: every message delivered, the durable past every message of the rig's the stream acknowledged, nothing in hand, every wake handled, and the same counts before and after a barrier on each runner), not after a span.
 The rig records the stream sequence of each publish's acknowledgement (`rig.publishEnvelope`), and quiet wants the durable's ack floor there, or, with a hand-back parked, its delivery there (`rigState.received`):
 nats-server acknowledges a publish before it signals the stream's consumers of the message, and a consumer counts the message as pending only at that signal, so between the two the durable's counts say nothing is pending or waiting for an ack.
-`rig.judgedOrWaiting` waits for the same thing, the durable's delivery there, before it counts each message the durable has not acknowledged on the project's runner or parked.
-`TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted` and `TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted` hold that signal (`stream.signal`) and check that quiet and judgedOrWaiting each answer false; `packages/envoy/scripts/forced-order.sh` runs them, in envoy-go-race's step on the nats-server the module links.
+`rig.judgedOrWaiting` waits for the same thing, the durable's delivery there, before it counts each message the durable has not acknowledged on the project's runner or parked, and `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` reads INFRA's share of the window only once the durable has delivered there (`rig.storedSeq`).
+`TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted`, `TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted` and `TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages` hold that signal (`stream.signal`) and check that quiet, judgedOrWaiting and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` each answer false; `packages/envoy/scripts/forced-order.sh` runs them, in envoy-go-race's step on the nats-server the module links.
 `rig.runUntil` waits for a condition, and each time the rig is quiet and the condition does not hold, it moves the clock forward to the earliest deadline armed on it, within the budget of moves the test gives it.
 The move only goes forward (`clocktest.Fake.Advance`):
 the hand-back it fires is redelivered while the move still runs, and a reading the intake makes meanwhile moves the clock on by the test's jump, which a move that ends at its own target (`clocktest.Fake.SetWhen`, as `Set`) would take back.
 That budget bounds the moves `runUntil` makes, not what wall time made due:
 a hand-back armed past the budget by less than the wall time since it was armed still comes back within it.
 So a test whose assertion is the length of a hand-back checks the delay the hand-back's line names (`heldLine`).
+`rig.waitFor` and `rig.runUntil` ask their condition through `testwait.HoldsOnChange` with the rig's source of changes (`rigChanges`), whose channel `HoldsOnChange` takes before each question, so a change that lands while the condition reads the rig wakes the next question at once.
+The rig signals each change of its own state that a condition reads: a line its intakes log, a call deferred on its clock or made, a hand-back parked, handed back, released or dropped at a stop, a wake sent or handled, and the stream sequence of a publish.
+The rig has no signal for the durable's counts in NATS, the rows in Postgres, the intake's own state or the fake daemons' reads, so a wait still polls for those: every 25 ms in `rig.waitFor` and every `testwait.Poll` in `rig.runUntil`.
 
 These waits pass a span of real time, and stay:
 
@@ -62,10 +65,10 @@ Every other bounded wait here whose end fails the test (`rig.waitFor`, the deadl
 A test that runs an intake holds a rig of its own:
 its own database (`storetest.Open`), its own NATS account (`testnats.URL`), its own fake daemons and its own intake, whose clock, logger (`Intake.log`) and client window (`Intake.stateOptions`, `rig.windowed`) are the rig's.
 A test of the client or of a whole read has a fake daemon or a database of its own, and the rest share nothing.
-So every top-level test but three calls `t.Parallel()` as its first statement, the read rule's seeds' parent among them, and so does each subtest that builds a rig, a database or a fake daemon of its own, each seed among them.
-The three that stay serial say why in a `// Not parallel:` comment on their first line:
+So every top-level test but four calls `t.Parallel()` as its first statement, the read rule's seeds' parent among them, and so does each subtest that builds a rig, a database or a fake daemon of its own, each seed among them.
+The four that stay serial say why in a `// Not parallel:` comment on their first line:
 `TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own text handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
-and the two forced-order tests above, which only forced-order.sh builds (`-tags odatrace`), install the hooked server's process-wide hook (`testnats.Hook`).
+and the three forced-order tests above, which only forced-order.sh builds (`-tags odatrace`), install the hooked server's process-wide hook (`testnats.Hook`).
 Nothing checks the marker here:
 a new test with neither the call nor the comment runs alone for no reason.
 
@@ -81,13 +84,13 @@ cd packages/envoy
 go test -timeout 20m ./internal/dispatch/legion/
 ```
 
-A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
+A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.
 
 When you add, remove, rename or move a package of `packages/daemon` or `packages/envoy`, run `bazel run //:gazelle` in the same change to update its `BUILD.bazel`.
 
-Daemon packages run in CI as the `go_test` targets Gazelle writes, in each unit whose `BAZEL_TARGETS` patterns hold them (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with Bazel").
+Daemon packages run in CI as the `go_test` targets Gazelle writes, in the configurations whose patterns hold them in `.github/ci/configurations.json`.
 A new daemon package needs no native partition edit:
-`daemon-go/legs` holds `//packages/daemon/...`, less what it subtracts with a `-` pattern, and `bazel/bazel-select.sh` spreads the unit's reached targets over its legs.
+`daemon-go/legs` holds `//packages/daemon/...`, less its ordered subtractions, and `bazel-shards plan` assigns the full sorted population to contiguous source legs before graph reach or PR placement.
 A daemon package you rename or move changes each pattern that names it by its label in the same change.
 `.github/ci-notes/ci-job-daemon-go.md` says why the daemon units have their legs.
 
@@ -100,16 +103,15 @@ The document-service race job also uses native assignments: its three groups are
 Update the group file's path and manifest assignment if you move or rename the split package.
 `.github/ci-notes/ci-job-envoy-go.md`, "How the native package assignments are validated", and `.github/ci-notes/ci-job-envoy-go-race-docs.md`, "How the native test groups are validated", give the native errors and warnings.
 
-For Envoy's modelled jobs, keep each moved package in the appropriate `BAZEL_TARGETS` patterns as well.
+For Envoy's modelled jobs, keep each moved package in the appropriate patterns of `.github/ci/configurations.json` as well.
 A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone: `envoy-go-race/packages` holds both trees with `/...`, and the native plain partition leaves them out.
 `internal/cipher/natscallout` runs in a native plain leg and in `envoy-go-race/packages` under the detector.
-The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case `every-test-target-in-a-unit`) checks test-target coverage, and `bazel/bazel-select.sh units` prints the Bazel units with their patterns and sub-jobs, not the native assignments.
-`.github/ci-notes/ci.md`, "Why envoy's Go tests run in legs", describes the Envoy runner shapes.
+The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case `every-test-target-in-a-unit`) checks test-target coverage, and `python3 bazel/bazel_patterns.py inventory` prints the configured patterns and executors, not the native assignments.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
-CI runs it only under the race detector, once per run, over the three legs of the `daemon-go/race-daemon` unit, whose step is "Test internal/daemon under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`).
+CI runs it only under the race detector, once per run, over three of the four legs of the `daemon-go/race-daemon` unit (the first runs `cmd/legion`'s tests), whose step is "Test internal/daemon and cmd/legion under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`).
 The plain unit `daemon-go/legs` ("Test the Go daemon") subtracts the package, and `go vet -tags e2e ./...` in the `typecheck` job (`//packages/daemon:go_vet_e2e`) still compiles it without the detector.
-The unit's three targets split the package's tests by name:
+The unit's three targets of the package split its tests by name:
 `daemon_group1_test` and `daemon_group2_test` each run one group of `packages/daemon/internal/daemon/test_groups.bzl` by its `-test.run`, and `daemon_test` skips those two groups, so it runs the last group and every test no group names.
 A test you add needs no edit of that file, since `daemon_test` runs it.
 A test you rename or delete that a group names needs the same edit in `test_groups.bzl`:
@@ -125,4 +127,4 @@ cd packages/daemon
 go test -race -timeout 30m ./internal/daemon/
 ```
 
-A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
+A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.

@@ -37,6 +37,10 @@ func Key(t testing.TB) (*rsa.PrivateKey, string) {
 	return key, string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 }
 
+// WarmKey makes Key's key before timed tests run, so no test's own time carries its generation.
+// An error making it stays with the key, and Key reports it to each test that asks.
+func WarmKey() { _, _ = appKey() }
+
 // Delivery is one attempt in the fake's delivery log, in the shape GitHub's list endpoint serves.
 type Delivery struct {
 	ID             int64     `json:"id"`

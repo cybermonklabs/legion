@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -262,9 +261,9 @@ func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPop
 }
 
 // deliveryTimelineWithMeasures is the timeline's wire shape: delivery.DeliveryTimelineResponse
-// with the window's measures beside it (packages/contracts/src/dispatch-api.ts's
-// DeliveryTimelineResponse.measures). The measures' type lives in this package, since the
-// measures package imports delivery, so the field is added here rather than in delivery/model.go.
+// with the window's measures. The contracts package generates DeliveryTimelineWithMeasures
+// from this Go type (packages/contracts/scripts/gen-api.ts).
+// The measures type stays here because the measures package imports delivery.
 type deliveryTimelineWithMeasures struct {
 	delivery.DeliveryTimelineResponse
 	Measures deliveryMeasuresResponse `json:"measures"`
@@ -806,14 +805,14 @@ func (s *server) productionApplies(ctx context.Context, runs []delivery.Delivery
 			}
 			attributes = append(attributes, "job_names_seen", seen)
 		}
-		slog.Warn("dispatch delivery: a successfully concluded run has no job matching the configured production_job_names -- it will never count as a deploy", attributes...)
+		s.log().Warn("dispatch delivery: a successfully concluded run has no job matching the configured production_job_names -- it will never count as a deploy", attributes...)
 	}
 	for _, run := range judged.StepMissing {
 		key := warnedProductionRun{repo: run.Repo, runID: run.RunID, jobNames: names, applyStep: *production.ApplyStep}
 		if !s.firstToWarn(ctx, key, production.JobNames) {
 			continue
 		}
-		slog.Warn("dispatch delivery: a run's production job succeeded but lists no step named the configured production_apply_step_name -- it will never count as a deploy",
+		s.log().Warn("dispatch delivery: a run's production job succeeded but lists no step named the configured production_apply_step_name -- it will never count as a deploy",
 			"repo", run.Repo, "run_id", run.RunID, "configured_job_names", production.JobNames, "configured_apply_step", *production.ApplyStep)
 	}
 	return judged.Applies
@@ -841,7 +840,7 @@ func (s *server) firstToWarn(ctx context.Context, key warnedProductionRun, jobNa
 		return false
 	}
 	if err != nil {
-		slog.Warn("dispatch delivery: could not record a configuration warning for every process, so this process logs it whether or not another already has",
+		s.log().Warn("dispatch delivery: could not record a configuration warning for every process, so this process logs it whether or not another already has",
 			"repo", key.repo, "run_id", key.runID, "error", err)
 	}
 	return true

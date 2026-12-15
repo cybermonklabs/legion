@@ -50,18 +50,8 @@ Read the time of each job's browser step instead:
 gh run view "$run" --repo cybermonklabs/legion --json jobs --jq '.jobs[] | select(.name | startswith("dispatch-browser / ")) | .name as $job | .steps[] | select(.name | startswith("Browser-test")) | [$job, .name, .startedAt, .completedAt] | @tsv'
 ```
 
-To measure a new spec before it merges, run the full lane on its pull request and read that run's report with the same commands.
-Add the label `lane:dispatch_browser` to the pull request.
-The label takes effect at the next push, or when you close and reopen the pull request, and each later push runs the full lane again, so take the label off once the run passes (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
-Then set `run` to the passed ci.yaml run of the pull request's head, and run the commands above from the `attempt=` line on:
-
-```bash
-pr=<number>
-gh pr edit "$pr" --repo cybermonklabs/legion --add-label lane:dispatch_browser
-# after the next push, once the CI run of the new head has passed:
-head="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefOid --jq .headRefOid)"
-run="$(gh run list --repo cybermonklabs/legion --workflow ci.yaml --event pull_request --commit "$head" --status success --limit 1 --json databaseId --jq '.[].databaseId')"
-```
+To measure a new spec, read the full lane's report from its pull request's merge group with the commands above.
+A pull request runs only the full lane's fast jobs, so its report does not include the held shard rows.
 
 One run's times move with its runners (`.github/ci-notes/dispatch-browser.md` measures the spread on the shard job's browser step).
 Compare a spec's row-seconds with the lane's in the same run, not with another run's.

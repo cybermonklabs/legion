@@ -212,7 +212,7 @@ func typedDirectiveRefusal(directive *typedDirective) error {
 		if !definition.InMarkdown() {
 			continue
 		}
-		value, err := parseTypedAttributeValue(name, definition, raw)
+		value, err := parseTypedAttributeValue(directive.Name, name, definition, raw)
 		if err != nil {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, directive.Name, name, err)
 		}

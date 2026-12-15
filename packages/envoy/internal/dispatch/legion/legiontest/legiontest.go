@@ -356,7 +356,7 @@ const (
 )
 
 // SeedOneTree writes the history the checks of main's pass and main's four reads of events run
-// over (dispatch://INFRA-7766: legionfacts' TestAPassWritesMainsFactsAndFilings, legion/metrics'
+// over (legionfacts' TestAPassWritesMainsFactsAndFilings, legion/metrics'
 // TestEachFactsReadAnswersMainsRows): Seed's nine trees with every shape a Spec turns on, joined
 // into one tree of at least 54 issues, so that a pass after an event on any issue of it computes
 // every issue of it, and each read that pass sends answers all of them at once.
@@ -1087,9 +1087,9 @@ func (s *seeding) handOver(issue, actor string, at time.Time) {
 // the stretch the facts count as waiting on a person.
 //
 // The id is a uuid, because every reader of an ask casts it to one: refs/ask_blocks.go's
-// askPartRows reads `where s.ask_id = any($1::uuid[])`, and the event stream relay runs that for
-// each event it carries, so an id of any other shape stops the relay on every event of this
-// history and no event reaches a subscribed page again. It is derived from the issue key rather
+// askPartRowsStatement reads `where s.ask_id = any($1::uuid[])`, and the event stream relay runs
+// that for each event it carries, so an id of any other shape stops the relay on every event of
+// this history and no event reaches a subscribed page again. It is derived from the issue key rather
 // than drawn fresh, so two seedings of one history write one id and a test can name it.
 func (s *seeding) ask(issue, role string, opened, answered time.Time) {
 	payload := fmt.Sprintf(`{"id":%q}`, askID(issue))
@@ -1475,7 +1475,7 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 // transaction WriteOneTreeCases writes its cases in.
 type eventWriter interface {
 	legion.Execer
-	legion.RowQueryer
+	store.Queryer
 }
 
 // insertEvents writes events in one statement, which takes their columns as arrays and unnests

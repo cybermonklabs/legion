@@ -52,6 +52,7 @@ go_test(
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

@@ -12,7 +12,8 @@ import {
   publishAgentStreamFrame,
   requestApproval,
 } from "./api";
-import { pressMenuItem, startAskBack } from "./ask-card";
+import { pressMenuItem } from "./ask-card";
+import { doorRowsFault } from "./door-rows";
 import {
   barAction,
   composer,
@@ -37,10 +38,12 @@ import {
 } from "./ref-picker";
 import { expectIssueReference } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
+import { setExpanded } from "./settled";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 import {
   ANCHOR,
+  AUTOSAVED_DOOR_ROWS,
   type BoxWorld,
   type BoxWorldOptions,
   type CommentRecipients,
@@ -120,8 +123,8 @@ async function marginComposer(page: Page, kind: "Comment" | "Suggest" | "Ask"): 
 /** The margin's own thread, expanded beside the document. */
 async function openMarginCard(page: Page, id: string): Promise<Locator> {
   const card = marginCard(page, id);
-  await card.getByRole("button", { expanded: false }).first().click();
-  await expect(card).toHaveAttribute("aria-expanded", "true");
+  const toggle = card.getByRole("button", { expanded: false }).first();
+  await setExpanded("the margin thread", toggle, "open", card);
   return card;
 }
 
@@ -270,8 +273,8 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await field.pressSequentially(back);
       const body = `${SESSION_MENTION}${back}`;
       await expect(field).toHaveValue(body);
-      // Ask back from the split button's menu keeps the text, and its action then sends it.
-      await startAskBack(card);
+      // With no option picked the split button's action is Ask back, and it sends the text.
+      await expect(card.locator("[data-ask-action]")).toHaveText("Ask back");
       await expectSend("ask-answer", "ask-back", body, () =>
         card.locator("[data-ask-action]").click()
       );
@@ -281,13 +284,12 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       // One box, two writes: the reader chooses there whether it answers or asks back. The field
       // itself is handed the `ask-answer` row (`AskCard.tsx`, `writing={dispatchWritingBox(
       // "ask-answer", "ask-answer")}`), so that row's claim is the one its party list draws, and
-      // Answer is the send its delivery is held to on the bus (`expectBusSend`). The words a
-      // delivering row writes end in a question mark (`DELIVERED_WORDS`), so Answer first offers
-      // the choice a question-shaped draft gets, and the answer is sent by its "Answer with it
-      // anyway".
+      // Answer is the send its delivery is held to on the bus (`expectBusSend`). The ask offers
+      // options, so an answer in the reader's own words is Other's: picking it makes the action
+      // Answer, which sends the words.
       await expectRow(page, field, "ask-answer", "ask-answer", async () => {
+        await card.getByRole("radio", { name: "Other" }).check();
         await card.getByRole("button", { exact: true, name: "Answer" }).click();
-        await card.getByRole("button", { exact: true, name: "Answer with it anyway" }).click();
       });
     },
   },
@@ -474,15 +476,14 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await clearLine();
       for (const door of ["[[", "@", "#"] as const) {
         await page.keyboard.type(`${door}${QUERY}`);
-        if (door === "#") {
-          // Autosave can make this document's own issue match. Keep the target first.
-          await expect.poll(async () => (await pickerRows(list))[0]).toBe(DOOR_ROWS[door][0]);
-          expect((await pickerRows(list)).every((row) => row.startsWith("Issues: "))).toBe(true);
-        } else {
-          await expect
-            .poll(() => pickerRows(list), { message: `the ${door} door's rows` })
-            .toEqual(DOOR_ROWS[door]);
-        }
+        // Autosave can make this spec and its issue match; only the complete host tail may follow.
+        await expect
+          .poll(
+            async () =>
+              doorRowsFault(await pickerRows(list), DOOR_ROWS[door], AUTOSAVED_DOOR_ROWS[door]),
+            { message: `the ${door} door's rows` }
+          )
+          .toBeUndefined();
         await clearLine();
       }
       await page.keyboard.type(`@${OFF_ISSUE_PERSON}`);
@@ -544,12 +545,14 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(page, field, "inbox-thread-reply", "comment", () =>
         composerSend(page, "Reply", inboxPane(page)).click()
       );
-      // The reply removes the row. Open it in Dismissed, where its own reply box is empty.
-      await expect(inboxRow(page, replyRowId(world.comment))).toHaveCount(0);
-      await page.goto("/?show=dismissed");
-      await selectRow(page, replyRowId(world.comment));
-      await expect(inboxPane(page).getByRole("textbox", { name: "Reply" })).toHaveValue("");
-      await page.goto("/");
+      // The box clears its draft once the reply lands, and the reply keeps the thread in the
+      // Inbox, with its row selected. The message's row is selected only then, so no send of this
+      // box is still out when the row it belongs to is left.
+      await expect(field).toHaveValue("");
+      await expect(inboxRow(page, replyRowId(world.comment))).toHaveAttribute(
+        "data-inbox-selected",
+        "true"
+      );
       await selectRow(page, replyRowId(world.message));
       const onMessage = inboxPane(page).getByRole("textbox", { name: "Reply" });
       await expect(onMessage).toBeVisible();

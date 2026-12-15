@@ -13,7 +13,7 @@ var tool_dispatch_project = dispatchToolEntry{
 		Arguments: []ToolField{
 			{Name: "key", Kind: ToolFieldString, Required: true, Description: "The new project's key, such as CORE."},
 			{Name: "name", Kind: ToolFieldString, Required: true, Description: "The project's name, shown beside its key, at most 80 characters.", Max: new(float64(80))},
-			{Name: "default_assignee", Kind: ToolFieldString, Description: "Email of the person the project's unowned work lands on: a new issue with no assignee, and every question on an issue nobody holds. It must name a person who has signed in to Dispatch. Left out, it falls to the person creating the project, else the person your credential acts for; a credential that acts for nobody must name it."},
+			{Name: "default_assignee", Kind: ToolFieldString, Description: "Email of the project's default assignee. An issue created with no assignee named can fall back to them; so does a question without an explicit recipient on an unassigned issue. They must have signed in to Dispatch. Left out, this falls to the person creating the project, else the person your credential acts for; a credential that acts for nobody must name it."},
 		},
 		Example: json.RawMessage("{\"key\":\"CORE\",\"name\":\"Core\"}"),
 	},

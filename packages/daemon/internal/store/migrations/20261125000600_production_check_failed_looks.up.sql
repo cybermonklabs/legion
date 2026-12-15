@@ -27,20 +27,20 @@
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
--- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. production_checks
--- holds the checks of every project that shares the database, and a daemon of this release names
--- the column in every read and write of a check, so one still running for another project after
--- the drop would fail every fact that reads a check. The update is owed to the release before:
--- it takes `wakeAt` off every queued check_wake row, which that release then decodes and fences
--- as it always did, by the look and the check instance alone. A row whose wake a failure between
--- looks moved, and the row it moved it to, then both stand unfenced: the earlier one starts the
--- next look at its own time, and the later one finds the check at a look it has left and starts
--- nothing. The release before this one needs neither the drop nor the delete, since it never
--- names the column: the delete is what makes the version the store reports, its highest recorded
--- row (store.SchemaVersionTx), that release's own again, and both are owed to the roll-forward.
--- With the column dropped and the row deleted, store.apply finds no row of this version and runs
--- this file again, which adds the column again at its default. What the drop costs is the counts:
--- each open check's next failed look after the roll-forward is counted as its first.
+-- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1. production_checks holds the checks of every project that shares the database,
+-- and a daemon of this release names the column in every read and write of a check, so one still
+-- running for another project after the drop would fail every fact that reads a check. The update
+-- is owed to the release before: it takes `wakeAt` off every queued check_wake row, which that
+-- release then decodes and fences as it always did, by the look and the check instance alone. A row
+-- whose wake a failure between looks moved, and the row it moved it to, then both stand unfenced:
+-- the earlier one starts the next look at its own time, and the later one finds the check at a look
+-- it has left and starts nothing. The release before this one needs neither the drop nor the
+-- delete, since it never names the column: the delete is what makes the version the store reports,
+-- its highest recorded row (store.SchemaVersionTx), that release's own again, and both are owed to
+-- the roll-forward. With the column dropped and the row deleted, store.apply finds no row of this
+-- version and runs this file again, which adds the column again at its default. What the drop costs
+-- is the counts: each open check's next failed look after the roll-forward is counted as its first.
 --
 -- begin;
 -- update outbox set payload = payload - 'wakeAt' where kind = 'check_wake' and payload ? 'wakeAt';

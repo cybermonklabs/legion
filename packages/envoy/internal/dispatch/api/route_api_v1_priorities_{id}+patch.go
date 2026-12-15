@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -18,6 +18,6 @@ var _ = declareRoute(routeDecl{
 	WriteClass:  scopeDeployment,
 	ID:          &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: model.Priority{}, Request: patchPriorityInput{},
+		Status: http.StatusOK, Response: displaymodel.Priority{}, Request: patchPriorityInput{},
 	},
 })

@@ -34,8 +34,8 @@
 # Dispatch stores, as a result's role, the role its recording session holds on the issue, so the
 # run gives its own session the tester role of each issue it records a result on, as the Legion
 # daemon of PROJECT publishes it (`hold_roles`, lib.sh). The shared bearer may publish that only on
-# a server with DISPATCH_LEGION_STATUS_SCOPE off and a PROJECT with proven sessions off, as on the
-# local harness; elsewhere the write is refused 403 and the run fails there.
+# a PROJECT with proven sessions off, as on the local harness; elsewhere the write is refused 403
+# and the run fails there.
 #
 # The server must be a Dispatch release that lists `default_repo` on GET /api/v1/projects and
 # serves PUT /api/v1/projects/{key}/default-repository (dispatch://INFRA-4402). An earlier release
@@ -43,11 +43,11 @@
 #
 # The run reads PROJECT's default repository once, in its setup (`default_repo` on GET
 # /api/v1/projects), since every result it records names a commit the repository of its issue
-# must hold. Dispatch stores a default repository under the name the repository is called today,
-# which is the name Dispatch asks GitHub about and the name this run must drive. Where PROJECT has
-# no default repository, its issues resolve to none, nothing is ever asked about them, and the
-# commits are the synthetic ones below. The reading section then sets a repository of its own as
-# PROJECT's default for the one check that needs a pull request, and the cleanup clears it again.
+# must hold. Dispatch asks GitHub about a default repository by the name it stores, in lower case
+# and with no `.git`, so that is the name this run must drive. Where PROJECT has no default
+# repository, its issues resolve to none, nothing is ever asked about them, and the commits are
+# the synthetic ones below. The reading section then sets a repository of its own as PROJECT's
+# default for the one check that needs a pull request, and the cleanup clears it again.
 # Where PROJECT already has one, every issue this script writes resolves to that repository, so
 # the setup reads the repository's default-branch head from GitHub with gh and every result is
 # recorded at that head: no check stands down. A repository gh cannot read fails the run, naming
@@ -354,12 +354,11 @@ readonly commit_unknown=4444444444444444444444444444444444444444
 # --- setup ---------------------------------------------------------------------------------------
 
 # PROJECT's default repository, read once and read by every section that records a result. Dispatch
-# stores it under the name the repository is called today, the one Dispatch asks GitHub about:
-# GitHub answers 404 for the installation of a name a repository was renamed away from. With one
-# set, every issue of the project resolves to it, so Dispatch asks GitHub whether it holds the
-# commit each result names and refuses the ones it does not. This run therefore records every
-# result at that repository's own default-branch head, which gh reads from GitHub below: no check
-# stands down, and a repository gh cannot read fails the run by name rather than skipping it.
+# asks GitHub about it by the name it stores. With one set, every issue of the project resolves to
+# it, so Dispatch asks GitHub whether it holds the commit each result names and refuses the ones it
+# does not. This run therefore records every result at that repository's own default-branch head,
+# which gh reads from GitHub below: no check stands down, and a repository gh cannot read fails the
+# run by name rather than skipping it.
 get "/api/v1/projects"
 want_status 200 setup "the projects answer"
 default_repo="$(jq -r --arg p "$project" \
@@ -649,7 +648,7 @@ expect move "r1 keeps both edges that serve it through the move" 2 \
 # below print the tester's passes by that role, so this run's session holds the tester role of
 # each issue it records on before its first result there.
 hold_roles result "$root" "tester=$session"
-record result "record a pass for c1" "$root" --check c1 --role tester --verdict pass \
+record result "record a pass for c1" "$root" --check c1 --verdict pass \
   --commit "$commit_one" --surface cli --run "bash e2e/acceptance/verification.sh" \
   --observed "every check passed" --negative-control "Deleted the check and the flag came back."
 grep -qF "Pull request body line:" "$work/out" ||
@@ -679,7 +678,7 @@ refused_result result "a pass counting a skipped case" "$root" \
 hold_roles closed "$child" "tester=$session"
 close_issue closed "$child"
 record closed "record a pass for the after-merge check on the closed $child" "$child" \
-  --check cafter --role tester --verdict pass --commit "$commit_two" --surface api \
+  --check cafter --verdict pass --commit "$commit_two" --surface api \
   --run "curl the production route" --observed "the production route answered"
 refused_result closed "a result for a before-merge check on a closed issue" "$child" \
   "$(jq -cn --arg s "$session" --arg c "$commit_two" \
@@ -848,14 +847,14 @@ else
   # The incident, driven: a result at a commit that reads like the head, and then the head's
   # own results, every one of which the read prints.
   record reading "record a pass at the commit that reads like the head" "$root" --check c1 \
-    --role tester --verdict pass --commit "$commit_lookalike" --surface cli \
+    --verdict pass --commit "$commit_lookalike" --surface cli \
     --run "bash e2e/acceptance/verification.sh" --observed "the result at the look-alike" \
     --negative-control "Deleted the check and the flag came back."
-  record reading "record a pass at the pull request's head" "$root" --check c1 --role tester \
+  record reading "record a pass at the pull request's head" "$root" --check c1 \
     --verdict pass --commit "$commit_two" --surface cli --run "bash e2e/acceptance/verification.sh" \
     --observed "the first result at the head" --negative-control "Deleted the check and the flag came back."
   record reading "record the newest pass at the pull request's head" "$root" --check c1 \
-    --role tester --verdict pass --commit "$commit_two" --surface cli \
+    --verdict pass --commit "$commit_two" --surface cli \
     --run "bash e2e/acceptance/verification.sh" --observed "the last of the three results" \
     --negative-control "Deleted the check and the flag came back."
   run reading "read the results of $root" results --issue "$root"

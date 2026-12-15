@@ -209,7 +209,7 @@ func (m pairedMove) next(t *testing.T) Enrollment {
 func (m pairedMove) otherDaemon(t *testing.T) Credential {
 	t.Helper()
 	const account = "system:serviceaccount:other-project:legion-daemon"
-	m.svc.ServiceLogins[account] = "legion-daemon"
+	m.svc.ServiceLogins[account] = ServiceLogin{Service: "legion-daemon"}
 	return podRig{svc: m.svc}.login(t, account, "")
 }
 

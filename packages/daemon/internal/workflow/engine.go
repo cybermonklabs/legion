@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -94,12 +95,13 @@ type Config struct {
 	// none, and of a task whose block names neither steps nor a sub-owner. Nil takes the steps of
 	// a project that names none.
 	DefaultSteps []plan.Step
-	// Deployment is the roles a step may name, each with its type, as the deployment this engine
-	// is given defines them: a stored step takes the type of its role here (planSteps), and a task
-	// with a step of a role it does not define stops (Walk.lostAt). A Config that sets no roles
-	// takes Legion's own (plan.BuiltinRoles). The daemon gives its engine none yet, so that engine
-	// holds Legion's own roles alone until a later step of dispatch://INFRA-4333 gives it the
-	// settings' deployment (config.Config.Deployment), with each role of `roles`.
+	// Deployment is the roles a step may name, each with its type, its model and its harness, as
+	// the deployment this engine is given defines them, with the models it lists: a stored step
+	// takes the type plan.RolesOf gives its role, the plan's own role's before the deployment's
+	// (planSteps), and a task with a step of a role neither it nor the plan in force defines, or of
+	// a role of the plan on a model it does not list, stops (Walk.lostAt). A Config that sets no
+	// roles takes Legion's own (plan.BuiltinRoles). The daemon gives its engine the settings'
+	// deployment (config.Config.Deployment): Legion's own roles and each role of `roles`.
 	Deployment plan.Deployment
 	Clock      func() time.Time
 	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
@@ -135,6 +137,12 @@ type Config struct {
 	// hearRecorded). It is told every recording and every correction, including one on a
 	// repository already heard, which costs the daemon one comparison. Nil tells none.
 	HearRepository func(ctx context.Context, repo string)
+	// LinksTaken is told, inside the transaction that replaces an issue's links to pull requests
+	// (takeLinks), the issue and the whole of its links as written, each of its own repository in
+	// the issue's spelling: the daemon replaces the issue's entries in the intake decoder's index
+	// (intake.Consumers.ReplaceLinks) and hears each linked repository once the transaction has
+	// committed (store.OnCommit, daemon's linksTaken). Nil tells none.
+	LinksTaken func(ctx context.Context, issue string, links []record.PullRequestLink)
 	// FollowIssue is asked, on the commit of a fact whose correction ApplyRepositoryChange did not
 	// write, for a follow of that issue where nothing else asked one: the record's repository
 	// moved after the fact was prepared (intake.DispatchIssue.PreparedAgainst), or the fact was
@@ -150,21 +158,19 @@ type Config struct {
 	// itself.
 	FollowIssue func(key string)
 	// ReadMergeState is asked, on the commit of a fact of one pull request that owes a read of
-	// GitHub's merge state (askMergeState, by mergeStateOwed), to read it for the pull
-	// request's head: a fact that leaves a review round waiting on GitHub's answer, which is what
-	// moves an approved issue on to its task's next step; a technical review recorded on a
-	// confirmed conflicting head; a CI settlement of the head that settlementRedecidesConflict owes
-	// a read for; or a head move of an issue still in the workflow. The daemon answers it
-	// with a ladder of reads (workflowRuntime.queueMergeState); nil asks for none, which is the
-	// API-only daemon and a test that drives the reads itself.
-	ReadMergeState func(issue string)
+	// GitHub's merge state (askMergeState, by mergeStateOwed), to read it for the pull request's
+	// head, named by its repository and its number (PullRequestKey): a fact that leaves a review
+	// round waiting on GitHub's answer, which is what moves an approved issue on to its task's next
+	// step; a technical review recorded on a confirmed conflicting head; a CI settlement of the head
+	// that settlementRedecidesConflict owes a read for; or a head move of an issue still in the
+	// workflow. Nil asks for none, which is the API-only daemon and a test that drives the reads
+	// itself.
+	ReadMergeState func(pr PullRequestKey)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
-	// GitHub's merge state for the open pull requests of active issues on that base, by issue.
-	// The issues are named all at once, so that one push makes one batch of reads of its base
-	// rather than one read of each pull request (workflowRuntime.queueBaseMergeStates, GraphQL
-	// queries of a few pull requests each, asked for by number). The reads are never empty and
-	// follow the order of the push's walk. Each entry says whether its issue is owed one read
-	// rather than a ladder of reads (BaseRead.Once). Nil asks for none, as ReadMergeState's nil does.
+	// GitHub's merge state for the open pull requests of active issues on that base, each named by
+	// its repository and number (BaseRead). The reads are never empty and follow the order of the
+	// push's walk. Each entry says whether its pull request is owed one read rather than a ladder
+	// of reads (BaseRead.Once). Nil asks for none, as ReadMergeState's nil does.
 	ReadBaseMergeStates func(repo, base string, reads []BaseRead)
 	// HoldCatchUp is told the outbox row of a catch-up the engine wrote held, once the fact that
 	// wrote it has committed (claimReady, for an intake.ClaimReady the outbox's start row marked
@@ -221,27 +227,26 @@ type Config struct {
 	// (record.SlotRule.OrMain), which every engine a caller builds without one runs.
 	SlotRule record.SlotRule
 	// ReadTotals reads the totals of each live launch of agents, before a fact's transaction
-	// (ReadFact), each read bounded by 5 s. It answers each read that gave totals. A step's start
-	// and end use these reads (keepStartTotals, writeCounts). Nil reads nothing, and an end then
-	// writes neither a set model nor answers.
+	// (ReadFact), and waits for the writes of their launches' final totals a step's end reads in
+	// the store (stepSpans), all within one bound of 5 s. It answers each read that gave totals. A
+	// step's start and end use these reads (keepStartTotals, writeCounts). Nil reads nothing, and an
+	// end then writes neither a set model nor answers.
 	ReadTotals func(ctx context.Context, agents []claim.Token) FactReads
-	// WorkspaceDir is the directory the runtime starts a role's process of the issue key in, when
-	// it works repo, that role's working copy: the reviewer's own clone of the issue for the
-	// reviewer, which no other role writes, and the issue's workspace for every other role. The
-	// working copy line each start and resume of a phase's worker opens its task with
-	// (WorkingCopy, task, resumeText) names it for the repository the issue's record holds at the
-	// composing and the phase's worker, and names the branch alone for a record that holds no
-	// repository, every launch of which the daemon refuses; every send of such a task names it
-	// again for the repository the process it goes to works and that process's role
-	// (Engine.WorkingCopyAtSend), the zero Repository for a launch that named none, so a task kept
-	// across a correction of the issue's repository names the workspace that process is in. Asked
-	// for the name of the working copy of a task on a branch of its own, <KEY>.<part> in place of
-	// key (workingCopyName), it is the directory beside the issue's workspace for every role, the
-	// reviewer included, which each start of that task names (taskWorkingCopy) and each send names
-	// again. The daemon reads it from the runtime it runs (engineWorkspaceDir in internal/daemon), the one
-	// place each runtime puts that directory. Nil, or "" for a key, a repository and a role, names
-	// no directory, and the task names the branch alone: an API-only daemon and every test that
-	// runs no runtime.
+	// WorkspaceDir is the issue's workspace of the issue key, when it works repo: the directory the
+	// runtime tells every role's process as LEGION_WORKSPACE, and the one every role's process
+	// starts in. The working copy line each start and resume of a phase's worker opens its task
+	// with (WorkingCopy, task, resumeText) names it for the repository the issue's record holds at
+	// the composing, and names
+	// the branch alone for a record that holds no repository, every launch of which the daemon
+	// refuses; every send of such a task names it again for the repository the process it goes to
+	// works (Engine.WorkingCopyAtSend), the zero Repository for a launch that named none, so a task
+	// kept across a correction of the issue's repository names the workspace that process is in.
+	// Asked for the name of the working copy of a task on a branch of its own, <KEY>.<part> in place
+	// of key (workingCopyName), it is the directory beside the issue's workspace, which each start
+	// of that task names (taskWorkingCopy) and each send names again. The daemon reads it from the
+	// runtime it runs (engineWorkspaceDir in internal/daemon), the one place each runtime puts that
+	// directory. Nil, or "" for a key and a repository, names no directory, and the task names the
+	// branch alone: an API-only daemon and every test that runs no runtime.
 	WorkspaceDir WorkspaceDir
 }
 
@@ -256,6 +261,12 @@ type Engine struct {
 	// fact's transaction commits, and facts commit on each consumer's goroutine and the API's, so
 	// the set takes its own lock (intake.RecentKeys).
 	droppedSettlements *intake.RecentKeys[intake.SettlementIdentity]
+	// bootSource and bootEvent name the fact of this process's boot that a merge in merging, the
+	// close of an issue in verifying and the opening of its production checks wait for (AwaitBoot),
+	// "" for none; bootTaken is set once a transaction that found that fact applied has committed,
+	// after which it is read no more (awaitsBoot).
+	bootSource, bootEvent string
+	bootTaken             atomic.Bool
 	// unprovedStarts counts the merger's starts since this engine was built that carry no sign-off
 	// mark because the backfill could not prove their sign-off (logUnprovedStart), each counted
 	// once its move has committed. The daemon builds one engine at each boot.
@@ -285,7 +296,7 @@ func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 		cfg.DefaultSteps = config.Project{}.RunsByDefault()
 	}
 	if cfg.Deployment.Roles == nil {
-		cfg.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+		cfg.Deployment.Roles = plan.BuiltinRoles()
 	}
 	if log == nil {
 		log = slog.Default()
@@ -315,6 +326,12 @@ const phaseHeldLine = "workflow: a phase is held"
 // tree and issue it records, which reads it here rather than holding a second one.
 func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.ExperimentSource }
 
+// RepositoryRenames is the deployment's repository equivalence (Config.RepositoryRenames), which
+// admission hands the reads of the record it makes outside the engine (PhaseFinished,
+// PhaseWorkerOwedTurn), so a link and the row it names under the two names of a configured pair
+// are one pull request there as they are here.
+func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRenames }
+
 // Deployment is the roles a step may name as this engine holds them (Config.Deployment, Legion's
 // own where its Config set none): the deployment the engine judges a lost role by (lostRole). The
 // daemon's outbox takes it from the running engine to judge each queued merge-forward message
@@ -330,6 +347,12 @@ func (e *Engine) byReviewApp(login string) bool {
 // sameRepository is whether a and b name one repository: the same name, compared without case as
 // GitHub compares names, or the two names of a configured rename (Config.RepositoryRenames).
 func (e *Engine) sameRepository(a, b string) bool { return e.cfg.RepositoryRenames.Same(a, b) }
+
+// samePullRequest says whether a and b name the same pull request, comparing their repositories
+// under configured renames and without case.
+func (e *Engine) samePullRequest(a, b record.PullRequest) bool {
+	return a.Number == b.Number && e.sameRepository(a.Repo, b.Repo)
+}
 
 // Apply changes workflow-owned phase state for one durable intake fact. It never performs I/O;
 // every externally visible consequence is an outbox row committed with the record change.
@@ -411,8 +434,12 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.review(ctx, tx, fact)
 	case intake.PullRequestMerged:
 		return e.merged(ctx, tx, fact)
+	case intake.PullRequestLinkReadDone:
+		return e.pullRequestLinkRead(ctx, tx, fact)
 	case intake.PullRequestClosed:
 		return e.closed(ctx, tx, fact)
+	case intake.PullRequestBranchReadDone:
+		return e.pullRequestBranchRead(ctx, tx, fact)
 	case intake.PullRequestDequeued:
 		return e.dequeued(ctx, tx, fact)
 	case intake.PullRequestReviewRequests:
@@ -430,8 +457,22 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.resultChanged(ctx, tx, fact)
 	case intake.ConflictConfirmDone:
 		return e.conflictConfirmDone(ctx, tx, fact)
+	case intake.ForwardMergeComputed:
+		return e.forwardMergeComputed(ctx, tx, fact)
 	case intake.PullRequestMissing:
 		return e.pullRequestMissing(ctx, tx, fact)
+	case intake.ClaimLaunched:
+		if fact.Issue == "" {
+			return intake.Result{}, nil
+		}
+		if err := e.store.KeepLaunch(ctx, tx, record.LaunchKey{Claim: fact.Claim, Generation: fact.Generation}, fact.Profile); err != nil {
+			return intake.Result{}, err
+		}
+		issue, err := e.store.Issue(ctx, tx, fact.Issue)
+		if err != nil || issue == nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.splitAtProfile(ctx, tx, *issue, fact.Claim, fact.Generation)
 	case intake.ClaimReady:
 		return e.claimReady(ctx, tx, fact)
 	case intake.ClaimFailed:
@@ -491,6 +532,11 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.WorkerBackgroundStalled:
 		return e.workerBackgroundStalled(ctx, tx, fact)
 	case intake.ControllerTick:
+		// The turn's todo readings are judged before the status repair, whose sweep retires the
+		// identities of next changes' todo writes the record has passed.
+		if err := e.keepStaleTodo(ctx, tx, fact.Observed); err != nil {
+			return intake.Result{}, err
+		}
 		return e.statusRepairTick(ctx, tx)
 	case intake.EntrySweep:
 		return intake.Result{}, e.expireDeferredReviews(ctx, tx)
@@ -504,10 +550,19 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err != nil {
 		return intake.Result{}, err
 	}
+	// A status change anyone but the daemon made retires each set-back of the issue it supersedes
+	// (retireSupersededSetBacks) before anything below reads them: the pending-basis cue, which
+	// takes no status the daemon sets back as acceptance, and the record's fences, at which an event
+	// a listing has already recorded stops.
+	if err := e.retireSupersededSetBacks(ctx, tx, fact); err != nil {
+		return intake.Result{}, err
+	}
 	// The issue may be an ancestor that steps of other roots wait on, closed, whatever tree it is
-	// in or none (dispatch://INFRA-3320, R1), so this, which queues the pending-basis seed of each
-	// step its event is a cue for, runs before the record's own fences and before an unrecorded
-	// issue's return. The event of a sign_off's own retro write is no cue (signOffWriteAhead).
+	// in or none, so this, which ends the wait of each step its event is a cue for where the event
+	// is a person's and the copy of Dispatch shows the ancestor in retro, and queues the
+	// pending-basis seed of each other one (endPendingOnLeave, readBasisLater), runs before the
+	// record's own fences and before an unrecorded issue's return. The event of a sign_off's own
+	// retro write is no cue (signOffWriteAhead).
 	if !signOffWriteAhead(issue, fact) {
 		if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
 			return intake.Result{}, err
@@ -517,6 +572,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if issue == nil {
+		// An unrecorded issue's event at or below the newest issue fact of it the daemon applied
+		// records no child (intake.DispatchIssue.OutdatedBy): it would record the issue as that older
+		// event showed it. Its cue above ran, as a recorded issue's older event's does before the
+		// record's own fence below.
+		if fact.OutdatedBy != 0 {
+			return intake.Result{}, nil
+		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
 	// The record's repository is Dispatch's fact, so an event resolving the issue to another moves
@@ -524,7 +586,27 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// repository (ApplyRepositoryChange). This runs before any fence below: an edit of the
 	// repository alone changes no status. So does the telling of a root a person has made a child
 	// of a live tree (tellReparented), which is a parent change and often no status change at all.
+	//
+	// The mark of a parent change, which admission reads after this handler to run this fact's
+	// pass in its own transaction (DispatchParentChangedInFact), is kept here too, before anything
+	// below records the observation: the event of a next change's own todo write
+	// (ownNextChangeWrite) and a stale hand-over's todo (rejectStaleHandover) are consumed after
+	// they write the observed parent and sequence (keepStatus), as keepStatus or another workflow
+	// write past the sequence fence does, and admission then finds the record level with the
+	// observation. The first recording of a child above counts too (recordChild): its new parent
+	// can make a queued root adoptable even when the Dispatch ancestry has not changed.
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
+		previousParent := ""
+		if issue.Parent != nil {
+			previousParent = *issue.Parent
+		}
+		if fact.Parent != previousParent {
+			runs, err := factRunsOf(ctx)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			runs.parentChanged = true
+		}
 		if err := e.ApplyRepositoryChange(ctx, tx, *issue, fact); err != nil {
 			return intake.Result{}, err
 		}
@@ -532,9 +614,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	// The event of a next change's own todo write, which the outbox marked with the write's UUID,
-	// moves nothing, however far the record has moved on since the change started
-	// (ownNextChangeWrite). It is taken before the hand-over's fence and the sequence fence. Of the
+	// An event of a next change's own todo write is matched by the write's UUID (ownNextChangeWrite).
+	// Its status moves nothing, however far the record has moved on. Its known links still apply.
+	// This runs before the hand-over and sequence fences. Of the
 	// events the record has already applied, only a redelivery of the matched event and one whose
 	// identity the sweep retired are consumed there, so they delete no fence and queue no
 	// re-assert; where the identity is not matched yet and the record has already passed the
@@ -632,6 +714,24 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err := e.askAncestorsReadOnShownChange(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}
+	// The issue's links to pull requests are Dispatch's, and an event newer than the record's names
+	// them whole wherever it names them at all (intake.DispatchIssue.LinksKnown), whatever its
+	// status does, so they are taken here, past the sequence fence and before the status fence: an
+	// edit of the links alone is the common case, and it moves no status (takeLinks). An event that
+	// names no links changes none of them, since links unknown are never links none. Where the
+	// change of links moved the issue's merge on (judgeMergeWait), the event's status moves nothing
+	// more of it from the record read before that move. Where it moved nothing, the judge may still
+	// have written the issue's row, the stored wait of an issue in verifying and its merge snapshot
+	// among it (judgeVerifyingSet), so the rest of the event reads the issue again.
+	if fact.LinksKnown {
+		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true)
+		if err != nil || moved {
+			return intake.Result{}, err
+		}
+		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {
+			return intake.Result{}, err
+		}
+	}
 	// The engine reacts to a newer status alone: an event carrying the status the record holds is
 	// an edit, which it leaves to the observation admission records (admit's recordObservation).
 	if fact.Status == issue.Status {
@@ -640,10 +740,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// An event carries the whole issue, so it writes a status only when its status differs from the
 	// one Dispatch showed at the event before it. One that does not is an edit — a rank, title or
 	// label change — made while a status the daemon queued has not reached Dispatch, whoever made it.
-	// A route's own write (intake.DispatchIssue.StatusMove) is a status Dispatch confirmed the daemon
-	// wrote, applied ahead of events the consumer has not delivered, so it is a move whatever the
-	// record last saw Dispatch show.
-	if fact.Status == issue.DispatchStatus && !fact.StatusMove {
+	// A status move (statusMoved) is no edit, though: a route's confirmed own write, applied ahead
+	// of undelivered events, or a listing's bounded history proof of a person's actual status
+	// change, each carrying the sequence of the change that proves it
+	// (intake.DispatchIssue.StatusMoveSeq). Either can follow intervening moves back to the status
+	// the record last saw Dispatch show, so equality alone does not make it an edit. A listing's
+	// ordinary edit or historical daemon echo carries no such proof, and a proof the record has
+	// already applied, which a listing prepared from an older record can carry, is spent however
+	// new the listing: replayed, it would land over what the record committed since.
+	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	// The event of a close_root's own done write, which reaches Dispatch before the close's fact,
@@ -652,6 +757,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// sequence fence, and the fact decides the close, taken or with the route writing the status
 	// back.
 	if closeRootWriteAhead(issue, fact) {
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+	}
+	// The echo of a phase status the daemon wrote before a close it has recorded since, applied
+	// after that close (echoUnderClose), is no move of the issue's own: the observation is recorded
+	// with the committed done kept, so the record reads the close until Dispatch echoes it.
+	if echoUnderClose(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
@@ -669,7 +780,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, err
 			}
 		}
-		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status)
+		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
 	}
 	// A todo written on a held root whose tree does not linger releases the hold
 	// (releaseHeldRoot). Its test is the complement of admission's own, by construction and not
@@ -845,6 +956,34 @@ const operatorRetryReason = "the operator retried this phase's worker"
 // line of a task stopped before its first step that waits for that step again.
 const restartReason = "the issue was set to todo while its task was stopped"
 
+// retireSupersededSetBacks drops, in fact's own transaction, each set-back of fact's issue that
+// fact supersedes (record.SupersededSetBacks, through Store.DropOutboxRows): fact changed the
+// issue's status (intake.DispatchIssue.StatusChanged), the daemon did not make it, and each such
+// set-back undoes a write before it. That is the rule the outbox asks of the events after a
+// set-back before it writes one (the daemon's setBackOwed), applied as the change's event arrives,
+// so the status the set-back was over is no longer one the daemon sets back
+// (record.ReassertedStatuses) when this event's pending-basis cue reads it, nor when a seed's read
+// does later. A row the outbox has leased already finishes without writing on its own read of the
+// same events, and a row it has not leased reads its lease and finds it gone. An edit, the daemon's
+// own write, an event at the set-back's own sequence and a set-back with no sequence retire
+// nothing. A session's later status retires the set-back of its earlier one, and the set-back of
+// its own that this event queues (sessionStatusWrite) observes this event's sequence, so it stays.
+func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) error {
+	if !fact.StatusChanged || fact.DaemonActor {
+		return nil
+	}
+	superseded, err := record.SupersededSetBacks(ctx, e.store, tx, fact.Key, fact.Seq)
+	if err != nil || len(superseded) == 0 {
+		return err
+	}
+	if err := e.store.DropOutboxRows(ctx, tx, superseded); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a status change retired the set-backs of writes before it, which it supersedes",
+		"issue", fact.Key, "seq", fact.Seq, "status", fact.Status, "rows", superseded)
+	return nil
+}
+
 // sessionStatusWrite takes a lifecycle status change written by a session whose write the workflow
 // does not act on. A session holding a claim in the issue's tree is an agent, never a human move,
 // since a phase ends only by its completion (the `legion` tool's `handoff_complete`) and a tree
@@ -897,26 +1036,27 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 			return false, err
 		}
 	}
-	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status; the daemon re-asserts its own", "issue", issue.Key,
-		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
+	// The owning architect's done on a child whose work merged is set back like any other session's
+	// write, and the child's close is judged, since its checks decide it (D16, door 7). That set-back
+	// is architectsDoneSetBack's to queue, once it knows what the done moved.
+	byChecks := false
+	if agent && fact.Status == record.DoneStatus {
+		if byChecks, err = e.closesByChecks(ctx, tx, issue); err != nil {
+			return false, err
+		}
+	}
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
 	}
+	if byChecks {
+		return true, e.architectsDoneSetBack(ctx, tx, issue.Key, fact)
+	}
+	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status; the daemon re-asserts its own", "issue", issue.Key,
+		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
 	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 		return false, err
 	}
 	if agent {
-		// The owning architect's done on a child whose work merged is set back like any other
-		// session's write, and the child's close is judged, since its checks decide it (D16, door 7).
-		if fact.Status == record.DoneStatus {
-			byChecks, err := e.closesByChecks(ctx, tx, issue)
-			if err != nil {
-				return false, err
-			}
-			if byChecks {
-				return true, e.architectsDoneSetBack(ctx, tx, issue.Key, fact.ActorSession)
-			}
-		}
 		return true, nil
 	}
 	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
@@ -925,7 +1065,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 
 // owningArchitectsMove says whether fact, the write of a session that holds a claim in issue's
 // tree, is the owning architect's move of issue out of the workflow, which sessionStatusWrite does
-// not set back. Five conditions make it one:
+// not set back. Four conditions make it one:
 //   - The status is done, backlog, icebox or triage (record.OutOfWorkflow).
 //   - The issue is not the tree root, which leaves the workflow only by the architect's sign-off
 //     or close_root.
@@ -933,10 +1073,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 //     by its checks or a person (closesByChecks), so its architect's done is set back, and it is
 //     told why.
 //   - The session holds the architect claim of an issue of the tree, in any state
-//     (record.Store.ArchitectIssueOfSession).
-//   - That architect owns the issue by the rule of the API's operations on a child
-//     (record.OwnsUnder). The tree root's architect owns every issue of its tree, so its move is
-//     judged with no read of the tree. A sub-architect's move is judged over the tree's records.
+//     (record.Store.ArchitectIssueOfSession), whose architect owns the issue (architectOwns).
 //
 // A move that stands writes its own log line, which names the architect's issue.
 func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
@@ -953,18 +1090,28 @@ func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil || !held {
 		return false, err
 	}
-	if !claim.IsTreeRoot(architect, issue.Tree) {
-		members, err := e.treeMembers(ctx, tx, issue)
-		if err != nil {
-			return false, err
-		}
-		if !record.OwnsUnder(members, issue.Tree, architect, issue) {
-			return false, nil
-		}
+	owns, err := e.architectOwns(ctx, tx, issue, architect)
+	if err != nil || !owns {
+		return false, err
 	}
 	e.logOnCommit(ctx, "workflow: the owning architect's status on its child stands", "issue", issue.Key,
 		"session", fact.ActorSession, "architect", architect, "status", fact.Status)
 	return true, nil
+}
+
+// architectOwns says whether the architect of architect, an issue of issue's tree, owns issue by the
+// rule of the API's operations on a child (record.OwnsUnder). The tree root's architect owns every
+// issue of its tree, so it is answered with no read of the tree. A sub-architect is judged over the
+// tree's records.
+func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, architect string) (bool, error) {
+	if claim.IsTreeRoot(architect, issue.Tree) {
+		return true, nil
+	}
+	members, err := e.treeMembers(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	return record.OwnsUnder(members, issue.Tree, architect, issue), nil
 }
 
 // observedIssue is issue with everything an observation of fact records on it: its title, rank,
@@ -991,6 +1138,40 @@ func (e *Engine) keepStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	return e.WriteIssue(ctx, tx, observed)
+}
+
+// statusMoved says whether fact is a status move of recorded, which dispatchIssue takes even where
+// fact shows the status the record last saw Dispatch at: fact carries the sequence of the actual
+// status change that proves the move (intake.DispatchIssue.StatusMoveSeq), that change is no later
+// than the observation itself, and the record, read in this transaction, has not applied it
+// (record.Issue.Outdates, as of an event). A route's own write proves itself at its own sequence,
+// which the sequence fence has already found newer than the record. A listing's preparation reads
+// the event log after the record's sequence as it stood before the read (the daemon's
+// listedWrite), and the consumer can apply that change, and the record move on from it, before the
+// listed fact applies here: however new the listing, a change the record has applied proves no
+// move any more.
+func statusMoved(recorded *record.Issue, fact intake.DispatchIssue) bool {
+	return fact.StatusMoveSeq > 0 && fact.StatusMoveSeq <= fact.Seq && !recorded.Outdates(record.EventSeq, fact.StatusMoveSeq)
+}
+
+// echoUnderClose says whether fact is the echo of a phase status the daemon wrote before a close
+// that the record holds committed: the daemon wrote it (intake.DispatchIssue.DaemonActor), it
+// carries no proof of a move (intake.DispatchIssue.StatusMoveSeq), which of the daemon's facts only
+// a route's confirmed own write carries, its status is one a phase writes (PhaseStatus), and the
+// record stands at done with the done status. Every write the daemon queues once an issue is done
+// is that done, and an issue the daemon reopens leaves done in the transaction that queues its
+// status. So such a status was queued before the close, and Dispatch shows the close's done after
+// it.
+func echoUnderClose(recorded *record.Issue, fact intake.DispatchIssue) bool {
+	if !fact.DaemonActor || fact.StatusMoveSeq != 0 || recorded == nil || recorded.Phase != phase.Done || recorded.Status != record.DoneStatus || fact.Status == record.DoneStatus {
+		return false
+	}
+	for _, status := range phaseStatus {
+		if status != "" && status == fact.Status {
+			return true
+		}
+	}
+	return false
 }
 
 // askAncestorsReadOnShownChange asks each issue above issue in verifying to read its checks
@@ -1096,6 +1277,11 @@ func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), false, resolution); err != nil {
 		return err
 	}
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return err
+	}
+	runs.parentChanged = true
 	e.HearRepository(ctx, resolution.GitHubRepo)
 	return e.drawExperiments(ctx, tx, fact.Key)
 }
@@ -1364,14 +1550,84 @@ func (e *Engine) returnToOf(s TaskScope, fact intake.HandoffComplete, reported p
 		place, _ := w.placeOfRole(fact.Role)
 		site = placeNamed(place, reported)
 	}
-	target, why := returnStep(issue, w, site, fact.ReturnTo)
+	target, why := returnStep(issue, w, site, fact.ReturnTo, failReport)
 	if why == "" {
 		return target, nil
 	}
 	return record.TaskPlace{}, refused("RETURN_REFUSED", why).Refusal
 }
 
-func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (intake.Result, error) {
+// recordStepReview writes the commit a completion of a step of the type review that runs as step
+// read onto the role's phases row (record.PhaseRow.ReviewedHead), so the task of the step's next
+// run names it (namingTheReviewRound), as the reviewer's next round names the commit its own
+// review read: for a role the deployment defines as the row's one commit (keepsOneCommit), and for
+// a role of the plan into the review history of the row's agent too (recordReview). A role runs at
+// most one step of an issue, so its row's commit is its step's, and the clear of a generation
+// empties it with the reviewer's (record.Store.ClearGeneration). It writes only for a completion
+// of the entry that stands, by equality of an entry number and no time compared: row, the role's
+// phases row the completion read and wrote in its own transaction before the move raises any
+// entry, holds the task of an entry (EntryTask, which the clear of a generation empties and only a
+// raise writes again) and stands on the entry the completion carries (fact.Entry, the one value
+// the entry rule reads). A completion the route read before a reset of the tree's generation and
+// the engine applies after it so writes no commit of the generation before into the new one,
+// whether or not the promotion raised the entry since. A row a start ran stands on 1 or above, so
+// a completion of entry 0 writes none. Otherwise it writes nothing: the commit stays where it
+// stood, and the next run reads more. A step of another type, as the plan in force stores it for a
+// role of the deployment or of the plan alike, writes none. A role of the deployment writes any
+// commit its completion names, and a completion naming none writes nothing and logs nothing. A
+// role of the plan writes only where stepCommitStays gives no reason, so its completion must also
+// name its commit as a head is spelled, as the agent's history keeps only a head
+// (record.RecordReview), and where it writes nothing it logs that reason.
+func (e *Engine) recordStepReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, fact intake.HandoffComplete) error {
+	w := s.walk
+	step, ok := record.StepAt(w.Steps, w.Place)
+	if !w.Stored || !ok || claim.Role(step.Role) != fact.Role || step.Type != plan.TypeReview {
+		return nil
+	}
+	holdsTask := row.EntryTask != ""
+	if e.keepsOneCommit(w, fact.Role) {
+		if fact.Commit == "" || !holdsTask || fact.Entry != row.Entry {
+			return nil
+		}
+		row.ReviewedHead = fact.Commit
+		return e.store.PutPhase(ctx, tx, row)
+	}
+	if why := stepCommitStays(fact, row.Entry, holdsTask); why != "" {
+		e.logOnCommit(ctx, stepCommitStaysLog+why, "issue", fact.Issue, "role", fact.Role, "task", w.Task,
+			"step", w.Place.Position, "commit", fact.Commit, "completion_entry", fact.Entry, "entry", row.Entry)
+		return nil
+	}
+	if err := recordReview(s.issue, &row, fact.Commit); err != nil {
+		return err
+	}
+	return e.store.PutPhase(ctx, tx, row)
+}
+
+// stepCommitStaysLog begins the line recordStepReview logs for a completion of a review step of a
+// role of the plan that moves no reviewed commit, followed by its reason (stepCommitStays).
+const stepCommitStaysLog = "workflow: a review step's completion moves no reviewed commit: "
+
+// stepCommitStays is why fact, a completion of a step of the type review whose role the issue's
+// plan defines, leaves the commit the step's phases row holds for its agent where it stands
+// (recordStepReview), and "" where fact moves it to the commit it names (recordReview). The
+// completion must name its commit as a head is spelled (reviewround.IsHead), as a review footer's
+// head of another spelling names no commit, and it must be of the entry that stands: the row holds
+// the task of an entry (holdsTask, which recordStepReview reads from EntryTask, which the clear of
+// a generation empties and only a raise writes again) and stands on entry, the entry the completion
+// carries (fact.Entry). A completion of entry 0 moves none.
+func stepCommitStays(fact intake.HandoffComplete, entry int64, holdsTask bool) string {
+	switch {
+	case !reviewround.IsHead(fact.Commit):
+		return "its commit is not spelled as a head is"
+	case !holdsTask:
+		return "the step's row holds no entry's task"
+	case fact.Entry != entry:
+		return fmt.Sprintf("it completes entry %d and the step's row stands at entry %d", fact.Entry, entry)
+	}
+	return ""
+}
+
+func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (result intake.Result, err error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
@@ -1407,8 +1663,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// this lock (api's answerCompletion). An entry raised between that read and this transaction —
 	// a move back and the phase entered again, or a re-admission's promotion — would otherwise take
 	// the old turn's report as the new entry's: the transition below acts on the row as it stands
-	// now, a retro and a merge end with no record that says which entry's work a completion is
-	// (HANDOFF_NOT_NEW holds only the phases with one), a completion of a phase the role has left
+	// now, a step, a retro and a merge end with no record that says which entry's work a completion
+	// is (HANDOFF_NOT_NEW holds only the phases with one), a completion of a phase the role has left
 	// since would be recorded on the row over the run it stands on (leftItsPhase), and one of a task
 	// stopped since would be refused as late with its record written as the row's last one
 	// (spendLateHandoff). So the route's one rule (intake.EntryFence) is judged again here, after
@@ -1528,8 +1784,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// The round as the completion found it is what a notice is deduped against (settleRound): a
 	// round already stuck at this head before the completion was told then, and the completion
 	// adds nothing to it; a round the completion itself leaves stuck - one it completed with no
-	// decision, or with an approval of other code - was not stuck before it, and is told.
-	found := e.reviewRound(*issue, row, pr)
+	// decision, or with an approval of other code - was not stuck before it, and is told. The round
+	// judges its task's own pull request and, for the task that works the issue's links, each open
+	// linked pull request (roundPullsOn).
+	pulls, err := e.roundPullsOn(ctx, tx, s, pr)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	found := e.reviewRound(*issue, row, pulls)
 	row.Claim, row.HandoffCommit, row.Verdict, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Verdict, fact.Summary, e.now()
 	row.HandoffRecord, row.HandoffVersion = fact.HandoffRecord, fact.HandoffVersion
 	if current && e.technicalReviewReadOwed(*issue, row, pr) {
@@ -1558,12 +1820,29 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		// The merger's completion of the merged generation, taken in verifying (leftItsPhase),
 		// is the moment a next change waits for (mergerCompleted). It is read on the copy of the
 		// task the completion is of, the task that merges, whose copy stands in verifying while its
-		// issue does (scopeStanding).
+		// issue does (scopeStanding). Its receipt is kept in this transaction
+		// (record.MarkMergerCompletion), so it commits with the completion and rolls back with
+		// it. Only this completion keeps one: a merger's completion taken in merging keeps none.
+		// The completion route reads the receipt to answer the same completion sent again from a
+		// claim that serves no run, after the claim's task was dropped or the next change cleared
+		// the row (api's recordedMergerCompletion).
 		if fact.Role == claim.RoleMerger && issue.Phase == phase.Verifying && issue.MergerCompletionOwed {
+			if err := record.MarkMergerCompletion(ctx, e.store, tx, issue.Key, row.Claim, row.HandoffCommit, issue.Generation, row.Entry); err != nil {
+				return intake.Result{}, err
+			}
 			return intake.Result{}, e.mergerCompleted(ctx, tx, issue.Key)
 		}
 		return intake.Result{}, nil
 	}
+	// Only this task's transition can name the completion's next worker. The scope ends before
+	// the fact's settlers run, which may start other work the completion merely made ready.
+	started := completionStart{issue: issue.Key, task: s.walk.Task}
+	ctx = context.WithValue(ctx, completionStartKey{}, &started)
+	defer func() {
+		if err == nil && result.Refusal == nil {
+			result.Started = started.role
+		}
+	}()
 	switch issue.Phase {
 	case phase.Planning:
 		return intake.Result{}, e.transition(ctx, tx, s, TriggerPlannerCompleted, record.TaskPlace{}, row, pr, "")
@@ -1590,11 +1869,16 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return intake.Result{}, e.transition(ctx, tx, s, TriggerTesterPassed, record.TaskPlace{}, row, pr, "")
 		}
 	case phase.Reviewing:
-		_, err := e.settleRound(ctx, tx, s, row, pr, found, byCompletion)
+		_, err := e.settleRound(ctx, tx, s, row, pulls, found, byCompletion)
 		return intake.Result{}, err
 	case phase.Step:
-		// A role the deployment defines reports pass or fail and writes no handoff record; its fail
-		// goes back to the step its returnTo names, or to the one its plan reads (returnOf).
+		// A role the deployment or the plan defines reports pass or fail and writes no handoff
+		// record; its fail goes back to the step its returnTo names, or to the one its plan reads
+		// (returnOf). A step of the type review keeps the commit its completion read first, before
+		// the move raises any entry (recordStepReview).
+		if err := e.recordStepReview(ctx, tx, s, row, fact); err != nil {
+			return intake.Result{}, err
+		}
 		switch fact.Verdict {
 		case "fail":
 			return intake.Result{}, e.transition(ctx, tx, s, TriggerStepFailed, returnTo, row, pr, "")
@@ -2317,13 +2601,15 @@ func missingList(list []record.VolumeMissing) string {
 // record does not hold tells nobody.
 //
 // The fact's cause chooses the words, the notice kind and the warning line. A session no store
-// holds (gone, and a fact with no cause) and a Claude Code claim's session with no transcript file
-// are told as lost, in a notice of the kind session-lost. A session that the pod's launcher, older
-// than this release, could not look up by its id, and that Oh My Pi did not resume by that id, is
-// told as forgotten, in a notice of the kind session-forgotten, and nothing says it was lost:
-// nothing of it was deleted, and a store may hold it still (dispatch://INFRA-4108 R3). The kind is
-// part of what the architect hears, since the outbox publishes each notice as `<kind> on <issue>`
-// (the daemon's noticeSummary), so that forget has a kind of its own.
+// holds (gone, and a fact with no cause), a Claude Code claim's session with no transcript file
+// and a Claude Code session left behind because its role instructions changed since its
+// last launch are told as lost, in a notice of the kind session-lost, whose detail says which. A
+// session that the pod's launcher, older than this release, could not look up by its id, and that
+// Oh My Pi did not resume by that id, is told as forgotten, in a notice of the kind
+// session-forgotten, and nothing says it was lost: nothing of it was deleted, and a store may hold
+// it still (dispatch://INFRA-4108 R3). The kind is part of what the architect hears, since the
+// outbox publishes each notice as `<kind> on <issue>` (the daemon's noticeSummary), so that forget
+// has a kind of its own.
 //
 // The detail of a lost session can be the runtime's own account of the failed resume, which
 // carries a session file name and a transport error from outside the daemon, and this sentence is
@@ -2342,12 +2628,23 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 		fact.Role, issue.Key, strconv.Quote(fact.Detail))
 	line := "workflow: a worker's recorded session was in no session store"
 	fields := []any{"issue", issue.Key, "role", fact.Role, "detail", fact.Detail}
-	if fact.Cause == supervise.SessionLossNotResumedByID {
+	switch fact.Cause {
+	case supervise.SessionLossNotResumedByID:
 		kind = "session-forgotten"
 		told = fmt.Sprintf("The %s of %s forgot the session it recorded, %s: its pod's launcher is older than this release and could not look the session up by its id, and Oh My Pi did not resume it by that id. "+
 			"The daemon deleted nothing of that session. The %s is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.",
 			fact.Role, issue.Key, strconv.Quote(fact.Session), fact.Role)
 		line = "workflow: a worker forgot its recorded session, which its pod's launcher could not look up and Oh My Pi did not resume by its id"
+		fields = []any{"issue", issue.Key, "role", fact.Role, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
+	case supervise.SessionLossResumeDirectoryUnknown:
+		// Told as forgotten, in the existing kind: the session was not lost, and the store still
+		// holds it. The words say why it was not resumed.
+		kind = "session-forgotten"
+		told = fmt.Sprintf("The %s of %s did not resume the session it recorded, %s: its pod, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, "+
+			"and without that option the session could run in the directory it was saved in rather than the workspace. "+
+			"The daemon deleted nothing of that session or of the workspace. The %s is running a fresh agent in the workspace, which has read none of its own earlier turns, and any task the claim holds goes to that agent.",
+			fact.Role, issue.Key, strconv.Quote(fact.Session), fact.Role)
+		line = "workflow: a worker did not resume its recorded session in a pod that cannot show its Oh My Pi takes --resume-in-cwd, and runs a fresh agent"
 		fields = []any{"issue", issue.Key, "role", fact.Role, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: told}); err != nil {
@@ -2409,7 +2706,7 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 
 // claimWriteRefusedReason is the reason of a claim-write-refused notice, built from the fact's
 // fields alone: what the store refused and what the daemon did, then what each reader does. The
-// architect's part is left out where no architect is told (tellsArchitect). The controller's part
+// architect's part is left out where no architect is told (tellsArchitect). The operator's part
 // names supervise's two log lines whole (supervise.RefusedWriteLine, supervise.RereadLine): the
 // refused write, with its store call, states, SQLSTATE and constraint, and the read of the claim's
 // row after it. The constraint is the server's name for it or the store's rule word, so it is
@@ -2437,10 +2734,9 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 	}
 	out.WriteString("The daemon put the claim back to the row in the store, and it asks the agent for its state. ")
 	if tellsArchitect {
-		out.WriteString("Architect: act only if the role stays stuck for more than one probe interval (probe_interval_seconds). " +
-			"Then send the claim and this notice to the controller. ")
+		out.WriteString("Architect: if the role stays stuck for more than one probe interval (probe_interval_seconds), send the claim and this notice to the controller with the legion tool's escalate. ")
 	}
-	fmt.Fprintf(&out, "Controller: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. "+
+	fmt.Fprintf(&out, "Operator: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. "+
 		"File the defect with the claim, the SQLSTATE and the constraint.", strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine))
 	return out.String()
 }
@@ -2505,8 +2801,7 @@ func (e *Engine) memoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.Mem
 // note.
 const (
 	memoryKillGoesOn    = "The pod's other processes and your session go on. "
-	memoryKillHeavyWork = "Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: " +
-		"read skill://legion-worker/references/tools.md before you run it again."
+	memoryKillHeavyWork = "Run heavy work where your deployment instructions say, not in this pod."
 )
 
 // kernelProtectedKillEnd is what a role reads of one of the processes that run its session
@@ -3066,8 +3361,12 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 		if err != nil {
 			return "", err
 		}
+		work, err := task(issue, at, record.PhaseRow{}, pr, reason)
+		if err != nil {
+			return "", err
+		}
 		return phase.AwaitingChildren, e.awaitChildren(ctx, tx, s, childrenHold{Start: from,
-			Task: task(issue, at, record.PhaseRow{}, pr, reason), Cause: reason, Open: open, Readmission: readmissionIn(ctx, issue.Key)})
+			Task: work, Cause: reason, Open: open, Readmission: readmissionIn(ctx, issue.Key)})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return "", err
@@ -3084,8 +3383,12 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 			return "", err
 		}
 		// The retry tells nothing of a stuck round: passed as its own before, it is stuck the same way.
-		r := e.reviewRound(issue, reviewer, pr)
-		settled, err := e.settleRound(ctx, tx, s, reviewer, pr, r, "")
+		pulls, err := e.roundPullsOn(ctx, tx, s, pr)
+		if err != nil {
+			return "", err
+		}
+		r := e.reviewRound(issue, reviewer, pulls)
+		settled, err := e.settleRound(ctx, tx, s, reviewer, pulls, r, "")
 		if err != nil {
 			return "", err
 		}
@@ -3096,8 +3399,12 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 			reason += ": " + r.reason
 		}
 	}
+	report, err := startReport(issue, record.PhaseRow{}, pr)
+	if err != nil {
+		return "", err
+	}
 	if err := e.restart(ctx, tx, s, role, func(at Standing) string {
-		return task(issue, at, record.PhaseRow{}, pr, reason)
+		return taskReported(issue, at, report, reason)
 	}, freshSession); err != nil {
 		return "", err
 	}
@@ -3120,39 +3427,81 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 // names which of the guard's readings failed. served is whether the table holds a backward row of
 // the issue's phase for the move's target. two is, where the move names step and more than one
 // earlier place of w's task runs as step, the two of them nearest where the task stands, the lower
-// first (Walk.backwardPlace): the move does not say which, and the refusal names those two and the
-// report that names one.
+// first (Walk.backwardPlace): the move does not say which, and the refusal names those two and who
+// names one, with request_backward_move and returnTo: the role of the running step of w's task in
+// the phase issue stands in, the one its own role check takes, whether the task stands at a step,
+// its retro or its merge. issue is the copy read for w's task (backwardScope), which stands in that
+// task's own phase, and its running steps are every task's (record.Issue.Running), so a step of
+// another task in that phase is passed over: at step, where every role the deployment defines
+// runs, its role can be another one. A task stands at one place, so this is one role at most. A
+// run with no plan rows has the one step of the task default, w's task (record.RunningOf).
 //
 // It is a function of the issue, its walk and the fact alone and reads no pull request, so the
 // rule that a merged change never moves back is none of its readings: backward, which holds the
 // transaction, reads the issue's pull request after this answers "" and refuses that move itself.
 func backwardRefusal(issue record.Issue, w Walk, fact intake.BackwardMove, served bool, two []record.TaskPlace) string {
-	roles := issue.RolesAt(issue.Phase)
+	var roles []claim.Role
+	for _, step := range issue.Running {
+		if step.Task == w.Task && step.Phase == issue.Phase {
+			roles = append(roles, step.Role)
+		}
+	}
 	switch {
 	case fact.To == "":
 		return fmt.Sprintf("a backward move names the phase it moves to; the %s's move of %s named none, so it changed nothing",
 			fact.Requester, issue.Key)
-	case len(two) == 2:
+	case len(two) == 2 && len(roles) > 0:
 		return fmt.Sprintf("task %s of %s has more than one earlier step that runs as step; the two nearest are %d (%s) and %d (%s), "+
-			"so a move back to step does not say which one the task returns to; this move changed nothing. The agent of a step names "+
-			"the place with handoff_complete, the verdict fail and returnTo.",
-			w.Task, issue.Key, two[0].Position, w.Steps[two[0].Position-1].Role, two[1].Position, w.Steps[two[1].Position-1].Role)
-	case !served:
-		return fmt.Sprintf("a backward move reaches an earlier phase, and no backward row of %s serves %s; the %s's move of %s changed nothing",
+			"so a move back to step does not say which one the task returns to; this move changed nothing. A move back from %s names "+
+			"the place with request_backward_move and returnTo, sent by %s.",
+			w.Task, issue.Key, two[0].Position, w.Steps[two[0].Position-1].Role, two[1].Position, w.Steps[two[1].Position-1].Role,
+			issue.Phase, theRoles(roles))
+	case !served && len(two) != 2:
+		return fmt.Sprintf("a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of %s serves %s; the %s's move of %s changed nothing",
 			issue.Phase, fact.To, fact.Requester, issue.Key)
 	case !slices.Contains(roles, fact.Requester):
 		owners := "no role's"
-		if len(roles) > 0 {
-			names := make([]string, len(roles))
-			for i, role := range roles {
-				names[i] = string(role)
-			}
-			owners = "the " + strings.Join(names, " and the ") + "'s"
+		if names := theRoles(roles); names != "" {
+			owners = names + "'s"
 		}
 		return fmt.Sprintf("a backward move is the role running the issue's phase: %s of %s is %s, so the %s's move to %s changed nothing",
 			issue.Phase, issue.Key, owners, fact.Requester, fact.To)
 	}
 	return ""
+}
+
+// theRoles is roles as a refusal names them, "the implementer and the reviewer", and "" for none.
+func theRoles(roles []claim.Role) string {
+	if len(roles) == 0 {
+		return ""
+	}
+	names := make([]string, len(roles))
+	for i, role := range roles {
+		names[i] = string(role)
+	}
+	return "the " + strings.Join(names, " and the ")
+}
+
+// backwardReturn is the place a move back that names returnTo reaches, or why it is refused,
+// which changes nothing: returnTo is judged by the one judge of a named place, the one a failed
+// step's returnTo meets (returnStep, with the move's own words), against the place the task stands
+// at, a step, or its retro or its merge, which every step ranks below, and the move's to must be
+// the phase the named step runs as. A task at no act stands at no step and no later place, so a
+// move from there names none.
+func backwardReturn(issue record.Issue, w Walk, fact intake.BackwardMove) (record.TaskPlace, string) {
+	if w.Stored && !w.Place.Started() {
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s stands at no act, not at a step; send the move again without returnTo; nothing was recorded",
+			fact.ReturnTo, w.Task, issue.Key)
+	}
+	place, why := returnStep(issue, w, placeNamed(w.Place, issue.Phase), fact.ReturnTo, backwardMove)
+	if why != "" {
+		return record.TaskPlace{}, why
+	}
+	if runs := record.PhaseAt(w.Line, place, record.TaskRunning); runs != fact.To {
+		return record.TaskPlace{}, fmt.Sprintf("returnTo %d names step %d (%s) of task %s, which runs as %s, and to names %s; this move changed nothing.",
+			fact.ReturnTo, place.Position, w.Steps[place.Position-1].Role, w.Task, runs, fact.To)
+	}
+	return place, ""
 }
 
 // phaseNow is the phase issue stands in now, read back after a move wrote it (retryPhase, and
@@ -3196,9 +3545,10 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 		return e.waitingRefusal(ctx, tx, *issue, w, actBackwardMove, fact.Requester)
 	}
 	// The table is the guard, and it reads three things: the move names a target, a backward row
-	// of the issue's phase serves that target - anything but an earlier phase has none - and the
-	// caller is the role running that phase. An empty target is read first, since the row lookup
-	// takes it to match any row.
+	// of the issue's phase serves that target - anything but an earlier step of the task, at an
+	// earlier phase or at step, has none - and the caller is the role of the task's running step in
+	// that phase (backwardRefusal), not another task's. An empty target is read first, since the row
+	// lookup takes it to match any row.
 	//
 	// The refusal says which of the three failed, because the three are different mistakes and a
 	// sentence naming only the last had two readers of this file guess wrong on one day: a target
@@ -3209,7 +3559,17 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// hold is served by no row. The move reaches the one place of its task that runs as its target
 	// before where the task stands in the issue's phase (backwardPlace); where the task stands at no
 	// place of that phase, or no earlier place or more than one runs as the target, no row serves it.
+	// A move that names its place (returnTo) goes there instead, judged by the one judge of a named
+	// place a failed step's returnTo meets (returnStep), and its target must be the phase that place
+	// runs as. A move that names no target is refused first, below, whatever it names.
 	target, found, two := w.backwardPlace(issue.Phase, fact.To)
+	if fact.ReturnTo > 0 && fact.To != "" {
+		place, why := backwardReturn(*issue, w, fact)
+		if why != "" {
+			return refused("BACKWARD_REFUSED", why), nil
+		}
+		target, found, two = place, true, nil
+	}
 	served := false
 	if found {
 		_, served = w.row(issue.Phase, TriggerBackward, target, Snapshot{Phase: issue.Phase})
@@ -3232,7 +3592,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	}
 	// The move posts its reason on the issue, so a reason Dispatch would refuse there is refused
 	// here, before anything moves (backwardReasonRefusal).
-	if code, why := backwardReasonRefusal(issue.Phase, fact.To, fact.Reason); code != "" {
+	if code, why := backwardReasonRefusal(issue.Phase, fact.To, fact.Requester, fact.Reason); code != "" {
 		return refused(code, why), nil
 	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
@@ -3824,10 +4184,11 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			return err
 		}
 	}
-	// A move into the step of a role the deployment no longer defines starts no role: the task
-	// stops where it stands, naming the step (stopLostRole), and the step it stood at ends as the
-	// move would have ended it. A move to done moves into no step: the last step of a line with no
-	// merge stays the task's place (Row.ToPlace), and nothing starts there.
+	// A move into a step no role may start (lostAt: its role neither the deployment nor the plan in
+	// force defines, or the plan defines it on a model the deployment no longer lists) starts no
+	// role: the task stops where it stands, naming the step (stopLostRole), and the step it stood
+	// at ends as the move would have ended it. A move to done moves into no step: the last step of a
+	// line with no merge stays the task's place (Row.ToPlace), and nothing starts there.
 	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
 		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, record.PlacedAt(issue), stepSite{}, handoff))
 	}
@@ -3847,8 +4208,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// not written anew. The move's two phases go with the pass, because the move is counted under
 	// its own pair and a hook of the deployment stands on that pair (recordPass,
 	// fireWorkBackHooks), so a hook sees every way the work goes back and not the review's alone.
-	// The round is the review's alone — it counts the review rounds review_round_cap bounds, so
-	// only a review that requested changes moves it, and a send-back for anything else leaves it
+	// The round is the review's — it counts the review rounds review_round_cap bounds, so only a
+	// review that requested changes moves it, or the fail of a step of the type review whose agent
+	// is not the owner (Walk.reviewFails), and a send-back for anything else leaves it
 	// where it stands. An open, unwithdrawn merge request at the current head excuses both the
 	// cap's round and the pair's move (recordRound, recordPass), but not the task's pass. The
 	// counters live on the walk's plan task, or on the implementer's phase row without a plan
@@ -3894,7 +4256,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			}
 		}
 	}
-	if trigger == TriggerReviewRejected {
+	// The fail of a step of the type review that runs as step and whose agent is not the owner
+	// counts a review round too (Walk.reviewFails).
+	if trigger == TriggerReviewRejected || trigger == TriggerStepFailed && w.reviewFails() {
 		if err := e.recordRound(ctx, tx, issue, w, pr, open); err != nil {
 			return err
 		}
@@ -3968,20 +4332,38 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// release of a held parent enters only the retro or the merge, and reads its role by phase
 	// (StartHeldRetro). Where the step's agent does a step of another task, the step waits for it
 	// (waitForAgent) and keeps this start whole: the report of the step that ended and the pull
-	// request, the move's reason, and its mark of a move back with the phase it left, which the
-	// start after the wait tells and raises in its turn. The gate's opening of a next change starts
-	// its first phase, whose task names each reason the change carries, whatever its kind
-	// (carriedByChange, D7), and a move back out of the retro or the merge names the defects it
-	// carries (withCarried).
+	// request (only the commit of a deployment step whose verdict and summary the standing names,
+	// which the start after the wait reads again: deploymentReportInStanding), the move's reason,
+	// and its mark of a move back with the phase it left, which the start after the wait tells and
+	// raises in its turn. The gate's opening of a next change starts its first phase, whose task
+	// names each reason the change carries, whatever its kind (carriedByChange, D7), and a move
+	// back out of the retro or the merge names the defects it carries (withCarried).
 	starting := w.endingRole(issue.Phase)
 	changing, err := e.carriedByChange(ctx, tx, trigger, issue)
 	if err != nil {
 		return err
 	}
+	report, err := startReport(issue, handoff, pr)
+	if err != nil {
+		return err
+	}
+	// The notice that hands the architect its acceptance names each open pull request of the
+	// issue's set (acceptancePart); the release of a held parent enters no acceptance.
+	notice := noticeFor(trigger, issue, from, row.To, handoff, reason, ended)
+	if row.To == phase.Accepting && notice.Kind != "" {
+		pulls, err := e.acceptancePart(ctx, tx, issue, pr)
+		if err != nil {
+			return err
+		}
+		if notice.Reason != "" && pulls != "" {
+			notice.Reason = strings.TrimSuffix(notice.Reason, ".") + "."
+		}
+		notice.Reason = strings.TrimSpace(notice.Reason + pulls)
+	}
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting,
-		start: record.WaitedStart{StartReport: startReport(issue, handoff, pr),
+		start: record.WaitedStart{StartReport: report,
 			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
-		notice: noticeFor(trigger, issue, from, row.To, handoff, reason, ended)}); err != nil {
+		notice: notice}); err != nil {
 		return err
 	}
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
@@ -3993,7 +4375,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// made enters merging, never done, so the move that takes it (startMove, closeMerged) is the end
 	// of its move.
 	if written.Phase == phase.Done {
-		return e.leave(ctx, tx, written, "done")
+		return e.leave(ctx, tx, written, "done", "Legion (at its merge)")
 	}
 	if w.State == record.TaskDone {
 		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
@@ -4003,13 +4385,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 
 // moveStart is what a caller of startMove says of its move: into, the phase the move entered;
 // role, the role whose handoff startMove clears and whose worker start starts there with start,
-// what the start tells and raises (record.WaitedStart: the report of the step that ended with the
-// pull request, the move's reason, the phase the move left and whether it went back,
-// Walk.MovesBack), which a step that waits for its agent keeps whole for the start after the wait;
-// notice, the notice of the move, which Engine.notice sends after the news and which the zero
-// Notice leaves unsent; and skipsMergeForward, a move that leaves the record's merge forward as it
-// stands, where every other move applies the merge policy of the phase it entered
-// (mergeForwardOnEntry).
+// what the start tells and raises (record.WaitedStart: the report of the step that ended as
+// startReport writes it, with the pull request, the move's reason, the phase the move left and
+// whether it went back, Walk.MovesBack), which a step that waits for its agent keeps whole for the
+// start after the wait; notice, the notice of the move, which Engine.notice sends after the news
+// and which the zero Notice leaves unsent; and skipsMergeForward, a move that leaves the record's
+// merge forward as it stands, where every other move applies the merge policy of the phase it
+// entered (mergeForwardOnEntry).
 type moveStart struct {
 	into              phase.Phase
 	role              claim.Role
@@ -4036,22 +4418,28 @@ type moveStart struct {
 //   - The start of the step of the phase entered. A pull request GitHub already merged when the
 //     issue reaches merging (record.MergedInMerging) leaves no merger to start: the merge step is
 //     one of two a move starts that no phase worker's start begins, so it starts here under the
-//     agent its step names (startStandingStep), and its close ends it. Every other move starts
-//     what a move into its phase starts (start): the phase's worker, and for accepting, whose role
-//     is the architect, a child's failed architect started again and the accepting step. The
-//     merger's start that the first move into merging after the owner's latest sign-off owes
-//     carries that sign-off's mark (followsSignOff); one whose earlier-release sign-off the
-//     backfill could not prove carries none, and the log names it (logUnprovedStart).
+//     agent its step names (startStandingStep), and its close ends it. A merge GitHub has made
+//     while a link of the issue's set holds its close, or before this process's boot has taken the
+//     links of the running issues (AwaitBoot), starts the merger instead, as any move into
+//     merging does: its close waits for those pull requests (closeMerged), and the merger keeps
+//     working them (setHolds). Every other move starts what a move into its phase starts (start):
+//     the phase's worker, and for accepting, whose role is the architect, a child's failed
+//     architect started again and the accepting step. The merger's start that the first move into
+//     merging after the owner's latest sign-off owes carries that sign-off's mark (followsSignOff).
+//     One whose earlier-release sign-off the backfill could not prove carries none, and the log
+//     names it (logUnprovedStart).
 //   - On the line of the retro beside the merge, a move into merging gives the implementer the
 //     retro of the run as a task of no phase beside the merger it started, or beside a merge GitHub
 //     already made, before the move takes that merge, so the retro goes on while the issue waits in
-//     verifying (giveRetroBesideMerge).
+//     verifying (giveRetroBesideMerge). Where a link of the set holds the close of a merge already
+//     made, the retro is beside the merger the move started.
 //   - The reconcile of the tree's news (queueMovedNews), then the move's notice.
-//   - The merge forward (mergeForwardOnEntry): a move into implementing drops it, a move while
-//     another role's merge forward of the head is open holds the worker it starts, and a move at a
-//     head held in a confirmed conflict asks for it where the merge comes next. It comes after the
-//     start, so the worker of the phase entered is started before the hold that tells it to wait
-//     for the merge.
+//   - The merge forward (mergeForwardOnEntry): a move into the task's implementation step drops
+//     it, a move while another role's merge forward of the head is open holds the worker it
+//     starts, and a move at a head held in a confirmed conflict asks for it where the merge comes
+//     next or where an ask made at the implementation step no longer covers the step the task
+//     stands at. It comes after the start, so the worker of the phase entered is started before
+//     the hold that tells it to wait for the merge.
 //   - The take of a merge already made where the move takes it (mergeClosesAtMove, closeMerged):
 //     the merge's own move, into verifying, where the close waits, or into done, where it waits
 //     for nothing. A merge into another issue's branch takes nothing, and the issue stays in
@@ -4075,7 +4463,25 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if err != nil {
 		return err
 	}
-	if record.MergedInMerging(pr, move.into) {
+	standing := record.MergedInMerging(pr, move.into)
+	linkHolds := false
+	if mergeClosesAtMove(pr, move.into) {
+		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		linkHolds = len(holds) > 0
+		// Until this process's boot has taken the links of the running issues, a link that holds
+		// the merge may be one the record does not hold yet, so the merger starts to work it; where
+		// none holds, the boot's sweep takes the merge and moves the issue on.
+		if !linkHolds {
+			if linkHolds, err = e.awaitsBoot(ctx, tx); err != nil {
+				return err
+			}
+		}
+		standing = !linkHolds
+	}
+	if standing {
 		if err := e.startStandingStep(ctx, tx, s); err != nil {
 			return err
 		}
@@ -4087,7 +4493,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		}
 	}
 	if w.RetroBesideMerge && move.into == phase.Merging {
-		if err := e.giveRetroBesideMerge(ctx, tx, s, pr); err != nil {
+		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, linkHolds); err != nil {
 			return err
 		}
 	}
@@ -4105,7 +4511,8 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if !mergeClosesAtMove(pr, move.into) {
 		return nil
 	}
-	return e.closeMerged(ctx, tx, s, pr)
+	_, err = e.closeMerged(ctx, tx, s, pr, nil)
+	return err
 }
 
 // mergeClosesAtMove is whether a move into into takes the merge of its issue on pr, its pull
@@ -4156,7 +4563,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if to == phase.Done || to == phase.Verifying {
 		state = record.TaskDone
 	}
-	said := moveReason(trigger, issue.Phase, to, reason)
+	said := moveReason(trigger, issue.Phase, to, w.endingRole(issue.Phase), reason)
 	if err := e.nameMoveEnd(ctx, *w, *issue, trigger, placeNamed(place, to), handoff); err != nil {
 		return "", record.Issue{}, err
 	}
@@ -4280,11 +4687,28 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 // its own first phase or by the first phase of an issue beneath it. A tree's root has none above
 // it, so its tree's members are not read. A run the record already holds as started keeps its
 // first moment (record.Store.MarkRunStarted), so a parent started by its child keeps that start at
-// its own first phase. It is what the close reads to decide that the run owes its retro
-// (retroAtClose).
+// its own first phase. A run with no start takes one at which each merge of its set that the
+// record holds counts, each of which it counted while it had none (runStart), so that merge stays
+// the run's (decision dispatch://INFRA-5910/comment/0d33da28-d342-4987-8e3d-3796f2b7b54a). A run
+// its first phase starts walks the retro beside the merge (record.RunRetro.RetroBesideMerge). It is
+// what the close reads to decide that the run owes its retro (retroAtClose), and what places a
+// change GitHub made to a pull request of the set in or out of the run (changedInRun).
 func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	now := e.now()
-	if err := e.store.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, now); err != nil || claim.IsTreeRoot(issue.Key, issue.Tree) {
+	mark := func(started record.Issue) error {
+		run, err := e.store.RunRetro(ctx, tx, started.Key, started.Generation)
+		if err != nil {
+			return err
+		}
+		at := now
+		if run == nil {
+			if at, err = e.runStart(ctx, tx, started, now); err != nil {
+				return err
+			}
+		}
+		return e.store.MarkRunStarted(ctx, tx, started.Key, started.Generation, started.Tree, at, true)
+	}
+	if err := mark(issue); err != nil || claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return err
 	}
 	members, err := e.treeMembers(ctx, tx, issue)
@@ -4292,11 +4716,35 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return err
 	}
 	for _, above := range record.Above(issue, members) {
-		if err := e.store.MarkRunStarted(ctx, tx, above.Key, above.Generation, above.Tree, now); err != nil {
+		if err := mark(above); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// markRunStartedAtRetro writes the start of issue's run where its retro step starts, at now, and
+// the record holds no row of the run (record.Store.RunRetro): the record a release before this
+// one wrote of a run that runs at the release, which no first phase of this release started. The
+// start is the one a first phase writes (runStart, record.Store.MarkRunStarted), so a merge of the
+// set the run counted while it had no start, a linked one recorded past its first phase among
+// them, stays a merge of the run (decision
+// dispatch://INFRA-5910/comment/0d33da28-d342-4987-8e3d-3796f2b7b54a), and the leave opens the
+// check of each of them (mergesOfRun). A run the record holds a row of keeps that row,
+// its tree and its start as they stand. A run with no row walks the line of the release before
+// (record.StoredPlan.RetroBesideMerge) and stands in its retro now, so the row it writes keeps that
+// line (record.RunRetro.RetroBesideMerge false). The retro's own start is the caller's to write
+// after it (startStep, record.Store.MarkRetroStarted).
+func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, now time.Time) error {
+	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || run != nil {
+		return err
+	}
+	at, err := e.runStart(ctx, tx, issue, now)
+	if err != nil {
+		return err
+	}
+	return e.store.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, at, false)
 }
 
 // holdBeforeRetro is the move of a parent into to, its retro, by the pass of its task's last step
@@ -4517,16 +4965,18 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened, "the design gate opened")
 }
 
-// stopLostRole stops s's task, whose step at lost names a role the engine's deployment no longer
-// defines (Walk.lostAt): the deployment the engine was given dropped the role while a task still
-// had a step of it to run. The task stops where it stands as stop_task stops it (stopTask), its
-// step ending as end says, with the reason that names the step and the role, and the task's owner
-// is told once, in a task-stopped notice that names the lost role. The owner's next version of the
-// plan, or a person who defines the role again and sets the root back to todo, starts the task
-// again. s's copy stands where a hold can stand (stopRefusal answers nothing for it), so a refusal
-// of the stop is an error, as stopUnreturned's is.
+// stopLostRole stops s's task, whose step at lost no role may start (Walk.lostAt): its role is one
+// neither the engine's deployment nor the plan in force defines, or one the plan defines on a model
+// the deployment does not list. The deployment the engine was given dropped the role or the model
+// while a task still had a step of it to run. The task stops where it stands as stop_task stops it
+// (stopTask), its step ending as end says, with the reason that names the step and the role, and
+// the model where the model is what was lost, and the task's owner is told once, in a task-stopped
+// notice that names the role. The owner's next version of the plan, or a person who defines the
+// role or lists the model again and sets the root back to todo, starts the task again. s's copy
+// stands where a hold can stand (stopRefusal answers nothing for it), so a refusal of the stop is
+// an error, as stopUnreturned's is.
 func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, end StepEnd) error {
-	why, told := lostStop(s.issue, s.walk, lost)
+	why, told := lostStop(s.issue, s.walk, lost, e.cfg.Deployment)
 	refusal, err := e.stopTask(ctx, tx, s, why, told.Reason, end)
 	if err != nil {
 		return err
@@ -4538,18 +4988,19 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 }
 
 // keepLostStop answers a person's todo on a root held for its stopped task, s's, when a step of
-// the task names a role the engine's deployment no longer defines (Walk.lostFrom from step 1, since
-// every step of the task runs again once it goes on): nothing starts, and the stop stands, now for
-// that step, which the owner's next version of the plan or the role defined again ends. A task its
-// owner stopped before the role was lost, which the boot leaves as it stands (stopLostRoles), takes
-// the lost step's reason here. The issue is written where its tasks put it (putScope), held for the
-// stop, with the observation the todo brought, which s's copy carries; the status the record keeps
-// is written back over the todo with the stop's reason, as a todo on a root held for its children
-// has its status written back; and the owner is told again, in the task-stopped notice that names
-// the role. Nothing moved, so no movement is marked and no process is stopped: the stop that held
-// the issue stopped it.
+// the task no role may start (Walk.lostFrom from step 1, since every step of the task runs again
+// once it goes on): its role one neither the engine's deployment nor the plan in force defines, or
+// one the plan defines on a model the deployment does not list. Nothing starts, and the stop
+// stands, now for that step, which the owner's next version of the plan, or the role defined or
+// its model listed again, ends. A task its owner stopped before the role was lost, which the boot
+// leaves as it stands (stopLostRoles), takes the lost step's reason here. The issue is written
+// where its tasks put it (putScope), held for the stop, with the observation the todo brought,
+// which s's copy carries; the status the record keeps is written back over the todo with the
+// stop's reason, as a todo on a root held for its children has its status written back; and the
+// owner is told again, in the task-stopped notice that names the role. Nothing moved, so no
+// movement is marked and no process is stopped: the stop that held the issue stopped it.
 func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
-	why, told := lostStop(s.issue, s.walk, lost)
+	why, told := lostStop(s.issue, s.walk, lost, e.cfg.Deployment)
 	if err := e.store.StopTask(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, why); err != nil {
 		return err
 	}
@@ -4566,35 +5017,42 @@ func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 	return e.notice(ctx, tx, s.issue.Key, told)
 }
 
-// lostStop is the stop of w's task of issue, the copy read for it, for its step at lost, whose role
-// the engine's deployment no longer defines: the task's reason, which names the step and the role,
-// and the task-stopped notice that tells the task's owner, which names the role, the place the copy
-// stands and that reason.
-func lostStop(issue record.Issue, w Walk, lost record.TaskPlace) (string, record.Notice) {
-	role := w.Steps[lost.Position-1].Role
-	why := fmt.Sprintf("step %d names the role %s, which the deployment no longer defines", lost.Position, role)
+// lostStop is the stop of w's task of issue, the copy read for it, for its step at lost, which d
+// lost (Walk.lostAt): the task's reason (Walk.lostWork), which names the step and the role, and the
+// model where the model is what was lost, and the task-stopped notice that tells the task's owner,
+// which names the role, the place the copy stands and that reason.
+func lostStop(issue record.Issue, w Walk, lost record.TaskPlace, d plan.Deployment) (string, record.Notice) {
+	why, role, _ := w.lostWork(lost, d)
 	return why, record.Notice{Kind: "task-stopped", Role: claim.Role(role), Phase: record.StandsAt(issue),
 		Reason: fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)}
 }
 
 // stopLostRoles stops, at the daemon's boot, each task of each issue of the project in the workflow
-// that still has a step to run of a role the engine's deployment no longer defines
-// (Walk.lostStep), running, held or waiting, each on its own scope (scopes), read again from the
-// record once a stop of another task of its issue wrote the issue (scopeAgain): an engine's
-// deployment is set when it is built (New), so a boot is where a role leaves the deployment while
-// the store still names it. A task whose copy its plan already holds (planHold) has nothing to
-// stop: a todo on its root keeps it stopped while one of its steps names a lost role
-// (keepLostStop). A task whose stop cannot stand where its copy stands now, since no hold is from
-// that phase, is passed over with one log line: the pass reads the stop's refusal first
-// (stopRefusal), as stopTask does, for a root that waits on a person before its first step in
-// awaiting_person and for a parent that waits in awaiting_children. Each stops later, on the move
-// onto its lost step (transition), which for the parent may be its return out of
-// awaiting_children (ReturnFromChildren).
+// that still has a step to run that no role may start (Walk.lostStep), running, held or waiting: a
+// step of a role neither the engine's deployment nor the plan in force defines, or of a role the
+// plan defines on a model the deployment does not list. Each task is stopped on its own scope
+// (scopes), read again from the record once a stop of another task of its issue wrote the issue
+// (scopeAgain): an engine's deployment is set when it is built (New), so a boot is where a role
+// leaves the deployment, or a model leaves `models`, while the store still names it. A task whose
+// copy its plan already holds (planHold) has nothing to stop: a todo on its root keeps it stopped
+// while one of its steps names a lost role (keepLostStop). A task whose stop cannot stand where its
+// copy stands now, since no hold is from that phase, is passed over with one log line: the pass
+// reads the stop's refusal first (stopRefusal), as stopTask does, for a root that waits on a
+// person before its first step in awaiting_person and for a parent that waits in
+// awaiting_children. Each stops later, on the move onto its lost step (transition), which for the
+// parent may be its return out of awaiting_children (ReturnFromChildren).
+//
+// A restart is also where the deployment can take the name of a role the plan in force of an
+// issue defines. That issue keeps its plan's role until a version of its plan changes it
+// (appauth.AppRoleFor, the daemon's specs.rolePromptPaths), and every other issue takes the
+// deployment's. The boot logs one line for each such name, naming the issues whose plan keeps it.
 func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
 		return err
 	}
+	var names []string
+	shadowed := map[string][]string{}
 	for _, issue := range issues {
 		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
 			continue
@@ -4602,6 +5060,17 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 		scopes, err := e.scopes(ctx, tx, issue)
 		if err != nil {
 			return err
+		}
+		// A plan's role shadows the deployment's role of the same name on this issue
+		// (plan.Overrides), except for Legion's own names.
+		for _, role := range plannedRoles(scopes) {
+			if !e.cfg.Deployment.Defines(role.Role) || !plan.Overrides(role.Role, true) {
+				continue
+			}
+			if _, seen := shadowed[role.Role]; !seen {
+				names = append(names, role.Role)
+			}
+			shadowed[role.Role] = append(shadowed[role.Role], issue.Key)
 		}
 		stopped := false
 		for _, s := range scopes {
@@ -4618,7 +5087,7 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 				continue
 			}
 			if refusal := stopRefusal(s.issue, s.walk.Task); refusal != nil {
-				e.logOnCommit(ctx, "workflow: a task whose step names a role the deployment no longer defines is not stopped where it stands",
+				e.logOnCommit(ctx, "workflow: a task whose step no role may start under the deployment is not stopped where it stands",
 					"issue", issue.Key, "task", s.walk.Task, "step", lost.Position, "reason", refusal.Message)
 				continue
 			}
@@ -4628,7 +5097,21 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 			stopped = true
 		}
 	}
+	for _, name := range names {
+		e.logOnCommit(ctx, "workflow: a role of the deployment has the name of a role the plan in force of an issue defines; each such issue keeps its plan's role until a version of its plan changes it, and every other issue takes the deployment's",
+			"role", name, "issues", shadowed[name])
+	}
 	return nil
+}
+
+// plannedRoles is the roles the issue's plan defines, in role-name order (record.Store.Plan). Each
+// task scope has the same plan, so the first task's walk supplies its roles. An issue with no task
+// scope has none.
+func plannedRoles(scopes []TaskScope) []record.PlanRole {
+	if len(scopes) == 0 {
+		return nil
+	}
+	return scopes[0].walk.Roles
 }
 
 // everyClaim enqueues op for every claim of issue but except, the claims whose work goes on after
@@ -4844,10 +5327,10 @@ type claimTarget struct {
 //
 // A claim can also come up after this read: a start already past its fences when the request's
 // fact commits brings its claim up later, with no row of its own. So each role the issue can hold
-// (record.IssueRoles: Legion's own and each role of the deployment that ran on it) whose worker
-// claim (stepWorker) is neither empty, one of the stored claims, nor one of except is a target
-// by that worker claim. Name it only where it is not the role's own token. The executor treats a
-// request for a claim that does not exist as done.
+// (record.IssueRoles: Legion's own and each role of the deployment or of the issue's plan that ran
+// on it) whose worker claim (stepWorker) is neither empty, stored, nor excepted is a target by
+// that claim, named only where it is not the role's own token. The executor treats a request for
+// a claim that does not exist as done.
 func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue, except ...claim.Token) ([]claimTarget, error) {
 	workers, err := e.workersOf(ctx, tx, issue)
 	if err != nil {
@@ -5018,13 +5501,14 @@ func (w stepWorkers) of(role claim.Role) (claim.Token, error) {
 	return record.WorkerClaim(w.project, w.issue, role, w.rows)
 }
 
-// issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch
-// (claim.IssueBranch) and each task's branch (claim.TaskBranch) are the issue's, whether or not a
-// task of its plan holds that branch now, which pullRequestOpened judges. It answers the issue
-// when it is recorded on repo, as its record keeps GitHub's spelling (record.Issue.GitHubRepo),
-// compared as sameRepository compares two names — without case, as GitHub compares names, and a
-// configured rename's two names as one repository: a pull request on legion/<KEY> or
-// legion/<KEY>.<slug> in another repository is never <KEY>'s.
+// issueForBranch is the issue a pull request on branch is recorded for as a task's
+// (pullRequestOpened, pullRequestLinkRead): the issue of branch's shape (claim.BranchIssue), when
+// it is recorded on repo, as its record keeps GitHub's spelling (record.Issue.GitHubRepo), compared
+// as sameRepository compares two names — without case, as GitHub compares names, and a configured
+// rename's two names as one repository: a pull request on legion/<KEY> in another repository is
+// never a task's of <KEY> (dispatch://INFRA-5910 decision 22). It is nil where a task of the
+// issue's plan holds no such branch, or for an issue with no plan rows the branch is not its own
+// (record.StoredPlan.HoldsBranch).
 func (e *Engine) issueForBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*record.Issue, error) {
 	key, ok := claim.BranchIssue(branch)
 	if !ok {
@@ -5034,53 +5518,117 @@ func (e *Engine) issueForBranch(ctx context.Context, tx pgx.Tx, repo, branch str
 	if err != nil || issue == nil || !e.sameRepository(issue.GitHubRepo, repo) {
 		return nil, err
 	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	if !stored.HoldsBranch(*issue, issue.GitHubRepo, branch) {
+		e.logOnCommit(ctx, "workflow: a pull request on a branch no task of its issue holds is no task's",
+			"issue", issue.Key, "generation", issue.Generation, "branch", branch)
+		return nil, nil
+	}
 	return issue, nil
 }
 
-// pullRequest is the recorded pull request number of repo, when its issue is recorded on repo.
-// The read is made under the name the fact carries and then, when it finds nothing, under the
-// other name of the pair that names it (pullRequestUnder): a record keeps the repository it was
-// written under until the daemon's one-time rename pass writes the pair's `to` over it, so a pull
-// request already open when its repository was transferred is recorded under the name it moved
-// from while every event after names the one it moved to. A deployment that configures no rename
-// makes exactly the one query it always made; a configured one makes the second only when the
-// first finds nothing, which is the common case — an event of a pull request this daemon does not
-// record at all.
+// linkingIssue is the issue that links pull request number of repo in Dispatch, a link the daemon
+// took (record.PullRequestLink.Refused empty), read from the links by the pull request's own
+// repository and number under both names of its configured pair (linkOf), and never through a
+// plan task: a linked pull request is the issue's in any repository and on any branch
+// (dispatch://INFRA-5910 D2). It is nil where no issue links it, where its link is refused, and
+// where the record holds no such issue.
+func (e *Engine) linkingIssue(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.Issue, error) {
+	link, err := e.linkOf(ctx, tx, repo, number)
+	if err != nil || link == nil || link.Refused != "" {
+		return nil, err
+	}
+	return e.store.Issue(ctx, tx, link.Issue)
+}
+
+// pullRequest is the recorded pull request number of repo, when it is its issue's by repo
+// (ownPullRequest). The read is made under the name the fact carries and then, when it finds
+// nothing, under the other name of the pair that names it (pullRequestUnder).
 func (e *Engine) pullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
 	return e.pullRequestUnder(ctx, tx, repo, func(name string) (*record.PullRequest, error) {
 		return e.store.PullRequestByNumber(ctx, tx, name, number)
 	})
 }
 
-// pullRequestByBranch is the recorded pull request of repo on branch, when its issue is recorded
-// on repo. It reads under the same names as pullRequest, in the same order and for the same
-// reason.
-func (e *Engine) pullRequestByBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*record.PullRequest, error) {
-	return e.pullRequestUnder(ctx, tx, repo, func(name string) (*record.PullRequest, error) {
-		return e.store.PullRequestByBranch(ctx, tx, name, branch)
+// pullRequestsOnBranch is each open pull request of repo on branch, in number order, each one its
+// issue's by repo (ownPullRequest), read under the same names as pullRequest, in the same order
+// and for the same reason, whole. A branch can hold several open pull requests, of one task, of
+// two issues or none, and a fact that names a branch and no number, a push, applies to each of
+// them (dispatch://INFRA-5910 D1, decision 20).
+func (e *Engine) pullRequestsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]record.PullRequest, error) {
+	return e.pullRequestsUnder(ctx, tx, repo, func(name string) ([]record.PullRequest, error) {
+		return e.store.OpenPullRequestsOnBranch(ctx, tx, name, branch)
 	})
 }
 
-// pullRequestRow and pullRequestRowByBranch are what pullRequest and pullRequestByBranch answer,
-// read under the same names and owned by the same rule, as the pull request's row alone
-// (record.Store.PullRequestRowByNumber, PullRequestRowByBranch): with none of what it remembers of
-// its settled heads, for a fact's handling that never writes the record back and reads neither
-// its SettledHeads nor its head run's Settled.
+// pullRequestRow and pullRequestRowsOnBranch are what pullRequest and pullRequestsOnBranch answer,
+// read under the same names and owned by the same rule, as rows alone
+// (record.Store.PullRequestRowByNumber, OpenPullRequestRowsOnBranch).
 func (e *Engine) pullRequestRow(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
 	return e.pullRequestUnder(ctx, tx, repo, func(name string) (*record.PullRequest, error) {
 		return e.store.PullRequestRowByNumber(ctx, tx, name, number)
 	})
 }
 
-func (e *Engine) pullRequestRowByBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*record.PullRequest, error) {
-	return e.pullRequestUnder(ctx, tx, repo, func(name string) (*record.PullRequest, error) {
-		return e.store.PullRequestRowByBranch(ctx, tx, name, branch)
+func (e *Engine) pullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]record.PullRequest, error) {
+	return e.pullRequestsUnder(ctx, tx, repo, func(name string) ([]record.PullRequest, error) {
+		return e.store.OpenPullRequestRowsOnBranch(ctx, tx, name, branch)
 	})
 }
 
+// pullRequestRowsOnBranchInEveryState reads repo's branch under both names of its configured
+// rename pair, not the first name that answers (ghrepo.Under): an issue that keeps the old name
+// and one that took the new name can each hold a pull request on one branch, and the judge of
+// another issue's branch and the carrier walk must see both. The rows of the two names merge in
+// the store's order, open ones first, then the newest merge first, then by number, and each passes
+// ownPullRequest.
+func (e *Engine) pullRequestRowsOnBranchInEveryState(ctx context.Context, tx pgx.Tx, repo, branch string) ([]record.PullRequest, error) {
+	rows, err := e.store.PullRequestRowsOnBranch(ctx, tx, repo, branch)
+	if err != nil {
+		return nil, err
+	}
+	if partner, paired := e.cfg.RepositoryRenames.Partner(repo); paired {
+		also, err := e.store.PullRequestRowsOnBranch(ctx, tx, partner.String(), branch)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, also...)
+		slices.SortStableFunc(rows, func(a, b record.PullRequest) int {
+			if aOpen, bOpen := a.State == record.PullRequestOpen, b.State == record.PullRequestOpen; aOpen != bOpen {
+				if aOpen {
+					return -1
+				}
+				return 1
+			}
+			if aNone, bNone := a.MergedAt.IsZero(), b.MergedAt.IsZero(); aNone != bNone {
+				if bNone {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Or(b.MergedAt.Compare(a.MergedAt), cmp.Compare(a.Number, b.Number))
+		})
+	}
+	return e.ownPullRequests(ctx, tx, rows, repo)
+}
+
+// pullRequestSet is the set of issue's pull requests, as rows alone in the set's order
+// (record.Store.PullRequestSetsOf, read for issue alone): each pull request of its tasks and each
+// it links, in any repository. Every reader of one issue's set reads it here.
+func (e *Engine) pullRequestSet(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequest, error) {
+	sets, err := e.store.PullRequestSetsOf(ctx, tx, []string{issue})
+	if err != nil {
+		return nil, err
+	}
+	return sets[issue], nil
+}
+
 // pullRequestUnder is the pull request read finds under repo and then, when it finds nothing,
-// under the other name of the pair that names repo (ghrepo.Under), when its issue is recorded on
-// repo (ownPullRequest).
+// under the other name of the pair that names repo (ghrepo.Under), when it is its issue's by repo
+// (ownPullRequest).
 func (e *Engine) pullRequestUnder(ctx context.Context, tx pgx.Tx, repo string, read func(name string) (*record.PullRequest, error)) (*record.PullRequest, error) {
 	pr, err := ghrepo.Under(e.cfg.RepositoryRenames, repo, read)
 	if err != nil || pr == nil {
@@ -5089,10 +5637,52 @@ func (e *Engine) pullRequestUnder(ctx context.Context, tx pgx.Tx, repo string, r
 	return e.ownPullRequest(ctx, tx, pr, repo)
 }
 
-// ownPullRequest is pr when the issue it is recorded for is recorded on repo, as its record keeps
-// GitHub's spelling and sameRepository compares it, and nil otherwise: a GitHub fact applies to an
-// issue only when it names the issue's repository.
+// pullRequestsUnder is pullRequestUnder for a read of several pull requests: the pull requests
+// read finds under repo and then, when it finds none, under the other name of repo's pair, each
+// kept where it is its issue's by repo (ownPullRequest), in read's order.
+func (e *Engine) pullRequestsUnder(ctx context.Context, tx pgx.Tx, repo string, read func(name string) ([]record.PullRequest, error)) ([]record.PullRequest, error) {
+	found, err := ghrepo.Under(e.cfg.RepositoryRenames, repo, func(name string) (*[]record.PullRequest, error) {
+		prs, err := read(name)
+		if err != nil || len(prs) == 0 {
+			return nil, err
+		}
+		return &prs, nil
+	})
+	if err != nil || found == nil {
+		return nil, err
+	}
+	return e.ownPullRequests(ctx, tx, *found, repo)
+}
+
+// ownPullRequests keeps, in place and in their order, the pull requests of prs that
+// ownPullRequest keeps for repo.
+func (e *Engine) ownPullRequests(ctx context.Context, tx pgx.Tx, prs []record.PullRequest, repo string) ([]record.PullRequest, error) {
+	own := prs[:0]
+	for at := range prs {
+		pr, err := e.ownPullRequest(ctx, tx, &prs[at], repo)
+		if err != nil {
+			return nil, err
+		}
+		if pr != nil {
+			own = append(own, *pr)
+		}
+	}
+	return own, nil
+}
+
+// ownPullRequest is pr where a GitHub fact that names repo applies to it: repo is pr's own
+// repository, as its row keeps GitHub's spelling and sameRepository compares it, and pr is its
+// issue's by that repository, which is the issue's own repository (record.Issue.GitHubRepo), or
+// any repository where the issue links pr (record.PullRequest.Linked, dispatch://INFRA-5910 D2). It
+// is nil otherwise: a row of another repository that the issue does not link, one written before
+// the record carried the issue's repository, is none of the issue's.
 func (e *Engine) ownPullRequest(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, repo string) (*record.PullRequest, error) {
+	if !e.sameRepository(pr.Repo, repo) {
+		return nil, nil
+	}
+	if pr.Linked {
+		return pr, nil
+	}
 	issue, err := e.store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil || !e.sameRepository(issue.GitHubRepo, repo) {
 		return nil, err

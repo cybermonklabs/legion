@@ -94,8 +94,8 @@
 #     for leg 5 (140937008585), leg 2 (140937008517), the skip counter (140937008472) and alone
 #     (140937008441), each file under its own name, cut to the packages of the rows kept: of each,
 #     its package-level events and those of the first two top-level tests it ran, with their
-#     subtests, but for the tests' outputs, which say nothing of the package and cite test files
-#     by line, which ci_citations.py refuses under .github/; and each build event of the package's
+#     subtests, but for the tests' outputs, which say nothing of the package and which no case
+#     reads; and each build event of the package's
 #     test binary (alone's internal/dispatch/docs.test prints one and still runs). Leg 5's keeps
 #     internal/testpg, a package with no test files, too. Its hand-made-build-failed.jsonl is
 #     written by hand, not captured: internal/webhook failing to build, in the shapes go 1.27.3's
@@ -161,8 +161,8 @@
 # and dropping output events and unrelated packages/tests. It reuses 143658482325's whole
 # `controls/` from the K fixture above. In both skip counter captures' `controls/` trees, the
 # `output` events of a test (a `Test` field) whose text cites a `_test.go` file by a line number
-# are dropped: no case reads a test's own output, and ci_citations.py refuses such a citation in
-# any text file under .github/.
+# are dropped. That cut served only a text check of .github that no longer exists; no case reads
+# a test's own output, so a re-capture may keep them.
 #   46936024858, attempt 1: leg 2 143658482392 (two proxy tests, both protocols, and a cmd/cipher
 #     test); race-api leg 1
 #     143658483116 (as-of message test); race-docs leg 1 143658483115 (one test);
@@ -1390,9 +1390,11 @@ rt_refuses 'race-impossible-internal-dispatch-api-pg-stat.*no CPU row' --runs 91
 mv "$work/removed-pg-stat" "$race_art/cpu/$((rt_start+5))-900.json"
 mv "$work/removed-invocation" "$race_art/race-impossible-internal-dispatch-api-pg-stat.jsonl"
 # A Bazel run's pg-stat events are the file bazel-test writes for api_pg_stat_test: in the
-# race-impossible unit now, which runs the job's four targets in one bazel test, and in a unit of
-# its own (pg-stat) before. The race job's probe declares that name: it reads on the same service.
-for bazel_stat_inv in bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test \
+# race-impossible unit now, under its first run, shard and attempt (-1-0-1); in that unit with no
+# such suffix before; and in a unit of its own (pg-stat) before that. The race job's probe declares
+# that name: it reads on the same service.
+for bazel_stat_inv in bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test-1-0-1 \
+  bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test \
   bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test; do
   mv "$race_art/$stat_inv.jsonl" "$race_art/$bazel_stat_inv.jsonl"
   cp "$race_art/pg/services.tsv" "$work/stat-services"
@@ -2549,6 +2551,75 @@ sed "s/^PASS $property/FAIL $property/" "$callout_test_log" > "$kept_variant/tes
 bazel_head "$kept_variant" 93002 143701406261 envoy-go/natslive-plain "$callout_target=FAILED=$kept_variant/test.log"
 kept_read "$kept_variant" "$kept_base"
 kept_expect "a FAIL line in the callout target's test.log fails by property" 1 "$property #1: fail (base passed)"
+
+# The inventory harness is split between lint and lint-fast. Its old cases must all remain across
+# the two jobs; neither a missing case nor a failed copy may be hidden by the other job.
+echo "case: split inventory harness reports"
+split_results=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - <<'PY'
+import contextlib
+import io
+from types import SimpleNamespace
+
+import go_cpu_record as reader
+
+harness = ".github/scripts/ci-bazel-jobs.test.sh"
+
+def log(cases, status=0):
+    lines = [f"##[group]{harness}: exit {status}, 1 s"]
+    for case, result in cases:
+        lines.extend((f"case: {case}", f"{result}: {case}"))
+    lines.append("##[endgroup]")
+    return reader.kept_log(lines, {harness}, [])
+
+base = log([("first", "PASS"), ("ignored-directories-untracked", "PASS")])
+first = log([("first", "PASS")])
+second = log([("ignored-directories-untracked", "PASS")])
+cache = SimpleNamespace(harnesses={harness}, metadata={1: {"event": "merge_group"}}, jobs={1: {}, 2: {}})
+
+def compare(head, baselines=None):
+    reader.kept_shell_reports = lambda run, *_: ({harness: (baselines if baselines is not None else [base]) if run == 1 else head}, False)
+    verdicts = reader.KeptVerdicts("module", {})
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        reader.compare_harness_cases([1], [2], cache, verdicts, None)
+    return verdicts.failed
+
+print(str(compare([first, second]) == 0).lower())
+print(str(compare([first]) > 0).lower())
+print(str(compare([first, log([("ignored-directories-untracked", "FAIL")])]) > 0).lower())
+print(str(compare([first, second, log([("ignored-directories-untracked", "FAIL")])]) > 0).lower())
+print(str(compare([first, log([("ignored-directories-untracked", "FAIL")]), second]) > 0).lower())
+print(str(compare([first, log([("ignored-directories-untracked", "PASS")], 1)]) > 0).lower())
+partial = log([("ignored-directories-untracked", "PASS")])
+print(str(compare([partial], [partial]) > 0).lower())
+print(str(compare([first], [first]) > 0).lower())
+print(str(compare([first, second], [first, second]) == 0).lower())
+other = ".github/scripts/other.test.sh"
+def other_log(cases):
+    lines = [f"##[group]{other}: exit 0, 1 s"]
+    for case in cases:
+        lines.extend((f"case: {case}", f"PASS: {case}"))
+    return reader.kept_log(lines + ["##[endgroup]"], {other}, [])
+other_base = other_log(["first", "second"])
+other_head = [other_log(["first"]), other_log(["second"])]
+other_cache = SimpleNamespace(harnesses={other}, metadata={1: {"event": "merge_group"}}, jobs={1: {}, 2: {}})
+reader.kept_shell_reports = lambda run, *_: ({other: [other_base] if run == 1 else other_head}, False)
+other_verdicts = reader.KeptVerdicts("module", {})
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    reader.compare_harness_cases([1], [2], other_cache, other_verdicts, None)
+print(str(other_verdicts.failed > 0).lower())
+PY
+) || split_results=""
+mapfile -t split_checks <<< "$split_results"
+check "a case moved into a second job is retained" "$(is "${split_checks[0]:-}" true)"
+check "a missing case fails" "$(is "${split_checks[1]:-}" true)"
+check "a failed case fails" "$(is "${split_checks[2]:-}" true)"
+check "a later failed duplicate is not masked" "$(is "${split_checks[3]:-}" true)"
+check "a later passing duplicate does not mask a failure" "$(is "${split_checks[4]:-}" true)"
+check "a failed harness fails" "$(is "${split_checks[5]:-}" true)"
+check "a baseline without lint's cases is refused" "$(is "${split_checks[6]:-}" true)"
+check "a baseline without lint-fast's case is refused" "$(is "${split_checks[7]:-}" true)"
+check "a baseline split across both jobs is full" "$(is "${split_checks[8]:-}" true)"
+check "other harnesses still compare each report separately" "$(is "${split_checks[9]:-}" true)"
 
 echo "case Kept5: changed shell harness cases and their identities"
 kept_shell="$work/kept-shell"

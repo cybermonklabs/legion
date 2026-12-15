@@ -1,6 +1,7 @@
 import { dispatchOrigins } from "../../api/origins";
 import { statusGlyphElement } from "../../components/status-glyph";
 import type { AgentText } from "../refs/AgentName";
+import type { TextExtent } from "../refs/code-ranges";
 import type { CopiedReference } from "../refs/copy-references";
 import { issueReferenceName } from "../refs/issue-reference-name";
 import { isPartyRoute } from "../refs/party-references";
@@ -75,8 +76,10 @@ export interface RowReference {
  *  draw that goes over the rows in the same order each time finds every text kept. */
 const READINGS_KEPT = 24_576;
 
-/** How many lists of issue keys one text keeps a reading for: the tree's citations read against
- *  none, and a row against the keys the batched read names, which change as names arrive. */
+/** How many readings one text keeps, each by the list of issue keys it was read against and
+ *  whether it was read as a whole text: the tree's citations read against none, as a piece and as
+ *  a whole stored text, and a row against the keys the batched read names, which change as names
+ *  arrive. */
 const KEY_LISTS_KEPT = 4;
 
 /** One text's reading, and the references of it a row links, read once it is first asked. */
@@ -86,12 +89,12 @@ interface Reading {
 }
 
 /** Each text's readings, the least recently asked text first, by the small id of the list of
- *  issue keys it was read against (`keyListId`), the least recently asked list first. The text
- *  itself is the key, so an entry holds no copy of it or of the keys. The readings were read
- *  against `readOrigins`, the origins whoami named (`dispatchOrigins`), and are forgotten when
- *  a newer answer names others. Nothing else a reading depends on changes while the page is
- *  open: the references read ambiguous are left out after the reading (`rowReferences`), so a
- *  new set of them draws no stale link. */
+ *  issue keys it was read against (`keyListId`) and whether it was read as a whole text
+ *  (`readingOf`), the least recently asked reading first. The text itself is the key, so an entry
+ *  holds no copy of it or of the keys. The readings were read against `readOrigins`, the origins
+ *  whoami named (`dispatchOrigins`), and are forgotten when a newer answer names others. Nothing
+ *  else a reading depends on changes while the page is open: the references read ambiguous are
+ *  left out after the reading (`rowReferences`), so a new set of them draws no stale link. */
 const readings = new Map<string, Map<number, Reading>>();
 let readOrigins: readonly string[] | undefined;
 
@@ -134,18 +137,25 @@ function keyListId(issues: readonly string[] | undefined): number {
 }
 
 /**
- * `text` read by `readTextReferences` against `issues`, the bare keys it may link, once per
- * distinct text and set of keys while the reading is kept. The page read every row's words again
- * on each draw, and encoded each reference's block id again with them, which was about 650 ms of
- * a draw of the outline after a view change on a production-size issue.
+ * `text` read by `readTextReferences` against `issues`, the bare keys it may link, as a whole text
+ * or a piece as `extent` says, once per distinct text, set of keys and extent while the reading is
+ * kept. The page read every row's words again on each draw, and encoded each reference's block id
+ * again with them, which was about 650 ms of a draw of the outline after a view change on a
+ * production-size issue.
  */
-function readingOf(text: string, issues: readonly string[] | undefined): Reading {
+function readingOf(
+  text: string,
+  issues: readonly string[] | undefined,
+  { wholeText = false }: TextExtent = {}
+): Reading {
   const origins = dispatchOrigins();
   if (origins !== readOrigins) {
     readings.clear();
     readOrigins = origins;
   }
-  const id = keyListId(issues);
+  // A whole text's reading and a piece's of the same characters part where they start with a
+  // byte order mark, so each list of keys keeps one of each.
+  const key = keyListId(issues) * 2 + (wholeText ? 1 : 0);
   let byKeys = readings.get(text);
   if (byKeys === undefined) {
     byKeys = new Map();
@@ -157,21 +167,23 @@ function readingOf(text: string, issues: readonly string[] | undefined): Reading
     readings.delete(text);
   }
   readings.set(text, byKeys);
-  const held = byKeys.get(id);
+  const held = byKeys.get(key);
   if (held !== undefined) {
-    // The list asked is its text's newest, so a fifth list evicts the one asked longest ago.
-    byKeys.delete(id);
-    byKeys.set(id, held);
+    // The reading asked is its text's newest, so a fifth reading evicts the one asked longest ago.
+    byKeys.delete(key);
+    byKeys.set(key, held);
     return held;
   }
   const read: Reading = {
-    reading: readTextReferences(text, issues === undefined ? { origins } : { issues, origins }),
+    reading: readTextReferences(text, issues === undefined ? { origins } : { issues, origins }, {
+      wholeText,
+    }),
   };
   if (byKeys.size >= KEY_LISTS_KEPT) {
     const oldest = byKeys.keys().next();
     if (oldest.done !== true) byKeys.delete(oldest.value);
   }
-  byKeys.set(id, read);
+  byKeys.set(key, read);
   return read;
 }
 
@@ -182,11 +194,13 @@ function readingOf(text: string, issues: readonly string[] | undefined): Reading
  * writes an item id or a block id short is asked as written too: the read resolves the short id
  * in the owner the reference names and answers under the reference as the request wrote it,
  * which is the reference a row links it by (`rowReferences`); where no item or two of them carry
- * the prefix it answers the reference gone, and `ambiguous` where two do.
+ * the prefix it answers the reference gone, and `ambiguous` where two do. `extent` says whether
+ * `text` is a whole stored text - an answer, a reason, a stored field - read past the byte order
+ * mark it may start with (`TextExtent.wholeText`), or a piece such as a node's words.
  */
-export function citedReferences(text: string): string[] {
+export function citedReferences(text: string, extent: TextExtent = {}): string[] {
   if (text === "") return [];
-  const { needs, references } = readingOf(text, undefined).reading;
+  const { needs, references } = readingOf(text, undefined, extent).reading;
   const cited = new Set<string>();
   for (const found of references) {
     if (found.form !== "address" || found.reference === undefined) continue;

@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "githubrate.go",
         "limits.go",
+        "native.go",
+        "native_reader.go",
     ],
     importpath = "github.com/sjawhar/envoy/githubrate",
     visibility = ["//visibility:public"],
@@ -15,10 +17,12 @@ go_test(
     srcs = [
         "githubrate_test.go",
         "limits_test.go",
+        "native_test.go",
         "window_expiry_test.go",
         "window_idle_test.go",
         "window_schedule_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":githubrate"],
     deps = [
         "//packages/envoy/internal/githubtest",

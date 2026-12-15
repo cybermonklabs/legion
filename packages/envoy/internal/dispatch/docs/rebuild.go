@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // RebuildReport describes the durable history a rebuild replaced. SourceVersion is the artifact
@@ -122,7 +123,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	if err := retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
+	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	latest, err := latestVersion(ctx, tx, artifactID)
@@ -223,8 +224,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if latestTree, err := pmdoc.ParseRendering(latest.markdown); err == nil {
 			prior = latestTree
 		}
-		introduced := introducedCIChecks(tree, prior)
+		checks := checkBlockNodes(tree)
+		introduced := introducedCIChecks(checks, prior)
 		if err := refuseCICheckText(introduced); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
+		if err := refuseCheckBranches(checks, prior); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		if err := refuseBlockPointers(ctx, tx, artifactID, tree, prior, offsets); err != nil {
@@ -415,7 +420,7 @@ func liveRebuildRefusal(ctx context.Context, tx pgx.Tx, artifactID, cause, next 
 // write into a retired document names (RetiredDocumentError). A retired document takes no new
 // version, so its number stays the latest, and the version's own address
 // (GET /api/v1/artifacts/{id}/versions/{number}) answers a read of it.
-func savedVersionNumber(ctx context.Context, q Queryer, artifactID string) (int, error) {
+func savedVersionNumber(ctx context.Context, q store.Queryer, artifactID string) (int, error) {
 	var number int
 	if err := q.QueryRow(ctx, `
 		select coalesce(max(number), 0) from artifact_versions where artifact_id = $1

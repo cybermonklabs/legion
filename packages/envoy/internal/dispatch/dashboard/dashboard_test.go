@@ -16,13 +16,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+func TestMain(m *testing.M) {
+	api.PanicOnMisnamedAbsentForTest()
+	os.Exit(storetest.MainEager(m))
+}
 
 // page is an index.html as Vite writes it, naming entry as its module script and a stylesheet
 // after it, with marker making two pages of one entry differ.
@@ -49,15 +53,15 @@ func writeDist(t *testing.T, files map[string][]byte) string {
 }
 
 // captureLogs sends slog's records to a JSON buffer until the test ends.
-func captureLogs(t *testing.T) *bytes.Buffer {
+func captureLogs(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 	return &logs
 }
 
 // errorRecords is every ERROR record of logs, each by its path attribute.
-func errorRecords(t *testing.T, logs *bytes.Buffer) []string {
+func errorRecords(t *testing.T, logs *logtest.Buffer) []string {
 	t.Helper()
 	var paths []string
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {

@@ -9,12 +9,12 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest } from "@legion/envoy-client/transport"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { modSocketPath } from "../hooks/mod-protocol"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
 import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { type FakeMod, startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
+import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { type NatsGate, natsGate } from "./nats-gate"
 import { collected } from "./row-deadline"
 import { socketOwner } from "./socket-owner"
@@ -36,8 +36,7 @@ export async function startSessionMod(
   run: Pick<ReopenServer, "stateDirectory" | "server" | "stderr">,
   sessionId: string,
 ): Promise<FakeMod> {
-  const socketPath = modSocketPath(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
-  if (socketPath === undefined) throw new Error("the session names no mod socket")
+  const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
   return await startFakeMod(socketPath, {
     sessionId,
     exited: run.server.exited,
@@ -252,8 +251,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
       return Response.json({ error: "not found" }, { status: 404 })
     },
   })
-  // A short root keeps the mod socket's path under its 100-byte limit whatever TMPDIR is.
-  const stateDirectory = await mkdtemp("/tmp/ce-reopen-")
+  const stateDirectory = await modSocketScratch("ce-reopen-")
   const cleanUp = async (): Promise<void> => {
     listener.stop(true)
     gate.stop()

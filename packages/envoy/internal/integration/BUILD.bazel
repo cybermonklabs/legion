@@ -14,6 +14,7 @@ go_test(
     ],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
@@ -21,6 +22,7 @@ go_test(
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mcpbridge",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",

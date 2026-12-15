@@ -21,7 +21,7 @@ import { asUser } from "./users";
 
 /** Puts plan_role back at the creatable_since the store ships it with, and waits until the server
  *  serves it so. The last two rows have the store create plan_role (makeStagedTypeCreatable), and
- *  the reset keeps the schema's own nodes (e2e/seed.ts), so every row does this before and after:
+ *  the reset keeps the schema's own nodes (e2e/reset.ts), so every row does this before and after:
  *  a row that failed before its end must not leave the next one on another schema. */
 async function shipStagedType(): Promise<void> {
   await restoreStagedType();
@@ -56,8 +56,7 @@ test("typedBlockDirectiveRoundTrip", async ({ browser }) => {
 
 // A header listing every node attribute would show a reader `callout / kind / title / blockId` as
 // bare lines - the internal block id included - above the block's own words.
-// @pr: The typed-block header's own row: a reader sees the author's attributes and none of the internals, the block id included.
-test("a typed block's header shows the author's attributes and none of the internals @pr", async ({
+test("a typed block's header shows the author's attributes and none of the internals", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -128,9 +127,10 @@ const PLAN_ROLE_BLOCK =
 
 /**
  * Stores `PLAN_ROLE_BLOCK` as CORE's document "Typed blocks". This build reads plan_role and
- * creates it only from block schema version 16 (blocks.json), so the document's write is refused
- * first, 400 INVALID_MARKDOWN. The store then creates plan_role from this build's version
- * (`makeStagedTypeCreatable`), and once the server serves that schema the write is taken.
+ * creates it only from a block schema version later than its own (blocks.json's creatable_since,
+ * `shippedStagedCreatableSince`), so the document's write is refused first, 400 INVALID_MARKDOWN.
+ * The store then creates plan_role from this build's version (`makeStagedTypeCreatable`), and once
+ * the server serves that schema the write is taken.
  */
 async function createPlanRoleDocument(): Promise<void> {
   const refused = await fetch(new URL("/api/v1/projects/CORE/artifacts", baseUrl), {

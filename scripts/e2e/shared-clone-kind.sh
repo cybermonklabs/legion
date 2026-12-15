@@ -244,8 +244,10 @@ begin keep-refs-packed
 # (internal/launcher/gitpack.go). Each pack that lowers the count writes a line of its own.
 jj_refs=$clone/.git/refs/jj
 # jj_loose prints the loose refs under the clone's refs/jj as the launcher counts them (gitpack.go's
-# looseRefsUnder): every regular file whose name does not end in .lock.
-jj_loose() { in_pod find "$jj_refs" -type f ! -name '*.lock'; }
+# looseRefsUnder): every regular file whose name neither begins with a dot nor ends in .lock. git
+# reads no ref of a dot name, so refs/jj/keep/.keep, which the launcher writes before each pack to
+# keep that directory from emptying, is not one.
+jj_loose() { in_pod find "$jj_refs" -type f ! -name '.*' ! -name '*.lock'; }
 # packed_lines prints the lines of the roles container's log that say a pack lowered the count of
 # the clone's refs/jj. They are the launcher's own lines, so no role prefix precedes them.
 packed_lines() {

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -227,7 +228,7 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 	if coverageRead.Code != http.StatusOK {
 		t.Fatalf("read the coverage: status=%d body=%s", coverageRead.Code, coverageRead.Body.String())
 	}
-	coverage := decodeBody[model.IssueCoverage](t, coverageRead)
+	coverage := decodeBody[displaymodel.IssueCoverage](t, coverageRead)
 	if requirement := requirementOf(t, coverage, "r1"); !coverage.HasPlan || requirement.PlanTasks != 1 || slices.Contains(coverage.Gaps, "r1 "+noPlanTaskReason) {
 		t.Fatalf("the coverage reads has_plan %t, r1 %+v and gaps %q; want the plan task of the plan's Markdown counted",
 			coverage.HasPlan, requirement, coverage.Gaps)
@@ -311,10 +312,10 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, 
 // The upload that then replaces the document the conversion made, naming no token, is such a
 // replacement, and counts and logs one (#4775).
 func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry})
-	logged := captureLog(t)
+	logged, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry, logger: logger})
 	issue := createInteractionIssue(t, handler, "ROLE", "A plan stored as a file", roleDocumentSpec)
 	apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", "text/plain; charset=utf-8", []byte("The plan.\n"))
 	upload := func(what, content string) {

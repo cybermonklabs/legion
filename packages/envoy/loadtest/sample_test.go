@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -416,7 +417,7 @@ func TestSamplerMarksNoReadThatFailedOnceTheStepEnded(t *testing.T) {
 	start := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 
-	var logged bytes.Buffer
+	var logged markedLog
 	running := newSampler(down)
 	running.heapSamples = true
 	running.clock = fake
@@ -585,7 +586,7 @@ func TestSamplerHeapReadDelaysNoSample(t *testing.T) {
 // TestXIDRateReturnsAFailedRead: given a Postgres it cannot reach, the transaction-id probe
 // returns no rate and the error, which run.log holds.
 func TestXIDRateReturnsAFailedRead(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	now := time.Now()

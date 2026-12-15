@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The lint job's Biome step: `biome check .` over the whole tree, run with the Biome that bun.lock
+# The lint-fast job's Biome step: `biome check .` over the whole tree, run with the Biome that bun.lock
 # pins, with Biome's own output and exit status, and a failure for each file that Biome skips for
 # its size.
 #
@@ -22,7 +22,7 @@
 # file. A run that read nothing is never reported clean.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.sh
-# CI runs it in ci.yaml's lint job, and its tests (check-biome-tree.test.sh) in ci.yaml's test job.
+# CI runs it in ci.yaml's lint-fast job, and its tests (check-biome-tree.test.sh) in ci.yaml's test job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -46,7 +46,7 @@ set -e
 # Each size diagnostic is a header line `<path> check`, which a rule of `━` follows, and then, as
 # its first non-blank line, `  <mark> The size of the file is ..., which exceeds the configured
 # maximum of ...`, where the mark is the severity's: `i` for the info of Biome 2.4.11, `!` for the
-# warning of the pinned 2.5.15 (.github/ci-notes/ci.md#why-biome-is-pinned). Biome 2.5.15
+# warning of the pinned 2.5.15. Biome 2.5.15
 # prints the summary before the diagnostics, which this loop does not depend on. The rule and the
 # mark are matched as any text, since bash reads `━` byte by byte outside a UTF-8 locale.
 skipped=()

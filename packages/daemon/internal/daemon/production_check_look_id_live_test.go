@@ -94,7 +94,7 @@
 // wake are brought forward by SQL on outbox.next_at, and every seed a part writes with the
 // daemon stopped (lookIDFixture.restartWith) is written so. Each report is the raw JSON body the
 // plugin's `handoff_complete` sends (checkOpenedAt, lookId, verdict, summary, wakeAt). An issue
-// that runs again gets its branch from GitHub's stand-in (lookIDGitHub) and its next pull request
+// that runs again gets its branch from GitHub's stand-in (liveGitHub) and its next pull request
 // from GitHub's events; the rows a person's move queues are read from the database's own record
 // of every outbox write (recordOutboxWrites), since the outbox deletes a row once it has run.
 //
@@ -132,7 +132,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -408,8 +407,9 @@ func (r *lookIDLive) rootFixture(where string) *lookIDFixture {
 }
 
 // fixtureOf is fixture, with the root as the proof's issue where rootChecked is set. GitHub's
-// stand-in serves the proof's pull request (liveGitHub) and the read and the write that make an
-// issue's branch at the start of a new run (lookIDGitHub).
+// stand-in serves the proof's pull request and the create of an issue's branch (liveGitHub), and
+// its also the pull requests serve adds. A run that starts again after a re-entry or a
+// re-admission makes its branch before any start of its roles, which waits for it.
 func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overrides)) *lookIDFixture {
 	r.t.Helper()
 	p := newLiveIssueProof(r.t, lookIDScript, lookIDBranch, "the child whose production check a report names by its look id")
@@ -428,12 +428,7 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 	// A root's close lingers its tree for the shipped 72 hours, inside which a person's todo
 	// re-admits the root (the package's test configuration lingers none).
 	f.cfg.Linger = 72 * time.Hour
-	g := &liveGitHub{sha: lookIDHead, also: map[string]any{
-		"/git/ref/heads/" + lookIDBranch: map[string]any{"ref": "refs/heads/" + lookIDBranch, "object": map[string]string{"sha": "base-0"}},
-	}}
-	g.t, g.key, g.number, g.base = f.t, f.key, f.number, f.base
-	g.url = githubtest.Server(f.t, githubtest.Spec{Handle: lookIDGitHub{g}.ServeHTTP})
-	f.github = g
+	f.serveGitHub(&liveGitHub{sha: lookIDHead, also: map[string]any{}})
 	f.rootGate = openSpecGate(f.root, 1)
 	board := httptest.NewServer(lookIDDispatch{liveDispatch: f.board, gate: f.rootGate})
 	r.t.Cleanup(board.Close)
@@ -465,23 +460,6 @@ func (b lookIDDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	b.liveDispatch.ServeHTTP(w, req)
-}
-
-// lookIDGitHub is the fixture's GitHub: liveGitHub, which also answers the read of the default
-// branch's head the create of an issue's branch makes (its also), and the create itself, as
-// GitHub answers a new ref (ghbranch.Create). A run that starts again after a re-entry or a
-// re-admission makes its branch before any start of its roles, which waits for it.
-type lookIDGitHub struct {
-	*liveGitHub
-}
-
-func (g lookIDGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if req.Method == http.MethodPost && req.URL.Path == "/repos/"+liveRepo+"/git/refs" {
-		w.WriteHeader(http.StatusCreated)
-		_, _ = io.WriteString(w, `{}`)
-		return
-	}
-	g.liveGitHub.ServeHTTP(w, req)
 }
 
 // serve makes GitHub's stand-in answer number, key's pull request on its branch at head, open,
@@ -842,8 +820,8 @@ func (f *lookIDFixture) awaitLogged(what string, from int, role claim.Role, pref
 
 // move publishes Dispatch's own issue.updated event of a person moving key to status, under its
 // parent as the fixture seeded it (lookIDIssue), as Dispatch publishes one, the board moving with
-// it, and answers the event's id, which awaitMoved waits on. Each move of an issue is the next
-// event of its sequence.
+// it and storing the event (publishDispatch), and answers the event's id, dispatch-<id>, which
+// awaitMoved waits on. Each move of an issue is the next event of its sequence.
 func (f *lookIDFixture) move(key, status string) string {
 	f.t.Helper()
 	issue := f.issues[key]
@@ -859,24 +837,21 @@ func (f *lookIDFixture) move(key, status string) string {
 	if issue.parent != "" {
 		fields["parent"] = issue.parent
 	}
-	payload, err := json.Marshal(map[string]any{
-		"id": issue.seq, "issue_key": key, "project": f.cfg.Project, "seq": issue.seq, "type": "issue.updated",
+	return f.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "project": f.cfg.Project, "seq": issue.seq, "type": "issue.updated",
 		"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": fields,
 	})
-	if err != nil {
-		f.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
-	}
-	return f.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("%s-%s-%d", key, status, issue.seq), string(payload))
 }
 
-// awaitMoved waits for the daemon to have applied the Dispatch event eventID (move): the intake
-// writes its processed_events row in the transaction that applies it.
+// awaitMoved waits for the daemon to have applied the Dispatch event eventID, dispatch-<id>
+// (move): the intake writes its processed_events row of source dispatch in the transaction that
+// applies it.
 func (f *lookIDFixture) awaitMoved(eventID string) {
 	f.t.Helper()
 	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the daemon to apply the Dispatch event "+eventID, func() bool {
 		var applied bool
-		if err := f.st.Pool().QueryRow(context.Background(), "select exists (select 1 from processed_events where event_id = $1)", eventID).Scan(&applied); err != nil {
+		if err := f.st.Pool().QueryRow(context.Background(), "select exists (select 1 from processed_events where source = 'dispatch' and event_id = $1)", eventID).Scan(&applied); err != nil {
 			f.t.Fatalf("read the processed event %s: %v", eventID, err)
 		}
 		return applied
@@ -1171,25 +1146,8 @@ func (a *lookIDAgent) begin(prompt string) {
 // agent_end and any prompt result without waiting for the daemon to record the end.
 func (a *lookIDAgent) finish() {
 	a.f.t.Helper()
-	d := a.f.d
-	encoded, err := json.Marshal(claim.ActivityRequest{
-		ClaimToken: a.token,
-		SessionID:  a.session,
-		Secret:     a.secret,
-		Activity:   claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: claim.BackgroundWork{}},
-	})
-	if err != nil {
-		a.f.t.Fatalf("encode the turn's report of %s: %v", a.token, err)
-	}
-	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
-	if err != nil {
+	if err := a.f.d.reportActivity(a.token, a.session, a.secret, claim.BackgroundWork{}); err != nil {
 		a.f.t.Logf("the turn's report of %s was not sent: %v", a.token, err)
-	} else {
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusNoContent {
-			body, _ := io.ReadAll(response.Body)
-			a.f.t.Logf("the turn's report of %s was not sent: %d %s", a.token, response.StatusCode, body)
-		}
 	}
 	a.mu.Lock()
 	a.inTurn = false
@@ -1374,12 +1332,10 @@ func (r *lookIDLive) lateTurn() {
 // secondLook brings a fixture's check to the start of look 2 as parts 1, 2 and 4 of `late turn`
 // start: the child closes merged behind the tester's testing turn, so look 1's task waits for that
 // turn; the turn ends, look 1's task reaches the tester, and its turn reports pending with a wake,
-// check_opened_at and the look's id, which the daemon records and which suspends the tester. With
-// no daemon running, the tester's claim is then given one prompt retirement already counted (SQL
-// on claims.prompt_retires, which the base has too: a report clears the counts, so the seed comes
-// after look 1's), and the daemon boots again. The wake is brought forward by SQL on
-// outbox.next_at, look 2 starts and resumes the tester's session, and the tester comes up in it.
-// It answers the fixture and the tester, ready, look 2's task not yet read.
+// check_opened_at and the look's id. The checker stays live between looks. With no daemon running,
+// the claim is given one prompt retirement already counted, and the daemon boots again.
+// The same shim reconnects, and the named wake delivers look 2 without relaunching it.
+// The base control retains its older suspended-session setup.
 func (r *lookIDLive) secondLook(where string, tune func(*overrides)) (*lookIDFixture, *lookIDAgent) {
 	f := r.fixture(where, tune)
 	f.seedImplementing()
@@ -1399,15 +1355,20 @@ func (r *lookIDLive) secondLook(where string, tune func(*overrides)) (*lookIDFix
 	f.surfaces("after the report of look 1")
 	tester.finish()
 	r.note("the testing turn ended, look 1's task reached the tester, and its turn reported pending with wake %s: 200", wake.Format(time.RFC3339Nano))
-	f.awaitSuspended(claim.RoleTester, "the pending report to suspend the tester")
+	f.awaitWaiting(claim.RoleTester, "the pending report to leave the tester waiting between looks")
 	launched := f.launches(claim.RoleTester)
-	f.live = slices.DeleteFunc(f.live, func(a *lookIDAgent) bool { return a == tester })
+	if r.base {
+		f.stopAgent(tester)
+	}
 	f.restartWith(func() {
 		f.exec("count one prompt retirement on the tester's claim", "update claims set prompt_retires = 1 where token = $1", string(f.token(claim.RoleTester)))
 	})
-	r.note("with the daemon stopped, the suspended tester's claim was given one prompt retirement, and the daemon booted again")
+	r.note("with the daemon stopped, the waiting tester's claim was given one prompt retirement, and the daemon booted again")
 	f.wakeComesDue(2)
-	return f, f.resume(claim.RoleTester, "ses_tester", launched, "look 2's start to resume the tester")
+	if r.base {
+		return f, f.resume(claim.RoleTester, "ses_tester", launched, "look 2's start to resume the tester")
+	}
+	return f, tester
 }
 
 // awaitSuspended waits for role's claim to stand suspended both as its machine publishes it and as
@@ -1420,6 +1381,22 @@ func (f *lookIDFixture) awaitSuspended(role claim.Role, what string) {
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
 		return f.d.claim(token).State == string(supervise.StateSuspended) &&
 			storedClaimState(f.t, f.st.Pool(), token) == supervise.StateSuspended
+	})
+}
+
+// awaitWaiting observes the live inter-look state, including the stored state and task retirement.
+// Only the archived negative control has the older controller-only suspension.
+func (f *lookIDFixture) awaitWaiting(role claim.Role, what string) {
+	f.t.Helper()
+	if f.r.base {
+		f.awaitSuspended(role, what)
+		return
+	}
+	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
+		held := f.claimView(role)
+		state := supervise.ClaimState(held.State)
+		return (state == supervise.StateIdle || state == supervise.StateReady) && held.Pending == nil &&
+			storedClaimState(f.t, f.st.Pool(), f.token(role)) == state
 	})
 }
 
@@ -1770,14 +1747,9 @@ func (r *lookIDLive) endedLook() {
 	r.note("part 1: the report is recorded against look 1: the intake took it as look 1's pending, and the check names its wake %s", recorded.WakeAt.UTC().Format(time.RFC3339Nano))
 	f.surfaces("after the report of look 1, which its bound had ended")
 	tester.finish()
-	f.awaitSuspended(claim.RoleTester, "the pending report to suspend the tester")
-
-	// The suspension stopped the pane the tester's agent played, so that pane's connection closes,
-	// and the stream takes the resumed pane's hello once the listener has read the close.
-	f.stopAgent(tester)
-	launched := f.launches(claim.RoleTester)
+	f.awaitWaiting(claim.RoleTester, "the pending report to keep the tester live between looks")
 	f.wakeComesDue(2)
-	second := f.resume(claim.RoleTester, "ses_tester", launched, "look 2's start to resume the tester")
+	second := tester
 	next := second.prompt("the look-2 task", checkTaskLeadText)
 	second.ack(next)
 	second.begin(next.ID)
@@ -2014,8 +1986,9 @@ func (f *lookIDFixture) storedLookID(n int, opened time.Time) string {
 	var look int
 	var at *time.Time
 	if err := f.st.Pool().QueryRow(context.Background(),
-		`select coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at from production_checks where issue = $1`, f.key).Scan(&id, &look, &at); err != nil {
-		f.t.Fatalf("read the look id the store holds for %s: %v", f.key, err)
+		`select coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at from production_checks where issue = $1 and opened_at = $2`,
+		f.key, opened).Scan(&id, &look, &at); err != nil {
+		f.t.Fatalf("read the look id the store holds for the check of %s opened %s: %v", f.key, opened.UTC().Format(time.RFC3339Nano), err)
 	}
 	if look != n || at == nil || !at.Equal(opened) {
 		return ""
@@ -2103,19 +2076,26 @@ func (f *lookIDFixture) awaitSuspensionsRan(what string) {
 	})
 }
 
-// nextLookOnTheResumedTester is what follows a look that ended on a tester the end suspended: the
-// suspension stopped the pane tester played (stopAgent), the driver brings the wake of look n
-// forward, look n starts and resumes the tester's session, and look n's task reaches the resumed
-// connection (nextLook). No text of an ended look reaches either connection after ended (silent).
-func (r *lookIDLive) nextLookOnTheResumedTester(f *lookIDFixture, tester *lookIDAgent, n int, opened, ended time.Time, endedIDs ...string) {
+// nextLookOnWaitingTester delivers the next scheduled look in the live waiting session. Only the
+// archived negative control resumes a process here. The ended task reaches neither connection.
+func (r *lookIDLive) nextLookOnWaitingTester(f *lookIDFixture, tester *lookIDAgent, n int, opened, ended time.Time, endedIDs ...string) {
 	r.t.Helper()
-	f.awaitSuspended(claim.RoleTester, fmt.Sprintf("the end of look %d to suspend the tester", n-1))
-	f.stopAgent(tester)
+	f.awaitWaiting(claim.RoleTester, fmt.Sprintf("the end of look %d to leave the tester waiting", n-1))
 	launched := f.launches(claim.RoleTester)
+	if r.base {
+		f.stopAgent(tester)
+	}
 	f.wakeComesDue(n)
-	resumed := f.resume(claim.RoleTester, "ses_tester", launched, fmt.Sprintf("look %d's start to resume the tester", n))
-	r.nextLook(f, resumed, n, opened, endedIDs...)
-	r.silent("silent", ended, n, opened, tester, resumed)
+	next := tester
+	if r.base {
+		next = f.resume(claim.RoleTester, "ses_tester", launched, fmt.Sprintf("look %d's start to resume the tester", n))
+	}
+	r.nextLook(f, next, n, opened, endedIDs...)
+	if next == tester {
+		r.silent("silent", ended, n, opened, tester)
+	} else {
+		r.silent("silent", ended, n, opened, tester, next)
+	}
 }
 
 // endsByReport is part 1: look 1's task reaches the tester, which answers its send late, so the
@@ -2136,7 +2116,7 @@ func (r *lookIDLive) endsByReport() {
 	f.surfaces("after the report of look 1")
 	tester.finish()
 	f.awaitCheck("the report to end look 1", func(c record.ProductionCheck) bool { return c.Looks == 1 && !c.LookOpen })
-	r.nextLookOnTheResumedTester(f, tester, 2, check.OpenedAt, ended, read.id)
+	r.nextLookOnWaitingTester(f, tester, 2, check.OpenedAt, ended, read.id)
 }
 
 // endsByBound is part 2: look 1's task reaches the tester, which answers it busy in a turn of its
@@ -2152,7 +2132,7 @@ func (r *lookIDLive) endsByBound() {
 	f.boundComesDue()
 	tester.finish()
 	r.note("look 1's bound, brought forward while that turn ran, ended it; the turn then ended")
-	r.nextLookOnTheResumedTester(f, tester, 2, check.OpenedAt, ended, read.id)
+	r.nextLookOnWaitingTester(f, tester, 2, check.OpenedAt, ended, read.id)
 }
 
 // endsByOperatorHold is part 3: look 1's task reaches the tester, which the operator suspends in a
@@ -2493,7 +2473,7 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 	}) {
 		r.fails(who+" status-queued", "a Dispatch status write of %s still stands in the outbox after %s; want the board lane to have sent the status write that the issue's new run queued, before the move", f.key, lookIDWait)
 	}
-	writes := f.statusWrites(f.key)
+	writes := len(f.board.statusWritesOf(f.key))
 	movedAt := time.Now()
 	moved := f.move(f.key, "backlog")
 	f.awaitMoved(moved)
@@ -2514,18 +2494,16 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 	f.awaitMoved(twinMoved)
 	r.sameRowsAsTheTwin(f, who+" rows", moved, twinMoved, twin)
 	time.Sleep(liveSettle)
-	if got, status := f.statusWrites(f.key), f.boardStatus(f.key); got != writes || status != "backlog" {
+	if got, status := len(f.board.statusWritesOf(f.key)), f.board.statusOf(f.key); got != writes || status != "backlog" {
 		r.fails(who+" status", "the daemon wrote %d Dispatch statuses on %s after the move, which stands at %s on the board; want none, and backlog", got-writes, f.key, status)
 	}
 	r.note("the daemon wrote no Dispatch status on %s, which stays backlog", f.key)
 }
 
 // freshSessionReady is the part no check numbers: look 1's task reaches the tester, which answers
-// it busy in a turn of its own (busyTurn); look 1's bound ends it, and the end suspends the tester
-// once that turn ends. Once every suspension the end queued has run, the controller gives the
-// tester's claim a fresh session (freshSession), whose agent comes up ready in a new session:
-// nothing of look 1 reaches its connection at that ready, nor for lookIDQuietSends send deadlines
-// after it, and look 2's task reaches it once look 2 is due.
+// it busy in a turn of its own (busyTurn). Look 1's bound ends it, and the turn ends.
+// The checker stays live between looks. The controller then gives its claim a fresh session.
+// Nothing of look 1 reaches that connection, and look 2's task arrives only once it is due.
 func (r *lookIDLive) freshSessionReady() {
 	f, tester, check := r.firstLook("task ends with its look fresh session", nil)
 	task := tester.prompt("the look-1 task", checkTaskLeadText)
@@ -2534,11 +2512,10 @@ func (r *lookIDLive) freshSessionReady() {
 	ended := time.Now()
 	f.boundComesDue()
 	tester.finish()
-	f.awaitSuspended(claim.RoleTester, "the end of look 1 to suspend the tester")
-	f.awaitSuspensionsRan("the suspensions the end of look 1 queued to run")
-	f.stopAgent(tester)
+	f.awaitWaiting(claim.RoleTester, "the end of look 1 to leave the tester live between looks")
 	launched := f.launches(claim.RoleTester)
 	notRestarted := f.freshSession(claim.RoleTester)
+	f.stopAgent(tester)
 	r.note("look 1 ended by its bound; the controller then gave the tester's claim a fresh session (phaseNotRestarted %q)", notRestarted)
 	fresh := f.comeUp(claim.RoleTester, "ses_tester_fresh", "", launched, "the fresh session's start of the tester")
 	quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
@@ -2834,24 +2811,6 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 	return -1
 }
 
-// statusWrites is how many Dispatch statuses the daemon has written on key.
-func (f *lookIDFixture) statusWrites(key string) int {
-	written := 0
-	for _, write := range f.board.writes() {
-		if write.Issue == key && write.Status != "" {
-			written++
-		}
-	}
-	return written
-}
-
-// boardStatus is key's status as Dispatch's board holds it, the daemon's writes applied.
-func (f *lookIDFixture) boardStatus(key string) string {
-	f.board.mu.Lock()
-	defer f.board.mu.Unlock()
-	return f.board.issues[key].status
-}
-
 // ---- step `upgrade` ------------------------------------------------------------------------------
 
 // upgrade is c-upgrade, each part on a daemon and a check of its own. A part brings its check to the
@@ -2996,9 +2955,11 @@ const lookIDMigration = 20261127171352
 // wayBackKept). Else they are null. A check holds no look id in two cases only: the
 // release before opened it on a row of production_checks that it inserted, or it was open at the
 // first deploy of this release, whose migration leaves the look-id columns null on every row. The
-// table has one row for each issue, and the release before names no look-id column, so it leaves
-// the look id in place on a row that this release wrote (parts 4 and 7). With the columns null,
-// the boot finds an open look of the check with no look id of its own
+// table has one row for each check instance. The release before names no look-id column, so it
+// leaves the look id in place on a row that this release wrote (parts 4 and 7). The fixture writes
+// these older states on its newest check's row, selected by opening time, without changing the
+// other checks the issue retains. With the columns null, the boot finds an open look of the check
+// with no look id of its own
 // (record.ProductionCheck.CurrentLookID is ""). Last, the tester's pending task holds seed's text,
 // a task of seed's look of the check, in a delivery that holds no look id
 // — a claim that holds none, whose look ended and took its task with it (part 5), is given one —
@@ -3007,6 +2968,7 @@ const lookIDMigration = 20261127171352
 // contract are written.
 func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 	f.t.Helper()
+	target := f.check().OpenedAt
 	ctx := context.Background()
 	token := string(f.token(claim.RoleTester))
 	if !f.r.base {
@@ -3014,16 +2976,17 @@ func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 		switch {
 		case seed.stored != "":
 			f.exec("leave the check with the look id the release before leaves",
-				"update production_checks set look_id = $2, look_id_look = $3, look_id_opened_at = $4 where issue = $1",
-				f.key, seed.stored, seed.storedLook, seed.storedOpened)
+				"update production_checks set look_id = $2, look_id_look = $3, look_id_opened_at = $4 where issue = $1 and opened_at = $5",
+				f.key, seed.stored, seed.storedLook, seed.storedOpened, target)
 		case !seed.keepsID:
 			f.exec("leave the check with no look id, as on a row the release before inserted or at the first deploy of this release",
-				"update production_checks set look_id = null, look_id_look = null, look_id_opened_at = null where issue = $1", f.key)
+				"update production_checks set look_id = null, look_id_look = null, look_id_opened_at = null where issue = $1 and opened_at = $2", f.key, target)
 		}
 	}
 	tag, err := f.st.Pool().Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, check_look, check_opened_at)
-		select $1, $2, $3, now(), i.generation, $5, c.opened_at from issues i join production_checks c on c.issue = i.key where i.key = $4
-		on conflict (claim_token) do update set task = excluded.task`, token, outboxDeliveryPrefix+"older-"+randomSuffix(f.t), seed.task, f.key, seed.look)
+		select $1, $2, $3, now(), i.generation, $5, c.opened_at from issues i join production_checks c on c.issue = i.key
+		where i.key = $4 and c.opened_at = $6
+		on conflict (claim_token) do update set task = excluded.task`, token, outboxDeliveryPrefix+"older-"+randomSuffix(f.t), seed.task, f.key, seed.look, target)
 	if err != nil || tag.RowsAffected() != 1 {
 		f.t.Fatalf("leave the text of look %d the release before wrote pending on the tester's claim: %d rows, %v", seed.look, tag.RowsAffected(), err)
 	}
@@ -3081,9 +3044,11 @@ func (f *lookIDFixture) wakeReason() string {
 // the tester is seedOlder's.
 func (f *lookIDFixture) olderLookStarts(check record.ProductionCheck, n int, reason string) {
 	f.t.Helper()
-	f.exec("spend the check's wake row, which started the look", "delete from outbox where issue = $1 and kind = $2", f.key, string(record.OutboxKindCheckWake))
+	f.exec("spend the check's wake row, which started the look", `delete from outbox where issue = $1 and kind = $2
+		and (payload->>'openedAt')::timestamptz = $3`, f.key, string(record.OutboxKindCheckWake), check.OpenedAt)
 	f.exec(fmt.Sprintf("count look %d of the check open from now", n), `update production_checks set looks = $2, look_open = true, look_wake_at = now(),
-		last_wake_kind = 'check wake', last_wake_detail = $3, last_wake_at = now(), wake_at = null, last = false where issue = $1`, f.key, n, reason)
+		last_wake_kind = 'check wake', last_wake_detail = $3, last_wake_at = now(), wake_at = null, last = false where issue = $1 and opened_at = $4`,
+		f.key, n, reason, check.OpenedAt)
 	f.write(fmt.Sprintf("the bound row of look %d", n), func(tx pgx.Tx) error {
 		return f.records.Enqueue(context.Background(), tx, mustOutboxRow(f.t, f.key, record.CheckLook{Look: n, OpenedAt: check.OpenedAt}, time.Now().Add(workflow.CheckLookBound)))
 	})
@@ -3329,7 +3294,7 @@ func (r *lookIDLive) upgradeOpenLook(where string, last, namesCheck bool) {
 	older := f.olderTask(check, 1, "the merge", last, namesCheck)
 	stopped, launched := r.bootOver(f, tester, lookIDSeed{task: older, look: 1}, func() {
 		if last {
-			f.exec("mark look 1 the last look of its check", "update production_checks set last = true where issue = $1", f.key)
+			f.exec("mark look 1 the last look of its check", "update production_checks set last = true where issue = $1 and opened_at = $2", f.key, check.OpenedAt)
 		}
 	})
 	r.lookGivenAnID(f, 1, check.OpenedAt, "")
@@ -3436,12 +3401,11 @@ func (r *lookIDLive) upgradeRolledBackLook() {
 	}
 	tester.finish()
 	r.note("look 1's task reached the tester, whose turn reported it pending with wake %s and its look id: 200", wake.Format(time.RFC3339Nano))
-	f.awaitSuspended(claim.RoleTester, "the pending report to suspend the tester")
-	f.stopAgent(tester)
+	f.awaitWaiting(claim.RoleTester, "the pending report to keep the tester live between looks")
 	r.note("%s stays out of the workflow, as its merge left it", f.key)
 	reason := f.wakeReason()
 	older := f.olderTask(check, 2, "the wake named at the last look — "+reason, false, true)
-	stopped, launched := r.bootOver(f, nil, lookIDSeed{task: older, look: 2,
+	stopped, launched := r.bootOver(f, tester, lookIDSeed{task: older, look: 2,
 		then: "once its wake started look 2 on the check, which holds the look id made for look 1 that the way back kept while the root was out of the workflow", keepsID: true},
 		func() {
 			r.wayBackKept(f, 1, check.OpenedAt, one.id)

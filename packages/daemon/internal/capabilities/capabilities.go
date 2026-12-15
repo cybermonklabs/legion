@@ -1,6 +1,6 @@
 // Package capabilities is the one list of what a Legion worker can do (LEGION-578: every worker is
 // a full agent). Each capability is checked at one site — in the image by `legion probe-image`
-// (CheckImage), by each claimed session at an idle tick of the 5 s interval it already runs, which
+// (CheckImage), by each claimed session at an idle tick of its 5 s capability interval, which
 // sends the row on a `claims/ready` of its own and the daemon renders (LEGION-663, INFRA-927), by
 // the daemon from its deployment (Capability.MeasuredFrom), or withheld by a cited issue — and the
 // probe prints the whole table, one line per row, so an operator reads a single declared list in
@@ -163,7 +163,7 @@ func unanswered(name Name, err error) State {
 func Decidable() []Name { return namesAtSite(SiteDeployment) }
 
 // Live is the SiteLive names in Table order: the rows each claimed session measures at an idle
-// tick of the 5 s interval it already runs and sends on a `claims/ready` of its own (INFRA-927),
+// tick of its 5 s capability interval and sends on a `claims/ready` of its own (INFRA-927),
 // which Normalize fills out and Deployment.Report renders.
 func Live() []Name { return namesAtSite(SiteLive) }
 

@@ -466,10 +466,11 @@ func queueIssueClaim(b *store.WriteBatch, key string, holder *model.Actor, at ti
 }
 
 // claimEvent is the issue.claimed or issue.released record: what the claim became, whose claim
-// it replaced or cleared, and why.
+// it replaced or cleared, why, and the issue's ancestors, which the caller read in the write's
+// own transaction with issueAncestors.
 func claimEvent(
 	eventType string, key string, actor model.Actor, after model.Issue,
-	previous *model.IssueClaim, reason string,
+	previous *model.IssueClaim, reason string, ancestors []string,
 ) model.Event {
 	return issueOwner(key).event(eventType, actor, model.IssueClaimEventPayload{
 		Key:          key,
@@ -479,6 +480,7 @@ func claimEvent(
 		Claim:        after.Claim,
 		Previous:     previous,
 		Reason:       reason,
+		Ancestors:    ancestors,
 	})
 }
 
@@ -605,10 +607,10 @@ func (s *server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key st
 // held across one. A decision the judgement cannot make is errHolderUnjudged, which this
 // reports as errStaleResolution once the rollback has run, for the cycle to redo.
 //
-// Everything it reads - the issue, the Legion-managed walk, the moment the claim is stamped
-// with - is read before its first write, so the transaction holds a transaction id only for the
-// claim's update, the event's append and the commit, which go to the server as one batch
-// (INFRA-636). The issue the answer and the event's payload carry is the read issue with the
+// Everything it reads - the issue, the Legion-managed walk, the issue's ancestors, the moment the
+// claim is stamped with - is read before its first write, so the transaction holds a transaction
+// id only for the claim's update, the event's append and the commit, which go to the server as one
+// batch. The issue the answer and the event's payload carry is the read issue with the
 // claim this write gives it, not a second read of the row: a claim change moves nothing else in
 // the row, and every other writer of the row takes the issue's owner lock, which this
 // transaction holds. Only updated_at can move under a writer that takes the row alone, so it
@@ -666,6 +668,13 @@ func (s *server) claimWrite(
 		if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 			return claimApplied{}, err
 		}
+		// The event names the issue's ancestors, as issue.created, issue.updated and issue.closed do
+		// (newIssueEventPayload). A claim moves no parent_key, and the walk reads the chain as it
+		// stands in this transaction, before the write, so it takes no transaction id either.
+		ancestors, err := issueAncestors(ctx, tx, before)
+		if err != nil {
+			return claimApplied{}, err
+		}
 		var claim *model.IssueClaim
 		if change.holder != nil {
 			claim = &model.IssueClaim{Actor: *change.holder, At: now}
@@ -674,7 +683,7 @@ func (s *server) claimWrite(
 		after.Claim = claim
 		after.LastSeq++
 		appended := new(model.Event)
-		event := claimEvent(change.eventType, key, actor, after, change.previous, change.reason)
+		event := claimEvent(change.eventType, key, actor, after, change.previous, change.reason, ancestors)
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			if err := queueIssueClaim(b, key, change.holder, now, &after.UpdatedAt); err != nil {
 				return err

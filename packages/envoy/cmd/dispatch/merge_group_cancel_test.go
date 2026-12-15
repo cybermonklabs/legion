@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,11 +10,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -325,12 +321,8 @@ func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	primaryKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancelKey, cancelPEM := githubtest.Key(t)
-	github := startGroupCancelGitHub(t, &primaryKey.PublicKey, &cancelKey.PublicKey)
+	keys := groupCancelAppKeys(t)
+	github := startGroupCancelGitHub(t, &keys.primary.PublicKey, &keys.cancel.PublicKey)
 	due := mergecancel.Delivery{
 		Key: "github." + eventB.delivery, GUID: eventB.delivery, Repo: groupCancelRepo, Workflow: groupCancelWorkflow,
 		Action: mergecancel.ChecksRequested, HeadRef: "refs/heads/" + groupB.branch(), HeadSHA: groupB.head,
@@ -341,13 +333,12 @@ func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL, SigningKey: groupCancelSigningKey,
-		Binary: cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit),
 		Env: map[string]string{
 			"DISPATCH_GITHUB_API_BASE":      github.server.URL + "/p1",
 			"DISPATCH_MERGE_GROUP_CANCELS":  groupCancelRepo + "/" + groupCancelWorkflow,
 			"DISPATCH_CANCEL_APP_CLIENT_ID": groupCancelAppClientID,
 			"DISPATCH_CANCEL_APP_ID":        strconv.Itoa(groupCancelAppID),
-			"DISPATCH_CANCEL_APP_PEM_B64":   cancelPEM,
+			"DISPATCH_CANCEL_APP_PEM_B64":   keys.cancelPEM,
 		},
 	})
 	process.waitHealthy(t)

@@ -2,9 +2,9 @@ package graphstore
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -222,14 +222,14 @@ func Counting(write Uncaused, appended *int64) Uncaused {
 }
 
 // UncausedTuple is one fact an Uncaused write holds for its cause. LegacyFromCause marks a fact
-// whose projection row takes the cause's own id as its source_seq: a block_refs row the block
-// index inserts outside a first indexing is written with none, and refs.QueueStamp or docs'
-// stampVersionEvent fills it with that event in the same transaction, so the tuple's
-// legacy_source_seq is that event's id, which the writer cannot read back once the tuple is
-// appended. A fact no row dates that way keeps the legacy_source_seq its writer gave it.
+// whose projection row takes the cause's own id as its source_seq in the same transaction.
+// A late index instead supplies its publication event as LegacySourceSeq, separately from the
+// version's cause. KeepsCause preserves Tuple.SourceEvent when reasserting an unpublished
+// tuple at its original cause.
 type UncausedTuple struct {
 	Tuple
 	LegacyFromCause bool
+	KeepsCause      bool
 }
 
 // PlanUncaused is a write whose nodes are written before the event that causes it exists, held
@@ -325,9 +325,10 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 // a second node write per node for one column, and the upsert's own guard would refuse it, since
 // nothing else about the node moved.
 //
-// Each tuple is stated under event as the append binds it, read from write where it stands when
-// the write phase sends the statements, rather than copied here: a version's block index holds a
-// tuple a block. The writer does not change write after this call, and a tuple that cannot be
+// Each tuple is stated under event as the append binds it, unless KeepsCause preserves its own
+// SourceEvent. It is read from write where it stands when the write phase sends the statements,
+// rather than copied here: a version's block index holds a tuple a block.
+// The writer does not change write after this call, and a tuple that cannot be
 // encoded fails Send rather than this call, which answers nothing (QueueWrite).
 //
 // A held tuple that states a node's state or visibility at a value that attribute does not take
@@ -358,7 +359,9 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	stated := func(index int) Tuple {
 		held := write.Tuples[index]
 		tuple := held.Tuple
-		tuple.SourceEvent = event
+		if !held.KeepsCause {
+			tuple.SourceEvent = event
+		}
 		if held.LegacyFromCause && tuple.LegacySourceSeq == nil && event != NoEvent {
 			tuple.LegacySourceSeq = &legacy
 		}
@@ -830,21 +833,27 @@ func valueTupleOf(node Node, attribute, value string) Tuple {
 	}
 }
 
-// AttributeTuples is one value tuple of each of attributes that node's row carries, in the order
-// named, as the write that makes the node states it (valueTupleOf). A row is the projection of its
-// own tuples (Node), so every writer that carries an attribute on a node's row states its value as
-// a tuple of the node in the same write, which the history and the as-of reads answer: the going
-// POST's run (InteractionFacts), the catalogue's kinds (AddLensKind) and the reasoning nodes a
-// request writes (api's writeReasoningNodes). An attribute the row does not carry states nothing.
-// Every such attribute is a string attribute of its type, so its value is the text itself.
-func AttributeTuples(node Node, attributes ...string) []Tuple {
-	tuples := make([]Tuple, 0, len(attributes))
-	for _, attribute := range attributes {
-		if value, carried := node.Attributes[attribute]; carried {
-			tuples = append(tuples, valueTupleOf(node, attribute, fmt.Sprint(value)))
-		}
+// AttributeTuples is one value tuple of each attribute that node's row carries, in the attributes'
+// name order, as the write that makes the node states it (valueTupleOf). A row is the projection
+// of its own tuples (Node), so every writer that carries an attribute on a node's row states its
+// value as a tuple of the node in the same write, which the history and the as-of reads answer:
+// the going POST's run (InteractionFacts, which states its own in the order its type declares
+// them), the catalogue's kinds (AddLensKind) and the reasoning nodes a request writes (api's
+// writeReasoningNodes). What the row carries is the object its typed attributes encode to
+// (encodeAttributes), so an attribute its struct leaves out of that object states nothing, and
+// attributes that do not declare the node's supertag are refused. Every such attribute is a string
+// attribute of its type, and a value that is no string is refused (carriedValues), so its value is
+// the text itself.
+func AttributeTuples(node Node) ([]Tuple, error) {
+	carried, err := carriedValues(node.Supertag, node.Attributes)
+	if err != nil {
+		return nil, fmt.Errorf("state the attributes of node %s/%s: %w", node.Kind, node.ID, err)
 	}
-	return tuples
+	tuples := make([]Tuple, 0, len(carried))
+	for _, attribute := range slices.Sorted(maps.Keys(carried)) {
+		tuples = append(tuples, valueTupleOf(node, attribute, carried[attribute]))
+	}
+	return tuples, nil
 }
 
 // tupleArrays is the parameter list of the tupleArrayCount arrays a tuple append binds, numbered
@@ -855,15 +864,6 @@ func tupleArrays(first int) string {
 
 // tupleArrayCount is how many arrays tupleArrays lists and tupleParams binds.
 const tupleArrayCount = 10
-
-// encodeAttributes writes an empty object for a node that carries no attribute, since the column
-// is `not null` and a nil map encodes as the JSON null, which is a value rather than no value.
-func encodeAttributes(attributes map[string]any) ([]byte, error) {
-	if attributes == nil {
-		return []byte("{}"), nil
-	}
-	return json.Marshal(attributes)
-}
 
 // tupleSelect is the select list of an unnest of tuples as tupleWriteColumns names them, each
 // cause column read through causeOf, so a tuple whose cause is the latest event is written with

@@ -78,11 +78,10 @@ async function handsOff(page: Page): Promise<void> {
 }
 
 /** The issue page's own ask card for an unanchored question, which the page draws on its
- *  Conversation turn; the page is opened on the issue here, so every reader of it starts the
- *  same way. */
+ *  Conversation turn; the page is opened on the Conversation's own address here, so every reader
+ *  of it starts the same way. That is where the tab's click goes as well (`IssueTabs`). */
 async function conversationCard(page: Page, issueKey: string, askId: string): Promise<Locator> {
-  await page.goto(`/issues/${issueKey}`);
-  await page.getByRole("tab", { name: "Conversation" }).click();
+  await page.goto(`/issues/${issueKey}/conversation`);
   return page.locator("#issue-conversation-panel").getByTestId(`ask-${askId}`);
 }
 
@@ -272,8 +271,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
 
     const aliceReplies = await alice.newPage();
     const bobReplies = await bob.newPage();
-    await aliceReplies.goto("/?type=reply");
-    await bobReplies.goto("/?type=reply");
+    // An ask's thread row is the type of its ask, so these threads are listed under Question.
+    await aliceReplies.goto("/?type=question");
+    await bobReplies.goto("/?type=question");
     await expect(inboxRow(aliceReplies, replyRowId(moved.id))).toBeVisible();
     await expect(inboxRow(bobReplies, replyRowId(moved.id))).toHaveCount(0);
 
@@ -328,7 +328,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
   }
 });
 
-// SLOW(>=2s): four cold `bun` starts of the real `dispatch` command, each its own process,
+// SLOW(>=2s): four `bun` starts of the real `dispatch` command, each its own process,
 // against a page that must follow every one of them.
 test("an agent sets and clears the issue assignee from the command", async ({
   browser,
@@ -360,7 +360,7 @@ test("an agent sets and clears the issue assignee from the command", async ({
     await expect(bobPage.getByText("Nothing needs you")).toBeVisible();
 
     // 1. The command names a person who has signed in: the page shows the new assignee with no
-    // reload, and the question nobody handed on moves to that person's Inbox with it.
+    // reload, and the question without an explicit recipient moves to that person's Inbox with it.
     const assigned = await runDispatch(
       ["issue-update", "--issue", issue.key, "--assignee", "bob"],
       home

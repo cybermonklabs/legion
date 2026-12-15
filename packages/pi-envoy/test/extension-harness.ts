@@ -204,8 +204,8 @@ const rowSetVariables = [
   "OMP_ASKGATE_RECORD_PROJECT",
   "SLACK_POST_API_URL",
 ] as const;
-/** The envoy.json every test starts with: no Dispatch or Envoy section, and AskGate off. */
-export const ASKGATE_OFF = { askgate: { enabled: false } };
+/** The envoy.json every test starts with: no section, so AskGate is off and only a test's variables name Dispatch or Envoy. */
+const EMPTY_ENVOY_JSON = "{}\n";
 export let configDirectory = "";
 
 // Hands the NATS stand-in (`natsStandInConnect`) to every instance of the Envoy entry either
@@ -266,6 +266,7 @@ function setUpRow(): void {
   delete process.env.DISPATCH_TOKEN;
   delete process.env.DISPATCH_TOKEN_FILE;
   delete process.env.ENVOY_MACHINE_ID;
+  delete process.env.LEGION_ROLE_PROFILE;
   // The role a session pod's launch names and the session it names it for, which every pass of
   // an instance created under them claims for that session: a suite run inside a session pod must
   // not claim that pod's role for a fixture. The line a process logs once when a session it
@@ -291,14 +292,14 @@ function setUpRow(): void {
   process.env.DISPATCH_STATE_DIR = mkdtempSync(join(tmpdir(), "envoy-dispatch-state-"));
   delete process.env.DISPATCH_SESSION_ID;
   // The extension picks its envoy.json when its module loads, and each test loads it fresh: a file
-  // that holds no Dispatch or Envoy section, so Dispatch and Envoy come from the variables the test
-  // sets and never from the caller's own envoy.json or Oh My Pi profile. It turns AskGate off: the
-  // gate loads Oh My Pi modules this workspace does not install, and its handlers would take the
-  // fixture's one slot per event (`createPi`). The tests in "AskGate" turn it back on.
+  // that holds no section, so Dispatch and Envoy come from the variables the test sets and never
+  // from the caller's own envoy.json or Oh My Pi profile, and AskGate stays off: the gate loads Oh
+  // My Pi modules this workspace does not install, and its handlers would take the fixture's one
+  // slot per event (`createPi`). The tests in "AskGate" turn it on.
   for (const name of configVariables) delete process.env[name];
   configDirectory = mkdtempSync(join(tmpdir(), "envoy-config-"));
   process.env.ENVOY_CONFIG_FILE = join(configDirectory, "envoy.json");
-  writeFileSync(process.env.ENVOY_CONFIG_FILE, `${JSON.stringify(ASKGATE_OFF)}\n`);
+  writeFileSync(process.env.ENVOY_CONFIG_FILE, EMPTY_ENVOY_JSON);
 }
 
 /**
@@ -486,14 +487,16 @@ async function tearDownRow(): Promise<void> {
 export function useExtensionHarness(): void {
   // Names a row sets for itself and the code under test reads, and the one `setUpRow` sets for
   // every Bun process a row or the extension starts (`bunCacheOff`, which turns Bun's runtime
-  // transpiler cache off). A row's names are `rowSetVariables` (Envoy's timings and AskGate's and
-  // slack_post's settings), its identity (`machineID()` reports ENVOY_MACHINE_ID, else
-  // AGENTBOX_HOST) and the session role. This puts each back to the caller's value after every row
-  // and after the file, so the next file in this bun process reads what its caller set, never what
-  // a row here left. `setUpRow` gives each its starting value again before every row, most of them
+  // transpiler cache off). A row's names are the role profile (LEGION_ROLE_PROFILE),
+  // `rowSetVariables` (Envoy's timings and AskGate's and slack_post's settings), its identity
+  // (`machineID()` reports ENVOY_MACHINE_ID, else AGENTBOX_HOST) and the session role. This puts
+  // each back to the caller's value after every row and after the file, so the next file in this
+  // bun process reads what its caller set, never what a row here left. `setUpRow` gives each its
+  // starting value again before every row, most of them
   // in `resetFileState`, since bun skips this `afterEach` once an `afterEach` of a `describe`,
   // which it runs first, has failed.
   restoreEnvironment([
+    "LEGION_ROLE_PROFILE",
     ...rowSetVariables,
     "ENVOY_MACHINE_ID",
     "AGENTBOX_HOST",

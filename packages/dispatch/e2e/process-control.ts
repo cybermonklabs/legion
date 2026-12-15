@@ -1,6 +1,6 @@
 /** The worker's side of the stack's two-process control server (`e2e/harness-pool.ts`): reads
  *  `DISPATCH_E2E_CONTROL_PORT` from the worker's stack record through `harnessPort`
- *  (`e2e/harness-ports.ts`) and stops, starts or restores Dispatch A and B.
+ *  (`e2e/harness-ports.ts`) and stops, kills, starts or restores Dispatch A and B.
  *
  *  This lives in its own module rather than `e2e/harness-processes.ts` because `e2e/harness-ports.ts`
  *  imports `e2e/harness-processes.ts`, so readers of the stack record that need both live here
@@ -10,7 +10,7 @@ import { harnessPort } from "./harness-ports";
 import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
 
 /** The stack's two-process control server port (`e2e/harness-pool.ts`), written into the stack's
- *  record in two-process mode so a row can stop, start or restore Dispatch A or B. */
+ *  record in two-process mode so a row can stop, kill, start or restore Dispatch A or B. */
 export const controlPortVariable = "DISPATCH_E2E_CONTROL_PORT";
 
 /** Options for `startProcess`. */
@@ -78,6 +78,12 @@ async function postControl(path: string, body?: Readonly<Record<string, unknown>
  *  resolves once it has exited. */
 export async function stopProcess(target: DispatchProcess): Promise<void> {
   await postControl(`/stop/${target}`);
+}
+
+/** Kills one Dispatch process without draining its in-flight answers: the proxy routes around
+ *  it first, its process group receives SIGKILL, and this resolves once it has exited. */
+export async function killProcess(target: DispatchProcess): Promise<void> {
+  await postControl(`/kill/${target}`);
 }
 
 /** Starts one Dispatch process (`a` or `b`) of this worker's stack again on its kept port, with an

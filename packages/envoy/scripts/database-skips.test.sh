@@ -75,7 +75,7 @@
 #
 # Each such GOFLAGS replaces the environment's, so it starts with GOFLAGS_EXEC, the environment's
 # -exec= entry or nothing: envoy-go's jobs set GOFLAGS to an -exec= of the wrapper that records
-# the CPU each test binary takes (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary),
+# the CPU each test binary takes,
 # which these runs' binaries go through too, while no other entry of it (a local -race or -tags)
 # reaches a control, and a local run with no -exec= runs as it did. Where RUNNER_TEMP is set and
 # GO_CPU_DIR is not, the script sets GO_CPU_DIR to $RUNNER_TEMP/go-test-events/cpu, the job's

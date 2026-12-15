@@ -1,0 +1,327 @@
+goroutine 8 [running]:
+github.com/sjawhar/envoy/internal/bus/kvrecords.captureAllGoroutines()
+	/envoy/internal/bus/kvrecords/zz_capture_test.go:51 +0x65
+github.com/sjawhar/envoy/internal/bus/kvrecords.TestCaptureStreamDeleteStacks(0x875fb0bfb08)
+	/envoy/internal/bus/kvrecords/zz_capture_test.go:37 +0x36a
+testing.tRunner(0x875fb0bfb08, 0x15b5790)
+	/opt/go/src/testing/testing.go:2195 +0xea
+created by testing.(*T).Run in goroutine 1
+	/opt/go/src/testing/testing.go:2260 +0x4d4
+
+goroutine 1 [chan receive]:
+testing.(*T).Run(0x875fb0bf8c8, {0xd177e4?, 0x875fb2dfaa0?}, 0x15b5790)
+	/opt/go/src/testing/testing.go:2268 +0x4f2
+testing.runTests.func1(0x875fb0bf8c8)
+	/opt/go/src/testing/testing.go:2744 +0x37
+testing.tRunner(0x875fb0bf8c8, 0x875fb2dfbc8)
+	/opt/go/src/testing/testing.go:2195 +0xea
+testing.runTests({0xd114b6, 0x18}, {0xd31494, 0x2f}, 0x875fb18a2d0, {0x1621198, 0xf, 0xf}, {0xc2be3cce17ad10a1, 0x8bb322b36c, ...})
+	/opt/go/src/testing/testing.go:2742 +0x510
+testing.(*M).Run(0x875fb2f03c0)
+	/opt/go/src/testing/testing.go:2602 +0x6af
+main.main()
+	_testmain.go:76 +0x9b
+
+goroutine 9 [IO wait]:
+internal/poll.runtime_pollWait(0x7df110047e00, 0x72)
+	/opt/go/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x875fb25a680?, 0x100?, 0x0)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Accept(0x875fb25a680)
+	/opt/go/src/internal/poll/fd_unix.go:618 +0x27d
+net.(*netFD).accept(0x875fb25a680)
+	/opt/go/src/net/fd_unix.go:149 +0x29
+net.(*TCPListener).accept(0x875fb242f40)
+	/opt/go/src/net/tcpsock_posix.go:159 +0x1b
+net.(*TCPListener).Accept(0x875fb242f40)
+	/opt/go/src/net/tcpsock.go:387 +0x30
+github.com/sjawhar/envoy/internal/testnats.(*relay).serve(0x875fb2f37a0)
+	/envoy/internal/testnats/relay.go:89 +0x3c
+created by github.com/sjawhar/envoy/internal/testnats.newRelay in goroutine 8
+	/envoy/internal/testnats/relay.go:82 +0x156
+
+goroutine 18 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).startRateLimitLogExpiration.func1()
+	/nats-server/server/server.go:4768 +0x11d
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 19 [select]:
+github.com/nats-io/nats-server/v2/server.(*sendq).internalLoop(0x875fb02c020)
+	/nats-server/server/sendq.go:65 +0x245
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 20 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).internalSendLoop(0x875fb2ed008, 0x0?)
+	/nats-server/server/events.go:528 +0x405
+created by github.com/nats-io/nats-server/v2/server.(*Server).setSystemAccount in goroutine 10
+	/nats-server/server/server.go:1917 +0x445
+
+goroutine 21 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).internalReceiveLoop(0x875fb2ed008, 0x875fb046080)
+	/nats-server/server/events.go:482 +0xb7
+created by github.com/nats-io/nats-server/v2/server.(*Server).setSystemAccount in goroutine 10
+	/nats-server/server/server.go:1920 +0x4a6
+
+goroutine 22 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).internalReceiveLoop(0x875fb2ed008, 0x875fb046100)
+	/nats-server/server/events.go:482 +0xb7
+created by github.com/nats-io/nats-server/v2/server.(*Server).setSystemAccount in goroutine 10
+	/nats-server/server/server.go:1922 +0x506
+
+goroutine 34 [IO wait]:
+internal/poll.runtime_pollWait(0x7df110047c00, 0x72)
+	/opt/go/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x875fb3d4000?, 0x480193?, 0x0)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Accept(0x875fb3d4000)
+	/opt/go/src/internal/poll/fd_unix.go:618 +0x27d
+net.(*netFD).accept(0x875fb3d4000)
+	/opt/go/src/net/fd_unix.go:149 +0x29
+net.(*TCPListener).accept(0x875fb394600)
+	/opt/go/src/net/tcpsock_posix.go:159 +0x1b
+net.(*TCPListener).Accept(0x875fb394600)
+	/opt/go/src/net/tcpsock.go:387 +0x30
+net/http.(*Server).Serve(0x875fb3e4000, {0x15b0188, 0x875fb394600})
+	/opt/go/src/net/http/server.go:3574 +0x379
+github.com/nats-io/nats-server/v2/server.(*Server).startMonitoring.func1()
+	/nats-server/server/server.go:3226 +0x45
+created by github.com/nats-io/nats-server/v2/server.(*Server).startMonitoring in goroutine 10
+	/nats-server/server/server.go:3225 +0x15e5
+
+goroutine 35 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).startGWReplyMapExpiration.func1()
+	/nats-server/server/gateway.go:3316 +0xfe
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 36 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).processJSAPIRoutedRequests(0x875fb2ed008)
+	/nats-server/server/jetstream_api.go:1083 +0x228
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 37 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).processJSAPIRoutedRequests(0x875fb2ed008)
+	/nats-server/server/jetstream_api.go:1083 +0x228
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 38 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).processJSAPIRoutedRequests(0x875fb2ed008)
+	/nats-server/server/jetstream_api.go:1083 +0x228
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 39 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).processJSAPIRoutedRequests(0x875fb2ed008)
+	/nats-server/server/jetstream_api.go:1083 +0x228
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 40 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).processJSAPIRoutedRequests(0x875fb2ed008)
+	/nats-server/server/jetstream_api.go:1083 +0x228
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 41 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).processJSAPIRoutedRequests(0x875fb2ed008)
+	/nats-server/server/jetstream_api.go:1083 +0x228
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 42 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).processJSAPIRoutedRequests(0x875fb2ed008)
+	/nats-server/server/jetstream_api.go:1083 +0x228
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 43 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).processJSAPIRoutedRequests(0x875fb2ed008)
+	/nats-server/server/jetstream_api.go:1083 +0x228
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 108 [select]:
+github.com/nats-io/nats-server/v2/server.(*Server).delayedAPIResponder(0x875fb2ed008)
+	/nats-server/server/jetstream_api.go:1305 +0x1a5
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 10
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 109 [IO wait]:
+internal/poll.runtime_pollWait(0x7df110047a00, 0x72)
+	/opt/go/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x875fb25aa80?, 0x102?, 0x0)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Accept(0x875fb25aa80)
+	/opt/go/src/internal/poll/fd_unix.go:618 +0x27d
+net.(*netFD).accept(0x875fb25aa80)
+	/opt/go/src/net/fd_unix.go:149 +0x29
+net.(*TCPListener).accept(0x875fb2fe4c0)
+	/opt/go/src/net/tcpsock_posix.go:159 +0x1b
+net.(*TCPListener).Accept(0x875fb2fe4c0)
+	/opt/go/src/net/tcpsock.go:387 +0x30
+github.com/nats-io/nats-server/v2/server.(*Server).acceptConnections(0x875fb2ed008, {0x15b0188, 0x875fb2fe4c0}, {0xcff00a, 0x6}, 0x875fb378150, 0x875fb378160)
+	/nats-server/server/server.go:2930 +0x63
+created by github.com/nats-io/nats-server/v2/server.(*Server).AcceptLoop in goroutine 10
+	/nats-server/server/server.go:2879 +0x8c5
+
+goroutine 118 [sync.Cond.Wait]:
+sync.runtime_notifyListWait(0x875fb2fe550, 0x0)
+	/opt/go/src/runtime/sema.go:617 +0x1b3
+sync.(*Cond).Wait(0x0?)
+	/opt/go/src/sync/cond.go:71 +0x73
+github.com/nats-io/nats%2ego.(*asyncCallbacksHandler).asyncCBDispatcher(0x875fb230ee0)
+	/gomod/github.com/nats-io/nats.go@v1.55.0/nats.go:3691 +0x5a
+created by github.com/nats-io/nats%2ego.Options.Connect in goroutine 8
+	/gomod/github.com/nats-io/nats.go@v1.55.0/nats.go:2048 +0x3c6
+
+goroutine 23 [IO wait]:
+internal/poll.runtime_pollWait(0x7df110047400, 0x72)
+	/opt/go/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x875fb046280?, 0x875fb06a000?, 0x0)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x875fb046280, {0x875fb06a000, 0x8000, 0x8000})
+	/opt/go/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x875fb046280, {0x875fb06a000?, 0x4b?, 0x875fb06a031?})
+	/opt/go/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x875fb704000, {0x875fb06a000?, 0x8000?, 0x3?})
+	/opt/go/src/net/net.go:196 +0x45
+github.com/sjawhar/envoy/internal/testnats.(*relay).joinClient(0x875fb2f37a0, {0x15b2848, 0x875fb002060}, {0x15b2848, 0x875fb704000})
+	/envoy/internal/testnats/relay.go:151 +0x2ac
+github.com/sjawhar/envoy/internal/testnats.(*relay).join(0x875fb2f37a0, {0x15b2848, 0x875fb002060})
+	/envoy/internal/testnats/relay.go:113 +0x285
+created by github.com/sjawhar/envoy/internal/testnats.(*relay).serve in goroutine 9
+	/envoy/internal/testnats/relay.go:93 +0x2f
+
+goroutine 146 [IO wait]:
+internal/poll.runtime_pollWait(0x7df110047600, 0x72)
+	/opt/go/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x875fb046200?, 0x875fb716000?, 0x0)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x875fb046200, {0x875fb716000, 0x8000, 0x8000})
+	/opt/go/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x875fb046200, {0x875fb716000?, 0x875fb706010?, 0x875fb716000?})
+	/opt/go/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x875fb002060, {0x875fb716000?, 0x875fb716000?, 0x54?})
+	/opt/go/src/net/net.go:196 +0x45
+github.com/sjawhar/envoy/internal/testnats.(*relay).streamClient(0x875fb2f37a0, 0x875fb706000, {0x15b2848, 0x875fb704000}, {0x15b2848, 0x875fb002060})
+	/envoy/internal/testnats/relay.go:186 +0x83
+created by github.com/sjawhar/envoy/internal/testnats.(*relay).joinClient in goroutine 23
+	/envoy/internal/testnats/relay.go:146 +0x255
+
+goroutine 162 [IO wait]:
+internal/poll.runtime_pollWait(0x7df110047200, 0x72)
+	/opt/go/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x875fb682000?, 0x875fb3ba400?, 0x0)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x875fb682000, {0x875fb3ba400, 0x80, 0x80})
+	/opt/go/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x875fb682000, {0x875fb3ba400?, 0x875fb52fd58?, 0x490a09?})
+	/opt/go/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x875fb686000, {0x875fb3ba400?, 0x1631e80?, 0x100?})
+	/opt/go/src/net/net.go:196 +0x45
+github.com/nats-io/nats-server/v2/server.(*client).readLoop(0x875fb442008, {0x0, 0x0, 0x0})
+	/nats-server/server/client.go:1566 +0x591
+github.com/nats-io/nats-server/v2/server.(*Server).createClientEx.func1()
+	/nats-server/server/server.go:3606 +0x25
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 130
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 163 [sync.Cond.Wait]:
+sync.runtime_notifyListWait(0x875fb42a110, 0x5)
+	/opt/go/src/runtime/sema.go:617 +0x1b3
+sync.(*Cond).Wait(0x875fb44344c?)
+	/opt/go/src/sync/cond.go:71 +0x73
+github.com/nats-io/nats-server/v2/server.(*client).writeLoop(0x875fb442008)
+	/nats-server/server/client.go:1428 +0x170
+github.com/nats-io/nats-server/v2/server.(*Server).createClientEx.func2()
+	/nats-server/server/server.go:3609 +0x17
+github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine.func1()
+	/nats-server/server/server.go:4143 +0x32
+created by github.com/nats-io/nats-server/v2/server.(*Server).startGoRoutine in goroutine 130
+	/nats-server/server/server.go:4141 +0x139
+
+goroutine 178 [IO wait]:
+internal/poll.runtime_pollWait(0x7df110047800, 0x72)
+	/opt/go/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x875fb25ab00?, 0x875fb600000?, 0x0)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/opt/go/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x875fb25ab00, {0x875fb600000, 0x8000, 0x8000})
+	/opt/go/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x875fb25ab00, {0x875fb600000?, 0xa000875fb377f00?, 0x48be0c?})
+	/opt/go/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x875fb396250, {0x875fb600000?, 0x157b978?, 0x0?})
+	/opt/go/src/net/net.go:196 +0x45
+github.com/nats-io/nats%2ego.(*natsReader).Read(0x875fb2fe580)
+	/gomod/github.com/nats-io/nats.go@v1.55.0/nats.go:2451 +0x7f
+github.com/nats-io/nats%2ego.(*Conn).readLoop(0x875fb21aa08)
+	/gomod/github.com/nats-io/nats.go@v1.55.0/nats.go:3766 +0x105
+created by github.com/nats-io/nats%2ego.(*Conn).processConnectInit in goroutine 8
+	/gomod/github.com/nats-io/nats.go@v1.55.0/nats.go:2985 +0x238
+
+goroutine 179 [chan receive]:
+github.com/nats-io/nats%2ego.(*Conn).flusher(0x875fb21aa08)
+	/gomod/github.com/nats-io/nats.go@v1.55.0/nats.go:4245 +0xfa
+created by github.com/nats-io/nats%2ego.(*Conn).processConnectInit in goroutine 8
+	/gomod/github.com/nats-io/nats.go@v1.55.0/nats.go:2986 +0x27f
+
+goroutine 180 [sync.Cond.Wait]:
+sync.runtime_notifyListWait(0x875fb042450, 0x4)
+	/opt/go/src/runtime/sema.go:617 +0x1b3
+sync.(*Cond).Wait(0x0?)
+	/opt/go/src/sync/cond.go:71 +0x73
+github.com/nats-io/nats%2ego.(*Conn).waitForMsgs(0x875fb21aa08, 0x875fb550000)
+	/gomod/github.com/nats-io/nats.go@v1.55.0/nats.go:3819 +0x105
+created by github.com/nats-io/nats%2ego.(*Conn).subscribeLocked in goroutine 8
+	/gomod/github.com/nats-io/nats.go@v1.55.0/nats.go:5251 +0x430
+
+goroutine 182 [sleep]:
+time.Sleep(0x59682f00)
+	/opt/go/src/runtime/time.go:368 +0x165
+github.com/nats-io/nats-server/v2/server.(*stream).stop.func1()
+	/nats-server/server/stream.go:8929 +0x2a
+created by github.com/nats-io/nats-server/v2/server.(*stream).stop in goroutine 37
+	/nats-server/server/stream.go:8927 +0xde5

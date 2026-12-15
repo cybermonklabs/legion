@@ -42,6 +42,9 @@ export interface PhoneThread {
    *  still out outlive Back; a send it holds is the held-send store's, and comes back with its
    *  reply. */
   readonly replyTo: ReplyTarget | null;
+  /** That reply is the one a held send kept, drawn again as the tab mounted, with no Reply of the
+   *  reader's since (`useHeldReplyTo`): the composer takes no focus for it. */
+  readonly replyKept: boolean;
   /** The draft the thread composer was put away with, its reply and its send as they stand
    *  (`cancelReply`), or none while it is not put away: hidden in its own thread too, and said so
    *  beside the docked composer, until that comment's Reply shows it again or its reply ends. The
@@ -109,7 +112,7 @@ export function usePhoneThread({
   const store = useHeldSends();
   const [openId, setOpenId] = useState<string>();
   const composerKey = useMemo(() => phoneThreadComposerKey(sendKey), [sendKey]);
-  const [replyTo, setReplyTo] = useHeldReplyTo(composerKey);
+  const [replyTo, setReplyTo, replyKept] = useHeldReplyTo(composerKey);
   const [parked, setParked] = useState<SentDraft>();
   const dockedIntake = useRef<DraftIntake>(null);
   const threadIntake = useRef<DraftIntake>(null);
@@ -193,6 +196,7 @@ export function usePhoneThread({
     },
     open: setOpenId,
     parked,
+    replyKept,
     replyTo,
     threadIntake,
   };

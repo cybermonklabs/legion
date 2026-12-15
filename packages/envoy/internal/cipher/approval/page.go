@@ -133,30 +133,35 @@ type profileView struct {
 	Name, Source                                string
 	Accounts, Repositories, Permissions, Target string
 	// AppToken is what a profile whose github.value is githubname.ValueApp grants, which has no
-	// account, repository, permission or target to print: the App's own JSON Web Token, and where
-	// the proxy lets it go. It is "" for every other profile, which prints the four fields before.
+	// account, repository, permission or target to print: the App's own JSON Web Token, and its
+	// default or selected proxy scope. It is "" for every other profile, which prints the four
+	// fields before.
 	AppToken     string
 	GoogleScopes string
 	ProxyHosts   string
 }
 
-// appTokenGrant is what an approval of a profile whose github.value is githubname.ValueApp
-// grants: the App's JSON Web Token has no account and no permission, and the proxy lets it into
-// every GET and HEAD route under /app of the GitHub API host, which reads every installation of
-// the App, whatever accounts and permissions the profile names.
+// appTokenGrant is the default App JWT scope. A selected operation set replaces it rather than
+// adding to it, since the approval must name only the capabilities the proxy admits.
 const appTokenGrant = "the App's own JSON Web Token: GET and HEAD under /app on the GitHub API host, for every installation of the App"
+
+// appWebhookDeliveryGrant is the selected scope for this App's delivery list and redelivery.
+const appWebhookDeliveryGrant = "the App's own JSON Web Token: only GET /app/hook/deliveries (query keys per_page, cursor, status) and POST /app/hook/deliveries/<decimal-id>/attempts (no query or body) on the GitHub API host. List and redeliver this App's webhook deliveries only, not another App's"
 
 // profileViewOf is p as the page prints it, from the live profiles file, the record's own target
 // and the hosts its credential may go to (requests.RecordProfile, hostsWords). A GitHub profile
 // that names no repository reaches every one its installations on its accounts reach, and a record
 // that names no target asks for the whole profile; the page says both rather than print nothing,
-// since each is part of what an approval grants. A profile of the App's own token says what that
-// token is granted (appTokenGrant) in place of both and of the accounts and permissions, none of
-// which it has.
+// since each is part of what an approval grants. A profile of the App's own token says its
+// default scope (appTokenGrant) or selected scope (appWebhookDeliveryGrant) in place of both
+// and of the accounts and permissions, none of which it has.
 func profileViewOf(p requests.RecordProfile) profileView {
 	v := profileView{Name: p.Name, Source: p.Profile.Source, ProxyHosts: hostsWords(p)}
 	if block := p.Profile.GitHub; block != nil && block.Value == githubname.ValueApp {
 		v.AppToken = appTokenGrant
+		if block.Operations == githubname.OperationsWebhookDeliveries {
+			v.AppToken = appWebhookDeliveryGrant
+		}
 	} else if block != nil {
 		v.Accounts = strings.Join(block.Accounts, ", ")
 		v.Repositories = "every repository the App's installations on these accounts reach"

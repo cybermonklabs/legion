@@ -36,11 +36,16 @@ const (
 // refused. A lasting error fails it at once. Each attempt takes the handle the latest Rewatch
 // installed, and each KV call is given up on if the store is rewatched before it is answered. A KV
 // call is also given up on when ctx ends (errKVUnanswered, the caller's wait: update), which fails
-// the write at once, since no retry fits in an ended ctx. A write that runs out of the budget, or
-// of ctx, logs `ci record exceeded its retry budget`, one JSON line naming the head, the checks the
-// record would have held (0 when no attempt read it), the attempts it made, the observations it
-// carried (each a delivery the webhook answers 503) and the last attempt's error, so an alarm can
-// count those 503s by their cause. It is an ERROR because each one means GitHub was answered 503.
+// the write at once, since no retry fits in an ended ctx. Its create or update is sent under ctx
+// (bus.KeyValue.CreateWithin, UpdateWithin), whose sends end 100 ms before ctx's deadline: a write
+// still unanswered then answers that context's end, context.DeadlineExceeded, a transient error,
+// and each write the attempts after it make answers at once and sends nothing, until kvCall answers
+// errKVUnanswered at ctx's end or the budget ends, with the same ERROR line either way. A write
+// that runs out of the budget, or of ctx, logs `ci record exceeded its retry budget`, one JSON line
+// naming the head, the checks the record would have held (0 when no attempt read it), the attempts
+// it made, the observations it carried (each a delivery the webhook answers 503) and the last
+// attempt's error, so an alarm can count those 503s by their cause. It is an ERROR because each
+// one means GitHub was answered 503.
 //
 // A write given up on that way may still land after its callers have answered. It is a
 // compare-and-swap at the revision its attempt read (a create when it read none), so it never
@@ -141,9 +146,9 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
 			if rev == 0 {
-				return kv.Create(key, buf)
+				return kv.CreateWithin(ctx, key, buf)
 			}
-			return kv.Update(key, buf, rev)
+			return kv.UpdateWithin(ctx, key, buf, rev)
 		})
 		switch {
 		case err == nil:
@@ -161,10 +166,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 	}
 }
 
-// sealRecord makes st, a record its write changed, ready to write to key: it clears SettledHash
-// where an existing record's snapshot moved, and advances the generation only if no mutation
-// advanced it (hash and generation are the record's as read). It then encodes st and answers
-// boundsRefusal's error when the record or its settlement would pass its bound.
+// sealRecord makes st, a record its write changed, ready to write to key: where an existing
+// record's snapshot moved, it clears SettledHash, since the record no longer holds the snapshot
+// that settled, and advances the generation if no mutation advanced it (hash and generation are
+// the record's as read); it encodes the record, and answers boundsRefusal's error when the record
+// or its settlement would pass its bound.
 func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, error) {
 	if existing && st.Hash() != hash {
 		st.SettledHash = ""
@@ -354,7 +360,8 @@ var errKVUnanswered = errors.New("cistore: the KV call did not answer")
 // answers within that wait still answers that call, and one that stays silent fails the write when
 // it ends rather than at the MaxWait. A stall of a few seconds can also fail a batch whose
 // compare-and-swap then loses, since such an attempt returns rather than reading again once the
-// budget is spent (write). This is bus.Bounded with the rewatch and the panic handling below added.
+// budget is spent (write). This is bus.Bounded with the rewatch added, and with a panic after its
+// caller has moved on logged rather than ending the process.
 // A call given up on ends on its own, with its answer or at the MaxWait. A write it carried is a
 // compare-and-swap at the revision its attempt read, so if the server applies it after the retry's
 // write it conflicts, and if before, the retry's fresh read finds the batch's observations already

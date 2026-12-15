@@ -8,10 +8,15 @@
 // phase is refused HANDOFF_NOT_CURRENT_PHASE while the root waits; and once the child's pull
 // request has merged and the child is done, the root goes back to the start it held,
 // implementing, and its implementer is started with a task that names the child that merged and
-// asks for no merge of the default branch. scripts/e2e/parent-waits.sh builds this driver
-// with `-tags e2e` and owns the nats-server it runs against, through the run
-// lib/live-daemon-proof.sh makes around every whole-daemon live proof. The PostgreSQL is the one
-// LEGION_TEST_PG_DSN names, and the script starts none.
+// asks for no merge of the default branch.
+//
+// A second run, in parent_waits_close_live_test.go, closes the merged child through the daemon's
+// checks while its mirror still shows testing. Real admission passes and durable outbox history
+// must leave the running parent's slot, entry and confirmed task intact before and after the
+// close echo. A newer mirror reopen must hold it before and after that event reaches the record;
+// a filed child that was never released must still hold it too.
+// scripts/e2e/parent-waits.sh builds one driver binary with `-tags e2e` and gives each test a
+// fresh nats-server through lib/live-daemon-proof.sh. PostgreSQL is LEGION_TEST_PG_DSN's server.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
 // whole-daemon harness (startDaemonLogging, by way of liveIssueProof's boot), so the proof exercises
@@ -22,43 +27,42 @@
 // ENVOY_NOTIFICATIONS stream for the child's moves, and GitHub's pull-request envelopes on the
 // same stream for the opening and the merge of the child's pull request; the daemon's own HTTP
 // routes for each role's registration, readiness, grants, the architect's release_children and the
-// implementer's completion; and the daemon's worker stream for the implementer's turns. Every step
-// is read back from GET /legion/v1/state, from what the daemon wrote to the Dispatch stand-in, from
-// what it published to the Envoy listener stand-in, and, for the start of step 4, from the prompt
-// the daemon sends the implementer's own connection, which is where a start is delivered.
+// implementer's completion; and the daemon's worker stream for the implementer's turns.
+// The second run also applies controller observations through the supervising hook, with the
+// daemon's own mirror, workflow and admission handlers.
+// Each step reads the state API, the Dispatch and listener stand-ins and the implementer's
+// connection; the close interval also reads persisted work and the complete committed outbox
+// history, including state changes whose effects have already run.
 //
 // What the proof stands in for lies outside the change. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. Dispatch is the board the package's whole-daemon
 // live proofs share (liveDispatch), which lists no issue at boot, so the child is in no mirror row
 // until its release's own event. Envoy's listener is the package's noticeListener. GitHub is the
-// harness's REST stand-in for the root's one pull request (liveGitHub), grown by the default
-// branch's ref and the create of an issue branch, which the child's first phase asks for. The two
-// Apps' tokens are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by
-// the package's fake runtime, which provisions each workspace in the claim's own pod, and each
-// role the proof acts as is driven over the daemon's own worker stream and HTTP routes. The root,
-// its pull request, its slot, its approved design gate and its implementer's and architect's
-// claims are seeded through the store, as every daemon test seeds its fixture; the child is
-// recorded by the daemon from its own release and envelope.
+// harness's REST stand-in for the root's one pull request (liveGitHub), which answers the default
+// branch's ref and the create of the issue branch the child's first phase makes. The two Apps'
+// tokens are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by the
+// package's fake runtime, which provisions each workspace in the claim's own pod, and each role
+// the proof acts as is driven over the daemon's own worker stream and HTTP routes. The root, its
+// pull request, its slot, its approved design gate and its implementer's and architect's claims
+// are seeded through the store, as every daemon test seeds its fixture. In the released-child
+// case, the daemon records the child from its release and envelope. The second run seeds the
+// child at merging, then drives GitHub's merge through the daemon to verifying and its real
+// checks close.
 package daemon
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -69,13 +73,11 @@ import (
 
 // parentWaitsBase is the root's base branch, the repository's default, which the child's pull
 // request merges into; parentWaitsHead is the head of the root's pull request, which its
-// implementer's completion reports; parentWaitsBaseHead is the commit the default branch stands
-// at, where the child's issue branch is created; and parentWaitsChildHead and
-// parentWaitsChildMerge are the head the child's pull request merges at and its merge commit.
+// implementer's completion reports; and parentWaitsChildHead and parentWaitsChildMerge are the
+// head the child's pull request merges at and its merge commit.
 const (
 	parentWaitsBase       = "main"
 	parentWaitsHead       = "pw1"
-	parentWaitsBaseHead   = "base-main"
 	parentWaitsChildHead  = "pw-child"
 	parentWaitsChildMerge = "pw-child-merge"
 )
@@ -93,11 +95,7 @@ type parentWaitsLive struct {
 	seq     int64
 }
 
-// TestParentWaitsLive drives k14's four steps against one booted daemon, in the order each step's
-// state follows from the last: the root in its slot with its implementer at work, the release of
-// a child that moves the root to awaiting_children and tells its worker and its architect, the
-// worker's completion of the ended phase refused, and the child's merge and done that take the
-// root back.
+// TestParentWaitsLive drives the released-child case's four steps, from the wait to the return.
 func TestParentWaitsLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
@@ -109,77 +107,40 @@ func TestParentWaitsLive(t *testing.T) {
 	r.step("step4-the-childs-merge-and-done-take-the-root-back-to-implementing-naming-the-child", r.rootComesBack)
 }
 
-// newParentWaitsLive boots the daemon over the script's broker with the root recorded as
-// seedImplementing records it, its design gate approved and its architect's claim mid-launch too,
-// and the child filed beneath it on the Dispatch stand-in alone, in backlog, as an architect files
-// a child it has not released.
+// newParentWaitsLive boots the daemon over the script's broker once seed has recorded the root as
+// seedGatedRoot records it, with its design gate approved and its architect's claim mid-launch too.
+// Before the boot it files the child on the Dispatch stand-in alone, unlabelled in backlog under
+// the root, as an architect files a child it has not released: the board lists nothing at boot,
+// so the daemon has neither a record nor a mirror row of the child until its release.
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 	t.Helper()
 	r := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child goes first")}
 	r.child, r.childPR, r.seq = r.cfg.Project+"-2", r.number+1, 1
-	r.serveParentWaitsGitHub()
+	r.serveGitHub(&liveGitHub{sha: parentWaitsHead})
 	r.seed()
+	r.board.place(r.child, "backlog", r.key, false)
+	r.note("seeded: %s on the Dispatch stand-in alone, backlog under %s, unlabelled", r.child, r.key)
 	r.boot(nil)
 	return r
 }
 
-// serveParentWaitsGitHub starts the harness's GitHub stand-in for the root's pull request at its
-// head, answering besides the default branch's ref and the create of an issue branch, the two
-// calls the child's first phase makes before its planner starts (outbox's issueBranch).
-func (r *parentWaitsLive) serveParentWaitsGitHub() {
-	r.t.Helper()
-	g := &liveGitHub{t: r.t, key: r.key, number: r.number, base: r.base, sha: parentWaitsHead, also: map[string]any{
-		"/git/ref/heads/" + parentWaitsBase: map[string]any{"ref": "refs/heads/" + parentWaitsBase, "object": map[string]string{"sha": parentWaitsBaseHead}},
-	}}
-	g.url = githubtest.Server(r.t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodPost && req.URL.Path == "/repos/"+liveRepo+"/git/refs" {
-			w.WriteHeader(http.StatusCreated)
-			_, _ = io.WriteString(w, `{}`)
-			return
-		}
-		g.ServeHTTP(w, req)
-	}})
-	r.github = g
-}
-
-// seed records the root as seedImplementing does, on an open pull request at parentWaitsHead,
-// with its implementer serving run 1 and no phases row, so its implementing phase stands under way
-// with no start written and not delivered: the case where the admission pass stops the worker in
-// the middle of its phase. Its design gate is approved, so a child released under it starts its
-// first phase, and its architect's claim is a launch a previous daemon began and never recorded,
-// which the boot relaunches. The child is on the Dispatch stand-in alone, unlabelled in backlog
-// under the root: the board lists nothing at boot, so the daemon has neither a record nor a
-// mirror row of it until its release.
+// seed records the root through seedGatedRoot on an open pull request at parentWaitsHead, with its
+// implementer serving run 1 and no phases row, so its implementing phase stands under way with no
+// start written and not delivered: the case where admission stops a worker in the middle of its
+// phase. Its design gate is approved and its architect's claim is mid-launch for boot to relaunch.
+// seed places no child: each run's constructor seeds the child its case needs.
 func (r *parentWaitsLive) seed() {
-	t := r.t
-	t.Helper()
-	ctx := context.Background()
-	r.seedImplementing(parentWaitsHead)
-	approved := 1
-	r.write("the root's approved design gate", func(tx pgx.Tx) error {
-		return r.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: r.key, ArtifactID: "spec-" + r.key, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
-		})
-	})
-	r.board.approve("spec-"+r.key, approved, 1)
-	architect := r.token(claim.RoleArchitect)
-	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-		Token: architect, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
-		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
-	}); err != nil {
-		t.Fatalf("record the architect's unfinished launch: %v", err)
-	}
-	writePrompt(t, r.cfg, architect)
-	r.board.place(r.child, "backlog", r.key, false)
+	r.t.Helper()
+	r.seedGatedRoot(parentWaitsHead)
 	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its design gate approved, its implementer mid-launch serving run 1 and its architect mid-launch",
 		r.key, r.number, parentWaitsHead, parentWaitsBase)
-	r.note("seeded: %s on the Dispatch stand-in alone, backlog under %s, unlabelled", r.child, r.key)
 }
 
 // publishIssue publishes Dispatch's own issue.updated event of key at status under parent, which
 // the daemon's consumer reads as it reads any issue event: the echo of the daemon's own write
 // (daemon true, the daemon's session its actor) or a person's move (daemon false). The board moves
-// with it, as Dispatch's board moves, and each event carries the next sequence.
+// with it, as Dispatch's board moves, and stores the event (publishDispatch), and each event
+// carries the next sequence.
 func (r *parentWaitsLive) publishIssue(key, status, parent string, daemon bool) {
 	r.t.Helper()
 	r.board.place(key, status, parent, false)
@@ -188,18 +149,14 @@ func (r *parentWaitsLive) publishIssue(key, status, parent string, daemon bool) 
 	if daemon {
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
 	}
-	payload, err := json.Marshal(map[string]any{
-		"id": r.seq, "issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
+	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
 			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 		},
 	})
-	if err != nil {
-		r.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
-	}
-	r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("%s-%s-%d", key, status, r.seq), string(payload))
 	r.note("drove Dispatch's issue.updated envelope of %s: %s under %s, actor %s %s, sequence %d", key, status, parent, actor["kind"], actor["id"], r.seq)
 }
 
@@ -431,7 +388,7 @@ func (r *parentWaitsLive) rootComesBack() {
 	}
 	r.note("read back: %s done; %s in %s holding slot %s, out of admission.blocked, its implementer given entry %d",
 		r.child, r.key, root.Phase, slotOf(root), root.GivenEntry)
-	merged := fmt.Sprintf("These Dispatch children of %s merged during the wait: %s (pull request #%d).", r.key, r.child, r.childPR)
+	merged := fmt.Sprintf("These Dispatch children of %s merged during the wait: %s (pull request %s#%d).", r.key, r.child, liveRepo, r.childPR)
 	prompt := r.imp.takeTask(merged)
 	for _, unsaid := range []string{"merge the default branch", "full test round"} {
 		if strings.Contains(prompt.Message, unsaid) {

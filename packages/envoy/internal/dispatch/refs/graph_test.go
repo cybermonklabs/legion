@@ -498,18 +498,10 @@ const edgesProbeDocuments = 100
 // true, which runs no probe.
 const edgesWholeDocumentRead = "whole document"
 
-// edgesProbeCarryingReads is the list "The in reads that carry heldByABlock's probe" of the plan of
-// the graph read's one-hop change: refs.Edges' in read of a node of every kind nodeRegistry
-// resolves, whose first arm carries the probe for every kind, and the whole-document read, which
-// carries none. The kinds case compares it with nodeKinds first, so a kind a later build resolves
-// fails it until it is listed here, and the fixture writes a node of each. The store's own kinds
-// (graphstore.KindPerson and its three siblings) are read as an issue is, by the node's address,
-// and so are the kinds of the store cybermonklabs/legion#4193 registers: an interaction, a lens, a
-// finding of a lens (lens_block), a kind of the lens catalogue, a risk and a constraint.
 var edgesProbeCarryingReads = []string{
 	"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component",
 	graphstore.KindConstraint, graphstore.KindInteraction, "issue", graphstore.KindLens, graphstore.KindLensBlock,
-	graphstore.KindLensKind, "message", "message_block", "page", "person", graphstore.KindRisk, "role", "session",
+	graphstore.KindLensKind, "message", "message_block", "page", "person", ResultNodeKind, graphstore.KindRisk, "role", "session",
 	edgesWholeDocumentRead,
 }
 
@@ -732,7 +724,7 @@ type edgesRead struct {
 
 // edgesStatement is query's in statement: the statement readEdgeRows sends, the first refs.Edges
 // sends.
-func edgesStatement(t *testing.T, q Queryer, query Query) recordedStatement {
+func edgesStatement(t *testing.T, q store.Queryer, query Query) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: q}
 	if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, query); err != nil {
@@ -745,7 +737,7 @@ func edgesStatement(t *testing.T, q Queryer, query Query) recordedStatement {
 }
 
 // edgeStatementRows runs an in statement and answers its rows, in the order it gave them.
-func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) []edgeKey {
+func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatement) []edgeKey {
 	t.Helper()
 	rows, err := q.Query(context.Background(), statement.sql, statement.args...)
 	if err != nil {
@@ -775,7 +767,7 @@ func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) []e
 
 // requireMainsRows holds read's statement to main's: main's rows list every key of read.listed
 // and none of read.hidden, and the head's rows are main's, in order.
-func requireMainsRows(t *testing.T, q Queryer, read edgesRead) {
+func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
 	want := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
 	answered := map[edgeKey]bool{}
@@ -1087,7 +1079,7 @@ func requireCountedReads(t *testing.T, plan json.RawMessage, counts map[string]i
 // the in read must read of it. A document's current blocks are its document_blocks rows; an
 // item's are its blocks that hold a position. Each count must be above 0, since the fixture
 // writes a link of each table into each read node's blocks, and a count of 0 would judge nothing.
-func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
+func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]int {
 	t.Helper()
 	blockKind, blocks := "block", `select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $4`
 	if query.Kind != "artifact" {
@@ -1120,7 +1112,7 @@ func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
 // column or one of blockNodeKinds, with its FROM clause. parseGraphViewArms splits the view's text
 // at each top-level UNION ALL; the same split gives each arm's text, whose FROM clause runs from
 // its FROM line to its end.
-func graphViewBlockArms(t *testing.T, q Queryer) []string {
+func graphViewBlockArms(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	var definition string
 	if err := q.QueryRow(context.Background(), `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
@@ -1246,7 +1238,7 @@ func planScans(t *testing.T, plan json.RawMessage) string {
 // requireBlockRefsTargetIndex holds block_refs' indexes to the index case: block_refs_to_source is
 // the B-tree on (to_kind, to_id, ((artifact_id)::text)), and no other index of block_refs starts
 // with to_kind, so block_refs keeps one index of targets.
-func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
+func requireBlockRefsTargetIndex(t *testing.T, q store.Queryer) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select indexname, indexdef from pg_indexes
@@ -1286,7 +1278,7 @@ func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
 // and comments and messages, whose replies_to_block names a block), how many links of it the
 // fixture holds into the blocks of subject, current or not, and how many into other blocks of the
 // same kind.
-func blockLinkCounts(t *testing.T, q Queryer, subject edgesSubject) map[string][2]int {
+func blockLinkCounts(t *testing.T, q store.Queryer, subject edgesSubject) map[string][2]int {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select link, count(*) filter (where to_id = any($2)), count(*) filter (where not to_id = any($2))
@@ -1989,7 +1981,7 @@ func (w *edgesFixtureWriter) kindsComponent() Target {
 // block of n in the same two ways. Each read is the Query GET /api/v1/references?to=<n> sends with
 // no ?kind= (api.parseReferencesQuery), a session's, which no reference names, with no filter, and
 // the whole-document read as refs.ReferencedBy sends it. Each is held to main's statement for that
-// Query: mainEdgesInIssue with n's kind bound as $1 for the thirteen kinds with no arm over
+// Query: mainEdgesInIssue with n's kind bound as $1 for kinds with no arm over
 // blocks, and the held text of its read for a document, an ask, a comment, a message and the whole
 // document. Main lists E's mentions and those of D's block, and hides D's own behind its block's,
 // which a probe of D's block links found; the whole-document read lists D and E by their own
@@ -2015,7 +2007,8 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 		case "component":
 			node = w.kindsComponent()
 		case graphstore.KindSession, graphstore.KindPerson, graphstore.KindRole, graphstore.KindPage,
-			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind, graphstore.KindRisk:
+			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind,
+			ResultNodeKind, graphstore.KindRisk:
 			node = Target{Kind: name, ID: name + "-kinds"}
 		case graphstore.KindLensBlock:
 			// A finding is addressed by its lens and its block id (graphstore.ParseFindingID).

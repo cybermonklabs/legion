@@ -153,10 +153,11 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   "checks/*/version": "the document version of each check",
   sha256: "the digest of the words of each check",
   check_words_moved: "whether the words of a check moved after each result",
-  "query/broadened": "the broadened query",
   href: "the link of each ask hit whose document changed since",
   snippet: "the snippet of each ask hit whose wording a restore changed",
   snippet_tree: "the snippet tree of each ask hit whose wording a restore changed",
+  snippet_tree_task_comments:
+    "the task-comment drawing context of each ask hit whose wording a restore changed",
 };
 
 /** A field an answer named absent, in words (`ABSENT_FIELD_WORDS`): each array index of the

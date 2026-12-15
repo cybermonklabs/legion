@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -57,14 +58,15 @@ type planRecordInput struct {
 // write with no needs, a daemon's of the release before, records the task's needs as not recorded,
 // as does a write a Dispatch of the release before took, since it ignores the member.
 //
-// So needs is an exception to decodeJSON's rule that a member whose loss changes what a request
-// does ships as a new route: a Dispatch of the release before drops it, and a later write at the
-// same version cannot put it back (workflowstore.PutPlan). It ships as a member because the loss
-// changes only what the steps read shows, never what Legion runs: the daemon, the one writer of
-// this route, reads no need back from Dispatch. And the release that adds it deploys Dispatch
-// before the daemon (docs/kubernetes.md, "Rolling back the release that records each task's
-// needs"), so a daemon that writes needs reaches a Dispatch that drops them only when that order
-// is not kept, and then each such plan reads its needs as not recorded.
+// So needs is an exception to the rule that a member whose loss changes what a request does ships
+// as a new route (cmd/dispatch/README.md, "Two builds at once", "Request bodies", names it): a
+// Dispatch of the release before drops it, and a later write at the same version cannot put it
+// back (workflowstore.PutPlan). It ships as a member because the loss changes only what the steps
+// read shows, never what Legion runs: the daemon, the one writer of this route, reads no need back
+// from Dispatch. And the release that adds it deploys Dispatch before the daemon
+// (docs/kubernetes.md, "Rolling back the release that records each task's needs"), so a daemon
+// that writes needs reaches a Dispatch that drops them only when that order is not kept, and then
+// each such plan reads its needs as not recorded.
 //
 // It has the fields of workflowstore.PlanTask and model.PlanTask, so a task converts between the
 // three, and a field added to one of them alone fails the build rather than being dropped on the
@@ -218,7 +220,7 @@ type finishedIssuesRead struct {
 // (workflowstore.ProjectPlans). Beside the issues it counts Total, every issue the window and
 // filter.PlannedOrRated keep, those the limit leaves out among them, and FinishedTotal, every
 // finished issue of the window.
-func projectFinishedIssues(ctx context.Context, q workflowstore.Queryer, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
+func projectFinishedIssues(ctx context.Context, q store.Queryer, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
 	finished, err := workflowstore.ProjectPlans(ctx, q, project, window, filter)
 	if err != nil {
 		return finishedIssuesRead{}, err

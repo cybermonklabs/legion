@@ -50,7 +50,7 @@ func TestASignOffMarkStandsForItsStartRowUntilTheMergersReadyOrTurnOrALaterStart
 	}
 	read := func(what string, wantRow int64, wantAt time.Time, standing bool) {
 		t.Helper()
-		claims, err := st.Claims(ctx)
+		claims, err := everyStoredClaim(ctx, st)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -358,6 +358,21 @@ test("a prefix is read by the platform's $mod: Meta+k x begins $mod+k on a Mac, 
   }
 });
 
+test("two bindings of one register call throw in strict mode when one sequence begins the other", () => {
+  const { keymap } = harness();
+
+  expect(() =>
+    keymap.register("global", [binding("g", "g").definition, binding("go-inbox", "g i").definition])
+  ).toThrow(/prefix/);
+});
+
+test("each key of a binding is checked: a strict prefix of its second key throws in strict mode", () => {
+  const { keymap } = harness();
+  keymap.register("global", [binding("next-or-inbox", ["j", "g i"]).definition]);
+
+  expect(() => keymap.register("global", [binding("g", "g").definition])).toThrow(/prefix/);
+});
+
 test("an open dialog masks every scope beneath it and its own bindings still fire", () => {
   const { keymap, press } = harness();
   const inbox = binding("go-inbox", "g i");
@@ -985,7 +1000,6 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
       hasSelection: () => true,
       rewrite: act("rewrite"),
       send: act("send"),
-      stopAskingBack: () => false,
       toggleOriginal: act("original"),
     });
     return { box, element, release };

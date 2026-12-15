@@ -1,14 +1,15 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -97,6 +98,106 @@ for (const { value, address } of GITHUB_ADDRESSES) {
     }
   });
 }
+
+test("Unfurl renders a forty-second GitHub body stream without a later request abort", async () => {
+  jest.useFakeTimers();
+  let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let signal: AbortSignal | undefined;
+  let pulls = 0;
+  let fetch: Mock<typeof globalThis.fetch> | undefined;
+  let client: QueryClient | undefined;
+  let view: RenderResult | undefined;
+  try {
+    fetch = spyOn(globalThis, "fetch");
+    fetch.mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(input.toString()).toBe("/api/github/rest/repos/acme/widgets/issues/7");
+      signal = init?.signal ?? undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            start(controller) {
+              body = controller;
+              signal?.addEventListener("abort", () => controller.error(signal?.reason), {
+                once: true,
+              });
+            },
+            pull() {
+              pulls += 1;
+            },
+          },
+          { highWaterMark: 0 }
+        ),
+        { headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof globalThis.fetch);
+    client = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+    });
+    const href = "https://github.com/acme/widgets/issues/7";
+    view = render(
+      <QueryClientProvider client={client}>
+        <Unfurl body={href} />
+      </QueryClientProvider>
+    );
+    const { container } = view;
+    await onRealTurns(() => pulls > 0, "Unfurl waiting for the first GitHub body byte");
+    const pieces = ['{"title":', '"Streamed issue",', '"body":', '"**Complete body**"}'];
+    for (const [index, piece] of pieces.entries()) {
+      act(() => jest.advanceTimersByTime(10_000));
+      expect(signal?.aborted).toBe(false);
+      act(() => body?.enqueue(new TextEncoder().encode(piece)));
+      await onRealTurns(() => pulls >= index + 2, "Unfurl waiting for the next GitHub body byte");
+    }
+    act(() => body?.close());
+    await onRealTurns(
+      () => within(container).queryByText("Complete body") !== null,
+      "Unfurl rendering the completed GitHub stream"
+    );
+    const card = within(container).getByRole("link", {
+      name: "Streamed issue Complete body",
+    });
+    expect(card).toHaveAttribute("href", href);
+    expect(within(card).getByText("Complete body").tagName).toBe("STRONG");
+    const completedSignal = signal;
+    expect(completedSignal?.aborted).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // GITHUB polls while visible; this clock advance concerns only the completed request.
+    setPageHidden(true);
+    expect(document.visibilityState).toBe("hidden");
+    act(() => jest.advanceTimersByTime(10 * 60_000));
+    expect(completedSignal?.aborted).toBe(false);
+    expect(within(card).getByText("Streamed issue")).toBeInTheDocument();
+    expect(within(card).getByText("Complete body")).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    // Each step runs whatever the step before it threw, in this order.
+    try {
+      view?.unmount();
+    } finally {
+      try {
+        client?.clear();
+      } finally {
+        try {
+          body?.error(new Error("the GitHub card was removed"));
+        } finally {
+          try {
+            fetch?.mockRestore();
+          } finally {
+            try {
+              restorePageVisibility();
+            } finally {
+              try {
+                realClock();
+              } finally {
+                jest.useRealTimers();
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+});
 
 /** CORE-1's summary read, with its spec `design`. */
 const coreSummary: IssueReferenceSummary = {
@@ -393,6 +494,66 @@ test("a comment card's title reads each dispatch:// reference in it as its short
     }
   } finally {
     getComment.mockRestore();
+  }
+});
+
+// A part of an ask - its question, an option or its answer - is a whole stored text, which the
+// server reads past the one byte order mark it starts with, so the key right after the mark
+// starts the text and is cited. A block of a comment is cut from inside the comment's body: a
+// piece, where a U+FEFF it starts with is its first character and the key against it cites
+// nothing (`blockTextIsAPiece`). A card draws a block's text under its title only where the
+// title had to cut it, so the text runs past the title's length.
+test("an ask part's card links the key after the byte order mark its text opens with, and a comment block's card of the same text links nothing", async () => {
+  const ask = "22222222-2222-4222-8222-222222222222";
+  const comment = "11111111-1111-4111-8111-111111111111";
+  const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference) => {
+    const [holder, id] = reference.includes("/ask/")
+      ? (["ask", ask] as const)
+      : (["comment", comment] as const);
+    return {
+      edges: [],
+      node: graphNode({
+        block_id: "b1",
+        id: `${holder}/${id}#b1`,
+        issue_key: "CORE-1",
+        kind: "block",
+        parent: { id, kind: holder, ref: `dispatch://CORE-1/${holder}/${id}` },
+        project: "CORE",
+        ref: reference,
+        text: "\ufeffCORE-1 needs review before the release goes out to every region on Friday.",
+      }),
+    };
+  });
+  // The cache says CORE-1 exists, so a bare `CORE-1` a card's text cites links. The row names
+  // what a text links, never what a title says, so the summary's own read stays out and reaches
+  // no network when the cached answer goes stale.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issue-summary", "CORE-1"], coreSummary);
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <Unfurl body={`dispatch://CORE-1/ask/${ask}#b-b1`} />
+      <Unfurl body={`dispatch://CORE-1/comment/${comment}#b-b1`} />
+    </QueryClientProvider>
+  );
+  try {
+    const [part, block] = within(view.container).getAllByRole("link");
+    if (part === undefined || block === undefined) throw new Error("the two cards were not drawn");
+    await waitFor(() =>
+      expect(
+        [...part.querySelectorAll("[data-dispatch-ref]")].map((reference) =>
+          reference.getAttribute("data-dispatch-ref")
+        )
+      ).toEqual(["dispatch://CORE-1"])
+    );
+    await waitFor(() => expect(block.textContent).toContain("to every region on Friday."));
+    expect(block.querySelector("[data-dispatch-ref]")).toBeNull();
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+    getReferences.mockRestore();
   }
 });
 
@@ -747,17 +908,20 @@ test("a card for a target with no title shows the reference as written and parse
   await warmMarkdownRenderer();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const parses = countEngineParses();
-  const view = renderUnfurl("dispatch://role/surveyor");
   try {
-    const card = await within(view.container).findByRole("link", {
-      name: "dispatch://role/surveyor",
-    });
-    expect(card).toHaveAttribute("href", "/agents?role=surveyor");
-    expect(parses.count()).toBe(0);
+    const view = renderUnfurl("dispatch://role/surveyor");
+    try {
+      const card = await within(view.container).findByRole("link", {
+        name: "dispatch://role/surveyor",
+      });
+      expect(card).toHaveAttribute("href", "/agents?role=surveyor");
+      expect(parses.count()).toBe(0);
+    } finally {
+      view.unmount();
+    }
   } finally {
-    parses.restore();
-    view.unmount();
     listAgents.mockRestore();
+    parses.restore();
   }
 });
 

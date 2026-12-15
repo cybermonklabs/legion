@@ -15,7 +15,7 @@ import (
 
 // readersFirstVersion is the block schema version of the build that first reads decision, reading
 // and ask's shaped and creates none of them: each is read from version 12 and created from version
-// 15 (pmdoc/schema/blocks.json), and this build, at version 15, creates them.
+// 15 (pmdoc/schema/blocks.json), and this build, at a later version, creates them.
 const readersFirstVersion = 12
 
 // useReadersFirstSchema makes this build's manifest, at readersFirstVersion, the one the process
@@ -205,7 +205,7 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 	if err := database.Pool.QueryRow(t.Context(), `select node_id from document_blocks where artifact_id = $1 and block_id = 'another'`, id).Scan(&address); err != nil {
 		t.Fatalf("read the second decision's block address: %v", err)
 	}
-	node, found, err := graphstore.ReadNode(t.Context(), database.Pool, "block", address)
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](t.Context(), database.Pool, "block", address)
 	if err != nil || !found || node.Supertag != "decision" {
 		t.Fatalf("the second decision's node = %+v (found %t, %v), want a decision node", node, found, err)
 	}

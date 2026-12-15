@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -629,7 +628,7 @@ func TestEachBeginRefusalIsKeyedToItsCaller(t *testing.T) {
 	loggedSites.Clear()
 	ctx, release := HoldsConnection(context.Background())
 	defer release()
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	if _, err := beginFromOneSite(ctx, database.Pool); !errors.Is(err, ErrNestedAcquire) {

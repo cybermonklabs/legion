@@ -1,13 +1,12 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -19,8 +18,8 @@ import (
 // a job's bazel-results-* artifact, whose each directory is one invocation's (invocationDirs). It
 // reads each invocation directory through the one reader of an invocation directory
 // (bep.ReadInvocation), which refuses a compact log cut short and a pair of two invocations, and
-// judges each executed test spawn by the one failure rule (analyze), the
-// upload's and the daily comparison's. A test target failed where a test spawn of it failed by that
+// judges each executed test spawn by the invocation's failure rule (analyze).
+// A test target failed where a test spawn of it failed by that
 // rule, a Playwright row that failed and passed on its retry included; it was served when its
 // TestResult has cachedRemotely, as a drill reads a served target; it is local when Bazel's
 // persistent action cache served it (cachedLocally), which a CI job's caches, empty at its start,
@@ -153,23 +152,39 @@ func ranInvocations(dirs []string) ([]string, error) {
 	return invocations, nil
 }
 
+// invocationDirs answers the directory itself where it holds bep.json, and otherwise each
+// directory in it, one for each invocation of the job: a job's results root holds them beside its
+// request record, a file, which no reader of invocations reads.
+func invocationDirs(events string) ([]string, error) {
+	if _, err := os.Stat(filepath.Join(events, "bep.json")); err == nil {
+		return []string{events}, nil
+	}
+	entries, err := os.ReadDir(events)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir() {
+			dirs = append(dirs, filepath.Join(events, e.Name()))
+		}
+	}
+	if len(dirs) == 0 {
+		return nil, fmt.Errorf("%s holds no bep.json and no directory of an invocation", events)
+	}
+	return dirs, nil
+}
+
 // compareRan prints the difference between the targets that were not served and the list, and
 // fails on one.
 func compareRan(out io.Writer, status map[string]string, list string) error {
-	f, err := os.Open(list)
+	labels, err := readNativeRequested(list)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	listed := map[string]bool{}
-	s := bufio.NewScanner(f)
-	for s.Scan() {
-		if line := strings.TrimSpace(s.Text()); line != "" && !strings.HasPrefix(line, "#") {
-			listed[line] = true
-		}
-	}
-	if err := s.Err(); err != nil {
-		return err
+	listed := make(map[string]bool, len(labels))
+	for _, label := range labels {
+		listed[label] = true
 	}
 	var missing, unexpected []string
 	for label := range listed {

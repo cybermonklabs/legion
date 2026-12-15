@@ -9,8 +9,8 @@ import {
   latestVersion,
   patchIssue,
 } from "./api";
-import { documentEditor } from "./editor";
-import { type Browser, expect, type Page } from "./test";
+import { documentEditor, placeCaret } from "./editor";
+import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 
 const project = "CORE";
@@ -38,16 +38,27 @@ async function seedSpec(markdown: string): Promise<SeededDocument & { owner: { i
   };
 }
 
+/** A document named `name` of the issue `issueKey`, opened on its own page or on the issue's
+ *  `tab`. */
+export async function seedIssueArtifact(
+  issueKey: string,
+  name: string,
+  markdown: string,
+  tab?: string
+): Promise<SeededDocument> {
+  const { artifact } = await createIssueArtifact(issueKey, { content: markdown, name });
+  return {
+    id: artifact.id,
+    slug: artifact.slug,
+    path: `/issues/${issueKey}/${tab ?? `artifacts/${artifact.slug}`}`,
+    owner: { issue: issueKey },
+  };
+}
+
 function issueDocument(name: string, tab?: string) {
   return async (markdown: string): Promise<SeededDocument> => {
     const issue = await seedIssue();
-    const { artifact } = await createIssueArtifact(issue.key, { content: markdown, name });
-    return {
-      id: artifact.id,
-      slug: artifact.slug,
-      path: `/issues/${issue.key}/${tab ?? `artifacts/${artifact.slug}`}`,
-      owner: { issue: issue.key },
-    };
+    return seedIssueArtifact(issue.key, name, markdown, tab);
   };
 }
 
@@ -81,6 +92,20 @@ export const withinFive = { timeout: 5_000 };
 
 export function insertButton(page: Page) {
   return page.getByRole("button", { name: "Insert", exact: true });
+}
+
+export function insertMenu(page: Page) {
+  return page.getByRole("menu", { name: "Insert", exact: true });
+}
+
+export function item(menu: Locator, name: string) {
+  return menu.getByRole("menuitem", { exact: true, name });
+}
+
+/** Puts the caret after `text` and presses Enter, which leaves the caret on a new empty line. */
+export async function emptyLineAfter(page: Page, text: string) {
+  await placeCaret(page, "after", text);
+  await page.keyboard.press("Enter");
 }
 
 export async function openDocument(page: Page, document: SeededDocument, text?: string) {

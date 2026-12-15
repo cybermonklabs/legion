@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
@@ -241,7 +242,7 @@ if [[ $git_dir && -d $git_dir/objects ]]; then
     done >> "$record/object-types"
 fi
 ` + afterFetch + "\nexit \"$status\"\n"
-	if err := os.WriteFile(filepath.Join(h.bin, "git"), []byte(script), 0o700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(h.bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -256,7 +257,7 @@ func (h *forkHarness) stubCurl(t *testing.T, answer []byte, hook string) {
 	}
 	script := "#!/usr/bin/env bash\n" + recordForkCall(filepath.Join(h.root, "curl-calls")) +
 		"cat > \"$record/stdin\"\n" + hook + "\nexec cat " + shQuote(body) + "\n"
-	if err := os.WriteFile(filepath.Join(h.bin, "curl"), []byte(script), 0o700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(h.bin, "curl"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 }

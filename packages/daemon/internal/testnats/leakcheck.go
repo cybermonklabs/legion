@@ -1,27 +1,21 @@
 // The leak check: the fixture reads a pooled server's client connections when a test takes the
 // server and again when that test ends, so a connection that was not there at the start and is
-// still there at the end fails the test that left it. Before this check the drain found such a
-// connection at the start of the next test to take the server, failed that test after a
-// thirty-second wait, and named nobody (dispatch://INFRA-1964).
+// still there at the end fails the test that left it.
 //
-// It is a file of its own because what it holds — the arming, the settle and the report — holds
-// whatever answers which clients a server holds, and only clientConnections has to be re-pointed
-// for another kind of server.
-//
-// The check holds each pooled server, and each server a test starts for itself
-// (StartNkeyAuthorized, StartNkeyAuthorizedUsers) as well (armServerLeakCheck): such a server is
-// removed when that test ends, but a client left on it outlives the test all the same. One that
-// connects with ReconnectForever, as the daemon's workflow does, keeps dialing the server's address
-// once it is gone, and a later server given its port would answer it. Where the Docker daemon is
-// this machine, every server here listens on a loopback address of its own (start, in
-// container.go), so that stray reaches none of them; where it is another machine
-// (dockerDaemon.local), the servers share that machine's interfaces, and the check is what makes
-// the client's own test fail for leaving it, either way. A
-// pooled server's check depends as well on the pool's rule of one test on a server at a time and
-// on this fixture's rule of one test binary at a time on an external server, which the package
-// comment and the root README.md ("Development") both state: every connection the server holds
-// is the holding test's binary's, so one that appeared while a test held the server is that
-// test's own.
+// The check holds each pooled server, and each server a test starts for itself (either kind of
+// StartNkeyAuthorized or StartNkeyAuthorizedUsers) as well (armServerLeakCheck): such a server is
+// removed or shut down when that test ends, but a client left on it outlives the test all the
+// same. One that connects with ReconnectForever, as the daemon's workflow does, keeps dialing the
+// server's address once it is gone, and a later server given its port would answer it. An
+// in-process server listens on a loopback address of its own (testnatsinprocess), and so does a
+// container where the Docker daemon is this machine (start, in container.go), so that stray
+// reaches none of them; where the Docker daemon is another machine (dockerDaemon.local), its
+// containers share that machine's interfaces, and the check is what makes the client's own test
+// fail for leaving it, either way. A pooled server's check depends as well on the pool's rule of
+// one test on a server at a time and on this fixture's rule of one test binary at a time on an
+// external server, which the package comment and the root README.md ("Development") both state:
+// every connection the server holds is the holding test's binary's, so one that appeared while a
+// test held the server is that test's own.
 
 package testnats
 
@@ -37,9 +31,10 @@ import (
 )
 
 // leakPoll is how often the check asks the server for the ending test's connections while it waits
-// for them to be gone: each question is an HTTP request to the monitoring endpoint, too costly to
-// ask at testwait's pace. A server drops a client's socket on a clock of its own rather than when
-// that client's Close returns, and two of this fixture's callers kill a child process in a cleanup
+// for them to be gone: each question lists the server's clients through Connz or an HTTP request
+// to the monitoring endpoint, too costly to ask at testwait's pace. A server drops a client's socket
+// on a clock of its own rather than when that client's Close returns, and two of this fixture's
+// callers kill a child process in a cleanup
 // — the scratch Dispatch binary (internal/daemon/outbox_scratch_dispatch_test.go) and the Envoy
 // listener (internal/daemon/idle_rig_listener_test.go) — so the server sees those sockets close
 // after the cleanup that killed the process has run, and on a loaded machine that can be seconds
@@ -47,13 +42,6 @@ import (
 // (settled). A test that left nothing reads once and returns. A test's own server
 // (armServerLeakCheck) is waited on the same way.
 const leakPoll = 50 * time.Millisecond
-
-// leakGiveUp is the context each wait of the check ends with, taken as that wait begins:
-// testwait.Context's, whose deadline is the test binary's less testwait's 30 s margin, and which
-// has none under -timeout 0. Only this package's rows of the check replace it, for a wait that a
-// connection they leave open on purpose would otherwise hold until that deadline
-// (leakWaitsEndAtOnce, in nats_test.go).
-var leakGiveUp = testwait.Context
 
 // leakMu guards each server's record (server.fixtureConns, leftOpen and leftOpenBy), which the test
 // holding the server writes and the next test to take it reads.
@@ -122,7 +110,7 @@ func leakCheck(t testing.TB, s *server, armed map[uint64]bool) {
 	// Recorded here, before the close below narrows it, because the read after that close can
 	// fail: a record cleared by such a failure costs the next test the drain's whole
 	// thirty-second bound and a failure that names nobody, which is the fault this check exists
-	// to end (dispatch://INFRA-1964). The record holds the fixture's own clients as well as the
+	// to end. The record holds the fixture's own clients as well as the
 	// others until the read below narrows it, and that is what leftByTheLastTest is written
 	// for: it asks only that every connection the next test finds is one of the recorded ids,
 	// and the fixture's own are closed by then, so the next test does not find them.
@@ -201,14 +189,14 @@ func leftByTheLastTest(s *server, found []Connection) (string, bool) {
 
 // settled waits for the server read reads to hold no connection that was absent when the check
 // was armed, asking at leakPoll, and answers what is left with the last read's error. Its one
-// bound is the context leakGiveUp gives t: it ends when that read holds none, or 30 s before the
+// bound is testwait.Context's: it ends when that read holds none, or 30 s before the
 // test binary's deadline, asking once more then, whichever comes first, and under -timeout 0 it
 // ends only when the read holds none. That has the cost testwait's package comment names for a
 // wait with no cap: a test that truly leaves a connection open holds its test binary until 30 s
 // before the deadline and then fails at its leak check, a failure that names the connection, and
 // every later wait in that binary begins with that moment passed.
 func settled(t testing.TB, read func() ([]Connection, error), armed map[uint64]bool) ([]Connection, error) {
-	end := leakGiveUp(t)
+	end := testwait.Context(t)
 	for {
 		left, err := opened(read, armed)
 		if (err == nil && len(left) == 0) || end.Err() != nil {
@@ -236,18 +224,15 @@ func opened(read func() ([]Connection, error), armed map[uint64]bool) ([]Connect
 	return left, nil
 }
 
-// armServerLeakCheck records which connections a server t started for itself holds now, the
-// server whose monitoring endpoint's base URL is monitor, and registers the check that reads them
-// again when t ends: a connection absent now and still open when the check stops waiting for it
-// (settled) fails t, naming each by id and name. StartNkeyAuthorizedUsers calls it once the
-// server answers and after registering the container's removal, so the check runs before the
-// container is removed and after every cleanup t registered later, its clients' closes among them.
-// The server admits only the test's own nkey users, so the fixture holds no client of it to see,
-// as the shared check sees its reset's; TestAClientLeftOnATestsOwnServerFailsTheCheck is the
-// check's positive control.
-func armServerLeakCheck(t testing.TB, monitor string) {
+// armServerLeakCheck records which connections a server t started for itself holds now, as read
+// lists them, and registers the check that reads them again when t ends: a connection absent now
+// and still open when the check stops waiting for it (settled) fails t, naming each by id and name.
+// Either kind of StartNkeyAuthorizedUsers calls it once the server answers and after the start
+// registered its removal or shutdown, so the check runs before that and after every cleanup t
+// registered later, its clients' closes among them. The server admits only the test's own nkey
+// users, so the fixture holds no client of it to see, as the shared check sees its reset's.
+func armServerLeakCheck(t testing.TB, read func() ([]Connection, error)) {
 	t.Helper()
-	read := func() ([]Connection, error) { return connectionsAt(monitor) }
 	open, err := read()
 	if err != nil {
 		t.Fatalf("read the connections of %s's own NATS server to arm the leak check: %v", t.Name(), err)

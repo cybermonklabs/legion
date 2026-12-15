@@ -427,8 +427,8 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 
 // The copy of a role's prompt file is a blank line, the words ReadRolePrompt answered and a
 // newline, at `role-prompts/<name>.md` under the state directory, and each write replaces it whole:
-// a launch joins it byte for byte to the end of mechanics/headless.md, so the blank line puts the
-// role's words in a paragraph of their own.
+// a launch joins it after the pod guidance, so the blank line puts the role's words in a
+// paragraph of their own.
 func TestWriteRolePromptWritesTheWordsAsAParagraphOfTheirOwn(t *testing.T) {
 	stateDir := t.TempDir()
 	copied := RolePromptCopy(stateDir, "checker")
@@ -447,12 +447,13 @@ func TestWriteRolePromptWritesTheWordsAsAParagraphOfTheirOwn(t *testing.T) {
 
 // A write under the state directory that fails at a path of a path's shape names the os error's
 // cause alone (osCause), never the os error's own text: that names the temporary file
-// writeAtomically renames onto the copy, `.<base>.<N>`, whose N, up to 10 random digits, holds a
-// token's run (tokenShaped) wherever it has 8 or more. An instructions copy is named by its path
-// (writeFailure), and a role's prompt copy by its role (WriteRolePrompt), whose refusal a launch
-// logs once while it stands (internal/daemon's instructionsCopy.refused). Each row writes at a path
-// relative to a test's own directory (instructionsDir), a path of a path's shape, onto a copy a
-// directory holding a file stands in, so the rename fails.
+// writeAtomically renames onto the copy, `.<base>.<random text>`, whose 26 characters of
+// crypto/rand text (paneuser's temporaryName) hold a token's run (tokenShaped). An instructions
+// copy is named by its path (writeFailure), and a role's prompt copy by its role
+// (WriteRolePrompt), whose refusal a launch logs once while it stands (internal/daemon's
+// instructionsCopy.refused). Each row writes at a path relative to a test's own directory
+// (instructionsDir), a path of a path's shape, onto a copy a directory holding a file stands in,
+// so the rename fails.
 func TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile(t *testing.T) {
 	instructionsDir(t)
 	long := Variant{Name: "long"}

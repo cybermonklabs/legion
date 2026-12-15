@@ -113,7 +113,7 @@ import {
   readingView,
   readingViewOf,
 } from "./inbox-pane";
-import { seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { holdReadMarks, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import {
   bandHeadings,
   bandLabel,
@@ -131,6 +131,7 @@ import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
+import { searchable } from "./search";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
@@ -168,6 +169,7 @@ import {
   WHEEL_STILL_FRAMES,
 } from "./table-controls-real";
 import { expect, type Page, test } from "./test";
+import { watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
 // SLOW(>=2s): two pages at each of this project's widths over two seeded fixtures, each read with
@@ -762,9 +764,10 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
       const plural = {
         agent: "Agent messages",
         approval: "Approvals",
+        comment: "Comments",
         decision: "Decisions",
+        message: "Messages",
         question: "Questions",
-        reply: "Replies",
       }[value];
       return `${plural} (${rows.filter((row) => row.type === value).length})`;
     })
@@ -1089,7 +1092,7 @@ const INBOX_FIELD_OPTIONS = {
   assignee: ["unassigned", "alice", "bob", "carol"],
   priority: ["P0", "P1", "P2", "P3", "none"],
   project: ["CORE", "MIRROR", "none"],
-  type: ["question", "decision", "approval", "reply", "agent"],
+  type: ["question", "decision", "approval", "comment", "message", "agent"],
   urgency: ["blocking", "high", "med", "low", "none"],
 } as const;
 
@@ -1347,7 +1350,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   ).toBeChecked();
   await escapeToRow(decision);
   await walkRowRange(page, rowOf, order, control(page, CONTROL.selectionBar));
-  const thread = rowOf(seeded((row) => row.type === "reply").id);
+  const thread = rowOf(seeded((row) => row.type === "comment").id);
   await thread.focus();
   await page.keyboard.press("e");
   await expect(thread, "the e key").toHaveCount(0);
@@ -2455,17 +2458,27 @@ async function seedKeptSearch(): Promise<{ documentSlug: string; rollout: string
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Ops" }, { login: "bob" });
   const rollout = await createIssue({ project: "CORE", title: "Harbour rollout" });
-  await createComment(rollout.key, { body: "The harbour tide decides the day." });
+  const tide = await createComment(rollout.key, { body: "The harbour tide decides the day." });
   const lights = await createIssue({ project: "CORE", title: "Harbour lights" });
   await patchIssue(lights.key, { status: "in_progress" });
-  await createIssue({ project: "CORE", title: "Harbour pilot" }, { login: "bob" });
-  await createIssue({ project: "OPS", title: "Harbour crane" }, { login: "bob" });
+  const pilot = await createIssue({ project: "CORE", title: "Harbour pilot" }, { login: "bob" });
+  const crane = await createIssue({ project: "OPS", title: "Harbour crane" }, { login: "bob" });
   const document = await createProjectDocument("CORE", {
     content: "# Harbour notes\n\nThe sextant sights the horizon.\n",
     name: "Harbour notes",
   });
+  const beacons: string[] = [];
   for (let index = 1; index <= 22; index++) {
-    await createIssue({ project: "CORE", title: `Beacon ${index}` });
+    beacons.push((await createIssue({ project: "CORE", title: `Beacon ${index}` })).key);
+  }
+  // The row finds each of these by its words, so each is searchable before the row types them.
+  for (const key of [rollout.key, lights.key, pilot.key, crane.key]) {
+    await searchable("harbour", "issue", key);
+  }
+  await searchable("harbour", "comment", tide.id);
+  await searchable("harbour", "document", document.artifact.id);
+  for (const key of beacons) {
+    await searchable("beacon", "issue", key);
   }
   return { documentSlug: document.artifact.slug, rollout: rollout.key };
 }
@@ -2784,6 +2797,13 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   };
   const alices = idsOf((row) => row.assignee === "alice");
 
+  // The drawer draws each thread whole, and the page marks one read once its newest reply has
+  // stood on screen for a second (`useMarkThreadRead`). A run slow enough to leave the threads
+  // there that long had read every one of them before Mark all read below, which is offered only
+  // while a thread is unread. The marks are held, so a slow run reaches Mark all read with the
+  // threads a fast one has; the marks are `inbox-read-state.e2e.ts`'s subject.
+  await holdReadMarks(page);
+
   // `i`, over the project List, and the dialog's own Escape.
   await openIssuesTab(page, "CORE", "List");
   await expect(page.locator("[data-issue-row]").first()).toBeVisible();
@@ -2992,8 +3012,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
 
   // The selection bar: two marks, Select all, Clear selection.
   const clock = seeded((row) => row.type === "question" && row.priority === "P3");
-  const comment = seeded((row) => row.type === "reply" && row.priority === "P3");
-  const message = seeded((row) => row.type === "reply" && row.project === "MIRROR");
+  const comment = seeded((row) => row.type === "comment" && row.priority === "P3");
+  const message = seeded((row) => row.type === "message" && row.project === "MIRROR");
   await rowOf(clock.id).getByRole("checkbox").first().check();
   await rowOf(comment.id).getByRole("checkbox").first().check();
   await expect(bar, "two marks").toContainText("2 selected");
@@ -3069,6 +3089,13 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   );
   const size = page.viewportSize();
   await page.setViewportSize({ height: 900, width: 720 });
+  // The bar reads its own width with a ResizeObserver, so it lays itself out again a frame or
+  // more after the window changes, and until then its line holds what the old width put there.
+  // At 640 px or wider View stands in the line.
+  await expect(
+    control(controlRow(peek), CONTROL.displayMenu),
+    "View in the bar's line"
+  ).toBeVisible();
   await search.fill("rule");
   const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
@@ -3092,6 +3119,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
   expect(page.url(), "the drawer wrote its choices into the page's address").toBe(address);
   if (size !== null) await page.setViewportSize(size);
+  // Narrower than 640 px again, so View is back in More once the bar has laid itself out.
+  await expect(control(controlRow(peek), CONTROL.displayMenu), "View in More").toHaveCount(0);
   const kept = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
     ["Sort by", "priority"],
@@ -5140,7 +5169,7 @@ declare global {
 // on the wall clock, as the row that Save delivery settings keeps the keyboard focus through a
 // save whose re-read the browser cannot send does. The page's own clock fakes
 // `requestAnimationFrame`, on which the bar's frame and an armed press's wait of a frame and a
-// task both rest (`afterComponents`, components/focus-place.ts), and on it WebKit's landing does
+// task both rest (`afterComponents`, components/after-components.ts), and on it WebKit's landing does
 // not show: in builds Job infra-3135-dred-k5lxv at 3fce6150 this row on the page's clock passed
 // 3 of 3 in WebKit, and failed in Chromium and Firefox at 1440 on the frame alone. The row counts
 // the page's animation frames from the press on, as the measurements above did. Without that
@@ -5512,14 +5541,15 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
 // "not read yet" (B2 of dispatch://INFRA-3135/artifact/t23-class-search-md, moved into this pull
 // request). Measured in builds Job infra-3135-b2-h-lrxq6 (head 683f1fdf), in Chromium, Firefox and
 // WebKit at 1440x900: with the reader's thread read (/api/v1/me/replies?state=inbox) held or
-// answered 500, the Filter panel's Type list reads "Reply, 0 rows" and "Agent message, 0 rows"
-// while two reply threads wait, because the counts are taken over the rows read so far
-// (Inbox.tsx:2051-2052, `counts.get(value) ?? 0`). With the read answered it reads "Reply, 2 rows",
-// which this row reads too, so it can tell a count from a placeholder. The questions' count comes
-// from the Inbox's own read, which answered, so it stands throughout.
+// answered 500, the Filter panel's Type list read "Reply, 0 rows" and "Agent message, 0 rows"
+// while two reply threads waited, because the counts were taken over the rows read so far. A
+// thread row takes the type of the item its thread starts from, so every Type value counts
+// threads - an answered question's thread is a Question - and while the thread read is out or
+// refused no value carries a count, the questions' included. With the read answered the list
+// reads "Comment, 2 rows", which this row reads too, so it can tell a count from a placeholder.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the Inbox's Type list draws no count for the thread kinds while the thread read is out or refused @firefox @webkit", async ({
+test("the Inbox's Type list draws no count for any type while the thread read is out or refused @firefox @webkit", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -5538,14 +5568,17 @@ test("the Inbox's Type list draws no count for the thread kinds while the thread
   }
   const main = page.getByTestId("main-content");
   const rows = main.locator("[data-inbox-row]");
-  /** Each option of the Type list, by its accessible name, read once the list holds all five. */
+  /** Each option of the Type list, by its accessible name, read once the list holds all six. */
   const typeOptions = async (): Promise<string[]> => {
     await openFilterPanel(page, main);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" }).getByRole("option");
-    await expect(options).toHaveCount(5);
+    await expect(options).toHaveCount(6);
+    // An option with a count is named by its label; one with none by its own text.
     const names = await options.evaluateAll((elements) =>
-      elements.map((element) => element.getAttribute("aria-label") ?? "")
+      elements.map(
+        (element) => element.getAttribute("aria-label") ?? element.textContent?.trim() ?? ""
+      )
     );
     await page.keyboard.press("Escape");
     await closeControlPanel(main);
@@ -5572,16 +5605,18 @@ test("the Inbox's Type list draws no count for the thread kinds while the thread
       const names = await typeOptions();
       wrong.push(
         ...names
-          .filter((name) => /^(Reply|Agent message), \d+ rows?$/u.test(name))
+          .filter((name) => /, \d+ rows?$/u.test(name))
           .map((name) => `thread read ${how}: the Type list offers "${name}"`)
       );
-      expect(names, `thread read ${how}: the questions' count`).toContain("Question, 2 rows");
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
-    // The control: the same Inbox with its thread read answered counts both reply threads.
+    // The control: the same Inbox with its thread read answered counts both comment threads and
+    // both questions.
     await page.goto("/");
     await expect(rows).toHaveCount(4);
-    expect(await typeOptions()).toContain("Reply, 2 rows");
+    expect(await typeOptions()).toEqual(
+      expect.arrayContaining(["Question, 2 rows", "Comment, 2 rows"])
+    );
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
@@ -5696,10 +5731,12 @@ test("a Move with only closed issues marked keeps no press live: a live update t
       throw new Error("the seed holds four projects");
 
     // The control: a Move every write of which is refused. The action is answered and lets its
-    // controls go, and Move stays held with no epic staged.
+    // controls go, and Move stays held with no epic staged. Routed before the List loads: a route
+    // first added to a page already loaded can miss the writes Enter sends straight after it
+    // (docs/testing/a-dispatch-browser-row.md).
+    await page.route(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
     await openIssuesTab(page, refused.key, "List");
     await markAndPick(refused);
-    await page.route(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
     await page.keyboard.press("Enter");
     await expect(page.getByText(/Retry each failed change/).first()).toBeVisible();
     await expect(
@@ -6016,20 +6053,9 @@ test("the Delivery page's session-groups editor draws no count from the previous
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): the project List opened with the agent list held, and its Claimed by filter read before and after the list answers.
-// INFRA-3135, round 26 (the tester's), by the architect's ruling of 2026-11-24 08:07Z and the
-// round-23 rule (an instance in main's code, in a file this pull request changes, is fixed here).
-// Measured in builds Jobs infra-3135-c-h-n62l7 (head 8e7e463a) and infra-3135-c-m-672j8 (main
-// 0dbe5048), and infra-3135-c-b-qzzxg (34dc6a07), in Chromium, Firefox and WebKit at 1440x900: with
-// the agent list (`GET /api/v1/agents`) held, the Claimed by filter offers "Nobody or lapsed, 1
-// issue" over an unclaimed issue and one claimed by a session that is no longer running; once the
-// list answers it offers "Nobody or lapsed, 2 issues". Which claims have lapsed is the agent
-// list's answer (IssuesTable.tsx:196-199); until it answers every claim is judged held
-// (issues-table-data.ts:150, `claimIsTakeable` over a registry whose states are `unknown`), and the
-// table hands its header filters the counts with no gate (`filterCounts={openFacets}`, no
-// `filterCounted`, IssuesTable.tsx:596).
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
+// SLOW(>=2s): the project List opened with the registry's read held, and its Claimed by filter read before and after that read answers.
+// Before the registry answers, unknown sessions' claims still count as held. A premature
+// Nobody-or-lapsed count would omit the issue whose claimant has ended.
 test("the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers @firefox @webkit", async ({
   page,
 }) => {
@@ -6046,11 +6072,10 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
     token,
   });
   await setLiveSessions([]);
-  // The agent list is held until the row lets it through.
   let holding = true;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents",
+    (url) => url.pathname === "/api/v1/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -6076,12 +6101,10 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
   await expect(page.locator(`[data-issue-row="${gone.key}"]`)).toBeVisible();
   const wrong = (await claimOptions())
     .filter((name) => /^Nobody or lapsed, \d+ issues?$/u.test(name))
-    .map((name) => `agent list out: Claimed by offers "${name}"`);
-  // The agent list was asked for and is held: what the filter offered is the unanswered state.
+    .map((name) => `the registry's read out: Claimed by offers "${name}"`);
   await expect.poll(() => held.length).toBeGreaterThan(0);
   holding = false;
   for (const route of held.splice(0)) await route.continue();
-  // The control: once the list answers, the lapsed claim counts beside the unclaimed issue.
   await expect.poll(claimOptions).toContain("Nobody or lapsed, 2 issues");
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
@@ -6715,6 +6738,21 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
   }
 });
 
+const RUNNING_HOLDER = { session_id: "e2e-claim-running", title: "Running holder" };
+
+async function claimByRunningSession(issueKey: string): Promise<void> {
+  await setLiveSessions([RUNNING_HOLDER]);
+  await claimIssue(issueKey, {
+    actor: {
+      id: RUNNING_HOLDER.session_id,
+      kind: "session",
+      origin: { session_title: RUNNING_HOLDER.title },
+    },
+    as: "agent",
+    token: await mintAgentToken("claim-running", "alice"),
+  });
+}
+
 // INFRA-3135, round 27 (the tester's), by the architect's ruling of 2026-11-25 13:01Z: "a count is
 // drawn once every read it counts has answered; a read that a count does not count never hides it
 // (the architect, 2026-11-25 13:01Z)". Measured in builds Jobs infra-3135-c-h-kwghj and
@@ -6754,25 +6792,17 @@ test("with the agent list refused, the project List's header filters draw each c
     await patchIssue(more.key, { assignee: "alice", labels: ["alpha"], priority: 1 });
     return { alice: alice.key, bob: bob.key, more: more.key };
   };
-  // CORE: no issue is claimed. HELD: one issue is claimed by a session that runs, so the answered
-  // agent list keeps that claim held, and Nobody or lapsed lists the same two issues it lists
-  // while the list is refused, where the page counts every claim as held.
+  // Seed a running claimant in HELD: a project with no claim sends no registry read to refuse.
   const core = await seed("CORE", "Core", ["Harbour crane", "Signal tower", "Ferry ramp"]);
   const held = await seed("HELD", "Held", ["Granite quarry", "Orchard fence", "Lantern repair"]);
-  const holder = { session_id: "e2e-claim-running", title: "Running holder" };
-  await setLiveSessions([holder]);
-  const token = await mintAgentToken("claim-running", "alice");
-  await claimIssue(held.more, {
-    actor: { id: holder.session_id, kind: "session", origin: { session_title: holder.title } },
-    as: "agent",
-    token,
-  });
-  // The agent list answers 500 every time it is asked while `refusing`, and goes through after.
+  await claimByRunningSession(held.more);
   let refusing = true;
   let served = 0;
+  let asked = 0;
   await page.route(
-    (url) => url.pathname === "/api/v1/agents",
+    (url) => url.pathname === "/api/v1/agents/states",
     async (route) => {
+      asked += 1;
       if (refusing) {
         await route.fulfill({
           body: '{"error":{"code":"INTERNAL","message":"agent list refused"}}',
@@ -6820,6 +6850,7 @@ test("with the agent list refused, the project List's header filters draw each c
   // the issues no one claims. `claimed` is everything Claimed by offers with the list answered.
   const cases = [
     {
+      claims: false,
       key: "CORE",
       listed: [core.alice, core.bob, core.more],
       hidden: [] as string[],
@@ -6833,6 +6864,7 @@ test("with the agent list refused, the project List's header filters draw each c
       claimed: ["Nobody or lapsed, 3 issues", "Nobody, 3 issues"],
     },
     {
+      claims: true,
       key: "HELD",
       listed: [held.alice, held.bob],
       hidden: [held.more],
@@ -6851,16 +6883,15 @@ test("with the agent list refused, the project List's header filters draw each c
     },
   ];
   const wrong: string[] = [];
-  for (const { key, listed, hidden, filters, claimed } of cases) {
-    const at = `${key}, agent list refused`;
+  for (const { claims, key, listed, hidden, filters, claimed } of cases) {
+    const at = `${key}, the registry's read refused`;
     refusing = true;
+    asked = 0;
     await page.goto(`/projects/${key}/issues?unclaimed=1`);
     for (const row of listed) await expect(page.locator(`[data-issue-row="${row}"]`)).toBeVisible();
     for (const row of hidden)
       await expect(page.locator(`[data-issue-row="${row}"]`)).toHaveCount(0);
-    // The page says the agent list's read failed after its retries, so every read these filters
-    // count has answered or been refused.
-    await expect(page.getByTestId("unclaimed-unchecked")).toBeVisible();
+    if (claims) await expect(page.getByTestId("unclaimed-unchecked")).toBeVisible();
     for (const { count, header, wanted } of filters) {
       await expect
         .poll(async () => missing(await headerFilterOptions(header, count), wanted), {
@@ -6878,33 +6909,43 @@ test("with the agent list refused, the project List's header filters draw each c
         )
       );
     }
-    // Read after Claimed by's own poll above, so the panel has drawn whatever it will draw: every
-    // value but Nobody counts what the refused agent list decides, and draws no count.
+    // Read after Claimed by's poll so the panel has rendered its answer.
     const claimedOffered = await headerFilterOptions("Claimed by", claimed.length);
     wrong.push(
-      ...claimedOffered
-        .filter((name) => optionValue(name) !== "Nobody" && optionValue(name) !== name)
-        .map((name) => `${at}: Claimed by offers "${name}", a count the refused agent list decides`)
+      ...(claims
+        ? claimedOffered
+            .filter((name) => optionValue(name) !== "Nobody" && optionValue(name) !== name)
+            .map((name) => `${at}: Claimed by offers "${name}", a count the refused read decides`)
+        : missing(claimedOffered, claimed).map(
+            (want) =>
+              `${at}: Claimed by offers ${claimedOffered.join(" | ")} where it should hold "${want}"`
+          ))
     );
-    // The control: with the agent list answered, the same page draws every count, the ones the
-    // list decides right.
+    if (!claims) {
+      await expect(page.getByTestId("unclaimed-unchecked")).toHaveCount(0);
+      expect(asked, `${at}: the page read agent states for a project nobody claims`).toBe(0);
+    }
     served = 0;
+    asked = 0;
     refusing = false;
     await page.goto(`/projects/${key}/issues?unclaimed=1`);
     for (const row of listed) await expect(page.locator(`[data-issue-row="${row}"]`)).toBeVisible();
-    await expect.poll(() => served).toBeGreaterThan(0);
+    if (claims) await expect.poll(() => served).toBeGreaterThan(0);
     for (const { count, header, wanted } of filters) {
       await expect
         .poll(async () => missing(await headerFilterOptions(header, count), wanted), {
-          message: `${key}, agent list answered: ${header} draws ${wanted.join(" and ")}`,
+          message: `${key}, the registry's read answered: ${header} draws ${wanted.join(" and ")}`,
         })
         .toEqual([]);
     }
     await expect
       .poll(() => headerFilterOptions("Claimed by", claimed.length), {
-        message: `${key}, agent list answered: Claimed by draws ${claimed.join(" and ")}`,
+        message: `${key}, the registry's read answered: Claimed by draws ${claimed.join(" and ")}`,
       })
       .toEqual(claimed);
+    if (!claims) {
+      expect(asked, `${key}: the page read agent states for a project nobody claims`).toBe(0);
+    }
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
@@ -7351,11 +7392,14 @@ test("with the agent list refused, the project List's header filters keep each c
   await patchIssue(bob.key, { assignee: "bob", priority: 2 });
   const more = await createIssue({ project: "CORE", title: "Ferry ramp" });
   await patchIssue(more.key, { assignee: "alice", labels: ["alpha"], priority: 1 });
-  // The agent list answers 500 while `holding` is false, and is held, unanswered, while it is true.
+  // Seed a running claimant: a project with no claim sends no registry read to refuse.
+  const claimed = await createIssue({ project: "CORE", title: "Lantern repair" });
+  await patchIssue(claimed.key, { assignee: "alice", labels: ["alpha"], priority: 1 });
+  await claimByRunningSession(claimed.key);
   let holding = false;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents",
+    (url) => url.pathname === "/api/v1/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -7415,6 +7459,7 @@ test("with the agent list refused, the project List's header filters keep each c
   await page.goto("/projects/CORE/issues?unclaimed=1");
   for (const key of [alice.key, bob.key, more.key])
     await expect(page.locator(`[data-issue-row="${key}"]`)).toBeVisible();
+  await expect(page.locator(`[data-issue-row="${claimed.key}"]`)).toHaveCount(0);
   // The control: the list's first read has settled on its error, as the page says, and every
   // count the list does not decide is drawn.
   await expect(page.getByTestId("unclaimed-unchecked")).toBeVisible();
@@ -7596,11 +7641,13 @@ test("with the agent list refilling from the start, the project List still says 
   await patchIssue(alice.key, { assignee: "alice" });
   const bob = await createIssue({ project: "CORE", title: "Signal tower" });
   await patchIssue(bob.key, { assignee: "bob" });
+  // Seed a running claimant: a project with no claim sends no registry read to refuse.
+  const claimed = await createIssue({ project: "CORE", title: "Ferry ramp" });
+  await patchIssue(claimed.key, { assignee: "alice" });
+  await claimByRunningSession(claimed.key);
   // The page's clock is the row's: the shell's 15 s poll and the query client's five-minute
   // collection both run on it, so the row moves it rather than waiting the minutes out.
   await page.clock.install();
-  // The agent list answers that it is refilling while `holding` is false, and is held, unanswered,
-  // while it is true.
   let holding = false;
   const held: Route[] = [];
   const refilling = {
@@ -7610,7 +7657,7 @@ test("with the agent list refilling from the start, the project List still says 
     status: 503,
   };
   await page.route(
-    (url) => url.pathname === "/api/v1/agents",
+    (url) => url.pathname === "/api/v1/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -7646,6 +7693,7 @@ test("with the agent list refilling from the start, the project List still says 
   await page.goto("/projects/CORE/issues?unclaimed=1");
   for (const key of [alice.key, bob.key])
     await expect(page.locator(`[data-issue-row="${key}"]`)).toBeVisible();
+  await expect(page.locator(`[data-issue-row="${claimed.key}"]`)).toHaveCount(0);
   await expect(notice).toContainText(AGENT_LIST_REFILLING);
   // The control: in the first minute, with a poll out, the page still says the list is refilling.
   const first = await noticeWhilePollHeld(15_000, "in the first minute");
@@ -7681,7 +7729,7 @@ test("with the agent list refilling from the start, the project List still says 
 // moves after the landing does.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
-// SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read for a second after it lands.
+// SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read until its box stands still after it lands.
 test("after Take out of epic with the rows marked last far above the view lands, the project List's box keeps the frame it had when the focus landed @firefox @webkit", async ({
   page,
 }) => {
@@ -7695,6 +7743,8 @@ test("after Take out of epic with the rows marked last far above the view lands,
   }
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
   const box = page.getByTestId("issues-table-scroll");
+  // The watch of the page's requests, which says when nothing the press starts is out.
+  const traffic = watchApiRequests(page);
   await page.goto(`/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`);
   await expect.poll(() => page.locator("[data-issue-row]").count()).toBeGreaterThanOrEqual(12);
   // The box's top 60 px below the window's top, scrolled to its own top, where it draws the first rows.
@@ -7772,11 +7822,31 @@ test("after Take out of epic with the rows marked last far above the view lands,
   await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
   await page.keyboard.press("Enter");
   await expect(bar).toHaveCount(0, { timeout: 15_000 });
-  // A second after the bar has gone, past the foot's pass and the box's next measure, so the page's
-  // record holds every frame the box could still move in after the landing.
-  await page.waitForTimeout(1000);
-  // One read is the answer: the bar has gone a second ago and nothing the press started is out, so
-  // the record's first and last frames after the landing are final.
+  // Then the record is read until nothing the press started is out, it holds the landing, and its
+  // last frame is the same two frames on: past the foot's pass and the box's next measure, so the
+  // page's record holds every frame the box could still move in after the landing.
+  const lastFrame = () =>
+    page.evaluate(() => {
+      const w = window as unknown as { __afterLanding?: { last: number[] | null } };
+      return JSON.stringify(w.__afterLanding?.last ?? null);
+    });
+  await expect
+    .poll(
+      async () => {
+        if (!traffic.quietFor(0)) return false;
+        const last = await lastFrame();
+        if (last === "null") return false;
+        await nextFrames(page);
+        return traffic.quietFor(0) && (await lastFrame()) === last;
+      },
+      {
+        message:
+          "the focus never stood on a checkbox of the table once the bar had gone, or the box never stood still after it",
+      }
+    )
+    .toBe(true);
+  // One read is the answer: nothing the press started is out and the box has stood still since
+  // the landing, so the record's first and last frames after the landing are final.
   const seen = await page.evaluate(() => {
     const w = window as unknown as {
       __afterLanding?: { first: number[] | null; last: number[] | null; on: boolean };
@@ -7790,7 +7860,7 @@ test("after Take out of epic with the rows marked last far above the view lands,
   const text =
     seen.first === null
       ? "the focus never stood on a checkbox of the table once the bar had gone"
-      : `at the landing the box stood at ${Math.round(topAt)} to ${Math.round(bottomAt)}, a second later at ` +
+      : `at the landing the box stood at ${Math.round(topAt)} to ${Math.round(bottomAt)}, once still at ` +
         `${Math.round(topNow)} to ${Math.round(bottomNow)}, and the landed checkbox moved ${Math.round(markNow - markAt)} px`;
   expect(seen.first, text).not.toBeNull();
   expect(

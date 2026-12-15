@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -54,9 +55,11 @@ type DecisionIssue struct {
 	// Decisions, Readings, Dropped, Removed and Left count the sections of the issue's decisions
 	// document by what became of each: a decision block, a reading under an ask, a section R9's
 	// plain-answer rule deleted, a section deleted because the answered ask it cites is one a
-	// person removed from its spec, and a section the pass leaves where it is until its next pass:
-	// one whose body holds an ask block the document's block index does not hold yet, or whose
-	// decision cites a version of the document that holds the section and none does yet.
+	// person removed from its spec, and a section the pass leaves where it is: until its next
+	// pass, one whose body holds an ask block the document's block index does not hold yet, or
+	// whose decision cites a version of the document that holds the section and none does yet;
+	// and, until that document's restore, one that restates one answered ask whose block a deleted
+	// document of the issue holds (planRestating).
 	Decisions, Readings, Dropped, Removed, Left int
 	// Retired is whether the decisions document was retired (RetireDocument).
 	Retired bool
@@ -135,6 +138,17 @@ type DecisionSupersededApproval struct {
 	Approval model.SupersededApproval
 	Asks     []string
 	Nodes    []string
+}
+
+// CarriesVersionText is the carried version in the restore's report and log, or "null"
+// where the superseded approval is no carry.
+//
+// kept for one release: decisions-step
+func (approval *DecisionSupersededApproval) CarriesVersionText() string {
+	if approval.Approval.CarriesVersion == nil {
+		return "null"
+	}
+	return strconv.Itoa(*approval.Approval.CarriesVersion)
 }
 
 // issueDocument is one document of an issue the phase writes: its id, its ref_key (the store's
@@ -251,9 +265,11 @@ const (
 	// node holds an asserted removed_by): R9 deletes it, because the person removed the decision it
 	// reads, and its heading moves to the ask itself.
 	fateRemovedAsk
-	// fateLeft is a section the pass leaves where it is, and counts, until its next pass: one
+	// fateLeft is a section the pass leaves where it is, and counts: until its next pass, one
 	// whose body holds an ask block the document's block index does not hold yet, or whose
-	// decision cites the version of the document that holds the section and none does yet.
+	// decision cites the version of the document that holds the section and none does yet; and,
+	// until that document's restore, one that restates one answered ask whose block a deleted
+	// document of the issue holds (planRestating).
 	fateLeft
 )
 
@@ -313,11 +329,14 @@ type issueRestore struct {
 	answered map[string]bool
 	// specBlocks is every block id the spec's block index holds.
 	specBlocks map[string]bool
-	// documents is every document of the issue that stands, by id, and askBlocks the block id of
-	// each ask block each one holds, as its block index holds it: where an answered ask a section
-	// restates stands when the restore does not write it (askBlockOf).
+	// documents is every document of the issue that stands, neither deleted nor retired, by id,
+	// and askBlocks the block id of each ask block each one holds, as its block index holds it:
+	// where an answered ask a section restates stands when the restore does not write it
+	// (askBlockOf). deleted is the id of each document of the issue its delete marked and no
+	// retirement retired, whose blocks stand again at its restore (planRestating).
 	documents map[string]issueDocument
 	askBlocks map[string]map[string]bool
+	deleted   map[string]bool
 	restores  []*restoredBlock
 	// declined is each answered ask the pass neither returns nor moves, a person having removed its
 	// block (removalOf, nodeRemoval), and removed every ask of the issue a person removed: one whose
@@ -388,9 +407,11 @@ func (r *issueRestore) presentIn(document string) *presentEdits {
 }
 
 // errBlockIndexOwed is restoreIssueDecisions' answer for an issue a document of which still owes
-// its block index (document_block_versions.version null): the pass writes nothing of the issue and
-// leaves it for a later pass, once the block-index reconciliation has indexed the document
-// (RestoreAndConvert).
+// its block index (document_block_versions.version null), the decisions document the pass takes
+// out of its retirement apart: the pass writes nothing of the issue and leaves it for a later
+// pass, once the block-index reconciliation has indexed the document (RestoreAndConvert). No pass
+// of the block index indexes a retired document, so the pass that takes the decisions document out
+// of its retirement brings that document's block index current itself (readState, writeVersion).
 //
 // kept for one release: decisions-step
 var errBlockIndexOwed = errors.New("docs: a document of the issue owes its block index, so the decisions step leaves the issue for a later pass")
@@ -404,7 +425,10 @@ var errBlockIndexOwed = errors.New("docs: a document of the issue owes its block
 // document's document_blocks rows are not current, the finder leaves a spec that owes its index
 // out, and the pass reads from those rows where each block of every document of the issue stands
 // (readState, askBlockOf), so it would read an answered ask whose block such a document holds, or
-// whose block left the spec, as standing in no document. Before it plans the restore, it holds
+// whose block left the spec, as standing in no document. That read leaves out the decisions
+// document where this pass took it out of its retirement (clearRetirement): no pass of the block
+// index indexes a retired document, so this pass brings its block index current itself before it
+// reads any block row, or fails (readState, writeVersion). Before it plans the restore, it holds
 // each removal of an answered ask that a person's browser made in the decisions document's room
 // and that no settlement has versioned yet (holdDecisionsRoomRemovals): the pass moves no such ask,
 // and reports it declined. It writes nothing that it does not report, and its caller commits or
@@ -465,19 +489,26 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		}
 		r.decisions = &decisions
 	}
+	// The decisions document this pass took out of its retirement owes no answer here: readState
+	// brings its block index current before it reads any block row, or the pass fails.
+	var unretired *string
+	if prior != nil {
+		unretired = &r.decisions.id
+	}
 	var owing string
 	if err := tx.QueryRow(ctx, `
 		select coalesce((select a.ref_key from artifacts a
 		                 join document_block_versions owed on owed.artifact_id = a.id and owed.version is null
 		                 where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+		                   and a.id is distinct from $2::uuid
 		                 order by a.created_at, a.id limit 1), '')
-	`, issue).Scan(&owing); err != nil {
+	`, issue, unretired).Scan(&owing); err != nil {
 		return result, fmt.Errorf("read whether the documents of %s owe their block index: %w", issue, err)
 	}
 	if owing != "" {
 		return result, fmt.Errorf("%w: %s owes its block index", errBlockIndexOwed, owing)
 	}
-	if err := r.readState(ctx, prior != nil && convert); err != nil {
+	if err := r.readState(ctx, prior != nil); err != nil {
 		return result, err
 	}
 	if r.decisions != nil {
@@ -547,9 +578,20 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 	return result, nil
 }
 
-// readState locks and reads the issue's question asks. Where settleDecisions, it settles
-// rollback edits into a version before reading the asks' stored answers and removals,
-// the standing documents, every block of the spec, and every document's ask blocks.
+// readState locks and reads the issue's question asks. Where settleDecisions - the pass took the
+// decisions document out of its retirement, whether or not it converts - it then settles that
+// document's rollback edits into a version and brings the document's block index current
+// (writeVersion), before reading the asks' stored answers and removals, the standing documents,
+// every block of the spec, and every document's ask blocks: no pass of the block index indexes a
+// retired document, so the block rows it reads of that document are otherwise those of whatever
+// version was indexed before. A document it cannot read fails the pass.
+//
+// A document its delete marked is outside the step until its restore, as a retired one is:
+// neither the documents nor the ask blocks read here hold it, so the step writes no reading,
+// no pointer and no version into a document whose restore is to bring it back as it was deleted.
+// The id of each such document is read beside them (deleted), so a section that restates one
+// answered ask whose block one of them holds stays in the decisions document, unconverted, until
+// that restore (planRestating), and the step still owes it meanwhile.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) error {
@@ -615,7 +657,9 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 	}
 	documents, err := r.tx.Query(ctx, `
 		select `+issueDocumentColumns+` from artifacts a
-		where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+		where a.issue_key = $1 and a.kind = 'doc'
+		  and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
+		  and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 		order by a.created_at, a.id
 	`, r.issue)
 	if err != nil {
@@ -634,10 +678,27 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 	if err := documents.Err(); err != nil {
 		return fmt.Errorf("read the documents of %s: %w", r.issue, err)
 	}
+	deleted, err := r.tx.Query(ctx, `
+		select a.id::text from artifacts a join artifact_deletions d on d.artifact_id = a.id
+		where a.issue_key = $1 and a.kind = 'doc' and d.deleted_at is not null and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+	`, r.issue)
+	if err != nil {
+		return fmt.Errorf("read the deleted documents of %s: %w", r.issue, err)
+	}
+	deletedIDs, err := pgx.CollectRows(deleted, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the deleted documents of %s: %w", r.issue, err)
+	}
+	r.deleted = make(map[string]bool, len(deletedIDs))
+	for _, id := range deletedIDs {
+		r.deleted[id] = true
+	}
 	blocks, err := r.tx.Query(ctx, `
 		select b.artifact_id::text, b.block_id, b.type from document_blocks b
 		join artifacts a on a.id = b.artifact_id
-		where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and (b.artifact_id = $2::uuid or b.type = any($3::text[]))
+		where a.issue_key = $1 and a.kind = 'doc'
+		  and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
+		  and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and (b.artifact_id = $2::uuid or b.type = any($3::text[]))
 	`, r.issue, r.spec.id, pmdoc.WaitingTypes())
 	if err != nil {
 		return fmt.Errorf("read the blocks of the documents of %s: %w", r.issue, err)
@@ -736,7 +797,9 @@ func (r *issueRestore) moveRows(ctx context.Context) error {
 // writeVersion snapshots the pass's live write (snapshotVersion, stepCasesFor) or settles
 // rollback edits (SettleVersion). Either way it records the version number, stamps the
 // references, and states the block index's facts under the artifact.version event.
-// It returns NoEvent if no version was written.
+// It returns NoEvent if no version was written. Where it settles and writes no version, because
+// the latest version holds the live document, it brings the document's block index current at that
+// version from the rendering the settlement compared (indexHeldVersion).
 //
 // kept for one release: decisions-step
 func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument, number *int, settles bool) (int64, error) {
@@ -751,6 +814,9 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 		return graphstore.NoEvent, err
 	}
 	if !written.Wrote {
+		if settles {
+			return graphstore.NoEvent, r.indexHeldVersion(ctx, document, written)
+		}
 		return graphstore.NoEvent, nil
 	}
 	*number = written.Version.Number
@@ -769,6 +835,41 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 	}
 	eventSink(ctx)(event)
 	return event.ID, nil
+}
+
+// indexHeldVersion brings document's block index current at its latest version, where the
+// settlement of its rollback edits wrote no version (writeVersion) because that version holds the
+// live document: written is that settlement's answer, and its rendering (VersionResult.held) the
+// live document it compared. It indexes only where the document's document_block_versions row owes
+// that version its index, by the condition the block index's pass re-reads (indexOwedDocument): a
+// null version, or this build's mark (refs.OwedMarkListed); a row already current is left as it
+// is. It indexes that rendering with the block index's own write steps (indexStoredVersion), in
+// the restore's transaction under the issue's owner lock, where each write runs at once
+// (joinAtOnce), so the rows the pass reads next are that version's. Any publication event joins
+// the restore's ledger and is published only after its commit.
+//
+// kept for one release: decisions-step
+func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocument, written VersionResult) error {
+	var owed bool
+	if err := r.tx.QueryRow(ctx, `
+		select exists (select 1 from document_block_versions b
+		               where b.artifact_id = $1 and (`+owedBlockIndexCondition+`))
+	`, document.id, r.service.markingRule).Scan(&owed); err != nil {
+		return fmt.Errorf("read whether %s owes its block index: %w", document.address, err)
+	}
+	if !owed {
+		return nil
+	}
+	held := written.held
+	published, err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
+		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree)
+	if err != nil {
+		return fmt.Errorf("index version %d of %s: %w", written.Version.Number, document.address, err)
+	}
+	if published.ID != 0 {
+		eventSink(ctx)(published)
+	}
+	return nil
 }
 
 // stepCasesFor is what the version of document this pass writes names as the decisions step's

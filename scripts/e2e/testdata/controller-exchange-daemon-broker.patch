@@ -1,0 +1,22 @@
+--- a/packages/daemon/internal/daemon/daemon.go
++++ b/packages/daemon/internal/daemon/daemon.go
+@@ -1289,2 +1289,19 @@
+ func settleCredentials(ctx context.Context, cfg config.Config, dispatchToken, envoyToken, release string, getenv func(string) string, log *slog.Logger) (credentials, error) {
++	if cfg.ControllerOnlyExchange {
++		identity, err := cipherclient.MachineIdentity(func(name string) string {
++			if name == cipherclient.MachineTokenFileVar { return getenv("CONTROLLER_EXCHANGE_CONTROL_TOKEN_FILE") }
++			return getenv(name)
++		})
++		if err != nil { return credentials{}, err }
++		key, err := cipherclient.MachineKey(getenv)
++		if err != nil { return credentials{}, err }
++		client, err := cipherclient.New(cipherclient.Config{
++			BrokerURL: cipheraddr.New(getenv(cipherclient.BrokerURLVar)), Key: key, Subject: identity,
++			Session: "controller-exchange-control", NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: log,
++		})
++		if err != nil { return credentials{}, err }
++		transport := cipherclient.NewTokenTransport(client, http.DefaultTransport)
++		if _, err := daemonDispatchClient(cfg, transport, release, log).Whoami(ctx); err != nil { return credentials{}, err }
++		return credentials{dispatch: transport, listener: listenerCredential{bearer: envoyToken}}, nil
++	}
+ 	brokerClient, held, err := tradeBrokerCredential(ctx, cfg, getenv, log)

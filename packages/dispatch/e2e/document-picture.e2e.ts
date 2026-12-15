@@ -90,6 +90,8 @@ async function moveToParagraph(source: Locator, target: Locator) {
   await source.dragTo(target);
 }
 
+// The row that calls this must listen for the file chooser before its page loads (the GIF row
+// says why): the wait below, made beside the press, can otherwise miss the chooser.
 async function pickFile(page: Page, after: string, file: DocumentFile, touch = false) {
   await placeCaret(page, "after", after);
   await page.keyboard.press("Enter");
@@ -172,6 +174,10 @@ test("adds a picture: drops a JPEG at the pointer and a PDF as a link", async ({
 // SLOW(>=2s): the real file chooser uploads two formats and Dispatch saves both edits.
 test("adds a picture: picks a GIF and a WebP on empty lines", async ({ page }) => {
   const document = await spec.seed("Before GIF.\n\nBefore WebP.\n\nAfter WebP.\n");
+  // Playwright reports a file chooser only while its interception is on, and the listener
+  // `pickFile` makes beside its press races the call that turns it on. This listener, made before
+  // the load, turns the interception on first (`e2e/agent-attach-file.e2e.ts`, its first row).
+  page.on("filechooser", () => {});
   await openSpec(page, document.owner.issue, "Before GIF.");
   const gif = { name: "motion.gif", mimeType: "image/gif", base64: GIF };
   const webp = { name: "still.webp", mimeType: "image/webp", base64: WEBP };
@@ -191,6 +197,8 @@ test("adds a picture: picks a GIF and a WebP on empty lines", async ({ page }) =
 // SLOW(>=2s): touch controls open a real file chooser, then Dispatch stores the upload and edit.
 test("adds a picture: picks a PNG with taps @phone @phone-only", async ({ page }) => {
   const document = await spec.seed("Before.\n\nAfter.\n");
+  // This row listens for the chooser before the load for the reason the row above gives.
+  page.on("filechooser", () => {});
   await openSpec(page, document.owner.issue, "Before.");
   await pickFile(page, "Before.", shot, true);
   const pic = await uploaded(page, document, shot);
@@ -312,11 +320,7 @@ test("office paste: a 2x2 HTML table beside a PNG stores the cells without uploa
   await expect(table).toHaveCount(1);
   await expect(table.locator("tr").nth(0).locator("th, td")).toHaveText(["A1", "B1"]);
   await expect(table.locator("tr").nth(1).locator("th, td")).toHaveText(["A2", "B2"]);
-  await expectSaved(
-    page,
-    document,
-    "Before\n\n| A1 | B1 |\n| :--- | :--- |\n| A2 | B2 |\n\nAfter\n"
-  );
+  await expectSaved(page, document, "Before\n\n| A1 | B1 |\n| --- | --- |\n| A2 | B2 |\n\nAfter\n");
   await expect(documentEditor(page).getByRole("img")).toHaveCount(0);
   expect(uploads.posts()).toBe(0);
   expect((await artifacts(page, document)).map(({ id }) => id).sort()).toEqual(before);

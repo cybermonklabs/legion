@@ -462,6 +462,134 @@ func TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged(t *te
 	tscRequireNoOutput(t, repo)
 }
 
+// Where an error meets two types of one name, tsc tells them apart by naming the module of each by
+// its absolute path, under the root of the side it checks, and without --noErrorTruncation it cuts
+// a type it prints at 320 characters, which count that path. Each file below holds such an error,
+// whose two types are named Values; long.ts's types print longer than that bound. prepareJSEnv
+// puts the base's worktree a directory deeper than the head's repository, so the two roots differ
+// in length. A plain program and a composite one both hold every file, so each side prints each
+// error twice. The change moves the module of short.ts's first type from values.ts to third.ts, and
+// leaves long.ts as it was.
+func TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength(t *testing.T) {
+	requireTools(t, "bun", "git")
+	long := strings.Repeat("long", 80)
+	values := func(property string) string {
+		return fmt.Sprintf("export interface Values<T> {\n  readonly %s: T;\n}\n", property)
+	}
+	mismatch := func(mine, literal string) string {
+		return fmt.Sprintf("import type { Values as Mine } from %q;\nimport type { Values as Theirs } from \"./other\";\n\ndeclare const mine: Mine<%q>;\nexport const theirs: Theirs<%q> = mine;\n", mine, literal, literal)
+	}
+	repo := prepareJSFixture(t, map[string]string{
+		"packages/app/tsconfig.json": `{
+  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
+  "include": ["src"]
+}
+`,
+		"packages/app/tsconfig.app.json": tscCompositeProgram("app", "src"),
+		"packages/app/src/values.ts":     values("mine"),
+		"packages/app/src/third.ts":      values("mine"),
+		"packages/app/src/other.ts":      values("theirs"),
+		"packages/app/src/long.ts":       mismatch("./values", long),
+		"packages/app/src/short.ts":      mismatch("./values", "short"),
+	})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	testgit.Commit(t, repo, map[string]string{
+		"packages/app/src/short.ts": mismatch("./third", "short"),
+	}, nil, "short.ts reads Mine from third.ts")
+	env := prepareJSEnv(t, repo, base)
+	if len(env.BaseRoot) == len(env.HeadRoot) {
+		t.Fatalf("roots %s and %s are of one length, so the row tests no cut", env.BaseRoot, env.HeadRoot)
+	}
+	files := []string{"packages/app/src/short.ts"}
+	tool := NewTsc()
+	ctx := context.Background()
+	plan, err := tool.Plan(ctx, env, files, files, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"packages/app/tsconfig.app.json", "packages/app/tsconfig.json"}; !reflect.DeepEqual(plan.Units, want) || len(plan.Unread) != 0 {
+		t.Fatalf("plan units %v, unread %v; want %v and nothing unread", plan.Units, plan.Unread, want)
+	}
+	before, err := tool.Run(ctx, env, run.Side{Name: "base", Root: env.BaseRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := tool.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []run.Result{before, after} {
+		if r.Inputs != 2 || len(r.Findings) != 2 {
+			t.Fatalf("inputs %d, findings %#v; want 2 programs and 2 findings, each error once", r.Inputs, r.Findings)
+		}
+	}
+	delta := diag.Compare(before.Findings, after.Findings, nil)
+	whole := fmt.Sprintf(`'import("packages/app/src/values").Values<%q>'`, long)
+	if len(delta.Unchanged) != 1 || delta.Unchanged[0].Path != "packages/app/src/long.ts" || !strings.Contains(delta.Unchanged[0].Message, whole) {
+		t.Fatalf("unchanged %#v; want long.ts's error alone, naming its first type whole: %s", delta.Unchanged, whole)
+	}
+	if len(delta.New) != 1 || delta.New[0].Path != "packages/app/src/short.ts" || !strings.Contains(delta.New[0].Message, `'import("packages/app/src/third").Values<"short">'`) ||
+		len(delta.Fixed) != 1 || delta.Fixed[0].Path != "packages/app/src/short.ts" || !strings.Contains(delta.Fixed[0].Message, `'import("packages/app/src/values").Values<"short">'`) {
+		t.Fatalf("new %#v, fixed %#v; want short.ts's error new as it names third.ts and fixed as it named values.ts", delta.New, delta.Fixed)
+	}
+	tscRequireNoOutput(t, repo)
+}
+
+// TS2306 names a non-module file and TS7016 an untyped JavaScript module with single-quoted
+// absolute paths. Identical sources checked under unequal roots must keep both errors unchanged.
+func TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLength(t *testing.T) {
+	requireTools(t, "bun", "git")
+	repo := prepareJSFixture(t, map[string]string{
+		"tsconfig.json": `{"compilerOptions": {"strict": true, "noEmit": true, "module": "ESNext", "moduleResolution": "bundler", "types": []}, "files": ["use.ts", "local.ts"]}
+`,
+		"use.ts":     "import { absent } from \"./local\";\nimport { value } from \"./untyped\";\nexport const got = [absent, value];\n",
+		"local.ts":   "const hidden = 1;\n",
+		"untyped.js": "exports.value = 1;\n",
+	})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	env := prepareJSEnv(t, repo, base)
+	if len(env.BaseRoot) == len(env.HeadRoot) {
+		t.Fatalf("roots %s and %s are of one length, so the row tests no unequal-root comparison", env.BaseRoot, env.HeadRoot)
+	}
+	files := []string{"use.ts"}
+	tool := NewTsc()
+	ctx := context.Background()
+	plan, err := tool.Plan(ctx, env, files, files, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"tsconfig.json"}; !reflect.DeepEqual(plan.Units, want) || len(plan.Unread) != 0 {
+		t.Fatalf("plan units %v, unread %v; want %v and nothing unread", plan.Units, plan.Unread, want)
+	}
+	before, err := tool.Run(ctx, env, run.Side{Name: "base", Root: env.BaseRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := tool.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []run.Result{before, after} {
+		if r.Version != plan.Pin || r.Version != "5.9.3" || r.Inputs != 1 || len(r.Findings) != 2 {
+			t.Fatalf("result version %q (pin %q), inputs %d, findings %#v; want 5.9.3, 1 program and 2 findings", r.Version, plan.Pin, r.Inputs, r.Findings)
+		}
+		var rules []string
+		for _, f := range r.Findings {
+			if f.Path != "use.ts" {
+				t.Fatalf("finding %#v, want an error in use.ts", f)
+			}
+			rules = append(rules, f.Rule)
+		}
+		sort.Strings(rules)
+		if want := []string{"TS2306", "TS7016"}; !reflect.DeepEqual(rules, want) {
+			t.Fatalf("finding rules %v, want %v", rules, want)
+		}
+	}
+	if delta := diag.Compare(before.Findings, after.Findings, nil); len(delta.Unchanged) != 2 || len(delta.New) != 0 || len(delta.Fixed) != 0 {
+		t.Fatalf("unchanged %#v, new %#v, fixed %#v; want TS2306 and TS7016 unchanged and no new or fixed findings", delta.Unchanged, delta.New, delta.Fixed)
+	}
+}
+
 // Run's build passes --noCheck, so it writes a referenced program's declarations and reports no
 // type error in it. This row plants an error in the app program's file: the test program
 // references the app program, so Run builds it with --noCheck, and the app program holds the

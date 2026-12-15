@@ -19,7 +19,11 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import * as envoyTransport from "@legion/envoy-client/transport"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories"
 import { z } from "zod"
 import {
   codexServersDirectory,
@@ -48,6 +52,15 @@ import { isolatePaneEnvironment } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const root = temporaryDirectory("codex-shared-faults")
+// The lifetime row's control socket goes in a directory made under TMPDIR when its path fits there
+// and under /tmp otherwise, which says so (`socketRoot`): a long TMPDIR passes the bytes a socket
+// path holds (`socketPathRefusal`). The maker names a directory <prefix>-XXXXXX.
+const controlPrefix = "codex-control"
+const controlDirectory = temporaryDirectories(controlPrefix, {
+  root: socketRoot("codex-shared-faults.test.ts's control socket", (parent) =>
+    socketPathRefusal(join(parent, `${controlPrefix}-XXXXXX`, "control.sock")),
+  ),
+})
 /** Whether this process can read a file whatever its mode (root can), so a refused read cannot be
  *  made here. */
 const readsAnything = process.getuid?.() === 0
@@ -192,7 +205,7 @@ describe("the standby a shared app server's owner or hook starts", () => {
 
   test("bounds small and oversized writes for a detached child's lifetime after its spawning process exits", async () => {
     const directory = join(root, "lifetime")
-    const controlFile = join(directory, "control.sock")
+    const controlFile = join(controlDirectory(), "control.sock")
     const pidFile = join(directory, "child.pid")
     const out = join(directory, "observed.json")
     const log = codexStandbyLogFile(join(directory, "servers"))

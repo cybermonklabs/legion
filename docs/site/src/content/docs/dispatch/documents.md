@@ -1,6 +1,6 @@
 ---
 title: Documents
-description: Specs and other documents, versions, margin comments, suggestions, ask blocks, approvals, block links, and search.
+description: Specs and other documents, versions, deleting and restoring, margin comments, suggestions, ask blocks, approvals, block links, and search.
 sidebar:
   order: 3
 ---
@@ -22,6 +22,9 @@ or failed. Point at it to read which. A document left open stays connected while
 it: the page renews its presence every 15 to 18 seconds and Dispatch answers each renewal (a page
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
+
+A list item in a priority description can start with a heading, also a heading that holds a line
+break. When Dispatch saves the description, the heading stays in its item.
 
 ## Tab and Shift+Tab
 
@@ -48,6 +51,10 @@ If no item can move, the text, caret and focus stay in place.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
+
+In the document editor, Redo of a list key restores the caret to where the key left it.
+This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet, numbered and task lists.
+An Undo after that Redo puts the caret where the first Undo put it.
 
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
 In a textarea, put the caret on a bullet, numbered or task item's marker line.
@@ -83,6 +90,35 @@ Every version records how big it is stored: a document's markdown in bytes, as a
 issue's Artifacts tab and the project's Documents tab show each document's latest size beside its
 kind, and a document's version list shows every version's, so you can find a document close to
 the 1 MiB limit without opening it.
+
+## Deleting and restoring a document
+
+**Delete** is in the header of each document of an issue, open or closed, and of a project, and
+on the document's row in the issue's Artifacts tab and the project's Documents tab. The issue's
+spec and a document that plays a role, such as `plan.md`, cannot be deleted, so they show no
+**Delete**.
+
+**Delete** asks `Delete <name>?` with the document's name, and says what stays: comments, asks
+and links on the document stay, and **Restore** brings it back. **Cancel** keeps the document.
+
+Dispatch keeps every version, comment, ask, review and link of a deleted document, and records
+who deleted it and when. The document leaves the Artifacts tab, the Documents tab and search. Its
+page shows no text: it reads **Deleted by** who deleted it **at** the time, with a **Restore**
+button. A link to the document reads **Deleted by** and who deleted it.
+
+The delete withdraws each open decision block and approval request of the document. An answered
+decision stays answered. **Restore** brings the document back with all that it kept, and opens
+again what the delete withdrew. On a closed issue, those open again when the issue reopens.
+
+While a document is deleted, Dispatch refuses a read or a write of the document itself, and an
+upload under its name, with `410 ARTIFACT_DELETED`, which names who deleted it and when and says
+that `dispatch artifact-restore` brings it back. Its comments, asks, reviews, check results and
+references still read. Nothing typed into the document after its delete is kept, also after its
+restore: a page that had the document open before the delete drops its copy and reads the
+document again once it is restored.
+
+An agent deletes a document with `dispatch artifact-delete` and restores it with
+`dispatch artifact-restore`.
 
 ## Comments in the margin
 
@@ -194,20 +230,20 @@ since that version is one of these, none of which changes a decision:
 - An attribute of an ask block that the server owns, which holds no answer.
 - What Dispatch's decisions step wrote when it moved answered asks and decisions into the spec's
   `## Decisions` part.
-- A check block that gains the mark `subject`, the mark `program`, or both, where its block at that
-  version held neither.
+- A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
+  that version lacked each mark gained, while keeping every mark that block held.
 
 Dispatch then records an approval in the approver's name at the new version, with a reason that
 begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,
 and the review history shows it carried, so nobody asks anyone to approve again what was only
 decided or marked. An answer carries an approval that already stands; it never approves a document
 nobody approved. After a carry, the approval stands at the version it was carried to, and the next
-version is compared with that one: add both marks of a check in one edit, since a check that holds
-one mark there and gains the other leaves the document `changed since`. So does any other change,
-and the next request shows you the diff: other text, a change of a mark a block already held, a
-check's words or other attributes changed beside its marks, an ask block added or removed, a
-decided ask block whose question or options were changed, or a request for changes newer than the
-approval.
+version is compared with that one: a check can gain one mark in an edit and the other in a later
+edit, carrying the approval each time.
+Any other change leaves the document `changed since`, and the next request shows you the diff:
+other text, a mark a block already held changed or removed, a check's words or other attributes
+changed beside its marks, an ask block added or removed, a decided ask block whose question or
+options were changed, or a request for changes newer than the approval.
 
 When the architect adds an ask block to a document you approved, that version leaves the document
 `changed since`. Your own answer to that block, given in the browser or under a credential with the
