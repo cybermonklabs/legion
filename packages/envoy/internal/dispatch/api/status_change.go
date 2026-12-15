@@ -221,7 +221,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		err = plan.conflict
 	}
 	if err == nil && change.dryRun {
-		WriteJSON(w, http.StatusOK, plan.dryRunAnswer())
+		s.writeStatusChangeAnswer(w, r, plan.dryRunAnswer())
 		return
 	}
 	var ran []statusChangeEntry
@@ -671,7 +671,28 @@ func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 		s.writeStatusChangeRefusal(w, r, err, changed)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: issue, Changed: changed})
+	s.writeStatusChangeAnswer(w, r, statusChangeAnswer{Issue: issue, Changed: changed})
+}
+
+// writeStatusChangeAnswer writes answer, a 200 of the route, with each issue it carries held to the
+// viewer r's caller holds its rows to (holdStatusChangeIssues).
+func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer statusChangeAnswer) {
+	if err := s.holdStatusChangeIssues(r, &answer.Issue, answer.Changed); err != nil {
+		s.writeStatusChangeRefusal(w, r, err, answer.Changed)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+// holdStatusChangeIssues holds the issues a status change's answer to r carries, named (nil for
+// none) and each entry's of changed, to the viewer r's caller holds its rows to
+// (holdAnsweredIssues).
+func (s *server) holdStatusChangeIssues(r *http.Request, named *model.Issue, changed []statusChangeEntry) error {
+	issues := []*model.Issue{named}
+	for index := range changed {
+		issues = append(issues, changed[index].Issue)
+	}
+	return s.holdAnsweredIssues(r, issues...)
 }
 
 // namedIssue is the answer's issue, the named issue as its own step answered it, as the
@@ -952,12 +973,17 @@ func claimedSessionName(id string) string {
 
 // writeStatusChangeRefusal answers err as every other route answers it (writeAuthenticationError,
 // which answers every error that is not an identity's as writeHandlerError does), with changed
-// beside the refusal: the entries of the steps that committed before it, [] when changed is nil.
-// It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
-// layer's gets changed [] (addChangedToRefusals).
+// beside the refusal: the entries of the steps that committed before it, [] when changed is nil,
+// each one's issue held to the viewer r's caller holds its rows to (holdStatusChangeIssues). It
+// shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other layer's
+// gets changed [] (addChangedToRefusals).
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
 	if changed == nil {
 		changed = []statusChangeEntry{}
+	}
+	if holdErr := s.holdStatusChangeIssues(r, nil, changed); holdErr != nil {
+		s.writeStatusChangeRefusal(w, r, holdErr, nil)
+		return
 	}
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {

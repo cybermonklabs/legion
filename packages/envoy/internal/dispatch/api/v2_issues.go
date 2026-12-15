@@ -759,7 +759,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children") || sees != nil && wants("progress"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
 		referencedByCount: wants("referenced_by_count"),
-	})
+	}, sees)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return

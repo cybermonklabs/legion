@@ -439,23 +439,20 @@ func myAgentSeenPageQuery(state string, from *myRepliesCursor, forward, counted 
 }
 
 // myRepliesHidePriorities leaves out of each row of rows a priority its issue takes from an issue
-// of a project viewer does not see, and that issue's key, as issuePrioritySeenBy does in a
-// statement.
+// of a project viewer does not see, and that issue's key (keptPriority), as issuePrioritySeenBy
+// does in a statement.
 func myRepliesHidePriorities(ctx context.Context, q queryer, viewer model.Viewer, rows []displaymodel.MyReplyRow) error {
 	var from []string
 	for index := range rows {
-		if key := rows[index].PriorityFrom; key != nil {
-			from = append(from, *key)
-		}
+		from = withNamedKeys(from, rows[index].PriorityFrom)
 	}
 	hidden, err := hiddenIssueKeys(ctx, q, viewer, from)
 	if err != nil {
 		return err
 	}
 	for index := range rows {
-		if key := rows[index].PriorityFrom; key != nil && hidden[*key] {
-			rows[index].PriorityFrom, rows[index].ResolvedPriority = nil, nil
-		}
+		row := &rows[index]
+		row.ResolvedPriority, row.PriorityFrom = keptPriority(row.ResolvedPriority, row.PriorityFrom, hidden)
 	}
 	return nil
 }

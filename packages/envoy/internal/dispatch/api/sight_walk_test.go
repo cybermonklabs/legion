@@ -289,22 +289,6 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 	return held
 }
 
-// sightKnownLeaks names, for each row, the fields of its answer that still name HIDDEN's rows to a
-// viewer that does not see HIDDEN: the links an issue of SEEN holds into HIDDEN, a parent's child,
-// a blocked_by target, and the events and maps that carry them. They are E2a's to hold, with its
-// clauses on issues, events and maps. E2a must empty this list, and A7, which makes the first
-// project private, requires it empty. The walk fails on a leak the list does not name, and on a
-// listed field it no longer sees leak, so the list only shrinks.
-var sightKnownLeaks = map[string][]string{
-	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
-	"GET /api/v1/issues/{key}/events":   {"[].payload.blocked_by[]", "[].payload.needs[]", "[].payload.references_changed[].id"},
-	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
-	"GET /api/v2/issues/{key}/events":   {"items[].payload.blocked_by[]", "items[].payload.needs[]", "items[].payload.references_changed[].id"},
-	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
-}
-
 // sightBlindExempt names each read row the walk does not hold to reading HIDDEN for its control
 // viewer, with the reason: rows refused to a restricted member that read no project's row at all,
 // so no project's row, HIDDEN's or another's, can be in their answer, and a row no person may read.
@@ -407,9 +391,9 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //   - sightRestricted and sightOutsider are sent every read, and every write the row's class refuses
 //     them, at HIDDEN's values, and every read at SEEN's, SEEN's issue blocked by HIDDEN's among
 //     them: no field of an answer holds anything of HIDDEN (hiddenMarkers) beyond the values the
-//     request sent, but the fields sightKnownLeaks names; where a sightPath row refuses them, its
-//     answer is its answer at the values of rows nobody holds (sightMissing), byte for byte once
-//     each value is a placeholder (sightNormalized), and where another class refuses them it is
+//     request sent; where a sightPath row refuses them, its answer is its answer at the values of
+//     rows nobody holds (sightMissing), byte for byte once each value is a placeholder
+//     (sightNormalized), and where another class refuses them it is
 //     403 RESTRICTED_MEMBER;
 //   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a sightUntilPrivate row
 //     refuses it, a sightOwn or sightDeployment row answers nothing of HIDDEN, and every other row
@@ -434,19 +418,11 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	awaitBackgroundWrites(t, f.rig.served)
 	markers := f.hiddenMarkers()
 	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
-	leaked := map[string]map[string]bool{}
 	walked, hooks, blind := 0, 0, 0
 	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
-		name := route.Method + " " + route.Pattern
 		for _, field := range leakedFields(response.Body.String(), markers, call) {
-			if leaked[name] == nil {
-				leaked[name] = map[string]bool{}
-			}
-			leaked[name][field] = true
-			if !slices.Contains(sightKnownLeaks[name], field) {
-				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
-					route.Sight, call.target, login, field, response.Code, response.Body.String())
-			}
+			t.Errorf("%s %s (%s) at %s as %s: field %q names HIDDEN: %d %.600s", route.Method, route.Pattern,
+				route.Sight, call.target, login, field, response.Code, response.Body.String())
 		}
 	}
 	waiting := f.seen
@@ -535,13 +511,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				for _, login := range []string{sightRestricted, sightOutsider} {
 					checkLeaks(route, call, login, f.serve(route, call, login))
 				}
-			}
-		}
-	}
-	for name, fields := range sightKnownLeaks {
-		for _, field := range fields {
-			if !leaked[name][field] {
-				t.Errorf("%s: field %q no longer names HIDDEN; take it out of sightKnownLeaks", name, field)
 			}
 		}
 	}
