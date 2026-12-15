@@ -555,8 +555,9 @@ The first set also leaves out each tag the module names only as `!tag`, the seve
 where go list shows that leaving them out loses no file; the read is one more go list. A first
 fold kept them in the first set, so its second set dropped them and compiled identity/boot with a
 different init (its github, google and kubernetes files) and every importer of boot, dispatch/api
-among them, again. Now the two sets differ only in merge_bot_runtime_fast, onepasswordlive and
-gcplive.
+among them, again. The two sets differ only in onepasswordlive and gcplive: the merge bot's
+merge_bot_runtime_fast tag, the third difference, went with #9692, which gives the merge bot its
+test intervals at run time.
 
 The vet now runs as //packages/envoy:go_vet_darwin in a test-x86_64 leg. Until it had a family of
 its own (#what-the-go-envoy-darwin-vet-fill-builds), it ran over the Go build cache the leg
@@ -579,13 +580,13 @@ second. Earlier, on a shared devbox, each version on its own cache
 filled at 5284aea0 and then read at 9c05e999: 390 s for the eleven sets and 182 s for the first
 fold's split; with the added store line, 373 s against 171 s.
 
-dispatch/api still compiles once per set: intervals.go and intervals_fast.go, chosen by
-merge_bot_runtime_fast, give mergebot's exported constants different values (StepInterval is a
-minute or a second, and TreeInterval is a constant made from it), and no one set compiles both
-files, so the two sets compile mergebot with different export data and every package that imports
-it again: at most the second set's 48 s in that fill, which also compiled the onepasswordlive and
-gcplive test packages. Only a change to how mergebot gets its test intervals, such as a value it
-reads at run time in place of a build tag, removes it.
+dispatch/api now compiles once a vet. Until #9692 it compiled once per set: intervals.go and
+intervals_fast.go, chosen by merge_bot_runtime_fast, gave mergebot's exported constants different
+values, and no one set compiled both, so the second set compiled mergebot with different export
+data and every package that imports it again, at most the second set's 48 s in that fill. Now the
+second set changes only onepasswordlive and gcplive files: test files, and
+internal/cipher/secretstore/onepassword/onepasswordtest/live.go, which dispatch/api does not import
+(`GOOS=darwin GOARCH=arm64 go list -deps ./internal/dispatch/api` at main 07a87092).
 
 ## Why the fills delete the module zips
 
