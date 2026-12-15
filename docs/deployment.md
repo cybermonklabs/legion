@@ -1090,7 +1090,7 @@ A step of such a role runs at the phase `step`, at the place the task's steps gi
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
 Such a role is a phase worker, and a hook's `roles` takes it as it takes Legion's.
 An issue pod built before such a role was defined runs it once the pod's update round, or the release of a pod no claim owns, replaces the pod.
-Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as an operator's spawn, a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
+Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as an operator's spawn or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
 Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
 Where no claim records the pod, no round opens, and the release of a pod no claim owns replaces the pod after its quiet period; the project's controller is told once where the decline of the pod on record holds it against that release ([Releasing a pod nothing uses](kubernetes.md#releasing-a-pod-nothing-uses)).
 
@@ -1582,8 +1582,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   An issue of `default` runs the project's `default_steps`.
   Legion takes from its owner only a version that changes nothing but the text of its running
   task `default`.
-  Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its
-  owner are answered `409 PLAN_NOT_TAKEN`.
+  Once the daemon records such an issue, every other `register_plan` of its owner is answered
+  `409 PLAN_NOT_TAKEN`.
   A plan its owner gave before is passed over at its first step and told in a `plan-not-taken`
   notice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
@@ -1661,10 +1661,10 @@ A name in no row of this table is the pane's as the daemon holds it.
   from its id, may grow before a launch the daemon makes of it starts a fresh session instead of
   resuming it: every launch of the controller that no operator's request raised, a death's, a
   launch failure's, a pod update's or displacement's, a stale-plugin refresh's, a turn ended past
-  its bound, the keeper's retry or resume, and the boot relaunch of an unfinished launch among
-  them. The daemon stops no live controller for its age. A task an operator delivers to a
-  suspended controller, or the operator's retry of a controller held for failed launches, keeps
-  the session. Each replacement writes one Warn line naming the claim, the old session and the
+  its bound, the keeper's start or retry, and the boot relaunch of an unfinished launch among
+  them. The daemon stops no live controller for its age. The operator's retry of a controller
+  held for failed launches keeps the session. Each replacement writes one Warn line naming the
+  claim, the old session and the
   reason, and the fresh session's ready one line naming both sessions; the fresh session's first
   prompt names the old session and the reason and says that messages sent to the old session may
   be lost. The old session's transcript stays in the session store. A session that never finished
@@ -2322,7 +2322,7 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    (an architect relaunches on its session, or on a new one once supervise's `forgetSession` has
    dropped it; a phase worker whose issue is held for its own role retries that phase).
 5. Remove `take_over` once no claim can still wake on a session a pod recorded: every claim that
-   was running has relaunched in a pane, and no claim the Kubernetes daemon suspended (a
+   was running has relaunched in a pane, and no claim whose session the Kubernetes daemon ended (a
    production check's checking role — the one the project's `production_check` names — waiting
    for the look its own `wake_at` asked for among them) is left to wake. From then on a resume
    over a locator of the other runtime is refused, and a tmux daemon pointed at a store a

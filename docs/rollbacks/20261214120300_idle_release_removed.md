@@ -9,4 +9,3 @@ The migration's header holds its rollback SQL; this page holds the steps no migr
    This release only warns about the block, so a file that kept it needs no change.
 
 3. Resume the project with the earlier daemon if it was paused for the move.
-   The claims this release's pause stopped are suspended by the daemon, and the earlier release's own rules resume them.

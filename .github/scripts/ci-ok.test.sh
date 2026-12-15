@@ -640,7 +640,7 @@ FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
 def units(job):
     return {str(value).split("/", 1)[1] for key, value in (job.get("env") or {}).items()
             if re.fullmatch(r"CONFIGURED_GROUP(_[2-9])?", str(key)) and str(value).startswith(f"{caller}/")}
-# A stable proof's job (.github/ci-notes/ci-job-daemon-go.md#the-held-merge-close-proof)
+# A stable proof's job (.github/ci-notes/ci-job-daemon-go.md#the-memory-guard-kill-retry-proof)
 # runs no unit: it waits for the one job of this file that produces the proof's unit and runs while
 # that job's plan step planned the proof, so its if: reads that step's state and no unit, and
 # ci_ok_classes validates it as a receipt of that producer. It counts as no gate of its own only

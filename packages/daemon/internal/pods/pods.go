@@ -518,9 +518,9 @@ func (v IdleView) RootStanding() Standing {
 //
 // It is the one statement of that rule in the daemon: workflow.InWorkflow is this call, which
 // is what admission, the linger, the production check and awaiting-person read, and
-// InWorkflowNotLingering is this call and the linger, which is what every path that acts on an
-// idle or released pod reads. A new terminal phase added here moves all of them together, where
-// two copies of the rule would have let the release gate and admission disagree about one issue.
+// InWorkflowNotLingering is this call and the linger. A new terminal phase added here moves all
+// of them together, where two copies of the rule would have let the release gate and admission
+// disagree about one issue.
 func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 	return !outOfWorkflow(s.Status) && s.Phase != phase.Done
 }
@@ -529,15 +529,6 @@ func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 // run: neither is out of the workflow by status or phase (InWorkflow), and neither lingers after
 // its close. An open production check or a retro after a close also keeps the pod eligible for
 // release. Wakes after a close separately check whether the particular claim serves that work.
-//
-// It is the one gate every path that acts on an idle or released pod reads — the idle rule, a
-// wake applied inside a fact, a wake the outbox takes for a delivery it holds, and the store's
-// own authorization of a release's teardown — because a pod whose tree has stopped being the
-// workflow's is a close's to stop, never a release's to take or a wake's to bring back, unless an
-// open production check or a retro after the close still uses it. Such a pod is a release's to
-// take, and a wake brings back only the claim that serves that work: the check's worker between
-// looks (workflow.CheckWakeOf), or a claim the retro uses (workflow.RetroWakeOf). The store is
-// one of the four and sits below workflow, so the rule lives here, where both reach it.
 func InWorkflowNotLingering(issue, root Standing, outOfWorkflow func(status string) bool) bool {
 	check := issue.CheckOpen && (issue.Phase == phase.Verifying || !issue.InWorkflow(outOfWorkflow))
 	return check || issue.RetroHolds || issue.live(outOfWorkflow) && root.live(outOfWorkflow)

@@ -685,10 +685,10 @@ What each part is for:
   ```
 
   With `tester`, the first read of the issue's checks after its merge hands the tester the check's
-  first look in its session, a fresh one where the task had no tester step. The move to
-  `verifying` at the merge suspends no claim of the issue. At the close, a child's claims are
-  retired, and a root's are suspended with the rest of its tree for the linger and retired when
-  the linger ends. With `off`, no check opens at all, and the close waits for none. The loader
+  first look in its session, a fresh one where the task had no tester step. At the close, a
+  child's claims are retired, and a root's claims have their sessions ended with the rest of its
+  tree for the linger and are retired when the linger ends. With `off`, no check opens at all, and
+  the close waits for none. The loader
   refuses any other value,
   naming the key and the value it read. The check's record carries the role, written when the
   check opened, so moving the key leaves an open check with the role it started under and a check
@@ -843,8 +843,8 @@ What each part is for:
   An issue of `default` runs the project's `default_steps`.
   Legion takes from its owner only a version that changes nothing but the text of its running
   task `default`.
-  Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its
-  owner are answered `409 PLAN_NOT_TAKEN`.
+  Once the daemon records such an issue, every other `register_plan` of its owner is answered
+  `409 PLAN_NOT_TAKEN`.
   A plan its owner gave before is passed over at its first step and told in a `plan-not-taken`
   notice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
@@ -1819,9 +1819,9 @@ Closing the terminal leaves the project without one, and the daemon logs
    and permits the reap. Without either marker, it refuses when the matching claim records a
    session. To keep that session's contents, import it first. When `issue_close` already cleared
    the resume path, the importer finds the retained session id under the volume's sessions
-   directory. Then run `legion claims forget-session` on the stopped claim with its recorded
-   session id; only that clears the reap guard. Its next generation starts fresh, while the
-   imported row remains in the database. An issue whose
+   directory. Then run `legion claims retry --claim <token> --fresh-session` on the stopped claim:
+   only that clears the reap guard, since it forgets the recorded session before it starts the
+   claim in a new one, while the imported row remains in the database. An issue whose
    Sandbox still owns the volume of the earlier shape keeps it until its next launch, which deletes
    that Sandbox and the volume with it and starts the issue on a pod-owned disk, so stop each issue
    with its work pushed and start it again rather than letting a relaunch choose the moment. The
@@ -1873,25 +1873,17 @@ Closing the terminal leaves the project without one, and the daemon logs
 
    The daemon keeps every role of an open issue live and idle between phases and while the root
    waits on a person.
+   A phase start gives its task to that live claim.
    A child that left the workflow and is set back to `todo` gets its own architect and the agent
    of its first step back, on their kept sessions, at its next first phase start, and each other
    role at the start of its phase.
    A claim whose session supervise's `forgetSession` has dropped comes back in a new session
    instead.
-   The daemon suspends or ends claims when an issue leaves the workflow or a move to `backlog` pauses it, when a claim moves to
-   another tree, or, for the checking role, when a look of a production check ends.
-   Project pauses, task stops, root agent exits and `fresh_session` also suspend claims, and a
-   boot session-name conflict fails the claim.
-   A phase start gives its task to that live claim.
-   At boot and at the resume of a project's pause, the daemon resumes by rule a suspended worker
-   that still owns its issue's phase and that the daemon suspended (`daemon` or `exit`).
-   A notice for a child whose own architect is suspended goes to the architect above that child.
-   `legion claims list --json` names each suspended claim's `suspendedBy`.
-   A daemon suspension of a claim whose issue left the workflow waits for its current turn to
-   finish, with no stop timeout: a child parked in Dispatch (`icebox` or `triage`) stops its
-   worker only once the worker's current turn ends, and a lingering tree's claims stay suspended
-   until the tree is re-admitted.
-   An issue paused in `backlog` stops each agent the same way once its work is saved, and its claims stay suspended until a `todo` brings it back.
+   When an issue leaves the workflow or a move to `backlog` pauses it, when a claim moves to
+   another tree, for the checking role when a look of a production check ends, at a project pause
+   and at a root agent's exit, the daemon ends the session or retires the claim; when the desired
+   state wants the agent again, it starts it, resuming its saved conversation where one is kept.
+   A boot session-name conflict fails the claim.
 5. **Restart the controller** with the new binary and plugins.
 
 ## Observe
@@ -1956,7 +1948,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   Each holder of a slot is counted in one state, the first of these five that is true of it.
   `working`: a claim of the holder is in a turn, a start of one of its roles is on its way, or a claim of it holds a task that no turn has taken yet.
   A claim is in a turn while its last turn is open and its process runs: a compaction of its session is no turn, and neither is the open turn of a process the runtime has reported gone.
-  A start is on its way while the outbox holds it, whether a lane runs it, it waits to try again or a pause holds it, while the start of a claim of one of its roles has not reached ready, and while a released pod is coming back for one of its roles that has not taken its first turn.
+  A start is on its way while the outbox holds it, whether a lane runs it, it waits to try again or a pause holds it, and while the start of a claim of one of its roles has not reached ready.
   A launch the daemon owes a claim is on its way too once the claim's process has ended: the relaunch after the process died, after the daemon replaced its pod or after something outside the pod ended it, and a replacement the daemon queued before the process ended.
   A launch queued to replace a process that still runs does not count while that process runs: the claim reads by that process's turn, or as idle.
   A launch that the tree's lifecycle refuses, or that ends with nothing started, is no longer on its way.
@@ -1969,7 +1961,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   A P0 holder is counted in one of them like any other, so the five states add up to the slots in use.
 
   The time after `oldest` is the earliest moment a holder of that count entered its state, in UTC to the minute.
-  A `working` holder entered it at the start of its oldest open turn, else at the oldest moment at which a start or a task of its roles still on its way was queued or began: when the outbox queued a start, when a claim's start that has not reached ready began, when the daemon queued a launch it owes a claim, when a pod was woken, or when a task that no turn has taken was queued.
+  A `working` holder entered it at the start of its oldest open turn, else at the oldest moment at which a start or a task of its roles still on its way was queued or began: when the outbox queued a start, when a claim's start that has not reached ready began, when the daemon queued a launch it owes a claim, or when a task that no turn has taken was queued.
   A launch keeps the moment it was queued while pacing holds it and through each start step until ready.
   A daemon restart keeps that time only for a start already under way or a relaunch of a process end the claim records.
   A replacement parked over a process with no recorded end loses its wake at restart, and its queue time goes with it.
@@ -2150,7 +2142,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   The `agents in a tool call` line names every working claim whose agent is in a tool call the
   daemon has seen the start of and no end of: how many, and each by issue and role with the tool,
   the call id the stream's start and end frames pair by, and when the daemon received that start
-  (`none` when no agent is in one). A retired or suspended claim keeps the call it was last in on
+  (`none` when no agent is in one). A retired claim keeps the call it was last in on
   its record, and the line leaves it out, since no turn of that claim is in flight. It is the
   shape a stalled turn leaves behind, which is what `worker_stall_backstop_hours` above acts on,
   so a call that has been open for hours is the one to look at. The call's arguments are in no
@@ -2434,7 +2426,7 @@ refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
 `backlog` on an issue that never started takes it out as `icebox` does.
 A root's pause stops the root's own agents alone, and its children run on.
 `todo` brings a paused issue back at the same generation and step once admission gives it a slot ([Find the work a pause saved](/legion/legion/troubleshooting/#find-the-work-a-pause-saved)).
-A root in `icebox` stops its tree: its agents are suspended and the slots its issues held go to the next issues in line.
+A root in `icebox` stops its tree: its agents stop and the slots its issues held go to the next issues in line.
 `todo` admits a labelled root in `icebox` again, as a new generation that starts from its architect.
 
 ## Confirm the release of a pod no reader can read

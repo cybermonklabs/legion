@@ -47,8 +47,7 @@
 #     k, which waits for a: Legion takes it, f's first step is given to its agent, g waits with its
 #     new steps, and k is gone, never started; version 3, which changes the steps of the running a,
 #     is refused 409 PLAN_REFUSED with the one reason `task a is running, so a later version can
-#     change only its text. Stop it with stop_task before you change any other part of it or
-#     remove it.`, and a keeps the steps it started with;
+#     change only its text.`, and a keeps the steps it started with;
 #   - cycle-refused: on the fourth issue, at admitted, a plan whose a needs b and b needs a is
 #     refused 409 PLAN_REFUSED among whose reasons is `task a needs itself: a needs b, b needs a.`,
 #     and the issue holds no plan row.
@@ -244,9 +243,9 @@ control_edit() {
       # tester's later start in a plan of several tasks asks for a fresh session. The start's own
       # FreshSession is taken only by a claim that failed or retired (the outbox's startRetry), and
       # c's tester is live in its session at its second start, so the start names its step as
-      # another agent's instead: the outbox suspends the live claim for that agent's step
-      # (prepareClaimForStep), and the resume leaves its session behind for a new one (supervise's
-      # revive).
+      # another agent's instead: the outbox ends the live claim's session for that agent's step
+      # (prepareClaimForStep), and the next start leaves that session behind for a new one
+      # (supervise's revive).
       edit_file=packages/daemon/internal/workflow/effects.go edit_function=started
       edit_old=$'\tstart := startRequest(s, role, worker, task, entry, marks)'
       edit_new=$'\tstart := startRequest(s, role, worker, task, entry, marks)\n\tif role == claim.RoleTester && entry > 1 && s.plan != nil && len(s.plan.Tasks) > 1 {\n\t\tstart.Agent += "#fresh-session"\n\t}'

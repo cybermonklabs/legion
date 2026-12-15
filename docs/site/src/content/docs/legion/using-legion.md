@@ -210,7 +210,8 @@ When its last check closes, the issue's ordinary close removes any remaining pod
   A person's move takes the tree out at once and the slots its issues held go to the next issues in line; its agents stop, each once the turn it is in ends, however long that takes, so a turn already under way finishes what it was doing.
   Nothing is saved: under Kubernetes, the work that no agent pushed goes with the pod.
   To keep Legion off it for good, also take the `legion` label off.
-  Taking the label off alone does not stop a tree at work, but a root that waits on a person then leaves the workflow (`phase: done`).
+  Taking the label off alone pauses a root at work as a move to `backlog` does (above): its work is saved, its agents stop, its pod goes and its slot goes to the next issue in line; putting the label back resumes it as `todo` does.
+  A root that waits on a person leaves the workflow instead (`phase: done`).
 - **To resume a paused issue or run a stopped one again**, set it back to `todo` with the label on, or approve its spec: a person's approval of a labelled issue's spec in `backlog` or `icebox` is queued by the daemon when the issue has no parent or a parent of another project, and the issue moves to `todo` itself.
   An approval that Dispatch carries in your name from an earlier one does not queue it.
   An approval that Legion applies after the issue's status changed again (it reached Legion late, or the operator replayed it) does not queue the issue either: set it to `todo`.

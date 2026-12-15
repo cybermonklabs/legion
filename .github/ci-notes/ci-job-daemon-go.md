@@ -129,8 +129,8 @@ The rules the legs keep under Bazel:
   the flags are the unit's and no leg's own.
 - **ci-ok reads the legs through the caller.** It needs `.github/workflows/ci.yaml#daemon-go`,
   whose result GitHub makes out of every job of this file, legs included.
-  The producers run independently; only the stable memory-guard and held-merge-close case proofs wait for the plain legs.
-  Each judges the selected legs' artifacts and every case its declaration in
+  The producers run independently; only the stable memory-guard case proof waits for the plain legs.
+  It judges the selected legs' artifacts and every case its declaration in
   `.github/ci/stable-proofs.json` requires, without running tests again, and refuses a producer
   matrix whose result is not success.
   Each producer leg ends with the ci-ok report, so a leg that fails while its merge group is at
@@ -138,7 +138,7 @@ The rules the legs keep under Bazel:
   A leg whose runner is lost never reaches that step, and a leg that fails while its group is
   behind the front posts nothing; in both cases ci.yaml's ci-ok job carries the failing verdict
   at the end of the run.
-  Neither stable proof has a report step of its own, matching the component-input proof's convention.
+  The stable proof has no report step of its own, matching the component-input proof's convention.
 
 What it costs:
 
@@ -198,22 +198,21 @@ To rebalance, move test names between groups in `packages/daemon/internal/daemon
 based on each target's test times in the `bazel-bep-daemon-go-*` artifacts' `test.xml` and
 `test.log` files (each Go test runs with `-test.v=test2json` under `--config=ci`).
 
-## The held-merge-close proof
+## The memory-guard kill-retry proof
 
-`daemon-go / unit daemon/held-merge-close` is the native check of `.github/workflows/ci-job-daemon-go.yaml#unit-held-merge-close`.
-It consumes the declared unit `daemon-go/legs`: every planned leg must pass, and `//packages/daemon/internal/workflow:workflow_test` must report every case listed in `.github/ci/stable-proofs.json#held-merge-close` as passed.
-Those cases cover the owning architect's done on a merged child held with its task stopped, together with the existing close and merge paths.
+`daemon-go / unit daemon-go/memory-guard-kill-retry` is the native check of `.github/workflows/ci-job-daemon-go.yaml#unit-memory-guard-kill-retry`.
+It consumes the declared unit `daemon-go/legs`: every planned leg must pass, and `//packages/daemon/internal/runtime/sandbox:sandbox_test` must report every case listed in `.github/ci/stable-proofs.json#memory-guard-kill-retry` as passed.
 The proof selects no tests and runs none a second time.
 
 Each leg of `daemon-go-legs` reads the same configured plan through `.github/actions/ci-unit-result` in plan mode.
-The `held_merge_close` output reports whether that plan selected the proof's target; the separate `memory_guard_kill_retry` output reports the memory-guard proof's plan state.
-A run whose `changes` job failed has no configured plan to read, so both plan steps read none and both proof jobs stay skipped while the producers run on all their legs.
+The `memory_guard_kill_retry` output reports whether that plan selected the proof's target.
+A run whose `changes` job failed has no configured plan to read, so the plan step reads none and the proof job stays skipped while the producers run on all their legs.
 An unreadable or invalid plan under successful `changes`, including `planner_failed` not set to `false`, fails the producer.
 
 On a pull request, the planner omits the legs that `.github/ci/pull-request-held-back.json` holds back.
-If the admitted legs omit `workflow_test`, the proof's plan is absent and its job is skipped, which proves nothing.
+If the admitted legs omit `sandbox_test`, the proof's plan is absent and its job is skipped, which proves nothing.
 A merge group requests every eligible leg, so a run that selects that target supplies the stable proof's result.
-A new workflow test is outside this proof until its name is added to the declaration; a listed test that is renamed or removed fails the proof in each run that selects `workflow_test`.
+A new sandbox test is outside this proof until its name is added to the declaration; a listed test that is renamed or removed fails the proof in each run that selects `sandbox_test`.
 
 The consumer evaluates the producer's artifacts through `.github/actions/ci-unit-result`, with the caller's changes and the producer matrix's result.
 Its five-minute job limit covers checkout, artifact downloads and evidence evaluation, not test execution.

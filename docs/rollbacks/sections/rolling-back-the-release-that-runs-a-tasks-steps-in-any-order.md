@@ -22,7 +22,7 @@ where split_part(a.issue, '-', 1) = '<PROJECT>' and t.state not in ('done', 'lef
 ```
 
 Roll back only when it lists no row.
-For each row, let the issue run to `done`, or have its architect stop the task (`stop_task`) and give it a later version of the plan whose steps stand in today's order (`register_plan`), which starts that task at its first step.
+For each row, let the issue run to `done`.
 A task that runs the project's `default_steps` is listed the same way, since its steps are written to `plan_steps` too.
 
 **2. Make `legion.yaml` one the release before takes.**
