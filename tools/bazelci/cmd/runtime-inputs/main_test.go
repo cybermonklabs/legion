@@ -133,7 +133,7 @@ func TestRunnerCommandAssignments(t *testing.T) {
 	bare := host
 	bare.Path = root
 	bare.PostgreSQLPrefix = ""
-	if got := runnerIdentity(t, bare); host.Machine == "x86_64" && got != "v1:sha256:f1335fcf2cf9ead9792f1070d9409bd8638a5ccf2483185398e4cf7550ca85c0" {
+	if got := runnerIdentity(t, bare); host.Machine == "x86_64" && got != "v1:sha256:57e035581697292bc500b5910172825550bff78872cd8dd44f210bb7affd053c" {
 		t.Errorf("bare runner identity %s differs from Python's", got)
 	}
 	var stdout, stderr bytes.Buffer
