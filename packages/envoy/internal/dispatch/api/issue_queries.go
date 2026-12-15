@@ -2354,7 +2354,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		// or hash operation, not a bound on the whole read.
 		first.Queue(`set local plan_cache_mode = force_custom_plan`)
 		first.Queue(`set local work_mem = '8MB'`)
-		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
+		if err := refs.QueueBacklinkCounts(readsHeldToCarried(ctx), first, who, "issue", []string{key}, nil, issueCounts); err != nil {
 			return issueRead{}, err
 		}
 	}
