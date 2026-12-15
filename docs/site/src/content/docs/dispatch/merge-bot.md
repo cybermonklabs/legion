@@ -27,14 +27,21 @@ and [newMergeBot](https://github.com/cybermonklabs/legion/blob/main/packages/env
 The [configuration reference](/legion/dispatch/reference/configuration/) is generated from
 `envoy-dispatch settings`. The settings take effect at startup:
 
-- `DISPATCH_MERGE_BOT_MODES` accepts comma-separated `owner/name=off|print|stage|land` entries.
-  Names are trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`.
-  An omitted repository is off. A blank setting leaves every repository off.
+- `DISPATCH_MERGE_BOT_MODES` accepts comma-separated `owner/name=off|print|stage|drain|land`
+  entries. Names are trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`.
+  An omitted repository is off. A blank setting leaves every repository off. `drain` finishes what
+  `land` started and begins nothing new: an in-flight staging runs on to its verdict and its
+  landing, under land's rules; each persisted tree check, CI dispatch intent and queue intent
+  finishes; and while a landing is in flight, a merge group GitHub forms gets its tree check, since
+  the landing's members merge only on that group's `merge-bot` run. Drain records no group, starts
+  no staging, and starts no tree check while no landing is in flight. A repository is drained when
+  the three in-flight reads below show nothing unfinished. Drain is for leaving `land`: it would
+  land a staging that passed under `stage`, so leave `stage` for `off` or `print` instead.
 - `DISPATCH_MERGE_BOT_GROUP_SIZES` accepts `owner/name=N` for each enabled repository.
-  N is a whole number from 1 through 2147483647, both included; stage and land require N at most
-  64, matching the staging worker. An oversized stage or land setting refuses startup without
-  echoing its value. A blank setting is valid only when every repository is off. The bot takes
-  at most N compatible ready heads in delivery-rank order.
+  N is a whole number from 1 through 2147483647, both included; stage, drain and land require N
+  at most 64, matching the staging worker. An oversized stage, drain or land setting refuses
+  startup without echoing its value. A blank setting is valid only when every repository is off.
+  The bot takes at most N compatible ready heads in delivery-rank order.
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
@@ -75,21 +82,25 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   implement App, every token those roles get of it must lack Checks write and Statuses write, and a
   role's queue entry or removal made as that App reads as the bot's.
 
-  Set, change or unset the three settings only while each of the bot's repositories is in `off`
-  or `print` mode and nothing is in flight. Both reads that show what is in flight take
-  `?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one UTC day:
-  `GET /api/v2/merge-bot/tree-checks` and `GET /api/v2/merge-bot/journal`. Read them for each
-  repository the bot serves, for every UTC day it ran there in `stage` or `land` mode. Nothing is
-  in flight when no tree check's `state` is other than `done` and no journal entry has a null
-  `confirmed_at`. The bot stores no App beside a tree check or a queue intent, and GitHub refuses
-  an App's update of a check run another App created. So work in flight across a switch fails at
-  every step, and the bot's reads take the old App's runs and queue events for another actor's.
+  Set, change or unset the three settings only while each of the bot's repositories is drained or
+  in `off` or `print` mode with nothing in flight. From `land`, move the repository to `drain`
+  first, wait until it is drained, then switch, or move it on to `off` or `print`. The three reads
+  that show what is in flight take `?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one
+  UTC day: `GET /api/v2/merge-bot/staging`, `GET /api/v2/merge-bot/tree-checks` and
+  `GET /api/v2/merge-bot/journal`. Read them for each repository the bot serves, for every UTC day
+  it ran there in `stage`, `drain` or `land` mode. Nothing is in flight when no staging has a null
+  `ended_at`, no tree check's `state` is other than `done` and no journal entry has a null
+  `confirmed_at`. A repository moved from `land` straight to `off` or `print` keeps its unfinished
+  tree checks unfinished: only `land` and `drain` move them. The bot stores no App beside a tree
+  check or a queue intent, and GitHub refuses an App's update of a check run another App created.
+  So work in flight across a switch fails at every step, and the bot's reads take the old App's
+  runs and queue events for another actor's.
 
-  To move back to Dispatch's own App, first put each repository in `off` or `print` mode with
-  nothing in flight, then change each ruleset that requires `merge-bot` from the bot's App, and
-  only then change the settings: the bot can no longer complete or revoke that App's runs. To give
-  the bot its App again, set the three settings, and move each ruleset's `merge-bot` requirement
-  to that App before the repository returns to `stage` or `land` mode.
+  To move back to Dispatch's own App, move each repository from `land` to `drain`, wait until it is
+  drained, then change each ruleset that requires `merge-bot` from the bot's App, and only then
+  change the settings: the bot can no longer complete or revoke that App's runs. To give the bot
+  its App again, set the three settings, and move each ruleset's `merge-bot` requirement to that
+  App before the repository returns to `stage` or `land` mode.
 
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
@@ -150,7 +161,7 @@ GitHub's `CONFLICTING` answer records the head and base branch and clears the af
 absent answer clears the affirmative pair but retains a known conflict. A push or retarget cannot
 reuse an answer from another head and base-branch pair.
 
-When any configured repository is in print, stage or land mode, boot reads the database clock
+When any configured repository is in print, stage, drain or land mode, boot reads the database clock
 before starting its loops. A failed clock read stops boot. That process accepts an affirmative pair
 only when its dedicated `mergeable_read_at` is at or after the cutoff. The timestamp comes from the query's
 database-clock start and is written under the event fence. An unrelated `updated_at` write or an

@@ -94,9 +94,12 @@ const (
 // ErrCheckWriteBudget is a definite refusal before a check write reaches GitHub.
 var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 
-// treeStep is dormant outside land, including already persisted check and CI push intents.
+// treeStep is dormant outside land and drain, including already persisted check and CI push
+// intents. Drain finishes every persisted check and starts a merge group's check only while a
+// landing land started is in flight: such a group may hold that landing's members, which merge
+// only on their merge-bot run.
 func (b *Bot) treeStep(ctx context.Context, repo string) {
-	if b.Modes.Of(repo) != ModeLand || b.Writes == nil || b.TreeGitHub == nil || b.TreeChecks == nil || b.Builder == nil || b.Tokens == nil {
+	if !finishesLanding(b.Modes.Of(repo)) || b.Writes == nil || b.TreeGitHub == nil || b.TreeChecks == nil || b.Builder == nil || b.Tokens == nil {
 		return
 	}
 	b.mu.Lock()
@@ -138,6 +141,9 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 		b.log().Warn("dispatch: merge bot: read new merge groups", "repo", repo, "error", err)
 		return
 	}
+	if b.Modes.Of(repo) == ModeDrain && !b.landingInFlight(ctx, repo) {
+		groups = nil
+	}
 	for _, g := range groups {
 		id, err := uuid.NewV7()
 		if err == nil {
@@ -160,6 +166,20 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 	}); err != nil {
 		b.log().Warn("dispatch: merge bot: read check reconciliation batch", "repo", repo, "error", err)
 	}
+}
+
+// landingInFlight is whether a staging of repo is in flight, which in drain is a landing or
+// staging land started. A failed read reads as none, so drain starts no merge group's check this
+// pass and asks again at the next.
+func (b *Bot) landingInFlight(ctx context.Context, repo string) bool {
+	if b.Stagings == nil {
+		return false
+	}
+	_, _, found, err := b.Stagings.InFlightStaging(ctx, repo)
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read the staging in flight", "repo", repo, "error", err)
+	}
+	return err == nil && found
 }
 
 // eachOldest visits the rows read names, one oldest row at a time within the read budget and

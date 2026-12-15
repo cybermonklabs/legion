@@ -78,7 +78,7 @@ func (b *Bot) logRetryError(s Staging, err error) {
 }
 
 func (b *Bot) stageStep(ctx context.Context, repo string) {
-	if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand {
+	if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {
 		return
 	}
 	if b.Store == nil || b.Stagings == nil || b.Builder == nil || b.Tokens == nil || b.StagingGitHub == nil {
@@ -122,7 +122,11 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	}
 }
 
+// startStaging starts a staging of the last group, or none in drain, which begins nothing.
 func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeState) (bool, error) {
+	if b.Modes.Of(repo) == ModeDrain {
+		return false, nil
+	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
 	if err != nil || !ok {
 		return false, err
@@ -300,7 +304,7 @@ func (b *Bot) memberChangesWorkflows(ctx context.Context, s Staging, m Member, c
 }
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	mode := b.Modes.Of(s.Repo)
-	if (mode == ModeLand || mode == ModeStage) && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
+	if (finishesLanding(mode) || mode == ModeStage) && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
 		return b.landStaging(ctx, s)
 	}
 	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)
@@ -311,7 +315,7 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
-		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.Modes.Of(s.Repo)))
+		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s.Repo)))
 	}
 	return false, err
 }
@@ -568,7 +572,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			if reason == "" {
 				reason = "the failed targets do not identify a unique responsible member of this unit"
 			}
-			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.Modes.Of(s.Repo)))
+			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.endMode(s.Repo)))
 		}
 		return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
 	}
@@ -591,7 +595,17 @@ func stagingLefts(s Staging, numbers []int, reason string, run int64, test strin
 
 // endStaging ends s, expected at push n and run, with verdict, its departures and its halves.
 func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error) {
-	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, b.Modes.Of(s.Repo)))
+	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, b.endMode(s.Repo)))
+}
+
+// endMode is the mode a staging of repo ends in: its mode, but land for drain, which finishes a
+// staging land started under land's rules, so a passed staging stays in flight to land and its
+// heads get their checks.
+func (b *Bot) endMode(repo string) string {
+	if mode := b.Modes.Of(repo); mode != ModeDrain {
+		return mode
+	}
+	return ModeLand
 }
 func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string, pairs []RetryPair) (bool, error) {
 	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+1), Reason: reason, Retry: pairs}))

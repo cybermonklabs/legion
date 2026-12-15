@@ -389,9 +389,9 @@ func (b *Bot) Step(ctx context.Context) {
 		if claimed {
 			b.recordOutcomes(ctx, repo, now)
 		}
-		// A stage or land bot built without its staging or tree store stays dormant, as stageStep
-		// and treeStep do, rather than calling a method of a nil interface.
-		if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
+		// A stage, drain or land bot built without its staging or tree store stays dormant, as
+		// stageStep and treeStep do, rather than calling a method of a nil interface.
+		if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {
 			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.intervals().Staging)
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
@@ -399,7 +399,7 @@ func (b *Bot) Step(ctx context.Context) {
 				b.stageStep(ctx, repo)
 			}
 		}
-		if mode == ModeLand && b.TreeChecks != nil {
+		if finishesLanding(mode) && b.TreeChecks != nil {
 			claimed, err := b.TreeChecks.ClaimTreeStep(ctx, repo, b.intervals().Step)
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: claim the tree step", "repo", repo, "error", err)
@@ -414,10 +414,11 @@ func (b *Bot) Step(ctx context.Context) {
 // RecordGroup repeats that check under its marker lock and owns deduplication,
 // so a newer unchanged evaluation still advances the accepted judgement.
 func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool {
-	// An allocation failure supersedes this process's previous snapshot but
-	// contributes no record of its own. Keeping it as latest prevents an old
-	// local judgement from being reused on the next recheck.
-	if seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() {
+	// Drain begins nothing, so it records no group for a later staging to start from. An
+	// allocation failure supersedes this process's previous snapshot but contributes no record of
+	// its own. Keeping it as latest prevents an old local judgement from being reused on the next
+	// recheck.
+	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() {
 		return true
 	}
 	log := b.log().With("repo", repo)

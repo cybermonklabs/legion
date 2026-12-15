@@ -22,7 +22,7 @@ func (b *Bot) readRemoval(ctx context.Context, repo string, h *endedHead, state 
 		event, found, err := b.GitHub.RemovalEvent(readCtx, repo, h.entry.Number, h.group)
 		return removalRead{event: event, found: found}, err
 	})
-	if err != nil || b.Modes.Of(repo) != ModeLand || !removal.found || removal.event.Reason == "" || strings.EqualFold(removal.event.Reason, "manual") || removal.event.At.IsZero() {
+	if err != nil || !finishesLanding(b.Modes.Of(repo)) || !removal.found || removal.event.Reason == "" || strings.EqualFold(removal.event.Reason, "manual") || removal.event.At.IsZero() {
 		return removal, err
 	}
 	recorder, ok := b.Stagings.(queueRemovalRecorder)

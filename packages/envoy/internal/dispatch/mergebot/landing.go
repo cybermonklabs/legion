@@ -43,7 +43,7 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 
 func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging) error {
 	mode := b.Modes.Of(s.Repo)
-	if mode != ModeLand && mode != ModeStage {
+	if !finishesLanding(mode) && mode != ModeStage {
 		return nil
 	}
 	failure, err := store.LandingFailure(ctx, s.Repo, s.ID)

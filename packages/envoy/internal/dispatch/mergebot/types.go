@@ -21,11 +21,14 @@ import (
 
 // The modes of the merge bot of one repository: off, which records nothing, and print, which
 // records the group it would build at each pass that judges and acts on none of it. Group.Mode
-// holds the mode the bot recorded the group in.
+// holds the mode the bot recorded the group in. Drain finishes what land started (its staging,
+// landing, tree checks and queue intents) and begins nothing new: it records no group and starts
+// no staging, and starts a tree check only for a merge group while its landing is in flight.
 const (
 	ModeOff   = "off"
 	ModePrint = "print"
 	ModeStage = "stage"
+	ModeDrain = "drain"
 	ModeLand  = "land"
 )
 
