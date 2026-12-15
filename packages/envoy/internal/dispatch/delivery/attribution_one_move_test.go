@@ -433,11 +433,12 @@ func TestANewerReadOfTheHeadRowIsNotUndoneByOlderStoredInputs(t *testing.T) {
 // pull request, acme/gadgets and Acme/Gadgets, follow its one head row, under acme/gadgets, whose
 // owner is the acme/gadgets row. The Acme/Gadgets row holds older inputs, which name the
 // bystander, and a stale copy of that issue, so the walk judges it to copy the head row's issue.
-// While the walk is paused after its judgement, an incomplete write stores a second head row,
-// under Acme/Gadgets, which that row follows from then on and owns. The walk's re-read under the
-// lock must see the row no longer follows the head row it judged, and leave it: else it reads as
-// that head row's owner and moves it to its own older verdict, with events, and the next pass
-// moves it back.
+// While the walk is paused after its judgement, a second head row is stored under Acme/Gadgets,
+// which that row follows from then on and owns. A head write lands on the spelling a pull request
+// is already stored under (storedHeadSpelling), so such a row is one stored before that rule, and
+// the test inserts it directly. The walk's re-read under the lock must see the row no longer
+// follows the head row it judged, and leave it: else it reads as that head row's owner and moves
+// it to its own older verdict, with events, and the next pass moves it back.
 func TestARowThatStartsFollowingAnotherHeadRowDuringAWalkMovesNothing(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)
@@ -469,11 +470,9 @@ func TestARowThatStartsFollowingAnotherHeadRowDuringAWalkMovesNothing(t *testing
 		t.Fatalf("the walk ended before its judgement paused: %v", err)
 	}
 	written := time.Now()
-	if err := UpsertPullRequestHead(m.ctx, m.pool, nil, PullRequestHead{
-		Repo: other, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
-		State: "merged", URL: firstSourceURL(number), EventAt: &written,
-	}); err != nil {
-		t.Fatalf("write the second head row, incomplete: %v", err)
+	if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, other, number, firstSourceHead(number), pull.branch, "main",
+		"merged", &written, nil, AttributionRuleVersion, nil, string(sourceNone)); err != nil {
+		t.Fatalf("store the second head row: %v", err)
 	}
 	close(pause.release)
 	if err := <-walked; err != nil {

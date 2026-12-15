@@ -8,9 +8,10 @@ description: >-
   that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
 
   It then writes ~/.bazelrc, which each Bazel command a later step of the job runs reads, since
-  none passes --nohome_rc or --ignore_all_rc_files: a unit's tests and builds, `bazel run` steps,
-  the planner's queries, and bazel-diff's `info`, `query` and `mod` in the planner's worktree of
-  the base commit. Its first line holds a repository cache at
+  none passes --nohome_rc or --ignore_all_rc_files: a test leg's tests and builds, `bazel run`
+  steps, .github/scripts/ci-targets/targets.py's queries, and bazel-diff's `info`, `query` and
+  `mod` in .github/scripts/ci-targets/impacted.sh's worktree of the base commit. Its first line
+  holds a repository cache at
   /tmp/legion-bazel/repository-cache: one fixed path outside the runner's work directory, which a
   `container:` job's steps see as the same string as a bare job's, so a container job restores
   what a fill on a bare runner saved
@@ -26,12 +27,11 @@ description: >-
   In a job that uses the remote cache below, it also exports versioned input identities:
   LEGION_RUNNER_TOOLS hashes the actual
   runner executables, their loader-resolved libraries, Git helpers and templates,
-  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS initially
-  hold the identities of no services. Browser shards replace those two client values through
-  `runtime-inputs services` before their configured run. A caller can instead use the file that
-  `runtime-inputs services --bazelrc "$RUNNER_TEMP/runtime.bazelrc"` writes and
-  `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci` reads.
-  Connection addresses never identify a service, and these keys grant no cache eligibility.
+  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS initially hold
+  the identities of no services. The service step of .github/scripts/ci-leg.sh records running
+  services' identities in a frozen runtime rc file for its ordinary and daily test invocations.
+  Browser shards declare their own service identities before running. Connection addresses never
+  identify a service, and these keys grant no cache eligibility.
   It writes the run's identity (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB, RUNNER_NAME and
   GITHUB_SHA) to $RUNNER_TEMP/run-identity.env, which no test declares as an input: a browser
   target reads it when it runs (.github/scripts/dispatch-browser-run-identity.sh), so no per-run
@@ -64,8 +64,8 @@ description: >-
   nothing: the job runs its requested targets uncached. A sign-in that fails fails setup. The S3
   session's credentials reach only the start step and bazel-remote; the R2 key reaches the cache
   decision, the start step and bazel-remote. A cache lookup that misses or fails runs the action
-  on the runner; an output of a cache hit that a later action needs and cannot download makes Bazel
-  run the command again, up to 5 times by its default, and then fail it
+  on the runner; an output of a cache hit that a later action needs and cannot download is
+  recovered by action rewinding where configured. An unrecoverable loss fails the command
   (.github/ci-notes/ci-caches.md#the-remote-cache).
 inputs:
   cache-bucket:
@@ -115,7 +115,7 @@ inputs:
     default: ""
   bazel-diff:
     description: >-
-      'true' to install bazel-diff on PATH as well, for tools/bazelci/cmd/bazel-shards.
+      'true' to install bazel-diff on PATH as well, for `.github/scripts/ci-targets/impacted.sh`.
     required: false
     default: "false"
   export-go-env:
@@ -364,7 +364,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        # As in bazel-test: Bazel writes its client's environment into its build events.
+        # Bazel writes its client's environment into its build events.
         unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
         started=$(date +%s%N)
         bazel build --config=ci //tools/bazelci/cmd/runtime-inputs

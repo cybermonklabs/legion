@@ -55,8 +55,7 @@ jobs:
     # "Supported keywords for jobs that call a reusable workflow"), so the scopes docs-site.yaml
     # needs are declared here. `contents: read` is its `actions/checkout` step's, and that step
     # is the whole of what this call asks the token for: every other step reads the checkout,
-    # the Actions cache or the artifact service, and the ci-ok report step skips because this
-    # call passes no `ci-ok-changes`.
+    # the Actions cache or the artifact service.
     permissions:
       contents: read
     uses: ./.github/workflows/docs-site.yaml

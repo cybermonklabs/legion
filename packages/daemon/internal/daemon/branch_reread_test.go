@@ -32,11 +32,11 @@ func (r *stepRecordsRig) seedReplaced(draft int, created createdIssue, spec stri
 	ctx := context.Background()
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: r.title, Phase: phase.Reviewing, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
 			Rank: created.Rank, LastDispatchSeq: created.LastSeq, HandedOver: true,
-		}); err != nil {
+		}, phase.Reviewing); err != nil {
 			return err
 		}
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{

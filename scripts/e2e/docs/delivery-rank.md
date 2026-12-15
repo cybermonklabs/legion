@@ -35,9 +35,9 @@ For example, `DELIVERY_RANK_STEPS=c-order,c-unread-move` selects the return-orde
 `DELIVERY_RANK_STEPS=c-unread-link,c-scope-expiry` selects the link added during a read and the timed reread for hidden inputs.
 `DELIVERY_RANK_STEPS=c-order-holders-priority-first,c-order-holders-board-rank-alone,c-unread-holder` selects the three slot-holder steps.
 The first two check that a holder inherits its dependent's rank without becoming a P0 holder.
-The third checks that a holder's board move makes the daemon discard an answer that was still in flight.
+The third checks that a holder's board move during a read makes the daemon read again before it counts the holders below the first waiter.
 `DELIVERY_RANK_STEPS=c-unread-waiting` selects the step in which a prerequisite finishes during a read, so one more issue waits for a slot.
-It checks that the daemon discards the answer in flight and that the slots line then names that issue as the first waiter.
+It checks that the daemon takes the answer in flight with no count of the holders below the first waiter, and counts them from the next read.
 The script stops at the first failure.
 `DELIVERY_RANK_EVIDENCE_DIR` keeps the transcript, driver output, and NATS, daemon and Dispatch logs.
 If unset, the script creates and prints a directory under `TMPDIR`.

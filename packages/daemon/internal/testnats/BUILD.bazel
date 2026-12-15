@@ -36,7 +36,18 @@ go_test(
         "nats_test.go",
         "serverlock_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":testnats"],
+    # The package's own containers, not the job's NATS: that is core-only nats 2.15.1, shared by
+    # every test process of the leg, and the pool needs JetStream on 2.15.3 for one binary at a time.
+    env = {
+        "LEGION_TEST_NATS_MONITOR_URL": "",
+        "LEGION_TEST_NATS_URL": "",
+    },
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     # Its tests start NATS containers through the runner's Docker.
     tags = [
         "no-sandbox",
@@ -52,17 +63,5 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
-    ],
-)
-
-# The NATS image pin the jobs' pull-test-images steps read (its consts input), for their step
-# targets (//.github/ci/jobs).
-# keep
-exports_files(
-    [
-        "nats.go",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
     ],
 )

@@ -18,5 +18,6 @@ go_test(
     name = "edited-migrations_test",
     srcs = ["main_test.go"],
     embed = [":edited-migrations_lib"],
+    tags = ["native-envoy-go"],
     deps = ["//packages/envoy/internal/fixtureenv"],
 )

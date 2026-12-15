@@ -5,7 +5,7 @@
 # Its settings match CI's job services (.github/scripts/postgres-service-settings.sh) and their
 # image's defaults, except that the locale data comes from pinned runfiles: superuser postgres with
 # the password ci, scram-sha-256 over TCP, UTF8 with en_US.utf8, no fsync, full-page writes or
-# synchronous commit, 1030 connections, 10 prepared transactions, pg_textsearch preloaded and
+# synchronous commit, 1039 connections, 10 prepared transactions, pg_textsearch preloaded and
 # pg_textsearch.compress_segments=off. The last is production's Cloud SQL
 # flag too: pg_textsearch 1.5.1, the archive's, cannot read a compressed posting block near a
 # segment's end, and an index holding one refuses every read until REINDEX
@@ -120,6 +120,6 @@ printf '%s %s\n' "$server" "$started" >"$data.started"
 exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
-  -c max_connections=1030 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
+  -c max_connections=1039 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
   -c pg_textsearch.compress_segments=off \
   "$@" >>"$log" 2>&1
