@@ -4477,6 +4477,31 @@ want("D2 HTML difference (2) before a later HTML block: read at the box's readin
   boxHtmlClass(boxHtmlTab, boxHtmlDocument.blocks.map((block): Block => [block[0], block[1].replace("literal", "other"), block[2], block[3], block[4], block[5]])),
   boxHtmlClass(boxHtmlTab.replace("   1. \n", "")),
 ], [[0, "tab-empty-under-words"], [1, "differs"], [1, "differs"], [1, "differs"]]);
+// Plan v248: the Go renderer writes a multiline HTML value's later lines with no prefix
+// (LINUX-3831 R1). The reading takes the stored Markdown with exactly that loss undone where it
+// then reads as the document, in a list and in a quote; a changed value line, a second loss, or a
+// later line the writer prefixed are not that loss and still fail the round trip.
+const prefixCases = [
+  ["list", "- Alpha\n- Charlie\n\n  <pre>\n  literal\n  </pre>", "* Alpha\n* Charlie\n\n  <pre>\nliteral\n</pre>\n"],
+  ["quote", "> - Alpha\n> - Charlie\n>\n>   <div>\n>   literal\n>   </div>", "> * Alpha\n> * Charlie\n>\n>   <div>\nliteral\n</div>\n"],
+] as const;
+for (const [name, text, goStored] of prefixCases) {
+  let own: { blocks: Block[]; items: GfmItem[]; htmlFirst: number[] } = { blocks: [], items: [], htmlFirst: [] };
+  await editor.open(text, ({ view }) => {
+    const items = editorItems(view.state.doc);
+    own = { blocks: editorBlocks(view.state.doc), items: items.map((each) => each.item), htmlFirst: items.flatMap((each, index) => (each.htmlOnly ? [index] : [])) };
+  });
+  const restoredOf = (stored: string) => {
+    const checked = checkedHtmlBlocks(own.blocks, readBlocks(text), readBlocks(stored), stored, own.items, own.htmlFirst, readStored);
+    return [checked.prefixesRestored, checked.reading.admitted, checked.reading.roundTripDiffers, checked.prefixesRestored > 0 && sameItems(read(checked.markdown ?? ""), read(text)) && sameBlocks(readBlocks(checked.markdown ?? ""), readBlocks(text))];
+  };
+  want(`R1 HTML prefix ${name}: only LINUX-3831 R1's located loss is undone`, [
+    restoredOf(goStored),
+    restoredOf(goStored.replace("\nliteral\n", "\nother\n")),
+    restoredOf(goStored.replace("Alpha", "Alfa")),
+    restoredOf(goStored.replace("\nliteral\n", "\n  literal\n")),
+  ], [[1, 1, 0, true], [0, 0, 1, false], [0, 0, 1, false], [0, 0, 1, false]]);
+}
 // Plan item 37: the ejection's evidence, each changed alone while the writer pattern stays in the
 // stored Markdown: its ejected bytes, its box state, and its place (more items before it, or a
 // block between the box and the HTML). None is the carried path.

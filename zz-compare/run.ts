@@ -1016,6 +1016,7 @@ async function compare(args: Args) {
     );
     const failed = checked.reading.notHtmlOnly + checked.reading.valueDiffers + checked.reading.roundTripDiffers > 0;
     return {
+      prefixesRestored: checked.prefixesRestored,
       ...text,
       current: {
         ...text.current,
@@ -1098,6 +1099,10 @@ async function compare(args: Args) {
   say(
     `baseline-differs: ${skipped.length} texts, whose ${skipped.reduce((sum, text) => sum + text.cases, 0)} cases are not compared`
   );
+  const restoredTexts = texts.filter((text) => text.prefixesRestored > 0);
+  say(
+    `HTML PREFIXES RESTORED at the baseline (plan v248, LINUX-3831 R1): ${restoredTexts.length} texts whose untouched document's stored Markdown reads as the document only with a multiline HTML value's later lines given back their container's prefix; compared, the loss counted apart`
+  );
   const placeholderTexts = texts.filter((text) => text.asParsed !== undefined);
   say(
     `texts with a box-only line, whose editor is seeded with placeholders: ${placeholderTexts.length} (${placeholderTexts.map((text) => text.textId).join(", ")})`
@@ -1117,8 +1122,9 @@ async function compare(args: Args) {
   // 33, plan v126), words written onto an HTML block's first line LINUX-3729 and item words that
   // begin with blank lines LINUX-3468 (the carrier placement of plan v129's two readings), and a
   // hard break that ends a link's words, which the editor holds unmarked after the link, LINUX-3425
-  // R4's final break, which its writers write none of (plan v138), and renderer 10's literal
-  // backslash at the end of such a run, which R4 also removes (plan v247).
+  // R4's final break, which its writers write none of (plan v138), renderer 10's literal
+  // backslash at the end of such a run, which R4 also removes (plan v247), and the Go renderer's
+  // multiline HTML value written with no prefix on its later lines, LINUX-3831 R1 (plan v248).
   const WRITER_EJECTION_CARRIER = "LINUX-3425";
   const WRITER_PATHS = {
     blankParagraph: ["LINUX-3425", "an item's marker written alone before its later paragraph"],
@@ -1128,6 +1134,7 @@ async function compare(args: Args) {
     terminalLinkBreak: ["LINUX-3425", "R4 final break: a hard break that ends a link's words, not written"],
     terminalBreakRun: ["LINUX-3425", "R4 final hard-break run not written"],
     terminalBreakBackslash: ["LINUX-3425", "R4 final hard-break run written with a literal backslash at its end"],
+    htmlPrefix: ["LINUX-3831", "R1: a multiline HTML value's later lines written without its container's prefix"],
   } as const;
   const terminalLinkBreakTexts = new Set<string>();
   // Plan v98 item 31's checked HTML reading, tallied over every comparison it met.
@@ -1152,6 +1159,9 @@ async function compare(args: Args) {
   // carried editor defects by carrier and writer path.
   const v129 = { carried: new Map<string, number>(), leadingBreaks: new Map<string, number>(), wordsBeforeHtml: new Map<string, number>() };
   const countUp = (counts: Map<string, number>, name: string) => counts.set(name, (counts.get(name) ?? 0) + 1);
+  // Comparisons whose stored Markdown read as the document only with LINUX-3831 R1's loss undone,
+  // by class: editor-defect where the textarea reads as the document, else its own class.
+  const htmlPrefixRestored = new Map<string, number>();
   const countV129 = (wordsBefore: boolean, leadingBreaks: number, current: string, carried: readonly (readonly [string, string])[]) => {
     if (wordsBefore) countUp(v129.wordsBeforeHtml, current);
     if (leadingBreaks > 0) countUp(v129.leadingBreaks, current);
@@ -1260,8 +1270,11 @@ async function compare(args: Args) {
     const typedBeforeHtml = wordsBeforeHtml({ blocks: document.blocks, items: document.items ?? state.docItems }, state.docHtmlTails, { blocks: textareaBlocks, items: textareaItems });
     const docItems = normalize(typedBeforeHtml.items);
     const docBlocks = typedBeforeHtml.blocks;
-    const items = rendering.error === undefined ? readItems(rendering.markdown) : null;
-    const blocks = rendering.error === undefined ? readOwnBlocks(rendering.markdown) : null;
+    // The stored Markdown with LINUX-3831 R1's located loss undone, where only that loss kept it
+    // from reading as the document (`checkedHtmlBlocks`); else the rendering as written.
+    const storedMarkdown = rendering.error === undefined ? document.markdown : undefined;
+    const items = storedMarkdown === undefined ? null : readItems(storedMarkdown);
+    const blocks = storedMarkdown === undefined ? null : readOwnBlocks(storedMarkdown);
     const renderedAsDocument = (renderedItems: readonly GfmItem[], renderedBlocks: readonly Block[]) => {
       const rendered = checkedHtmlBlocks(
         state.docBlocks, renderedBlocks, renderedBlocks, undefined, state.docItems, state.docHtmlFirst,
@@ -1291,7 +1304,7 @@ async function compare(args: Args) {
       shape: record.shape,
       textareaText,
     };
-    const current = classify(
+    const classified = classify(
       {
         ...compared,
         htmlReading: document.reading,
@@ -1302,10 +1315,15 @@ async function compare(args: Args) {
         textareaItems,
         typing,
       },
-      { blocks: document.stored, document: { blocks: docBlocks, items: docItems }, items, markdown: rendering.markdown },
+      { blocks: document.stored, document: { blocks: docBlocks, items: docItems }, items, markdown: storedMarkdown },
       record.textarea.taken,
       record.editor.taken
     );
+    // Plan v248: a textarea that reads as the document whose stored Markdown read so only with
+    // LINUX-3831 R1's loss undone is an editor defect, counted apart with that carrier.
+    const restored = document.prefixesRestored > 0;
+    const current = restored && classified === "same" ? EDITOR_DEFECT : classified;
+    if (restored) countUp(htmlPrefixRestored, current);
     // Before: plain gfmItems and blocks on both sides, and the editor over the text as it parses it,
     // with that editor's own document.
     const beforeAt = asParsedAt ?? at;
@@ -1333,23 +1351,24 @@ async function compare(args: Args) {
             textareaItems: reading.gfmItems(textareaText),
             typing: typing && { ...typing, pathDiffers: pathDiffersAsParsed ?? typing.pathDiffers },
           },
-          before.error === undefined
+          before.error === undefined && asParsedDocument.markdown !== undefined
             ? {
                 blocks: asParsedDocument.stored,
                 document: beforeDocument,
-                items: reading.gfmItems(before.markdown),
-                markdown: before.markdown,
+                items: reading.gfmItems(asParsedDocument.markdown),
+                markdown: asParsedDocument.markdown,
               }
             : { blocks: null, document: beforeDocument, items: null, markdown: undefined },
           record.textarea.taken,
           (record.editorAsParsed ?? record.editor).taken
         );
     const kept = current !== "same" || classAsParsed !== "same";
-    const markdown = rendering.markdown;
+    const markdown = storedMarkdown;
     const carriedPaths: (readonly [carrier: string, writerPath: string])[] =
       current !== EDITOR_DEFECT || markdown === undefined
         ? []
         : [
+            ...(restored ? [WRITER_PATHS.htmlPrefix] : []),
             ...(document.reading.carried > 0 ? [WRITER_PATHS.ejection] : []),
             ...(blankParagraphCarried({ ...compared, textareaItems, textareaBlocks }, { blocks: docBlocks, items: docItems }, markdown)
               ? [WRITER_PATHS.blankParagraph]
@@ -1623,6 +1642,7 @@ async function compare(args: Args) {
     `HTML words before an HTML block (plan v129): comparisons where the editor's paragraph of exactly the textarea's words then HTML nodes read as those words and GFM's HTML block right after them, by class: ${classCounts(v129.wordsBeforeHtml)}`
   );
   say(`EDITOR DEFECT CARRIERS: carried editor-defect comparisons by recorded carrier and writer path: ${classCounts(v129.carried)}`);
+  say(`HTML PREFIXES RESTORED (plan v248, LINUX-3831 R1): comparisons whose stored Markdown read as the editor's document only with a multiline HTML value's later lines given back their container's prefix, by class: ${classCounts(htmlPrefixRestored)}`);
   say(`TERMINAL LINK BREAK (plan v138): the writer wrote no hard break that ends a link's words, counted under LINUX-3425 R4 final break, in ${terminalLinkBreakTexts.size} texts: ${[...terminalLinkBreakTexts].sort().join(", ") || "none"}`);
   // Plan item 37, L3: a paragraph that changes owner between the boxes is named on each such
   // comparison, whatever its class; difference (3)'s key-stage state, the one reading plan v126

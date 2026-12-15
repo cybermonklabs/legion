@@ -297,6 +297,46 @@ export interface CheckedHtml {
   readonly items: GfmItem[] | undefined;
   readonly reading: HtmlReading;
   readonly stored: Block[] | null;
+  /** The stored Markdown the reading took: the editor's own, or that Markdown with each located
+   *  loss of `restoreHtmlPrefixes` undone, where only that loss kept it from reading as the
+   *  document. */
+  readonly markdown: string | undefined;
+  /** How many HTML values `restoreHtmlPrefixes` restored; 0 where the stored Markdown was taken
+   *  as written. */
+  readonly prefixesRestored: number;
+}
+
+/** A line's quotes and list markers before its content, and the same as a continuation line's
+ *  prefix: each list marker written as spaces of its width, every quote and blank kept. */
+const LINE_PREFIX = /^(?:[ \t]*>[ \t]?)*[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*$/;
+const continuationOf = (prefix: string) => prefix.replace(/(?:[-+*]|\d{1,9}[.)])(?=[ \t])/g, (marker) => " ".repeat(marker.length));
+
+/** The Go renderer's loss that LINUX-3831 R1 carries: it writes a multiline HTML value's first
+ *  line after its container's prefix and every later line with no prefix at all, so a reader ends
+ *  the item or quote there. For each value of `values` (an HTML-only paragraph's joined value),
+ *  each place where `markdown` holds its first line after a line prefix, and right after it its
+ *  later lines exactly with none, gets those lines' prefix back: the first line's, with list
+ *  markers as spaces (a blank value line takes that prefix without its trailing blanks). The
+ *  restored Markdown and the count of restored values; undefined where none is found. */
+export function restoreHtmlPrefixes(markdown: string, values: readonly string[]): { readonly markdown: string; readonly restored: number } | undefined {
+  const lines = markdown.split("\n");
+  let restored = 0;
+  for (const value of new Set(values)) {
+    const [first, ...later] = value.split("\n");
+    if (later.length === 0 || first === "") continue;
+    for (let at = 0; at + later.length < lines.length; at++) {
+      const line = lines[at];
+      if (!line.endsWith(first)) continue;
+      const prefix = line.slice(0, line.length - first.length);
+      if (prefix === "" || !LINE_PREFIX.test(prefix) || !later.every((each, index) => lines[at + 1 + index] === each)) continue;
+      const continuation = continuationOf(prefix);
+      for (const [index, each] of later.entries())
+        lines[at + 1 + index] = each === "" ? continuation.replace(/[ \t]+$/, "") : continuation + each;
+      restored++;
+      at += later.length;
+    }
+  }
+  return restored === 0 ? undefined : { markdown: lines.join("\n"), restored };
 }
 
 /** Plan v98 item 31 with plan v101 item 33: the editor's document blocks (`document`, from
@@ -317,9 +357,38 @@ export interface CheckedHtml {
  *  of the item at that place: `items` is `docItems` with that item's words "" as GFM's, and its
  *  own blocks and sublist items name "" as their holder. `firstHtml` lists the items whose first
  *  paragraph was admitted as GFM's block. `readStored` is the reader `stored` came from, for
- *  stored Markdown the reading must read again (plan v129's leading line breaks); without it that
- *  writer path is never admitted. */
+ *  stored Markdown the reading must read again (plan v129's leading line breaks, and the loss
+ *  `restoreHtmlPrefixes` undoes); without it neither writer path is admitted. */
 export function checkedHtmlBlocks(
+  document: readonly Block[],
+  gfm: readonly Block[],
+  stored: readonly Block[] | null,
+  storedMarkdown?: string,
+  docItems?: readonly GfmItem[],
+  htmlFirst: readonly number[] = [],
+  readStored?: (markdown: string) => { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] }
+): CheckedHtml {
+  const raw = checkHtml(document, gfm, stored, storedMarkdown, docItems, htmlFirst, readStored);
+  const { reading } = raw;
+  // Plan v248: a stored Markdown that fails the round trip only through LINUX-3831 R1's loss is
+  // taken with that loss undone, where it then reads exactly as the document: every item, and
+  // every block with each HTML-only paragraph as the GFM block it faces.
+  if (reading.roundTripDiffers === 0 || reading.notHtmlOnly + reading.valueDiffers > 0) return raw;
+  if (stored === null || storedMarkdown === undefined || readStored === undefined) return raw;
+  const values = [
+    ...document.filter(([kind]) => kind === HTML_PARAGRAPH).map(([, words]) => words),
+    ...htmlFirst.flatMap((index) => (docItems?.[index] === undefined ? [] : [docItems[index][0]])),
+  ];
+  const repaired = restoreHtmlPrefixes(storedMarkdown, values);
+  if (repaired === undefined) return raw;
+  const back = readStored(repaired.markdown);
+  if (!sameItems(back.items, raw.items ?? docItems ?? []) || !sameBlocks(back.blocks, raw.asGfm)) return raw;
+  const checked = checkHtml(document, gfm, back.blocks, repaired.markdown, docItems, htmlFirst, readStored);
+  const failed = checked.reading.notHtmlOnly + checked.reading.valueDiffers + checked.reading.roundTripDiffers > 0;
+  return failed ? raw : { ...checked, prefixesRestored: repaired.restored };
+}
+
+function checkHtml(
   document: readonly Block[],
   gfm: readonly Block[],
   stored: readonly Block[] | null,
@@ -488,7 +557,7 @@ export function checkedHtmlBlocks(
     const [kind, words, ...place] = block;
     return kind !== HTML_PARAGRAPH ? block : facesHtml(index) ? (faced[index] as Block) : ["paragraph", words, ...place];
   });
-  return { asGfm, blocks, firstHtml, items, reading, stored: storedBlocks };
+  return { asGfm, blocks, firstHtml, items, markdown: storedMarkdown, prefixesRestored: 0, reading, stored: storedBlocks };
 }
 
 /** An editor item whose first paragraph holds words and then HTML nodes to its end
