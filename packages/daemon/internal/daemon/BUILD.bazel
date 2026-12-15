@@ -1469,8 +1469,10 @@ go_test_part(
 # Group 1's TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord reads daemon
 # source and runs the declared go's go list -deps -export through testtypes.CompiledDependencies.
 # It takes daemon_test's data, whose daemon_go_srcs are the sources go list reads; the declared go
-# brings the workspace and module files (//:go_work). Tools are each part's own, so it names the go
-# that daemon_test names.
+# brings the workspace and module files (//:go_work). Its
+# TestThePromptReferenceProbeOnTheRealOhMyPi runs the declared Oh My Pi (LEGION_TEST_OMP, the
+# pinned x86_64 build; the part keeps daemon_test's x86_64 tag), so the pin's bytes key its pass.
+# Tools are each part's own, so it names both.
 # keep
 go_test_part(
     name = "daemon_group1_test",
@@ -1481,7 +1483,10 @@ go_test_part(
     ],
     deadline = 1800,
     race = "on",
-    tools = ["go"],
+    tools = [
+        "go",
+        "omp",
+    ],
 )
 
 # keep
