@@ -1240,8 +1240,11 @@ func interruptedFlushCases(t *testing.T, core bool) {
 			switch {
 			case row.close:
 			case row.refuse:
-				if status := conn.Status(); status != nats.RECONNECTING || conn.Stats().Reconnects != before {
-					t.Fatalf("with every redial refused the connection is %v after %d reconnects, want RECONNECTING after %d", status, conn.Stats().Reconnects, before)
+				// nats.go counts a refused redial in Reconnects before its handshake fails, so the
+				// count is racy here; the status is the sound check, since no refused redial reaches
+				// CONNECTED.
+				if status := conn.Status(); status != nats.RECONNECTING {
+					t.Fatalf("with every redial refused the connection is %v, want RECONNECTING", status)
 				}
 			default:
 				testwait.Receive(t, "the same connection to reconnect", connected)
