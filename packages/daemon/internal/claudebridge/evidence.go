@@ -89,6 +89,10 @@ type resultInputs struct {
 	named       []string
 	turns       int
 	promptCheck bool
+	// blocked is whether the result is a success that a UserPromptSubmit hook's block notice of
+	// a prompt not kept came before in its turn (hookBlocked): with no turn, that turn's input
+	// never ran and never runs (dropBlockedByHook).
+	blocked bool
 }
 
 func readResultInputs(uuids *[]string, turns int, errors []string) resultInputs {
@@ -193,11 +197,18 @@ func (b *bridge) resultEvidence(in resultInputs) {
 		case named && in.promptCheck && b.pendingStop != nil && slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == uuid }):
 			// Not taken, and its step's Stop settles it (settleStop): a person's Send is withdrawn,
 			// once that withdrawal is durable where the journal could hand it over later.
+			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
 			delete(b.handed, uuid)
 		case named && in.promptCheck:
+			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
 			b.decideNotTaken(uuid, "a prompt_check result names it")
 		case named && len(in.named) == 1 && in.turns >= 1:
 			b.decideTaken(uuid, JournalEvidenceResult)
+		case named && len(in.named) == 1 && in.blocked:
+			b.leftQueue(cmp.Or(h.row, uuid), dropBlockedByHook)
+			b.decideNotTaken(uuid, "a UserPromptSubmit hook blocked it at its turn's start")
+		case named && len(in.named) == 1:
+			b.log.Printf("a result names %s alone with no turn and no hook's block, which decides nothing of it", uuid)
 		case named:
 			b.log.Printf("a result names %s beside other inputs, which decides none of them", uuid)
 		case in.listed && h.final && !h.undecided:

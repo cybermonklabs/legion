@@ -76,7 +76,7 @@ func playCancelScript(spec string, msg fakeClaudeInput, emit func(any), released
 				}
 				return playCancelScript(strings.ReplaceAll(arg, ";", ","), msg, emit, released, read)
 			default:
-				return playScript("queued,started,init,echo,assistant,result:self:1,completed", msg, emit, released, read)
+				return playScript("queued,started,init:self,echo,assistant,result:self:1,completed", msg, emit, released, read)
 			}
 		case "cancel":
 			input, err := read()
@@ -1913,12 +1913,14 @@ func stopGivesBack(t *testing.T, r *rig, clock *stopClock, turn string, after []
 // Either way the stop did not take, so F goes back to the queue, ahead of G, which came after it.
 // Claude Code skips a line whose uuid it has read, answering it with its echo alone, so the bridge
 // announces a row id of its own for F on the plugin's receipts connection and, once the plugin
-// acknowledges it, hands F over again under that id: F's turn runs once, under that id, and F is
-// answered taken naming it; then G, and N, which comes after the stop, run in that order. Nothing
-// withdraws F, and a restart after F's take takes F by that row and hands nothing over again. A head
-// that hands F over again under its own uuid leaves F unrun, answered by its echo alone, and G and N
-// waiting behind it; one that withdraws F late leaves it unrun; one that holds nothing while F's
-// released record is pending hands G over first where F is dropped after the turn's result.
+// acknowledges it, hands F over again under that id: F's turn runs once, under that id, its init
+// and its echo naming the id, which the bridge reads as F's, so the echo after F's started state
+// takes F, and F is answered taken naming the id; then G, and N, which comes after the stop, run in
+// that order. Nothing withdraws F, and a restart after F's take takes F by that row and hands
+// nothing over again. A head that hands F over again under its own uuid leaves F unrun, answered
+// by its echo alone, and G and N waiting behind it; one that withdraws F late leaves it unrun; one
+// that holds nothing while F's released record is pending hands G over first where F is dropped
+// after the turn's result; one that reads the echo's id as no frame's takes F by another evidence.
 func TestAStopWithNoResultByItsBoundHandsOverAgainAFrameItsCancelDropped(t *testing.T) {
 	for _, row := range droppedAtCancel {
 		t.Run(row.name, func(t *testing.T) {
@@ -1938,6 +1940,9 @@ func TestAStopWithNoResultByItsBoundHandsOverAgainAFrameItsCancelDropped(t *test
 			r.takenOnceSynced(n, "n")
 			writtenInOrder(t, r, cancelF, fRow, cancelG, cancelN)
 			ranOnceUnder(t, r, cancelF, fRow)
+			if record := r.journalHolds(JournalTake, cancelF); record == nil || record.Evidence != JournalEvidenceEcho {
+				t.Fatalf("F's take record is %+v, want its echo under row %s", record, fRow)
+			}
 			if r.journalHolds(JournalReleased, cancelF) == nil {
 				t.Fatalf("a stop that did not take left F's withdrawal or intent standing in the journal:\n%+v", r.journal())
 			}
@@ -1952,6 +1957,27 @@ func TestAStopWithNoResultByItsBoundHandsOverAgainAFrameItsCancelDropped(t *test
 				t.Fatalf("the restart withdrew F or handed a frame over again, though F ran under its row:\n%s\nClaude Code read:\n%s", again.log, claudeRead(again.recorded()))
 			}
 		})
+	}
+}
+
+// F, a frame given back, goes to Claude Code again under its row, and Claude Code runs it there
+// without echoing it: its init names the row, its turn's result names no input, and its user row
+// in the transcript is under the row id. The read after F's step finds that row, which the bridge
+// reads as F's (asLines), so it takes F by its row, and F is answered taken naming the row. A head
+// that reads the row id as no attempt's finds no row of F and leaves it undecided.
+func TestARowUnderItsRowIdTakesAFrameHandedOverAgain(t *testing.T) {
+	clock := &stopClock{}
+	r := cancelRig(t, clock, nil)
+	dropped := droppedAtCancel[0]
+	script := strings.Replace(dropped.script, "cancelscript once,", "cancelscript once:queued;started;init:self;row;assistant;result:empty:1;completed,", 1)
+	_, turn, fc := queueBehindOwnTurn(t, r, rehanded("f", cancelF, script))
+	receipts := r.rehandReceipts("receipts")
+	stopGivesBack(t, r, clock, turn, dropped.after)
+	fRow := handedAgain(t, r, receipts, "f", cancelF)
+	takenUnder(t, r, fc, receipts, "f", fRow)
+	ranOnceUnder(t, r, cancelF, fRow)
+	if record := r.journalHolds(JournalTake, cancelF); record == nil || record.Evidence != JournalEvidenceRow {
+		t.Fatalf("F's take record is %+v, want its row under row %s", record, fRow)
 	}
 }
 

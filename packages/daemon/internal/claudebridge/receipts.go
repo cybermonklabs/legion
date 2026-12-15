@@ -770,18 +770,26 @@ const (
 	dropCancelAnswered dropSigns = 1 << iota
 	// dropCancelledState is a cancelled state of the line before any started one.
 	dropCancelledState
+	// dropPromptCheck is a result that names the line with no turn and a prompt_check error.
+	dropPromptCheck
 	// dropByHook is the transcript's removal of the line from Claude Code's queue by a
 	// UserPromptSubmit hook (queue-operation remove, dropped_by_hook).
 	dropByHook
+	// dropBlockedByHook is a UserPromptSubmit hook's block of the line at its own turn's start: a
+	// block notice (prompt_submit_outcome blocked_by_hook, the prompt not kept) and then a success
+	// result naming the line alone with no turn, which Claude Code writes with no removal row.
+	dropBlockedByHook
 )
 
 // lastingDrops is the signs after which Claude Code never runs the line in this process, so a
 // row id of the bridge's own cannot make its delivery run twice (gone). A cancel answered
 // cancelled and a cancelled state before any start are Claude Code's dequeue drop and cancel,
 // which leave the line nowhere to run from (Claude Code 2.1.310's and 2.1.311's code, and their
-// runs 20261215T102821Z-c953b4228f0f-02df). A hook's drop is not among them: one recording showed
-// no later run of such a line (cg/fold-withheld-310), and no reading of the code says none comes.
-const lastingDrops = dropCancelAnswered | dropCancelledState
+// runs 20261215T102821Z-c953b4228f0f-02df). Claude Code never ran a frame again after a
+// prompt_check result naming it (0 of 24 repeats), a hook's drop of it (0 of 12) or a hook's
+// block of it at its turn's start (0 of 18), on both pins, without the bridge and through it
+// (dispatch://LINUX-2471/artifact/real-claude-code-never-runs-a-frame-after-a-prompt-check-result-or-a-hook-drop).
+const lastingDrops = dropCancelAnswered | dropCancelledState | dropPromptCheck | dropByHook | dropBlockedByHook
 
 // leftQueue keeps sign, that the line of uuid, a uuid the bridge wrote this Claude Code as the line
 // carried it, left Claude Code's queue unrun.

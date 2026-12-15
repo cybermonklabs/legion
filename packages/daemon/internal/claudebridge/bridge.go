@@ -465,6 +465,10 @@ type bridge struct {
 	rowUUIDs    map[JournalAttempt]string
 	rehanding   *rehandWait
 	seenHeld    []delivery
+	// hookBlocked is whether a UserPromptSubmit hook's block notice of a prompt not kept came since
+	// Claude Code's last result: the next result, a success naming one input alone with no turn,
+	// is that input's block at its turn's start (resultInputs.blocked).
+	hookBlocked bool
 	// syncWaits is each person's Send answered take_unrecorded, or to be once its owed mark is
 	// durable, whose row no sync covered at its take, until its bound (holdUnsynced).
 	syncWaits []*syncWait
@@ -1449,7 +1453,13 @@ func (b *bridge) fromClaude(line []byte) {
 		// end the daemon never learns.
 		APIErrorStatus json.RawMessage `json:"api_error_status"`
 		// Model is what an init line names: the model the launch runs on (systemInit).
-		Model    string `json:"model"`
+		Model string `json:"model"`
+		// PromptSubmitOutcome is what a system notice says a UserPromptSubmit hook did with a
+		// prompt (Claude Code 2.1.310 and 2.1.311: prompt_submit_outcome on the notice of a block).
+		PromptSubmitOutcome struct {
+			Kind       string `json:"kind"`
+			PromptKept bool   `json:"prompt_kept"`
+		} `json:"prompt_submit_outcome"`
 		Response struct {
 			RequestID string `json:"request_id"`
 			Subtype   string `json:"subtype"`
@@ -1481,6 +1491,9 @@ func (b *bridge) fromClaude(line []byte) {
 		if head.Subtype == "init" {
 			b.systemInit(head.Model, b.lineUUIDs(decoded[[]string](head.UserMessageUUIDs)))
 		}
+		if head.PromptSubmitOutcome.Kind == "blocked_by_hook" && !head.PromptSubmitOutcome.PromptKept {
+			b.hookBlocked = true
+		}
 	case "command_lifecycle":
 		b.commandLifecycle(b.lineUUID(head.CommandUUID), head.State)
 	case "control_request":
@@ -1495,6 +1508,8 @@ func (b *bridge) fromClaude(line []byte) {
 			*named = b.lineUUIDs(*named)
 		}
 		inputs := readResultInputs(named, decoded[int](head.NumTurns), head.Errors)
+		inputs.blocked = b.hookBlocked && head.Subtype == "success" && !head.IsError
+		b.hookBlocked = false
 		open := ""
 		if b.result(resultLine{
 			subtype:        head.Subtype,

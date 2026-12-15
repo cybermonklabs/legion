@@ -29,13 +29,17 @@ const commandUUID = "c3df2f14-5c07-4dea-a67d-286e836370ac"
 
 // playScript plays a turn of the fake's as spec orders it, a comma-separated list of steps about
 // msg, the frame it read: queued, started, completed and cancelled are its command_lifecycle
-// states; init a system init; echo its re-emission, after its user row in the transcript where no
-// step wrote that row yet, as Claude Code writes the row of each input it takes, and echo:lost the
-// re-emission alone, as where Claude Code's append of that row failed; row its user row in the
-// transcript, written once a turn; fold a queued_command attachment whose source_uuid is its
-// UUID, and foldid one whose delivery_id alone is; removed:<reason>[:other] the transcript's
-// queue-operation that removes it, or with :other another input, from Claude Code's queue with
-// reason, or with none where reason is empty;
+// states; init a system init, and init:self one whose user_message_uuids lists msg's UUID, as
+// Claude Code's init of a turn its input began does; echo its re-emission, after its user row in
+// the transcript where no step wrote that row yet, as Claude Code writes the row of each input it
+// takes, and echo:lost the re-emission alone, as where Claude Code's append of that row failed;
+// row its user row in the transcript, written once a turn; fold a queued_command attachment whose
+// source_uuid is its UUID, and foldid one whose delivery_id alone is; removed:<reason>[:other] the
+// transcript's queue-operation that removes it, or with :other another input, from Claude Code's
+// queue with reason, or with none where reason is empty; blocked the system notice of a
+// UserPromptSubmit hook's block of msg's prompt at its turn's start, which Claude Code 2.1.310
+// and 2.1.311 write before that turn's success result naming msg with num_turns 0 (b-idle of
+// dispatch://LINUX-2471/artifact/real-claude-code-never-runs-a-frame-after-a-prompt-check-result-or-a-hook-drop);
 // assistant an assistant line; tool:<id> an assistant line of response msg_<id> whose one block is
 // a tool_use with id and name <id>; gate:<name> waits for the test's release of name; model a model
 // call to ANTHROPIC_BASE_URL (modelCall), model:hold one whose answer it leaves unread until
@@ -68,7 +72,11 @@ func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(
 		case "command":
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": commandUUID, "state": arg})
 		case "init":
-			emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
+			init := map[string]any{"type": "system", "subtype": "init", "session_id": "s"}
+			if arg == "self" {
+				init["user_message_uuids"] = []string{self}
+			}
+			emit(init)
 		case "echo":
 			if !wroteRow && arg != "lost" {
 				appendTakenRow(self, msg.Message)
@@ -107,6 +115,10 @@ func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(
 			if appendTranscript(removal) != nil {
 				return false
 			}
+		case "blocked":
+			emit(map[string]any{"type": "system", "subtype": "informational", "level": "warning", "prevent_continuation": true,
+				"content":               "UserPromptSubmit operation blocked by hook:\nthe test blocks this prompt",
+				"prompt_submit_outcome": map[string]any{"kind": "blocked_by_hook", "prompt_kept": false, "reason": "the test blocks this prompt"}})
 		case "assistant":
 			emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant",
 				"content": []map[string]any{{"type": "text", "text": "done"}}}})
@@ -428,76 +440,121 @@ func TestEachKindOfTakeEvidenceAnswersTaken(t *testing.T) {
 }
 
 // A2: a result that names the delivery with num_turns 0 and a prompt_check error is answered not
-// taken at once, with no read of the transcript to wait for. That result shows Claude Code read the
-// line, not that the line left its queue for good: a turn an interrupt ended may put its input back
-// to run again. So Envoy's redelivery of it, though marked rehand_uuid, goes to Claude Code under
-// no uuid: it is held undecided, answered so, and the Send N behind it waits, saved and answered
-// undecided too. When Claude Code then runs the line it held, its echo after a started state takes
-// the redelivery, whose settled line follows, and only then does N run; the Send ran once, under its
-// own uuid. A head that writes the redelivery again under its own uuid writes it twice; one that
-// writes it under a new row id of the bridge's own has it run twice.
-func TestAPromptCheckResultAnswersNotTakenAndTheRedeliveryWaitsForTheLinesOwnEvidence(t *testing.T) {
+// taken at once, with no read of the transcript to wait for. Claude Code never runs such a frame
+// again in the process (0 of 24 repeats, dispatch://LINUX-2471/artifact/real-claude-code-never-runs-a-frame-after-a-prompt-check-result-or-a-hook-drop),
+// so the line left its queue for good (lastingDrops): Envoy's redelivery of a person's Send marked
+// rehand_uuid goes to Claude Code under a row id of the bridge's own, announced and acknowledged
+// first, and runs once under it, then N; an older plugin's redelivery is held undecided, N waiting
+// behind it (leftForGood). A head that writes the redelivery again under its own uuid writes a
+// line Claude Code skips; one that holds a marked redelivery undecided leaves it unrun.
+func TestAPromptCheckResultAnswersNotTakenAndTheRedeliveryRunsUnderARowOfItsOwn(t *testing.T) {
+	leftForGood(t, "script queued,started,init,result:self:0:pc,cancelled")
+}
+
+// A UserPromptSubmit hook drops a person's Send from Claude Code's queue, as the transcript records
+// it (queue-operation remove, dropped_by_hook), so the Send is answered not taken. Claude Code
+// never runs a frame dropped so again in the process (0 of 12 repeats, the artifact above), so
+// Envoy's redelivery goes as leftForGood says. A head that writes the redelivery again under the
+// Send's own uuid writes a line Claude Code skips; one that holds a marked redelivery undecided
+// leaves it unrun.
+func TestARedeliveryOfALineAHookDroppedRunsUnderARowOfItsOwn(t *testing.T) {
+	leftForGood(t, "script queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1")
+}
+
+// A UserPromptSubmit hook that blocks a person's Send at its own turn's start leaves no removal row:
+// Claude Code writes the hook's block notice (prompt_submit_outcome blocked_by_hook, the prompt not
+// kept) and then a success result naming the Send alone with num_turns 0, and never runs the Send
+// later (18 repeats, b-idle of the artifact above). That pair answers the Send not taken, and the
+// line left Claude Code's queue for good, so Envoy's redelivery goes as leftForGood says. A head
+// leaves the Send undecided and its line unanswered.
+//
+// Where the hook blocks every redelivery too, each is refused not taken, under a new row id each
+// time, and the relay gives the frame up at its third failed delivery (RELAY_ATTEMPTS_BEFORE_FAILED
+// in packages/envoy-client/src/consumer-delivery.ts), with the session's failure notice naming the
+// Send's Dispatch message and attempt (reportFailed in packages/claude-envoy/src/envoy-channel-server.ts);
+// the transcript holds the hook's block notice of each line.
+func TestASendAHookBlocksAtItsTurnsStartIsNotTakenAndRunsUnderARowOfItsOwn(t *testing.T) {
+	leftForGood(t, "script queued,started,init:self,blocked,result:self:0,completed")
+}
+
+// A success result that names a person's Send alone with num_turns 0 and comes after no hook's
+// block notice decides nothing of the Send: a turn may run no model call for another reason. Here
+// Claude Code recorded the Send's row and ended the step without its echo, so the read after the
+// step takes the Send by its row, answered taken and written once. A bridge that reads num_turns 0
+// alone as a hook's block answers it not taken.
+func TestASuccessWithNoTurnAndNoHooksBlockDecidesNothing(t *testing.T) {
 	r := cancelRig(t, &stopClock{}, nil)
-	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "late"), nil, 0o600) })
 	receipts := r.rehandReceipts("receipts")
 	inbox := r.dialInbox()
-	inbox.writeLine(rehanded("send", dispatchUUID, "script queued,started,init,result:self:0:pc,gate:late,queued,started,init,echo,assistant,result:self:1,completed"))
-	if got := inbox.lineFor("the answer of send"); got.ID != "send" || got.OK || got.Error != errNotTaken.Error() {
-		t.Fatalf("answer = %+v, want not taken", got)
+	inbox.writeLine(rehanded("send", dispatchUUID, "script queued,started,init:self,row,result:self:0,completed"))
+	takenUnder(t, r, inbox, receipts, "send", "")
+	if record := r.journalHolds(JournalTake, dispatchUUID); record == nil || record.Evidence != JournalEvidenceRow {
+		t.Fatalf("the Send's take record is %+v, want its row's", record)
 	}
-	inbox.writeLine(rehanded("send", dispatchUUID, "say the redelivery must not be written"))
-	if got := inbox.lineFor("the redelivery's answer"); got.ID != "send" || got.OK || got.Code != codeUndecided {
-		t.Fatalf("the redelivery got %+v, want undecided; the bridge logged:\n%s", got, r.log)
-	}
-	n := r.dialInbox()
-	n.writeLine(rehanded("n", cancelN, sendScript))
-	if got := n.lineFor("N's answer"); got.ID != "n" || got.OK || got.Code != codeUndecided {
-		t.Fatalf("N got %+v, want undecided behind the redelivery; the bridge logged:\n%s", got, r.log)
-	}
-	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) != 1 }) {
-		t.Fatalf("the bridge wrote a frame while the line Claude Code held may still run:\n%s", claudeRead(r.recorded()))
-	}
-	r.release("late")
-	settledUnder(t, r, receipts, "send", "")
-	within(t, r, "N to run after the Send", func() bool { return r.writes(cancelN) == 1 })
-	settledUnder(t, r, receipts, "n", "")
-	writtenInOrder(t, r, dispatchUUID, cancelN)
-	if n := ownRows(t, rigTranscript(r), dispatchUUID); n != 1 || strings.Contains(claudeRead(r.recorded()), "must not be written") {
-		t.Fatalf("the Send ran %d times, or its redelivery's words reached Claude Code:\n%s", n, claudeRead(r.recorded()))
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the Send %d times, want once:\n%s", n, claudeRead(r.recorded()))
 	}
 }
 
-// A UserPromptSubmit hook drops a person's Send, marked rehand_uuid, from Claude Code's queue, as
-// the transcript records it, so the Send is answered not taken. One recording showed no later run
-// of a line dropped so, but no reading of Claude Code says none can come, so the drop does not
-// count as the line leaving the queue for good (lastingDrops): Envoy's redelivery is held
-// undecided, answered so, under no new uuid, and the Send N behind it waits, answered undecided,
-// with nothing more written. A head that writes the redelivery under the Send's own uuid writes a
-// line Claude Code skips; one that writes it under a new row id may have the Send run twice.
-func TestARedeliveryOfALineAHookDroppedIsHeldUndecided(t *testing.T) {
-	r := cancelRig(t, &stopClock{}, nil)
-	receipts := r.rehandReceipts("receipts")
-	inbox := r.dialInbox()
-	inbox.writeLine(rehanded("fold", dispatchUUID, "script queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"))
-	switch got := inbox.lineFor("the answer of fold"); {
-	case got.ID == "fold" && !got.OK && got.Error == errNotTaken.Error():
-	case got.ID == "fold" && !got.OK && got.Code == codeUndecided:
-		for line := receipts.lineFor("the refused line of fold"); line.Kind != JournalAckRefused || line.ID != "fold"; line = receipts.lineFor("the refused line of fold") {
-		}
-	default:
-		t.Fatalf("the dropped Send got %+v, want not taken, or undecided and then its refused line; the bridge logged:\n%s", got, r.log)
-	}
-	inbox.writeLine(rehanded("fold", dispatchUUID, "say the redelivery must not be written"))
-	if got := inbox.lineFor("the redelivery's answer"); got.ID != "fold" || got.OK || got.Code != codeUndecided {
-		t.Fatalf("the redelivery got %+v, want undecided; the bridge logged:\n%s", got, r.log)
-	}
-	n := r.dialInbox()
-	n.writeLine(rehanded("n", cancelN, sendScript))
-	if got := n.lineFor("N's answer"); got.ID != "n" || got.OK || got.Code != codeUndecided {
-		t.Fatalf("N got %+v, want undecided behind the redelivery; the bridge logged:\n%s", got, r.log)
-	}
-	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) > 1 }) {
-		t.Fatalf("the bridge wrote Claude Code more than the dropped Send's first line:\n%s", claudeRead(r.recorded()))
+// leftForGood has a person's Send's line read by Claude Code and, as script plays it, leave Claude
+// Code's queue for good with no run, so the line is answered not taken (at once, or undecided and
+// then refused on the receipts connection), and Envoy redelivers it:
+//   - marked rehand_uuid: the redelivery goes to Claude Code under a row id of the bridge's own,
+//     which the bridge announces on the receipts connection and writes nothing under until the
+//     plugin acknowledges it; it runs once, under that id, answered taken naming it, and then N,
+//     the Send after it, runs;
+//   - an older plugin's line: the client knows no row id of the bridge's own, so the redelivery is
+//     held undecided, answered so, nothing more of it goes to Claude Code, and N waits behind it,
+//     answered undecided too, until the next start.
+func leftForGood(t *testing.T, script string) {
+	t.Helper()
+	for _, row := range []struct {
+		name string
+		mark bool
+	}{
+		{name: "marked rehand_uuid", mark: true},
+		{name: "an older plugin's line", mark: false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := cancelRig(t, &stopClock{}, nil)
+			line, open := marked, r.receiptsReading
+			if row.mark {
+				line, open = rehanded, r.rehandReceipts
+			}
+			receipts := open("receipts")
+			inbox := r.dialInbox()
+			inbox.writeLine(line("send", dispatchUUID, script))
+			switch got := inbox.lineFor("the answer of send"); {
+			case got.ID == "send" && !got.OK && got.Error == errNotTaken.Error():
+			case got.ID == "send" && !got.OK && got.Code == codeUndecided:
+				for refused := receipts.lineFor("the refused line of send"); refused.Kind != JournalAckRefused || refused.ID != "send"; refused = receipts.lineFor("the refused line of send") {
+				}
+			default:
+				t.Fatalf("the Send got %+v, want not taken, or undecided and then its refused line; the bridge logged:\n%s", got, r.log)
+			}
+			n := r.dialInbox()
+			if !row.mark {
+				inbox.writeLine(line("send", dispatchUUID, "say the redelivery must not be written"))
+				if got := inbox.lineFor("the redelivery's answer"); got.ID != "send" || got.OK || got.Code != codeUndecided {
+					t.Fatalf("the redelivery got %+v, want undecided; the bridge logged:\n%s", got, r.log)
+				}
+				n.writeLine(line("n", cancelN, sendScript))
+				if got := n.lineFor("N's answer"); got.ID != "n" || got.OK || got.Code != codeUndecided {
+					t.Fatalf("N got %+v, want undecided behind the redelivery; the bridge logged:\n%s", got, r.log)
+				}
+				if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) > 1 }) {
+					t.Fatalf("the bridge wrote Claude Code more than the Send's first line:\n%s", claudeRead(r.recorded()))
+				}
+				return
+			}
+			inbox.writeLine(line("send", dispatchUUID, "say the redelivery runs"))
+			sendRow := handedAgain(t, r, receipts, "send", dispatchUUID)
+			takenUnder(t, r, inbox, receipts, "send", sendRow)
+			n.writeLine(line("n", cancelN, sendScript))
+			r.takenOnceSynced(n, "n")
+			writtenInOrder(t, r, dispatchUUID, sendRow, cancelN)
+			ranOnceUnder(t, r, dispatchUUID, sendRow)
+		})
 	}
 }
 
