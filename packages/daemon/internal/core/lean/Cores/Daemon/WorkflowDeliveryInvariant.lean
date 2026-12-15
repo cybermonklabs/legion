@@ -298,6 +298,43 @@ theorem NoticeFrame.dispatchN : ∀ n st, NoticeFrame st (Delivery.dispatchN n s
 theorem NoticeFrame.dispatch (st : Delivery.St) : NoticeFrame st st.dispatch :=
   NoticeFrame.dispatchN _ _
 
+theorem NoticeFrame.up (st : Delivery.St) (ev : Delivery.Up) : NoticeFrame st (st.up ev) := by
+  unfold Delivery.St.up Delivery.St.ensureSession
+  repeat' (first | dsimp only | split)
+  all_goals rfl
+
+theorem NoticeFrame.published (st : Delivery.St) (ev : Delivery.Published) :
+    NoticeFrame st (st.published ev) := by
+  unfold Delivery.St.published Delivery.St.takePending
+  repeat' (first | dsimp only | split)
+  all_goals first
+    | rfl
+    | (apply NoticeFrame.onNotice; intro; rfl)
+
+theorem NoticeFrame.applyTick (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventTick) : NoticeFrame st (st.apply e) := by
+  have h : st.apply e = st := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventTick]
+  rw [h]
+  exact NoticeFrame.refl _
+
+theorem NoticeFrame.applyUp (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventUp) : NoticeFrame st (st.apply e) := by
+  have h : st.apply e = st.up e.up := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventUp]
+  rw [h]
+  exact NoticeFrame.up _ _
+
+theorem NoticeFrame.applyPublished (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventPublished) : NoticeFrame st (st.apply e) := by
+  have h : st.apply e = st.published e.published := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventPublished]
+  rw [h]
+  exact NoticeFrame.published _ _
+
 
 theorem bindInv_of_notice_frame (s t : WorkflowDeliveryState) (hinv : BindInv s)
     (hn : t.delivery.notices.map noticeKey = s.delivery.notices.map noticeKey)
@@ -415,6 +452,16 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms NoticeFrame.dispatchN
 /-- info: 'Daemon.NoticeFrame.dispatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms NoticeFrame.dispatch
+/-- info: 'Daemon.NoticeFrame.up' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.up
+/-- info: 'Daemon.NoticeFrame.published' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.published
+/-- info: 'Daemon.NoticeFrame.applyTick' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.applyTick
+/-- info: 'Daemon.NoticeFrame.applyUp' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.applyUp
+/-- info: 'Daemon.NoticeFrame.applyPublished' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.applyPublished
 /-- info: 'Daemon.bindInv_of_notice_frame' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms bindInv_of_notice_frame
 /-- info: 'Daemon.external_notice_ready_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
