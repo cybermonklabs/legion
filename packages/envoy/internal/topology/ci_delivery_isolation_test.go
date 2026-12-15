@@ -5,6 +5,7 @@ package topology_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -36,14 +37,21 @@ func ciDeliveryPull() isolationRequest {
 //     while the first is unacknowledged, a waiting pull is handed nothing though a delivery is
 //     pending, and the acknowledgement releases it. The stream keeps every delivery the durable
 //     acknowledged, at limits retention.
+//   - Dispatch, on the same prefix, reads what the intake replays lost deliveries with: its
+//     durable's info, whose acknowledgement floor is the last delivery it acknowledged, the stream's
+//     info, whose first and last sequences bound the four deliveries it keeps, and a stored-message
+//     get, which returns the workflow_job's body at its sequence. Each answer arrives under
+//     DispatchCIInbox.
 //   - A host's user, which the host's sessions share and which subscribes the shared _INBOX.>,
-//     receives none of those deliveries. The control is the same pull on nats.go's default _INBOX
-//     prefix, as the intake's client connects before it takes DispatchCIInbox: the host's user
-//     receives that delivery whole.
-//   - Dispatch is refused each control-plane call on the stream: the durable's create, info and
-//     delete, the stream's info, a stored-message get, and a pull from another durable of the
-//     stream. The topology service is refused the durable's pull. Dispatch's grant without its
-//     two CI entries is refused the pull, so the pull served above is the grant's.
+//     receives none of the deliveries Dispatch pulled or read there. The control is the same pull
+//     and the same get on nats.go's default _INBOX prefix, as the intake's client connects before it
+//     takes DispatchCIInbox: the host's user receives that delivery whole, once from each.
+//   - Dispatch is refused every other call on the stream and past it: the durable's create and
+//     delete, another durable's info and pull, a direct get of the stream, and the info and a
+//     stored-message get of another stream, the CI revisions stream. The topology service is refused
+//     the durable's pull and the stored-message get. The host's user is refused the three reads.
+//     Dispatch's grant without its five CI entries is refused the pull and the three reads, so each
+//     call served above is the grant's.
 func TestTheCIIntakeReadsItsDurableUnderTheDispatchGrant(t *testing.T) {
 	t.Parallel()
 	binary := isolationBinary(t)
@@ -53,7 +61,7 @@ func TestTheCIIntakeReadsItsDurableUnderTheDispatchGrant(t *testing.T) {
 	unbound := natsgrant.Dispatch("isolation-dispatch-without-ci-binding")
 	held := len(unbound.Publish)
 	unbound.Publish = slices.DeleteFunc(unbound.Publish, func(subject string) bool { return strings.Contains(subject, topology.CIEventsStream) })
-	require.Equal(t, 2, held-len(unbound.Publish), "remove the CI durable's pull and acknowledgements alone")
+	require.Equal(t, 5, held-len(unbound.Publish), "remove the CI durable's pull, acknowledgements and three reads alone")
 	withoutBinding := staticIdentity(t, "Dispatch without the CI binding", natsgrant.DispatchCIInbox, unbound)
 	h := startIsolationHub(t, binary, []isolationService{topologyService, dispatchService}, host, withoutBinding)
 	url := h.cluster.Servers[0].URL()
@@ -133,8 +141,38 @@ func TestTheCIIntakeReadsItsDurableUnderTheDispatchGrant(t *testing.T) {
 	})
 	require.EqualValues(t, 4, h.stored(t, topology.CIEventsStream), "the stream at limits retention keeps every acknowledged delivery")
 
-	// Each delivery reached member zero before its reader acknowledged it, so this marker, published
-	// afterwards on that member, follows any copy of one to the host's subscription.
+	durable := topology.CIEventsStream + "." + topology.DispatchCIDeliveryDurable
+	reads := []isolationRequest{
+		{"CI durable info", "$JS.API.CONSUMER.INFO." + durable, nil},
+		{"CI events stream info", "$JS.API.STREAM.INFO." + topology.CIEventsStream, nil},
+		{"CI events stored-message get", "$JS.API.STREAM.MSG.GET." + topology.CIEventsStream, fmt.Appendf(nil, `{"seq":%d}`, job)},
+	}
+	t.Run("dispatch answered: CI durable info", func(t *testing.T) {
+		var info nats.ConsumerInfo
+		ciReadAnswer(t, reader, reads[0], &info)
+		require.Equal(t, topology.DispatchCIDeliveryDurable, info.Name)
+		require.Equal(t, control, info.AckFloor.Stream, "the last delivery the durable acknowledged")
+	})
+	t.Run("dispatch answered: CI events stream info", func(t *testing.T) {
+		var info nats.StreamInfo
+		ciReadAnswer(t, reader, reads[1], &info)
+		require.Equal(t, topology.CIEventsStream, info.Config.Name)
+		require.Equal(t, [3]uint64{4, job, control}, [3]uint64{info.State.Msgs, info.State.FirstSeq, info.State.LastSeq},
+			"the deliveries the stream keeps, its first and its last sequence")
+	})
+	t.Run("dispatch answered: CI events stored-message get", func(t *testing.T) {
+		var got storedMessage
+		ciReadAnswer(t, reader, reads[2], &got)
+		require.Equal(t, job, got.Message.Sequence)
+		require.Equal(t, bodies["job"], string(got.Message.Data))
+	})
+	controlGet := isolationRequest{"control's stored-message get", reads[2].subject, fmt.Appendf(nil, `{"seq":%d}`, control)}
+	controlAnswer := testwait.Receive(t, "the stored-message get on _INBOX", sendIsolationRequest(t, sharedReader, controlGet, ""))
+	require.True(t, strings.HasPrefix(controlAnswer.Subject, "_INBOX."), "the control's get is answered on %s", controlAnswer.Subject)
+
+	// Each delivery reached member zero before its reader acknowledged it, and each answer before
+	// the test went on, so this marker, published afterwards on that member, follows any copy of
+	// one to the host's subscription.
 	const marker = "_INBOX.ci-isolation-marker"
 	require.NoError(t, h.adminConn.Publish(marker, nil))
 	var observed []string
@@ -144,11 +182,17 @@ func TestTheCIIntakeReadsItsDurableUnderTheDispatchGrant(t *testing.T) {
 		if msg.Subject == marker {
 			break
 		}
-		if slices.Contains([]string{bodies["job"], bodies["check"], bodies["run"], bodies["control"]}, string(msg.Data)) {
-			observed = append(observed, string(msg.Data))
+		data := msg.Data
+		var got storedMessage
+		if json.Unmarshal(msg.Data, &got) == nil && got.Message.Data != nil {
+			data = got.Message.Data
+		}
+		if slices.Contains([]string{bodies["job"], bodies["check"], bodies["run"], bodies["control"]}, string(data)) {
+			observed = append(observed, string(data))
 		}
 	}
-	require.Equal(t, []string{bodies["control"]}, observed, "the CI deliveries the host's user received on _INBOX.>")
+	require.Equal(t, []string{bodies["control"], bodies["control"]}, observed,
+		"the CI deliveries the host's user received on _INBOX.>: the control's pull and get alone")
 
 	other := "event-store"
 	_, err = h.admin.AddConsumer(topology.CIEventsStream, &nats.ConsumerConfig{Durable: other, AckPolicy: nats.AckExplicitPolicy})
@@ -159,13 +203,14 @@ func TestTheCIIntakeReadsItsDurableUnderTheDispatchGrant(t *testing.T) {
 		Config nats.ConsumerConfig `json:"config"`
 	}{topology.CIEventsStream, ciRow.Consumers[0].Config})
 	require.NoError(t, err)
-	durable := topology.CIEventsStream + "." + topology.DispatchCIDeliveryDurable
+	get := fmt.Appendf(nil, `{"seq":%d}`, job)
 	for _, request := range []isolationRequest{
 		{"CI durable create", "$JS.API.CONSUMER.CREATE." + durable, create},
-		{"CI durable info", "$JS.API.CONSUMER.INFO." + durable, nil},
-		{"CI events stream info", "$JS.API.STREAM.INFO." + topology.CIEventsStream, nil},
-		{"CI events stored-message get", "$JS.API.STREAM.MSG.GET." + topology.CIEventsStream, []byte(`{"seq":1}`)},
+		{"another durable's info", "$JS.API.CONSUMER.INFO." + topology.CIEventsStream + "." + other, nil},
 		{"another durable's pull", "$JS.API.CONSUMER.MSG.NEXT." + topology.CIEventsStream + "." + other, []byte(`{"batch":1}`)},
+		{"CI events direct get", "$JS.API.DIRECT.GET." + topology.CIEventsStream, get},
+		{"another stream's info", "$JS.API.STREAM.INFO." + topology.CIRevisionsStream, nil},
+		{"another stream's stored-message get", "$JS.API.STREAM.MSG.GET." + topology.CIRevisionsStream, []byte(`{"seq":1}`)},
 		{"CI durable delete", "$JS.API.CONSUMER.DELETE." + durable, nil},
 	} {
 		t.Run("dispatch refused: "+request.name, func(t *testing.T) {
@@ -175,11 +220,42 @@ func TestTheCIIntakeReadsItsDurableUnderTheDispatchGrant(t *testing.T) {
 	t.Run("topology refused: CI durable pull", func(t *testing.T) {
 		requireIsolationRefusal(t, provisioner, provisionerErrs, ciDeliveryPull(), "")
 	})
-	t.Run("control: Dispatch's grant without its CI binding refused the pull", func(t *testing.T) {
+	t.Run("topology refused: CI events stored-message get", func(t *testing.T) {
+		requireIsolationRefusal(t, provisioner, provisionerErrs, reads[2], "")
+	})
+	t.Run("host refused the three reads", func(t *testing.T) {
+		conn, errs := connectIsolationStatic(t, url, host)
+		for _, request := range reads {
+			t.Run(request.name, func(t *testing.T) { requireIsolationRefusal(t, conn, errs, request, host.reply) })
+		}
+	})
+	t.Run("control: Dispatch's grant without its CI binding refused the pull and the three reads", func(t *testing.T) {
 		conn, errs := connectIsolationStatic(t, url, withoutBinding)
-		requireIsolationRefusal(t, conn, errs, ciDeliveryPull(), "")
+		for _, request := range append([]isolationRequest{ciDeliveryPull()}, reads...) {
+			t.Run(request.name, func(t *testing.T) { requireIsolationRefusal(t, conn, errs, request, "") })
+		}
 	})
 	after := h.consumer(t, topology.CIEventsStream, topology.DispatchCIDeliveryDurable)
 	require.Equal(t, nats.DeliverAllPolicy, after.DeliverPolicy, "a refused create changed the durable")
 	require.Equal(t, 1, after.MaxAckPending, "a refused create changed the durable")
+}
+
+type storedMessage struct {
+	Message struct {
+		Sequence uint64 `json:"seq"`
+		Data     []byte `json:"data"`
+	} `json:"message"`
+}
+
+func ciReadAnswer(t *testing.T, conn *nats.Conn, request isolationRequest, into any) {
+	t.Helper()
+	reply := testwait.Receive(t, "Dispatch's "+request.name+" answer", sendIsolationRequest(t, conn, request, ""))
+	require.True(t, strings.HasPrefix(reply.Subject, natsgrant.DispatchCIInbox+"."), "%s answered on %s", request.name, reply.Subject)
+	require.Empty(t, reply.Header.Get("Status"), "%s failed: %s", request.name, reply.Data)
+	var answer struct {
+		Error json.RawMessage `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(reply.Data, &answer))
+	require.Empty(t, answer.Error, "%s: %s", request.name, reply.Data)
+	require.NoError(t, json.Unmarshal(reply.Data, into))
 }

@@ -650,9 +650,10 @@ func DispatchDurables() []string {
 
 // DispatchCIInbox is the inbox prefix (nats.CustomInboxPrefix) of the connection Dispatch's CI
 // intake pulls from its CI durable on (topology.DispatchCIDeliveryDurable), under ReplyRoot. Each
-// pulled message is a raw GitHub delivery published on that connection's inbox, and every listener,
-// host and daemon user subscribes nats.go's _INBOX.>, the host user that a host's sessions share
-// among them, so a pull answered under _INBOX would hand every such user the delivery.
+// pulled message is a raw GitHub delivery published on that connection's inbox, as is each stored
+// message a get of the CI events stream answers, and every listener, host and daemon user
+// subscribes nats.go's _INBOX.>, the host user that a host's sessions share among them, so a pull
+// or a get answered under _INBOX would hand every such user the delivery.
 const DispatchCIInbox = ReplyRoot + "._dispatch_ci"
 
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
@@ -667,12 +668,19 @@ const DispatchCIInbox = ReplyRoot + "._dispatch_ci"
 // delivery-events lets it create that durable on any filter, so it can read any retained
 // notification; and a consumer it creates can deliver any payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
-// acknowledgements of each durable Dispatch binds, the pull and acknowledgements of its CI durable
+// acknowledgements of each durable Dispatch binds; the pull and acknowledgements of its CI durable
 // on the CI events stream (topology.DispatchCIDeliveryDurable), which the topology service makes
-// and Dispatch binds by name with no create, info or delete of it, the KV calls for its
-// webhook-redelivery bucket, and every session's agent stream control subject. Subscribe, after the
-// listener grant's: the CI intake's own inbox prefix (DispatchCIInbox), and every session's agent
-// stream frames.
+// and Dispatch binds by name with no create or delete of it; the three reads through which the CI
+// intake replays the deliveries its database lost in a restore: the durable's info, whose
+// acknowledgement floor says how far the intake had taken the stream, the stream's info, whose
+// first and last sequences bound what the stream still holds, and a stored-message get of the
+// stream, which reads one message by its sequence from the stream's leader and answers not found
+// for one the stream no longer holds. NATS names a get by its stream alone, so it reads every
+// subject of the stream, check_run copies included. It holds no direct get, which the stream does
+// not allow. Then the KV calls for its webhook-redelivery bucket, and every session's agent stream
+// control subject. Subscribe, after the listener grant's: the CI intake's own inbox prefix
+// (DispatchCIInbox), where its pulls and reads are answered, and every session's agent stream
+// frames.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
@@ -712,6 +720,9 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish,
 		jsAPI+"CONSUMER.MSG.NEXT."+topology.CIEventsStream+"."+topology.DispatchCIDeliveryDurable,
 		jsAck+topology.CIEventsStream+"."+topology.DispatchCIDeliveryDurable+".>",
+		jsAPI+"CONSUMER.INFO."+topology.CIEventsStream+"."+topology.DispatchCIDeliveryDurable,
+		jsAPI+"STREAM.INFO."+topology.CIEventsStream,
+		jsAPI+"STREAM.MSG.GET."+topology.CIEventsStream,
 	)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")

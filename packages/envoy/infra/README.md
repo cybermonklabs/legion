@@ -5088,8 +5088,8 @@ id, and counted in no CI series. GitHub does not send a failed delivery again by
 a delivery is lost unless someone asks GitHub for it.
 
 `dispatch-ci-delivery` is Dispatch's CI intake's durable on `ENVOY_CI_EVENTS`. Dispatch binds it
-by name and never creates, changes or reads its configuration, so `topology apply` in the fixed
-consumer-name mode makes it (the fresh mode makes no durable, below):
+by name and never creates or changes it, so `topology apply` in the fixed consumer-name mode makes
+it (the fresh mode makes no durable, below):
 
 - filter subjects `notifications.ci.*.*.workflow_run` and `notifications.ci.*.*.workflow_job`, so
   a `check_run` copy never reaches it;
@@ -5108,8 +5108,10 @@ consumer-name mode makes it (the fresh mode makes no durable, below):
 
 `check` compares the deliver policy and `max_ack_pending` with the row. `apply` refuses to change
 the deliver policy, which nats-server changes on no update, and never lowers `max_ack_pending`.
-Dispatch's grant holds only the durable's pull and acknowledgements, and the subscription of the CI
-intake's inbox prefix `_INBOX_envoy._dispatch_ci` ([Permission sets](#permission-sets)).
+Dispatch's grant holds the durable's pull and acknowledgements, three reads the CI intake uses to
+replay the deliveries its database lost in a restore (the durable's info, the stream's info and
+its stored-message get), and the subscription of the CI intake's inbox prefix
+`_INBOX_envoy._dispatch_ci` ([Permission sets](#permission-sets)).
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
@@ -6562,13 +6564,23 @@ filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `d
 on every Legion daemon's state lane); the pull and acknowledgements of the CI intake's durable
 `dispatch-ci-delivery` on `ENVOY_CI_EVENTS`
 (`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery` and
-`$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`), with no create, info or delete of it, which
-the topology service's fixed-mode apply makes; the key-value calls for `envoy_webhook_redelivery`;
-publication of every session's agent-stream control subject; subscription to the CI intake's inbox
-prefix `_INBOX_envoy._dispatch_ci.>` (`natsgrant.DispatchCIInbox`): the CI intake connects with
-that prefix, so a pulled GitHub body is answered there and reaches no user that subscribes
-`_INBOX.>`, the host user a host's sessions share among them, which the grant alone would not
-ensure, since NATS checks no reply subject; subscription to every session's agent-stream frames;
+`$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`), with no create or delete of it, which the
+topology service's fixed-mode apply makes; three reads through which the CI intake replays the
+deliveries its database lost in a restore: the durable's info
+(`$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.dispatch-ci-delivery`), whose acknowledgement floor says
+how far the intake had taken the stream, the stream's info (`$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`),
+whose first and last sequences bound what the stream still holds, and the stream's stored-message
+get (`$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS`), which reads one message by its sequence from the
+stream's leader, answers not found for one the stream no longer holds, and reads every subject of
+the stream, `check_run` copies included, since NATS names a get by its stream alone; with no
+direct get, which the stream does not allow, and no info of another durable or read of another
+stream; the key-value calls for
+`envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
+subscription to the CI intake's inbox prefix `_INBOX_envoy._dispatch_ci.>`
+(`natsgrant.DispatchCIInbox`): the CI intake connects with that prefix, so a pulled or read
+GitHub body is answered there and reaches no user that subscribes `_INBOX.>`, the host user a
+host's sessions share among them, which the grant alone would not ensure, since NATS checks no
+reply subject; subscription to every session's agent-stream frames;
 and publication and subscription on `dispatch.rooms.>` for
 document-room
 messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`

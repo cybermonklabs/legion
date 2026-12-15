@@ -328,7 +328,10 @@ func stepRevisions(t *testing.T, h *hub) {
 // inbox prefix, read the job from its CI durable as the CI intake does: a pull subscription bound
 // to the durable by name with no read of its configuration. Dispatch acknowledges the job, and the
 // durable then holds nothing pending, the check_run being outside its filters, while the stream
-// keeps both deliveries at limits retention.
+// keeps both deliveries at limits retention. On the same connection Dispatch then makes the three
+// reads the intake replays lost deliveries with: its durable's info names the job as acknowledged,
+// the stream's info counts both deliveries, and a stored-message get of the job's sequence returns
+// its body.
 func stepCIDelivery(t *testing.T, h *hub) {
 	writer, err := h.open(t, service("webhook-listener")).conn.JetStream()
 	require.NoError(t, err)
@@ -343,7 +346,8 @@ func stepCIDelivery(t *testing.T, h *hub) {
 		}
 	}
 
-	reader, err := h.openCIIntake(t).conn.JetStream(nats.MaxWait(time.Minute))
+	intake := h.openCIIntake(t)
+	reader, err := intake.conn.JetStream(nats.MaxWait(time.Minute))
 	require.NoError(t, err)
 	sub, err := reader.PullSubscribe("", topology.DispatchCIDeliveryDurable,
 		nats.Bind(topology.CIEventsStream, topology.DispatchCIDeliveryDurable), nats.SkipConsumerLookup())
@@ -363,6 +367,22 @@ func stepCIDelivery(t *testing.T, h *hub) {
 			info.AckFloor.Stream == jobSeq && info.NumAckPending == 0 && info.NumPending == 0
 	})
 	require.Equal(t, uint64(2), jsread.stream(t, topology.CIEventsStream).State.Msgs, "the CI events stream keeps both deliveries")
+
+	var durable nats.ConsumerInfo
+	intake.api(t, jsAPI+"CONSUMER.INFO.ENVOY_CI_EVENTS.dispatch-ci-delivery", nil, &durable)
+	require.Equal(t, jobSeq, durable.AckFloor.Stream, "the acknowledgement floor of the CI intake's read of its durable")
+	var stream nats.StreamInfo
+	intake.api(t, jsAPI+"STREAM.INFO.ENVOY_CI_EVENTS", nil, &stream)
+	require.Equal(t, uint64(2), stream.State.Msgs, "the deliveries of the CI intake's read of the stream")
+	var get struct {
+		Message struct {
+			Sequence uint64 `json:"seq"`
+			Data     []byte `json:"data"`
+		} `json:"message"`
+	}
+	intake.api(t, jsAPI+"STREAM.MSG.GET.ENVOY_CI_EVENTS", map[string]any{"seq": jobSeq}, &get)
+	require.Equal(t, jobSeq, get.Message.Sequence)
+	require.Equal(t, stored["workflow_job"], string(get.Message.Data), "the CI intake's stored-message get of the job")
 }
 
 func stepIsolation(t *testing.T, h *hub) {

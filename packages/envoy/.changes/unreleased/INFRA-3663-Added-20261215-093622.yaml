@@ -20,13 +20,20 @@ body: |-
   declared filter list `filter_subjects`.
   `natsgrant.Dispatch` and `core.DispatchPermissions` gain the durable's pull and acknowledgements
   (`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery`,
-  `$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`) and a subscription to the CI intake's inbox
-  prefix `_INBOX_envoy._dispatch_ci.>` (`natsgrant.DispatchCIInbox`). They get no create, info or
-  delete of the durable. The CI intake connects with that prefix, so no user that subscribes
-  `_INBOX.>` receives a pulled GitHub body. That includes a host user, which the host's sessions
-  share. The topology service's grant gains the durable's info and create from the table. This
-  changes the rendered users of every hub with a `dispatchMachineId` user: such a VM hub replaces
-  its VM once at the upgrade, and a clustered hub reloads its users.
+  `$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`), three reads through which the CI intake
+  replays the deliveries its database lost in a restore, and a subscription to the CI intake's
+  inbox prefix `_INBOX_envoy._dispatch_ci.>` (`natsgrant.DispatchCIInbox`). The reads are the
+  durable's info (`$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.dispatch-ci-delivery`), for how far the
+  intake had acknowledged the stream; the stream's info (`$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`),
+  for the first and last sequences the stream still holds; and its stored-message get
+  (`$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS`), which reads one message by its sequence, of any
+  subject of the stream, `check_run` copies included, and answers not found for one the stream no
+  longer holds. They get no create or delete of the durable, no direct get, and no info of another
+  durable or read of another stream. The CI intake connects with that prefix, so no user that
+  subscribes `_INBOX.>` receives a pulled or read GitHub body. That includes a host user, which the
+  host's sessions share. The topology service's grant gains the durable's info and create from the
+  table. This changes the rendered users of every hub with a `dispatchMachineId` user: such a VM
+  hub replaces its VM once at the upgrade, and a clustered hub reloads its users.
 time: 2026-12-15T09:36:22.714760656Z
 custom:
     Issue: INFRA-3663
