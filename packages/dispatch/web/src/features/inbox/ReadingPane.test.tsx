@@ -20,6 +20,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { inboxThreadsQuery, myAsksKey } from "../../api/queries";
@@ -4915,9 +4916,7 @@ test("a decision whose readiness says retired only past the open's target leaves
     );
     const liveBox = view.container.querySelector<HTMLTextAreaElement>(liveBoxSelector);
     if (liveBox === null) throw new Error("the live block draws no answer box");
-    act(() => {
-      fireEvent.change(liveBox, { target: { value: "Ship it after the fix" } });
-    });
+    await userOnFakeClock().type(liveBox, "Ship it after the fix");
     await tick(100);
 
     await act(async () => held.resolve(readinessOf(retired("writable"))));
