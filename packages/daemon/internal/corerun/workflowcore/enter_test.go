@@ -31,9 +31,9 @@ func TestAMoveEntersThePlaceTheCoreChose(t *testing.T) {
 	t.Parallel()
 	r, planned := plannedRig(t)
 	tester := r.load(workflow.NewRestart(0)).Tasks[0].Line[2].Claim
+	owe := workflow.Owe{Claim: tester, Role: "tester", Task: "default", Place: 3, Phase: workflow.Testing, Entry: 1, Report: planned}
 	r.carry("jump", func(s *workflow.State) { s.Tasks[0].At = 3 },
-		workflow.Effect{Kind: workflow.EffectOweTask, Owe: workflow.Owe{Claim: tester, Role: "tester", Task: "default", Place: 3,
-			Phase: workflow.Testing, Entry: 1, Report: planned}},
+		workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe),
 		workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 1, Role: "planner", Entry: 1,
 			Result: workflow.ResultPassed, Record: "rec-plan", Commit: "c1"}})
 	if task := r.load(workflow.NewRestart(0)).Tasks[0]; task.At != 3 || task.State != workflow.TaskRunning {
@@ -63,9 +63,10 @@ func TestAMoveIntoTheImplementationStepDropsItsMergeForward(t *testing.T) {
 	implementer := r.load(workflow.NewRestart(0)).Tasks[0].Line[1].Claim
 	failed := workflow.Handoff{Word: "test", Version: 1, Role: "tester", Session: "ses-tester", Head: "c3", Verdict: workflow.VerdictFail,
 		Summary: "two tests fail", Body: `{"head":"c3"}`}
+	owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 1,
+		MovedBack: true, Report: failed}
 	r.carry("back", func(s *workflow.State) { s.Tasks[0].At = 2 },
-		workflow.Effect{Kind: workflow.EffectOweTask, Owe: workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2,
-			Phase: workflow.Implementing, Entry: 1, MovedBack: true, Report: failed}},
+		workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe),
 		workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 3, Role: "tester", Entry: 1,
 			Result: workflow.ResultFailed, ReturnedTo: 2, Record: "rec-test", Commit: "c3"}})
 	if n := r.count(`select count(*) from pull_requests where issue = $1 and number = 42 and merge_forward is null`, issueKey); n != 1 {

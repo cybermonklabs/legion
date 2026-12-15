@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
@@ -106,17 +107,64 @@ func (r *rig) adapter() workflowcore.Core {
 }
 
 // runner is a new runner of a new adapter on the rig's clock.
-func (r *rig) runner() *corerun.Runner[workflow.State, workflow.Event, workflow.Effect] {
+func (r *rig) runner() *corerun.Runner[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect] {
 	return workflowcore.Runner(r.pool, r.adapter()).WithClock(r.clock)
 }
 
-func (r *rig) apply(key string, e workflow.Event) corerun.Result[workflow.Effect] {
+func (r *rig) apply(key string, e workflow.Event) corerun.Result[composed.WorkflowDeliveryEffect] {
 	r.t.Helper()
-	result, err := r.runner().Apply(r.t.Context(), issueKey, key, e)
+	result, err := r.runner().Apply(r.t.Context(), issueKey, key, workflowcore.Event(issueKey, e))
 	if err != nil {
 		r.t.Fatalf("apply %s: %v", key, err)
 	}
 	return result
+}
+
+// workflowEffects selects the real workflow effects from a composed result;
+// table and delivery effects remain available on the original result.
+func workflowEffects(effects []composed.WorkflowDeliveryEffect) []workflow.Effect {
+	var selected []workflow.Effect
+	for _, effect := range effects {
+		if effect.Part == composed.PartWorkflow {
+			selected = append(selected, effect.Workflow.Workflow)
+		}
+	}
+	return selected
+}
+
+// projectState reads exactly what the runner committed for this project.
+func (r *rig) projectState() composed.WorkflowDeliveryState {
+	r.t.Helper()
+	var body []byte
+	if err := r.pool.QueryRow(r.t.Context(), `select state from core_obligation_tables where core = $1 and project = $2`,
+		workflowcore.Name, "LEGION").Scan(&body); err != nil {
+		r.t.Fatal(err)
+	}
+	var state composed.WorkflowDeliveryState
+	if err := json.Unmarshal(body, &state); err != nil {
+		r.t.Fatal(err)
+	}
+	return state
+}
+
+func (r *rig) requireTableEntry(id composed.ID, open bool) {
+	r.t.Helper()
+	table := r.projectState().Workflow.Table
+	found := false
+	for _, entry := range table.Entries {
+		if entry.ID == id {
+			found = true
+		}
+	}
+	if found != open {
+		r.t.Fatalf("obligation %+v present = %v, want %v; table = %+v", id, found, open, table)
+	}
+	for _, highest := range table.Highest {
+		if highest.Kind == id.Kind && highest.Subject == id.Subject && highest.Episode == id.Episode {
+			return
+		}
+	}
+	r.t.Fatalf("obligation %+v has no exact highest episode; table = %+v", id, table)
 }
 
 // load is the state a new adapter loads for e, with what the runner keeps for the issue.
@@ -151,11 +199,13 @@ func keptOf(ctx context.Context, tx pgx.Tx) (corerun.Kept[workflow.Effect], erro
 		return kept, err
 	}
 	for _, body := range bodies {
-		var f workflow.Effect
+		var f composed.WorkflowDeliveryEffect
 		if err := json.Unmarshal(body, &f); err != nil {
 			return kept, err
 		}
-		kept.Effects = append(kept.Effects, f)
+		if f.Part == composed.PartWorkflow {
+			kept.Effects = append(kept.Effects, f.Workflow.Workflow)
+		}
 	}
 	return kept, nil
 }

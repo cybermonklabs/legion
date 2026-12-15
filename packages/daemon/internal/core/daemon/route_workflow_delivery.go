@@ -24,6 +24,11 @@ type WorkflowDeliveryPublish struct {
 }
 
 // WorkflowDeliveryState is the project-scoped state of the workflow/table and delivery steps.
+//
+// Invariant of this slice: every notice in Delivery is bound to a workflow stop. The wrapper
+// refuses every outside NoticeReady, and the stop's own NoticeReady is bound in the same step, so
+// no unbound delivery notice can reach this state. The later agents-wiring step lifts the invariant
+// when delivery is composed in full.
 type WorkflowDeliveryState struct {
 	Workflow  WorkflowState
 	Delivery  delivery.State

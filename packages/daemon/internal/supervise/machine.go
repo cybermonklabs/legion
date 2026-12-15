@@ -1770,6 +1770,9 @@ type Deps struct {
 	// none: every start a task owes is made, as before the mark.
 	BranchStarted     func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
+	// RecordStartFailure records an actual failed start only for the exact still-live obligation
+	// the claim kept with that start. A nil callback cannot record one.
+	RecordStartFailure func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
 	// LaunchStarted reports the actual process start, before the write that records its locator.
 	// It receives that process's generation and profile, never a candidate that started nothing.
 	// The daemon records the immutable launch fact and splits step runs in its own transaction.
@@ -4989,6 +4992,11 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		var tooLarge *runtime.PromptTooLarge
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
+		}
+		if !errors.Is(err, wait.ErrWaiting) && m.claim.Start.Obligation.Valid() && m.deps.RecordStartFailure != nil {
+			if _, recordErr := m.deps.RecordStartFailure(starting, m.claim.Token, m.claim.Start.Obligation, m.claim.Generation, err.Error()); recordErr != nil {
+				m.log.Warn("supervise: the start-failure record did not commit", "claim", m.claim.Token)
+			}
 		}
 		err = errors.Join(err, m.stopPrevious(starting))
 		spent := m.chargeLaunch(runtime.OutcomeLaunchFailed)

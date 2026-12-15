@@ -32,8 +32,9 @@ func TestAnEntryGoesOnFromTheHighestAnEarlierGenerationLeft(t *testing.T) {
 		t.Fatalf("the state's entries = %+v, want the reviewer's 3 of the earlier generation and the tester's 1", entries)
 	}
 	got := r.apply(report.Key, workflow.NewReport(0, report))
-	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) || len(got.Effects) == 0 || got.Effects[0].Kind != workflow.EffectOweTask ||
-		got.Effects[0].Owe.Role != "reviewer" || got.Effects[0].Owe.Entry != 4 {
+	effects := workflowEffects(got.Effects)
+	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) || len(effects) == 0 || effects[0].Kind != workflow.EffectOweTask ||
+		effects[0].Owe.Role != "reviewer" || effects[0].Owe.Entry != 4 {
 		t.Fatalf("the tester's pass was answered %+v with %+v, want the reviewer owed entry 4", answer, got.Effects)
 	}
 	if starts := r.starts(); len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != 4 {

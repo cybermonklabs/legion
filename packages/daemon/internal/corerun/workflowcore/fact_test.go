@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
@@ -33,7 +34,7 @@ func TestAnApplyInsideAHandlersFactLeavesItsSettleToTheHandler(t *testing.T) {
 		fact := handler.OpenFact(ctx)
 		if _, err := r.scripted(func(s *workflow.State) {
 			s.Tasks[0].State, s.Tasks[0].StoppedReason = workflow.TaskStopped, "stopped by its owner"
-		}).Apply(fact, issueKey, "inside", workflow.NewRestart(0)); err != nil {
+		}).Apply(fact, issueKey, "inside", workflowcore.Event(issueKey, workflow.NewRestart(0))); err != nil {
 			return err
 		}
 		inside = openPlanner(fact, tx)

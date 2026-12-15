@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -27,12 +28,12 @@ type Engine interface {
 	// from where the work stands, handoff, the row of the report the step follows, and reason; the
 	// start names owed, the owe_task effect it carries out.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-		from phase.Phase, movedBack bool, reason string, owed int64) error
+		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64) error
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed;
 	// the end of the run the task left stays the one the core named.
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
-		movedBack bool, reason string, owed int64) error
+		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64) error
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
 	// move into merging: a link of the issue's set holds its close, or the boot has not taken the links.
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
@@ -45,7 +46,8 @@ type Engine interface {
 	// written and its hold dated, the movement marked and the stopped step's process stopped.
 	StopStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task, why string) error
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
-	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run) error
+	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
+		owed record.ObligationRef, obligationGeneration uint64) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
 	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
@@ -132,9 +134,10 @@ func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return c.flow.SettleFact(ctx, tx)
 }
 
-// Runner is the runner of the workflow core's step through c on pool.
-func Runner(pool store.TxPool, c Core) *corerun.Runner[workflow.State, workflow.Event, workflow.Effect] {
-	return corerun.New(pool, workflow.Step, corerun.Core[workflow.State, workflow.Event, workflow.Effect](c))
+// Runner applies each event through the one workflow/delivery composed step.
+func Runner(pool store.TxPool, c Core) *corerun.Runner[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect] {
+	adapter := composedCore{Core: c, step: stepWorkflowDelivery}
+	return corerun.NewComposed[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect](pool, adapter, adapter)
 }
 
 // DeliveredKey is the key the delivery of the task owe effect id owed is applied under.
@@ -216,13 +219,20 @@ type Answer struct {
 // is a report the step took as one applied earlier under another key, a merger's repeat its receipt
 // recovers (workflow.Recorded), which it answers with no effect and leaves unspent; otherwise the
 // answer is the step's last effect where that is a refusal.
-func AnswerOf(result corerun.Result[workflow.Effect]) Answer {
+func AnswerOf(result corerun.Result[composed.WorkflowDeliveryEffect]) Answer {
 	if result.Repeat || !result.Spent && len(result.Effects) == 0 {
 		return Answer{Recorded: true}
 	}
-	if n := len(result.Effects); n > 0 && result.Effects[n-1].Kind == workflow.EffectRefuse {
-		refusal := result.Effects[n-1].Refuse
-		return Answer{Refusal: &refusal}
+	for i := len(result.Effects) - 1; i >= 0; i-- {
+		effect := result.Effects[i]
+		if effect.Part != composed.PartWorkflow {
+			continue
+		}
+		if effect.Workflow.Workflow.Kind == workflow.EffectRefuse {
+			refusal := effect.Workflow.Workflow.Refuse
+			return Answer{Refusal: &refusal}
+		}
+		break
 	}
 	return Answer{}
 }

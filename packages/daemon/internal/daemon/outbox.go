@@ -1302,6 +1302,27 @@ func waitsForTheRoute(kind record.OutboxKind) bool {
 		kind == record.OutboxKindRoleHoldersPublish || kind == record.OutboxKindProjectControllerPublish
 }
 
+// coreOutage carries a composed-core outage obligation to the project's one outage issue through
+// Dispatch's dedicated route, under the key of the effect that raised it, so a retry replays or
+// recovers Dispatch's first answer and never opens a second issue. Any error leaves the row to be
+// retried: an end before its join, a second item while one is open, or a Dispatch older than the
+// route (or a test's Dispatch that is not an OutageWriter) waits rather than being spent.
+func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error {
+	writer, ok := r.dispatch.(dispatch.OutageWriter)
+	if !ok {
+		return wait.Errorf("the outage of %s waits for a Dispatch client that writes outages", outage.Project)
+	}
+	if outage.Action == "end" {
+		return writer.OutageEnd(ctx, outage.Project, outage.Item, outage.Effect)
+	}
+	_, err := writer.OutageJoin(ctx, dispatch.OutageJoin{
+		Project: outage.Project, Item: outage.Item, Effect: outage.Effect,
+		Kind: outage.Obligation.Kind, Subject: outage.Obligation.Subject, Episode: outage.Obligation.Episode,
+		LastError: outage.LastError,
+	})
+	return err
+}
+
 // run is the executor of row's kind.
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	payload, err := record.DecodeOutboxPayload(row)
@@ -1319,6 +1340,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.notice(ctx, row, value)
 	case record.ControllerNotice:
 		return r.controllerNotice(ctx, row, value)
+	case record.CoreOutage:
+		return r.coreOutage(ctx, value)
 	case record.SuperviseRequest:
 		if err := r.supervise(ctx, row, value); err != nil {
 			return err
@@ -4401,6 +4424,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// The work this start brings its claim back for: the phase and run it was queued for, and
 		// the agent of its step (supervise.StartWork).
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask}
+		if payload.Obligation != nil {
+			work.Obligation = supervise.StartObligation{
+				Project: issue.Project, Issue: issue.Key, Generation: payload.ObligationGeneration,
+				Kind: payload.Obligation.Kind, Subject: payload.Obligation.Subject, Episode: payload.Obligation.Episode,
+			}
+		}
 		// The claim is readied for the start before anything brings it back (prepareClaimForStep):
 		// its process stops where its session is another agent's, so the steps of one key, one
 		// claim, can follow one another across agents. The start then waits for that suspension to

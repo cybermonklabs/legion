@@ -15,9 +15,10 @@ func TestAnAwaitAgentIsTheEnginesStartOwingNothing(t *testing.T) {
 	t.Parallel()
 	r, planned := plannedRig(t)
 	implementer := r.load(workflow.NewRestart(0)).Tasks[0].Line[1].Claim
+	wait := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Report: planned,
+		Reason: "its agent works task b"}
 	r.carry("busy", func(s *workflow.State) { s.Tasks[0].At, s.Tasks[0].Wait = 2, workflow.WaitAgent },
-		workflow.Effect{Kind: workflow.EffectAwaitAgent, Owe: workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2,
-			Phase: workflow.Implementing, Report: planned, Reason: "its agent works task b"}},
+		workflow.Effect{Kind: workflow.EffectAwaitAgent, Owe: wait}, waitOpens(wait),
 		workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 1, Role: "planner", Entry: 1,
 			Result: workflow.ResultPassed, Record: "rec-plan", Commit: "c1"}})
 	if kept := r.keptIDs(); len(kept) != 0 {
