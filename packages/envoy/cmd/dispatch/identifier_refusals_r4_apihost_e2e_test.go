@@ -824,7 +824,7 @@ func runR4APIHostPass(
 		keyAfterCounts: map[string]int{},
 	}
 
-	window := beginR4Window(t, pool, host.label+" "+suiteName+" nil-503 pass")
+	window := beginR4WindowOnAPIHost(t, pool, host.label+" "+suiteName+" nil-503 pass")
 
 	seededKeys := make([]string, len(seeded))
 	for i, s := range seeded {

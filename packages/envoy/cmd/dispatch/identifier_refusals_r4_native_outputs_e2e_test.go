@@ -3566,11 +3566,36 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 		t.Fatalf("%s D38 deleted_by is not the writing actor", ws.Role)
 	}
 
+	// The writer's process serves the GitHub App, whose next rate reading comes 10 minutes after
+	// the process starts, and no request group of it may reach that reading. As W's seeding does
+	// between its groups (seedWarningOnce), the writer's process stops by its own shutdown and W
+	// starts again on the same database, NATS and listener, read from the two processes' logs to
+	// have handed over (identifierWarningHandover), before a batch that could reach the reading and
+	// before the compared read; each process's App group time is logged against its window.
+	const appWindow = 10 * time.Minute
+	restartWriter := func(why string) {
+		stopped := ws.Process
+		t.Logf("App entry group r4/d38-ambiguous role=%s elapsed=%s window=%s next=%s", ws.Role, time.Since(ws.githubWindowStart).Round(time.Millisecond), appWindow, why)
+		writer.restart(t, func() {})
+		for deadline := time.Now().Add(5 * time.Second); identifierStackProcessOf(ws.Process.Output.String()).Registered.IsZero() && time.Now().Before(deadline); {
+			time.Sleep(25 * time.Millisecond)
+		}
+		record, err := identifierWarningHandover(stopped.Output.String(), ws.Process.Output.String())
+		if err != nil {
+			t.Fatalf("%s D38 writer restart before %s: %v", ws.Role, why, err)
+		}
+		t.Logf("r4/d38-ambiguous role=%s: %s", ws.Role, record)
+	}
 	start := time.Now()
 	created, batches := 1, 0
 	var pair []string
+	var longest time.Duration
 	for pair == nil && created < maxCreated {
+		if time.Since(ws.githubWindowStart)+2*longest >= appWindow {
+			restartWriter(fmt.Sprintf("batch %d", batches+1))
+		}
 		batches++
+		batchStart := time.Now()
 		jobs := make(chan [2]any)
 		var mu sync.Mutex
 		var firstErr error
@@ -3602,6 +3627,7 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 		if firstErr != nil {
 			t.Fatalf("%s D38 bulk create batch %d: %v", ws.Role, batches, firstErr)
 		}
+		longest = max(longest, time.Since(batchStart))
 		created += batch
 		var ids []string
 		err := ws.Pool.QueryRow(context.Background(), `
@@ -3677,7 +3703,9 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 		r4OutputsObserveRequestLogs(&out.obs, out.reqLogs)
 		return out
 	}
+	restartWriter("the compared read")
 	writerOut := observe(ws)
+	t.Logf("App entry group r4/d38-ambiguous role=%s elapsed=%s window=%s next=stop", ws.Role, time.Since(ws.githubWindowStart).Round(time.Millisecond), appWindow)
 	writer.stop(t)
 	readOn := func(role string, input identifierRoleInput) ambiguousOut {
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
