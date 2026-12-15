@@ -7183,7 +7183,7 @@ Removals of legacy lone-CR values are refused too, including an unfollow or a se
 A refused write leaves stored state unchanged; the remedy for a whole-set write is to send the set again without the legacy value.
 A new write takes an identifier with no lone CR, which is a distinct identifier and keeps no ownership of the old one: a post written under the old spelling can no longer be edited under it, and a follower row stored with an interior CR stays because no route can name it without its CR.
 
-A refusal, a log line or a recorded diagnostic that prints an identifier shows one that holds a lone carriage return as the words `a value that holds a lone carriage return` (`lonecr.Diagnostic`, `internal/lonecr`), and a request path or a workflow path that holds one as `a path that holds a lone carriage return`.
+A refusal, a log line or a recorded diagnostic that prints an identifier shows one that holds a lone carriage return as the words `a value that holds a lone carriage return` (`lonecr.Diagnostic`, `internal/lonecr`), and a request path or a workflow path that holds one as `a path that holds a lone carriage return`; the access log names the route's pattern in such a path's place (Access log, `path`).
 An `APPROVAL_WAITS_ON_HUMAN` refusal whose question holds a lone carriage return shows the whole question as `a question that holds a lone carriage return`.
 A `SPEC_FORM` finding's `document`, `node`, `where` and `detail` show a lone-CR document name as the same words, and its excerpt and other free text stay as they are.
 A refusal that an `Idempotency-Key` stored under an earlier build, which printed such an identifier raw, is delivered again with the same substitution where its route, code and text are one of the refusal templates that print an identifier (`replayedRefusal`, `internal/dispatch/api/lone_cr_replay.go`): its status, code, headers and every other member stay as stored, and the stored answer is not rewritten.
@@ -7378,7 +7378,7 @@ time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST rou
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line, so the fault shows under its own route as when that read is sent alone (`accesslog.Member`).
 Its `route` is the single read's pattern and its `path` the read's path without its query, its `status`, `elapsed_ms` and `bytes` are the member's, and `member_of` names the read of several's route.
-Its caller, host and addresses are the request's.
+Its caller, host and addresses are the request's, and a path or caller that holds a lone carriage return shows as on the request's line.
 It carries no `db_ms`, `db_calls`, `db_wait_ms` or `roster_wait_ms`: the request's own line counts the member's store time.
 A member answered below `500` writes no line, and nor does a member of a request its client closed.
 A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.
@@ -7411,6 +7411,7 @@ Each item below names a field of the line, then what it holds.
 - `path`
 
   The request path as it was sent, still escaped (`a%2Fb` stays `a%2Fb`), without its query string.
+  A path that holds a lone carriage return once decoded shows the route's pattern in its place, or `-` where the route is not a pattern.
 
 - `caller_kind`
 
@@ -7420,6 +7421,7 @@ Each item below names a field of the line, then what it holds.
 
   Who that is: the person's lowercase email, the session id, the personal token's owner, the service-account subject, or the person a broker-issued token acts for.
   `shared-token` and `anonymous` name nobody.
+  A caller that holds a lone carriage return shows as `a value that holds a lone carriage return`.
 
 - `host`
 
