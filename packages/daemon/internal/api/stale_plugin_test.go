@@ -435,7 +435,7 @@ func TestAnIdleStaleSessionsCallsAreServedAndItsRegistrationIsRelaunched(t *test
 		{name: "POST /handoff/complete, a grant it redeems", harness: handoffHarness, want: ok(&HandoffCompleteResponse{}),
 			call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
 				return h.complete(HandoffCompleteRequest{
-					GrantID: c.grant, Summary: "tests pass", Verdict: "pass", HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1,
+					GrantID: c.grant, Summary: "tests pass", Verdict: "pass", Report: c.report("test", 1),
 				})
 			}},
 		{name: "POST /claims/register on its older contract",
