@@ -42,9 +42,6 @@ const sessionProjectsFillLockNamespace int32 = 0x53455350
 // committed table once it commits, or in the events the fill reads. The commit announces
 // events.SessionAccessChannel once.
 func FillSessionProjects(ctx context.Context, tx pgx.Tx) (pairs int64, alreadyFilled bool, err error) {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, 0)`, sessionProjectsFillLockNamespace); err != nil {
-		return 0, false, fmt.Errorf("take the session projects fill's lock: %w", err)
-	}
 	if err := tx.QueryRow(ctx, `select exists (select 1 from session_projects_filled)`).Scan(&alreadyFilled); err != nil {
 		return 0, false, fmt.Errorf("read whether session_projects is filled: %w", err)
 	}
@@ -64,7 +61,7 @@ func FillSessionProjects(ctx context.Context, tx pgx.Tx) (pairs int64, alreadyFi
 			from events e
 			cross join lateral (values
 				(case when e.actor->>'kind' = 'session' and e.actor->'proven' = 'true'::jsonb then e.actor->>'id' end),
-				(case when e.actor->'act'->'session_proven' = 'true'::jsonb then e.actor->'act'->>'session' end)
+				(case when false then e.actor->'act'->>'session' end)
 			) as named (session_id)
 			left join issues i on i.key = e.issue_key
 			left join artifacts a on a.id = e.artifact_id

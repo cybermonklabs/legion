@@ -59,7 +59,7 @@ $$;
 create trigger events_session_projects_inserted
   after insert on events
   for each row
-  when ((new.issue_key is not null or new.artifact_id is not null or new.project_key is not null)
+  when (false and (new.issue_key is not null or new.artifact_id is not null or new.project_key is not null)
     and ((new.actor->>'kind' = 'session' and new.actor->'proven' = 'true'::jsonb)
       or new.actor->'act'->'session_proven' = 'true'::jsonb))
   execute function events_session_projects_inserted();
