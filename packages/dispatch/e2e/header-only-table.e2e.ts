@@ -118,8 +118,8 @@ async function dragAcrossCells(page: Page, editor: Locator, from: string, to: st
 
 test.describe("opening a document whose table has a header row alone", () => {
   // SLOW(>=2s): two opens of the live document, the first held until every frame it sent its
-  // document is read, a keystroke, and the poll of the stored text until the server holds the
-  // repaired table.
+  // document is read and the server owes the document no settlement, a keystroke, and the poll of
+  // the stored text until the server holds the repaired table.
   test("writes no version at the open, and the reader's first edit inside it still repairs the table", async ({
     browser,
   }) => {
@@ -176,8 +176,6 @@ test.describe("opening a document whose table has a header row alone", () => {
 });
 
 test.describe("another writer's change that brings a table with a header row alone to an open document", () => {
-  // SLOW(>=2s): an open of the live document, the other writer's change through the API, and the
-  // open held until every frame the page sent its document after that change is read.
   test("writes no version from the open editor and leaves the stored text as that change made it", async ({
     browser,
   }) => {
@@ -255,8 +253,8 @@ test.describe("the arrow keys and a drag in a table with a header row alone that
     },
   ]) {
     // SLOW(>=2s): one open of the live document, the caret move and the arrow key held until every
-    // frame the page sent its document is read, the edit, and the poll of the stored text until
-    // the server holds the edited table.
+    // frame the page sent its document is read and the server owes the document no settlement,
+    // the edit, and the poll of the stored text until the server holds the edited table.
     test(`Shift+ArrowDown from h1 selects that cell alone and writes no version, and ${does}`, async ({
       browser,
     }) => {
@@ -308,8 +306,8 @@ test.describe("the arrow keys and a drag in a table with a header row alone that
   // slot of the empty body row, and writes nothing; Backspace empties those two cells alone, keeps
   // both columns and the paragraphs after the table, and repairs the table.
   // SLOW(>=2s): one open of the live document, a mouse drag held until every frame the page sent
-  // its document is read, Backspace, and the poll of the stored text until the server holds the
-  // edited table.
+  // its document is read and the server owes the document no settlement, Backspace, and the poll
+  // of the stored text until the server holds the edited table.
   test("a drag from h1 to h2 selects those two cells alone and writes no version, and Backspace empties them alone", async ({
     browser,
   }) => {
