@@ -2199,19 +2199,20 @@ go_test(
 _API_PART_TAGS = ["resources:memory:7500"]
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
-# Each takes the database-skip count over its own run (check), and skips the dispatch command's
-# test wherever its group puts it. Pairing and tools belong to each target, so the two paired parts
-# give daily-compare explicitly. Both run above 600 s uncached (.github/ci/test-times.json), so
-# both are slow.
+# Each takes the database-skip count over its own run (check). Each leaves the dispatch command's
+# test out of its -test.run list wherever its group puts it, and names no -test.skip: go test
+# keeps one compiled pattern (testing/internal/testdeps.MatchString), so a -test.skip beside the
+# -test.run made it compile the group's whole pattern again for every test and subtest it matched
+# (51 s of the race binary's CPU in run 49521067656). Pairing and tools belong to each target, so
+# the two paired parts give daily-compare explicitly. Both run above 600 s uncached
+# (.github/ci/test-times.json), so both are slow.
 # keep
 go_test_part(
     name = "api_group1_test",
     of = "api_test",
     args = [
         "-test.run",
-        anchored(GROUPS[0]),
-        "-test.skip",
-        anchored(DISPATCH_CLI),
+        anchored([name for name in GROUPS[0] if name not in DISPATCH_CLI]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 4200,
@@ -2230,9 +2231,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(GROUPS[1]),
-        "-test.skip",
-        anchored(DISPATCH_CLI),
+        anchored([name for name in GROUPS[1] if name not in DISPATCH_CLI]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 4200,
