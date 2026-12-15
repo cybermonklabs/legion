@@ -2,8 +2,11 @@ package routes
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -199,6 +202,60 @@ func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 		}
 		requireNoAPIV1Headers(t, "/api/v2/block-schema", v2.Header())
 	}
+}
+
+// A member of a read of several records (GET /api/v2/reference-reads) answers what the same
+// /api/v1 read sent alone answers the same caller, on each side of the end of /api/v1: just
+// before the end, the read's own status and body, here its 404, since the store holds no ask and
+// no issue; at the end and after it, the router's 410 API_V1_ENDED, which no route runs behind,
+// so the member does not run the read either (gateAPIV1Member). The read of several, a /api/v2
+// route, still answers 200.
+func TestAMemberAnswersAsItsV1ReadSentAloneOnEachSideOfTheEnd(t *testing.T) {
+	t.Parallel()
+	now := testAPIV1End.Add(-time.Nanosecond)
+	// Each single read, served before the end, reads the store to find no such record.
+	handler := apiV1EndRouter(t, storetest.Open(t), testAPIV1End, &now)
+	signedIn := func(path string) *httptest.ResponseRecorder {
+		sent := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
+		sent.Header.Set("X-Dispatch-User", "alice")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, sent)
+		return response
+	}
+	reads := []string{"/api/v1/asks/0b6f8d3e-5c1a-4f2e-9a7b-3d4c5e6f7a8b", "/api/v1/issues/NOPE-1/summary"}
+	for _, at := range []time.Time{testAPIV1End.Add(-time.Nanosecond), testAPIV1End, testAPIV1End.Add(24 * time.Hour)} {
+		now = at
+		for _, read := range reads {
+			alone := signedIn(read)
+			if at.Before(testAPIV1End) {
+				requireCodedRefusal(t, read+" sent alone just before the end", alone, http.StatusNotFound, "NOT_FOUND")
+			} else {
+				body := requireCodedRefusal(t, read+" sent alone at "+at.String(), alone, http.StatusGone, "API_V1_ENDED")
+				if body.Error != testEndedReason || body.Hint != "GET /api/v2" {
+					t.Errorf("at %v: %s sent alone answered %s, want error %q and hint GET /api/v2", at, read, alone.Body.String(), testEndedReason)
+				}
+			}
+			several := signedIn("/api/v2/reference-reads?" + url.Values{"read": {read}}.Encode())
+			var page struct {
+				Items []struct {
+					Status int             `json:"status"`
+					Body   json.RawMessage `json:"body"`
+				} `json:"items"`
+			}
+			if err := json.Unmarshal(several.Body.Bytes(), &page); several.Code != http.StatusOK || err != nil || len(page.Items) != 1 {
+				t.Fatalf("at %v: GET /api/v2/reference-reads naming %s answered %d %s, want 200 and a page of one member", at, read, several.Code, several.Body.String())
+			}
+			if member := page.Items[0]; member.Status != alone.Code || !sameJSON(member.Body, alone.Body.Bytes()) {
+				t.Errorf("at %v: the member %s answered %d %s; the read sent alone answered %d %s", at, read, member.Status, member.Body, alone.Code, alone.Body.String())
+			}
+		}
+	}
+}
+
+// sameJSON reports whether a and b each hold one JSON value, and the same one.
+func sameJSON(a, b []byte) bool {
+	var left, right any
+	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && reflect.DeepEqual(left, right)
 }
 
 // requireNoAPIV1Headers checks that /api/v2 does not carry /api/v1's deprecation, end or

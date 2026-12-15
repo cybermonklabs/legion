@@ -8,29 +8,33 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
-- A pull request runs graph-reached work admitted by the measured policy in `.github/ci/pull-request-held-back.json`, including fast siblings of held producers.
-  `bazel-shards plan` reads target membership only from `.github/ci/configurations.json`.
-  Merge groups, scheduled runs and every ordinary `workflow_dispatch` run of `ci.yaml` on a branch, the merge train's group runs among them, request the full eligible configured population; labels do not override placement.
+- CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
+  A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`.
+  A test carries `slow` only when `.github/ci/test-times.json` measures its uncached time above 600 s, and the `targets` job refuses the tag on any other test.
+  A merge group or authorized train selects every test, those tags included, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
+  Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`, so ask-card stays off those dispatches.
+  No run selects a test tagged `native-envoy-go`, every test of which a native envoy-go job of `ci.yaml` runs.
+  Labels do not change what runs.
 
-- Start no `ci.yaml` run by hand on a branch to get the jobs a pull request holds back, or to test a head again (`gh workflow run`, `gh run rerun` of a run that passed, an empty commit): the merge group runs those jobs on the tree that lands, and the pull request's own run tests its head.
-  To check a held-back job's targets before then, run that job's own commands for what the change reaches, within the pod's limits: for a Bazel job, `bazel test` with the flags of its row in `.github/ci/configurations.json`; for `lint / lint`, the commands under `README.md` "Development" and the `.github/scripts/check-*.sh` steps the change reaches.
-  The quality-class census and changed-file ShellCheck have no standalone local command: their inline commands and base selection are in `.github/workflows/ci-job-lint.yaml` (`lint / lint-fast` and `lint / lint`, respectively).
-  Re-run only the failed jobs of a run that failed outside the repository, such as a lost runner or a failed download.
-
-- A measurement that no pull-request run gives runs only the jobs it measures: a lane's own workflow (`gh workflow run dispatch-browser-nightly.yaml --ref <branch>`), a scratch branch whose `ci.yaml` runs only those jobs, deleted after, or a re-run of those jobs alone (`gh run rerun <run-id> --job <job-id>`).
-  A `two-builds-previous` or `formal-models-deep` dispatch runs its one job alone: `release-envoy-listener.yaml` starts the two-build one at each release tag, and one started by hand is such a measurement, never a pull request head's result for a held-back job.
+- Start no whole `ci.yaml` run by hand to recover work a pull request skips or to test a head again.
+  To check a target locally, run `bazel test` on its label with the target's required configuration, within the pod's limits.
+  For a measurement, dispatch only the job being measured using the `job` input; rerun failed jobs only after an infrastructure failure.
 
 - Push to a draft pull request while you iterate, since `ci.yaml` runs no suite on a draft: each push to a ready pull request cancels its running CI and starts a new run.
   Mark it ready once, when the task says; a Legion implementer marks it ready before handoff, so the tester and reviewer have the ready run's CI.
   A draft's `ci-ok` fails by design; the run that marking it ready starts decides.
 
-- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint-fast` refuses an unclassified path on the pull request and in the merge group.
-  On both, `lint / lint-fast` checks the whole tree with Biome, Bun's lock and manifests, image inputs and triggers, the Bazel test inventory, ignored directories, the worker image's tar scripts, the Dispatch web names and editor imports, tool and action pins, plugin names, release markers and credentials, changelog fragments, file classes and Go formatting; its [workflow](.github/workflows/ci-job-lint.yaml) lists each check.
-  It also refuses a comment line that the change adds to a Go, TypeScript or JavaScript file outside the `test-data` and `history` classes when it cites a Dispatch issue or a pull request of this repository (`scripts/check-comment-citations.ts`).
-  A pull request skips `lint / lint`, which runs the whole-tree Gazelle check, release notices and paths, the Dispatch boundary check and the remaining inventory cases in merge groups and on the daily run; in merge groups it also checks the daemon API contract and changed shell files.
-  `lint / lint-fast` runs that Gazelle check on every pull request too.
+- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`.
+  Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs on a pull request whose change reaches it, and in every merge group and daily run.
+  `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits; it measures above 600 s, so it is tagged `slow` and runs in merge groups and the daily run, not on a pull request.
+  `//scripts:check_comment_citations` refuses a comment line that the change adds to a Go, TypeScript or JavaScript file outside the `test-data` and `history` classes when it cites a Dispatch issue or a pull request of this repository (`scripts/check-comment-citations.ts`).
+  The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request runs it.
+  The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `test-arm64` wherever that job runs, and in the `targets` job on a release or other named dispatch.
+  On a pull request, including a draft, `pr-title` also runs the quality report, which never fails the job; after the run, `.github/workflows/quality-report-post.yaml` posts the report as the `quality-report` check on the pull request's head.
+  No ruleset requires that check, and a pull request from a fork gets none.
+  [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
 
-- A pull request labelled `priority` merges first: the `priority-conflicts` check fails any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue.
+- A pull request labelled `priority` merges first: the `priority-conflicts` step of the `targets` job fails on any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue, and its failure fails `targets` and so `ci-ok`.
   When it names one, wait for that pull request to merge.
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and resolve it.
 

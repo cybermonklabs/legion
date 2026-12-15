@@ -18,6 +18,7 @@ go_test(
         "export_test.go",
     ],
     embed = [":answer"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

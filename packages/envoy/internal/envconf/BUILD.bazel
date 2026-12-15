@@ -11,6 +11,7 @@ go_library(
 go_test(
     name = "envconf_test",
     srcs = ["envconf_test.go"],
+    tags = ["native-envoy-go"],
     deps = [
         ":envconf",
         "//packages/envoy/internal/logtest",

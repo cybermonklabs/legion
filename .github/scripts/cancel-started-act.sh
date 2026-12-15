@@ -2,19 +2,20 @@
 # The merge queue's two cancel acts, and the proof of the second. Three programs share this file,
 # each in a section of its own below that starts with its entry function's name, and the last
 # lines pick one:
-#   started_act   .github/workflows/ci.yaml's cancel-started job, at the start of every
-#                 merge-group run: force-cancels the groups of the same pull request the queue has
-#                 replaced.
+#   started_act   ci.yaml's targets step "Cancel the merge-group runs the queue replaced",
+#                 at the start of every first-attempt merge-group run: force-cancels the groups
+#                 of the same pull request the queue has replaced. It is non-gating
+#                 (continue-on-error: true); read that step's log for the cancellation decisions.
 #   removal_act   .github/workflows/merge-group-removed.yaml, when the queue deletes a group's
 #                 branch (REMOVED_REF set): force-cancels that group's unfinished run. A person runs
 #                 it with DRY_RUN=1 for a dry run, which makes no write.
 #   report        `report <since>`, which a person runs: the proof of the removal act.
 # The two acts hand their run list to .github/scripts/merge-group-cancels.sh, which decides and
 # prints one `cancel <run id>` line per run in the order to act on them, and every GitHub call
-# goes through .github/scripts/gh-read.sh. Both workflows check out with `sparse-checkout:
-# .github`, so this script and the ones it runs are in the checkout when the step runs. The runner
-# sets $GITHUB_REPOSITORY, which every `gh` call names, and $GITHUB_SERVER_URL, for every step.
-# Its tests are in cancel-started-act.test.sh, which ci.yaml's test job runs.
+# goes through .github/scripts/gh-read.sh. The runner sets $GITHUB_REPOSITORY, which every `gh`
+# call names, and $GITHUB_SERVER_URL, for every step.
+# Its harness is the graph target //.github/scripts:cancel_started_act_test. Find its label in
+# ordinary/bep.json across bazel-bep-* artifacts, then its retained test.log and test.xml.
 #
 # Run from the repository root, with $GITHUB_REPOSITORY set and the variables of the act:
 #   .github/scripts/cancel-started-act.sh
@@ -32,8 +33,9 @@ remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY
 #
 # It takes no argument and reads three variables its step's own `env:` map sets: GH_TOKEN, the
 # run's own token, for `gh`; and HEAD_BRANCH and RUN_ID, this run's queue branch and id, which
-# merge-group-cancels.sh reads beside the RUNS this act exports. The
-# list goes through gh-read.sh's gh_read, with up to three attempts for transient failures.
+# merge-group-cancels.sh reads beside the RUNS this act exports. The targets step's `# why:`
+# line names the notes section that says what this act is for and the rules the step follows.
+# The list goes through gh-read.sh's gh_read, with up to three attempts for transient failures.
 # A known permanent answer ends the read at once. A list still refused when the helper stops
 # fails the step. Each
 # cancel goes through gh_wait_reset alone, which waits out a spent API budget within the step's
