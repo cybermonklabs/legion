@@ -521,6 +521,19 @@ func TestEachInvocationOfAnArtifactIsReadSkippedUnreadOrForeign(t *testing.T) {
 		}
 	}
 	f.store(t, 1017, 101, "bazel-bep-envoy-go-race-store-3", cutPair(101))
+	// Build events and a request at the root with no identity and no compact log, as a branch's own
+	// changed CI wrote them (run 49466429193's text-checks leg): foreign. The control, beside a
+	// compact log, is this repository's producer with its identity lost: unread.
+	f.store(t, 1018, 101, "bazel-bep-text-checks-text-checks-1", map[string][]byte{
+		"bep.json":           native("cold", "bep.json"),
+		"targets.txt":        []byte("//:pass_test\n"),
+		"test-results.jsonl": []byte("{}\n"),
+	})
+	f.store(t, 1019, 101, "bazel-bep-text-checks-text-checks-2", map[string][]byte{
+		"bep.json":                native("cold", "bep.json"),
+		"execution-log.binpb.zst": native("cold", "execution-log.binpb.zst"),
+		"targets.txt":             []byte("//:pass_test\n"),
+	})
 	// A cancelled run's invocation that Bazel did not finish is skipped, not unread; one whose
 	// build events and log are of two invocations is no unfinished file, and stays unread.
 	f.run(102, "schedule", "main", main1, tree1, "completed", "cancelled", at, false)
@@ -544,13 +557,17 @@ func TestEachInvocationOfAnArtifactIsReadSkippedUnreadOrForeign(t *testing.T) {
 	}
 	var unreadArtifacts []int64
 	for _, u := range file.Unread {
-		if u.Run != 102 || !strings.Contains(u.Reason, "two invocations") {
-			t.Errorf("unread %+v: want run 102's mismatched pair alone", u)
+		switch {
+		case u.Run == 102 && strings.Contains(u.Reason, "two invocations"):
+		case u.Run == 101 && u.Artifact == 1019 && strings.Contains(u.Reason, "no invocation.json"):
+		default:
+			t.Errorf("unread %+v: want run 102's mismatched pair, or 1019's lost identity", u)
 		}
 		unreadArtifacts = append(unreadArtifacts, u.Artifact)
 	}
-	if !slices.Equal(unreadArtifacts, []int64{1022}) || file.Complete {
-		t.Errorf("unread artifacts %v, complete %v; want 1022 unread and the reading incomplete", unreadArtifacts, file.Complete)
+	slices.Sort(unreadArtifacts)
+	if !slices.Equal(unreadArtifacts, []int64{1019, 1022}) || file.Complete {
+		t.Errorf("unread artifacts %v, complete %v; want 1019 and 1022 unread and the reading incomplete", unreadArtifacts, file.Complete)
 	}
 	// Run 101 concluded: its leg with no build events, its leg that failed before Bazel started and
 	// its cut compact log can never be read.
@@ -568,8 +585,8 @@ func TestEachInvocationOfAnArtifactIsReadSkippedUnreadOrForeign(t *testing.T) {
 	for _, u := range file.Foreign {
 		foreign = append(foreign, fmt.Sprintf("%d %s", u.Artifact, u.Reason))
 	}
-	if len(foreign) != 2 || !strings.HasPrefix(foreign[0], `1015 its directory "uncached"`) || !strings.HasPrefix(foreign[1], `1016 its directory "uncached-old"`) {
-		t.Errorf("foreign %q, want 1015's uncached and 1016's uncached-old", foreign)
+	if len(foreign) != 3 || !strings.HasPrefix(foreign[0], `1015 its directory "uncached"`) || !strings.HasPrefix(foreign[1], `1016 its directory "uncached-old"`) || !strings.HasPrefix(foreign[2], `1018 its directory ""`) {
+		t.Errorf("foreign %q, want 1015's uncached, 1016's uncached-old and 1018's root", foreign)
 	}
 	var skipped []int64
 	for _, u := range file.Skipped {

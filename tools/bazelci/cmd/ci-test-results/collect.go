@@ -837,10 +837,13 @@ func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits,
 		return members[dir+"/"+base]
 	}
 	var read artifactRead
-	// The leg's root is its invocation where bazel-shards wrote its identity or its request there;
-	// build events at the root with neither, as an older tool wrote, are foreign.
+	// The leg's root is its invocation where bazel-shards wrote its identity or its request there.
+	// bazel-shards writes the identity before Bazel starts, so build events at the root with neither
+	// an identity nor a compact log beside them were written by another tool, as an older tool or a
+	// branch's own changed CI writes them: they are foreign. A request with no build events is a leg
+	// that ended before Bazel wrote them, which readInvocation names.
 	invocations := maps.Clone(identities)
-	if requests[""] {
+	if requests[""] && (!events[""] || member("", "execution-log.binpb.zst") != nil) {
 		invocations[""] = true
 	}
 	for _, dir := range slices.Sorted(maps.Keys(events)) {
