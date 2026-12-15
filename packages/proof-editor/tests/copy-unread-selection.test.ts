@@ -57,7 +57,19 @@ test("a read-only editor copies the browser selection before selectionchange arr
   );
 });
 
-test("a read-only editor copies the browser selection while a DOM change waits unread", async () => {
+/** The members of prosemirror-view's `DOMObserver` these rows set: its queue of DOM changes
+ *  taken off its `MutationObserver` and not read yet, and the timer of a read it put off. */
+interface ObserverInternals {
+  queue: object[];
+  flushingSoon: number;
+  flushSoon(): void;
+}
+
+/** Copies from a read-only editor whose browser selection moved from `alpha` to `beta` with no
+ *  `selectionchange` delivered, after `wait` put the DOM observer in the state a row names. A
+ *  read-only view reads no DOM change, so a queued record's content does not matter. */
+async function copyAfterUnreadMove(wait: (observer: ObserverInternals) => void): Promise<string> {
+  let copied = "";
   await withTwoEditors(
     "alpha\n\nbeta\n",
     ({ observer }) => {
@@ -80,19 +92,39 @@ test("a read-only editor copies the browser selection while a DOM change waits u
         range.selectNodeContents(second);
         selection.removeAllRanges();
         selection.addRange(range);
-        // A DOM change ProseMirror stopped observing before its MutationObserver delivered it
-        // (`DOMObserver.stop`): queued, with a 20 ms timer to read it. A read-only view reads no
-        // DOM change, so the record's content does not matter.
-        const observing = view as unknown as {
-          domObserver: { queue: object[]; flushSoon(): void };
-        };
-        observing.domObserver.queue.push({ type: "attributes" });
-        observing.domObserver.flushSoon();
-        expect(copySelection(view).text).toBe("beta");
+        // prosemirror-view declares no `domObserver` field on `EditorView` (`domObserverOf` says).
+        const internals = view as unknown as { domObserver: ObserverInternals };
+        wait(internals.domObserver);
+        expect(view.state.doc.textBetween(view.state.selection.from, view.state.selection.to)).toBe(
+          "alpha"
+        );
+        copied = copySelection(view).text;
       } finally {
         window.removeEventListener("selectionchange", hold, { capture: true });
       }
     },
     { observerAccess: "read" }
   );
+  return copied;
+}
+
+test("a read-only editor copies the browser selection while a DOM change waits unread", async () => {
+  // A DOM change waits in the queue, and ProseMirror put its read off to its 20 ms timer
+  // (`flushSoon`): `flush` returns while that timer is set.
+  const copied = await copyAfterUnreadMove((observer) => {
+    observer.queue.push({ type: "attributes" });
+    observer.flushSoon();
+  });
+  expect(copied).toBe("beta");
+});
+
+test("a read-only editor copies the browser selection while a DOM change it stopped observing waits", async () => {
+  // What `DOMObserver.stop` leaves when its `MutationObserver` held a change it had not delivered:
+  // the change in the queue, read by a plain `setTimeout` and not by `flushSoon`'s timer, so
+  // `flushingSoon` stays -1 and only a read that does not wait on the queue takes the selection.
+  const copied = await copyAfterUnreadMove((observer) => {
+    observer.queue.push({ type: "attributes" });
+    expect(observer.flushingSoon).toBe(-1);
+  });
+  expect(copied).toBe("beta");
 });
