@@ -333,6 +333,19 @@ async function awaitCommitStands(
   return seen;
 }
 
+/** Reads `dispatch results` for `key`, bounded, until its text holds every one of `lines`, and
+ *  answers the last text it read: the answers a first read owes are stored by passes of the
+ *  delivery reconcile, so a later read names what the first answered not known. */
+async function awaitCommandLines(key: string, lines: readonly string[]): Promise<string> {
+  const deadline = Date.now() + headWaitMs;
+  let printed = await resultsCommand(key);
+  while (!lines.every((line) => printed.includes(line)) && Date.now() < deadline) {
+    await Bun.sleep(pollMs);
+    printed = await resultsCommand(key);
+  }
+  return printed;
+}
+
 /** Whether a pass of `blockID` stands, in one word with the reason it carries: the `pass_stands`
  *  answer, with its reason after a colon (`answerWord`), as `standsOf` writes where a commit
  *  stands. */
@@ -1123,7 +1136,8 @@ The default branch holds the commit this check ran at.
     run: "curl the production route",
     surface: "api",
   });
-  const held = await commitStandsAt(a10Issue, "branch", commits.behind);
+  // The first read owes the branch's answer; a pass of the delivery reconcile stores it.
+  const held = await awaitCommitStands(a10Issue, "branch", commits.behind, "at_basis");
   note(
     `the result at ${commits.behind.slice(0, 12)}, which the compare calls behind, stands ${held}`
   );
@@ -1136,7 +1150,7 @@ The default branch holds the commit this check ran at.
     run: "curl the production route",
     surface: "api",
   });
-  const apart = await commitStandsAt(a10Issue, "branch", commits.diverged);
+  const apart = await awaitCommitStands(a10Issue, "branch", commits.diverged, "other_commit");
   note(
     `the result at ${commits.diverged.slice(0, 12)}, which the compare calls diverged, stands ${apart}`
   );
@@ -1208,7 +1222,13 @@ The pre-merge check of the same unreadable repository.
     run: "curl the production route",
     surface: "api",
   });
-  const unknown = await commitStandsAt(hiddenIssue, "hidden", commits.hidden);
+  // The first read owes the repository's default branch; a pass stores the App's refusal.
+  const unknown = await awaitCommitStands(
+    hiddenIssue,
+    "hidden",
+    commits.hidden,
+    "unknown:repository_unreadable"
+  );
   note(`${hiddenIssue} resolves to ${hiddenRepo}, which the installation lookup does not find`);
   note(`the default_branch result at ${commits.hidden.slice(0, 12)} stands ${unknown}`);
   if (unknown !== "unknown:repository_unreadable") {
@@ -1355,9 +1375,9 @@ A default-branch result is compared with the default branch alone.
   if (atOwnHead !== "at_basis") return `the result at A2 stands ${atOwnHead} before any read`;
 
   // The command, with no commit named. Its head line names the branches and counts the open
-  // pull requests; the line under it of each open head names that head's commit.
-  const printed = await resultsCommand(basesIssue);
-  for (const line of commandHeadLines(printed)) note(`dispatch results: ${line}`);
+  // pull requests; the line under it of each open head names that head's commit. The first read
+  // owes the merges' holds and branch answers, which passes of the delivery reconcile store, one
+  // landing a pass, so the command is read until it names them.
   const wantedLines = [
     "Compared with the heads of 2 open pull requests",
     `  - #21 at ${commits.comparedHeadA} (`,
@@ -1365,6 +1385,8 @@ A default-branch result is compared with the default branch alone.
     `branch release/old, merged at ${commits.comparedMergeCommit}`,
     `branch main, merged at ${commits.comparedLandingMerge}`,
   ];
+  const printed = await awaitCommandLines(basesIssue, wantedLines);
+  for (const line of commandHeadLines(printed)) note(`dispatch results: ${line}`);
   for (const wanted of wantedLines) {
     if (!printed.includes(wanted)) return `the command named no ${wanted}`;
   }
@@ -1767,7 +1789,7 @@ await runCase("live-subject", async () => {
   // Dispatch stores the pass under the role the run's session holds on the seeded issue, tester
   // (`seedIssue`), not the role `resultArgv` names.
   const firstLine = `A pass stands: yes, from tester, as the newest result is pass ${pass.id} at ${commits.liveFirstBuild}.`;
-  const firstOutput = await resultsCommand(issue);
+  const firstOutput = await awaitCommandLines(issue, [firstLine]);
   for (const line of commandHeadLines(firstOutput)) note(line);
   if (!firstOutput.includes(firstLine)) return `step 4: the command omitted ${firstLine}`;
 
@@ -2175,6 +2197,29 @@ async function expectProofOwner(
     head.issue_key === owner,
     `${repository}#${number} owner ${head.issue_key ?? "nobody"}, want ${owner ?? "nobody"}`
   );
+}
+
+/** Waits, bounded, for `repository#number`'s stored owner to be `owner`, as a pass of the delivery
+ *  reconcile reading what a results read owed leaves it, then requires it. */
+async function awaitProofOwner(
+  number: number,
+  owner: string | null,
+  repository = repo
+): Promise<void> {
+  const deadline = Date.now() + headWaitMs;
+  for (;;) {
+    const head = await proofHead(number, repository);
+    if (head.issue_key === owner || Date.now() >= deadline) break;
+    await Bun.sleep(pollMs);
+  }
+  await expectProofOwner(number, owner, repository);
+}
+
+/** Requires comparison_reads_owed to hold a row matching `where`: the read a results read owed in
+ *  place of asking GitHub on the request. */
+async function requireOwed(where: string, what: string): Promise<void> {
+  const owed = await sql(`select count(*) from comparison_reads_owed where ${where}`);
+  requireProof(Number(owed) > 0, `${what} owed no read where ${where}`);
 }
 
 async function githubReads(): Promise<Record<string, number>> {
@@ -2677,6 +2722,10 @@ await runCase("k-attribution-move-explains-text", async () => {
         body: `Dispatch: ${b}`,
         updated_at: proofTime(),
       };
+      // A results read (GET) sends GitHub no read of its own: it owes the read, which the delivery
+      // reconcile makes once its lease is free. Those paths check the owe under the lease, and the
+      // drain's read and the move after it.
+      const drained = path.startsWith("get-");
       if (path === "complete-github-refresh") {
         await refreshProof(number, moved);
       } else {
@@ -2704,10 +2753,16 @@ await runCase("k-attribution-move-explains-text", async () => {
               note(`triggering dispatch results:\n${await resultsCommand(a)}`);
             }
             const reads = await githubReads();
-            requireProof(
-              (reads[`/repos/${repo}/commits/${initial.head_sha}/pulls`] ?? 0) > 0,
-              `${path} did not read commit-pulls`
-            );
+            const commitPulls = reads[`/repos/${repo}/commits/${initial.head_sha}/pulls`] ?? 0;
+            if (drained) {
+              requireProof(
+                commitPulls === 0,
+                `${path} read commit-pulls on the request (${commitPulls})`
+              );
+              await requireOwed(`kind = 'commit_pulls' and sha = '${initial.head_sha}'`, path);
+            } else {
+              requireProof(commitPulls > 0, `${path} did not read commit-pulls`);
+            }
             requireProof(
               (reads[`/repos/${repo}/pulls/${number}`] ?? 0) === 0,
               `${path} was satisfied by a complete refresh`
@@ -2748,18 +2803,36 @@ await runCase("k-attribution-move-explains-text", async () => {
             note(`triggering merged API results ${JSON.stringify(await checksOf(a))}`);
             const reads = await githubReads();
             requireProof(
-              (reads[`/repos/${repo}/pulls/${number}`] ?? 0) > 0,
-              `${path} did not make its complete PR read`
+              (reads[`/repos/${repo}/pulls/${number}`] ?? 0) === 0,
+              `${path} read the merged pull request on the request`
             );
-            if (path === "get-merged-time-refresh") {
-              requireProof(
-                (reads[`/repos/${repo}/pulls/${companionNumber}`] ?? 0) > 0,
-                "fillMergeTimes did not refresh both unordered merges"
-              );
-            }
+            await requireOwed(`kind = 'merged_pull_request' and number = ${number}`, path);
           }
-          await expectProofOwner(number, b);
+          if (!drained) await expectProofOwner(number, b);
         });
+      }
+      if (drained) {
+        // The lease is free: the reconcile's next pass, every two seconds here, reads what the GET
+        // owed and moves the pull request to b.
+        await awaitProofOwner(number, b);
+        const reads = await githubReads();
+        if (path.includes("read-through")) {
+          requireProof(
+            (reads[`/repos/${repo}/commits/${initial.head_sha}/pulls`] ?? 0) > 0,
+            `the drain did not read ${path}'s owed commit-pulls`
+          );
+        } else {
+          requireProof(
+            (reads[`/repos/${repo}/pulls/${number}`] ?? 0) > 0,
+            `the drain did not read ${path}'s owed merged pull request`
+          );
+          if (path === "get-merged-time-refresh") {
+            requireProof(
+              (reads[`/repos/${repo}/pulls/${number + 1000}`] ?? 0) > 0,
+              "the reconcile did not read the companion merge an older rule judged"
+            );
+          }
+        }
       }
       await expectProofOwner(number, b);
       await standingProof(a, "head", initial.head_sha, { stands: "other_commit" });

@@ -366,15 +366,15 @@ The driver exercises three distinct inputs to that canonical writer, with the fo
 | `envelope-intake` | `Intake.handlePullRequestEnvelope` → `recordPullRequestHead` → `upsertHeadUnderCanonicalName` | Complete normalized body, state and head repository; the delivery reconcile lease is held and the fake's single-PR read count must be zero. |
 | `complete-github-refresh` | `Reconcile.reconcilePullRequestHeads` → `fillPullRequestHead` → `freshPullRequestHead` → `upsertHeadUnderCanonicalName` | Set `checked_at` null, seed the complete changed GitHub answer, wait for the checked stamp and require a single-PR endpoint read. |
 | `post-result-read-through` | `api.readThroughPullRequests` in `results.go` → `Attributor.ReadThroughCommitPulls` → `StoreCommitPulls` → `upsertHeadUnderCanonicalName` | Keep the real head fixed, change only its stored SHA, seed its commit-pulls mapping, then POST a result before any result read. |
-| `get-result-api-read-through` | `comparisonReader.readThroughHead` → `storeCommitPulls` in `results_comparison.go` → `ReadThroughCommitPulls` → `StoreCommitPulls` | The same absent stored SHA, with an existing result and a writer credential; GET results is the first read. |
-| `get-result-cli-read-through` | The same writer GET path, entered by actual `dispatch results` | The command is the first results read after arming the absent stored SHA. |
-| `get-merged-time-refresh` | `fillMergeTimes` → `refreshMerge` in `api/results_merge.go` → `RefreshPullRequestHead` → `freshPullRequestHead` | Two old merged rows lack `merged_at`; hold the delivery lease, GET results and require complete reads of both PRs. |
-| `get-missing-merge-commit-refresh` | `comparisonReader.mergeOn` → `mergeCommitOf` → `refreshMerge` → `RefreshPullRequestHead` | One merged row has a merge time but lacks its merge SHA; an `after_merge` comparison forces the complete read independently of the two-row ordering path. |
+| `get-result-api-read-through` | GET results owes the read (`comparisonReader.owePulls` in `results_comparison.go`); the delivery reconcile reads it (`Reconcile.readOwedCommitPulls` → `Attributor.readThroughCommitPulls` → `storeCommitPulls` → `upsertHeadUnderCanonicalName`) | The same absent stored SHA, with an existing result and a writer credential; GET results is the first read, under the delivery lease: it must send no commit-pulls read and leave a `commit_pulls` row in `comparison_reads_owed`, which a pass reads once the lease is free, moving the pull request. |
+| `get-result-cli-read-through` | The same owe, entered by actual `dispatch results`, and the same drain | The command is the first results read after arming the absent stored SHA. |
+| `get-merged-time-refresh` | GET results owes the merged pull request (`comparisonReader.oweMerge`, `mergesOrdered` in `api/results_merge.go`); the reconcile reads it (`Reconcile.readOwedMergedPullRequest` → `fillPullRequestHead` → `freshPullRequestHead`) and re-judges the companion an older rule judged (`reconcilePullRequestHeads`) | Two old merged rows lack `merged_at`; hold the delivery lease, GET results, require no single-PR read and a `merged_pull_request` row owed; free the lease and require complete reads of both PRs. |
+| `get-missing-merge-commit-refresh` | GET results owes the merged pull request (`mergeCommitOf` → `oweMerge`); the reconcile reads it (`readOwedMergedPullRequest` → `fillPullRequestHead`) | One merged row has a merge time but lacks its merge SHA; an `after_merge` comparison owes the complete read independently of the two-row ordering path. |
 
 Every row above ends with the same owner, standing and two-sided `assertMove` assertions.
 The delivery lease is the real two-key `duty` lease (`leaseNamespace = 0x4C4F4F50`, `hashtext('delivery-reconcile')`), held by a scratch `psql` connection only while another writer is being tested.
 It is released on every exit; no production mutation flag or new test API is used.
-The read-through triggers require commit-pulls reads and zero single-PR reads, so reconcile cannot supply their proof.
+The POST read-through requires commit-pulls reads and zero single-PR reads under the lease, so the reconcile cannot supply its proof; each GET path requires no GitHub read under the lease and the owed row, then the reconcile's read once the lease is free (`awaitProofOwner`).
 
 These additional production callers use the complete-refresh writer already covered above, not separate event writers:
 
@@ -389,7 +389,7 @@ These additional production callers use the complete-refresh writer already cove
 
 All three callers retain `headRow`'s `AttributionReason` through `freshPullRequestHead` and `upsertHeadUnderCanonicalName`, all in `packages/envoy/internal/dispatch/delivery/pull_request_heads.go`, to the same transaction.
 The harness does not enable close or merge-window subsystems solely to repeat this writer.
-Read-only results use `ReadCommitPulls` or `ReadPullRequestHead` and request-local answers; they do not write canonical heads or attribution events.
+Results reads make no GitHub read but the check runs: they read stored answers and owe each missing one to the delivery reconcile (`comparison_reads_owed`); they do not write canonical heads or attribution events.
 
 ### Delivery-row paths deliberately emit no attribution event
 
