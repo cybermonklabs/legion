@@ -72,7 +72,8 @@ GRAPH_COMMAND = '.github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-ta
 # ALL's clauses for the train and for the merge bot's dispatch, as each job of ci.yaml writes them,
 # and private-names' arm for the bot's first attempt, which the broken copies take out.
 TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' "
-                "|| github.triggering_actor == 'sjawhar-agent[bot]'))")
+                "|| github.triggering_actor == 'sjawhar-agent[bot]') && inputs.job == '' && "
+                "inputs.two-builds-previous == '' && inputs.targets == '')")
 BOT_CLAUSE = ("((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && "
               "inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || "
               "startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))")
@@ -305,6 +306,23 @@ CASES = [
     Case("labels on main", "workflow_dispatch", "refs/heads/main", inputs={"targets": "//pkg"}, route="labels"),
     Case("labels on a force-march ref by another actor", "workflow_dispatch", "refs/heads/force-march/x",
          inputs={"targets": "//pkg:a_test"}, route="labels"),
+    # GitHub's startsWith ignores case and ci-route.sh does not: a force-march ref in another case
+    # is no train to ci-route.sh, so a job or targets there runs its own route, and the jobs'
+    # train clause must not start every job beside it.
+    Case("labels on a force-march ref in another case by sjawhar", "workflow_dispatch", "refs/heads/Force-March/t",
+         actor="sjawhar", inputs={"targets": "//pkg:a_test"}, route="labels"),
+    Case("labels on a force-march ref in another case by sjawhar-agent[bot]", "workflow_dispatch",
+         "refs/heads/FORCE-MARCH/t", actor="sjawhar-agent[bot]", inputs={"targets": "//pkg:a_test"}, route="labels"),
+    Case("named job on a force-march ref in another case by sjawhar", "workflow_dispatch", "refs/heads/Force-March/t",
+         actor="sjawhar", inputs={"job": "test-arm64"}, route="named", job="test-arm64"),
+    Case("labels on two lines", "workflow_dispatch", "refs/heads/feature",
+         inputs={"targets": "//pkg:a_test\n//pkg:b_test"}, route="labels"),
+    Case("labels with a wildcard on a second line", "workflow_dispatch", "refs/heads/feature",
+         inputs={"targets": "//pkg:a_test\n//pkg/..."}, refusal="targets word '//pkg/...' is a wildcard"),
+    Case("labels with a quote on a second line", "workflow_dispatch", "refs/heads/feature",
+         inputs={"targets": '//pkg:a_test\n//a:x")+tests(//...)+set("//a:x'}, refusal="is not one label"),
+    Case("labels of newlines", "workflow_dispatch", "refs/heads/feature", inputs={"targets": "\n\n"},
+         refusal="targets holds no label"),
     Case("labels beside a job", "workflow_dispatch", "refs/heads/feature",
          inputs={"targets": "//pkg:a_test", "job": "test-arm64"}, refusal="dispatch it without job 'test-arm64'"),
     Case("labels beside a release", "workflow_dispatch", "refs/heads/feature",
@@ -992,6 +1010,9 @@ class Shape(unittest.TestCase):
         "merge bot staging re-run": 44, "merge bot intent in upper case": 45,
         "merge bot staging with no intent": 45,
         "labels on a branch": 35, "labels on main": 35, "labels on a force-march ref by another actor": 35,
+        "labels on a force-march ref in another case by sjawhar": 35,
+        "labels on a force-march ref in another case by sjawhar-agent[bot]": 35,
+        "named job on a force-march ref in another case by sjawhar": 13, "labels on two lines": 35,
     }
 
     def test_each_route_starts_the_jobs_it_did(self):

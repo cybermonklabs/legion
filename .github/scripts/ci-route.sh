@@ -51,8 +51,10 @@
 #   * any other dispatch off main that names neither a job nor two-builds-previous.
 #
 # The ref and the actor are compared exactly, where GitHub's expressions ignore case: a dispatch of
-# refs/heads/Main, or of refs/heads/Force-March/x, is refused here although a job's `if:` reads it
-# as main or as the train. Such a run starts nothing, since every work job needs `targets`.
+# refs/heads/Main, or of refs/heads/Force-March/x, that names no job, targets or two-builds-previous
+# is refused here although a job's `if:` reads it as main or as the train. Such a run starts
+# nothing, since every work job needs `targets`. One that names a job or targets runs that route
+# alone: the main and train clauses of the jobs' `if:` admit no such input.
 #
 # Inputs, from the runner and from the step's env:
 #   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_TRIGGERING_ACTOR   as Actions sets them;
@@ -156,7 +158,8 @@ if [ -n "$labels" ]; then
   [ -z "$job" ] || refuse "targets runs the tests it names in their own classes; dispatch it without job '$job'"
   [ -z "$previous" ] || refuse "targets cannot ride the release comparison; dispatch it without two-builds-previous"
   [ -z "$train" ] || refuse "a dispatch of $ref by $actor is the train, which requests every test; dispatch it without targets"
-  read -r -a words <<< "$labels"
+  # Every line: targets.py splits the whole input, so each of its words is checked here.
+  read -r -d '' -a words <<< "$labels" || true
   [ "${#words[@]}" -gt 0 ] || refuse "targets holds no label"
   for label in "${words[@]}"; do
     [[ $label =~ $LABEL ]] || refuse "targets word '$label' is not one label of this repository (//package:name)"
