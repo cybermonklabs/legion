@@ -100,4 +100,15 @@ def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64)
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
       target.wait = WaitAttestation ∧ place = target.«at» + 1
 
+/-- The event-relative entry set: every `(task, place)` this event can enter. -/
+def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
+  (e.kind = EventReport ∧
+    (DirectReportPlaceCandidate s e.report task place ∨
+     ExistingFailedAttestedPlaceCandidate s e.report task place ∨
+     RejectedAttestationPlaceCandidate s e.report task place ∨
+     WaitingAttestationPlaceCandidate s task place)) ∨
+  (e.kind = EventPullRequest ∧
+    (PullRequestPlaceCandidate s e.pullRequest task place ∨
+     WaitingAttestationPlaceCandidate s task place))
+
 end Workflow.C5Frames
