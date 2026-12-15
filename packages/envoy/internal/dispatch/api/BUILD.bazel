@@ -1613,6 +1613,7 @@ go_test(
         "question_map_conditional_test.go",
         "question_map_cost_test.go",
         "question_map_migration_histories_test.go",
+        "question_map_sight_test.go",
         "question_reference_create_test.go",
         "queued_delivery_store_test.go",
         "quiet_wait_no_deadline_test.go",

@@ -655,7 +655,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	// prefix, or where the seal has no key.
 	var aad []byte
 	if canonicalID != "" && s.questionMapSeal.ready() {
-		aad = s.questionMapAAD(trees, kind, canonicalID, who)
+		aad = s.questionMapSightAAD(r, who, s.questionMapAAD(trees, kind, canonicalID, who))
 		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
 		if checkErr != nil {
 			s.writeHandlerError(w, r, checkErr)

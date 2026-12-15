@@ -70,6 +70,11 @@ type AnswerNames struct {
 	// decisions they hold together (answerNamesEntryBound).
 	sights  map[string]*answerSightNames
 	entries int
+	// viewers is what each caller's credential last resolved to (rememberViewer), so a read that
+	// needs only what a caller sees - the sight a question-map validator binds
+	// (questionMapSightAAD) - reads it here rather than resolving it again. Every notification
+	// drops it, since each is a write that can move what some caller sees.
+	viewers map[string]model.Viewer
 }
 
 // answerSightNames is what one sight has decided: whether each session and each person that has
@@ -82,7 +87,38 @@ type answerSightNames struct {
 // NewAnswerNames is a memory nothing notifies yet: until it is registered on a listener hub
 // (Listen) it keeps nothing, and every answer held through it reads its names again.
 func NewAnswerNames() *AnswerNames {
-	return &AnswerNames{changed: map[string]uint64{}, sights: map[string]*answerSightNames{}}
+	return &AnswerNames{changed: map[string]uint64{}, sights: map[string]*answerSightNames{}, viewers: map[string]model.Viewer{}}
+}
+
+// rememberViewer keeps what credential resolved to, so a read that needs only what that caller
+// sees reads it here rather than resolving it again (resolveViewer keeps every viewer it
+// resolves). A memory with no standing LISTEN keeps nothing, since nothing would drop it; an
+// empty credential, which no caller proved, is kept under no name.
+func (a *AnswerNames) rememberViewer(credential string, viewer model.Viewer) {
+	if a == nil || credential == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.listening {
+		return
+	}
+	a.viewers[credential] = viewer
+}
+
+// rememberedViewer is what credential last resolved to, and false where this process has not
+// resolved it since the last write that could move it.
+func (a *AnswerNames) rememberedViewer(credential string) (model.Viewer, bool) {
+	if a == nil || credential == "" {
+		return model.Viewer{}, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.listening {
+		return model.Viewer{}, false
+	}
+	viewer, held := a.viewers[credential]
+	return viewer, held
 }
 
 // ListenForAnswerNames is a memory registered on hub, which cmd/dispatch does before it runs the
@@ -122,6 +158,7 @@ func (a *AnswerNames) changedName(payload string) {
 	if kind == 's' && a.known != nil {
 		a.known[name] = true
 	}
+	a.viewers = map[string]model.Viewer{}
 	for _, sight := range a.sights {
 		decided := sight.sessions
 		if kind == 'p' {
@@ -148,6 +185,7 @@ func (a *AnswerNames) dropLocked() {
 	a.known = nil
 	a.sights = map[string]*answerSightNames{}
 	a.changed = map[string]uint64{}
+	a.viewers = map[string]model.Viewer{}
 	a.entries = 0
 }
 
