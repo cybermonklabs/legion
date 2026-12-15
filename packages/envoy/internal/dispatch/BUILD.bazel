@@ -79,6 +79,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/legion/legionbench/cmd:all_files",
         "//packages/envoy/internal/dispatch/legion/legiontest:all_files",
         "//packages/envoy/internal/dispatch/legion/metrics:all_files",
+        "//packages/envoy/internal/dispatch/legion/statetoken:all_files",
         "//packages/envoy/internal/dispatch/legionfacts:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
