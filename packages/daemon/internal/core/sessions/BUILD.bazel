@@ -33,6 +33,7 @@ go_test(
         "older_manifest_lean_test.go",
         "ops_test.go",
         "other_volume_lean_test.go",
+        "relaunch_desired_test.go",
         "status_test.go",
         "step_test.go",
         "wait_subject_lean_test.go",

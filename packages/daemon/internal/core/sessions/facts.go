@@ -68,15 +68,18 @@ func (st *stepping) recipient(a Agent) bool {
 	return a.Issue == "" || (i.Status == Workflow && i.Admission != 0 && i.Op.Kind != OpPark)
 }
 
+// eligible says whether w wants a session of a now. A desired session is the agent of an open step,
+// the retro, the merger, the production check or a notice's recipient (INFRA-6532 R9): a want of
+// reason architect is none of them. The stopped task wants no agent (INFRA-3570 v51 R42).
 func (st *stepping) eligible(w Want, a Agent) bool {
 	i := st.issueOf(a)
 	switch w.Reason {
 	case ReasonController:
 		return a.Issue == ""
-	case ReasonStep, ReasonMerger, ReasonArchitect:
-		return i.Status == Workflow && i.Admission != 0 && !st.s.Paused
+	case ReasonStep, ReasonMerger:
+		return i.Status == Workflow && i.Admission != 0 && !st.s.Paused && !a.TaskStopped
 	case ReasonRetro, ReasonCheck:
-		return i.Status != Backlog && !st.s.Paused
+		return i.Status != Backlog && !st.s.Paused && !a.TaskStopped
 	case ReasonNotice:
 		return st.recipient(a)
 	}

@@ -347,8 +347,10 @@ func workPointSequences() []sequence {
 		return NewDesired(at, Desired{Agent: impl, Issue: issueKey, Role: "implementer", Backend: "omp", Profile: "p1",
 			Wants: stepWant(), TaskStopped: stop})
 	}
+	// stoppedWaiting is the idle implementer whose task a person stopped: the stopped task wants no
+	// agent, so its session is stopped.
 	stoppedWaiting := implFacts(1, func(f *Facts) {
-		f.Ready, f.Sendable, f.Waiting, f.Recipient, f.Blocked = true, true, true, false, BlockedTaskStopped
+		f.Waiting, f.Recipient, f.Blocked = true, false, BlockedTaskStopped
 	})
 	// checking is the ready, busy implementer wanted for a check as well as its step, so it is wanted
 	// in the workflow before its issue is admitted again.
@@ -403,19 +405,21 @@ func workPointSequences() []sequence {
 			link{NewWorkPoint(101500, KindWait, impl+"/w9", 2), nil, nil},
 		),
 		seq("a work point while the agent's task is stopped marks the wait due and wakes nothing, and the agent is woken once the stop ends",
-			"the wake reads only whether the agent is wanted, so a stopped task's wait closes woken with no task to carry it",
+			"the stopped task's agent stays wanted, so its idle session runs on and the work point wakes it with no task to carry it",
 			l, readyImpl(Work{}),
 			declared(),
 			link{stopped(42000, true), func(s *State) {
 				a := agentIn(s, impl)
 				a.TaskStopped, a.Told = true, stoppedWaiting
-			}, []Effect{factsEff(12, impl, stoppedWaiting)}},
-			link{NewWorkPoint(101000, KindWait, subjectW1, 1), func(s *State) { s.Waits[0].Due = true }, nil},
+				a.Proc, a.Effect, a.Deadline, a.StopWhy = ProcStopping, 12, 52000, "unwanted"
+				s.Pending = []Pending{{ID: 12, Kind: EffectStopSession}}
+			}, []Effect{stopEff(12, impl, 1, "unwanted"), downEff(13, impl, 1, "", false), factsEff(14, impl, stoppedWaiting), alarmEff(15, 52000)}},
+			link{NewWorkPoint(101000, KindWait, subjectW1, 1), func(s *State) { s.Waits[0].Due = true }, []Effect{alarmEff(16, 0)}},
 			link{stopped(102000, false), func(s *State) {
 				s.Waits = nil
 				a := agentIn(s, impl)
-				a.TaskStopped, a.Told = false, readyFacts(1)
-			}, []Effect{wakeEff(13, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(14, subjectW1, 1, core.Woken), factsEff(15, impl, readyFacts(1))}},
+				a.TaskStopped, a.Told, a.OwedSince = false, implFacts(1, nil), 102000
+			}, []Effect{wakeEff(17, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(18, subjectW1, 1, core.Woken), factsEff(19, impl, implFacts(1, nil))}},
 		),
 		seq("each wake of one wait id names its own task: the episode it closes",
 			"the wake task names the wait alone, so the delivery core takes the second wake of the id as a repeat",
