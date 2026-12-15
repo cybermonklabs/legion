@@ -352,6 +352,18 @@ func PodAccountForm() string {
 	return ""
 }
 
+// IsPodKind reports whether kind is the pod provider's, the kind a pod's account carries. In a
+// build that holds no pod provider it is false for every kind, the empty kind among them. A
+// setting or a decision that admits only a pod's account asks it, so it names no provider.
+func IsPodKind(kind identity.Kind) bool {
+	for _, e := range entries {
+		if e.parsePodAccount != nil {
+			return e.kind == kind
+		}
+	}
+	return false
+}
+
 // accountForms is every registered provider's account form, in rank order, joined as a sentence
 // lists them: "A or B", "A, B or C".
 func accountForms() string {

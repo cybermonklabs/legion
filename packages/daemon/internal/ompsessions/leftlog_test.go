@@ -15,24 +15,29 @@ import (
 	"testing"
 )
 
-// clientName is the application_name each opening sets for its transaction with its second
-// statement (applicationNameLine), so that the server's log names each statement of the client.
+// clientName is the application_name each opening sets after BEGIN,
+// so that the server's log names each later statement of the client.
 const clientName = "legion-session-client"
 
-// logRecord is what the log rule reads of one line of PostgreSQL 16's jsonlog: the backend's pid;
+// logRecord is what the log rule reads of one line of PostgreSQL 16's and 18's jsonlog: the backend's pid;
 // the application_name in effect when the line was written, a key the server leaves out where the
-// name is empty; the severity and the message; the text of the statement the line was written in,
-// which an ERROR line carries under log_min_error_statement = error; and the backend's type, which
-// the test reads to find the fixture's client sessions (write_jsonlog in
-// src/backend/utils/error/jsonlog.c at PostgreSQL's tag REL_16_16, and
-// https://www.postgresql.org/docs/16/runtime-config-logging.html#RUNTIME-CONFIG-LOGGING-JSONLOG).
+// name is empty; the severity, the SQLSTATE and the message; the database the backend is connected
+// to (dbname), which a reader of a log that several databases share matches beside the pid; the
+// text of the statement the line was written in, which an ERROR line carries under
+// log_min_error_statement = error; and the backend's state as ps shows it, such as "idle in
+// transaction (aborted)" (write_jsonlog in src/backend/utils/error/jsonlog.c at PostgreSQL's tags
+// REL_16_16 and REL_18_6, and
+// https://www.postgresql.org/docs/16/runtime-config-logging.html#RUNTIME-CONFIG-LOGGING-JSONLOG
+// and https://www.postgresql.org/docs/18/runtime-config-logging.html#RUNTIME-CONFIG-LOGGING-JSONLOG).
 type logRecord struct {
 	PID             *uint32 `json:"pid"`
 	ApplicationName *string `json:"application_name"`
 	Severity        string  `json:"error_severity"`
 	Message         string  `json:"message"`
+	Database        string  `json:"dbname"`
 	Statement       *string `json:"statement"`
 	BackendType     string  `json:"backend_type"`
+	State           string  `json:"ps"`
 }
 
 // statementMessage is the message of the line log_min_duration_statement = 0 has the server write
@@ -109,18 +114,20 @@ func excerpt(line []byte) string {
 // clientStatementsInLog is the log rule of TestTheClientHoldsUnderEveryLeftSetting, which holds
 // that the server's log shows legion-session-client on every statement of every transaction of the
 // client, so that a reader of the log can tell the client's statements from any other client's on
-// the same server. It reads jsonlog, the jsonlog file of a PostgreSQL 16 server started
+// the same server. It reads jsonlog, the live JSON log of a PostgreSQL 16 or 18 server started
 // with log_min_duration_statement = 0 and log_min_error_statement = error, for the lines of the
 // backends whose pids are in pids, the ones the client's connections ran on. It answers the number
 // of statements of the client it found; each of them that showed an application_name other than
 // clientName, or none (other); and each line it could not read or hold (problems). An entry of other
 // or of problems names its line by its number in jsonlog, and any entry fails the caller's test.
+// It also returns the exact number of recognized whole openings per selected backend; callers
+// require their sum to equal the openings sent, independently of the statement total.
 //
-// A line that begins with # is a header, and the rule skips it. Every other line must be one JSON
-// object: one that is not, and whose pid the rule cannot read or is in pids, is a problem. The lines
-// of every other pid (the postmaster, the checkpointer, the test's own backends) are left out. For
-// each pid in pids, in file order, a transaction window starts at a statement, execute or ERROR line
-// whose text is OpenRead or OpenWrite whole (the ERROR line is a refused opening's), and ends at the
+// Every line must be one JSON object: one that is not, and whose pid the rule cannot read or is in
+// pids, is a problem. The lines of every other pid (the postmaster, the checkpointer, the test's own
+// backends) are left out. For each pid in pids, in file order, a transaction window starts at a
+// statement, execute or ERROR line
+// whose text is one of the four whole openings (the ERROR line is a refused opening's), and ends at the
 // next COMMIT or ROLLBACK line, at the next opening, or at the end of the pid's lines. Inside a
 // window:
 //   - the COMMIT or ROLLBACK line that ends it is left out: it shows the session's own name again,
@@ -149,15 +156,13 @@ func excerpt(line []byte) string {
 //
 // A line outside every window is left out: PgBouncer's own statements on a server connection, such
 // as the SET of a parameter it tracks before a client's first query, come between windows.
-func clientStatementsInLog(jsonlog []byte, pids map[uint32]bool) (statements int, other, problems []string) {
+func clientStatementsInLog(jsonlog []byte, pids map[uint32]bool) (statements int, recognized map[uint32]int, other, problems []string) {
 	inWindow := map[uint32]bool{}
+	recognized = map[uint32]int{}
 	number := 0
 	for line := range bytes.Lines(jsonlog) {
 		number++
 		line = bytes.TrimSuffix(line, []byte("\n"))
-		if bytes.HasPrefix(line, []byte("#")) {
-			continue
-		}
 		var record logRecord
 		err := json.Unmarshal(line, &record)
 		if err == nil && record.PID == nil {
@@ -178,9 +183,10 @@ func clientStatementsInLog(jsonlog []byte, pids map[uint32]bool) (statements int
 		}
 		step, text, ok := logStatement(record)
 		counted := ok && step != "parse" && step != "bind"
-		opening := counted && (text == OpenRead || text == OpenWrite)
+		opening := counted && isOpening(text)
 		switch {
-		case opening:
+		case counted && isOpening(text):
+			recognized[pid]++
 			inWindow[pid] = true
 		case counted && endsTransaction(text):
 			inWindow[pid] = false
@@ -212,14 +218,14 @@ func clientStatementsInLog(jsonlog []byte, pids map[uint32]bool) (statements int
 			}
 		}
 	}
-	return statements, other, problems
+	return statements, recognized, other, problems
 }
 
-// logFixture is PostgreSQL 16's jsonlog of the client's statement shapes, captured as its header
-// says: four psql sessions, each sending one of open.go's openings and the statements after it.
+// logFixture is PostgreSQL 16.16's jsonlog from four psql sessions using the current 16 openings.
+// The image's startup probe was removed; all four sessions' records are kept.
 var logFixture = filepath.Join("testdata", "pg16-statement-log.jsonl")
 
-// fixtureSessions are the four psql sessions of logFixture's header, in its order, each with the
+// fixtureSessions are the four psql sessions of logFixture, in its order, each with the
 // opening it sends first and what the log rule must count in it: its statements, and how many of
 // them show an application_name other than clientName.
 //
@@ -448,7 +454,7 @@ func TestTheLogRuleCountsEveryStatementOfTheClientUnderItsName(t *testing.T) {
 	)
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
-			statements, other, problems := clientStatementsInLog(r.jsonlog, r.pids)
+			statements, _, other, problems := clientStatementsInLog(r.jsonlog, r.pids)
 			t.Logf("statements=%d other-name=%d problems=%d", statements, len(other), len(problems))
 			for _, entry := range other {
 				t.Logf("other name: %s", entry)
@@ -475,4 +481,17 @@ func TestTheLogRuleCountsEveryStatementOfTheClientUnderItsName(t *testing.T) {
 			}
 		})
 	}
+}
+
+// holdOpenings is the completeness check of the live matrix.
+// Statement totals cannot substitute for it: losing one opening loses that whole window.
+func holdOpenings(recognized map[uint32]int, sent int) string {
+	count := 0
+	for _, n := range recognized {
+		count += n
+	}
+	if count != sent {
+		return fmt.Sprintf("the server's log recognized %d openings, want %d sent by the client; per backend %v", count, sent, recognized)
+	}
+	return ""
 }

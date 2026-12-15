@@ -13,8 +13,8 @@ import (
 )
 
 // The two types of block a plan holds. Every other block of the document is its prose.
-// RoleBlockType is no type of Dispatch's block schema yet: the release that lets an owner define
-// a role adds it there under this name, with the role's name as the block's id.
+// RoleBlockType is Dispatch's role block: its id is the role's name, its `type` and `model`
+// attributes are the role's type and model, and its text is the role's prompt.
 const (
 	TaskBlockType = "plan_task"
 	RoleBlockType = "plan_role"
@@ -68,7 +68,9 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 		}
 		typeOf[block.ID] = block.Type
 		if block.Type == RoleBlockType {
-			p.RoleBlocks = append(p.RoleBlocks, block.ID)
+			p.Roles = append(p.Roles, PlanRole{
+				Name: block.ID, Type: Type(block.Attributes["type"]), Model: block.Attributes["model"], Prompt: block.Text,
+			})
 			continue
 		}
 		if !steprecord.TaskIDHolds(block.ID) {
@@ -118,11 +120,18 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 }
 
 // taskOf is one `plan_task` block as a task, before Places says where it stands. `needs` is its
-// words, each kept whole; `parent` is kept whole as ParentRef; `merges` is read by its presence,
-// and only the word false says the task does not merge.
+// words, each kept whole; `parent` and `issue` are kept whole as ParentRef and IssueRef;
+// `merges` is read by its presence, and only the word false says the task does not merge.
 func taskOf(block Block) (Task, error) {
 	attributes := block.Attributes
-	task := Task{ID: block.ID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), Text: block.Text}
+	issueRef, named := attributes["issue"]
+	task := Task{ID: block.ID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), IssueRef: issueRef, Text: block.Text}
+	if named {
+		issue := issueOf(task.IssueRef)
+		if issue == "" || task.IssueRef != "dispatch://"+issue {
+			return Task{}, fmt.Errorf("task %s: issue %s must be a canonical issue reference, dispatch://<KEY>", block.ID, quoted(task.IssueRef))
+		}
+	}
 	if needs := strings.Fields(attributes["needs"]); len(needs) > 0 {
 		task.Needs = needs
 	}
@@ -141,9 +150,10 @@ func taskOf(block Block) (Task, error) {
 
 // elementOf is task, read from block, as an element of a task (place): under, the block it stands
 // directly under, and each attribute it names that only a task carries out, read as taskOf reads
-// each one, `steps` with a step, `owner` with a role and `merges` by its presence.
+// each one, `steps` with a step, `owner` with a role, `merges` by its presence and `issue` with
+// its qualified source.
 func elementOf(block Block, task Task, place Place, under string) Element {
-	element := Element{ID: task.ID, Of: place.Task, Under: under}
+	element := Element{ID: task.ID, Of: place.Task, Under: under, IssueRef: task.IssueRef}
 	if task.NamesSteps() {
 		element.Names = append(element.Names, "steps")
 	}
@@ -152,6 +162,9 @@ func elementOf(block Block, task Task, place Place, under string) Element {
 	}
 	if _, merges := block.Attributes["merges"]; merges {
 		element.Names = append(element.Names, "merges")
+	}
+	if task.IssueRef != "" {
+		element.Names = append(element.Names, "issue")
 	}
 	return element
 }
@@ -311,12 +324,14 @@ func neededID(word string) string {
 }
 
 // ChangedTasks is the ids of the tasks next changes against held, in the order of their ids: each
-// task whose block says anything else (its steps, its text, `needs`, `owner`, `merges`, the block
-// its `parent` names, or the task it is a part of, which its `parent` gives), each task held has and
-// next does not, and each task next adds. A change of the prose outside the task blocks changes no
+// task whose block says anything else (its steps, its text, `needs`, `owner`, `issue`, `merges`, the
+// block its `parent` names, or the task it is a part of, which its `parent` gives), each task with a
+// step that names a role whose block next changes (sameRoles), each task held has and next does
+// not, and each task next adds. A change of the prose outside the task and role blocks changes no
 // task, and neither does a change of `serves`, which says what a task is for and nothing Legion
-// carries out, nor a change of an element, which is no task (Places), nor a pin added to or taken
-// from the same parent (sameParent). The answer is never nil.
+// carries out, nor of `size`, the task's authored estimate, which is document metadata and no task
+// data Legion runs, nor a change of a role block no step names, nor a change of an element, which
+// is no task (Places), nor a pin added to or taken from the same parent (sameParent). The answer is never nil.
 //
 // It compares the tasks as the blocks write them, so a held plan is read from the blocks of the
 // version that was given, not from the steps a task runs (a task with no steps runs the project's
@@ -326,11 +341,12 @@ func ChangedTasks(held, next Plan) []string {
 	for _, task := range held.Tasks {
 		before[task.ID] = task
 	}
+	heldRoles, nextRoles := rolesByName(held), rolesByName(next)
 	after := make(map[string]bool, len(next.Tasks))
 	changed := []string{}
 	for _, task := range next.Tasks {
 		after[task.ID] = true
-		if was, ok := before[task.ID]; !ok || !sameBlock(was, task) {
+		if was, ok := before[task.ID]; !ok || !sameBlock(was, task) || !sameRoles(task, heldRoles, nextRoles) {
 			changed = append(changed, task.ID)
 		}
 	}
@@ -423,8 +439,8 @@ func sameBlock(a, b Task) bool {
 }
 
 // sameBesideText says whether two tasks of one id say the same thing but for their text: the same
-// steps, `needs`, `owner` and `merges`, the same task they are a part of, and the same parent
-// (sameParent). It is the one rule of a change that is only text: the change a running task takes
+// steps, `needs`, `owner`, `issue` and `merges`, the same task they are a part of, and the same
+// parent (sameParent). It is the one rule of a change that is only text: the change a running task takes
 // (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
 // (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue), and
 // a word that names none of these (Unresolved). register_plan's Validate refuses a version that
@@ -432,7 +448,7 @@ func sameBlock(a, b Task) bool {
 // stored rows, holds none, so in Legion the three compare empty with empty; a caller of
 // RunningChange on two versions FromBlocks read sees all four.
 func sameBesideText(a, b Task) bool {
-	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.Owner == b.Owner && a.Merges == b.Merges &&
+	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
 		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }
@@ -454,15 +470,18 @@ func unpinned(reference string) string {
 }
 
 // RunningChange is the refusal of next's change of task, a task of held that runs: nil where next
-// keeps the task's block but for its text (sameBesideText), which a running task takes, and
-// RunningTaskChanged where next removes it or changes any other part of its block. A change of
-// `serves` is no change of the task at all (ChangedTasks). The task's agent works on the steps,
-// and the text says what each step must do: a later text reaches the later starts of the task, and
-// leaves the work of the running step as it is.
+// keeps the task's block but for its text (sameBesideText) and keeps each role a step of it names
+// (sameRoles), which a running task takes, and RunningTaskChanged where next removes it, changes
+// any other part of its block that Legion carries out, or changes the type, the model or the prompt
+// of a role its steps name. A change of `serves`, or of `size`, the task's authored estimate and
+// document metadata rather than task data Legion runs, is no change of the task at all
+// (ChangedTasks). The task's agent works on the steps, and the text says what each step must do: a
+// later text reaches the later starts of the task, and leaves the work of the running step as it is.
 func RunningChange(held, next Plan, task string) *Refusal {
 	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
 	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
-	if at >= 0 && to >= 0 && sameBesideText(held.Tasks[at], next.Tasks[to]) {
+	if at >= 0 && to >= 0 && sameBesideText(held.Tasks[at], next.Tasks[to]) &&
+		sameRoles(next.Tasks[to], rolesByName(held), rolesByName(next)) {
 		return nil
 	}
 	refusal := RunningTaskChanged(task)
@@ -475,4 +494,27 @@ func RunningChange(held, next Plan, task string) *Refusal {
 func RunningTaskChanged(task string) Refusal {
 	return Refusal{Task: task, Reason: fmt.Sprintf("task %s is running, so a later version can change only its text. "+
 		"Stop it with stop_task before you change any other part of it or remove it.", task)}
+}
+
+// sameRoles says whether each role a step of t names is the same in both versions: defined by
+// neither, or by both with one type, one model and one prompt. ChangedTasks and RunningChange ask
+// it only of a task whose steps are the same in both versions, so t's steps are the steps of both.
+func sameRoles(t Task, held, next map[string]PlanRole) bool {
+	for _, step := range t.Steps {
+		was, inHeld := held[step.Role]
+		is, inNext := next[step.Role]
+		if inHeld != inNext || was != is {
+			return false
+		}
+	}
+	return true
+}
+
+// rolesByName is the roles p defines, by name.
+func rolesByName(p Plan) map[string]PlanRole {
+	roles := make(map[string]PlanRole, len(p.Roles))
+	for _, role := range p.Roles {
+		roles[role.Name] = role
+	}
+	return roles
 }

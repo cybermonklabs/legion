@@ -10,10 +10,9 @@ import {
   stamp,
 } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord, renderReport } from "../../scripts/expert-path/expert-path-record";
-import { makeReport } from "../../scripts/expert-path/expert-path-report";
+import { rowLimit } from "./bounded-subprocess";
 import {
   allSteps,
-  build,
   cli,
   deliveryLogs,
   deliveryParts,
@@ -28,11 +27,13 @@ import {
   readFlags,
   required,
   scope,
+  selection,
   slogLine,
   userTurn,
   uuid,
   window,
 } from "./expert-path-timing-fixtures";
+import { makeReport } from "./expert-path-timing-report-fixture";
 
 const dirs = temporaryDirectories("expert-path-timing");
 
@@ -174,64 +175,68 @@ test("display recomputes publish, relay, half round trip and draw and counts mis
   checkRecord(renderReport(summary, [], []));
 });
 
-test("delivery log parts rank exact evidence for both cohorts with no transcript", async () => {
-  const entries = Array.from({ length: 40 }, (_, i) =>
-    deliveryLogs(
-      i + 1,
-      i === 19 ? { listener: { time: "2026-01-01T19:01:40.100750001-05:00" } } : {}
-    )
-  ).flat();
-  const invalid = deliveryLogs(21, {
-    listener: { time: "2026-02-30T19:01:45.102750001-05:00" },
-  })[2];
-  entries.push({ ...invalid, insertId: "invalid-calendar" });
-  const raw = entries.map(slogLine);
-  const directory = dirs();
-  const local = join(directory, "delivery.log");
-  const structured = join(directory, "delivery.json");
-  await Bun.write(local, raw.join("\n"));
-  await Bun.write(structured, JSON.stringify(entries));
-  const [textRun, jsonRun] = await Promise.all([
-    cli([...readFlags, "--log-file", local]),
-    cli([...readFlags, "--log-file", structured]),
-  ]);
-  // Accept entry is 60.5 + 3n, store is 30.25 + n and estimated receipt is 55.25 + 2n.
-  // The offset on listener 20 crosses midnight and adds 0.500001 ms to its interval.
-  // The two middle listener intervals for all people are then 50.500001 and 51 ms.
-  const expectedFigures = [
-    [92, 114.5, 120.5, 122, 168.5, 180.5],
-    [40.75, 48.25, 50.25, 50.75, 66.25, 70.25],
-    [35.5, 43, 45, 45.5, 61, 65],
-    [15.75, 23.25, 25.25, 25.75, 41.25, 45.25],
-    [40.5, 48, 50.500001, 50.7500005, 66, 70],
-  ];
-  for (const run of [textRun, jsonRun]) {
-    expect(run.status).toBe(0);
-    expect(run.stderr).toBe("");
-    expect(run.stdout).not.toContain("- Transcript user turns:");
-    expect(run.stdout).not.toContain("private example");
-    expect(run.stdout).not.toContain("payload_summary");
-    checkRecord(run.stdout);
-    for (const [i, part] of deliveryParts.entries()) {
-      const [expertMedian, expertP90, expertMax, allMedian, allP90, allMax] = required(
-        expectedFigures[i]
-      );
-      expect(deliveryRow(run.stdout, part, "Configured login")).toContain(
-        `| 20 | ${expertMedian} | ${expertP90} | ${expertMax} |`
-      );
-      expect(deliveryRow(run.stdout, part, "All people")).toContain(
-        `| 40 | ${allMedian} | ${allP90} | ${allMax} |`
-      );
+test(
+  "delivery log parts rank exact evidence for both cohorts with no transcript",
+  async () => {
+    const entries = Array.from({ length: 40 }, (_, i) =>
+      deliveryLogs(
+        i + 1,
+        i === 19 ? { listener: { time: "2026-01-01T19:01:40.100750001-05:00" } } : {}
+      )
+    ).flat();
+    const invalid = deliveryLogs(21, {
+      listener: { time: "2026-02-30T19:01:45.102750001-05:00" },
+    })[2];
+    entries.push({ ...invalid, insertId: "invalid-calendar" });
+    const raw = entries.map(slogLine);
+    const directory = dirs();
+    const local = join(directory, "delivery.log");
+    const structured = join(directory, "delivery.json");
+    await Bun.write(local, raw.join("\n"));
+    await Bun.write(structured, JSON.stringify(entries));
+    const [textRun, jsonRun] = await Promise.all([
+      cli([...readFlags, "--log-file", local]),
+      cli([...readFlags, "--log-file", structured]),
+    ]);
+    // Accept entry is 60.5 + 3n, store is 30.25 + n and estimated receipt is 55.25 + 2n.
+    // The offset on listener 20 crosses midnight and adds 0.500001 ms to its interval.
+    // The two middle listener intervals for all people are then 50.500001 and 51 ms.
+    const expectedFigures = [
+      [92, 114.5, 120.5, 122, 168.5, 180.5],
+      [40.75, 48.25, 50.25, 50.75, 66.25, 70.25],
+      [35.5, 43, 45, 45.5, 61, 65],
+      [15.75, 23.25, 25.25, 25.75, 41.25, 45.25],
+      [40.5, 48, 50.500001, 50.7500005, 66, 70],
+    ];
+    for (const run of [textRun, jsonRun]) {
+      expect(run.status).toBe(0);
+      expect(run.stderr).toBe("");
+      expect(run.stdout).not.toContain("- Transcript user turns:");
+      expect(run.stdout).not.toContain("private example");
+      expect(run.stdout).not.toContain("payload_summary");
+      checkRecord(run.stdout);
+      for (const [i, part] of deliveryParts.entries()) {
+        const [expertMedian, expertP90, expertMax, allMedian, allP90, allMax] = required(
+          expectedFigures[i]
+        );
+        expect(deliveryRow(run.stdout, part, "Configured login")).toContain(
+          `| 20 | ${expertMedian} | ${expertP90} | ${expertMax} |`
+        );
+        expect(deliveryRow(run.stdout, part, "All people")).toContain(
+          `| 40 | ${allMedian} | ${allP90} | ${allMax} |`
+        );
+      }
     }
-  }
-  const ranked = deliveryRow(jsonRun.stdout, deliveryParts[4], "Configured login");
-  expect(ranked).toContain(
-    "request:send-18, request:accept-18, listener:00000000000000000000000000000012:session-18"
-  );
-  const estimated = deliveryRow(jsonRun.stdout, deliveryParts[2], "All people");
-  expect(estimated).toContain("request:send-36, request:accept-36");
-  expect(estimated).not.toContain("listener:");
-});
+    const ranked = deliveryRow(jsonRun.stdout, deliveryParts[4], "Configured login");
+    expect(ranked).toContain(
+      "request:send-18, request:accept-18, listener:00000000000000000000000000000012:session-18"
+    );
+    const estimated = deliveryRow(jsonRun.stdout, deliveryParts[2], "All people");
+    expect(estimated).toContain("request:send-36, request:accept-36");
+    expect(estimated).not.toContain("listener:");
+  },
+  rowLimit({ atOnce: ["short", "short"] })
+);
 
 test("a keyed replay cannot time delivery when the original Send is outside the log window", () => {
   const [original, accept, listener] = deliveryLogs(1);
@@ -263,7 +268,7 @@ test("a keyed replay cannot time delivery when the original Send is outside the 
         window,
         login,
         issues,
-        build,
+        selection,
         events: [],
         marks: [],
         sources: evidence,
@@ -330,7 +335,7 @@ test("delivery log coverage counts absent, invalid, and unjoined evidence withou
     window,
     login,
     issues,
-    build,
+    selection,
     requests,
     listeners,
     events: [],

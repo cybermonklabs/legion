@@ -44,6 +44,14 @@ controller: operator                   # who runs the controller: operator (legi
 # controller_p0: true                  # let the controller make work of this project P0 with its own
 #                                      # Dispatch credential, with no person's token; it needs
 #                                      # dispatch_token_broker: true. Off by default
+# controller_only_exchange: true       # give only the daemon-launched controller a broker-traded
+#                                      # Dispatch credential for its actual session; reuse
+#                                      # agent_secrets.url and exchange_audience. Requires
+#                                      # pod.controller_service_account, another account than
+#                                      # pod.service_account; without the global broker, keeps
+#                                      # envoy_token_file required.
+#                                      # Beside dispatch_token_broker: true it changes nothing.
+#                                      # Off by default; issue pods and daemon keep their credentials
 # controller_turn_bound_minutes: 90    # under controller: daemon, how long a controller turn may stay
 #                                      # open, steps or none, before the daemon ends that launch and
 #                                      # counts the end against the session; once the session has
@@ -421,8 +429,10 @@ github_apps:
 #                                      # credential-shaped name, and a URL value with a password (a
 #                                      # secret reaches a pane as a file, never as a value on tmux's
 #                                      # command line)
-#     pi_config_files: [./overlay.yml] # Oh My Pi overlays every pane names in PI_CONFIG_FILES, in order;
-#                                      # Legion adds none of its own, so these and role_config_files are all
+#     pi_config_files: [./overlay.yml] # Oh My Pi overlays every pane names first in PI_CONFIG_FILES,
+#                                      # in order. Legion adds none of its own, so only role_config_files
+#                                      # and the config_files of each experiment arm a pane's unit was
+#                                      # drawn into follow them
 #     take_over: kubernetes            # only while moving a project from runtime kubernetes onto this
 #                                      # host: take over the claims its pods held (docs/deployment.md,
 #                                      # "Moving a project onto tmux")

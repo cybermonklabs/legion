@@ -1,6 +1,9 @@
-// Package cipherclient is a public re-export of internal/cipherclient's token client, existing
-// solely so a module outside github.com/sjawhar/envoy — packages/daemon's `legion controller
-// start`, which mints its own Dispatch token, and its daemon's own Dispatch client — can use it:
+// Package cipherclient is a public re-export of internal/cipherclient's token client and of its
+// readers of the broker's secret-request refusals (LifetimeBound, GrantNeverEnds and
+// SuccessorNotLater, with their error types and codes), existing solely so a module outside
+// github.com/sjawhar/envoy — packages/daemon's `legion controller start`, which mints its own
+// Dispatch token, its daemon's own Dispatch client, and a service that asks the broker for a
+// grant and its successor — can use them:
 // Go's internal-package rule refuses to let any package whose own import path does not start with
 // github.com/sjawhar/envoy import a package under github.com/sjawhar/envoy/internal/..., however
 // workspace-linked the two modules are. packages/envoy/ciphertest is the same facade for the
@@ -26,7 +29,23 @@ type (
 	Token        = internal.Token
 	Source       = internal.Source
 	RefusedError = internal.RefusedError
+	// LifetimeBoundError is a secret request's GRANT_REQUIRES_LIFETIME refusal that names the
+	// longest lifetime the request may sign (LifetimeBound).
+	LifetimeBoundError = internal.LifetimeBoundError
+	// GrantNeverEndsError is a successor request's GRANT_NEVER_ENDS refusal (GrantNeverEnds).
+	GrantNeverEndsError = internal.GrantNeverEndsError
+	// SuccessorNotLaterError is a successor's no-progress refusal.
+	SuccessorNotLaterError = internal.SuccessorNotLaterError
 )
+
+// GrantRequiresLifetimeCode is the code of the refusal LifetimeBound reads.
+const GrantRequiresLifetimeCode = internal.GrantRequiresLifetimeCode
+
+// GrantNeverEndsCode is the code of the refusal GrantNeverEnds reads.
+const GrantNeverEndsCode = internal.GrantNeverEndsCode
+
+// SuccessorNotLaterCode is the code of the refusal SuccessorNotLater reads.
+const SuccessorNotLaterCode = internal.SuccessorNotLaterCode
 
 // The variables a program reads to build this machine's identity; internal/cipherclient's
 // environment.go documents each.
@@ -93,3 +112,15 @@ func NewDPoPTransport(key *ecdsa.PrivateKey, base http.RoundTripper) http.RoundT
 func NewTokenTransport(client *Client, base http.RoundTripper) http.RoundTripper {
 	return internal.NewTokenTransport(client, base)
 }
+
+// LifetimeBound forwards to internal/cipherclient.LifetimeBound: the bound a refusal's body
+// names, nil for every body that names none, a broker's from before max_lifetime_seconds among
+// them.
+func LifetimeBound(body []byte) *LifetimeBoundError { return internal.LifetimeBound(body) }
+
+// GrantNeverEnds forwards to internal/cipherclient.GrantNeverEnds: the typed refusal of a successor
+// request whose replaced grant lasts until its session ends, nil for every other body.
+func GrantNeverEnds(body []byte) *GrantNeverEndsError { return internal.GrantNeverEnds(body) }
+
+// SuccessorNotLater reads a no-progress refusal and the replaced grant's end.
+func SuccessorNotLater(body []byte) *SuccessorNotLaterError { return internal.SuccessorNotLater(body) }
