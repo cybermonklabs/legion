@@ -4,8 +4,10 @@ body: |-
   carrying each table's writes into ClickHouse through the store's front door: the event log, the
   daemon's field changes, the handoffs, the steps and plans, the document versions and Dispatch's
   pull request credit rows, one stored row a source row. The step, run and plan tables are cut
-  where the fleet began serving a build that publishes their events, and `event-store history
-  windows` copies, for a daily run, the rows a rollback below that build wrote with no event.
+  where the fleet began serving a build that publishes their events; until then the copy copies
+  every other table, leaves those for a later run, names them and why, and exits 0. `event-store
+  history windows` copies, for a daily run, the rows a rollback below that build wrote with no
+  event, and with `--dry-run` prints each kind's window count and copies nothing.
   The store's view `events.pull_request_issue` reads the credit rows and the attribution events
   after them as each pull request's issue. The copy reads its projected token before every request,
   halves an insert the history profile's limits stop, connects again when Postgres ends an idle

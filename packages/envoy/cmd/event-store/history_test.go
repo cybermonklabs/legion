@@ -226,9 +226,7 @@ func TestHistoryRefusesToStartWhileACutSourceHasNoStoredMessage(t *testing.T) {
 		{"github_family"},
 		{"state_lane"},
 		{dispatchLanesCut},
-		{"step_recorded", "plan_recorded"},
-		{"plan_recorded"},
-		{"server_started"},
+		{dispatchLanesCut, "step_recorded"},
 	} {
 		store.sources = without(missing...)
 		err := h.run(context.Background(), unreachable)
@@ -236,25 +234,45 @@ func TestHistoryRefusesToStartWhileACutSourceHasNoStoredMessage(t *testing.T) {
 			t.Fatalf("run with no message of %q = nil, want a refusal", missing)
 		}
 		for _, source := range cutSources {
-			if named := strings.Contains(err.Error(), lacking(source.name)); named != slices.Contains(missing, source.name) {
-				t.Errorf("run with no message of %q = %v: names %s %t, want %t", missing, err, source.name, named, !named)
+			want := slices.Contains(missing, source.name) && !source.nodes
+			if named := strings.Contains(err.Error(), lacking(source.name)); named != want {
+				t.Errorf("run with no message of %q = %v: names %s %t, want %t", missing, err, source.name, named, want)
 			}
 		}
 	}
 	store.sources = map[string]int64{}
 	err := h.run(context.Background(), unreachable)
 	for _, source := range cutSources {
-		if err == nil || !strings.Contains(err.Error(), lacking(source.name)) {
-			t.Errorf("run on an empty bus = %v, want it to name %s", err, source.name)
+		if named := err != nil && strings.Contains(err.Error(), lacking(source.name)); named == source.nodes {
+			t.Errorf("run on an empty bus = %v: names %s %t, want %t", err, source.name, named, !source.nodes)
+		}
+	}
+	// A source that gates only the step, run and plan tables refuses nothing: with every other
+	// source stored, the copy goes on to Postgres, and cuts names what those tables wait for.
+	for _, missing := range [][]string{{"step_recorded", "plan_recorded"}, {"plan_recorded"}, {"server_started"}} {
+		store.sources = without(missing...)
+		if err := h.run(context.Background(), unreachable); err == nil || !strings.Contains(err.Error(), "connect to Dispatch's database") {
+			t.Errorf("run with no message of %q = %v, want it to reach the database", missing, err)
+		}
+		_, waiting, err := h.cuts(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want []string
+		for _, name := range missing {
+			want = append(want, strings.TrimPrefix(lacking(name), "no "))
+		}
+		if !slices.Equal(waiting, want) {
+			t.Errorf("with no message of %q the step, run and plan tables wait for %q, want %q", missing, waiting, want)
 		}
 	}
 	// The control: with a message of every source stored, the copy goes on to Postgres. Each source
 	// that cuts gives the oldest message's publish time plus the margin, rounded up to the
 	// microsecond; the sources that only gate the start give no cut.
 	store.sources = every
-	cuts, err := h.cuts(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	cuts, waiting, err := h.cuts(context.Background())
+	if err != nil || len(waiting) != 0 {
+		t.Fatalf("cuts with every source stored: %v, the step, run and plan tables waiting for %q", err, waiting)
 	}
 	for _, source := range cutSources {
 		got, bound := cuts[source.name].(time.Time)

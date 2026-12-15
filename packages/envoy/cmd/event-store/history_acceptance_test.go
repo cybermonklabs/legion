@@ -31,9 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 )
 
-// creditView answers repo (the repository in lower case), number, issue_key (empty where the pull
-// request is credited to nobody) and decided_by (pull_request_heads, delivery_pull_requests, event
-// or branch, which this seed has no case of).
+// creditView answers repo (the repository in lower case), number, issue_key and decided_by
+// (pull_request_heads, delivery_pull_requests, event or branch, which this seed has no case of). A
+// copied row that credits nobody is no move, so a pull request whose copied rows credit nobody and
+// that no event moved has no row (acme/widgets#2).
 //
 // creditView is slice 2's rule for the issue a pull request belongs to, over the copied credit
 // rows and the attribution events after them (theorem-labs/agent-infra#12344,
@@ -54,8 +55,8 @@ func TestHistoryAcceptance(t *testing.T) {
 	f := newHistoryFixture(t)
 	f.refusesUntilEveryCutSourceIsStored()
 	f.refusesOnClockSkew()
-	f.refusesOnNoStepEventsBuild()
 	f.refusesOnAMissingGrant()
+	f.leavesTheStepsUntilABuildPublishesThem()
 	f.survivesKillsAndAnExpiredToken()
 	f.storesEveryRowBeforeItsCut("after the kills and the expiry")
 	f.decidesEachCutRowByName()
@@ -171,6 +172,7 @@ type historyFixture struct {
 	// windows alone.
 	fresh   bool
 	windows bool
+	dryRun  bool
 	mu      sync.Mutex
 	child   *exec.Cmd
 	exited  chan struct{}
@@ -276,6 +278,10 @@ func (f *historyFixture) loadStore() {
 			"CREATE USER IF NOT EXISTS ts_schema IDENTIFIED BY 'schema'",
 			"GRANT SELECT, CREATE TABLE, CREATE VIEW, DROP VIEW ON events.* TO ts_schema",
 			"GRANT INSERT ON events.bus_items TO ts_schema",
+			// The refresh of events.pull_request_links, which events.pull_request_issue reads, and
+			// the list of repositories the view reads too (theorem-labs/agent-infra#12344).
+			"GRANT INSERT ON events.pull_request_links TO ts_schema",
+			"GRANT INSERT ON events.code_repositories TO ts_schema",
 		} {
 			f.admin(endpoint, sql)
 		}
@@ -296,6 +302,8 @@ func (f *historyFixture) loadStore() {
 	}
 	f.historyLogin("events_history", "24000000000")
 	f.admin(f.first, "TRUNCATE TABLE events.bus SYNC")
+	f.admin(f.first, "TRUNCATE TABLE events.bus_items SYNC")
+	f.admin(f.first, "TRUNCATE TABLE events.pull_request_links SYNC")
 	f.admin(f.first, "TRUNCATE TABLE "+historyTarget+" SYNC")
 }
 
@@ -714,6 +722,9 @@ func (f *historyFixture) runCopy(name string, server *httptest.Server, tokenFile
 	if f.windows {
 		args = append(args, "windows")
 	}
+	if f.dryRun {
+		args = append(args, "--dry-run")
+	}
 	cmd := exec.Command(f.binary, args...)
 	cmd.Env = append(os.Environ(), "DISPATCH_DATABASE_URL="+f.readerURL, "HISTORY_URL="+server.URL+"/history/", "HISTORY_TOKEN_FILE="+tokenFile)
 	cmd.Stdout, cmd.Stderr = &output, &output
@@ -835,15 +846,19 @@ func (f *historyFixture) eventID(issue string, seq int) int64 {
 }
 
 // refusesUntilEveryCutSourceIsStored stores the stream's messages a source at a time, and the copy
-// refuses until each source holds one, naming exactly those that hold none. Messages on lanes that
-// carry no write come first: a listener's wake report, whose `at` is a number; a hand-off to a
-// session, which has no payload; and Dispatch's start, whose payload is no event.
+// refuses until each source holds one, naming exactly those that hold none, except the sources
+// only the step, run and plan tables wait for, which no refusal names
+// (leavesTheStepsUntilABuildPublishesThem). Messages on lanes that carry no write come first: a
+// listener's wake report, whose `at` is a number; a hand-off to a session, which has no payload;
+// and Dispatch's start, whose payload is no event.
 func (f *historyFixture) refusesUntilEveryCutSourceIsStored() {
 	at := f.times
 	days := func(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }
 	var every []string
 	for _, source := range cutSources {
-		every = append(every, source.name)
+		if !source.nodes {
+			every = append(every, source.name)
+		}
 	}
 	f.refuses("refusal-empty", every...)
 	f.insertBus("notifications.legion.wake", at.base.Add(days(15)), wakeReport(at.base.Add(days(15))))
@@ -853,9 +868,7 @@ func (f *historyFixture) refusesUntilEveryCutSourceIsStored() {
 	f.announce(at.olderAnnounced)
 	f.insertBus("notifications.github.acme.widgets.pull_request", at.base.Add(days(26)), map[string]any{"kind": "review", "action": "submitted",
 		"repo": "acme/widgets", "number": "7", "head_ref": "legion/HIST-3"})
-	// An announcement is stored, so the copy waits for no more of them; it still waits for a build
-	// that publishes the step and plan events, which refusesOnNoStepEventsBuild reads.
-	f.refuses("refusal-no-carrying-lane", "state_lane", dispatchLanesCut, "step_recorded", "plan_recorded")
+	f.refuses("refusal-no-carrying-lane", "state_lane", dispatchLanesCut)
 	// The daemons' state lanes (packages/contracts' legionStateMessage), each message's `at` its
 	// commit time: HIST's oldest, published 30 s after its commit; one published 15 minutes after
 	// its commit; and HOLD's.
@@ -875,11 +888,15 @@ func (f *historyFixture) refusesUntilEveryCutSourceIsStored() {
 	f.insertBus("notifications.dispatch.issue.HIST-1.comment.created", at.dispatchPublished, dispatchEvent(f.oldestID, "HIST-1", "comment.created", at.t0, nil))
 	f.insertBus("notifications.dispatch.issue.HIST.HIST-3.comment.created", at.dispatchPublished.Add(6*time.Minute),
 		dispatchEvent(f.marginID, "HIST-3", "comment.created", at.dispatchPublished.Add(5*time.Minute), nil))
-	f.refuses("refusal-nodes", "step_recorded", "plan_recorded")
+}
+
+// publishStepEvents stores what F0's release starts publishing: Dispatch's events of a step's and a
+// plan's write, and the announcements Dispatch made before the build that publishes both.
+func (f *historyFixture) publishStepEvents() {
+	at := f.times
 	// Dispatch's event of a step's write, carrying the step's record and its id.
 	f.insertBus("notifications.dispatch.issue.HIST-4.step.recorded", at.stepPublished,
 		dispatchEvent(1_000_001, "HIST-4", stepRecorded, at.stepPublished.Add(-time.Second), map[string]any{"id": "HIST-4/overlap", "issue": "HIST-4"}))
-	f.refuses("refusal-plans", "plan_recorded")
 	// Dispatch's event of a plan's write, in the other subject form of an issue's lane, with the
 	// project before the key, its payload the record the plan route answers.
 	f.insertBus("notifications.dispatch.issue.HIST.HIST-5.plan.recorded", at.planPublished,
@@ -912,34 +929,60 @@ func (f *historyFixture) announce(announced time.Time) {
 	f.insertRaw(startup.Subject, announced.Add(time.Second), raw)
 }
 
-// refusesOnNoStepEventsBuild: with no row of server_build_announcements listing both events, the
-// copy refuses, naming the column it read. With the rows back, every announcement stored so far is
-// of a build whose emits lists neither or step.recorded alone, so the step, run and plan tables
-// still have no cut, and the copy refuses, naming the first announcement of a build that lists
-// both, which the stream does not hold. Then that build's announcement is stored, with the
-// rollback below it and the roll forward that closes the rollback's window.
-func (f *historyFixture) refusesOnNoStepEventsBuild() {
-	at := f.times
+// leavesTheStepsUntilABuildPublishesThem runs the copy as production can before F0's release, whose
+// builds first publish step.recorded and plan.recorded: it copies every table whose cut is a stored
+// message, leaves the step, run and plan tables, names them and why, and exits 0. It does so while
+// the stream holds no step.recorded; then, with those events stored, while no row of
+// server_build_announcements lists both in emits; then while the stream holds no announcement of a
+// build that does. Once that announcement is stored, with the rollback below it and the roll
+// forward after it, a second run copies the step, run and plan tables, and the store then holds
+// every row before its cut, each once. The store is emptied after, so the kills start from nothing.
+func (f *historyFixture) leavesTheStepsUntilABuildPublishesThem() {
+	t, at := f.t, f.times
+	leaves := func(name, why string) {
+		t.Helper()
+		out, err := f.run(name)
+		if err != nil {
+			t.Fatalf("%s: the copy failed, want it to leave the step, run and plan tables and exit 0: %v\n%s", name, err, out)
+		}
+		for _, want := range []string{"history left the step, run and plan tables for a later run", "tables=workflow_nodes,workflow_tuples", why} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("%s: the copy's log lacks %q:\n%s", name, want, out)
+			}
+		}
+		got := f.stored(f.first)
+		for _, table := range historyTablesCopied {
+			if table.name == "workflow_nodes" || table.name == "workflow_tuples" {
+				if n := len(got[table.name]); n != 0 {
+					t.Fatalf("%s: %s holds %d rows, want none while the step, run and plan tables have no cut", name, table.name, n)
+				}
+				continue
+			}
+			if !slices.Equal(got[table.name], f.want[table.name]) {
+				t.Fatalf("%s: %s holds %d rows, want the %d written before its cut%s", name, table.name,
+					len(got[table.name]), len(f.want[table.name]), firstKeyDifference(got[table.name], f.want[table.name]))
+			}
+		}
+	}
+	leaves("before-step-events", "events.bus holds no "+stepRecorded)
+	f.publishStepEvents()
 	f.exec(`ALTER TABLE server_build_announcements RENAME COLUMN emits TO emits_held`)
 	f.exec(`ALTER TABLE server_build_announcements ADD COLUMN emits text[]`)
-	out, err := f.run("refusal-no-emitting-build")
-	if want := "Dispatch has announced no build whose emits lists " + stepRecorded + " and " + planRecorded; err == nil || !strings.Contains(out, want) {
-		f.t.Fatalf("copy with no announcement whose emits lists the step and plan events = %v, want the refusal %q:\n%s", err, want, out)
-	}
+	leaves("before-emits", "Dispatch has announced no build whose emits lists "+stepRecorded+" and "+planRecorded)
 	f.exec(`ALTER TABLE server_build_announcements DROP COLUMN emits`)
 	f.exec(`ALTER TABLE server_build_announcements RENAME COLUMN emits_held TO emits`)
-	out, err = f.run("refusal-no-step-events-build")
 	built := f.announced[at.buildAnnounced]
-	if want := fmt.Sprintf("events.bus holds no %s of a build whose emits lists %s and %s: Dispatch first announced one, %s, as announcement %d at %s",
-		startup.Subject, stepRecorded, planRecorded, built.commit, built.seq, built.at.UTC().Format(time.RFC3339)); err == nil || !strings.Contains(out, want) {
-		f.t.Fatalf("copy with no stored announcement of a build that publishes the step and plan events = %v, want the refusal %q:\n%s", err, want, out)
-	}
-	if n := f.anyStored(); n != 0 {
-		f.t.Fatalf("the refused copies stored %d rows", n)
-	}
+	leaves("before-announcement", fmt.Sprintf("events.bus holds no %s of a build whose emits lists %s and %s: Dispatch first announced one, %s, as announcement %d at %s",
+		startup.Subject, stepRecorded, planRecorded, built.commit, built.seq, built.at.UTC().Format(time.RFC3339)))
 	f.announce(at.buildAnnounced)
 	f.announce(at.rollbackAnnounced)
 	f.announce(at.rolledForwardAnnounced)
+	out, err := f.run("after-announcement")
+	if err != nil || strings.Contains(out, "history left") {
+		t.Fatalf("the run after the announcement of a build that publishes both events = %v, want it to copy every table:\n%s", err, out)
+	}
+	f.storesEveryRowBeforeItsCut("after a second run, once an announcement holds both events")
+	f.admin(f.first, "TRUNCATE TABLE "+historyTarget+" SYNC")
 }
 
 // refusesOnClockSkew: the newest stored message was published weeks before Dispatch's clock, so
@@ -1234,13 +1277,15 @@ func (f *historyFixture) creditsEachPullRequest() {
 			"which holds slice 2's rule for the issue a pull request belongs to, through EVENTSTORE_SCHEMA_FILES", creditView)
 		return
 	}
+	// The view reads the links its refresh appends every two minutes; this refresh reads them now.
+	f.admin(f.first, "SYSTEM REFRESH VIEW events.pull_request_links_mv")
+	f.admin(f.first, "SYSTEM WAIT VIEW events.pull_request_links_mv")
 	credits := f.storedOne("SELECT repo, number, issue_key, decided_by FROM " + creditView + " ORDER BY repo, number")
 	if want := "acme/gadgets\t3\tHIST-2\tpull_request_heads\n" +
 		"acme/gears\t9\tHIST-10\tpull_request_heads\n" +
 		"acme/parts\t7\tHIST-13\tpull_request_heads\n" +
 		"acme/tools\t5\tHIST-4\tpull_request_heads\n" +
 		"acme/widgets\t1\tHIST-1\tpull_request_heads\n" +
-		"acme/widgets\t2\t\tpull_request_heads\n" +
 		"acme/widgets\t4\tHIST-7\tevent"; credits != want {
 		f.t.Errorf("%s answers\n%s\nwant\n%s", creditView, credits, want)
 	}
@@ -1311,7 +1356,17 @@ func (f *historyFixture) holdsTheHistoryProfile() {
 func (f *historyFixture) copiesARollbackWindowAlone() {
 	t := f.t
 	f.admin(f.first, "TRUNCATE TABLE "+historyTarget+" SYNC")
-	out, err := f.runWindows("windows")
+	// The dry run prints each kind's window count, the seed's one rollback, and copies nothing.
+	f.dryRun = true
+	out, err := f.runWindows("windows-dry-run")
+	f.dryRun = false
+	if err != nil || !strings.Contains(out, eventsKind+"\t1\n") {
+		t.Fatalf("the windows dry run = %v, want it to print %q:\n%s", err, eventsKind+"\t1", out)
+	}
+	if n := f.anyStored(); n != 0 {
+		t.Fatalf("the windows dry run stored %d rows, want none", n)
+	}
+	out, err = f.runWindows("windows")
 	if err != nil {
 		t.Fatalf("copy of the rollback windows alone: %v\n%s", err, out)
 	}

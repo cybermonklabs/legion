@@ -26,8 +26,10 @@ func main() {
 		command = runHistory
 	case len(os.Args) == 3 && os.Args[1] == "history" && os.Args[2] == "windows":
 		command = runHistoryWindows
+	case len(os.Args) == 4 && os.Args[1] == "history" && os.Args[2] == "windows" && os.Args[3] == "--dry-run":
+		command = runHistoryWindowsDryRun
 	case len(os.Args) > 1:
-		fmt.Fprintln(os.Stderr, "usage: event-store [history [windows]]")
+		fmt.Fprintln(os.Stderr, "usage: event-store [history [windows [--dry-run]]]")
 		os.Exit(2)
 	}
 	if err := command(ctx); err != nil {

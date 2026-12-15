@@ -55,14 +55,20 @@ const (
 	wholeReadPrevious = "whole_read_previous"
 )
 
-// A cutSource is a set of subjects of events.bus the copy refuses to start without: while none of
-// its messages is stored, the copy waits for one. lacking names, in the refusal, what it waits for.
+// A cutSource is a set of subjects of events.bus the copy waits for: while none of its messages is
+// stored, the copy refuses to start, or, for a source that gates the step, run and plan tables
+// alone, copies every other table and leaves those for a later run. lacking names, in the refusal
+// or the log, what it waits for.
 type cutSource struct {
 	name     string
 	subjects string
 	// cuts marks a source whose oldest stored message's publish time, plus cutMargin, is the cut a
 	// page binds by name; every other source only gates the copy's start.
-	cuts    bool
+	cuts bool
+	// nodes marks a source only the step, run and plan tables wait for: Dispatch publishes it
+	// only from the release whose builds publish step.recorded and plan.recorded (F0,
+	// cybermonklabs/legion#9599), which no other table waits for.
+	nodes   bool
 	lacking string
 }
 
@@ -99,10 +105,10 @@ var serverStartedLane = natsMatch(startup.Subject)
 // cutSources are the subjects the copy waits for, in the order the refusal and the log name them.
 // One of them cuts a page's rows by its oldest stored message. The three capture families only
 // gate the start, as the writer's stream carries each; so does the state lane, which
-// legion_observations is cut from per project (observationCuts); so do step.recorded and
-// plan.recorded, which the timeline reads a copied node once by and which the step, run and plan
-// tables' cut needs a build to publish; and so does server.started, whose announcements give that
-// cut and the windows a rollback opens in it (historyBuilds).
+// legion_observations is cut from per project (observationCuts). step.recorded and plan.recorded,
+// which the timeline reads a copied node once by, and server.started, whose announcements give the
+// step, run and plan tables' cut and the windows a rollback opens in it (historyBuilds), gate those
+// tables alone: while one of them holds no message, the copy leaves those tables for a later run.
 var cutSources = []cutSource{
 	{name: "legion_family", subjects: natsMatch(legionFamily), lacking: "message of " + legionFamily},
 	{name: "dispatch_family", subjects: natsMatch(dispatchFamily), lacking: "message of " + dispatchFamily},
@@ -111,19 +117,20 @@ var cutSources = []cutSource{
 		lacking: "state message (" + contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix + "), which cuts legion_observations"},
 	{name: dispatchLanesCut, subjects: dispatchLanes, cuts: true,
 		lacking: "message on Dispatch's issue, document or project lanes, which cut the event log, the handoffs and the versions"},
-	{name: "step_recorded", subjects: natsMatch(bus.DispatchTopicPrefix+"issue.>") + " AND endsWith(subject, '." + stepRecorded + "')",
+	{name: "step_recorded", nodes: true, subjects: natsMatch(bus.DispatchTopicPrefix+"issue.>") + " AND endsWith(subject, '." + stepRecorded + "')",
 		lacking: stepRecorded + ", Dispatch's event of a step's write, which a reader takes a copied step once by"},
-	{name: "plan_recorded", subjects: natsMatch(bus.DispatchTopicPrefix+"issue.>") + " AND endsWith(subject, '." + planRecorded + "')",
+	{name: "plan_recorded", nodes: true, subjects: natsMatch(bus.DispatchTopicPrefix+"issue.>") + " AND endsWith(subject, '." + planRecorded + "')",
 		lacking: planRecorded + ", Dispatch's event of a plan's write, which a reader takes a copied plan once by"},
-	{name: "server_started", subjects: serverStartedLane,
+	{name: "server_started", nodes: true, subjects: serverStartedLane,
 		lacking: startup.Subject + ", Dispatch's announcement of the build its fleet serves, which cuts the step, run and plan tables"},
 }
 
 // cuts reads, for each of cutSources, the publish time of the oldest message events.bus holds on
 // its subjects, in one scan of the stream's subjects and publish times. It answers the cut of each
 // source that cuts, that time plus cutMargin rounded up to the microsecond Postgres keeps, by name,
-// and refuses while any source holds no message, naming each such.
-func (h *history) cuts(ctx context.Context) (map[string]any, error) {
+// and what the step, run and plan tables wait for, each source of theirs that holds no message. It
+// refuses while any other source holds no message, naming each such.
+func (h *history) cuts(ctx context.Context) (map[string]any, []string, error) {
 	var columns []string
 	for _, source := range cutSources {
 		columns = append(columns, fmt.Sprintf("toString(toUnixTimestamp64Nano(minIf(published_at, %s))) AS `%s`, toString(countIf(%s)) AS `%s_count`",
@@ -131,18 +138,22 @@ func (h *history) cuts(ctx context.Context) (map[string]any, error) {
 	}
 	rows, err := queryRows[map[string]string](ctx, h.door, "SELECT "+strings.Join(columns, ", ")+" FROM events.bus FORMAT JSONEachRow")
 	if err != nil || len(rows) != 1 {
-		return nil, fmt.Errorf("read the oldest stored message of each cut's subjects: %d rows, %w", len(rows), err)
+		return nil, nil, fmt.Errorf("read the oldest stored message of each cut's subjects: %d rows, %w", len(rows), err)
 	}
 	bound := map[string]any{}
-	var lacking []string
+	var lacking, waiting []string
 	for _, source := range cutSources {
 		if rows[0][source.name+"_count"] == "0" {
-			lacking = append(lacking, source.lacking)
+			if source.nodes {
+				waiting = append(waiting, source.lacking)
+			} else {
+				lacking = append(lacking, source.lacking)
+			}
 			continue
 		}
 		oldest, err := nanoseconds(rows[0][source.name])
 		if err != nil {
-			return nil, fmt.Errorf("read the oldest stored message of %s: %w", source.name, err)
+			return nil, nil, fmt.Errorf("read the oldest stored message of %s: %w", source.name, err)
 		}
 		if !source.cuts {
 			slog.Info("history start gate", "of", source.name, "oldest_published", oldest.Format(time.RFC3339Nano))
@@ -153,9 +164,9 @@ func (h *history) cuts(ctx context.Context) (map[string]any, error) {
 		slog.Info("history cut", "of", source.name, "oldest_published", oldest.Format(time.RFC3339Nano), "cut", cut.Format(time.RFC3339Nano))
 	}
 	if len(lacking) > 0 {
-		return nil, fmt.Errorf("events.bus holds no %s: each is the oldest such message the writer stored, so the copy starts once the writer has stored one of each", strings.Join(lacking, "; no "))
+		return nil, nil, fmt.Errorf("events.bus holds no %s: each is the oldest such message the writer stored, so the copy starts once the writer has stored one of each", strings.Join(lacking, "; no "))
 	}
-	return bound, nil
+	return bound, waiting, nil
 }
 
 // checkSkew reads the publish time of the newest message events.bus holds and, right after it,

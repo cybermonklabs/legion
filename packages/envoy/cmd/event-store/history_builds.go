@@ -72,33 +72,38 @@ func (a buildAnnouncement) eventID() (string, error) {
 	return item.EventID, nil
 }
 
+// eventsKind names the events whose builds cut the step, run and plan tables, as the windows run
+// and its dry run print each kind's window count.
+const eventsKind = stepRecorded + "," + planRecorded
+
 // historyBuilds answers the step, run and plan tables' cut and the windows a rollback opens in it.
-// started is the copy's start, which closes a window no later announcement closes.
-func (h *history) historyBuilds(ctx context.Context, db *dispatchDB, started time.Time) (buildWindows, error) {
+// started is the copy's start, which closes a window no later announcement closes. While those
+// tables have no cut yet, it answers why instead, and the copy leaves them for a later run.
+func (h *history) historyBuilds(ctx context.Context, db *dispatchDB, started time.Time) (buildWindows, string, error) {
 	made, err := dispatchRead(ctx, db, func(rows pgx.Rows) ([]buildAnnouncement, error) {
 		return pgx.CollectRows(rows, pgx.RowToStructByPos[buildAnnouncement])
 	}, `SELECT seq, commit, date_trunc('second', announced_at),
 		coalesce(to_jsonb(emits) @> jsonb_build_array($1::text, $2::text), false)
 		FROM server_build_announcements ORDER BY seq`, stepRecorded, planRecorded)
 	if err != nil {
-		return buildWindows{}, fmt.Errorf("read the builds Dispatch announced and the events each publishes: %w", err)
+		return buildWindows{}, "", fmt.Errorf("read the builds Dispatch announced and the events each publishes: %w", err)
 	}
 	stored, err := h.storedAnnouncements(ctx)
 	if err != nil {
-		return buildWindows{}, err
+		return buildWindows{}, "", err
 	}
 	isStored := make([]bool, len(made))
 	for i, a := range made {
 		id, err := a.eventID()
 		if err != nil {
-			return buildWindows{}, err
+			return buildWindows{}, "", err
 		}
 		isStored[i] = stored[id]
 	}
 	first := slices.IndexFunc(made, func(a buildAnnouncement) bool { return a.Emits })
 	if first < 0 {
-		return buildWindows{}, fmt.Errorf("Dispatch has announced no build whose emits lists %s and %s (server_build_announcements), so the step, run and plan tables have no cut: until every live server process serves such a build, an old process still writes them with no event",
-			stepRecorded, planRecorded)
+		return buildWindows{}, fmt.Sprintf("Dispatch has announced no build whose emits lists %s and %s (server_build_announcements), so the step, run and plan tables have no cut: until every live server process serves such a build, an old process still writes them with no event",
+			stepRecorded, planRecorded), nil
 	}
 	cutAt := -1
 	for i := first; i < len(made) && cutAt < 0; i++ {
@@ -107,38 +112,42 @@ func (h *history) historyBuilds(ctx context.Context, db *dispatchDB, started tim
 		}
 	}
 	if cutAt < 0 {
-		return buildWindows{}, fmt.Errorf("events.bus holds no %s of a build whose emits lists %s and %s: Dispatch first announced one, %s, as announcement %d at %s, and the copy starts once the writer has stored such an announcement, since every write after it then reaches the store as an event",
-			startup.Subject, stepRecorded, planRecorded, made[first].Commit, made[first].Seq, made[first].StartedAt.UTC().Format(time.RFC3339))
+		return buildWindows{}, fmt.Sprintf("events.bus holds no %s of a build whose emits lists %s and %s: Dispatch first announced one, %s, as announcement %d at %s, and those tables are cut once the writer has stored such an announcement, since every write after it then reaches the store as an event",
+			startup.Subject, stepRecorded, planRecorded, made[first].Commit, made[first].Seq, made[first].StartedAt.UTC().Format(time.RFC3339)), nil
 	}
 	var windows buildWindows
 	windows.cut = microsecondAfter(made[cutAt].StartedAt.Add(cutMargin))
 	slog.Info("history build cut", "commit", made[cutAt].Commit, "announcement", made[cutAt].Seq,
 		"started_at", made[cutAt].StartedAt.UTC().Format(time.RFC3339Nano), "cut", windows.cut.Format(time.RFC3339Nano))
-	var open *time.Time
+	// Each announcement of a build that publishes neither event opens a window of its own, so the
+	// count is the announcements a reader counts by hand over the table; two rollbacks in a row
+	// give two windows that overlap and close together, which a row inside both reads as one.
+	var open []time.Time
 	for i := cutAt + 1; i < len(made); i++ {
 		a := made[i]
 		slog.Info("history build announcement", "commit", a.Commit, "announcement", a.Seq,
 			"started_at", a.StartedAt.UTC().Format(time.RFC3339Nano), "emits_the_events", a.Emits)
-		switch {
-		case !a.Emits && open == nil:
+		if !a.Emits {
 			opened := made[i-1].StartedAt.Add(-cutMargin)
 			if opened.Before(windows.cut) {
 				opened = windows.cut
 			}
-			open = &opened
-		case a.Emits && open != nil:
-			windows.opens, windows.closes = append(windows.opens, *open), append(windows.closes, microsecondAfter(a.StartedAt.Add(cutMargin)))
-			open = nil
+			open = append(open, opened)
+			continue
 		}
+		for _, opened := range open {
+			windows.opens, windows.closes = append(windows.opens, opened), append(windows.closes, microsecondAfter(a.StartedAt.Add(cutMargin)))
+		}
+		open = nil
 	}
-	if open != nil {
-		windows.opens, windows.closes = append(windows.opens, *open), append(windows.closes, started)
+	for _, opened := range open {
+		windows.opens, windows.closes = append(windows.opens, opened), append(windows.closes, started)
 	}
 	for i, from := range windows.opens {
-		slog.Info("history rollback window", "from", from.Format(time.RFC3339Nano), "to", windows.closes[i].Format(time.RFC3339Nano))
+		slog.Info("history rollback window", "kind", eventsKind, "from", from.Format(time.RFC3339Nano), "to", windows.closes[i].Format(time.RFC3339Nano))
 	}
-	slog.Info("history rollback windows", "count", len(windows.opens))
-	return windows, nil
+	slog.Info("history rollback windows", "kind", eventsKind, "count", len(windows.opens))
+	return windows, "", nil
 }
 
 // storedAnnouncements are the event ids of the server.started messages events.bus holds.

@@ -234,19 +234,32 @@ publishes none.
 So their cut is the `started_at` of the first stored announcement of a build whose `emits` lists
 both, plus the margin; a stored `server.started` names its row by its event id,
 `dispatch-server-started-<commit>-<seq>`.
-The copy refuses to start while Dispatch has announced no such build, and while the stream holds
-no announcement of one, naming the first one Dispatch made: every write after a stored
-announcement reaches the store as an event, and one after an announcement the stream no longer
-held might not.
+While the step, run and plan tables have no cut, the copy copies every other table and leaves
+those two for a later run, naming them and why in its log (`history left the step, run and plan
+tables for a later run`), and exits 0: while the stream holds no `step.recorded`, `plan.recorded`
+or `server.started`, while Dispatch has announced no build whose `emits` lists both events, and
+while the stream holds no announcement of one, naming the first one Dispatch made.
+Every write after a stored announcement reaches the store as an event, and one after an
+announcement the stream no longer held might not.
+A later run, once such an announcement is stored, copies them; every other table goes on after
+the highest key it stored, so that run stores none of their rows twice.
+
+One gap remains, which the plan accepts: a roll to a build without the events that is stopped and
+rolled back before every process serves it is never announced (`internal/dispatch/startup`'s
+`started.go`: a rolling update that has replaced some pods but not all is not yet serving the new
+build), so the steps, runs and plans its processes wrote are neither copied nor on the bus.
+The deploy runbook's rule, that a release reaches every pod or is rolled back whole, keeps it rare.
 
 A rollback below that release opens a window in the cut, since an old process writes those
 tables with no event for its whole length.
 During a roll back an old process writes from the moment it starts, and its build is announced
 only once every process serves it, so the only time that bounds its start is the announcement
 before, when every live process still served a build that publishes the events.
-So a window opens at the announcement before the first one of a build that publishes none, less
-the margin and never before the cut, and the next announcement of a build that publishes both
-closes it, plus the margin; the copy's start closes a window still open.
+So each announcement of a build that publishes neither event opens a window at the announcement
+before it, less the margin and never before the cut, and the next announcement of a build that
+publishes both closes it, plus the margin; the copy's start closes a window still open.
+Two such announcements in a row give two windows that close together, so the count of windows is
+the count of those announcements after the cut.
 The copy reads every announcement Dispatch ever made from `server_build_announcements`, whatever
 the stream still holds.
 A row written before the cut or inside a window is the copy's, by the same keys as any other row,
@@ -258,6 +271,9 @@ the step, run and plan tables whole rather than resuming: a deployment runs it d
 one-time copy, since a rollback can happen any day.
 It reads each window's rows by the same keys as the one-time copy, so a row stored twice is one
 row in the store, and a run that finds no window logs `windows=0` and exits 0.
+`event-store history windows --dry-run` prints each kind's window count on standard output, one
+line of the kind and its count with a tab between (`step.recorded,plan.recorded	1`), and copies
+nothing.
 It needs what the one-time copy needs, for as long as it runs: the same three settings
 (`DISPATCH_DATABASE_URL`, `HISTORY_URL`, `HISTORY_TOKEN_FILE`), the read-only Dispatch login, the
 history login's projected token, and the front door's `/history/` route left open after the
@@ -362,8 +378,9 @@ document version's `summary`, `renamed_by_delete`, `accepted_from` and render st
 (`head_version`, `doc_update_row`, `document_token`, `renderer_version`).
 The observations, the handoffs and the tuples never change.
 
-It refuses to start while any captured family, any state message, any message on Dispatch's
-lanes, `step.recorded` or `plan.recorded` has no stored message; while the newest stored message's
+It refuses to start while any captured family, any state message, or any message on Dispatch's
+lanes has no stored message (the step, run and plan tables wait without a refusal, above); while
+the newest stored message's
 publish time and Dispatch's clock are more than half the margin apart (the clocks disagree, or the
 writer has stored nothing lately); and while its Dispatch login cannot read a table it copies from,
 which it finds by running each table's read with no rows before it copies anything, naming the

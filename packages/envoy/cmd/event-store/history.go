@@ -150,7 +150,13 @@ type history struct {
 	maxBytes int
 	// windowsOnly copies the step, run and plan rows of the rollback windows alone.
 	windowsOnly bool
+	// dryRun, with windowsOnly, prints each kind's window count and copies nothing.
+	dryRun bool
 }
+
+// nodeTable is whether table is one of the step, run and plan tables, which Dispatch's
+// announcements of its builds cut (historyBuilds) rather than a stored message.
+func nodeTable(table historyTable) bool { return slices.Contains(table.args, serverStartedCut) }
 
 // windowTables are the tables a windows-only run copies: the step, run and plan tables, each read
 // whole rather than resumed, since a window's rows lie below the keys the one-time copy stored and
@@ -158,13 +164,28 @@ type history struct {
 func windowTables(tables []historyTable) []historyTable {
 	var windows []historyTable
 	for _, table := range tables {
-		if !slices.Contains(table.args, serverStartedCut) {
+		if !nodeTable(table) {
 			continue
 		}
 		table.resume = false
 		windows = append(windows, table)
 	}
 	return windows
+}
+
+// leaveNodeTables are tables without the step, run and plan tables, which a run leaves while they
+// have no cut, and the names of those it left.
+func leaveNodeTables(tables []historyTable) ([]historyTable, []string) {
+	var kept []historyTable
+	var left []string
+	for _, table := range tables {
+		if nodeTable(table) {
+			left = append(left, table.name)
+			continue
+		}
+		kept = append(kept, table)
+	}
+	return kept, left
 }
 
 func newHistory(doorURL, tokenFile string) *history {
@@ -176,33 +197,44 @@ func newHistory(doorURL, tokenFile string) *history {
 }
 
 // runHistory is `event-store history`, the copy of everything written before each table's cut.
-func runHistory(ctx context.Context) error { return runHistoryWith(ctx, false) }
+func runHistory(ctx context.Context) error { return runHistoryWith(ctx, false, false) }
 
 // runHistoryWindows is `event-store history windows`, which copies the rows of the rollback
 // windows alone (windowsOnly). A deployment runs it daily beside the one-time copy: a rollback
 // below the release that publishes step.recorded and plan.recorded writes the step, run and plan
 // tables with no event for its whole length, and a run that finds no window has nothing to copy.
-func runHistoryWindows(ctx context.Context) error { return runHistoryWith(ctx, true) }
+func runHistoryWindows(ctx context.Context) error { return runHistoryWith(ctx, true, false) }
 
-func runHistoryWith(ctx context.Context, windowsOnly bool) error {
+// runHistoryWindowsDryRun is `event-store history windows --dry-run`, which prints each kind's
+// window count on standard output and copies nothing.
+func runHistoryWindowsDryRun(ctx context.Context) error { return runHistoryWith(ctx, true, true) }
+
+func runHistoryWith(ctx context.Context, windowsOnly, dryRun bool) error {
 	databaseURL, doorURL, tokenFile := os.Getenv("DISPATCH_DATABASE_URL"), os.Getenv("HISTORY_URL"), os.Getenv("HISTORY_TOKEN_FILE")
 	if databaseURL == "" || doorURL == "" || tokenFile == "" {
 		return errors.New("DISPATCH_DATABASE_URL, HISTORY_URL and HISTORY_TOKEN_FILE are required")
 	}
 	h := newHistory(doorURL, tokenFile)
-	h.windowsOnly = windowsOnly
+	h.windowsOnly, h.dryRun = windowsOnly, dryRun
 	return h.run(ctx, databaseURL)
 }
 
 // run reads the cuts, refusing to start while a source of one holds no message, while the stream's
 // clock and Dispatch's disagree by more than half the margin, or while its Dispatch login cannot
-// read a table it copies from; then it copies each table through one Postgres connection. In
-// windowsOnly it copies the step, run and plan rows of the rollback windows alone, and copies
-// nothing where there is no window.
+// read a table it copies from; then it copies each table through one Postgres connection. While
+// the step, run and plan tables have no cut (no stored step.recorded, plan.recorded or
+// announcement of a build that publishes both), it copies every other table, leaves those three
+// kinds for a later run, names the tables it left and why, and exits 0. In windowsOnly it copies
+// the step, run and plan rows of the rollback windows alone, and copies nothing where there is no
+// window; with dryRun it prints each kind's window count and copies nothing.
 func (h *history) run(ctx context.Context, databaseURL string) error {
-	bound, err := h.cuts(ctx)
+	bound, waiting, err := h.cuts(ctx)
 	if err != nil {
 		return err
+	}
+	var leftWhy string
+	if len(waiting) > 0 {
+		leftWhy = "events.bus holds no " + strings.Join(waiting, "; no ")
 	}
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
@@ -232,25 +264,41 @@ func (h *history) run(ctx context.Context, databaseURL string) error {
 		}
 		maps.Copy(bound, marks)
 	}
-	builds, err := h.historyBuilds(ctx, db, bound[copyStartCut].(time.Time))
-	if err != nil {
-		return refuseDenied(config.User, err)
+	var builds buildWindows
+	if leftWhy == "" {
+		if builds, leftWhy, err = h.historyBuilds(ctx, db, bound[copyStartCut].(time.Time)); err != nil {
+			return refuseDenied(config.User, err)
+		}
 	}
 	if h.windowsOnly {
-		slog.Info("history rollback windows alone", "windows", len(builds.opens))
+		if leftWhy != "" {
+			slog.Info("history rollback windows alone: the step, run and plan tables have no cut yet", "why", leftWhy)
+		}
+		slog.Info("history rollback windows alone", "kind", eventsKind, "windows", len(builds.opens))
+		if h.dryRun {
+			fmt.Printf("%s\t%d\n", eventsKind, len(builds.opens))
+			return nil
+		}
 		if len(builds.opens) == 0 {
 			return nil
 		}
 		// Every row before the build cut is the one-time copy's; a window's rows are this run's.
 		builds.cut = time.Time{}
 	}
-	maps.Copy(bound, builds.bind())
 	tables, err := historyTables(ctx, db)
 	if err != nil {
 		return refuseDenied(config.User, err)
 	}
-	if h.windowsOnly {
+	switch {
+	case h.windowsOnly:
 		tables = windowTables(tables)
+		maps.Copy(bound, builds.bind())
+	case leftWhy != "":
+		var left []string
+		tables, left = leaveNodeTables(tables)
+		slog.Info("history left the step, run and plan tables for a later run", "tables", strings.Join(left, ","), "why", leftWhy)
+	default:
+		maps.Copy(bound, builds.bind())
 	}
 	if err := h.checkGrants(ctx, db, config.User, tables, bound); err != nil {
 		return err
