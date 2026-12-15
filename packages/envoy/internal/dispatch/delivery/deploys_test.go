@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -454,4 +456,160 @@ func deployAttemptText(attempt *int) string {
 		return "unknown"
 	}
 	return strconv.Itoa(*attempt)
+}
+
+// TestADeployOfTwoProductionJobsKeepsTheFirstToPass: where the settings name two production jobs
+// and one run holds both, the run's deploy is the first of them to pass (Production.Job), and the
+// second one's later pass names no new deploy. Run 100's first job passes, then a newer build, run
+// 200, passes its first job and is the current deploy; run 100's second job then passes. Run 200
+// stays the current deploy, and run 100's deploy keeps its first job's completion and owes no
+// deploy.recorded event: the older build is not deployed again.
+func TestADeployOfTwoProductionJobsKeepsTheFirstToPass(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	us, eu := "widgets-release / us", "widgets-release / eu"
+	settings, err := PutSettings(ctx, pool, DeliverySettings{
+		DeployRepo:           "acme/widgets",
+		DeployWorkflowPath:   ".github/workflows/deploy.yml",
+		ProductionJobNames:   []string{us, eu},
+		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
+		PopulationAuthors:    []string{"octocat"},
+		ExcludedRepos:        []string{},
+	}, model.Actor{Kind: "system", ID: "delivery-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	at := func(minutes int) time.Time { return created.Add(time.Duration(minutes) * time.Minute) }
+	storeRun := func(id int64, start time.Time) {
+		t.Helper()
+		var item workflowRunItem
+		if err := json.Unmarshal(fmt.Appendf(nil, `{"id":%d,"run_attempt":1,"head_sha":"%040d","head_branch":"main","event":"push",
+			"html_url":"https://github.com/acme/widgets/actions/runs/%d","status":"in_progress","conclusion":null,
+			"created_at":%q,"run_started_at":%q,"updated_at":%q}`, id, id, id, start.Format(time.RFC3339), start.Format(time.RFC3339), start.Format(time.RFC3339)), &item); err != nil {
+			t.Fatal(err)
+		}
+		if err := UpsertRun(ctx, pool, StoredRun("acme/widgets", DeliveryRunKindDeploy, fetchedRunFromItem(item))); err != nil {
+			t.Fatalf("store run %d: %v", id, err)
+		}
+	}
+	type listed struct {
+		name    string
+		started time.Time
+		done    *time.Time
+	}
+	storeListing := func(id int64, jobs ...listed) {
+		t.Helper()
+		var items []string
+		for _, job := range jobs {
+			status, conclusion, completed := "in_progress", "null", "null"
+			if job.done != nil {
+				status, conclusion, completed = "completed", `"success"`, fmt.Sprintf("%q", job.done.Format(time.RFC3339))
+			}
+			items = append(items, fmt.Sprintf(`{"name":%q,"run_attempt":1,"head_sha":"%040d","status":%q,"conclusion":%s,"started_at":%q,"completed_at":%s,"steps":[]}`,
+				job.name, id, status, conclusion, job.started.Format(time.RFC3339), completed))
+		}
+		fetched, _, err := DecodeJobsPage(fmt.Appendf(nil, `{"total_count":%d,"jobs":[%s]}`, len(jobs), strings.Join(items, ",")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := RunJobs("acme/widgets", id, fetched, settings.Production())
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, rows, JobsComplete(rows)); err != nil {
+			t.Fatalf("store the jobs of run %d: %v", id, err)
+		}
+	}
+	record := func(want int) {
+		t.Helper()
+		if got, err := RecordProductionDeploys(ctx, pool, settings); err != nil || got != want {
+			t.Fatalf("record production deploys = %d, %v, want %d", got, err, want)
+		}
+	}
+
+	usDone100, usDone200, euDone100 := at(5), at(7), at(9)
+	storeRun(100, created)
+	storeListing(100, listed{us, at(1), &usDone100}, listed{eu, at(1), nil})
+	record(1)
+	storeRun(200, at(2))
+	storeListing(200, listed{us, at(3), &usDone200}, listed{eu, at(3), nil})
+	record(1)
+	storeListing(100, listed{us, at(1), &usDone100}, listed{eu, at(1), &euDone100})
+	if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
+		t.Fatal(err)
+	}
+
+	var completed, deployed time.Time
+	var owes bool
+	if err := pool.QueryRow(ctx, `select run_completed_at, deployed_at, fanned_out_at is null from deploys
+		where source = 'delivery_run' and run_id = 100`).Scan(&completed, &deployed, &owes); err != nil {
+		t.Fatal(err)
+	}
+	if !completed.Equal(usDone100) || !deployed.Equal(usDone100) || owes {
+		t.Errorf("run 100's deploy = completion %s, deployed %s, owing deploy.recorded %v; want completion and deployed_at %s (its first production job to pass), owing none",
+			completed, deployed, owes, usDone100)
+	}
+	current, err := currentDeploy(ctx, pool, "acme/widgets", "delivery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.RunID == nil || *current.RunID != 200 {
+		t.Errorf("the current deploy is run %v at %s, want run 200: run 100's second production job does not deploy the older build again",
+			current.RunID, current.DeployedAt)
+	}
+}
+
+// TestAListingReadUnderAnOlderRuleDoesNotDeployWhatTheCurrentRuleRefuses: the job intake keeps
+// the production rule of the moment it scheduled a read, so a read scheduled before the settings
+// named the apply step writes the production job as passed with no apply step. The run's end is
+// then read under the current rule, which finds the apply step skipped: the job applied nothing,
+// and the deploy pass that follows records no deploy.
+func TestAListingReadUnderAnOlderRuleDoesNotDeployWhatTheCurrentRuleRefuses(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	step := "Run ./.github/actions/apply"
+	settings, err := PutSettings(ctx, pool, DeliverySettings{
+		DeployRepo:              "acme/widgets",
+		DeployWorkflowPath:      ".github/workflows/deploy.yml",
+		ProductionJobNames:      []string{"widgets-release / widgets-release"},
+		ProductionApplyStepName: &step,
+		PRChecksWorkflowPath:    ".github/workflows/pr-checks.yml",
+		PopulationAuthors:       []string{"octocat"},
+		ExcludedRepos:           []string{},
+	}, model.Actor{Kind: "system", ID: "delivery-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := settings.Production()
+	older.ApplyStep = nil
+	var item workflowRunItem
+	if err := json.Unmarshal([]byte(`{"id":100,"run_attempt":1,"head_sha":"0000000000000000000000000000000000000100","head_branch":"main",
+		"event":"push","html_url":"https://github.com/acme/widgets/actions/runs/100","status":"completed","conclusion":"success",
+		"created_at":"2026-12-15T12:00:00Z","run_started_at":"2026-12-15T12:00:00Z","updated_at":"2026-12-15T12:30:00Z"}`), &item); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpsertRun(ctx, pool, StoredRun("acme/widgets", DeliveryRunKindDeploy, fetchedRunFromItem(item))); err != nil {
+		t.Fatal(err)
+	}
+	fetched, _, err := DecodeJobsPage([]byte(`{"total_count":1,"jobs":[{"name":"widgets-release / widgets-release","run_attempt":1,
+		"head_sha":"0000000000000000000000000000000000000100","status":"completed","conclusion":"success",
+		"started_at":"2026-12-15T12:05:00Z","completed_at":"2026-12-15T12:10:00Z",
+		"steps":[{"name":"Run ./.github/actions/apply","status":"completed","conclusion":"skipped","number":2}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []Production{older, settings.Production()} {
+		rows := RunJobs("acme/widgets", 100, fetched, rule)
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, rows, JobsComplete(rows)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
+		t.Fatal(err)
+	}
+	var deploys int
+	if err := pool.QueryRow(ctx, `select count(*) from deploys where source = 'delivery_run' and run_id = 100`).Scan(&deploys); err != nil {
+		t.Fatal(err)
+	}
+	if deploys != 0 {
+		t.Errorf("run 100 has %d deploys, want none: under the current rule its production job's apply step was skipped", deploys)
+	}
 }
