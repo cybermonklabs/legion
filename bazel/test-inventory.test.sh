@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Harness for bazel/test-inventory.sh over a scratch checkout and a stand-in Bazel. The checkout
-# holds one shell harness, one Go file and what the lock checks read: a root package.json with one
-# workspace whose manifest installs a file: tarball, bun.lock, a patch, and the two bazel-diff
-# answers of bazel/testdata/f1 for the lock files (each over a file the checkout tracks), beside a
-# copy of bazel/bazel_patterns.py. The stand-in Bazel answers the test-file queries
-# (--output=label) from the case's held labels, but the query of the Go test files from the srcs of
-# every go_test of the case's rules, an inner tagged manual too, as Bazel's query does; the query
-# of the wrappers' inner tests (--output=streamed_jsonproto) from the case's rules, each a line as
-# Bazel prints it, cut to the attributes the script asks for; and the lock checks' and the
-# listings' queries (--query_file) from the case's Bun test targets, the targets its `missing`
-# file says miss a label and the tests its `walkers` file says compile a file and hold no
-# all_files; it keeps each of those queries in the case's `queries`, and each test-file query in
-# its `label-queries`. The pins, the ignored directories and the tree aggregates are
-# .github/scripts/graph-inputs.test.sh's.
+# holds one shell harness and what the lock checks read: a root package.json with one workspace
+# whose manifest installs a file: tarball, bun.lock, a patch, and the two bazel-diff answers of
+# bazel/testdata/f1 for the lock files (each over a file the checkout tracks), beside a copy of
+# bazel/bazel_patterns.py. The stand-in Bazel answers the test-file queries (--output=label) from
+# the case's held labels, but the query of the Go test files from the srcs of every go_test of the
+# case's rules, an inner tagged manual too, as Bazel's query does; the query of the wrappers' inner
+# tests (--output=streamed_jsonproto) from the case's rules, each a line as Bazel prints it, cut to
+# the attributes the script asks for; `bazel run //tools/bazelci/cmd/own-listings` from the case's
+# `own-listings` file (that tool's own tests are its go_test's), else one Go file read and no
+# listing; and the lock checks' and the listings' queries (--query_file) from the case's Bun test
+# targets, the targets its `missing` file says miss a label and the tests its `walkers` file says
+# compile a file and hold no all_files; it keeps each of those queries in the case's `queries`,
+# and each test-file query in its `label-queries`. The pins, the ignored directories and the tree
+# aggregates are .github/scripts/graph-inputs.test.sh's.
 #
 # The rules are a wrapper, //pkg:x_test, and its inner test, //pkg:x_test_inner, each with every
 # attribute the script compares set, the wrapper's holding the inner's. Cases:
@@ -45,12 +46,12 @@
 #   answer lost a test    a bazel-diff answer for a lock file that no longer names a test its
 #                         expect line lists fails, naming the fixture and the test, and one whose
 #                         changed file git tracks no more fails too;
-#   own directory         a Go file that lists its test's directory (os.ReadDir(".")) or globs a
-#                         pattern that can name the BUILD file ("*"), compiled into a test that
-#                         holds no all_files, fails, naming the file, the line and the test; a
-#                         glob of "*.go" and a comment are no listing; the same listings pass
-#                         where each test holds all_files, and the pass counts them;
-#   no Go file read       a checkout whose Go files the check cannot read fails as UNKNOWN.
+#   own directory         listings the tool names, in files a test that holds no all_files
+#                         compiles, fail, naming the file, the line and the test, from one query
+#                         for each file; the same listings pass where the query names no test,
+#                         and the pass counts them;
+#   no Go file read       a tool that read no Go file fails the check as UNKNOWN, and one that
+#                         fails, naming its failure.
 #
 # Run from anywhere: bash bazel/test-inventory.test.sh
 set -euo pipefail
@@ -69,7 +70,6 @@ make_tree() {
   mkdir -p "$tree/bazel/testdata/f1" "$tree/pkg" "$tree/web" "$tree/vendor" "$tree/patches"
   cp "$script_dir/test-inventory.sh" "$script_dir/bazel_patterns.py" "$tree/bazel/"
   touch "$tree/pkg/BUILD.bazel"
-  printf 'package pkg\n' > "$tree/pkg/plain.go"
   printf '#!/usr/bin/env bash\n' > "$tree/pkg/a.test.sh"
   echo '{"workspaces": ["web"]}' > "$tree/package.json"
   echo '{"devDependencies": {"sdk": "file:../vendor/sdk.tgz"}}' > "$tree/web/package.json"
@@ -136,6 +136,16 @@ if [ -n "$expression" ]; then
   exit 0
 fi
 case " $* " in
+  *" run //tools/bazelci/cmd/own-listings "*)
+    if [ -e "$STUB_DIR/own-listings-fails" ]; then
+      echo "ERROR: own-listings: git ls-files failed" >&2
+      exit 1
+    fi
+    if [ -e "$STUB_DIR/own-listings" ]; then
+      cat "$STUB_DIR/own-listings"
+    else
+      echo "read 1 Go files; parsed 0 that name a listing call, 0 of which do not parse; 0 could not be read"
+    fi ;;
   *" --output=streamed_jsonproto "*)
     if [ -e "$STUB_DIR/query-fails" ]; then
       echo "ERROR: no such package 'broken'" >&2
@@ -517,61 +527,43 @@ check "it names a fixture whose changed file git tracks no more" \
 check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/f1.out")" 2)"
 
 echo "a Go test lists its own directory"
-# walk_test.go lists the directory its test runs in, and glob_test.go globs a pattern that names
-# the BUILD file; the other listings are written as Go allows: a call over three lines, a raw
-# string, an import alias, a name bound to ".", and "./*". safe_test.go globs *.go, which names no
-# file a test's data leaves out, and names os.ReadDir(".") only in a line comment, a block comment,
-# a string and a raw string. Every Go file is in the srcs of the inner go_test.
-make_tree "$work/tree-walk"
-printf 'package pkg\n\nfunc names() { entries, _ := os.ReadDir("."); _ = entries }\n' > "$work/tree-walk/pkg/walk_test.go"
-printf 'package pkg\n\nfunc names() { entries, _ := filepath.Glob("*"); _ = entries }\n' > "$work/tree-walk/pkg/glob_test.go"
-printf 'package pkg\n\nfunc names() {\n\tentries, _ := os.ReadDir(\n\t\t".",\n\t)\n\t_ = entries\n}\n' > "$work/tree-walk/pkg/multiline_test.go"
-printf 'package pkg\n\nfunc names() { _, _ = os.ReadDir(`.`) }\n' > "$work/tree-walk/pkg/raw_test.go"
-printf 'package pkg\n\nimport fp "path/filepath"\n\nfunc names() { _ = fp.WalkDir(".", nil) }\n' > "$work/tree-walk/pkg/alias_test.go"
-printf 'package pkg\n\nconst here = "."\n\nfunc names() { _, _ = os.ReadDir(here) }\n' > "$work/tree-walk/pkg/bound_test.go"
-printf 'package pkg\n\nfunc names() { _, _ = filepath.Glob("./*") }\n' > "$work/tree-walk/pkg/dotglob_test.go"
-cat > "$work/tree-walk/pkg/safe_test.go" <<'GO'
-package pkg
-
-	// os.ReadDir(".") lists the directory.
-/* os.ReadDir(".") in a block comment */
-var text = "os.ReadDir(\".\") in a string"
-var raw = `os.ReadDir(".") in a raw string`
-
-func sources() { files, _ := filepath.Glob("*.go"); _ = files }
-GO
-git -C "$work/tree-walk" add -A
-walk_files=(walk glob multiline raw alias bound dotglob safe)
-walk_labels=$(printf '"//pkg:%s_test.go",' "${walk_files[@]}")
-walk_srcs=$(set_attr srcs "\"stringListValue\":[${walk_labels%,}]")
-{ wrapper; rule //pkg:x_test_inner go_test "${INNER[tags]}" "${INNER[data]}" "$walk_srcs"; } > "$(case_dir walk)/rules.jsonl"
-for name in "${walk_files[@]}"; do echo "//pkg:${name}_test.go //pkg:x_test_inner"; done > "$work/walk/walkers"
-run walk "$work/tree-walk"
+# The tool names two listings of walk_test.go and one of glob_test.go; the stand-in query says
+# //pkg:x_test_inner compiles both files and holds no all_files.
+walk_listings='listing pkg/walk_test.go:3
+listing pkg/walk_test.go:9
+listing pkg/glob_test.go:4
+read 3 Go files; parsed 2 that name a listing call, 0 of which do not parse; 0 could not be read'
+pair > "$(case_dir walk)/rules.jsonl"
+printf '%s\n' "$walk_listings" > "$work/walk/own-listings"
+printf '//pkg:walk_test.go //pkg:x_test_inner\n//pkg:glob_test.go //pkg:x_test_inner\n' > "$work/walk/walkers"
+run walk
 check "a test that lists its directory and holds no all_files fails" "$(is "$(cat "$work/walk.status")" 1)"
-check "it names the file, the line and the test" \
-  "$(contains "$(cat "$work/walk.out")" "::error::pkg/walk_test.go:3: it lists the directory its Go test runs in, and //pkg:x_test_inner holds no //pkg:all_files")"
-for listing in glob_test.go:3 multiline_test.go:4 raw_test.go:3 alias_test.go:5 bound_test.go:5 dotglob_test.go:3; do
-  check "it names the listing at $listing" \
+for listing in walk_test.go:3 walk_test.go:9 glob_test.go:4; do
+  check "it names the listing at $listing and the test" \
     "$(contains "$(cat "$work/walk.out")" "::error::pkg/$listing: it lists the directory its Go test runs in, and //pkg:x_test_inner holds no //pkg:all_files")"
 done
-check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/walk.out")" 7)"
-check "it asks which Go tests compile the file (srcs, or a library's srcs) and hold no all_files" \
+check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/walk.out")" 3)"
+check "it asks once for each file which Go tests compile it (srcs, or a library's srcs) and hold no all_files" \
   "$(is "$(grep -cF 'let t = kind("^go_test rule$", //pkg:*) in let c = attr(srcs, "[\[ ]//pkg:walk_test\.go[,\]]", $t) + rdeps($t, attr(srcs, "[\[ ]//pkg:walk_test\.go[,\]]", kind("^go_library rule$", //pkg:*)), 1) in ($t intersect $c) except rdeps($t, "//pkg:all_files")' "$work/walk/queries")" 1)"
-check "a glob of *.go, comments and strings are no listing" "$(is "$(grep -cF 'safe_test.go' "$work/walk/queries")" 0)"
-mkdir -p "$work/walk_held"
-cp "$work/walk/rules.jsonl" "$work/walk_held/rules.jsonl"
-run walk_held "$work/tree-walk"
-check "the same listings pass where every test that compiles them holds all_files" "$(is "$(cat "$work/walk_held.status")" 0)"
-check "it counts the listings and the Go files it read" \
-  "$(contains "$(cat "$work/walk_held.out")" "each of the 7 listings of a Go test's own directory, in 9 Go files read, is in tests that hold their package's all_files")"
+pair > "$(case_dir walk_held)/rules.jsonl"
+printf '%s\n' "$walk_listings" > "$work/walk_held/own-listings"
+run walk_held
+check "the same listings pass where the query names no test" "$(is "$(cat "$work/walk_held.status")" 0)"
+check "it counts the listings and the Go files read" \
+  "$(contains "$(cat "$work/walk_held.out")" "each of the 3 listings of a Go test's own directory, in 3 Go files read, is in tests that hold their package's all_files")"
 
 echo "no Go file read"
-make_tree "$work/tree-nogo"
-git -C "$work/tree-nogo" rm -q --cached pkg/plain.go
-rm "$work/tree-nogo/pkg/plain.go"
 pair > "$(case_dir nogo)/rules.jsonl"
-run nogo "$work/tree-nogo"
-check "a checkout whose Go files the check could not read fails" "$(is "$(cat "$work/nogo.status")" 1)"
-check "it says it read no Go file" \
-  "$(contains "$(cat "$work/nogo.out")" "::error::UNKNOWN: git tracks no Go file, so no Go test's listing of its own directory was checked")"
+echo "read 0 Go files; parsed 0 that name a listing call, 0 of which do not parse; 0 could not be read" > "$work/nogo/own-listings"
+run nogo
+check "a tool that read no Go file fails the check" "$(is "$(cat "$work/nogo.status")" 1)"
+check "it says no Go file was read" \
+  "$(contains "$(cat "$work/nogo.out")" "::error::UNKNOWN: own-listings read no Go file, so no Go test's listing of its own directory was checked")"
+pair > "$(case_dir toolfails)/rules.jsonl"
+touch "$work/toolfails/own-listings-fails"
+run toolfails
+check "a tool that fails fails the check" "$(is "$(cat "$work/toolfails.status")" 1)"
+check "it names the tool's failure" \
+  "$(contains "$(cat "$work/toolfails.out")" "::error::bazel run //tools/bazelci/cmd/own-listings failed")"
+check "and shows the tool's error" "$(contains "$(cat "$work/toolfails.out")" "own-listings: git ls-files failed")"
 summary "test-inventory.sh holds every test file to a target, each ci-inner test to its wrapper, the lock inputs and bazel-diff's lock answers to the tests that read them, and each Go test that lists its own directory to its package's all_files"

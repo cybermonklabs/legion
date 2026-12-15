@@ -70,17 +70,17 @@
 # Last, it holds each Go test that lists its own directory to its package's all_files. A Go test's
 # data holds its package's test_files (bazel/go/defs.bzl): every file but the BUILD file and the
 # top-level documents, so a test that lists the directory it runs in would see fewer files than the
-# package holds and could pass having read less. It reads every Go file git tracks, under testdata
-# too, as Go: comments blanked, string literals read for their values, imports read for the names
-# of os, io/ioutil, path/filepath and io/fs. A listing is a call of os.ReadDir, ioutil.ReadDir,
-# filepath.Walk or filepath.WalkDir of "." or "./" (or of a name the file declares as one), of
-# fs.WalkDir or fs.ReadDir of it in os.DirFS of it, or a glob there (filepath.Glob, or fs.Glob in
-# os.DirFS of it) whose pattern, as filepath.Match reads it, names the package's BUILD file or one
-# of its top-level .md files; "*.go" names neither. A root computed at run time it cannot see. For
-# each file with a listing, one query names the go_tests of its package that compile it (their
-# srcs hold it, or they depend on the go_library whose srcs do) and reach no //<package>:all_files,
-# directly or through a tree; each fails, naming the file, the line and the test. It fails as
-# UNKNOWN where git tracks no Go file to read.
+# package holds and could pass having read less. //tools/bazelci/cmd/own-listings, which it runs
+# with `bazel run`, reads every Go file git tracks, under testdata too, as Go source (go/parser):
+# a listing is a call of os.ReadDir, ioutil.ReadDir, filepath.Walk or filepath.WalkDir of "." or
+# "./" (a literal, or a constant or local declared as one), of fs.WalkDir or fs.ReadDir of it in an
+# os.DirFS of it, or a glob there (filepath.Glob, or fs.Glob in an os.DirFS of it) whose pattern,
+# as filepath.Match reads it, names the package's BUILD file or one of its top-level .md files;
+# "*.go" names neither. A root computed when the test runs it cannot see. For each file with a
+# listing, one query names the go_tests of its package that compile it (their srcs hold it, or they
+# depend on the go_library whose srcs do) and reach no //<package>:all_files, directly or through
+# a tree; each fails, naming the file, the line and the test. It fails as UNKNOWN where the tool
+# read no Go file, and names the tool's failure where it could not run.
 #
 # Usage: bazel/test-inventory.sh
 # BAZEL names the Bazel command to run (default: bazel).
@@ -452,113 +452,17 @@ else
   failed=1
 fi
 
-# The Go tests that list their own directory (the header says why): one problem a line on stdout
-# and a failing exit where there is any, else the line that counts what it read.
+# The Go tests that list their own directory (the header says why). //tools/bazelci/cmd/own-listings
+# names each listing (`listing <path>:<line>`) and counts the Go files it read; this program asks
+# Bazel which Go tests compile each file and prints one problem a line on stdout, with a failing
+# exit where there is any, else the line that counts what it read.
 read -r -d '' OWN_DIRECTORY <<'PY' || true
-import ast
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, query  # noqa: E402
-
-# The packages whose calls list a directory, by import path, and the name each has unless renamed.
-PACKAGES = {"os": "os", "io/ioutil": "ioutil", "path/filepath": "filepath", "io/fs": "fs"}
-# A comment, an interpreted or raw string literal, or a rune literal of Go source.
-TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|`[^`]*`|\'(?:\\.|[^\'\\\n])*\'', re.S)
-# The files of a package that a Go test's data leaves out (bazel/go/defs.bzl, TEST_EXCLUDED).
-LEFT_OUT = re.compile(r"BUILD|BUILD\.bazel|[^/]*\.md")
-
-
-def code_of(source):
-    """The Go source with each comment and rune blanked, and each string literal written "." or
-    "./" where that is its value, else "\\x01<n>\\x01", the index of its value in the list returned
-    with it (None for an interpreted string Python cannot read): so no text in a comment or a
-    string reads as a call. Its lines are the source's."""
-    values = []
-
-    def plain(match):
-        token = match.group(0)
-        if token[0] in "/'":
-            return re.sub(r"[^\n]", " ", token)
-        if token[0] == "`":
-            value = token[1:-1]
-        else:
-            try:
-                value = ast.literal_eval(token)
-            except (SyntaxError, ValueError):
-                value = None
-        if value in (".", "./"):
-            return f'"{value}"'
-        values.append(value)
-        return f'"\x01{len(values) - 1}\x01"' + "\n" * token.count("\n")
-
-    return TOKEN.sub(plain, source), values
-
-
-def go_pattern(pattern):
-    """filepath.Match's pattern of one directory's names as a Python regular expression, or None
-    for a pattern Match refuses."""
-    out, i = [], 0
-    while i < len(pattern):
-        c = pattern[i]
-        if c == "\\" and i + 1 < len(pattern):
-            out.append(re.escape(pattern[i + 1]))
-            i += 2
-            continue
-        if c == "[":
-            end = pattern.find("]", i + 2)
-            if end < 0:
-                return None
-            body = pattern[i + 1:end]
-            out.append("[" + ("^" + body[1:] if body.startswith("^") else body) + "]")
-            i = end + 1
-            continue
-        out.append("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c))
-        i += 1
-    try:
-        return re.compile("".join(out) + r"\Z")
-    except re.error:
-        return None
-
-
-def listings_of(source, left_out):
-    """The line of each call in the Go source that lists the directory its test runs in: a listing
-    of ".", or a glob there whose pattern names one of left_out, the files of the package its data
-    leaves out (a pattern it cannot read counts as one that does)."""
-    code, values = code_of(source)
-    names = {path: {name} for path, name in PACKAGES.items()}
-    imports = re.findall(r"\bimport\s*\(([^)]*)\)", code) + re.findall(r'\bimport\s+((?:\w+\s+)?"\x01\d+\x01")', code)
-    for block in imports:
-        for alias, index in re.findall(r'(?:^|[\s(;])(?:(\w+|\.)\s+)?"\x01(\d+)\x01"', block):
-            path = values[int(index)]
-            if path in names and alias not in ("", "_", "."):
-                names[path].add(alias)
-    os_, ioutil, filepath, fs = ("(?:" + "|".join(sorted(names[p])) + ")" for p in PACKAGES)
-    # The directory a test runs in, as a call names it: "." or "./", or a name the file declares as
-    # one (name := ".", const or var name = "."); a reassignment of a name is a default, not a root.
-    bound = re.findall(r'\b(\w+)\s*:=\s*"\.(?:/)?"', code)
-    bound += re.findall(r'\b(?:const|var)\s+(\w+)(?:\s+string)?\s*=\s*"\.(?:/)?"', code)
-    here = r'(?:"\.(?:/)?"' + "".join(rf"|\b{name}\b" for name in sorted(set(bound))) + ")"
-    calls = [
-        rf"\b(?:{os_}|{ioutil})\.ReadDir\(\s*{here}\s*[,)]",
-        rf"\b{filepath}\.(?:Walk|WalkDir)\(\s*{here}\s*,",
-        rf"\b{fs}\.(?:WalkDir|ReadDir)\(\s*{os_}\.DirFS\(\s*{here}\s*\)\s*,\s*{here}\s*[,)]",
-    ]
-    found = [m.start() for call in calls for m in re.finditer(call, code)]
-    glob = rf'\b(?:{filepath}\.Glob\(|{fs}\.Glob\(\s*{os_}\.DirFS\(\s*{here}\s*\)\s*,)\s*"\x01(\d+)\x01"\s*\)'
-    for m in re.finditer(glob, code):
-        pattern = values[int(m.group(1))]
-        if pattern is not None and pattern.startswith("./"):
-            pattern = pattern[2:]
-        if pattern is not None and "/" in pattern:
-            continue
-        matcher = go_pattern(pattern) if pattern is not None else None
-        if matcher is None or any(matcher.match(name) for name in left_out):
-            found.append(m.start())
-    return sorted({code.count("\n", 0, start) + 1 for start in found})
 
 
 def package_of(path):
@@ -568,26 +472,16 @@ def package_of(path):
         parts.pop()
     return "/".join(parts)
 
-# Every Go file git tracks, those under testdata among them: a Bazel package there runs its tests.
-tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
-files = [p for p in tracked if p.endswith(".go")]
-left_out = {}
-for p in tracked:
-    directory, _, name = p.rpartition("/")
-    if LEFT_OUT.fullmatch(name):
-        left_out.setdefault(directory, []).append(name)
-problems = []
-if not files:
-    problems.append("UNKNOWN: git tracks no Go file, so no Go test's listing of its own directory was checked")
-listings = {}
-for path in files:
-    source = Path(path).read_text(errors="replace")
-    # Only a file that names one of the calls holds a listing; the rest are not lexed.
-    if "ReadDir(" not in source and "Walk" not in source and "Glob(" not in source:
-        continue
-    lines = listings_of(source, left_out.get(package_of(path), []))
-    if lines:
-        listings[path] = lines
+
+listings, read, problems = {}, None, []
+for line in Path(sys.argv[1]).read_text().splitlines():
+    if line.startswith("listing "):
+        path, _, number = line[len("listing "):].rpartition(":")
+        listings.setdefault(path, []).append(number)
+    elif m := re.match(r"read (\d+) Go files;", line):
+        read = int(m.group(1))
+if not read:
+    problems.append("UNKNOWN: own-listings read no Go file, so no Go test's listing of its own directory was checked")
 for path, lines in sorted(listings.items()):
     package = package_of(path)
     label = f"//{package}:{path[len(package) + 1:] if package else path}"
@@ -614,10 +508,14 @@ if problems:
     print("\n".join(problems))
     sys.exit(1)
 count = sum(len(lines) for lines in listings.values())
-print(f"each of the {count} listings of a Go test's own directory, in {len(files)} Go files read, is in "
+print(f"each of the {count} listings of a Go test's own directory, in {read} Go files read, is in "
       "tests that hold their package's all_files")
 PY
-if listed=$(BAZEL="$bazel" PYTHONDONTWRITEBYTECODE=1 python3 -c "$OWN_DIRECTORY" 2>&1); then
+if ! "$bazel" run //tools/bazelci/cmd/own-listings -- --workspace "$PWD" > "$scratch/own-listings" 2> "$scratch/own-listings.err"; then
+  echo "::error::bazel run //tools/bazelci/cmd/own-listings failed, so no Go test's listing of its own directory was checked:"
+  cat "$scratch/own-listings.err"
+  failed=1
+elif listed=$(BAZEL="$bazel" PYTHONDONTWRITEBYTECODE=1 python3 -c "$OWN_DIRECTORY" "$scratch/own-listings" 2>&1); then
   echo "$listed"
 else
   while IFS= read -r problem; do
