@@ -156,6 +156,8 @@ jobs:
           EVERY_JOB: ${{ inputs.every-job }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
+          FORMAL_MODELS_MODELS: ${{ inputs.formal-models-models }}
+          ROUND_TRIPS: ${{ inputs.round-trips }}
           MIGRATION_BASE: ${{ inputs.migration-base }}
           BOT_STAGING: ${{ inputs.merge-bot-staging }}
           BOT_INTENT: ${{ inputs.merge-bot-intent }}
@@ -176,6 +178,10 @@ jobs:
           fi
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$BOT_INTENT" ] && { [ "$BOT_STAGING" != true ] || [[ ! "$BOT_INTENT" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; }; then
             echo "::error::merge-bot-intent requires a UUID and merge-bot-staging exactly true" >&2
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$BOT_INTENT" ] && { [ "$EVERY_JOB" = true ] || [ -n "$FORMAL_MODELS_MODELS" ] || { [ -n "$ROUND_TRIPS" ] && [ "$ROUND_TRIPS" != default ]; }; }; then
+            echo "::error::merge-bot-intent requires the default workflow scope inputs" >&2
             exit 1
           fi
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$BOT_STAGING" = true ] && { [ -z "$MIGRATION_BASE" ] || [ -n "$t" ] || [ -n "$d" ]; }; then

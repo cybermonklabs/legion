@@ -335,6 +335,8 @@ CI run. In staging CI mode, that run is `ci.yaml`'s workflow dispatch with the c
 dispatch CI mode, it is the staging route's dispatch of `ci.yaml` on the merge-group ref, with
 `merge-bot-staging: true`, the group's merge base with main as `migration-base`, and the check's
 durable dispatch identity. This checks the histories of every queued entry the group can land.
+A dispatch carrying that identity must use the workflow's default `round-trips`, `every-job` and
+formal-models inputs, so a recovered run matches the bot's intended CI scope.
 GitHub answers that run's ID, which the claimed send records at once. Missing group
 membership can wait **10 minutes** before the decision. For a dispatched final-tree run, only the
 canonical run's completed attempt-1 `ci-ok (dispatch)` success at the group's commit passes.
