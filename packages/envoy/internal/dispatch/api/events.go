@@ -612,11 +612,11 @@ var (
 
 // eventLogJudgment answers which of the events $1, which the cheap pass left undecided, the
 // viewer bound at $2 sees, by the rule eventLogPassClause states. It reads each event's rows once
-// (pending), each by its primary key, since an undecided page is a few hundred events at most and a
-// hash of the whole table would read every row of it, with the parties of the conversation each is
-// judged by, and judges each conversation, broadcast and session those events name once, however
-// many of them name it (judgedConversations), since the session rule functions run once a call and
-// Postgres keeps no answer of theirs from one row to the next.
+// (pending), each by its primary key, since $1 holds at most one pass's events (eventLogPassRows)
+// and a hash of the whole table would read every row of it, with the parties of the conversation
+// each is judged by, and judges each conversation, broadcast and session those events name once,
+// however many of them name it (judgedConversations), since the session rule functions run once a
+// call and Postgres keeps no answer of theirs from one row to the next.
 var eventLogJudgment = `
 	with pending as materialized (
 		select e.id, e.issue_key, e.project_key as event_project, e.artifact_id, e.type, e.payload->>'session_id' as agent_session,
@@ -668,12 +668,16 @@ type eventLogPage struct {
 	limit, offset  int
 }
 
+// eventLogPassRows bounds the events one cheap pass reads, and so the ids one eventLogJudgment
+// judges.
+var eventLogPassRows = maxEventReplay
+
 // pass is the page's cheap pass over at most limit events past after and below before, in the
-// page's order, which the viewer bound as viewer sees or eventLogPassClause cannot decide, each with
-// whether it decided it.
-func (page eventLogPage) pass(after int64, before *int64, viewer []byte, limit int) (string, []any) {
+// page's order, which the viewer bound as viewer sees or eventLogPassClause cannot decide: columns
+// of each, then whether the pass decided it.
+func (page eventLogPage) pass(columns string, after int64, before *int64, viewer []byte, limit int) (string, []any) {
 	arguments := []any{after, page.through, viewer, limit}
-	statement := `select ` + heldEventColumns + `, ` + eventLogPassJudged + `
+	statement := `select ` + columns + `, ` + eventLogPassJudged + `
 		from events e` + heldEventJoins + `
 		where e.id > $1 and e.id <= $2 and ` + eventLogPassClause
 	if before != nil {
@@ -688,63 +692,117 @@ func (page eventLogPage) pass(after int64, before *int64, viewer []byte, limit i
 }
 
 // readSeenEventLog reads page for viewer, who does not see every row, so the page holds only the
-// events viewer sees and limit and offset count only those. Each round reads the next events of the
-// page's range by the cheap pass (eventLogPage.pass), judges those it left undecided in one more
-// statement (eventLogJudgment), and keeps what viewer sees; a round that kept fewer than it read
-// reads on past the last event it read, until the page is full or the range ends. A page of events
-// the cheap pass decides is one statement.
+// events viewer sees and limit and offset count only those. Each round reads at most
+// eventLogPassRows of the next events of the page's range by the cheap pass (eventLogPage.pass),
+// judges those it left undecided in one more statement (eventLogJudgment), and moves past what it
+// read, until the range ends. The rounds before the page read ids alone and count the events viewer
+// sees until offset of them are behind; the page's rounds read the events and keep those viewer
+// sees, until limit of them are kept. A page of events the cheap pass decides, at offset 0, is one
+// statement.
 func (s *server) readSeenEventLog(ctx context.Context, who model.Actor, viewer model.Viewer, page eventLogPage) ([]model.Event, error) {
 	seen := access.VisibilityArgument(viewer)
-	wanted := page.offset + page.limit
-	events := []model.Event{}
 	after, before := page.after, page.before
-	for len(events) < wanted {
-		need := wanted - len(events)
-		statement, arguments := page.pass(after, before, seen, need)
+	moveTo := func(id int64) {
+		if page.descending {
+			before = &id
+		} else {
+			after = id
+		}
+	}
+	for skipped := 0; skipped < page.offset; {
+		ask := min(page.offset-skipped, eventLogPassRows)
+		statement, arguments := page.pass("e.id", after, before, seen, ask)
+		rows, err := s.deps.Store.Pool.Query(ctx, statement, arguments...)
+		if err != nil {
+			return nil, err
+		}
+		read, err := pgx.CollectRows(rows, pgx.RowToStructByPos[passedEvent])
+		if err != nil {
+			return nil, err
+		}
+		sees, err := s.judgeUndecided(ctx, read, seen)
+		if err != nil {
+			return nil, err
+		}
+		for _, event := range read {
+			if !sees(event) {
+				continue
+			}
+			skipped++
+			if skipped == page.offset {
+				moveTo(event.ID)
+				break
+			}
+		}
+		if skipped < page.offset {
+			if len(read) < ask {
+				return []model.Event{}, nil
+			}
+			moveTo(read[len(read)-1].ID)
+		}
+	}
+	events := []model.Event{}
+	for len(events) < page.limit {
+		ask := min(page.limit-len(events), eventLogPassRows)
+		statement, arguments := page.pass(heldEventColumns, after, before, seen, ask)
 		read, judged, err := s.scanEventRows(ctx, statement, true, arguments...)
 		if err != nil {
 			return nil, err
 		}
-		var undecided []int64
+		passed := make([]passedEvent, len(read))
 		for index, event := range read {
-			if !judged[index] {
-				undecided = append(undecided, event.ID)
-			}
+			passed[index] = passedEvent{ID: event.ID, Judged: judged[index]}
 		}
-		sees := map[int64]bool{}
-		if len(undecided) > 0 {
-			rows, err := s.deps.Store.Pool.Query(ctx, eventLogJudgment, undecided, seen)
-			if err != nil {
-				return nil, err
-			}
-			visible, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-			if err != nil {
-				return nil, err
-			}
-			for _, id := range visible {
-				sees[id] = true
-			}
+		sees, err := s.judgeUndecided(ctx, passed, seen)
+		if err != nil {
+			return nil, err
 		}
 		for index, event := range read {
-			if judged[index] || sees[event.ID] {
+			if sees(passed[index]) {
 				events = append(events, event)
 			}
 		}
-		if len(read) < need {
+		if len(read) < ask {
 			break
 		}
-		last := read[len(read)-1].ID
-		if page.descending {
-			before = &last
-		} else {
-			after = last
-		}
+		moveTo(read[len(read)-1].ID)
 	}
-	events = events[min(page.offset, len(events)):]
 	if err := s.attachEventFields(ctx, who, events); err != nil {
 		return nil, err
 	}
 	return events, nil
+}
+
+// passedEvent is one event a cheap pass read: its id, and whether the pass decided it.
+type passedEvent struct {
+	ID     int64
+	Judged bool
+}
+
+// judgeUndecided judges, by eventLogJudgment for the viewer bound as viewer, the events of read the
+// cheap pass left undecided, and answers whether viewer sees an event of read.
+func (s *server) judgeUndecided(ctx context.Context, read []passedEvent, viewer []byte) (func(passedEvent) bool, error) {
+	var undecided []int64
+	for _, event := range read {
+		if !event.Judged {
+			undecided = append(undecided, event.ID)
+		}
+	}
+	visible := map[int64]bool{}
+	if len(undecided) > 0 {
+		rows, err := s.deps.Store.Pool.Query(ctx, eventLogJudgment, undecided, viewer)
+		if err != nil {
+			return nil, err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			visible[id] = true
+		}
+	}
+	return func(event passedEvent) bool { return event.Judged || visible[event.ID] }, nil
 }
 
 // readEventsAfterIDOnLog is readEventsAfterID for a reader whose cursor after is the id of an event
