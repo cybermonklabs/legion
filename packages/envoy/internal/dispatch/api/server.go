@@ -731,6 +731,18 @@ type queryer interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
+// batchLocalSetting is the statement queueBatchLocalSetting queues: a setting that holds until the
+// batch's implicit transaction ends. PostgreSQL runs a batch's statements in one implicit
+// transaction but takes none of them as inside a transaction block, so SET LOCAL there applies
+// just the same and also logs a warning to the server's log on every read; set_config's local
+// form logs none.
+const batchLocalSetting = `select set_config($1, $2, true)`
+
+// queueBatchLocalSetting sets name to value for the rest of batch's statements alone.
+func queueBatchLocalSetting(batch *pgx.Batch, name, value string) {
+	batch.Queue(batchLocalSetting, name, value)
+}
+
 // RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in the routes
 // package's TestAKeyedWriteNeverRunsUnkeyed one that also keeps the pattern of each, so the test
 // reads every route the router mounts from the mounting itself rather than from a list kept beside
