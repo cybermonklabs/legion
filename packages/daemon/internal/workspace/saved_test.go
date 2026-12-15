@@ -163,6 +163,40 @@ func TestSaveWorkPushesEachWorkingCopysUnsavedWorkUnderTheIssuesSavedRefs(t *tes
 	}
 }
 
+// The last read leaves out the saved heads but must still see an edit made after the save.
+func TestReadWorkAfterSaveDetectsLaterEdits(t *testing.T) {
+	t.Parallel()
+	f := newSavedFixture(t)
+	p := f.pod("pod-a")
+	p.unsavedWork()
+	saved, err := p.save()
+	if err != nil || len(saved) != 2 {
+		t.Fatalf("save = %+v, %v; want both copies saved", saved, err)
+	}
+	heads := []string{saved[0].Commit, saved[1].Commit}
+	read := func() (bool, []string) {
+		t.Helper()
+		run := f.runner()
+		if err := SnapshotTaskWorkingCopies(run, f.jj, p.ws, savedIssue, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, changed, work, err := ReadWork(func(args ...string) (string, error) {
+			return run(p.ws, args...)
+		}, f.jj, p.ws, heads)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return changed, work
+	}
+	if changed, work := read(); changed || len(work) != 0 {
+		t.Fatalf("after save: changed %t, work %v; want the saved work excluded", changed, work)
+	}
+	writeFileIn(t, p.task, "after-save.txt")
+	if changed, work := read(); !changed && len(work) == 0 {
+		t.Fatal("the last read missed the task edit made after the save")
+	}
+}
+
 // A copy with nothing unsaved saves nothing: a fresh pod's copies push no ref.
 func TestSaveWorkSavesNothingForACopyThatHoldsNothingUnsaved(t *testing.T) {
 	t.Parallel()

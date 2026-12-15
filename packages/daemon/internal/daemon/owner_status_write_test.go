@@ -337,6 +337,34 @@ func (r *ownerMoveRig) holds(status string, move int64) {
 	}
 }
 
+func (r *ownerMoveRig) setBackRow(observed int64) int64 {
+	r.t.Helper()
+	writes := r.statusWritesLeft()
+	if len(writes) != 1 || writes[0].Kind != record.ReassertStatusRow || writes[0].Status != "in_progress" ||
+		writes[0].ObservedStatus != "icebox" || writes[0].ObservedSeq != observed {
+		r.t.Fatalf("the worker's queued status writes = %+v, want one set-back of its icebox at %d to in_progress", writes, observed)
+	}
+	var id int64
+	if err := r.pool.QueryRow(context.Background(), `select id from outbox where issue = $1 and kind = $2`,
+		ownerMoveChild, string(record.OutboxKindDispatchStatus)).Scan(&id); err != nil {
+		r.t.Fatalf("read the set-back row: %v", err)
+	}
+	return id
+}
+
+func (r *ownerMoveRig) yielded(row, move int64) {
+	r.t.Helper()
+	const message = "outbox set-back finished without writing: the issue's status changed after the write it undoes"
+	lines := loggedMessages(r.t, r.logs.String(), message)
+	if len(lines) != 1 || lines[0]["row"] != float64(row) || lines[0]["issue"] != ownerMoveChild ||
+		lines[0]["seq"] != float64(move) || lines[0]["actor"] != "session:"+ownerMoveArchitect {
+		r.t.Fatalf("the set-back logged %v, want row %d yielding to the owner's move %d on %s", lines, row, move, ownerMoveChild)
+	}
+	if left := r.statusWritesLeft(); len(left) != 0 {
+		r.t.Fatalf("the child's status lane still holds %+v, want the set-back finished", left)
+	}
+}
+
 // restored is the worker's status set back: Dispatch shows the record's in_progress again, the
 // daemon wrote it once after seq, the record still runs the child, and the outbox holds no status
 // row of it.
@@ -361,11 +389,9 @@ func (r *ownerMoveRig) restored(after int64) {
 // daemon queued or has in flight when the move arrives (dispatch://INFRA-3178 R3, the plan's list
 // L2). Each row puts the writes in its order through the daemon's two handlers, as the consumer
 // applies Dispatch's events, and runs the outbox's status executor against a Dispatch that answers
-// from one event log. "In flight" is a set-back whose lease the lane took before the owner's
-// events reached the log, its read taken before them (rows 3 and 6). Rows 1 to 3 hold through the
-// drop of the child's status writes and the executor's own stop at a third status. Rows 4 to 6
-// hold the set-back's read of the events after its write to its narrow meaning: only a status
-// change after the set-back's write cancels it, so a worker's own writes are still set back.
+// from one event log. In flight means the set-back's lease was taken before the owner's moves;
+// the moves occur before its first read or after it, while its first write is in flight. The
+// returning-to-icebox cases require the event history rather than the final status alone.
 func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlight(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -407,6 +433,33 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlig
 			r.inFlight(false, &move, record.DoneStatus)
 			r.run()
 			r.holds(record.DoneStatus, move)
+		}},
+		{"a worker's icebox, read set-back, then owner's triage and icebox", func(r *ownerMoveRig) {
+			observed := r.write(ownerMoveWorker, "icebox")
+			row := r.setBackRow(observed)
+			var move int64
+			r.inFlight(false, &move, "triage", "icebox")
+			r.run()
+			r.holds("icebox", move)
+			r.yielded(row, move)
+		}},
+		{"a worker's icebox, owner's triage and icebox, then set-back read", func(r *ownerMoveRig) {
+			observed := r.write(ownerMoveWorker, "icebox")
+			row := r.setBackRow(observed)
+			var move int64
+			r.inFlight(true, &move, "triage", "icebox")
+			r.run()
+			r.holds("icebox", move)
+			r.yielded(row, move)
+		}},
+		{"a worker's icebox, read set-back, then owner's done and icebox", func(r *ownerMoveRig) {
+			observed := r.write(ownerMoveWorker, "icebox")
+			row := r.setBackRow(observed)
+			var move int64
+			r.inFlight(false, &move, record.DoneStatus, "icebox")
+			r.run()
+			r.holds("icebox", move)
+			r.yielded(row, move)
 		}},
 		{"row 4: a worker's backlog, then the worker's done", func(r *ownerMoveRig) {
 			first := r.write(ownerMoveWorker, "backlog")
