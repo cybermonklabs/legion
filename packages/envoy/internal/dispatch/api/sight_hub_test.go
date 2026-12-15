@@ -101,7 +101,7 @@ func TestADeliveryViewHoldsItsSubscriberToWhatItSees(t *testing.T) {
 	upsertPR(t, f.rig.database, prNaming(1, now.Add(-3*time.Hour), f.hidden.issue))
 	window := timelineRange(now.Add(-48*time.Hour), now, "")
 
-	restricted := sockets.dial(t, asUser(sightRestricted))
+	restricted := sockets.dialBuild(t, "dev", asUser(sightRestricted))
 	for _, view := range []DeliveryLiveView{window, measuresRange(now.Add(-48*time.Hour), now, ""), livePipelineView(nil)} {
 		route := "/api/v2/delivery/" + view.Kind
 		routed := dispatchRequest(t, handler, http.MethodGet, route, nil, sightRestricted)
@@ -117,7 +117,7 @@ func TestADeliveryViewHoldsItsSubscriberToWhatItSees(t *testing.T) {
 		}
 	}
 
-	outsider := sockets.dial(t, asUser(sightOutsider))
+	outsider := sockets.dialBuild(t, "dev", asUser(sightOutsider))
 	outsider.send(t, deliverySubscribe("t", window))
 	timeline := hubSightSnapshot(t, outsider, "t", sightHidden)
 	requireSameBody(t, sightOutsider+"'s timeline", timeline.Body,
@@ -148,7 +148,7 @@ func TestADeliveryViewHoldsItsSubscriberToWhatItSees(t *testing.T) {
 		}
 	}
 
-	control := sockets.dial(t, asUser(sightControl))
+	control := sockets.dialBuild(t, "dev", asUser(sightControl))
 	control.send(t, deliverySubscribe("t", window))
 	seen := hubSightSnapshot(t, control, "t", "")
 	if !strings.Contains(string(seen.Body), f.hidden.issue) {
