@@ -14,6 +14,7 @@ import {
   type ElementPaint,
   elementDraw,
   elementTimingSupport,
+  type InboxOpenRenewalEvent,
   type InboxPaintHold,
   untilBound,
   visible,
@@ -488,9 +489,10 @@ export function armInboxOpenBound(
     const oldest =
       inboxPaintHolds.size === PRESS_LIMIT ? inboxPaintHolds.keys().next().value : undefined;
     if (oldest !== undefined) releaseInboxPaints(oldest);
+    const held = draws.holdInboxPaints();
     inboxPaintHolds.set(press, {
-      held: draws.holdInboxPaints(),
-      releaseRenewal: claimInboxOpenRenewal(),
+      held,
+      releaseRenewal: claimInboxOpenRenewal((renewal) => held.renewals.push(renewal)),
       timeout: setTimeout(() => releaseInboxPaints(press), untilBound(press.started)),
     });
   }
@@ -665,13 +667,14 @@ export function drawInboxOpenResult(
   const committedAt = performance.now();
   makeRoomForNamedDraw();
   // The watch claims renewal until it stops, past its press's paint hold where that ends first.
-  const releaseRenewal = claimInboxOpenRenewal();
+  const renewals: InboxOpenRenewalEvent[] = [];
+  const releaseRenewal = claimInboxOpenRenewal((renewal) => renewals.push(renewal));
   const cancel = draws.waitForDraw(
     current,
     committedAt,
     root,
     selector,
-    (draw, estimateAt) => {
+    (draw, estimateAt, missed) => {
       if (current()) {
         press.marked = true;
         press.cancelBound?.();
@@ -682,6 +685,7 @@ export function drawInboxOpenResult(
           ...(draw.context.render_source === "element" && estimateAt !== undefined
             ? { estimate_ms: estimateAt - press.started }
             : {}),
+          ...(missed === undefined ? {} : { missed_paint: missed }),
           ...(requestStart === undefined ? {} : { request_start_ms: requestStart - press.started }),
         };
         rumMark(
@@ -696,6 +700,7 @@ export function drawInboxOpenResult(
         identifierPrefix: inboxOpenElementTiming(selectionId, ""),
         held: inboxPaintHolds.get(press)?.held,
         recover: recoverInboxOpenBodies,
+        renewals,
         estimated: () => {
           // Waiting for a saved estimate's native entry must not turn it into a late-content run.
           estimated = true;

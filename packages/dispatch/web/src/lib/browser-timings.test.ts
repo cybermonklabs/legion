@@ -1394,16 +1394,54 @@ test("an Inbox open waits past its frame estimate for native content paint and k
   });
 });
 
+// The estimate's record names the entry, the check that turned it away, and the completion check
+// its last pass stopped at.
 test.each([
-  "outside the result",
-  "previous selection",
-  "no elementtiming",
-  "previous identifier",
-  "future paint",
-  "detached content",
+  {
+    wrong: "outside the result",
+    entry: { check: "outside_result", id: "root", render_ms: 140 },
+    incomplete: "no_body",
+    unpainted: [],
+    unwitnessed: 0,
+  },
+  {
+    wrong: "previous selection",
+    entry: { check: "before_commit", id: "root", render_ms: 80 },
+    incomplete: "target_unpainted",
+    unpainted: ["root"],
+    unwitnessed: 0,
+  },
+  {
+    wrong: "no elementtiming",
+    entry: { check: "other_identifier", id: "", render_ms: 140 },
+    incomplete: "body_without_target",
+    unpainted: [],
+    unwitnessed: 2,
+  },
+  {
+    wrong: "previous identifier",
+    entry: { check: "identifier_changed", id: "root", render_ms: 140 },
+    incomplete: "body_without_target",
+    unpainted: [],
+    unwitnessed: 2,
+  },
+  {
+    wrong: "future paint",
+    entry: { check: "after_now", id: "root", render_ms: 400 },
+    incomplete: "target_unpainted",
+    unpainted: ["root"],
+    unwitnessed: 0,
+  },
+  {
+    wrong: "detached content",
+    entry: { check: "no_element", id: "root", render_ms: 140 },
+    incomplete: "no_body",
+    unpainted: [],
+    unwitnessed: 0,
+  },
 ] as const)(
-  "an Inbox open rejects %s as native content and bounds its missing-entry wait",
-  async (wrong) => {
+  "an Inbox open rejects $wrong as native content, bounds its missing-entry wait and names the entry's check",
+  async ({ wrong, entry: rejected, incomplete, unpainted, unwitnessed }) => {
     await withNativeInboxOpen(({ timings, press, content, result, pane, screen, frame, to }) => {
       timings.drawInboxOpenResult(
         press,
@@ -1433,6 +1471,19 @@ test.each([
           {
             duration_ms: 182,
             element_timing: "supported",
+            missed_paint: {
+              changes: [],
+              checked_ms: 182,
+              checks: { [rejected.check]: 1 },
+              commit_ms: 100,
+              entries: [rejected],
+              incomplete,
+              layout_changes: 0,
+              recover: { bodies: unwitnessed, clipped: 0 },
+              renewals: [],
+              targets: unpainted.length,
+              unpainted,
+            },
             press_to_mark_ms: 1_182,
             render_bound_ms: 16,
             render_source: "frame_bound",
@@ -1446,6 +1497,64 @@ test.each([
     });
   }
 );
+
+test("an Inbox open's native mark names no missed paint, though the watch turned an entry away", async () => {
+  await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+    frame(216);
+    frame(232);
+    to(250);
+    screen.emit([elementPaint(content, 180)]);
+    to(400);
+    screen.emit([elementPaint(content, 300)]);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 200,
+          element_timing: "supported",
+          estimate_ms: 132,
+          press_to_mark_ms: 300,
+          render_source: "element",
+        },
+      ],
+    ]);
+  });
+});
+
+// Only the open's own rejected entries fit: the record keeps the first ten and the latest ten of
+// them, and counts the five later page entries with the rest.
+test("an Inbox open's missed-paint record keeps at most twenty entries and counts every entry by its check", async () => {
+  await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
+    const list = document.createElement("span");
+    list.setAttribute("elementtiming", "inbox-content");
+    list.getBoundingClientRect = () => new DOMRect(0, 50, 200, 20);
+    result.append(list);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+    to(250);
+    screen.emit([
+      ...Array.from({ length: 25 }, (_, index) => elementPaint(content, 101 + index)),
+      ...Array.from({ length: 5 }, () => elementPaint(list, 240)),
+    ]);
+    frame(266);
+    frame(282);
+    to(1_282);
+    const context = screen.mark.mock.calls[0]?.[1] as { missed_paint?: Record<string, unknown> };
+    const record = context.missed_paint as {
+      entries: { check: string; id: string; render_ms: number }[];
+    };
+    expect(record.entries.map(({ render_ms }) => render_ms)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    ]);
+    expect(new Set(record.entries.map(({ check, id }) => `${id} ${check}`))).toEqual(
+      new Set(["root before_commit"])
+    );
+    expect(context.missed_paint).toMatchObject({
+      checks: { before_commit: 25, other_identifier: 5 },
+      entries_more: 10,
+    });
+  });
+});
 
 test.each([
   { label: "empty array", platform: [], want: "unsupported" },
@@ -1541,6 +1650,19 @@ test("an Inbox result estimated just before the press bound remains a missing ob
         {
           duration_ms: 14_832,
           element_timing: "supported",
+          missed_paint: {
+            changes: [],
+            checked_ms: 14_832,
+            checks: { past_bound: 1 },
+            commit_ms: 14_800,
+            entries: [{ check: "past_bound", id: "root", render_ms: 15_100 }],
+            incomplete: "target_unpainted",
+            layout_changes: 0,
+            recover: { bodies: 0, clipped: 0 },
+            renewals: [],
+            targets: 1,
+            unpainted: ["root"],
+          },
           press_to_mark_ms: 15_832,
           render_bound_ms: 16,
           render_source: "frame_bound",
@@ -1685,6 +1807,19 @@ test.each(["pending", "untagged", "never eligible"] as const)(
             {
               duration_ms: 132,
               element_timing: "supported",
+              missed_paint: {
+                changes: [],
+                checked_ms: 150,
+                checks: { accepted: 1 },
+                commit_ms: 100,
+                entries: [{ check: "accepted", id: "root", render_ms: 140 }],
+                incomplete: "body_without_target",
+                layout_changes: 0,
+                recover: { bodies: 3, clipped: 0 },
+                renewals: [],
+                targets: 1,
+                unpainted: [],
+              },
               press_to_mark_ms: 1_132,
               render_bound_ms: 16,
               render_source: "frame_bound",
@@ -1718,9 +1853,13 @@ const OPEN_RESULT = '#inbox-pane [data-inbox-thread="row-1"]';
 // A readiness commit can leave the same element connected with the same identifier. Its earlier
 // paint is not the completed result's paint, even when it was after the press and delivered while
 // no result watcher was registered.
-test.each(["previous readiness stage", "before the press", "clipped when it arrived"] as const)(
-  "an Inbox open armed after an earlier paint rejects it, painted %s",
-  async (paint) => {
+test.each([
+  { paint: "previous readiness stage", check: "before_commit", render_ms: 50, clipped: 0 },
+  { paint: "before the press", check: "before_commit", render_ms: -10, clipped: 0 },
+  { paint: "clipped when it arrived", check: "clipped_earlier", render_ms: 50, clipped: 2 },
+] as const)(
+  "an Inbox open armed after an earlier paint rejects it, painted $paint, and names it as held",
+  async ({ paint, check, render_ms, clipped }) => {
     await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
       if (paint === "clipped when it arrived") {
         content.getBoundingClientRect = () => new DOMRect(0, -500, 200, 40);
@@ -1738,6 +1877,19 @@ test.each(["previous readiness stage", "before the press", "clipped when it arri
           {
             duration_ms: 182,
             element_timing: "supported",
+            missed_paint: {
+              changes: [],
+              checked_ms: 182,
+              checks: { [check]: 1 },
+              commit_ms: 150,
+              entries: [{ before_watch: true, check, id: "root", render_ms }],
+              incomplete: "target_unpainted",
+              layout_changes: 0,
+              recover: { bodies: 0, clipped },
+              renewals: [],
+              targets: 1,
+              unpainted: ["root"],
+            },
             press_to_mark_ms: 1_182,
             render_bound_ms: 16,
             render_source: "frame_bound",
@@ -1770,6 +1922,7 @@ test("a delayed registration replays a current element's post-commit paint by th
           held,
           identifierPrefix: "inbox-open:row-1:",
           recover: () => {},
+          renewals: [],
           support: "supported",
         },
         started: 100,
@@ -1860,6 +2013,62 @@ async function batchesRun(): Promise<void> {
   await promise;
   await Promise.resolve();
 }
+
+// Chromium times an element only when it paints carrying its identifier, so a target that lost its
+// identifier and took it back gets no entry. The record says so by the target's history and by
+// naming no entry at all, not by a rejected one.
+test("an Inbox open whose renewed target never paints names its renewal and its tag's history, and no entry", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { target } = markdownBody(result, content, [["Opening line", 0]]);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      const fresh = target();
+      expect(fresh?.textContent).toBe("Opening line");
+      to(210);
+      fresh?.removeAttribute("elementtiming");
+      fresh?.setAttribute("elementtiming", "inbox-open:row-1:body:paint:1:text:0");
+      await batchesRun();
+      frame(216);
+      frame(232);
+      to(1_232);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 132,
+            element_timing: "supported",
+            missed_paint: {
+              changes: [
+                { at_ms: 100, change: "added", id: "body:paint:1:text:0" },
+                { at_ms: 110, change: "untagged", id: "body:paint:1:text:0" },
+                { at_ms: 110, change: "tagged", id: "body:paint:1:text:0" },
+              ],
+              checked_ms: 132,
+              checks: {},
+              commit_ms: 100,
+              entries: [],
+              incomplete: "target_unpainted",
+              layout_changes: 2,
+              recover: { bodies: 0, clipped: 0 },
+              renewals: [
+                { at_ms: 100, id: "body:paint:1:text:0", outcome: "moved", reason: "complete" },
+              ],
+              targets: 1,
+              unpainted: ["body:paint:1:text:0"],
+            },
+            press_to_mark_ms: 1_132,
+            render_bound_ms: 16,
+            render_source: "frame_bound",
+          },
+        ],
+      ]);
+    });
+  } finally {
+    restore();
+  }
+});
 
 // A paint of the target while the pane clipped it is never taken: the target is renewed once the
 // body is shown with no visible target, or with a visible one whose paint came while it was
