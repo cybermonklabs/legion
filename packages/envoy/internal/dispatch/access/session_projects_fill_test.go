@@ -92,8 +92,8 @@ func sessionPairs(t *testing.T, database *store.Store) map[string]time.Time {
 // stored after it records none, as a session a body named does not. A pair no stored act shows is
 // removed, and the marker is written.
 //
-// Control: drop either arm of the fill's sessions (the actor's, or its act's), and the sessions
-// that arm names are left out of what it records.
+// Control: a first fill that drops the pairs it recorded in private projects, and ses_issue,
+// ses_early and ses_early_person lose their PRIV pairs.
 func TestAFillPlacesEverySessionInTheProjectsItActedIn(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -219,8 +219,7 @@ func TestEachBootCatchesUpTheActsAnOlderBuildStored(t *testing.T) {
 // SessionClause shows alice her own session alone. Once the real fill has run over their stored
 // acts, it shows her ses_pub beside her own, and still not ses_priv.
 //
-// Control: a fill that records no pair of a session acting as itself, and ses_pub stays hidden
-// while ses_priv shows.
+// Control: a first fill that drops the pairs it recorded in private projects, and ses_priv shows.
 func TestWithAPrivateProjectTheSessionRuleShowsOtherPublicSessionsAfterTheFill(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
