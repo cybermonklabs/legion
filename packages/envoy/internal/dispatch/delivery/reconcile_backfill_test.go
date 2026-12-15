@@ -605,7 +605,7 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 	if calls := fake.listingCalls(); len(calls) != 0 {
 		t.Fatalf("the finished backfill listed %v, want nothing", calls)
 	}
-	if err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, Production{}, now); err != nil {
+	if err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, Production{}, now, nil); err != nil {
 		t.Fatalf("reconcileWorkflow: %v", err)
 	}
 	calls := fake.listingCalls()

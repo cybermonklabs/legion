@@ -206,11 +206,15 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // A person must grant that permission. Waiting for the grant is not a failed read and does not
 // leave last_reconcile_at or the Delivery page's freshness row stale.
 //
-// Every other step stays gated on the settings and on that check, in that order: the merged
-// pull-request search, the partial rows, both workflows' runs, the runs backfills, the
-// attribution of stored pull requests and RecordDeployedEvents all read a setting (the
-// population, the deploy repository, its workflow paths) or run against the deploy repository's
-// own grants.
+// Every other step stays gated on the settings and on that check, in that order: the repair of
+// the reads the intake owed (repairOwedReads), the merged pull-request search, the partial rows,
+// both workflows' runs, the runs backfills, the attribution of stored pull requests and
+// RecordDeployedEvents all read a setting (the population, the deploy repository, its workflow
+// paths) or run against the deploy repository's own grants. The repair's failures stay its own,
+// as the backfills' do: a row it does not finish stays owed for a later pass. The merged-PR search
+// and the run listings are the fallback scans: each counts what it stores that neither an event
+// nor an owed read brought, and the pass logs those counts once (scanRecoveries), which is the
+// comparison a scan is removed on.
 //
 // The intake's NATS consumer follows the same split: it binds its durable and writes every
 // `pull_request` envelope's head row whatever the settings say, and hands its delivery-timeline
@@ -319,16 +323,21 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		record(step, err)
 	}
 
-	recordRead("reconcile merged pull requests", r.reconcileMergedPullRequests(ctx, settings, searchScope, now))
+	// The reads the intake owed come first: a fact the repair stores is one the scans below then
+	// find stored, which is what their counts of the facts they alone brought compare against.
+	r.repairOwedReads(ctx, settings, now)
+	finds := &scanRecoveries{}
+	recordRead("reconcile merged pull requests", r.reconcileMergedPullRequests(ctx, settings, searchScope, now, finds))
 	recordRead("reconcile partial pull requests", r.reconcilePartialPullRequests(ctx))
 	// The refresh and any close step ran before the settings were read. Record their failures
 	// here so last_error names the steps in this list's order.
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("close pull requests", closeErr)
-	recordRead("reconcile deploy workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now))
+	recordRead("reconcile deploy workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now, finds))
 	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
-		recordRead("reconcile PR-checks workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now))
+		recordRead("reconcile PR-checks workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now, finds))
 	}
+	finds.log()
 	// The runs backfills log and resume their own failures and never reach record(): a rate limit
 	// one meets must not hold last_reconcile_at or set last_error while every regular step
 	// succeeded. Each walks at most backfillWindowsPerPass hours a pass. The created_at backfill
@@ -459,8 +468,9 @@ const mergedPullRequestsStepPrefix = "merged_pull_requests/installation/"
 // classify/upsert failure are errors.Joined into one returned error -- not stringified into a
 // plain errors.New, so a *githubapp.RateLimitError among them still answers errors.As for a
 // caller that needs to tell it apart from an ordinary failure, the same reason
-// reconcileWorkflow's own per-run aggregation keeps its typed error with %w.
-func (r *Reconcile) reconcileMergedPullRequests(ctx context.Context, settings DeliverySettings, scope string, until time.Time) error {
+// reconcileWorkflow's own per-run aggregation keeps its typed error with %w. Each pull request of
+// the population it stores that no event or owed read brought is counted in finds.
+func (r *Reconcile) reconcileMergedPullRequests(ctx context.Context, settings DeliverySettings, scope string, until time.Time, finds *scanRecoveries) error {
 	var mu sync.Mutex
 	var failures []error
 	blocked := map[int64]bool{}
@@ -496,7 +506,7 @@ func (r *Reconcile) reconcileMergedPullRequests(ctx context.Context, settings De
 				windowFailures = append(windowFailures, fmt.Errorf("pull request #%d: %w", pr.Number, err))
 				continue
 			}
-			if err := r.reconcilePullRequest(ctx, settings, repoFull, pr, until); err != nil {
+			if err := r.reconcilePullRequest(ctx, settings, repoFull, pr, until, finds); err != nil {
 				slog.Warn("dispatch delivery: reconcile pull request", "repo", repoFull, "number", pr.Number, "error", err)
 				windowFailures = append(windowFailures, fmt.Errorf("%s#%d: %w", repoFull, pr.Number, err))
 			}
@@ -551,9 +561,10 @@ func (r *Reconcile) searchResultRepo(pr FetchedPullRequest) (string, error) {
 // decision handlePullRequestEnvelope makes: population membership from author (already true,
 // since the search itself filtered on it)/repository/task-label, then the row. A deploy-repo PR
 // the label rule cannot classify yet (IsTaskPR's "neither label" error) is logged and left for a
-// later pass, exactly as intake does. now is the pass's moment (runOnce, on r.clock): the window
-// the classification reads ends an hour past it.
-func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliverySettings, repoFull string, pr FetchedPullRequest, now time.Time) error {
+// later pass. now is the pass's moment (runOnce, on r.clock): the window the classification reads
+// ends an hour past it. A pull request of the population is counted in finds before its row is
+// written, where no event or owed read brought it (scanRecoveries.noteMerge).
+func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliverySettings, repoFull string, pr FetchedPullRequest, now time.Time, finds *scanRecoveries) error {
 	raw := RawPullRequest{Repo: repoFull, Number: pr.Number, Title: pr.Title, Author: pr.Author, Labels: pr.Labels, MergedAt: *pr.MergedAt}
 	isPopulation, err := IsPopulationPR(raw, settings, TimeWindow{Start: time.Unix(0, 0), End: now.Add(time.Hour)})
 	if err != nil {
@@ -562,6 +573,7 @@ func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliveryS
 	if !isPopulation {
 		return DeletePullRequest(ctx, r.pool, repoFull, pr.Number)
 	}
+	finds.noteMerge(ctx, r.pool, repoFull, pr.Number, *pr.MergedAt, now)
 	return UpsertPullRequest(ctx, r.pool, DeliveryPullRequest{
 		Repo: repoFull, Number: pr.Number, Title: pr.Title, URL: pr.URL, Author: pr.Author,
 		CreatedAt: &pr.CreatedAt, MergedAt: pr.MergedAt, Rework: IsRework(pr.Title),
@@ -892,8 +904,14 @@ func runsStep(kind DeliveryRunKind) string {
 // runs listing above it already succeeded) must not let this pass report itself healthy.
 // Reads which of a window's completed runs it lists no jobs of in one bulk query per window
 // (ListRunIDsSkippingJobs): those GitHub has answered a permanent 404 for, and those whose stored
-// jobs a final listing of the attempt listed still proves.
-func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull, workflowPath string, kind DeliveryRunKind, production Production, until time.Time) error {
+// jobs a final listing of the attempt listed still proves. Each run it stores whose attempt or
+// completion no event or owed read brought is counted in finds, before its row is written
+// (scanRecoveries.noteRun); a nil finds counts nothing.
+//
+// The listing names a run by its creation, so a run created before the window's start, one that
+// ran long or a re-run of an older run, is named by none of a later pass's listings: its
+// completion reaches the timeline through its event, or the read that event owed.
+func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull, workflowPath string, kind DeliveryRunKind, production Production, until time.Time, finds *scanRecoveries) error {
 	step, scope := runsStep(kind), runsProgressScope(repoFull, workflowPath)
 	since, err := r.stepSince(ctx, step, scope, until)
 	if err != nil {
@@ -913,6 +931,7 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 		windowFailed := false
 		for _, run := range runs {
 			attempted++
+			finds.noteRun(ctx, r.pool, repoFull, kind, run, until)
 			err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, skipJobs)
 			if err == nil {
 				continue

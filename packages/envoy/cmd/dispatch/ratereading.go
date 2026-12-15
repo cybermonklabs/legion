@@ -69,11 +69,13 @@ const rateReadingCaller = "rate_reading"
 // its context carries.
 //
 // The kinds are architecture_import, delivery_reconcile and ci_reconcile for those leased passes
-// (the one githubreads.Begin of each pass names its read and tags its calls), webhook_intake for
-// the two delivery intakes, api for the API's routes and the GitHub proxy, merge_window for every
-// call of the merge window's reconcile and evaluator, the reads that confirm the conflict
-// worker's token mints among them (mergewindow.GitHubCaller), rate_reading for the reading itself,
-// merge_group_cancel for the merge-group cancel's worker, and other for a call nothing tagged.
+// (the one githubreads.Begin of each pass names its read and tags its calls), delivery_read_repair
+// for the delivery reconcile's reads of what the intake owed (delivery.Reconcile.repairOwedReads),
+// webhook_intake for the two delivery intakes, api for the API's routes and the GitHub proxy,
+// merge_window for every call of the merge window's reconcile and evaluator, the reads that
+// confirm the conflict worker's token mints among them (mergewindow.GitHubCaller), rate_reading for
+// the reading itself, merge_group_cancel for the merge-group cancel's worker, and other for a call
+// nothing tagged.
 // webhook_redelivery would appear only were the sweep to call with an installation token, and
 // it calls with the App's JWT alone.
 //

@@ -47,6 +47,10 @@ const tables = [
   "pull_request_deploys",
   "deploys",
   "applied_deliveries",
+  // The reads of the delivery timeline the intake owed (migration 20261215051201), which no
+  // foreign key reaches: a row a scenario left would have the next scenario's reconcile read a pull
+  // request or a run of the same number again.
+  "delivery_reads_owed",
   // pull_request_heads and check_results are reached by the cascade below (both carry a
   // foreign key into issues); branch_commits carries none, so it is named here.
   "branch_commits",

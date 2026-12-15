@@ -1247,7 +1247,8 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 	fake.handle("GET /repos/cybermonklabs/legion/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		fetches.Add(1)
 		// The fetch's answer decides nothing here; what is counted is that it happened once. A
-		// 500 is logged and acknowledged, as every failed fetch of a merged pull request is.
+		// 500 is owed to the reconcile's repair and acknowledged, as every failed fetch of a merged
+		// pull request is.
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	natsClient := intakeTestClient(t)

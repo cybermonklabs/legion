@@ -1,19 +1,21 @@
 // Intake (LEGION-567): a Dispatch server consumer of the GitHub events Envoy already relays over
 // NATS (`notifications.github.>`), for live updates between the five-minute reconcile's passes.
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
-// redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. A GitHub call
-// that fails here is logged and the message is still acked, because the reconcile that runs every
-// five minutes catches the delivery timeline up. A pull request's head row is not caught up that
-// way: the head pass reads only the rows a write left unread (UpsertPullRequestHead lists those
-// writes), so a missed `pull_request` event reaches the row at that pull request's next event
-// (ListStalePullRequestHeads states the limits). A head row write that did not land at all is
-// handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
-// Intake.deliver, headWriteMaxDeliveries), and so is the record of a merge group event of a
-// repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
-// message is acknowledged and which nothing else would write. The intake also
-// hands a push of a branch to the architecture importer (PushImports), so a component source's
-// branch is imported when it moves rather than at the importer's next five-minute pass; a hand-off
-// that fails is logged and the message acked too, and that five-minute pass is its catch-up.
+// redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. The listener has
+// answered GitHub for each delivery by the time the intake handles it, so GitHub sends it no more:
+// a read of a merged pull request or of a deploy repository's run that does not finish here is
+// owed (delivery_reads_owed, readOwing) before the message is acknowledged, and the reconcile's
+// repair reads it (Reconcile.repairOwedReads); an owe that cannot be written hands the message
+// back. A pull request's head row is not caught up by the reconcile: the head pass reads only the
+// rows a write left unread (UpsertPullRequestHead lists those writes), so a missed `pull_request`
+// event reaches the row at that pull request's next event (ListStalePullRequestHeads states the
+// limits). A head row write that did not land at all is handed back to NATS for a bounded number
+// of redeliveries (ErrHeadNotStored, Intake.deliver, headWriteMaxDeliveries), and so is the record
+// of a merge group event of a repository the merge-group cancel acts on (errMergeGroupNotRecorded),
+// which is written before the message is acknowledged and which nothing else would write. The
+// intake also hands a push of a branch to the architecture importer (PushImports), so a component
+// source's branch is imported when it moves rather than at the importer's next five-minute pass; a
+// hand-off that fails is logged and the message acked, and that five-minute pass is its catch-up.
 package delivery
 
 import (
@@ -117,7 +119,7 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 // message holds one of the intake's in-flight slots (intakeMaxAckPending) until it returns, so it
 // returns without waiting for the import it starts. ctx holds no connection of the pool (deliver),
 // so Pushed may read through the pool. A failure it answers is logged at WARN (`process event`)
-// and the message acknowledged, as deliver does for a handler's error other than ErrHeadNotStored.
+// and the message acknowledged, as deliver does for every handler error but the ones it hands back.
 type PushImports interface {
 	Pushed(ctx context.Context, repo, branch string) error
 }
@@ -444,11 +446,12 @@ const githubIntakeSubject = "notifications.github.>"
 // intakeMessageTimeout bounds how long one envelope's own handling may take -- its GitHub calls
 // (a pull request plus its commit pages, or a workflow run plus its jobs pages, each with this
 // package's own bounded page retries) and its Postgres writes. A handler that runs past it is
-// cancelled and logged, and acked for every failure but one: the five-minute reconcile is this
-// package's catch-up mechanism, so one slow envelope must not hold the consumer. The one
-// failure it does not cover is a deadline that falls on a pull request's head write, or on
-// either of the reads before it, which leaves a head row no pass can offer (ErrHeadNotStored);
-// that envelope is handed back instead, for the bounded number of redeliveries deliver allows.
+// cancelled and logged, so one slow envelope does not hold the consumer. A read of a merged pull
+// request or of a run that the deadline cut short is owed before the envelope is acknowledged
+// (readOwing, whose write runs on a context the deadline does not end), and the reconcile's repair
+// reads it. A deadline that falls on a pull request's head write, or on either of the reads
+// before it, leaves a head row no pass can offer (ErrHeadNotStored); that envelope is handed back
+// instead, for the bounded number of redeliveries deliver allows.
 // It is the default of the intake's own messageTimeout (intakeTuning), and runs on the intake's
 // clock (heldDurable.clock), as the job intake's read does (JobIntake.fire), so a test moves a fake
 // past it rather than waiting it out.
@@ -528,11 +531,10 @@ func consumerGenerationMetadata() map[string]string {
 // deliver handles one message on its key's goroutine: it routes the envelope's payload by the
 // settings the cache holds, or by none while no settings are saved, under the intake's
 // messageTimeout on its clock (heldDurable.clock), and acks: a malformed envelope has nothing to
-// retry, and a route error (a failed GitHub call, or that deadline passing) is caught up by the
-// next reconcile pass rather than by
-// NATS redelivery -- see the package doc comment -- as a push the importer failed to take is by
-// the importer's own five-minute pass. One route error is not, and is the second case below. The
-// deadline is what makes the ack wait
+// retry; a read of a merged pull request or of a run that failed, or that deadline cut short, is
+// owed to the reconcile's repair before the route returns (readOwing); and a push the importer
+// failed to take is caught up by the importer's own five-minute pass. The cases below are the
+// exceptions. The deadline is what makes the ack wait
 // (intakeTuning.ackWait) a bound rather than a hope: without it one stuck GitHub call could hold an
 // in-flight slot past the ack wait and have the message redelivered underneath it. An envelope
 // route answers not handled (an empty payload, a kind route sends to no handler, a push, which
@@ -569,6 +571,13 @@ func consumerGenerationMetadata() map[string]string {
 // finds the event: it leaves an open event, and one decided cancelled or kept, as it stands, and
 // opens again one decided failed or handed_off (cancel.RecordEvent).
 //
+// A read of a merged pull request or of a run that did not finish and whose owe could not be
+// written either (errDeliveryReadNotOwed, readOwing) is handed back the same way, under the same
+// bound, and logged with its delivery GUID: the listener has answered GitHub for that delivery,
+// so an acknowledged envelope loses the fact its read was for. A redelivery reads it again, and
+// its effects are written once for the delivery (appliedOnce), so one that had in fact landed
+// writes nothing new.
+//
 // That hand-back is this process's own answer to the durable, and it is made only while the
 // hold still covers it (intakeDelivery.mayAnswer): a hand-back a process makes after its hold
 // has lapsed reaches the durable a take-over created again or kept under the same name, where it
@@ -593,9 +602,9 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// notStored is set by the two route errors NATS must redeliver, a head row and a merge group
-	// record that were not stored, which the deferred answer below reads: every other path
-	// acknowledges.
+	// notStored is set by the three route errors NATS must redeliver, a head row, a merge group
+	// record and an owed read that were not stored, which the deferred answer below reads: every
+	// other path acknowledges.
 	notStored := false
 	defer func() {
 		if handling.Err() != nil {
@@ -637,6 +646,12 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back",
 			"delivery_guid", envelope.SourceEventID)
 		return
+	case errors.Is(err, errDeliveryReadNotOwed):
+		notStored = in.notStoredHandBack(msg, err,
+			"dispatch delivery: a read of the delivery timeline could be neither finished nor owed in the deliveries allowed; acknowledging the envelope, whose fact only a scan of the delivery reconcile can still find",
+			"dispatch delivery: a read of the delivery timeline was neither finished nor owed; handing the envelope back",
+			"delivery_guid", envelope.SourceEventID)
+		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
 		return
@@ -649,9 +664,9 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 }
 
 // notStoredHandBack reports whether deliver hands msg back, an envelope whose write failed with
-// err (ErrHeadNotStored, errMergeGroupNotRecorded): false once it has spent the deliveries allowed
-// (headWriteMaxDeliveries), logged at ERROR as spent, and true before, logged at WARN as
-// handBack. fields follow the subject in both lines.
+// err (ErrHeadNotStored, errMergeGroupNotRecorded, errDeliveryReadNotOwed): false once it has
+// spent the deliveries allowed (headWriteMaxDeliveries), logged at ERROR as spent, and true
+// before, logged at WARN as handBack. fields follow the subject in both lines.
 func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) bool {
 	delivered, done := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	attrs := append([]any{"subject", msg.Subject}, fields...)
@@ -665,8 +680,8 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 }
 
 // headWriteRedeliverAfter is how long NATS waits before handing back an envelope whose pull
-// request's head row, or whose merge group event's record for the merge-group cancel, could not be
-// stored (deliver). It is not zero because the write that
+// request's head row, whose merge group event's record for the merge-group cancel, or whose owe
+// of an unfinished read could not be stored (deliver). It is not zero because the write that
 // failed is the same write each time: a plain Nak would have the server redeliver at once, and
 // a database that is refusing writes would then spin the consumer against it as fast as the
 // round trip allows.
@@ -685,10 +700,10 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 // server's, which no clock of this module reaches.
 const headWriteRedeliverAfter = 10 * time.Second
 
-// headWriteMaxDeliveries is how many deliveries one envelope whose head row, or merge group
-// record, could not be stored gets before deliver acknowledges it and logs the loss. A merge
-// group record is held to the same cap for the same reasons; the reasoning below is the head
-// row's, which it was measured for. Without it there is no bound
+// headWriteMaxDeliveries is how many deliveries one envelope whose head row, merge group record or
+// owed read could not be stored gets before deliver acknowledges it and logs the loss. A merge
+// group record and an owed read are held to the same cap for the same reasons; the reasoning below
+// is the head row's, which it was measured for. Without it there is no bound
 // at all: the durable sets no MaxDeliver, and a delayed Nak holds the message in the
 // consumer's ack-pending set, so a write that fails the same way every time is redelivered
 // every headWriteRedeliverAfter for ever and holds an in-flight slot throughout. Four such
@@ -728,7 +743,7 @@ const headWriteRedeliverAfter = 10 * time.Second
 const headWriteMaxDeliveries uint64 = 30
 
 // headWriteDeliveriesSpent reports how many times the server has delivered msg and whether
-// that is every delivery the intake allows a head write, or a merge group record, to fail in
+// that is every delivery the intake allows a head write, a merge group record or an owe to fail in
 // (allowed, its headWriteMaxDeliveries), writing a metadata read that fails to logger, the
 // intake's.
 //
@@ -751,7 +766,8 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // synchronize, reopened, edited and closed — records the pull request's head first
 // (recordPullRequestHead, pull_request_heads.go), for any author and any repository, since a
 // check result is measured against that head. A head write that could not be made at all is
-// the one failure this hands the envelope back for (delivery.ErrHeadNotStored): nothing else
+// one failure this hands the envelope back for (delivery.ErrHeadNotStored), and an owe of the
+// merge's read that could not be written (below) is the other: nothing else
 // repairs a head row that write did not reach, since the reconcile's passes read only the rows a
 // write left unread, and both statements behind that write are `on conflict … do update`, so the
 // redelivery writes the same pair. That covers the write itself and the read of Postgres before
@@ -767,11 +783,16 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // delivery row stale (ForgetAttributionInputs), so the backfill reads the edited text from
 // GitHub, as the head write reads it from the envelope; a failure of that write returns before
 // the head write and is handed back with it. Only a merge (action "closed", merged "true") does
-// anything else for the delivery timeline, and only by the settings; its author and
-// excluded-repository checks run on the envelope's own fields, so a merge by anyone outside the
-// population costs no GitHub call of its own. It reports whether it stored the pull request's
-// delivery row: a head write is not one, and neither is a row it deleted or a pull request
-// outside the population, so neither ships with anything.
+// anything else for the delivery timeline, and only by the settings, with one more case: a label
+// added to or taken from a merged pull request ("labeled", "unlabeled") reads it where its read
+// is owed, since a label is what a read that found the pull request with neither task label waits
+// for. The author and excluded-repository checks run on the envelope's own fields, so a merge by
+// anyone outside the population costs no GitHub call of its own. The merge's read of GitHub
+// (Attributor.readMerge) runs under readOwing: a read that does not finish is owed to the
+// reconcile's repair before the envelope is acknowledged, and an owe that cannot be written
+// hands the envelope back (errDeliveryReadNotOwed). It reports whether it stored the pull
+// request's delivery row: a head write is not one, and neither is a row it deleted or a pull
+// request outside the population, so neither ships with anything.
 //
 // The forget and the merge key the delivery row by the envelope's own `repo`, as the head write
 // keys the head row.
@@ -799,64 +820,98 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 			return false, headErr
 		}
 	}
-	if settings == nil || payload["action"] != "closed" || payload["merged"] != "true" {
+	if settings == nil || payload["merged"] != "true" {
 		return false, nil
 	}
-	author := payload["author"]
-
-	if containsString(settings.ExcludedRepos, repoFull) {
+	action := payload["action"]
+	if action != "closed" && action != "labeled" && action != "unlabeled" {
 		return false, nil
 	}
-	if !containsString(settings.PopulationAuthors, author) {
+	if containsString(settings.ExcludedRepos, repoFull) || !containsString(settings.PopulationAuthors, payload["author"]) {
 		return false, nil
 	}
-
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return false, err
 	}
-
-	fetched, fetchErr := FetchPullRequest(ctx, in.clock, in.github, owner, repo, number)
-	if fetchErr != nil {
-		// The population/task-label decision needs the fetch (labels aren't in the webhook
-		// payload); without it we cannot tell whether this PR belongs in the population at all,
-		// so nothing is written here. The reconcile's merged-PR search will find and complete
-		// this PR on its own within five minutes.
-		return false, fmt.Errorf("complete merged PR %s#%d: %w", repoFull, number, fetchErr)
+	if number <= 0 {
+		return false, fmt.Errorf("pull-request envelope: malformed number %q: no pull request has it", payload["number"])
 	}
-	if fetched.MergedAt == nil {
-		return false, fmt.Errorf("merged-PR envelope for %s#%d, but GitHub reports it unmerged", repoFull, number)
-	}
+	owe := owedRead{owedReadKey: owedReadKey{repo: repoFull, subject: OwedReadMerge, number: int64(number)}, deliveryID: deliveryIDOf(ctx)}
+	return in.readOwing(ctx, owe, action != "closed", func() (bool, OwedReadReason, error) {
+		return in.attributor.readMerge(ctx, in.clock, in.pool, in.github, *settings, owner, repo, repoFull, number, messages)
+	})
+}
 
-	raw := RawPullRequest{Repo: repoFull, Number: number, Title: fetched.Title, Author: fetched.Author, Labels: fetched.Labels, MergedAt: *fetched.MergedAt}
-	isPopulation, err := IsPopulationPR(raw, *settings, liveIntakeWindow())
+// errDeliveryReadNotOwed is readOwing's answer where a read did not finish and its owe could not
+// be written either: nothing else would read the fact, so deliver hands the envelope back, as it
+// does a head row that was not stored.
+var errDeliveryReadNotOwed = errors.New("a read of the delivery timeline was neither finished nor owed")
+
+// owedReadWriteTimeout bounds the write of an owe (readOwing), which runs on a context of its own:
+// one row, which Postgres answers in milliseconds, and within the intake's stop budget
+// (intakeStopBudget), so a stop waits no longer for it than for the handler it ends.
+const owedReadWriteTimeout = 5 * time.Second
+
+// readOwing makes read, the read of GitHub an envelope asks for of owe's pull request or run, and
+// keeps what it leaves owed. It takes the revision of the row owed for that key before the read
+// begins (owedRevision). Where onlyOwed is set and no read is owed, it reads nothing. A read that
+// finishes deletes the row, only while the row still holds that revision, so an owe a concurrent
+// read or repair made since stands (settleOwedRead). A read that does not finish owes the read,
+// with the reason read gave, the delivery and, for a run, the attempt and completion owe names
+// (writeOwedRead), on a context that ctx's end does not end, since a read that ran out of the
+// message's time is the one most in need of its owe; where that write fails it answers the read's
+// error joined with errDeliveryReadNotOwed, which deliver hands back. It answers whether read
+// stored the fact, and read's error, which deliver logs at WARN (`process event`) once the read is
+// owed.
+//
+// A failed read of the owed row's revision is logged and the read goes on: a read that finishes
+// then deletes no row, which the repair reads again and finds stored, and one that does not still
+// owes it. With onlyOwed set it reads nothing and answers that failure.
+func (in *Intake) readOwing(ctx context.Context, owe owedRead, onlyOwed bool, read func() (bool, OwedReadReason, error)) (bool, error) {
+	revision, owed, err := owedRevision(ctx, in.pool, owe.owedReadKey)
 	if err != nil {
-		// IsTaskPR's "neither label" error: a deploy-repo PR GitHub's own classifier workflow has
-		// not labelled yet. Surfaced, not guessed; the reconcile retries this PR's label on its
-		// next pass.
-		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
+		if onlyOwed {
+			return false, fmt.Errorf("read whether a read of %s %s #%d is owed: %w", owe.subject, owe.repo, owe.number, err)
+		}
+		in.tuning.log.Warn("dispatch delivery: read no owed read's revision; reading GitHub all the same",
+			"repo", owe.repo, "subject", owe.subject, "number", owe.number, "error", err)
 	}
-	if !isPopulation {
-		return false, DeletePullRequest(ctx, in.pool, repoFull, number)
+	if onlyOwed && !owed {
+		return false, nil
 	}
-
-	if err := in.attributor.completePullRequest(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, number, fetched, messages); err != nil {
-		return false, err
+	wrote, again, readErr := read()
+	if again == "" {
+		if owed {
+			if _, err := settleOwedRead(ctx, in.pool, owe.owedReadKey, revision, "", 0, time.Time{}); err != nil {
+				in.tuning.log.Warn("dispatch delivery: a finished read did not end its owed row; the repair reads it again",
+					"repo", owe.repo, "subject", owe.subject, "number", owe.number, "error", err)
+			}
+		}
+		return wrote, readErr
 	}
-	return true, nil
+	owe.reason = again
+	oweCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), owedReadWriteTimeout)
+	defer cancel()
+	if err := writeOwedRead(oweCtx, in.pool, owe, in.clock.Now()); err != nil {
+		return wrote, errors.Join(readErr, fmt.Errorf("%w: %w", errDeliveryReadNotOwed, err))
+	}
+	in.tuning.log.Info("dispatch delivery: owed a read the delivery timeline's repair makes",
+		"repo", owe.repo, "subject", owe.subject, "number", owe.number, "reason", again, "delivery_guid", owe.deliveryID)
+	return wrote, readErr
 }
 
 // completePullRequest finishes writing one merged pull request's complete row -- session
 // trailers, attribution inputs, issue resolution, and the upsert -- once its GitHub facts
-// (FetchPullRequest's answer) are in hand. The shared tail both intake's live
-// handlePullRequestEnvelope and reconcile's completePartialPullRequest call, so "a live webhook
-// completes a PR" and "reconcile completes a partial row" write through the exact same last
-// steps, never two copies that can drift from each other. A commit fetch that fails, for any
-// reason, returns its error without writing anything: completing the row from what was read
-// would record its sessions and commit-message keys short for good. The row stays as it was
-// (still partial, for reconcile's own caller; unwritten, for intake's, whose merged-PR search then
-// finds it), so the next pass retries the whole completion. A rate limit comes back as the
-// *githubapp.RateLimitError, which stops reconcile's batch.
+// (FetchPullRequest's answer) are in hand. The shared tail of the merge's read (readMerge), which
+// the intake and the reconcile's repair of owed reads make, and of reconcile's
+// completePartialPullRequest, so "a live webhook completes a PR" and "reconcile completes a
+// partial row" write through the exact same last steps, never two copies that can drift from each
+// other. A commit fetch that fails, for any reason, returns its error without writing anything:
+// completing the row from what was read would record its sessions and commit-message keys short
+// for good. The row stays as it was (still partial, for reconcile's own caller; unwritten, for the
+// merge's read, which stays owed), so a later read retries the whole completion. A rate limit
+// comes back as the *githubapp.RateLimitError, which stops reconcile's batch.
 //
 // read is the pull request's commit messages when the caller has already paged them — intake's
 // head write does where no source above commit trailers names an issue — and nil when it has
@@ -902,14 +957,17 @@ func liveIntakeWindow() TimeWindow {
 // handleWorkflowEnvelope processes one `kind:"workflow"` envelope for the workflow bound to kind
 // (the deploy workflow or the PR-checks workflow, whichever subject this consumer was bound to).
 // The envelope's repo/run_id are used only to know which run to ask GitHub about: every stored
-// field (head SHA, timing, conclusion, URL, PR number) comes from FetchWorkflowRun's own answer,
-// never trusted from the envelope directly -- an Envoy /v1 bearer (any agent session) can publish
-// an arbitrary envelope naming any repo/run_id/conclusion/timing, and this is the one place a
-// forged value could otherwise rewrite a real run's stored facts. A run row is written whatever
-// its current state (so an in-progress run appears before it concludes, per CONTRACT.md); jobs
-// are fetched and written only once GitHub reports the run concluded, recording the final listing
-// of its attempt where the listing is one (finalListingAttempt). It reports whether it stored the
-// run, with or without its jobs.
+// field (head SHA, timing, conclusion, URL, PR number) comes from GitHub's own answer, never
+// trusted from the envelope directly -- an Envoy /v1 bearer (any agent session) can publish an
+// arbitrary envelope naming any repo/run_id/conclusion/timing, and this is the one place a forged
+// value could otherwise rewrite a real run's stored facts. The read (readDeliveryRun) writes a run
+// row whatever its current state (so an in-progress run appears before it concludes, per
+// CONTRACT.md), and its jobs only once GitHub reports the run concluded. It runs under readOwing:
+// a read that does not finish, the jobs' included, or that finds running a run whose envelope
+// (action "completed") reported it completed, is owed to the reconcile's repair before the
+// envelope is acknowledged, since no listing of the reconcile names a run created before its
+// window, and an owe that cannot be written hands the envelope back. It reports whether it stored
+// the run, with or without its jobs.
 func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
@@ -923,28 +981,20 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	if err != nil {
 		return false, fmt.Errorf("workflow envelope: malformed run_id %q: %w", payload["run_id"], err)
 	}
-
-	fetched, err := FetchWorkflowRun(ctx, in.clock, in.github, owner, repo, runID)
-	if err != nil {
-		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
+	if runID <= 0 {
+		return false, fmt.Errorf("workflow envelope: malformed run_id %q: no run has it", payload["run_id"])
 	}
-
-	if err := UpsertRun(ctx, in.pool, StoredRun(repoFull, kind, fetched)); err != nil {
-		return false, fmt.Errorf("upsert run %d: %w", runID, err)
+	completed := payload["action"] == "completed"
+	owe := owedRead{
+		owedReadKey: owedReadKey{repo: repoFull, subject: OwedReadRun, number: runID},
+		runKind:     kind,
+		runAttempt:  runAttemptOf(payload),
+		completed:   completed,
+		deliveryID:  deliveryIDOf(ctx),
 	}
-
-	if fetched.CompletedAt == nil {
-		return true, nil
-	}
-	fetchedJobs, whole, err := listWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
-	if err != nil {
-		// The run row is already written; the reconcile's own run listing fetches this run's
-		// jobs too and will complete them.
-		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
-	}
-	production := settings.Production()
-	jobs := RunJobs(repoFull, runID, fetchedJobs, production)
-	return true, upsertRunJobs(ctx, in.pool, repoFull, runID, jobs, JobsComplete(jobs), finalListingAttempt(fetched, fetchedJobs, whole), jobsRule(production))
+	return in.readOwing(ctx, owe, false, func() (bool, OwedReadReason, error) {
+		return readDeliveryRun(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, kind, settings.Production(), runID, completed)
+	})
 }
 
 type commitMessagePayload struct {
