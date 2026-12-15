@@ -46,7 +46,7 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
 4. **A required check with no run:** read `skill://legion-pr-state/references/check-with-no-run.md` and take its first row that fits.
 
 5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push. A code owner's rule needs that owner's review.
-6. **A required check that fails on the base too is no fault of the change.** The merger fixes its cause in a separate pull request against the base, from a branch of the tree, never in this issue's approved change, and the tree's architect takes that pull request to its merge as its part says for a pull request that no merger merges. Once that fix merges, the merger merges the base forward only where a trigger of part 4 holds. No other role waits for that fix.
+6. **A required check that fails on the base too is no fault of the change.** The merger fixes its cause in a separate pull request against the base, from a branch of the tree, never in this issue's approved change, and links it on no issue. The tree's architect takes that pull request to its merge as its part says for a pull request that no merger merges, and tells the merger once it merges. Then the merger merges the base forward only where a trigger of part 4 holds. No other role waits for that fix.
 
 ## 3. A refused merge or a queue entry
 

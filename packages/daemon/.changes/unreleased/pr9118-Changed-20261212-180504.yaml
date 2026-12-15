@@ -16,12 +16,15 @@ body: |-
   check. A person's later request that changes what an issue delivers goes into its spec as a
   changed requirement, and becomes a new issue only when it is work that a person must see or
   decide on its own. A proof delivery merges in rounds, each naming what it delivers and what is
-  left, and the architect records what is left with `report_defect` after its sign-off, so the
-  issue's next change carries it. A required check that also fails on the base is the merger's to
-  fix in a separate pull request against the base, which the architect takes to its merge, and no
-  other role waits for it. The implementer's pull request body names under "Proven by" only a run
-  that has happened, its diff read before the handoff reads each merge of the base as its remerge
-  diff, and every role's brief to a subagent states as fact only what it checked.
+  left, and once its last step has passed the architect records what is left with `report_defect`,
+  so the issue's next change carries it and the issue does not close while it is open. A required
+  check that also fails on the base is the merger's to fix in a separate pull request against the
+  base, linked on no issue, which the architect takes to its merge, and no other role waits for
+  it; a `ci_check` whose job no required check covers is the implementer's. A root-cause plan
+  agreed on Envoy is recorded on the plan task's thread. The implementer's pull request body names
+  under "Proven by" only a run that has happened, its diff read before the handoff reads each
+  merge of the base as its remerge diff, and every role's brief to a subagent states as fact only
+  what it checked.
 time: 2026-12-12T18:05:04Z
 custom:
   Issue: pr9118

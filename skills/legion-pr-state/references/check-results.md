@@ -33,9 +33,6 @@ Also read it before a tester's, reviewer's or accepting architect's neutral clea
    A CI-derived pass counts for both implementer and tester.
 
 3. **Record what the run observed.**
-   Bound each claim by the command, search scope or diff range that supports it.
-   Write reviewer evidence only after the results exist.
-   Re-read affected prose after later code changes or merge resolutions.
    Run checks from one fixed-path clone for your role under `$TMPDIR`.
    Check out each head there.
    If the check needs the workspace itself, run it there instead.
@@ -73,14 +70,12 @@ Also read it before a tester's, reviewer's or accepting architect's neutral clea
    Uncertainty or disagreement alone returns no work and fails no round.
    Return a demonstrated behaviour defect to implementation: the tester fails the round, and the reviewer requests changes.
    Run no check on your own behaviour change as a substitute for returning it.
-   A comment, wording, style or other code-quality finding holds no approval unless it shows a correctness, security or structural defect.
-   The accepting architect fixes a wording defect by this procedure too. With no later deciding role, it decides the carries itself from the independent report.
    After independent neutrality and impact review, record your own valid carries at the cleanup head.
    Each `--observed` identifies the earlier qualifying pass, cleanup SHA and independent report.
    Preserve each original negative control, and read CI at the new head.
    With no preceding tester, the reviewer runs its non-CI checks at the resulting head instead of borrowing implementation passes.
    The next deciding role that did not create the cleanup head assesses the carries.
-   This is the reviewer after tester cleanup, or the architect after reviewer cleanup or when no reviewer precedes acceptance.
+   This is the reviewer after tester cleanup, or the architect after reviewer cleanup or when no reviewer precedes acceptance; the accepting architect decides its own cleanup's carries from the independent report.
    The subagent's neutrality review does not replace that decision.
    An accepted neutral cleanup needs neither an implementer-answer round nor an invented red regression test.
    It never permits approval of behaviour implemented by the deciding session.
