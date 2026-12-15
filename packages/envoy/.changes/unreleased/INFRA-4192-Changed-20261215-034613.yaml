@@ -4,25 +4,34 @@ body: |-
   start of the last sweep that ran whole, less two minutes, rather than the last 66 minutes every
   two minutes: a sweep sends one listing request for each 100 attempts since its cursor, about 57
   at 23.7 deliveries a second and 68 at 28, where it sent about 940 and 1,110. A first sweep, with
-  no cursor, still lists the 72 hours GitHub keeps, and `redeliver-webhooks --since` still lists
-  back to its own window and leaves the cursor alone. An OK redelivery the listing returns closes
+  no cursor, still lists the 72 hours GitHub keeps. An OK redelivery the listing returns closes
   its delivery then, however far off the delivery's next request is. The sweep reads one page at a
   time, so it never holds the attempts it lists, and a listing a failure, a rate limit, a cap or a
-  dead process cuts short leaves its progress in the redelivery bucket under `listing`, which the
-  next sweep takes up at the first page the last did not finish; the cursor moves only when a
-  sweep ends its listing whole. A sweep whose last answer from GitHub leaves less than a fifth of
-  the App's budget (`X-RateLimit-Limit`) sends GitHub nothing more and leaves the rest to the next
-  sweep, so the App's token mints and installation lookups keep that fifth. The pass line
-  `webhook redelivery sweep`, and the line of a sweep that fails, carry `listing_requests`,
-  `deliveries_in_window`, `app_calls`, `rate_resource`, `rate_limit`, `rate_remaining` and
-  `budget_stop`; the pass line also carries `resumed`.
+  dead process cuts short leaves its progress in the redelivery bucket under `listing`; the cursor
+  moves only when a sweep ends its listing whole. Each sweep reads the newest attempts first,
+  then the deliveries whose retry is due, and only then the older stretch an earlier sweep left
+  unfinished, so a backlog holds back no newer failure and no due retry; a stored page that fails
+  is read again from the newest attempts' last page. A delivery's next request is due a backoff
+  after its own request, not after the sweep began. `redeliver-webhooks --since` still lists back
+  to its own window and leaves the cursor alone; one that stops at its cap keeps where it stopped
+  under `since`, and the next takes it up after its own window. A sweep whose last answer from
+  GitHub leaves less than a fifth of the App's budget (`X-RateLimit-Limit`) sends GitHub nothing
+  more, and no sweep sends a request until GitHub's `X-RateLimit-Reset`, so the App's token mints
+  and installation lookups keep that fifth; an answer that names no budget is logged once. The
+  pass line `webhook redelivery sweep`, and the line of a sweep that fails, carry
+  `listing_requests`, `deliveries_in_window`, `app_calls`, `rate_resource`, `rate_limit`,
+  `rate_remaining` and `budget_stop`; the pass line also carries `resumed`.
 
   `DISPATCH_REDELIVERY_HOOK` names the hook the sweep keeps its state under, for two Apps' sweeps
   over one bucket: under keys that start with the hook and a dot, its cursor, its progress, its
   back-fill marker, and the records and index entries of its deliveries, which only that sweep
   reads, decides and asks GitHub for. GitHub gives an event one GUID on every webhook it reaches,
-  so each hook keeps its own record of that GUID. Unset, the sweep keeps the bucket's unprefixed
-  keys and writes its records byte for byte as before. `redeliver-webhooks` reads it too.
+  so each hook keeps its own record of that GUID. A named hook's sweep keeps its own backoff and
+  carries `hook=<name>` on its log lines. Unset, the sweep keeps the bucket's unprefixed keys, the
+  state of whichever App's sweep ran unset before, and writes its records byte for byte as before;
+  a deployment that changes `DISPATCH_APP_*` leaves the old App's sweep unset and gives the new
+  App's sweep a hook. `redeliver-webhooks` reads it too, and with `DISPATCH_APP_ID` set it holds
+  and records its App's rate limits under that App's own scope.
 time: 2026-12-15T03:46:13Z
 custom:
   Issue: INFRA-4192
