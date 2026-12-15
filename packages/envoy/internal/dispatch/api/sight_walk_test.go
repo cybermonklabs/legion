@@ -90,6 +90,10 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 			calls = append(calls, sightCall{target: path + "?" + url.Values{key: {value}}.Encode(), sent: append(sent(path), value)})
 		}
 	}
+	if strings.HasSuffix(route.Pattern, "/changes") {
+		// A document's changes are read between two versions, which the seeds write.
+		calls = append(calls, sightCall{target: path + "?version_from=1&version_to=2", sent: sent(path)})
+	}
 	return calls
 }
 

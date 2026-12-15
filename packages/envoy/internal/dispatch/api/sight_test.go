@@ -124,6 +124,8 @@ func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture)
 			kind = route.IDs.Kind
 		}
 		switch {
+		case (route.ProjectOf == projectPathArtifact || kind == "artifact") && sightSpecOnly(route.Pattern):
+			return f.lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, of.issue)
 		case route.ProjectOf == projectPathArtifact || kind == "artifact":
 			return of.document
 		case route.ProjectOf == projectPathAsk || kind == "ask":
@@ -160,6 +162,12 @@ func (f *sightFixture) lookup(query, arg string) string {
 		return "x"
 	}
 	return value
+}
+
+// sightSpecOnly reports whether pattern is a document row that reads an issue's spec alone (its
+// form, its reviews), so the walk names it the issue's spec rather than the project's document.
+func sightSpecOnly(pattern string) bool {
+	return strings.HasSuffix(pattern, "/spec-form") || strings.HasSuffix(pattern, "/reviews")
 }
 
 // path is route's pattern with each wildcard filled from of (value), and the {id} the path's row
