@@ -888,8 +888,8 @@ remaining check decides the cause. A failure of the change itself sends the issu
 the base's newer code causes takes a merge of the base that adapts the change, since a merge whose
 tree is git's own merge of the head and the base's tip gives the tree that already failed. A check
 that fails on the base too is the merger's to fix in a separate pull request against the base,
-under that pull request's own review and checks, never in the issue's approved change; once that
-fix merges, the merger merges the base forward. A cause that is not the entry's fault has one of
+under that pull request's own review and checks, never in the issue's approved change, and linked
+on no issue; once that fix merges, the merger enters the head again. A cause that is not the entry's fault has one of
 four signs: `runner shutdown`, `lost communication`, `cancelled from outside` (a cancel before the
 job's time limit, with no failed step) or `flaky test`. For it, the merger makes no
 re-run and enters the head the daemon's message names again, once for that removal. It records
