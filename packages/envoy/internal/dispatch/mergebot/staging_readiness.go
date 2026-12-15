@@ -106,15 +106,15 @@ func readinessFact(r Readiness) string {
 }
 
 // readIssue reads what Ready needs of pr's Dispatch issue at head, against base, the judged head
-// of its base branch. In stage and land mode it reads the issue's design gate first while required,
-// the base ruleset's required checks, does not name Legion verification: that check carries the
-// gate once the ruleset requires it, and the bot then holds no gate of its own. Print mode reads
-// no design gate.
+// of its base branch. In stage, drain and land mode it reads the issue's design gate first while
+// required, the base ruleset's required checks, does not name Legion verification: that check
+// carries the gate once the ruleset requires it, and the bot then holds no gate of its own. Print
+// mode reads no design gate.
 func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string, required []string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
-	if mode := b.Modes.Of(repo); (mode == ModeStage || mode == ModeLand) && !slices.Contains(required, LegionVerificationCheck) &&
+	if mode := b.Modes.Of(repo); (mode == ModeStage || finishesLanding(mode)) && !slices.Contains(required, LegionVerificationCheck) &&
 		!b.designGateReady(ctx, repo, pr.Rank.IssueKey) {
 		return IssueResults{DesignGateNotOpen: true}, nil
 	}
