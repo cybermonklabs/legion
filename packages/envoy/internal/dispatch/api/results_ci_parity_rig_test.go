@@ -246,6 +246,14 @@ func ciCopiedPending(id int64, status string) delivery.CopiedCheck {
 	}}
 }
 
+// ciReadAnswerOf is check as a read answer gives it, an hour after the completion of every run
+// completedRun lists, with a boundary at the check's record sequence: the contract takes the
+// fields of such an answer of an equal observation, and settles a check the copy holds unresolved.
+func ciReadAnswerOf(check delivery.CopiedCheck) delivery.CopiedCheck {
+	check.Read = &cievidence.ReadPoint{Boundary: check.Seq, ReadAt: ciParityCompletedAt.Add(time.Hour)}
+	return check
+}
+
 // ciParityRevision is revision number of sha with checks, of a head intake publishes settled and
 // complete, made now.
 func ciParityRevision(sha string, number int64, checks ...delivery.CopiedCheck) delivery.CIHeadRevision {
@@ -260,21 +268,17 @@ func (r ciParityRig) revise(t *testing.T, rev delivery.CIHeadRevision) delivery.
 }
 
 // applyCIRevision applies rev to the copy on pool in a transaction of its own, through the writer
-// intake's consumer writes with, and answers what it did. Of two observations of one check, or of
-// one status context, the later revision's is the newer.
+// intake's consumer writes with, and answers what it did. The writer orders two observations of
+// one check, or of one status context, by intake's contract, as the consumer does: a later
+// revision that changes a check without moving its status, conclusion or times is written only
+// where it carries a read answer's read point or a new record sequence.
 func applyCIRevision(t *testing.T, pool *store.Pool, rev delivery.CIHeadRevision) delivery.CIHeadApplied {
 	t.Helper()
 	ctx := context.Background()
 	var applied delivery.CIHeadApplied
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var err error
-		applied, err = delivery.ApplyCIHeadRevision(ctx, tx, rev,
-			func(stored, incoming delivery.CopiedCheck) (delivery.CopiedCheck, bool) {
-				return incoming, incoming.Revision > stored.Revision
-			},
-			func(stored, incoming delivery.CopiedStatus) (delivery.CopiedStatus, bool) {
-				return incoming, incoming.Revision > stored.Revision
-			})
+		applied, err = delivery.ApplyCIHeadRevision(ctx, tx, rev)
 		return err
 	}); err != nil {
 		t.Fatalf("apply revision %d of %s@%s in a transaction of its own: %v", rev.Revision, rev.Head.Repo, rev.Head.HeadSHA, err)

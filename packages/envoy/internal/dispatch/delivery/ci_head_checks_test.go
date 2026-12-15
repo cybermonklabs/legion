@@ -570,7 +570,7 @@ func seedCIRevision(t *testing.T, ctx context.Context, pool *store.Pool, rev cie
 		t.Fatalf("begin revision %d of %s: %v", rev.Seq, rev.Head(), err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	applied, err := ApplyCIHeadRevision(ctx, tx, ciHeadRevisionOf(rev, ciTestStart), ciCheckByContract, ciStatusByContract)
+	applied, err := ApplyCIHeadRevision(ctx, tx, ciHeadRevisionOf(rev, ciTestStart))
 	if err != nil || !applied.Applied {
 		t.Fatalf("apply revision %d of %s = %+v, %v; want it applied", rev.Seq, rev.Head(), applied, err)
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -311,7 +313,7 @@ func (r *CIRevisions) write(ctx context.Context, msg *natsgo.Msg, rev CIHeadRevi
 		return CIHeadApplied{}, fmt.Errorf("begin revision %d of CI head %s@%s: %w", rev.Revision, rev.Head.Repo, rev.Head.HeadSHA, err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	applied, err := ApplyCIHeadRevision(ctx, tx, rev, ciCheckByContract, ciStatusByContract)
+	applied, err := ApplyCIHeadRevision(ctx, tx, rev)
 	if err != nil {
 		return CIHeadApplied{}, err
 	}
@@ -364,20 +366,55 @@ func (r *CIRevisions) done(msg *natsgo.Msg, streamSeq uint64, outcome ciRevision
 	}
 }
 
+// ciHeadRevisionOf is rev as the copy stores it, at the stream time at. The contract admits U+0000
+// in the text of a run or a status, which any holder of checks or status write can put there, and
+// PostgreSQL's text refuses it: a revision that fails its write goes back to the stream every
+// minute, and every later revision of its head carries the same text. So each text the contract
+// does not hold to GitHub's enum is stored as text.StorableReplacement makes it. Two contexts that
+// differ only there become one, which one statement cannot write twice, so the newer of their
+// statuses by the contract's order is kept (newestOfEachContext).
 func ciHeadRevisionOf(rev cievidence.Revision, at time.Time) CIHeadRevision {
 	head := rev.Head()
 	checks := make([]CopiedCheck, len(rev.Record.CheckRuns))
 	for i, run := range rev.Record.CheckRuns {
+		run.AppSlug, run.Name, run.URL = text.StorableReplacement(run.AppSlug), text.StorableReplacement(run.Name), text.StorableReplacement(run.URL)
+		run.Conclusion = cievidence.Conclusion(text.StorableReplacement(string(run.Conclusion)))
+		run.WorkflowEvent = text.StorableReplacement(run.WorkflowEvent)
+		run.Output = cievidence.Output{Title: text.StorableReplacement(run.Output.Title), Summary: text.StorableReplacement(run.Output.Summary)}
 		checks[i] = CopiedCheck{CheckRun: run}
 	}
 	statuses := make([]CopiedStatus, len(rev.Record.Statuses))
+	replaced := false
 	for i, status := range rev.Record.Statuses {
+		key := text.StorableReplacement(status.Context)
+		replaced = replaced || key != status.Context
+		status.Context, status.TargetURL = key, text.StorableReplacement(status.TargetURL)
+		status.Description, status.CreatorLogin = text.StorableReplacement(status.Description), text.StorableReplacement(status.CreatorLogin)
 		statuses[i] = CopiedStatus{Status: status}
+	}
+	if replaced {
+		statuses = newestOfEachContext(statuses)
 	}
 	return CIHeadRevision{
 		Head: CIHeadOf(head.Owner+"/"+head.Repo, head.SHA), Revision: int64(rev.Seq),
 		Settled: rev.Settled, Complete: rev.Complete, RevisionAt: at, Checks: checks, Statuses: statuses,
 	}
+}
+
+// newestOfEachContext is statuses, in place, with each context once: the newest of its statuses
+// by the contract's order (cievidence.CompareStatus), where the first listed wins a tie.
+func newestOfEachContext(statuses []CopiedStatus) []CopiedStatus {
+	kept := statuses[:0]
+	for _, status := range statuses {
+		at := slices.IndexFunc(kept, func(held CopiedStatus) bool { return held.Context == status.Context })
+		switch {
+		case at < 0:
+			kept = append(kept, status)
+		case cievidence.CompareStatus(kept[at].Status, status.Status) == cievidence.Newer:
+			kept[at] = status
+		}
+	}
+	return kept
 }
 
 // ciCheckByContract applies the contract's observation order (cievidence.CompareRun) to the copy.

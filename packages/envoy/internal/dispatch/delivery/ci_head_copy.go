@@ -436,29 +436,22 @@ const writeCIStatusesStatement = `
 
 type ciCheckKey struct{ appID, checkRunID int64 }
 
-// CIToWrite decides what the copy writes of incoming, an observation of one key of a head (a check
-// run, or a status context), against stored, the one the copy holds of that key: the row to write,
-// and whether to write it. The revisions' consumer passes intake's contract's order as one
-// (ciCheckByContract, ciStatusByContract), so the copy holds no order rule of its own.
-type CIToWrite[T any] func(stored, incoming T) (T, bool)
-
 // ApplyCIHeadRevision writes rev in tx, the caller's transaction, which it leaves open. It takes
 // the lock of the head's row first (insertCIHeadStatement, then lockCIHeadStatement), and writes
 // nothing where the head's stored revision is at or above rev.Revision. Else it sets the head row
 // to rev, and writes each check of rev, keyed by its App id and check-run id, and each status,
 // keyed by its context: one the copy holds none of its key of as rev holds it, and one it holds a
-// row of as checkToWrite(stored, incoming) or statusToWrite(stored, incoming) decides. The caller
-// passes the contract's order as the two decisions, so the copy keeps no order rule of its own,
-// and a revision the contract admits (cievidence.DecodeRevision), which holds each key once and no
-// held run: the write of a key rev holds twice fails, and a held run would be stored as known, as
-// the copy stores no Held. Each row written records rev.Revision, the Revision that incoming
-// carries when it is decided on, whatever the caller set. A check or a status the copy holds that
-// rev leaves out stays.
+// row of as intake's contract orders the two (ciCheckByContract, ciStatusByContract), so the copy
+// keeps no order rule of its own. rev is a revision the contract admits (cievidence.DecodeRevision)
+// as ciHeadRevisionOf copies it, which holds each key once and no held run: the write of a key rev
+// holds twice fails, and a held run would be stored as known, as the copy stores no Held. Each row
+// written records rev.Revision, the Revision that incoming carries when it is decided on, whatever
+// the caller set. A check or a status the copy holds that rev leaves out stays.
 //
 // The locked read, the reads of the stored checks and statuses, and the writes are two round
 // trips: the reads run after the lock in one batch, so they read what the previous holder of the
 // lock committed.
-func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, checkToWrite CIToWrite[CopiedCheck], statusToWrite CIToWrite[CopiedStatus]) (CIHeadApplied, error) {
+func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision) (CIHeadApplied, error) {
 	head := rev.Head
 	var (
 		storedRevision *int64
@@ -504,9 +497,9 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, che
 	}
 
 	checks := toWriteOfEachKey(rev.Checks, rev.Revision, func(c CopiedCheck) ciCheckKey { return ciCheckKey{c.AppID, c.ID} },
-		func(c *CopiedCheck, revision int64) { c.Revision = revision }, storedChecks, checkToWrite)
+		func(c *CopiedCheck, revision int64) { c.Revision = revision }, storedChecks, ciCheckByContract)
 	statuses := toWriteOfEachKey(rev.Statuses, rev.Revision, func(s CopiedStatus) string { return s.Context },
-		func(s *CopiedStatus, revision int64) { s.Revision = revision }, storedStatuses, statusToWrite)
+		func(s *CopiedStatus, revision int64) { s.Revision = revision }, storedStatuses, ciStatusByContract)
 
 	writes := &pgx.Batch{}
 	store.QueueExec(writes, "write the head's row", writeCIHeadStatement,
@@ -527,7 +520,7 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, che
 // set to revision: one of a key stored holds none of as it is, and one of a key stored holds a row
 // of as toWrite(stored, observation) gives it where that decides to write. incoming holds each key
 // once (ApplyCIHeadRevision), so no two of its observations are compared.
-func toWriteOfEachKey[T any, K comparable](incoming []T, revision int64, key func(T) K, setRevision func(*T, int64), stored map[K]T, toWrite CIToWrite[T]) []T {
+func toWriteOfEachKey[T any, K comparable](incoming []T, revision int64, key func(T) K, setRevision func(*T, int64), stored map[K]T, toWrite func(stored, incoming T) (T, bool)) []T {
 	written := make([]T, 0, len(incoming))
 	for _, observation := range incoming {
 		setRevision(&observation, revision)
