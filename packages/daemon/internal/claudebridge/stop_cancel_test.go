@@ -1,10 +1,13 @@
 package claudebridge
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -818,5 +821,65 @@ func TestAStopRecordsTheSavedSendsItWithdrawsBeforeItsInterrupt(t *testing.T) {
 				t.Fatalf("after the restart Claude Code read a Send the stop withdrew:\n%s", claudeRead(again.recorded()))
 			}
 		})
+	}
+}
+
+// stopStallStore is a store that takes no append of a stop's records until release is closed, as a
+// store that stalls at the press does; every other append goes through.
+type stopStallStore struct {
+	journalStore
+	once             sync.Once
+	entered, release chan struct{}
+}
+
+func (s *stopStallStore) Append(ctx context.Context, data []byte) error {
+	if bytes.Contains(data, []byte(`"kind":"stop_target"`)) {
+		s.once.Do(func() { close(s.entered) })
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.journalStore.Append(ctx, data)
+}
+
+// S5a-stall (spec decision 15; review round 10, 1): F is handed over and Claude Code reports it
+// queued behind a turn of its own. A stop comes, and the store stalls on its records, so the stop
+// waits up to pressBound before it sends its cancel and interrupt. Meanwhile Claude Code's own turn
+// ends and Claude Code starts F. The bridge holds that output behind the stalled records, so at
+// its press F still reads as queued: its cancel goes out, and Claude Code, which has started F,
+// answers it false. Another turn's result does not end F's step, so the stop is still pending at
+// its press, and its interrupt reaches F's own turn, which ends aborted with no model response; F
+// is taken by its echo, and the stop is answered stopped, naming nothing. A head where Claude
+// Code's own result ended F's step answers the stop otherwise.
+func TestAStopWhoseStoreStallsWhileClaudeCodeStartsTheQueuedSendInterruptsIt(t *testing.T) {
+	clock := &stopClock{}
+	sink := &stopStallStore{entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(sink.release) })
+	t.Cleanup(release)
+	r := cancelRig(t, clock, func(cfg *Config) { cfg.JournalSink = sink })
+	w := r.idleWatch()
+	fc := r.dialInbox()
+	fc.writeLine(marked("f", cancelF, "cancelscript queued,init,assistant,line:own-turn,gate:own-end,result:other:1,"+
+		"started,init,echo,gate:f-started,waitinterrupt,aborted:self"))
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("own-turn"))
+	stop := r.requestStop("stop", turn)
+	testwait.Receive(t, "the store to hold the stop's records", sink.entered)
+	r.release("own-end")
+	// Claude Code has written F's started state, init and echo once it takes this release.
+	r.release("f-started")
+	clock.raise(pressBound)
+	r.waitInterrupts(1)
+	release()
+	var got unansweredStopAnswer
+	stop.readLine(&got)
+	t.Logf("Claude Code read:\n%s", claudeRead(r.recorded()))
+	if got.ID != "stop" || !got.OK || got.Outcome != "stopped" || len(got.Withdrawn) != 0 || got.Unanswered {
+		t.Fatalf("the stop was answered %+v, want stopped naming nothing, its interrupt answered", got)
+	}
+	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
+		t.Fatalf("F got %+v, want taken by its echo", got)
 	}
 }
