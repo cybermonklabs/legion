@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -144,58 +145,70 @@ func signEmpty(name string, req *http.Request, body []byte) {
 // trickling GitHub senders and one that sent only headers hold their part of the budget when a
 // Slack event arrives on a slow link, pausing after 4 KiB: it adds twice what it sent to the same
 // budget, is served once it resumes, gives its part back, and a signed GitHub push is still served
-// at once.
+// at once. It runs in a testing/synctest bubble, as the budget tests with a sender that stops do
+// (TestGitHubHandlerBoundsTheBodyBytesItHoldsInABurst says why): the budget is read once every
+// request has done all it can, and the Slack event's answer budget and the push's 5 s pass only
+// while nothing in the bubble can go on.
 func TestSlackBodiesDrawFromTheBudgetGitHubBodiesDo(t *testing.T) {
-	const (
-		secret = "s"
-		sent   = 4096
-	)
-	bodies := NewBodyBudget(DefaultBodyBudget, nil)
-	pub := &mockPublisher{}
-	github := GitHubHandler(secret, "@legion", "", pub, &mockRecorder{}, bodies)
-	stall := make(chan struct{})
-	var senders []*testBody
-	for _, n := range []int{sent, sent, sent, 0} {
-		senders = append(senders, &testBody{remaining: githubMaxBody, stallAfter: n, stall: stall})
-	}
-	_, done := serveUnsigned(t, github, senders, 20*time.Millisecond)
-	defer func() {
-		close(stall)
-		<-done
-	}()
-	const trickling = 3 * 2 * sent
-	awaitBudget(t, bodies, trickling, false)
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			secret = "s"
+			sent   = 4096
+		)
+		bodies := NewBodyBudget(DefaultBodyBudget, nil)
+		pub := &mockPublisher{}
+		github := GitHubHandler(secret, "@legion", "", pub, &mockRecorder{}, bodies)
+		stall := make(chan struct{})
+		var senders []*testBody
+		for _, n := range []int{sent, sent, sent, 0} {
+			senders = append(senders, &testBody{remaining: githubMaxBody, stallAfter: n, stall: stall})
+		}
+		_, done := serveUnsigned(github, senders)
+		defer func() {
+			close(stall)
+			<-done
+		}()
+		const trickling = 3 * 2 * sent
+		requireBudget(t, bodies, trickling, false)
 
-	// The Slack event, padded so that it pauses with more of it still to come. The copy keeps the
-	// route's own event as it is.
-	slack := routeNamed(t, "slack")
-	resume := make(chan struct{})
-	body := append(bytes.Clone(bytes.TrimSuffix(slack.event, []byte("}"))), []byte(`,"pad":"`+strings.Repeat("p", 3*sent)+`"}`)...)
-	req := slack.request(secret, bytes.NewReader(body), len(body))
-	req.Body = io.NopCloser(&pausedBody{data: body, pauseAt: sent, resume: resume})
-	rr := httptest.NewRecorder()
-	answered := make(chan struct{})
-	go func() {
-		defer close(answered)
-		slack.handler(secret, pub, bodies).ServeHTTP(rr, req)
-	}()
-	held := int64(trickling + 2*sent)
-	awaitBudget(t, bodies, held, false)
-	t.Logf("a slack body paused after %d bytes: the budget holds %d bytes", sent, held)
-	close(resume)
-	<-answered
-	if rr.Code != http.StatusOK {
-		t.Fatalf("the Slack event: status %d %q, want 200", rr.Code, strings.TrimSpace(rr.Body.String()))
-	}
-	awaitBudget(t, bodies, trickling, false)
-	pub.mu.Lock()
-	published := len(pub.published)
-	pub.mu.Unlock()
-	if published != 1 {
-		t.Fatalf("published %d envelopes, want the Slack event's", published)
-	}
-	took := requireServedPushes(t, github, secret, "three trickling senders, one that sent only headers and a served event", 1)
-	t.Logf("push served in %s", took.Round(time.Millisecond))
+		// The Slack event, padded so that it pauses with more of it still to come. The copy keeps the
+		// route's own event as it is.
+		slack := routeNamed(t, "slack")
+		resume := make(chan struct{})
+		resumeSlack := sync.OnceFunc(func() { close(resume) })
+		body := append(bytes.Clone(bytes.TrimSuffix(slack.event, []byte("}"))), []byte(`,"pad":"`+strings.Repeat("p", 3*sent)+`"}`)...)
+		req := slack.request(secret, bytes.NewReader(body), len(body))
+		req.Body = io.NopCloser(&pausedBody{data: body, pauseAt: sent, resume: resume})
+		rr := httptest.NewRecorder()
+		answered := make(chan struct{})
+		go func() {
+			defer close(answered)
+			slack.handler(secret, pub, bodies).ServeHTTP(rr, req)
+		}()
+		// A check that fails below still lets the event finish, or the bubble ends with it blocked.
+		defer func() {
+			resumeSlack()
+			<-answered
+		}()
+		// The Slack event has read up to its pause and charged its next buffer.
+		synctest.Wait()
+		held := int64(trickling + 2*sent)
+		requireBudget(t, bodies, held, false)
+		t.Logf("a slack body paused after %d bytes: the budget holds %d bytes", sent, held)
+		resumeSlack()
+		<-answered
+		if rr.Code != http.StatusOK {
+			t.Fatalf("the Slack event: status %d %q, want 200", rr.Code, strings.TrimSpace(rr.Body.String()))
+		}
+		requireBudget(t, bodies, trickling, false)
+		pub.mu.Lock()
+		published := len(pub.published)
+		pub.mu.Unlock()
+		if published != 1 {
+			t.Fatalf("published %d envelopes, want the Slack event's", published)
+		}
+		requireServedPushes(t, github, secret, "three trickling senders, one that sent only headers and a served event", 1)
+	})
 }
 
 // A delivery whose body does not fit the budget waits its route's room wait for room, and is then
@@ -206,72 +219,84 @@ func TestSlackBodiesDrawFromTheBudgetGitHubBodiesDo(t *testing.T) {
 // ended the wait. Each request carries a 5 s deadline, so a wait for room that nothing bounds ends
 // in a failed status rather than a hung test. A delivery that waits while the holder finishes gets
 // the room and is served.
+//
+// It runs in a testing/synctest bubble, so a room wait runs out only while nothing in the bubble
+// can go on, and the last delivery is shown to be waiting for room before the holder finishes.
+// A bubble's t runs no subtest, so the routes are one loop whose failures name the route.
 func TestADeliveryThatFindsNoRoomIsAnswered503AfterItsRoomWait(t *testing.T) {
-	const (
-		secret = "s"
-		budget = 64 << 10
-	)
-	const roomWait = 50 * time.Millisecond
-	oldGitHubWait := githubRoomWait
-	githubRoomWait = roomWait
-	t.Cleanup(func() { githubRoomWait = oldGitHubWait })
-	opts := []HandlerOption{WithSlackRoomWait(roomWait)}
-	refusedCount := metrics.New()
-	bodies := NewBodyBudget(budget, refusedCount.NewCounter("refused", "test"))
-	pub := &mockPublisher{}
-	stall := make(chan struct{})
-	stallOnce := sync.OnceFunc(func() { close(stall) })
-	defer stallOnce()
-	holder := GitHubHandler(secret, "@legion", "", pub, &mockRecorder{}, bodies)
-	codes, done := serveUnsigned(t, holder, []*testBody{{remaining: githubMaxBody, stallAfter: 2 * budget, stall: stall}}, 0)
-	awaitBudget(t, bodies, 4*budget, true)
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			secret = "s"
+			budget = 64 << 10
+		)
+		const roomWait = 50 * time.Millisecond
+		oldGitHubWait := githubRoomWait
+		githubRoomWait = roomWait
+		t.Cleanup(func() { githubRoomWait = oldGitHubWait })
+		opts := []HandlerOption{WithSlackRoomWait(roomWait)}
+		refusedCount := metrics.New()
+		bodies := NewBodyBudget(budget, refusedCount.NewCounter("refused", "test"))
+		pub := &mockPublisher{}
+		stall := make(chan struct{})
+		stallOnce := sync.OnceFunc(func() { close(stall) })
+		defer stallOnce()
+		holder := GitHubHandler(secret, "@legion", "", pub, &mockRecorder{}, bodies)
+		codes, done := serveUnsigned(holder, []*testBody{{remaining: githubMaxBody, stallAfter: 2 * budget, stall: stall}})
+		requireBudget(t, bodies, 4*budget, true)
 
-	for _, r := range routes {
-		t.Run(r.name, func(t *testing.T) {
+		for _, r := range routes {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
 			req := r.request(secret, bytes.NewReader(r.event), len(r.event)).WithContext(ctx)
 			rr := httptest.NewRecorder()
 			r.handler(secret, pub, bodies, opts...).ServeHTTP(rr, req)
-			t.Logf("answered %d %q, Retry-After %q", rr.Code, strings.TrimSpace(rr.Body.String()), rr.Header().Get("Retry-After"))
+			cancel()
+			t.Logf("%s: answered %d %q, Retry-After %q", r.name, rr.Code, strings.TrimSpace(rr.Body.String()), rr.Header().Get("Retry-After"))
 			if rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") != bodyRetryAfter {
-				t.Fatalf("status %d, Retry-After %q; want 503 with Retry-After %s", rr.Code, rr.Header().Get("Retry-After"), bodyRetryAfter)
+				t.Fatalf("%s: status %d, Retry-After %q; want 503 with Retry-After %s", r.name, rr.Code, rr.Header().Get("Retry-After"), bodyRetryAfter)
 			}
-		})
-	}
-	pub.mu.Lock()
-	refused := len(pub.published)
-	pub.mu.Unlock()
-	if refused != 0 {
-		t.Fatalf("published %d envelopes from refused deliveries, want none", refused)
-	}
-	scrape := httptest.NewRecorder()
-	refusedCount.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	for _, path := range []string{"/webhook/slack", "/webhook/github"} {
-		if want := `refused{path="` + path + `"} 1`; !strings.Contains(scrape.Body.String(), want) {
-			t.Fatalf("the refusal counter reads\n%s\nwant a line %s", scrape.Body.String(), want)
 		}
-	}
+		pub.mu.Lock()
+		refused := len(pub.published)
+		pub.mu.Unlock()
+		if refused != 0 {
+			t.Fatalf("published %d envelopes from refused deliveries, want none", refused)
+		}
+		scrape := httptest.NewRecorder()
+		refusedCount.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		for _, path := range []string{"/webhook/slack", "/webhook/github"} {
+			if want := `refused{path="` + path + `"} 1`; !strings.Contains(scrape.Body.String(), want) {
+				t.Fatalf("the refusal counter reads\n%s\nwant a line %s", scrape.Body.String(), want)
+			}
+		}
 
-	// The waiting delivery gets a room wait long enough to outlast the holder's end.
-	githubRoomWait = 10 * time.Second
-	github := routeNamed(t, "github")
-	req := github.request(secret, bytes.NewReader(github.event), len(github.event))
-	rr := httptest.NewRecorder()
-	answered := make(chan struct{})
-	go func() {
-		github.handler(secret, pub, bodies).ServeHTTP(rr, req)
-		close(answered)
-	}()
-	time.Sleep(100 * time.Millisecond)
-	stallOnce()
-	<-answered
-	<-done
-	t.Logf("the delivery waiting while the holder finished answered %d; the holder answered %d", rr.Code, codes[0])
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status %d %q, want 200 once the holder finished", rr.Code, strings.TrimSpace(rr.Body.String()))
-	}
-	awaitBudget(t, bodies, 0, false)
+		// The waiting delivery gets a room wait long enough to outlast the holder's end.
+		githubRoomWait = 10 * time.Second
+		github := routeNamed(t, "github")
+		req := github.request(secret, bytes.NewReader(github.event), len(github.event))
+		rr := httptest.NewRecorder()
+		answered := make(chan struct{})
+		go func() {
+			github.handler(secret, pub, bodies).ServeHTTP(rr, req)
+			close(answered)
+		}()
+		// The delivery has read its body and waits for room: it is unanswered, and the holder still
+		// holds the budget and the right.
+		synctest.Wait()
+		select {
+		case <-answered:
+			t.Fatalf("the delivery was answered %d before the holder finished, want it waiting for room", rr.Code)
+		default:
+		}
+		requireBudget(t, bodies, 4*budget, true)
+		stallOnce()
+		<-answered
+		<-done
+		t.Logf("the delivery waiting while the holder finished answered %d; the holder answered %d", rr.Code, codes[0])
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d %q, want 200 once the holder finished", rr.Code, strings.TrimSpace(rr.Body.String()))
+		}
+		requireBudget(t, bodies, 0, false)
+	})
 }
 
 // A delivery that ends before its handler publishes anything gives back everything its body
