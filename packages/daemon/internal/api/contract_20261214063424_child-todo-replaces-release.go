@@ -19,7 +19,7 @@ package api
 // every call `410 ROUTE_REMOVED`, naming set_child_todo, so its request record leaves at this
 // entry, and its answer, `wave-release`, retires with it. `rerun_child` refuses a child under a
 // closed ancestor, the tree's root among them, with `409 PARENT_CLOSED`, where it refused a child
-// of a closed root with `409 TREE_LINGERING` while the tree lingered, and neither it nor any route
+// of a closed root with `409 TREE_LINGERING` until that tree was re-admitted, and neither it nor any route
 // refuses `CHILD_UNDER_ACCEPTED_PARENT` any more.
 // Why: a wave let an architect start children past the tree's own rules, and a closed parent's
 // children ran on; the architect now asks for one child at a time, and the daemon decides from

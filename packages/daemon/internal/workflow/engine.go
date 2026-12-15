@@ -566,6 +566,9 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 }
 
 func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
+	if fact.ParentMissing {
+		return intake.Result{}, fmt.Errorf("cannot apply %s: the issue event omitted its parent", fact.Key)
+	}
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil {
 		return intake.Result{}, err

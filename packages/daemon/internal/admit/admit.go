@@ -637,6 +637,9 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		a.oweWritten(ctx)
 		return nil, nil, nil
 	}
+	if observation.ParentMissing {
+		return nil, nil, fmt.Errorf("cannot admit %s: the issue event omitted its parent", observation.Key)
+	}
 	if err := a.applyReread(ctx, tx, observation.Reread); err != nil {
 		return nil, nil, err
 	}
@@ -1739,6 +1742,9 @@ const (
 // applyListed is applySummary's work once the summary is found no older than the issue facts the
 // daemon applied and not held: stored is admission's record of the issue, nil for none.
 func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, stored *record.Issue, live map[string]struct{}) error {
+	if summary.ParentMissing {
+		return fmt.Errorf("cannot admit %s: the issue observation omitted its parent", summary.Key)
+	}
 	handed := summary.HandedOver
 	if stored == nil {
 		if summary.Status == "todo" {
@@ -1918,8 +1924,8 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 // event's title, rank, priority, parent, label, and status reach the record, so a re-rank, a
 // priority change, a rename, or the label taken off or put back at the same status reaches the
 // record at once. A todo on a root that left the workflow, handed to Legion, is a re-admission.
-// A recorded child shown as a labelled todo root is readmitted when its status moves to todo or
-// a person or controller detaches it, not on an actorless parent-only observation.
+// A recorded child shown as a labelled todo root is readmitted when a person or controller
+// authorizes that move, not from an actorless observation.
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
 	if stored.Outdates(record.EventSeq, observation.Seq) {
 		return nil
@@ -1937,6 +1943,9 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		child.Parent = *stored.Parent
 	}
 	_, effects := treerule.ObserveChild(child, treerule.Shown{Status: observation.Status, HandedOver: handed, Parent: observation.Parent})
+	if effects.AdmitAsRoot && observation.ActorMissing {
+		return fmt.Errorf("cannot admit %s's unlink without its authenticated writer", stored.Key)
+	}
 	authorizedDetach := observation.PersonActor != "" || observation.Requester == claim.RoleController
 	if effects.AdmitAsRoot && !authorizedDetach && observation.ActorSession != "" {
 		controller, err := a.store.ControllerSession(ctx, tx, stored.Project)
@@ -1945,7 +1954,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		}
 		authorizedDetach = observation.ActorSession == controller
 	}
-	if effects.AdmitAsRoot && (observation.Status != stored.DispatchStatus || authorizedDetach) {
+	if effects.AdmitAsRoot && authorizedDetach {
 		// An orphan that started a phase carries that run, its phase, gate and pull request, into
 		// the tree of its own (record.Issue.CarriesRun).
 		store.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "tree", stored.Tree) })

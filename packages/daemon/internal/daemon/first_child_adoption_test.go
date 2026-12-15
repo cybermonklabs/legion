@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -183,10 +185,215 @@ func TestPartialIssueEventDoesNotUnlinkRecordedChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "partial-parent", fact,
-		blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit); err != nil {
-		t.Fatal(err)
+		blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit); err == nil {
+		t.Fatal("an unresolved omitted parent must be retried")
 	}
 	if got := readIssue(t, line.pool, child); got == nil || got.Tree != tree || got.Parent == nil || *got.Parent != tree {
 		t.Fatalf("partial event left child = %+v, want the original tree and parent", got)
 	}
+}
+
+func TestPartialIssueEventUsesExactDispatchParent(t *testing.T) {
+	t.Parallel()
+	const tree, child = "LEGION-168", "LEGION-169"
+	member := recordedOn(child, tree, "todo")
+	member.Phase, member.DispatchStatus, member.LastDispatchSeq = phase.Admitted, "todo", 1
+	member.Parent = record.ParentOf(tree)
+	line := newAncestryLine(t, tree, member)
+	shown := shownUnder(child, "todo", tree, true)
+	shown.LastSeq = 2
+	line.client.issues[child] = shown
+	raw := []byte(`{"id":10,"seq":2,"issue_key":"LEGION-169","type":"issue.updated","notify":true,"actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"todo","title":"renamed","rank":"B","labels":["legion"],"resolved_repo":"acme/widgets"}}`)
+	fact, _, err := intake.DecodeDispatchEvent("LEGION", child, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := line.w.prepareRepository(t.Context(), fact.(intake.DispatchIssue))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "prepared-parent", prepared,
+		blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIssue(t, line.pool, child); got == nil || got.Tree != tree || got.Parent == nil || *got.Parent != tree || got.LastDispatchSeq != 2 {
+		t.Fatalf("prepared event left child = %+v, want the original tree and parent at seq 2", got)
+	}
+}
+
+func TestExplicitNullParentFromPersonAdmitsTodoChildAsRoot(t *testing.T) {
+	t.Parallel()
+	const tree, child = "LEGION-168", "LEGION-169"
+	member := recordedOn(child, tree, "todo")
+	member.Phase, member.DispatchStatus, member.LastDispatchSeq = phase.Admitted, "todo", 1
+	member.Parent = record.ParentOf(tree)
+	line := newAncestryLine(t, tree, member)
+	raw := []byte(`{"id":10,"seq":2,"issue_key":"LEGION-169","type":"issue.updated","notify":true,"actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"todo","parent":null,"title":"child","rank":"B","labels":["legion"],"resolved_repo":"acme/widgets","changed":["parent"]}}`)
+	fact, _, err := intake.DecodeDispatchEvent("LEGION", child, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "explicit-unlink", fact,
+		blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIssue(t, line.pool, child); got == nil || got.Tree != child || got.Parent != nil {
+		t.Fatalf("explicit person unlink left child = %+v, want its own tree and no parent", got)
+	}
+}
+
+func TestPartialParentEventBeforeNewerPersonUpdateReplaysSafely(t *testing.T) {
+	t.Parallel()
+	const tree, child, staleParent = "LEGION-168", "LEGION-169", "LEGION-210"
+	member := recordedOn(child, tree, "todo")
+	member.Phase, member.DispatchStatus, member.LastDispatchSeq = phase.Admitted, "todo", 1
+	member.Parent = record.ParentOf(staleParent)
+	stale := recordedOn(staleParent, tree, "in_progress")
+	stale.Parent = record.ParentOf(tree)
+	line := newAncestryLine(t, tree, member, stale)
+	shown := shownUnder(child, "backlog", tree, true)
+	shown.LastSeq = 3
+	line.client.issues[child] = shown
+	line.client.eventLog = []json.RawMessage{
+		json.RawMessage(`{"id":9,"seq":1,"issue_key":"LEGION-169","type":"issue.created","notify":true,"actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"todo","parent":"LEGION-168","labels":["legion"],"resolved_repo":"acme/widgets"}}`),
+		json.RawMessage(`{"id":10,"seq":2,"issue_key":"LEGION-169","type":"issue.updated","notify":true,"actor":{"kind":"session","id":"session-old"},"payload":{"key":"LEGION-169","status":"todo","title":"renamed","rank":"B","labels":["legion"],"resolved_repo":"acme/widgets","changed":["title"]}}`),
+		json.RawMessage(`{"id":11,"seq":3,"issue_key":"LEGION-169","type":"issue.updated","notify":true,"actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"backlog","parent":"LEGION-168","title":"renamed","rank":"B","labels":["legion"],"resolved_repo":"acme/widgets","changed":["status"]}}`),
+	}
+	decoded, _, err := intake.DecodeDispatchEvent("LEGION", child, line.client.eventLog[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := line.w.prepareRepository(t.Context(), decoded.(intake.DispatchIssue))
+	if err != nil {
+		t.Fatalf("prepare older event despite the newer view: %v", err)
+	}
+	if prepared.Parent != tree || prepared.Seq != 2 || prepared.ActorSession != "session-old" || prepared.PersonActor != "" {
+		t.Fatalf("prepared old event = %+v, want its historical parent and session at seq 2", prepared)
+	}
+	handlers := []intake.Handler{blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit}
+	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "older-partial", prepared, handlers...); err != nil {
+		t.Fatal(err)
+	}
+	newer, _, err := intake.DecodeDispatchEvent("LEGION", child, line.client.eventLog[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "newer-person", newer, handlers...); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIssue(t, line.pool, child); got == nil || got.Tree != tree || got.Parent == nil || *got.Parent != tree || got.Status != "backlog" || got.LastDispatchSeq != 3 {
+		t.Fatalf("after the person's update child = %+v, want backlog under %s at seq 3", got, tree)
+	}
+}
+
+func TestPartialParentEventWithMissingHistoryRetries(t *testing.T) {
+	t.Parallel()
+	const tree, child = "LEGION-168", "LEGION-169"
+	member := recordedOn(child, tree, "todo")
+	member.Phase, member.DispatchStatus, member.LastDispatchSeq = phase.Admitted, "todo", 1
+	member.Parent = record.ParentOf(tree)
+	line := newAncestryLine(t, tree, member)
+	shown := shownUnder(child, "backlog", tree, true)
+	shown.LastSeq = 4
+	line.client.issues[child] = shown
+	line.client.eventLog = []json.RawMessage{
+		json.RawMessage(`{"id":9,"seq":1,"issue_key":"LEGION-169","type":"issue.created","notify":true,"actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"todo","parent":"LEGION-168"}}`),
+		json.RawMessage(`{"id":11,"seq":3,"issue_key":"LEGION-169","type":"issue.updated","notify":true,"actor":{"kind":"session","id":"session-old"},"payload":{"key":"LEGION-169","status":"todo","changed":["title"],"resolved_repo":"acme/widgets"}}`),
+	}
+	decoded, _, err := intake.DecodeDispatchEvent("LEGION", child, line.client.eventLog[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := line.w.prepareRepository(t.Context(), decoded.(intake.DispatchIssue)); err == nil {
+		t.Fatal("preparation accepted a history missing sequence 2")
+	}
+	if got := readIssue(t, line.pool, child); got == nil || got.Tree != tree || got.Parent == nil || *got.Parent != tree || got.LastDispatchSeq != 1 {
+		t.Fatalf("incomplete parent history left child = %+v, want its original record", got)
+	}
+}
+
+func TestLegacyUnlinkRecoversAuthorizedWriterFromHistory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, kind, id string }{
+		{"person", "user", "alice"},
+		{"controller", "session", "session-controller"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line, delivered := legacyUnlinkRig(t, tc.kind, tc.id)
+			prepared, err := line.w.prepareRepository(t.Context(), delivered)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.kind == "user" && prepared.PersonActor != tc.id || tc.kind == "session" && prepared.ActorSession != tc.id {
+				t.Fatalf("prepared actor = person %q, session %q; want %s %s from history", prepared.PersonActor, prepared.ActorSession, tc.kind, tc.id)
+			}
+			if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "legacy-unlink", prepared,
+				blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit); err != nil {
+				t.Fatal(err)
+			}
+			if got := readIssue(t, line.pool, "LEGION-169"); got == nil || got.Tree != "LEGION-169" || got.Parent != nil {
+				t.Fatalf("authorized unlink left child = %+v, want its own tree with no parent", got)
+			}
+		})
+	}
+}
+
+func TestLegacyUnlinkWithUnprovableWriterRetries(t *testing.T) {
+	t.Parallel()
+	line, delivered := legacyUnlinkRig(t, "", "")
+	if _, err := line.w.prepareRepository(t.Context(), delivered); err == nil {
+		t.Fatal("preparation accepted an unlink whose writer history cannot prove")
+	}
+	if got := readIssue(t, line.pool, "LEGION-169"); got == nil || got.Tree != "LEGION-168" || got.Parent == nil || *got.Parent != "LEGION-168" {
+		t.Fatalf("unprovable unlink left child = %+v, want its original tree and parent", got)
+	}
+}
+
+func TestPartialUnlinkAndMissingActorUseOneHistoryRead(t *testing.T) {
+	t.Parallel()
+	line, _ := legacyUnlinkRig(t, "user", "alice")
+	line.client.eventLog = append(line.client.eventLog, json.RawMessage(`{"seq":3,"type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{"body":"later comment"}}`))
+	shown := shownUnder("LEGION-169", "todo", "", true)
+	shown.LastSeq = 3
+	line.client.issues["LEGION-169"] = shown
+	raw := []byte(`{"id":10,"seq":2,"issue_key":"LEGION-169","type":"issue.updated","notify":true,"payload":{"key":"LEGION-169","status":"todo","title":"child","rank":"B","labels":["legion"],"resolved_repo":"acme/widgets","changed":["parent"]}}`)
+	fact, _, err := intake.DecodeDispatchEvent("LEGION", "LEGION-169", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := line.w.prepareRepository(t.Context(), fact.(intake.DispatchIssue))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Parent != "" || prepared.PersonActor != "alice" || prepared.Seq != 2 {
+		t.Fatalf("prepared event = %+v, want the person and explicit unlink at seq 2", prepared)
+	}
+	if !slices.Equal(line.client.afters, []int64{0}) {
+		t.Fatalf("history reads after = %v, want one read from 0 shared by parent and actor proof", line.client.afters)
+	}
+}
+
+func legacyUnlinkRig(t *testing.T, kind, id string) (*ancestryLine, intake.DispatchIssue) {
+	t.Helper()
+	const tree, child = "LEGION-168", "LEGION-169"
+	member := recordedOn(child, tree, "todo")
+	member.Phase, member.DispatchStatus, member.LastDispatchSeq = phase.Admitted, "todo", 1
+	member.Parent = record.ParentOf(tree)
+	line := newAncestryLine(t, tree, member)
+	if kind == "session" {
+		if _, err := line.pool.Exec(t.Context(), `insert into controllers (project, capability_hash, generation, session, secret_hash, registered_at) values ('legion', 'x', 1, $1, 'x', now())`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload := `{"key":"LEGION-169","status":"todo","parent":null,"title":"child","rank":"B","labels":["legion"],"resolved_repo":"acme/widgets","changed":["parent"]}`
+	line.client.eventLog = []json.RawMessage{
+		json.RawMessage(`{"id":9,"seq":1,"issue_key":"LEGION-169","type":"issue.created","notify":true,"actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"todo","parent":"LEGION-168"}}`),
+		json.RawMessage(fmt.Sprintf(`{"id":10,"seq":2,"issue_key":"LEGION-169","type":"issue.updated","notify":true,"actor":{"kind":%q,"id":%q},"payload":%s}`, kind, id, payload)),
+	}
+	raw := []byte(fmt.Sprintf(`{"id":10,"seq":2,"issue_key":"LEGION-169","type":"issue.updated","notify":true,"payload":%s}`, payload))
+	fact, _, err := intake.DecodeDispatchEvent("LEGION", child, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return line, fact.(intake.DispatchIssue)
 }

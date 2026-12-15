@@ -59,6 +59,9 @@ func NewMirror(store record.Store, project string) *Mirror {
 func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
+		if fact.ParentMissing {
+			return intake.Result{}, fmt.Errorf("cannot mirror %s: the issue event omitted its parent", fact.Key)
+		}
 		observed := intake.IssueStatus{Key: fact.Key, Project: m.project, Status: fact.Status, Blockers: fact.Blockers,
 			Seq: fact.Seq, ClaimedBy: fact.ClaimedBy, ClaimKnown: fact.ClaimKnown, Parent: fact.Parent, Labels: fact.Labels, Rank: fact.Rank}
 		reading := readingOf(observed)

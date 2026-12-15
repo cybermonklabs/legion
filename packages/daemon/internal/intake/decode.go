@@ -594,7 +594,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Key      string          `json:"key"`
 			Status   string          `json:"status"`
 			Title    string          `json:"title"`
-			Parent   *string         `json:"parent"`
+			Parent   json.RawMessage `json:"parent"`
 			Rank     string          `json:"rank"`
 			Priority json.RawMessage `json:"priority"`
 			// ResolvedPriority and PriorityFrom are the priority Dispatch resolves the issue to and
@@ -638,10 +638,16 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		}
 		parent := ""
 		if issue.Parent != nil {
-			if !claim.IsIssueKey(*issue.Parent) {
-				return nil, fmt.Errorf("Dispatch issue event payload has an invalid parent key")
+			var parsed *string
+			if err := json.Unmarshal(issue.Parent, &parsed); err != nil {
+				return nil, fmt.Errorf("decode Dispatch issue event parent: %w", err)
 			}
-			parent = *issue.Parent
+			if parsed != nil {
+				if !claim.IsIssueKey(*parsed) {
+					return nil, fmt.Errorf("Dispatch issue event payload has an invalid parent key")
+				}
+				parent = *parsed
+			}
 		}
 		actorSession := ""
 		daemonActor := event.daemonActor()
@@ -661,10 +667,10 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if issue.WriteID != "" {
 			writeSeq = event.Seq
 		}
-		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
+		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, ParentMissing: issue.Parent == nil, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
-			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
+			ActorSession: actorSession, ActorMissing: event.Actor.Kind != "system" && ((event.Actor.Kind != "user" && event.Actor.Kind != "session") || event.Actor.ID == ""), DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}

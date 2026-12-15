@@ -51,6 +51,8 @@ type DispatchIssue struct {
 	Status string
 	Title  string
 	Parent string
+	// ParentMissing distinguishes an omitted parent field from an explicit null parent.
+	ParentMissing bool
 	Rank   string
 	// HandedOver is whether the event's own labels carried dispatch.LegionLabel.
 	HandedOver bool
@@ -75,6 +77,8 @@ type DispatchIssue struct {
 	// ActorSession is the id of a non-daemon session that wrote a delivered event.
 	// A listing recovers no ActorSession.
 	ActorSession string
+	// ActorMissing means a delivered event did not identify its writer.
+	ActorMissing bool
 	// PriorStatus is the status immediately before a session's unrecorded-child event, read from
 	// Dispatch's log during preparation. Empty when no such history was prepared.
 	PriorStatus string
@@ -4182,17 +4186,41 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int6
 	}
 	issue.OutdatedBy = 0
 	fact = issue
+	store := record.NewStore()
+	if issue.ParentMissing {
+		recorded, err := store.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return nil, false, 0, err
+		}
+		if recorded != nil && recorded.Outdates(record.EventSeq, issue.Seq) {
+			return nil, false, recorded.LastDispatchSeq, nil
+		}
+		applied, err := store.DispatchIssueApplied(ctx, tx, issue.Key)
+		if err != nil {
+			return nil, false, 0, err
+		}
+		if record.Outdated(record.EventSeq, applied, issue.Seq) {
+			return nil, false, applied, nil
+		}
+		return nil, false, 0, fmt.Errorf("cannot apply issue %s: its event omitted the parent", issue.Key)
+	}
 	if !issue.Observed && issue.Seq == 0 {
 		return fact, true, 0, nil
 	}
-	store := record.NewStore()
 	if issue.Observed {
 		recorded, err := store.Issue(ctx, tx, issue.Key)
 		if err != nil {
 			return nil, false, 0, fmt.Errorf("read the record of %s before applying Dispatch's view of it: %w", issue.Key, err)
 		}
 		if recorded != nil {
-			return deliveredInPlace(issue)
+			delivered, apply, outdated, err := deliveredInPlace(issue)
+			if err != nil || !apply {
+				return delivered, apply, outdated, err
+			}
+			if event, ok := delivered.(DispatchIssue); ok && event.ParentMissing {
+				return settleObserved(ctx, tx, event)
+			}
+			return delivered, apply, outdated, nil
 		}
 	}
 	applied, err := store.DispatchIssueApplied(ctx, tx, issue.Key)

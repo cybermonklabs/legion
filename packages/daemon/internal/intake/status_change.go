@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -228,6 +229,14 @@ func StatusUnchangedThrough(events []json.RawMessage, seq, end int64, status str
 	if err := completeHistoryThrough(events, end); err != nil {
 		return false, err
 	}
+	for event, err := range walkIssueEvents(events) {
+		if err != nil {
+			return false, err
+		}
+		if event.Status == "" {
+			return false, fmt.Errorf("issue event %d omitted its status", event.Seq)
+		}
+	}
 	after, err := statusChangedAfter(events, seq)
 	return after == 0, err
 }
@@ -275,4 +284,148 @@ func completeHistoryThrough(events []json.RawMessage, end int64) error {
 		want++
 	}
 	return fmt.Errorf("issue history is missing sequence %d", want)
+}
+
+// ParentAt reconstructs an omitted parent from a complete event history without attributing a
+// newer observation to the delivered event. An omission whose change list cannot rule out a
+// parent move cannot establish the parent.
+func ParentAt(events []json.RawMessage, seq int64, key, eventType, status string) (string, error) {
+	if err := completeHistoryThrough(events, seq); err != nil {
+		return "", err
+	}
+	parent, known := "", false
+	for _, raw := range events {
+		var event dispatchEvent
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return "", err
+		}
+		if event.Seq > seq {
+			break
+		}
+		if !isIssueEvent(event.Type) {
+			continue
+		}
+		var issue struct {
+			Key     string          `json:"key"`
+			Parent  json.RawMessage `json:"parent"`
+			Changed json.RawMessage `json:"changed"`
+			Status  string          `json:"status"`
+		}
+		if err := json.Unmarshal(event.Payload, &issue); err != nil {
+			return "", err
+		}
+		if event.IssueKey != key || issue.Key != key || event.Seq == seq && event.Type != eventType {
+			return "", fmt.Errorf("issue event %d does not match %s", event.Seq, key)
+		}
+		if issue.Parent != nil {
+			var value *string
+			if err := json.Unmarshal(issue.Parent, &value); err != nil {
+				return "", err
+			}
+			parent, known = "", true
+			if value != nil {
+				if !claim.IsIssueKey(*value) {
+					return "", fmt.Errorf("issue event %d has invalid parent %q", event.Seq, *value)
+				}
+				parent = *value
+			}
+		} else {
+			var changed []string
+			if len(issue.Changed) == 0 || string(issue.Changed) == "null" || json.Unmarshal(issue.Changed, &changed) != nil || slices.Contains(changed, "parent") {
+				known = false
+			}
+		}
+		if event.Seq == seq {
+			if !known {
+				return "", fmt.Errorf("issue event %d cannot establish its omitted parent", event.Seq)
+			}
+			if issue.Status != status {
+				return "", fmt.Errorf("issue event %d does not show status %q", seq, status)
+			}
+			return parent, nil
+		}
+	}
+	return "", fmt.Errorf("issue event %d is absent from the history", seq)
+}
+
+// ParentUnchangedThrough proves that no later issue event moved the delivered event's parent.
+func ParentUnchangedThrough(events []json.RawMessage, seq, end int64, key, eventType, status, parent string) (bool, error) {
+	if err := completeHistoryThrough(events, end); err != nil {
+		return false, err
+	}
+	at, err := ParentAt(events, seq, key, eventType, status)
+	if err != nil {
+		return false, err
+	}
+	if at != parent {
+		return false, fmt.Errorf("event %d does not match %s's parent", seq, key)
+	}
+	for _, raw := range events {
+		var event dispatchEvent
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return false, err
+		}
+		if event.Seq <= seq || !isIssueEvent(event.Type) {
+			continue
+		}
+		var issue struct {
+			Key string `json:"key"`
+			Parent json.RawMessage `json:"parent"`
+			Changed json.RawMessage `json:"changed"`
+		}
+		if event.IssueKey != key || json.Unmarshal(event.Payload, &issue) != nil || issue.Key != key {
+			return false, fmt.Errorf("issue event %d does not match %s", event.Seq, key)
+		}
+		if issue.Parent != nil {
+			var next *string
+			if err := json.Unmarshal(issue.Parent, &next); err != nil {
+				return false, err
+			}
+			if ParentKey(next) != parent {
+				return false, nil
+			}
+			continue
+		}
+		var changed []string
+		if len(issue.Changed) == 0 || string(issue.Changed) == "null" || json.Unmarshal(issue.Changed, &changed) != nil || slices.Contains(changed, "parent") {
+			return false, fmt.Errorf("issue event %d cannot prove its parent", event.Seq)
+		}
+	}
+	return true, nil
+}
+
+// IssueActorAt proves the writer of the exact issue event from its ordered Dispatch history.
+func IssueActorAt(events []json.RawMessage, seq int64, key, eventType, status, parent string) (dispatch.Actor, bool, error) {
+	if err := completeHistoryThrough(events, seq); err != nil {
+		return dispatch.Actor{}, false, err
+	}
+	for _, raw := range events {
+		var event dispatchEvent
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return dispatch.Actor{}, false, err
+		}
+		if event.Seq != seq {
+			continue
+		}
+		var issue struct {
+			Key string `json:"key"`
+			Status string `json:"status"`
+			Parent json.RawMessage `json:"parent"`
+		}
+		if event.Type != eventType || !isIssueEvent(event.Type) || event.IssueKey != key || json.Unmarshal(event.Payload, &issue) != nil || issue.Key != key || issue.Status != status {
+			return dispatch.Actor{}, false, fmt.Errorf("event %d does not match issue %s", seq, key)
+		}
+		if issue.Parent != nil {
+			var at *string
+			if err := json.Unmarshal(issue.Parent, &at); err != nil || ParentKey(at) != parent {
+				return dispatch.Actor{}, false, fmt.Errorf("event %d does not match %s's parent", seq, key)
+			}
+		}
+		actor := dispatch.Actor(event.Actor)
+		if actor.Kind != "user" && actor.Kind != "session" && actor.Kind != "system" || (actor.Kind == "user" || actor.Kind == "session") && actor.ID == "" {
+			return dispatch.Actor{}, false, fmt.Errorf("event %d of %s does not identify its writer", seq, key)
+		}
+		return actor, event.daemonActor(), nil
+	}
+	return dispatch.Actor{}, false, fmt.Errorf("event %d of %s is missing", seq, key)
 }

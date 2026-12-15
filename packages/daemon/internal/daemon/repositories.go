@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -2275,6 +2276,76 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 	if err != nil {
 		return issue, err
 	}
+	var history []json.RawMessage
+	historyRead := false
+	readHistory := func() ([]json.RawMessage, error) {
+		if !historyRead {
+			var err error
+			history, err = w.dispatch.EventsAfter(ctx, issue.Key, 0)
+			if err != nil {
+				return nil, err
+			}
+			historyRead = true
+		}
+		return history, nil
+	}
+	if issue.ParentMissing {
+		if recorded != nil && recorded.Outdates(record.EventSeq, issue.Seq) {
+			return issue, nil
+		}
+		now, viewErr := w.dispatch.IssueRow(ctx, issue.Key)
+		if viewErr == nil && now.LastSeq == issue.Seq && now.Status != issue.Status {
+			return issue, fmt.Errorf("Dispatch's view of %s disagrees with event %d on status", issue.Key, issue.Seq)
+		}
+		if viewErr == nil && now.LastSeq == issue.Seq && now.Parent != nil && !claim.IsIssueKey(*now.Parent) {
+			return issue, fmt.Errorf("Dispatch's view of %s has an invalid parent at event %d", issue.Key, issue.Seq)
+		}
+		if viewErr == nil && now.LastSeq == issue.Seq && now.Status == issue.Status && now.Parent != nil && claim.IsIssueKey(*now.Parent) {
+			issue.Parent = *now.Parent
+		} else {
+			events, err := readHistory()
+			if err != nil {
+				return issue, fmt.Errorf("read %s's parent history: %w", issue.Key, err)
+			}
+			issue.Parent, err = intake.ParentAt(events, issue.Seq, issue.Key, issue.Type, issue.Status)
+			if err != nil {
+				return issue, fmt.Errorf("read %s's parent at event %d: %w", issue.Key, issue.Seq, err)
+			}
+			if viewErr == nil && now.LastSeq == issue.Seq && now.Parent == nil && issue.Parent != "" {
+				return issue, fmt.Errorf("Dispatch's view of %s does not confirm its parent at event %d", issue.Key, issue.Seq)
+			}
+		}
+		issue.ParentMissing = false
+	}
+	if observe && issue.ActorMissing && (issue.Type == "issue.updated" || issue.Type == "issue.closed") &&
+		(recorded != nil && !claim.IsTreeRoot(recorded.Key, recorded.Tree) && (issue.Parent == "" || issue.StatusChanged || issue.Status != recorded.DispatchStatus) ||
+			recorded == nil && issue.Parent != "") {
+		events, err := readHistory()
+		if err != nil {
+			return issue, fmt.Errorf("read %s's writer history: %w", issue.Key, err)
+		}
+		needsWriter := recorded != nil
+		if recorded == nil {
+			prior, changed, err := intake.StatusTransitionAt(events, issue.Seq, issue.Status)
+			if err != nil {
+				return issue, fmt.Errorf("read %s's status transition: %w", issue.Key, err)
+			}
+			issue.PriorStatus, issue.StatusChanged, needsWriter = prior, changed, changed
+		}
+		if needsWriter {
+			actor, daemon, err := intake.IssueActorAt(events, issue.Seq, issue.Key, issue.Type, issue.Status, issue.Parent)
+			if err != nil {
+				return issue, fmt.Errorf("read %s's writer at event %d: %w", issue.Key, issue.Seq, err)
+			}
+			issue.DaemonActor = daemon
+			if actor.Person() {
+				issue.PersonActor = actor.ID
+			} else if actor.Kind == "session" && !daemon {
+				issue.ActorSession = actor.ID
+			}
+		}
+		issue.ActorMissing = false
+	}
 	if recorded != nil {
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {
@@ -2283,7 +2354,7 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 		return w.withAncestry(ctx, prepared, recorded, observe)
 	}
 	if observe && issue.ActorSession != "" && issue.Parent != "" && (issue.Type == "issue.updated" || issue.Type == "issue.closed") {
-		events, err := w.dispatch.EventsAfter(ctx, issue.Key, 0)
+		events, err := readHistory()
 		if err != nil {
 			return issue, fmt.Errorf("read %s's status history: %w", issue.Key, err)
 		}
@@ -2321,15 +2392,25 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 		event := issue
 		issue = intake.ObservedIssue(now)
 		if event.PersonActor != "" && event.StatusChanged && now.Status == event.Status && now.LastSeq >= event.Seq {
-			unchanged := now.LastSeq == event.Seq
-			if !unchanged {
-				events, err := w.dispatch.EventsAfter(ctx, event.Key, 0)
+			sameParent := intake.ParentKey(now.Parent) == event.Parent
+			if now.LastSeq == event.Seq && !sameParent {
+				return issue, fmt.Errorf("Dispatch's view of %s disagrees with event %d on parent", event.Key, event.Seq)
+			}
+			unchanged := now.LastSeq == event.Seq && sameParent
+			if now.LastSeq > event.Seq && sameParent {
+				events, err := readHistory()
 				if err != nil {
 					return issue, fmt.Errorf("read %s's status history after the person's event: %w", event.Key, err)
 				}
 				unchanged, err = intake.StatusUnchangedThrough(events, event.Seq, now.LastSeq, event.Status)
 				if err != nil {
 					return issue, fmt.Errorf("read %s's status after the person's event: %w", event.Key, err)
+				}
+				if unchanged {
+					unchanged, err = intake.ParentUnchangedThrough(events, event.Seq, now.LastSeq, event.Key, event.Type, event.Status, event.Parent)
+					if err != nil {
+						return issue, fmt.Errorf("read %s's parent after the person's event: %w", event.Key, err)
+					}
 				}
 			}
 			if unchanged {

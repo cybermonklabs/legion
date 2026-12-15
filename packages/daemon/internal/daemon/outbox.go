@@ -1099,6 +1099,9 @@ type rateLimit struct {
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
 	record.OutboxKindIssueBranch:           {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindTaskBranch:            {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindOwnerJoin:             {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindOwnerMergePrepare:     {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindOwnerPullRequestOpen:  {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindTaskPullRequestsClose: {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindMergeRead:             {githubrest.BudgetCore, githubrest.BudgetSecondary},
 }
@@ -1373,6 +1376,12 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.issueBranch(ctx, row, value)
 	case record.TaskBranch:
 		return r.taskBranch(ctx, row, value)
+	case record.OwnerJoin:
+		return r.ownerJoin(ctx, row, value)
+	case record.OwnerMergePrepare:
+		return r.ownerMergePrepare(ctx, row, value)
+	case record.OwnerPullRequestOpen:
+		return r.ownerPullRequestOpen(ctx, row, value)
 	case record.TaskPullRequestsClose:
 		return r.closeTaskPullRequests(ctx, row, value)
 	case record.CheckWakeDue:
@@ -3735,7 +3744,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 	}
-	ownerStop := payload.Op == "step_stop" && payload.OwnerRunID != ""
+	ownerStop := payload.Op == "step_stop" && payload.Role == claim.RoleSubOwner
 	if ownerStop {
 		holds, err := r.ownerStopHolds(ctx, row.Issue, payload)
 		if err != nil || !holds {
@@ -4609,7 +4618,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return err
 			}
 		}
-		if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, Reason: payload.Reason, By: supervise.SuspendedByDaemon}); err != nil {
+		request := supervise.RequestSuspend{Claim: token, Reason: payload.Reason, By: supervise.SuspendedByDaemon, OwnerRunID: payload.OwnerRunID}
+		if ownerStop {
+			request.StartFenceRow = row.ID
+		}
+		if err := machine.Handle(ctx, request); err != nil {
+			if errors.Is(err, supervise.ErrOwnerStopLeft) {
+				return nil
+			}
 			return fmt.Errorf("suspend claim %s: %w", token, err)
 		}
 		// A root's leave, a park, a close and a stopped task all stop a claim through this

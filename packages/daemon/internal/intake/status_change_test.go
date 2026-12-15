@@ -388,3 +388,25 @@ func TestStatusTransitionAtRequiresTheDeliveredEventAndItsPreviousStatus(t *test
 		})
 	}
 }
+
+func TestParentAtRejectsAnUnprovableOmittedParent(t *testing.T) {
+	t.Parallel()
+	created := json.RawMessage(`{"seq":1,"issue_key":"LEGION-169","type":"issue.created","payload":{"key":"LEGION-169","status":"todo","parent":"LEGION-168"}}`)
+	for _, tc := range []struct {
+		name, payload, want string
+		fails bool
+	}{
+		{"title edit", `{"key":"LEGION-169","status":"todo","changed":["title"]}`, "LEGION-168", false},
+		{"unknown changed fields", `{"key":"LEGION-169","status":"todo"}`, "", true},
+		{"parent changed without value", `{"key":"LEGION-169","status":"todo","changed":["parent"]}`, "", true},
+		{"explicit unlink", `{"key":"LEGION-169","status":"todo","parent":null}`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := json.RawMessage(fmt.Sprintf(`{"seq":2,"issue_key":"LEGION-169","type":"issue.updated","payload":%s}`, tc.payload))
+			parent, err := ParentAt([]json.RawMessage{created, event}, 2, "LEGION-169", "issue.updated", "todo")
+			if (err != nil) != tc.fails || parent != tc.want {
+				t.Fatalf("ParentAt = %q, %v; want %q and error=%t", parent, err, tc.want, tc.fails)
+			}
+		})
+	}
+}
