@@ -696,7 +696,7 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 	if document.root != nil {
 		where := listedWhere(document.artifact.Name, document.version, *document.artifact.IssueKey)
 		for _, term := range extracted.Terms {
-			term.Where, term.Issue = where, *document.artifact.IssueKey
+			term.Where = where
 			j.defined[*document.root] = append(j.defined[*document.root], requestTerm{artifactID: document.artifact.ID, Term: term})
 		}
 	}
