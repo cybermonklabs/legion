@@ -22,6 +22,7 @@ import {
 } from "../../web/src/features/refs/byline-classes";
 import {
   INBOX_OPEN_HOLDER_KINDS,
+  INBOX_OPEN_MISSING,
   INBOX_OPEN_TEXT_BOX_ATTRIBUTE,
   inboxOpenDemanded,
 } from "../../web/src/lib/inbox-open-end";
@@ -37,7 +38,7 @@ import {
 // recorder injects it into Chromium: it tags, as each element is put into the selected result,
 // the untagged elements the shared holder list names, observes element paints and nothing else,
 // and records the insertions, the demanded elements in view at the page's mark, and that mark's
-// moment.
+// moment, and on the candidate the same view at its arming and in each frame after a change.
 
 const RESULT = '[data-inbox-thread="thread-1"]';
 const PREFIX = "inbox-open-probe:desktop/issue-comment/first-1:";
@@ -249,7 +250,8 @@ test("the probe records each insertion, the demanded elements in view at the mar
 /**
  * A record as the eligibility control's decision press made it: the option spans put in at the
  * open's draw and again by the document's placement after completion, each painted after each
- * insertion; the page's mark arriving after the application's native wait. Input at 1000.
+ * insertion; the page's mark arriving after the application's native wait. Input at 1000; the
+ * frame after the draw began at 1_075, and the placement's frame changed nothing in view.
  */
 const placedAgain: InsertionProbeRecord = {
   decision: {
@@ -273,6 +275,16 @@ const placedAgain: InsertionProbeRecord = {
       renderTime: 1_395,
     },
   ]),
+  frames: [
+    { inView: [], moment: 990 },
+    {
+      inView: [
+        { element: 1, identifier: `${PREFIX}1`, name: "span: The list" },
+        { element: 2, identifier: `${PREFIX}2`, name: "span: The thread" },
+      ],
+      moment: 1_075,
+    },
+  ],
   insertions: [1, 2].flatMap((element) => [
     { at: 1_072, element },
     { at: 1_382, element },
@@ -317,6 +329,133 @@ test("an entry painted after the element was put in again past the decision belo
   if (decision === null) throw new Error("the record put in again holds no decision");
   const record = { ...placedAgain, decision: { ...decision, moment: 1_200 } };
   expect(insertionProbeEnd(record, null)).toEqual({ end: 1_083 });
+});
+
+/** A candidate page's estimate of an open pressed at `pressed` that completed at `completed`, sent
+ *  at `arrived`, once the application's native wait had passed. */
+const estimateAt = (pressed: number, completed: number, arrived: number) => ({
+  at: arrived,
+  context: {
+    duration_ms: completed - pressed,
+    element_timing: "supported",
+    press_to_mark_ms: arrived - pressed,
+    render_source: "frame_bound",
+  },
+});
+
+test("on the candidate an element in view at the decision moment that leaves the view before the mark arrives is still judged, so its paint out of view makes the open a missing observation", async () => {
+  const { get, page, paint, probe, settle } = probedPage(
+    `<section data-inbox-thread="thread-1"></section>`,
+    "candidate"
+  );
+  try {
+    probe.arm(RESULT, PREFIX);
+    const pressed = page.performance.now();
+    get(RESULT).insertAdjacentHTML(
+      "beforeend",
+      `<div class="dispatch-markdown" data-inbox-open-body=""><p id="kept">Kept in view</p><p id="passing">In view at completion alone</p></div>`
+    );
+    placeAt(get("#kept"), 0);
+    placeAt(get("#passing"), 2_000);
+    await settle();
+    const drawn = page.performance.now();
+    paint(get("#kept"), drawn);
+    paint(get("#passing"), drawn, false);
+    // A scroll brings it into view with no insertion, so Chromium makes no later entry for it.
+    placeAt(get("#passing"), 40);
+    get(RESULT).dispatchEvent(new page.Event("scroll"));
+    await settle();
+    const completed = page.performance.now();
+    placeAt(get("#passing"), 2_000);
+    get(RESULT).dispatchEvent(new page.Event("scroll"));
+    await settle();
+    const arrived = page.performance.now();
+    probe.decide(arrived);
+    const record = probe.stop(arrived);
+    if (record === null) throw new Error("the probe kept no record");
+
+    expect(record.decision?.inView.map(({ name }) => name)).toEqual(["p: Kept in view"]);
+    expect(insertionProbeEnd(record, estimateAt(pressed, completed, arrived))).toEqual({
+      missing: [
+        { name: "p: In view at completion alone", reason: INBOX_OPEN_MISSING.paintedOutOfView },
+      ],
+    });
+  } finally {
+    await page.happyDOM.abort();
+  }
+});
+
+test("on the candidate an element that comes into view only after the decision moment is not judged", async () => {
+  const { get, page, paint, probe, settle } = probedPage(
+    `<section data-inbox-thread="thread-1"></section>`,
+    "candidate"
+  );
+  try {
+    probe.arm(RESULT, PREFIX);
+    const pressed = page.performance.now();
+    get(RESULT).insertAdjacentHTML(
+      "beforeend",
+      `<div class="dispatch-markdown" data-inbox-open-body=""><p id="shown">Shown at completion</p><p id="below">Below the fold at completion</p></div>`
+    );
+    placeAt(get("#shown"), 0);
+    placeAt(get("#below"), 2_000);
+    await settle();
+    const drawn = page.performance.now();
+    paint(get("#shown"), drawn);
+    paint(get("#below"), drawn, false);
+    const completed = page.performance.now();
+    placeAt(get("#below"), 40);
+    get(RESULT).dispatchEvent(new page.Event("scroll"));
+    await settle();
+    const arrived = page.performance.now();
+    probe.decide(arrived);
+    const record = probe.stop(arrived);
+    if (record === null) throw new Error("the probe kept no record");
+
+    expect(record.decision?.inView.map(({ name }) => name)).toEqual([
+      "p: Shown at completion",
+      "p: Below the fold at completion",
+    ]);
+    expect(insertionProbeEnd(record, estimateAt(pressed, completed, arrived))).toEqual({
+      end: drawn,
+    });
+  } finally {
+    await page.happyDOM.abort();
+  }
+});
+
+test("on the base, whose mark is sent at its decision moment, the probe asks for no frame and keeps no frame's view", async () => {
+  const { get, page, probe, settle } = probedPage(
+    `<section data-inbox-thread="thread-1"></section>`,
+    "base"
+  );
+  let asked = 0;
+  const request = page.requestAnimationFrame.bind(page);
+  Object.defineProperty(page, "requestAnimationFrame", {
+    configurable: true,
+    value: (callback: (at: number) => void) => {
+      asked += 1;
+      return request(callback);
+    },
+  });
+  try {
+    probe.arm(RESULT, PREFIX);
+    get(RESULT).insertAdjacentHTML(
+      "beforeend",
+      `<div class="dispatch-markdown"><p id="words">Words</p></div>`
+    );
+    get(RESULT).dispatchEvent(new page.Event("scroll"));
+    await settle();
+    const moment = page.performance.now();
+    probe.decide(moment);
+    const record = probe.stop(moment);
+
+    expect(record?.tagged).toEqual({ markdown: 1 });
+    expect(asked).toBe(0);
+    expect(record).not.toHaveProperty("frames");
+  } finally {
+    await page.happyDOM.abort();
+  }
 });
 
 /**
