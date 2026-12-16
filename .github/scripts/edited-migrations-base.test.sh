@@ -10,11 +10,11 @@
 # a branch that merged main after it forked; branches that hold a newer commit of main only along
 # a path longer than the second fetch, or than the third, beside a short path to an older one; a
 # merge queue of three groups, each entry's commit on the one ahead of it and the first on main's
-# tip; a merge train's batch that merged main's tip as a second parent; and a history that shares
+# tip; a merge-bot staging that merged main's tip as a second parent; and a history that shares
 # no commit with main. Each commit writes a file of its own, and the origin serves filtered fetches
 # as GitHub does, so a case tells a commit fetched with its file from one fetched without it: the
 # fetches that find a merge base keep files, and the fetches that deepen history under a base the
-# checkout already holds (a batch's migration-base, a merge-group dispatch's supplied base) leave
+# checkout already holds (a staging's migration-base, a merge-group dispatch's supplied base) leave
 # them out. One case
 # breaks the checkout's object store once the fetch has written main's ref, so git merge-base
 # fails with 128 rather than answers. Three cases run the script in a whole clone
@@ -142,15 +142,15 @@ commit 'merge group entry 2' "$entry_mark"
 entry2_mark=$mark
 commit 'merge group entry 3' "$entry2_mark"
 entry3_mark=$mark
-# A merge train's batch, as on a force-march/ ref: 58 commits on main's 100th, a merge of main's
-# tip as their second parent, and 2 commits after it. The run names main's tip as its
-# migration-base, which is off the batch's first-parent line, so the range the registry reads runs
+# A merge-bot staging, as on an automation/merge-bot/ ref: 58 commits on main's 100th, a merge of
+# main's tip as their second parent, and 2 commits after it. The run names main's tip as its
+# migration-base, which is off the staging's first-parent line, so the range the registry reads runs
 # down to the fork point, 61 first-parent commits below the head and 100 commits below main's tip:
 # the checkout holds it whole only once the script has fetched HEAD 256 commits deep.
-line 58 'batch, before the merge' "$fork_mark"
-commit 'Merge main into the batch' "$mark" "$main_tip_mark"
-line 2 'batch, after the merge' "$mark"
-batch_mark=$mark
+line 58 'staging, before the merge' "$fork_mark"
+commit 'Merge main into the staging' "$mark" "$main_tip_mark"
+line 2 'staging, after the merge' "$mark"
+staging_mark=$mark
 line 3 'unrelated root'
 unrelated_mark=$mark
 
@@ -175,7 +175,7 @@ entry2=${shas[$entry2_mark]}
 entry3=${shas[$entry3_mark]}
 no_ff_side=${shas[$no_ff_side_mark]}
 no_ff=${shas[$no_ff_mark]}
-batch=${shas[$batch_mark]}
+staging=${shas[$staging_mark]}
 queue_ref="gh-readonly-queue/main/pr-7-$feature"
 queue2_ref="gh-readonly-queue/main/pr-8-$entry"
 queue3_ref="gh-readonly-queue/main/pr-9-$entry2"
@@ -184,7 +184,7 @@ unrelated=${shas[$unrelated_mark]}
   printf 'update refs/heads/%s %s\n' main "$main_tip" feature "$feature" merged "$merged" \
     no-ff "$no_ff" two-paths "$two_paths" two-paths-mirror "$mirror" two-paths-whole "$whole" \
     "$queue_ref" "$entry" "$queue2_ref" "$entry2" "$queue3_ref" "$entry3" unrelated "$unrelated" \
-    force-march/batch "$batch"
+    automation/merge-bot/staging/1 "$staging"
   printf 'delete refs/fixture/commits\n'
 } > "$work/refs"
 git_fixture -C "$origin" update-ref --stdin < "$work/refs"
@@ -544,20 +544,20 @@ check "every record in the required range has its expected parents" \
 check "it does not fetch the rest of the first-parent line to the root" \
   "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
 
-echo "fixture: the batch's migration-base is off its first-parent line, 100 commits of main above the fork point"
-check "the batch's first-parent line holds 61 commits above the fork point" \
-  "$(is "$(git_fixture -C "$origin" rev-list --first-parent --count "$fork..$batch")" 61)"
+echo "fixture: the staging's migration-base is off its first-parent line, 100 commits of main above the fork point"
+check "the staging's first-parent line holds 61 commits above the fork point" \
+  "$(is "$(git_fixture -C "$origin" rev-list --first-parent --count "$fork..$staging")" 61)"
 check "main's tip is not on that line" \
-  "$(is "$(contains "$(git_fixture -C "$origin" rev-list --first-parent "$batch")" "^$main_tip\$")" false)"
+  "$(is "$(contains "$(git_fixture -C "$origin" rev-list --first-parent "$staging")" "^$main_tip\$")" false)"
 
-echo "case: a batch's dispatch fetches the history its range needs without that history's files, and keeps the base's"
-dir=$(checkout force-march/batch)
-pick "$dir" workflow_dispatch refs/heads/force-march/batch "$batch" "$main_tip" --require-ancestor
+echo "case: a staging's dispatch fetches the history its range needs without that history's files, and keeps the base's"
+dir=$(checkout automation/merge-bot/staging/1)
+pick "$dir" workflow_dispatch refs/heads/automation/merge-bot/staging/1 "$staging" "$main_tip" --require-ancestor
 check "it answers" "$(is "$status" 0)"
 check "the base is the migration-base named" "$(is "$out" "$main_tip")"
 check "the registry's range reads whole: HEAD's first-parent line down to the fork point" \
   "$(is "$(git -C "$dir" rev-list --first-parent --parents "$main_tip..HEAD")" \
-    "$(git_fixture -C "$origin" rev-list --first-parent --parents "$main_tip..$batch")")"
+    "$(git_fixture -C "$origin" rev-list --first-parent --parents "$main_tip..$staging")")"
 check "the checkout is still shallow, short of main's root" \
   "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
 check "the base's file is in the checkout: the migration-base's own fetch keeps files" \

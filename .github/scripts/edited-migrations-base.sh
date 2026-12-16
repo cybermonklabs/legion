@@ -81,9 +81,9 @@
 # takes commits and trees and leaves the files out (--filter=blob:none): the question it answers
 # reads commits alone. Those are the dispatch's migration-base, whose own first fetch brings its
 # files in a checkout that is not yet a partial clone, and the merge-group dispatch's ancestry
-# check under a merge base already found. A merge train's batch merges main as a second parent, so
+# check under a merge base already found. A merge-bot staging merges main as a second parent, so
 # its migration-base is off its first-parent line, and the range the registry reads runs down to
-# the batch's fork point: the checkout holds it whole only with HEAD hundreds of commits deep, on
+# the staging's fork point: the checkout holds it whole only with HEAD hundreds of commits deep, on
 # every parent, and with their files that fetch took minutes. The filter makes the checkout a
 # partial clone of origin: git stores the filter and applies it to each later fetch in the
 # checkout that names none, and a check that reads a file a filtered fetch left out makes git
