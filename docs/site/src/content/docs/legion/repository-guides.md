@@ -121,9 +121,11 @@ commands. No setting names the file.
   The controller you start with `legion controller start` gets the file from the daemon.
 - A repository without the file for a role gives that role Legion's text alone. A role your
   deployment defines in `roles` reads no file.
-- The daemon reads the file from GitHub again only after a push moves the default branch, so a
-  change to the file applies from the first launch after its push reaches the daemon. If that push
-  never reaches the daemon, the change applies within an hour.
+- The daemon reads the file from GitHub at each launch until it has heard a push to the default
+  branch since a launch first read the branch, then again only after a push moves the default
+  branch, and an hour after it last learned the branch's commit. So a change to the file applies
+  from the first launch after its push reaches the daemon, and within an hour if that push never
+  reaches it.
 - If GitHub does not answer a read, the launch uses the copy the daemon last read, and the daemon
   logs a warning naming the repository and the role. If the daemon has no earlier copy, the launch
   fails and the daemon retries it.

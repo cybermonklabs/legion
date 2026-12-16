@@ -3,19 +3,19 @@ body: |-
   A launch reads its repository's role file, `.legion/roles/<role>.md`, at the commit the daemon
   holds for the default branch, which it learns from the pushes to that branch, and asks GitHub
   nothing when it holds a copy read at that commit. Launches before the daemon has heard a push to
-  the branch since it started read the branch's head and the file, as before, and so does the
-  first launch after that push, which teaches the daemon the commit. After a push that moves the
-  branch on from the commit the daemon holds, the first launch of each role reads only the file
-  at the pushed commit, once, with no read of the head, and the controller walks its skills again
-  at the new commit; launches between pushes read nothing. A push that does not follow the held
-  commit, such as one redelivered after a later push, a deletion of the branch, or an hour since
-  the daemon last learned the commit sends the next launch back to the head and the file, which
-  bounds how long a push the daemon never hears leaves a launch on an older file. A 404 for a role
-  file still means the repository holds no file for that role; only a 404 saying GitHub knows no
-  such commit, as it can answer just after a push, is read once more a few seconds later, and a
-  second such answer gives the launch the copy it last read, or, with no copy, reads the head and
-  the file. The `role_file` count in `core_own` of the daemon's `github_rate_reading` lines falls
-  to one file read for each role launched after each push, up to seven roles, plus the
+  the branch since a launch first read the branch read the branch's head and the file, as before,
+  and so does the first launch after that push, which teaches the daemon the commit. After a push
+  that moves the branch on from the commit the daemon holds, the first launch of each role reads
+  only the file at the pushed commit, once, with no read of the head, and the controller walks its
+  skills again at the new commit; launches between pushes read nothing. A push that does not
+  follow the held commit, such as one redelivered after a later push, a deletion of the branch, or
+  an hour since the daemon last learned the commit sends the next launch back to the head and the
+  file, which bounds how long a push the daemon never hears leaves a launch on an older file. A
+  404 for a role file still means the repository holds no file for that role; only a 404 saying
+  GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds
+  later, and a second such answer gives the launch the copy it last read, or, with no copy, reads
+  the head and the file. The `role_file` count in `core_own` of the daemon's `github_rate_reading`
+  lines falls to one file read for each role launched after each push, up to seven roles, plus the
   controller's skills.
 time: 2026-12-16T09:39:50Z
 custom:
