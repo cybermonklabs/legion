@@ -217,7 +217,7 @@ export async function captureRetiredQuestion(
       rules: [
         "packages/envoy/internal/dispatch/asks/invalid.go:PlanInvalidReasons",
         "packages/envoy/internal/dispatch/docs/schema_admission.go:schemaFleet.admits",
-        "packages/envoy/internal/dispatch/docs/socket_admission.go:admitsWriting",
+        "packages/envoy/internal/dispatch/docs/socket_admission.go:Service.authorize (admission.writable)",
         "packages/envoy/internal/dispatch/api/comment_create.go:describeAsk",
         "packages/envoy/internal/dispatch/api/comment_actions.go:lockedCommentForCorrection",
         "packages/dispatch/web/src/features/doc/typed-block-drawing.ts:askBlockFacts",
