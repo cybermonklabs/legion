@@ -481,6 +481,11 @@ func r4PermitStoredAnswerBytes(cfg *r4ComparisonConfig, left, right r4Observatio
 // messageDeliveryReceipt) and architecture.sync_failed's (architecture/importer.go recordFailure).
 const r4EventPayloadError = "$.payload.error"
 
+// r4EventPayloadTitle is where a delivery receipt an outbox notification publishes carries the
+// session's title, which H writes with its lone CRs as LF (api/message_delivery.go
+// messageDeliveryReceipt).
+const r4EventPayloadTitle = "$.payload.title"
+
 // r4AddEffectCopies adds to cfg, for each answer whose window copies one of sources names, the
 // effect-call permissions of the calls that answer's window made whose JSON text carries that
 // stored text at one of members, each a JSON path in the text (r4EffectCopiesOf). A count of such
@@ -563,35 +568,60 @@ func r4BindWindows(cfg *r4ComparisonConfig, left, right r4Observation) {
 // r4BindDraws binds, in binder, the ids each side drew on its own in one window, as each side's
 // own capture holds them: each wake report the listener published, whose dedupe_key (its
 // Nats-Msg-Id) and envelope event_id, source_event_id and trace_id the listener draws for each
-// report (cmd/listener/wake.go), paired with the other side's in their order on one subject; and
-// the envelope_id of a delivery attempt both windows wrote once, which no row pairing binds, after
-// which the comparison binds the draws of the envelope it names (bindEnvelopeDraws). A pair that
-// does not bind leaves its values to the comparison, which records them.
+// report (cmd/listener/wake.go), and the event_id, source_event_id and trace_id of each direct
+// send's envelope (contracts.AgentSendEnvelope) whose event_id no delivery row of the window holds,
+// each paired with the other side's of its kind in their order on one subject; and the envelope_id
+// of a delivery attempt both windows wrote once, which no row pairing binds, after which the
+// comparison binds the draws of the envelope it names (bindEnvelopeDraws). A pair that does not
+// bind leaves its values to the comparison, which records them.
 func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta) {
-	wakes := func(d *identifierRequestEffectDelta) map[string][]map[string]any {
-		out := map[string][]map[string]any{}
+	type drawn struct{ kind, subject string }
+	// A send's dedupe key is agent.<session>.<idempotency key> (contracts.AgentSendDedupeKey), which
+	// names the message it delivers rather than a draw, so it binds through that message's id.
+	members := map[string][]string{
+		"wake": {"dedupe_key", "event_id", "source_event_id", "trace_id"},
+		"send": {"event_id", "source_event_id", "trace_id"},
+	}
+	draws := func(d *identifierRequestEffectDelta) map[drawn][]map[string]any {
+		// An attempt the session answered before its send settled keeps no envelope_id
+		// (settleDeliveryAttempt), so its send's envelope binds here or not at all.
+		held := map[string]bool{}
+		for _, table := range []string{"comment_deliveries", "message_deliveries"} {
+			for _, row := range d.Tables[table] {
+				after, _ := row.Columns["after"].(map[string]any)
+				if envelope, _ := after["envelope_id"].(string); envelope != "" {
+					held[envelope] = true
+				}
+			}
+		}
+		out := map[drawn][]map[string]any{}
 		for _, call := range d.Calls["nats"] {
 			data, _ := call["data"].(map[string]any)
 			envelope, _ := data["json"].(map[string]any)
-			if key, _ := envelope["dedupe_key"].(string); strings.HasPrefix(key, "legion.wake.") {
-				subject, _ := call["subject"].(string)
-				out[subject] = append(out[subject], envelope)
+			subject, _ := call["subject"].(string)
+			key, _ := envelope["dedupe_key"].(string)
+			event, _ := envelope["event_id"].(string)
+			switch {
+			case strings.HasPrefix(key, "legion.wake."):
+				out[drawn{"wake", subject}] = append(out[drawn{"wake", subject}], envelope)
+			case strings.HasPrefix(key, "agent.") && !held[event]:
+				out[drawn{"send", subject}] = append(out[drawn{"send", subject}], envelope)
 			}
 		}
 		return out
 	}
-	rWakes := wakes(r)
-	for subject, ls := range wakes(l) {
-		rs := rWakes[subject]
+	rDraws := draws(r)
+	for at, ls := range draws(l) {
+		rs := rDraws[at]
 		if len(rs) != len(ls) {
 			continue
 		}
 		for i := range ls {
-			for _, member := range []string{"dedupe_key", "event_id", "source_event_id", "trace_id"} {
+			for _, member := range members[at.kind] {
 				lv, _ := ls[i][member].(string)
 				rv, _ := rs[i][member].(string)
 				if lv != "" && rv != "" && lv != rv {
-					_ = binder.BindPair(lv, rv, "listener wake "+member)
+					_ = binder.BindPair(lv, rv, "listener "+at.kind+" "+member)
 				}
 			}
 		}

@@ -186,7 +186,7 @@ func r4NativeAttemptComparison(t *testing.T, left, right r4NativeAttemptSet, rul
 		for _, c := range r4WindowCopies(left.obs, right.obs, []string{"comment_deliveries", "message_deliveries", "events"}, "error", "resolve_error", "payload.error", "payload.title") {
 			permit(c.location(), c.value)
 		}
-		r4AddEffectCopies(t, &cfg, left.obs, right.obs, r4PermitSources(cfg.Permitted), r4EventPayloadError)
+		r4AddEffectCopies(t, &cfg, left.obs, right.obs, r4PermitSources(cfg.Permitted), r4EventPayloadError, r4EventPayloadTitle)
 	}
 	return cfg
 }
@@ -230,6 +230,128 @@ func r4NativeAttemptPair(t *testing.T, left *r4NativeAttemptSet, right r4NativeA
 		return r4ComparisonConfig{}
 	}
 	return r4NativeAttemptComparison(t, *left, right, ruleID, slot, kind)
+}
+
+// TestIdentifierR4AttemptComparisonPermitsTheReceiptTitleInEachNotification holds a D28 attempt
+// comparison to both notifications the outbox publishes of one delivery receipt, on its owner's
+// topic and on that topic's project-keyed form: each may carry H's title only as the rule makes it
+// of B's stored title, and only at the receipt's title.
+func TestIdentifierR4AttemptComparisonPermitsTheReceiptTitleInEachNotification(t *testing.T) {
+	const slot, message = "RCPTAA\rRCPTBB", "0195d1a0-3242-7000-8000-0000000000d1"
+	start := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	side := func(win identifierTimeWindow, title string, extra map[string]any) r4NativeAttemptSet {
+		stored := map[string]any{"message_id": message, "state": "sent", "title": title}
+		sent := maps.Clone(stored)
+		maps.Copy(sent, extra)
+		text, err := json.Marshal(map[string]any{"id": 4, "type": "message.delivery", "payload": sent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls []map[string]any
+		for i, subject := range []string{"notifications.dispatch.issue.RCP-1.message.delivery", "notifications.dispatch.issue.RCP.RCP-1.message.delivery"} {
+			data, err := json.Marshal(map[string]any{"event_id": "dispatch-4", "topic": subject, "payload": string(text)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls = append(calls, map[string]any{
+				"stream": "S", "sequence": json.Number(strconv.Itoa(i + 1)), "subject": subject,
+				"headers": map[string]any{}, "data": identifierEffectPayload(data),
+			})
+		}
+		var set r4NativeAttemptSet
+		r4ObserveWindow(&set.obs, "create", &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"events": {{Key: "id=4", Columns: map[string]any{
+				"operation": "added", "after": map[string]any{"id": json.Number("4"), "type": "message.delivery", "payload": stored},
+			}}}},
+			Probes: map[string]int64{}, Calls: map[string][]map[string]any{"nats": calls}, Window: win,
+		})
+		return set
+	}
+	compare := func(bExtra, hExtra map[string]any) (r4ComparisonConfig, identifierComparisonResult) {
+		b, h := side(lWin, slot, bExtra), side(rWin, r4NativeLoneCRLineFeeds(slot), hExtra)
+		cfg := r4NativeAttemptComparison(t, b, h, "D28", slot, r4TransformLoneCRToLF)
+		return cfg, compareR4BToH(b.obs, h.obs, cfg)
+	}
+	cfg, res := compare(nil, nil)
+	if !res.Equal {
+		t.Fatalf("both notifications of the receipt, each carrying H's title as the rule makes it of B's stored title, must pass: %v", res.Differences)
+	}
+	var notified []int
+	for _, copied := range cfg.EffectCopies {
+		if copied.Location.Member == r4EventPayloadTitle {
+			notified = append(notified, copied.Location.CallIndex)
+		}
+	}
+	slices.Sort(notified)
+	if !slices.Equal(notified, []int{0, 1}) {
+		t.Fatalf("the rule must permit the title in each of the receipt's two notifications, not in calls %v", notified)
+	}
+	_, res = compare(map[string]any{"session_title": slot}, map[string]any{"session_title": r4NativeLoneCRLineFeeds(slot)})
+	if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "nested JSON text differs") }) {
+		t.Fatalf("the same title at another member of the notifications must fail: %v", res.Differences)
+	}
+}
+
+// TestIdentifierR4BindDrawsBindsTheEnvelopeOfAnAnsweredSend holds the listener's envelope of a direct
+// send whose event_id no delivery row holds, as an attempt answered before its send settled holds
+// none, to the rule of each side's own draws: its event_id, source_event_id and trace_id bind with
+// the other side's send in their order on one subject, and only there, and its dedupe_key, which
+// names the message the send delivers, binds no further.
+func TestIdentifierR4BindDrawsBindsTheEnvelopeOfAnAnsweredSend(t *testing.T) {
+	const session, message = "r4-ans", "0195d1a0-3242-7000-8000-0000000000d2"
+	subject, key := "notifications.agent."+session, "agent."+session+"."+message+":aside"
+	start := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	type send struct{ draw, key string }
+	window := func(win identifierTimeWindow, sends ...send) r4Observation {
+		calls := make([]map[string]any, 0, len(sends))
+		for i, s := range sends {
+			data, err := json.Marshal(map[string]string{
+				"event_id": strings.Repeat(s.draw, 32), "source_event_id": strings.Repeat(s.draw, 31) + "0",
+				"trace_id": strings.Repeat(s.draw, 30) + "00", "dedupe_key": s.key, "topic": subject,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls = append(calls, map[string]any{
+				"stream": "S", "sequence": json.Number(strconv.Itoa(i + 1)), "subject": subject,
+				"headers": map[string]any{"Nats-Msg-Id": []any{s.key + ":" + subject}}, "data": identifierEffectPayload(data),
+			})
+		}
+		var obs r4Observation
+		r4ObserveWindow(&obs, "create", &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"message_deliveries": {{Key: "message_id=" + message + ",attempt=1", Columns: map[string]any{
+				"operation": "added", "after": map[string]any{"message_id": message, "attempt": json.Number("1"), "state": "sent", "envelope_id": nil},
+			}}}},
+			Probes: map[string]int64{}, Calls: map[string][]map[string]any{"nats": calls}, Window: win,
+		})
+		return obs
+	}
+	compare := func(b, h r4Observation) identifierComparisonResult {
+		var cfg r4ComparisonConfig
+		r4BindWindows(&cfg, b, h)
+		return compareR4BToH(b, h, cfg)
+	}
+	fails := func(res identifierComparisonResult, at string) bool {
+		return !res.Equal && slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, at) })
+	}
+	b := window(lWin, send{"a", key})
+	if res := compare(b, window(rWin, send{"b", key})); !res.Equal {
+		t.Fatalf("the draws of each side's envelope of one send must bind: %v", res.Differences)
+	}
+	other := "agent." + session + ".0195d1a0-3242-7000-8000-0000000000d9:aside"
+	if res := compare(b, window(rWin, send{"b", other})); !fails(res, "data.json.dedupe_key") {
+		t.Fatalf("a send's dedupe_key, which names its message, must not bind as a draw: %v", res.Differences)
+	}
+	if res := compare(window(lWin, send{"a", "dispatch-9"}), window(rWin, send{"b", "dispatch-9"})); !fails(res, "data.json.event_id") {
+		t.Fatalf("an envelope whose dedupe key is no send's must not bind as a send's draws: %v", res.Differences)
+	}
+	if res := compare(b, window(rWin, send{"b", key}, send{"c", key})); !fails(res, "nats-calls[0].data.json.event_id") {
+		t.Fatalf("sends on one subject in counts that differ must not bind: %v", res.Differences)
+	}
 }
 
 type r4NativeIdentifierForm struct {

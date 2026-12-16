@@ -3068,7 +3068,7 @@ func TestIdentifierFixtureTokensBindToEachSidesOwnRow(t *testing.T) {
 	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
 	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
 	answer := func(win identifierTimeWindow, head int64, token string) identifierObservedAnswer {
-		data := fmt.Sprintf(`{"actor":{"act":{"token_id":%q}},"token_id":%q}`, token, token)
+		data := fmt.Sprintf(`{"actor":{"act":{"token_id":%q}},"event_id":"dispatch-1","token_id":%q}`, token, token)
 		return identifierObservedAnswer{
 			Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win,
 			RequestEffects: &identifierRequestEffectDelta{

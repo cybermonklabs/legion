@@ -302,9 +302,12 @@ func (g *r4PreparedCIGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// r4PreparedCIWebhookID is the envelope id of the webhook a drive publishes for its index-th run.
+// r4PreparedCIWebhookID is the envelope id of the webhook a drive publishes for its index-th run:
+// sixteen bytes in lowercase hex, as the listener's GitHub webhook route draws them
+// (internal/webhook/github.go:203 at W 6cece6d2, :229 at B b8d58194 and H), so a window's stream
+// order takes the stand-in's publish as the listener's (identifierPublishSource).
 func r4PreparedCIWebhookID(runID int64, drive, index int) string {
-	return fmt.Sprintf("r4p-ci-wh-%d-%d", runID, drive*100+index)
+	return fmt.Sprintf("%016x%016x", runID, drive*100+index)
 }
 
 func r4PreparedPublishCIWebhook(t *testing.T, js natsgo.JetStreamContext, runID int64, id string) {
