@@ -64,7 +64,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import type { SeedSize } from "./inbox-open-press-record";
+import { pressResultSelector, type SeedSize } from "./inbox-open-press-record";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
   agentRowId,
@@ -475,9 +475,8 @@ async function agentThreadMembers(root: string): Promise<string[]> {
   return [root, ...(found.replies ?? []).map((reply) => reply.id)];
 }
 
-const threadDrawn = (id: string) => `#inbox-pane [data-inbox-thread="${id}"]`;
-const askDrawn = (id: string) =>
-  `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"], [data-inbox-decision="${id}"])`;
+const threadDrawn = (id: string) => pressResultSelector(id, "thread");
+const askDrawn = (id: string) => pressResultSelector(id, "ask");
 
 export async function seedInboxOpenPress(
   context: BrowserContext,

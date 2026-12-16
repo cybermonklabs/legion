@@ -24,6 +24,7 @@ import {
   INSERTION_PROBE_SCRIPT,
   type InsertionProbeRecord,
   insertionProbeEnd,
+  pressResultSelector,
 } from "../inbox-open-press-record";
 
 // The insertion probe's page script, run from its source text in happy-dom's `Window` as the
@@ -432,4 +433,97 @@ test("on the eligibility control's markup the probe leaves each byline's host un
   expect(tagged).toEqual(
     Object.fromEntries(Object.keys(CONTROL_BYLINE_HOSTS).map((host) => [host, ["name box"]]))
   );
+});
+
+/** The result of a press of the decision `ask-1`, as the lab reads it. */
+const DECISION_RESULT = pressResultSelector("ask-1", "ask");
+
+/** A decision block as the base draws it in a document (its shell, `renderAskBlockShell`): the
+ *  question is the editor's content, beside the header and footer slots the card portals into
+ *  once the editor has drawn the block. */
+const baseShell = (block: string, question: string) =>
+  `<section class="proof-typed-block-ask" data-block-id="${block}" data-dispatch-ask-block="${block}" data-proof-block-type="ask"><div class="not-prose" contenteditable="false" data-dispatch-ask-header=""></div><div data-proof-block-content=""><p id="${block}-question">${question}</p></div><div class="not-prose" contenteditable="false" data-dispatch-ask-footer=""></div></section>`;
+
+/** The base's card of `ask` (`AskCard`, `[data-ask-card]`) with one option, whose words its row's
+ *  flex item holds (`display: block` stands for Chromium's flex item). */
+const baseCard = (ask: string, option: string) =>
+  `<article class="relative mt-3" data-ask-card="${ask}"><fieldset><label class="flex"><input name="${ask}" type="radio"><span class="min-w-0" style="display: block"><span class="font-medium">${option}</span></span></label></fieldset></article>`;
+
+/** A decision press's probe record, the identifiers of its in-view set, and each element's tag
+ *  by its `id`. */
+interface DecisionSeen {
+  readonly identifiers: string[];
+  readonly record: InsertionProbeRecord | null;
+  readonly tagOf: (selector: string) => string | null;
+}
+
+/** The demanded elements in view at a mark of the decision `ask-1`'s press, by their tags, once
+ *  `draw` has drawn the page with the probe armed and every element of it is in the window. */
+async function decisionInView(
+  draw: (get: (selector: string) => PageElement) => void
+): Promise<DecisionSeen> {
+  const { get, page, probe, settle } = probedPage(
+    `<section id="inbox-pane"><div data-inbox-pane-scroller=""></div></section>`
+  );
+  try {
+    probe.arm(DECISION_RESULT, PREFIX);
+    draw(get);
+    await settle();
+    for (const [index, element] of [...page.document.querySelectorAll("*")].entries()) {
+      placeAt(element, index * 2);
+    }
+    const moment = page.performance.now();
+    probe.decide(moment);
+    const record = probe.stop(moment);
+    const tags = new Map(
+      [...page.document.querySelectorAll("[id]")].map((element) => [
+        `#${element.id}`,
+        element.getAttribute("elementtiming"),
+      ])
+    );
+    return {
+      identifiers: record?.decision?.inView.map(({ identifier }) => identifier) ?? [],
+      record,
+      tagOf: (selector) => tags.get(selector) ?? null,
+    };
+  } finally {
+    await page.happyDOM.abort();
+  }
+}
+
+test("on the base's markup the probe times a decision's question, the editor's content beside its card, and no other decision's", async () => {
+  const seen = await decisionInView((get) => {
+    const pane = get("[data-inbox-pane-scroller]");
+    pane.insertAdjacentHTML(
+      "beforeend",
+      baseShell("b1", "Which reading ships first?") + baseShell("b2", "Which reading ships second?")
+    );
+    // The card comes once the editor has drawn its block, into the block's footer slot.
+    get('[data-dispatch-ask-block="b1"] > [data-dispatch-ask-footer]').insertAdjacentHTML(
+      "beforeend",
+      baseCard("ask-1", "The list")
+    );
+    get('[data-dispatch-ask-block="b2"] > [data-dispatch-ask-footer]').insertAdjacentHTML(
+      "beforeend",
+      baseCard("ask-2", "The thread")
+    );
+  });
+
+  expect(seen.tagOf("#b1-question") ?? "").toStartWith(PREFIX);
+  expect(seen.identifiers).toContain(seen.tagOf("#b1-question"));
+  // Another decision's question in view is no part of this press's result.
+  expect(seen.tagOf("#b2-question")).toBeNull();
+  expect(seen.identifiers).toHaveLength(2);
+});
+
+test("on the eligibility control's markup the probe times the question the application times, in its early form, and not the editor's copy in the document", async () => {
+  const seen = await decisionInView((get) => {
+    get("[data-inbox-pane-scroller]").insertAdjacentHTML(
+      "beforeend",
+      `<div data-inbox-pane-body="" data-inbox-pane-early=""><section aria-label="Decision" data-inbox-decision="ask-1"><div><header><strong>Decision</strong></header><div class="mt-2" data-ask-question="" data-inbox-open-body=""><div class="dispatch-markdown" data-inbox-open-body=""><p id="early-question">Which reading ships first?</p></div></div></div><div><article data-ask-card="ask-1"><fieldset><label class="flex" data-inbox-open-body=""><input name="ask-1" type="radio"><span class="min-w-0" data-inbox-open-text="" id="option" style="display: block"><span class="font-medium">The list</span></span></label></fieldset></article></div></section></div><div data-inbox-pane-body="">${baseShell("b1", "Which reading ships first?")}</div>`
+    );
+  });
+
+  expect(seen.tagOf("#b1-question")).toBeNull();
+  expect(seen.identifiers).toEqual([seen.tagOf("#early-question"), seen.tagOf("#option")]);
 });

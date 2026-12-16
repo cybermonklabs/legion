@@ -55,7 +55,9 @@
  * takes each press's time from the probe's record through the shared end rule
  * (`insertionProbeEnd`), with the same lower-bound rule; its own mark gives only the moment the
  * rule reads the view at, and a frame estimate there is not compared. The base records no holds,
- * so a missing observation there has no evidenced bound and keeps unknown time. Only a repeated
+ * so a missing observation there has no evidenced bound and keeps unknown time. On the base
+ * (the run's placement names its side), no press of a kind the base cannot complete at all
+ * (`BASE_CANNOT_COMPLETE`) has a figure, whatever the press showed. Otherwise only a repeated
  * press whose view held nothing put in for its open (a card the base keeps mounted) has no
  * figure; every other press with no valid entry in view, one with no demanded element in view
  * (`nothing_in_view`) included, is a missing observation of unknown time and stays counted. Such a
@@ -120,6 +122,7 @@ import {
   type PressKind,
   type PressSeed,
 } from "../inbox-open-press-seed";
+import type { Placement } from "./timing-record-check";
 
 // --- the gates ---------------------------------------------------------------------------------
 
@@ -254,7 +257,9 @@ export interface Judgement {
 
 export interface RunInput {
   /** A run named without a mode is a gate run, and one named without a probe setting ran none. */
-  readonly run: Pick<RunShape, "layouts" | "kinds"> & Partial<Pick<RunShape, "mode" | "probe">>;
+  readonly run: Pick<RunShape, "layouts" | "kinds"> &
+    Partial<Pick<RunShape, "mode" | "probe">> &
+    SideOf;
   readonly seed: Pick<PressSeed, "size" | "members" | "lists"> &
     Partial<Pick<RecordedSeed, "askThreads">>;
   readonly rum: readonly RumActionEvent[];
@@ -469,6 +474,18 @@ function membershipOf(
 const ONE_SIDED =
   "the build recorded no hold, so its lower bound is one-sided and evidences nothing: its time is unknown";
 
+/** The run's side, as the placement `timing-placement.sh` adds to `run.json` records it; a run
+ *  launched outside the launch path has none and is read as the candidate's. */
+type SideOf = { readonly placement?: Pick<Placement, "side"> };
+
+/** The kinds the frozen base cannot complete at all, with why. A press of one on the base has no
+ *  figure, whatever its page did: neither its time nor its side of the target says anything of an
+ *  open the base never makes. */
+const BASE_CANNOT_COMPLETE: Partial<Record<PressKind, string>> = {
+  "retired-decision":
+    "the base cannot complete this kind: its room is refused and it mounts no result (spec R4's retired-document correction)",
+};
+
 /** Why the probe found nothing in view put in for a press's open, by the reason its end gives. */
 const NOTHING_FRESH = {
   [INBOX_OPEN_MISSING.nothingInView]:
@@ -477,9 +494,25 @@ const NOTHING_FRESH = {
     "each element in view at the decision carried another press's or selection's identifier, or was put in before the press",
 } as const;
 
-function probeJudgementOf(press: PressRecord, mark: Mark | undefined): ProbeJudgement {
+function probeJudgementOf(
+  press: PressRecord,
+  mark: Mark | undefined,
+  cannotComplete: string | undefined
+): ProbeJudgement {
   const record = press.insertionProbe ?? null;
   const fromInput = (at: number) => (press.inputAt === null ? null : at - press.inputAt);
+  if (cannotComplete !== undefined) {
+    return {
+      cause: `no figure, ${cannotComplete}`,
+      decisionMs:
+        record?.decision === null || record?.decision === undefined
+          ? null
+          : fromInput(record.decision.moment),
+      ms: null,
+      noFigure: true,
+      taggedNothing: record !== null && Object.values(record.tagged).every((count) => count === 0),
+    };
+  }
   if (record === null) {
     return {
       cause: "the press kept no probe record",
@@ -553,7 +586,8 @@ function judgePress(
   seed: RunInput["seed"],
   rum: readonly RumActionEvent[],
   taken: Set<number>,
-  probed: boolean
+  probed: boolean,
+  cannotComplete: string | undefined
 ): PressJudgement {
   const copy = receiverCopy(press, rum, taken);
   const event = copy === undefined ? undefined : rum[copy];
@@ -562,11 +596,11 @@ function judgePress(
   const reachedBound = press.inputAt !== null && press.endedAt - press.inputAt >= BOUND_MS;
   const boundRun =
     markClass === "bound" || (event === undefined && (press.atBound !== null || reachedBound));
-  const boundClass = boundRun ? boundClassOf(press) : null;
+  const boundClass = boundRun && cannotComplete === undefined ? boundClassOf(press) : null;
   const driverError = press.landed !== press.row.row;
   const { completeness, thread } =
     markClass === "native" ? threadAtMark(press, seed) : { completeness: [], thread: null };
-  const probe = probed ? probeJudgementOf(press, mark) : null;
+  const probe = probed ? probeJudgementOf(press, mark, cannotComplete) : null;
   const missingObservation =
     !driverError &&
     !boundRun &&
@@ -619,6 +653,7 @@ function judgeSequence(
   size: RunInput["seed"]["size"],
   mode: Mode,
   probed: boolean,
+  cannotComplete: string | undefined,
   inputs: readonly PressRecord["input"][]
 ): { judgement: SequenceJudgement; failures: GateFailure[] } {
   const counted = presses.filter((press) => press.outcome !== "driver error");
@@ -679,7 +714,10 @@ function judgeSequence(
     if (probed) {
       return {
         decision: "not gating",
-        note: "a probe run, whose times are the insertion probe's ends, figures beside the candidate's",
+        note:
+          cannotComplete === undefined
+            ? "a probe run, whose times are the insertion probe's ends, figures beside the candidate's"
+            : `no figure: ${cannotComplete}`,
       };
     }
     if (mode === "profile") {
@@ -784,7 +822,11 @@ function judgeSequence(
 export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
   const taken = new Set<number>();
   const probed = run.probe === "insertion";
-  const judged = presses.map((press) => judgePress(press, seed, rum, taken, probed));
+  const cannotComplete = (kind: PressKind) =>
+    probed && run.placement?.side === "base" ? BASE_CANNOT_COMPLETE[kind] : undefined;
+  const judged = presses.map((press) =>
+    judgePress(press, seed, rum, taken, probed, cannotComplete(press.kind))
+  );
   const cases = new Set(
     run.layouts.flatMap((layout) => run.kinds.map((kind) => `${layout}/${kind}`))
   );
@@ -805,6 +847,7 @@ export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
           seed.size,
           run.mode ?? "gate",
           probed,
+          cannotComplete(kind),
           presses
             .filter(
               (press) =>
@@ -935,7 +978,7 @@ export function verdictLines(judgement: Judgement, pressure: TimedPhasePressure)
 
 interface StoredRun {
   readonly head: RunHead;
-  readonly run: RunShape;
+  readonly run: RunShape & SideOf;
   readonly seed: PressSeed & Partial<Pick<RecordedSeed, "askThreads">>;
   readonly rum: readonly RumActionEvent[];
   readonly presses: readonly PressRecord[];
@@ -1585,7 +1628,7 @@ function attemptLines(
       const used = usage.find((each) => inCase(each) && each.index === press.index);
       const outcome =
         press.outcome === "bound"
-          ? `bound, ${press.boundClass}`
+          ? `bound, ${press.boundClass ?? "no figure"}`
           : press.outcome === "driver error"
             ? `driver error, landed on ${press.landed ?? "no row"}`
             : press.outcome;
@@ -1636,8 +1679,16 @@ function probeLines(stored: StoredRun, judgement: Judgement): string[] {
   const lines = [
     "## Insertion probe",
     "",
-    "Each time is the probe's end through the shared end rule, over the elements in view at the page's mark that carry the open's application identifier or the probe's. The page's own mark gives only that moment; a frame estimate there is not compared. A build that records no holds, as the base, gives a missing observation no evidenced lower bound: its bound is one-sided and its time unknown. Only a repeated press with nothing in view at its mark put in for its open, as a result the base keeps mounted, has no figure; every other press with no valid entry in view, one with nothing demanded in view included, is a missing observation of unknown time. A press in which the probe tagged nothing decides nothing by that alone: on the base, it says an entry of the shared list misses `main`'s markup.",
+    "Each time is the probe's end through the shared end rule, over the elements in view at the page's mark that carry the open's application identifier or the probe's. The page's own mark gives only that moment; a frame estimate there is not compared. A build that records no holds, as the base, gives a missing observation no evidenced lower bound: its bound is one-sided and its time unknown. On the base, no press of a kind the base cannot complete has a figure. Otherwise only a repeated press with nothing in view at its mark put in for its open, as a result the base keeps mounted, has no figure; every other press with no valid entry in view, one with nothing demanded in view included, is a missing observation of unknown time. A press in which the probe tagged nothing decides nothing by that alone: on the base, it says an entry of the shared list misses `main`'s markup.",
     "",
+    ...(stored.run.placement?.side === "base"
+      ? [...new Set(judgement.sequences.map(({ kind }) => kind))].flatMap((kind) => {
+          const why = BASE_CANNOT_COMPLETE[kind];
+          return why === undefined
+            ? []
+            : [`On the base, no press of ${kind} has a figure: ${why}.`, ""];
+        })
+      : []),
     `| Layout | Kind | Sequence | ${parts.join(" | ")} | no figure | probe tagged nothing |`,
     `| --- | --- | --- | ${parts.map(() => "---").join(" | ")} | --- | --- |`,
   ];

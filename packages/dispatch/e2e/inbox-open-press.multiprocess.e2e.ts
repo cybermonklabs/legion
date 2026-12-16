@@ -387,7 +387,7 @@ async function armProbe(page: Page, selector: string): Promise<void> {
       }
     }).observe({ buffered: false, type: "element" });
     const tagger = new MutationObserver(() => {
-      for (const element of document.querySelectorAll(`${target}, ${target} *`)) {
+      for (const element of document.querySelectorAll(`:is(${target}), :is(${target}) *`)) {
         if (!element.hasAttribute("elementtiming")) element.setAttribute("elementtiming", marker);
       }
     });
@@ -813,7 +813,7 @@ async function press(
         }
         return found;
       };
-      const bodies = [...document.querySelectorAll(`${target} [data-inbox-open-body]`)].map(
+      const bodies = [...document.querySelectorAll(`:is(${target}) [data-inbox-open-body]`)].map(
         (body) => ({
           attributes: body
             .getAttributeNames()

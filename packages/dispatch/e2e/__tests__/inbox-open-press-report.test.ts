@@ -255,6 +255,8 @@ function judge(
     members?: PressSeed["members"];
     mode?: Mode;
     probe?: ProbeSetting;
+    /** The side the run's Job built, as its placement records it. */
+    side?: "candidate" | "base";
   } = {}
 ): Judgement {
   const presses = opens.map(({ press }) => press);
@@ -266,6 +268,7 @@ function judge(
       layouts: options.layouts ?? [...new Set(presses.map((press) => press.layout))],
       mode: options.mode ?? "gate",
       probe: options.probe ?? "off",
+      ...(options.side === undefined ? {} : { placement: { side: options.side } }),
     },
     seed: {
       askThreads: options.askThreads ?? askThreads,
@@ -1922,4 +1925,73 @@ test("the eligibility control's probe ends beside the candidate gates' applicati
   expect(lines.filter((line) => line.startsWith("| phone | agent | first |"))).toEqual([
     "| phone | agent | first | 19 | 109 | 117 | 20 | 109 | 117 | not compared: 19 presses of 20 |",
   ]);
+});
+
+test("on the base, every press of a retired decision gets no figure, named for the room the base refuses, and none fails or enters a percentile; on the candidate the same presses are late content", () => {
+  const atBound: BoundEvidence = {
+    ...noMatchAtBound,
+    paneText: "PRESS-1 Snooze Skip to the answer",
+  };
+  const nothingDrawn = (sequence: Sequence, index: number) =>
+    bound("desktop", "retired-decision", sequence, index, {
+      atBound,
+      insertionProbe: {
+        decision: { inView: [], moment: 1_000 + index * 2_000 + BOUND_MS },
+        entries: [],
+        insertions: [],
+        prefix: probePrefix("desktop", "retired-decision", sequence, index),
+        tagged: {},
+      },
+    });
+  const opens = SEQUENCES.flatMap((sequence) =>
+    steady().map((_, index) =>
+      // The kind decides, not what one press shows: a press whose probe found an end has no
+      // figure either.
+      sequence === "first" && index === 0
+        ? probedOpen("desktop", "retired-decision", sequence, index, 120, [
+            { paints: [{ at: 100 }] },
+          ])
+        : nothingDrawn(sequence, index)
+    )
+  );
+  const base = judge(opens, { probe: "insertion", side: "base" });
+
+  for (const press of base.presses) {
+    expect(press).toMatchObject({ boundClass: null, byLowerBound: false, ms: null });
+    expect(press.probe).toMatchObject({ ms: null, noFigure: true });
+    expect(press.probe?.cause).toContain("its room is refused and it mounts no result");
+  }
+  for (const sequence of SEQUENCES) {
+    const judged = sequenceOf(base, "desktop", sequence);
+    expect(judged).toMatchObject({
+      counts: { byLowerBound: 0, lateContent: 0, noFigure: REQUIRED_PRESSES, unknownBound: 0 },
+      gates: { bound: "pass", p90: "not gating" },
+      n: REQUIRED_PRESSES,
+      p90: null,
+      p90Range: null,
+    });
+    expect(judged.p90Note).toContain("the base cannot complete this kind");
+  }
+  // The one press the base marked by a frame estimate fails the native gate, as every base
+  // estimate does; nothing of the kind's timing fails.
+  expect(failed(base)).toEqual([
+    { gate: "native", kind: "retired-decision", layout: "desktop", sequence: "first" },
+  ]);
+
+  // The candidate draws the retired decision, so the same presses over the bound are the late
+  // content they are.
+  const candidate = judge(opens, { probe: "insertion", side: "candidate" });
+  expect(pressOf(candidate, "desktop", "retired-decision", "first", 3)).toMatchObject({
+    boundClass: "late content",
+    ms: Number.POSITIVE_INFINITY,
+    probe: { noFigure: false },
+  });
+  expect(sequenceOf(candidate, "desktop", "first").counts).toMatchObject({
+    lateContent: REQUIRED_PRESSES - 1,
+    noFigure: 0,
+  });
+  // A run with no recorded side is the candidate's.
+  expect(sequenceOf(judge(opens, { probe: "insertion" }), "desktop", "first").counts.noFigure).toBe(
+    0
+  );
 });

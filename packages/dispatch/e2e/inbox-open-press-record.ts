@@ -54,6 +54,22 @@ export const LAYOUT_NAMES = Object.keys(LAYOUTS) as Layout[];
 export const SEQUENCES = ["first", "repeated"] as const;
 export type Sequence = (typeof SEQUENCES)[number];
 
+/**
+ * Where the result of a press of `id` stands in the reading column, for the seed's rows, the
+ * probes' scope and the snapshots. It is the selector the application's watcher reads the result
+ * by (`inboxOpenResultSelector`, whose module pulls the product, so its text stands here and a
+ * unit test holds the two equal), with, for an ask, the decision block that holds its card:
+ * `main` marks that block with nothing, and its question stands there beside the card, in the
+ * block's own content. On the candidate the block is one `data-inbox-decision` names already.
+ * An ID is a UUID, with a prefix or none, so it needs no escape inside quotes.
+ */
+export function pressResultSelector(id: string, target: "thread" | "ask"): string {
+  if (target === "thread") return `#inbox-pane [data-inbox-thread="${id}"]`;
+  const card = `[data-ask-card="${id}"], [data-ask-record="${id}"]`;
+  const approval = `[data-inbox-approval-question="${id}"]`;
+  return `#inbox-pane :is(${card}, ${approval}, [data-inbox-decision="${id}"]), #inbox-pane:has(${approval}) > header, #inbox-pane [data-proof-block-type="ask"]:has(${card})`;
+}
+
 export type Mode = "gate" | "profile";
 /** `insertion`: the insertion probe (`INSERTION_PROBE_SCRIPT`) watches every press, in either
  *  mode; `off`: the page gets no probe of the recorder but profile mode's. */
