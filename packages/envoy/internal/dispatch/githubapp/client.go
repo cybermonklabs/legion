@@ -1985,10 +1985,9 @@ func limitNoted(method, target string, limited *RateLimitError) *failedAnswer[st
 // Each read is conditional on the ETag of GitHub's last answer to it under the
 // token's installation (revalidate), so the architecture import pass, which
 // looks every enabled source's head up at each pass, gets GitHub's 304 for a
-// head that has not moved, which charges no rate-limit point. GitHub's ETag
-// covers the request's Authorization header, so that saving holds within one
-// installation token's life in one process: after the token changes, the first
-// lookup of each head is a 200 that costs a point.
+// head that has not moved, which charges no rate-limit point. For this media
+// type GitHub's ETag is the commit SHA, so a kept ETag still gets a 304 after
+// the token changes.
 func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (string, error) {
 	if c == nil {
 		return "", ErrNoAppKey
