@@ -42,7 +42,11 @@ type FetchedPullRequest struct {
 	Deletions      *int
 	Body           string // for issue attribution
 	HeadRef        string // the head branch's name, for issue attribution; empty on a search result
-	FirstCommitAt  *time.Time
+	// HeadRepo is the repository GitHub names for the head branch, "" where it names none (a
+	// deleted fork) and on a search result, which reads no head: the attribution holds a fork's
+	// head to nobody by it (AttributionInputs.HeadRepo).
+	HeadRepo      string
+	FirstCommitAt *time.Time
 }
 
 type githubLabel struct {
@@ -93,6 +97,10 @@ type pullRequestPayload struct {
 		Repo struct {
 			// Archived reports whether GitHub made the base repository read-only.
 			Archived bool `json:"archived"`
+			// FullName is the pull request's own repository as GitHub names it now, which a
+			// rename or a transfer changes. The attribution reads the head against it, not
+			// against the name Dispatch stores (headRepositoryOf).
+			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"base"`
 }
@@ -163,6 +171,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		Deletions:      &deletions,
 		Body:           payload.Body,
 		HeadRef:        payload.Head.Ref,
+		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
 		FirstCommitAt:  &firstCommitAt,
 	}, nil
 }
@@ -224,29 +233,29 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 }
 
 // fetchAttributionFacts reads what the issue attribution needs of a pull request already stored
-// complete, and nothing else: the pull request (its title, body and head branch) and then its
-// commits' messages, one page of 100 at a time. A complete row already holds every other fact
-// FetchPullRequest reads, its first commit's time included, so the backfill makes one call plus
-// one per commits page rather than FetchPullRequest's two plus fetchCommitMessages' pages. It
-// answers how many calls it made, a failed one included (retries inside readGitHubPage aside),
-// for the backfill's call budget.
-func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, int, error) {
+// complete, and nothing else: the pull request (its title, body, head branch and the repository
+// that branch lives in, "" where GitHub names none) and then its commits' messages, one page of
+// 100 at a time. A complete row already holds every other fact FetchPullRequest reads, its first
+// commit's time included, so the backfill makes one call plus one per commits page rather than
+// FetchPullRequest's two plus fetchCommitMessages' pages. It answers how many calls it made, a
+// failed one included (retries inside readGitHubPage aside), for the backfill's call budget.
+func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, string, int, error) {
 	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	token, err := tokenSource()
 	if err != nil {
-		return attributionFacts{}, 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
+		return attributionFacts{}, "", 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
 	}
 	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
-		return attributionFacts{}, 1, err
+		return attributionFacts{}, "", 1, err
 	}
 	messages, pages, err := fetchCommitMessagesWithToken(ctx, waits, client, tokenSource, owner, repo, number)
 	if err != nil {
-		return attributionFacts{}, 1 + pages, err
+		return attributionFacts{}, "", 1 + pages, err
 	}
 	facts := payloadFacts(repoFull, payload)
 	facts.CommitMessages = messages
-	return facts, 1 + pages, nil
+	return facts, headRepositoryOf(payload, repoFull), 1 + pages, nil
 }
 
 // commitDate reads one commit's authored time: commit.author.date, or commit.committer.date when

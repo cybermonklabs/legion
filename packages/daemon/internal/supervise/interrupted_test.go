@@ -18,6 +18,7 @@ import (
 // and never written into the task text, which stays the workflow's. The task is not retired and
 // its run is not marked served until a turn of it ends.
 func TestATaskInterruptedByADeathIsResentToTheRelaunchedAgent(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
@@ -65,6 +66,7 @@ func TestATaskInterruptedByADeathIsResentToTheRelaunchedAgent(t *testing.T) {
 // rather than only when true. A task left marked would tell an agent its pod ran out of memory
 // after a turn that ended for an unrelated reason, and send it to the worker guide for nothing.
 func TestAnInterruptedTasksNoteIsTheEndThatCutItsLastTurn(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
@@ -99,6 +101,7 @@ func TestAnInterruptedTasksNoteIsTheEndThatCutItsLastTurn(t *testing.T) {
 // reported before the re-send's acknowledgement to the task's run (ServingRun), where a task that
 // lost it would have that completion refused.
 func TestAnInterruptedTaskKeepsItsReadMarkUntilTheResend(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
@@ -118,6 +121,7 @@ func TestAnInterruptedTaskKeepsItsReadMarkUntilTheResend(t *testing.T) {
 // A task acknowledged and not yet begun when the process died was never run, so the relaunched
 // agent is sent it as it was: nothing was interrupted.
 func TestATaskNotYetBegunWhenTheProcessDiedIsResentAsItWas(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
@@ -135,6 +139,7 @@ func TestATaskNotYetBegunWhenTheProcessDiedIsResentAsItWas(t *testing.T) {
 // acknowledgement takes that mark over: a refusal of the re-sent prompt is judged against it, so
 // the task goes back unread and the prompt is charged, as for any prompt its agent refused.
 func TestARefusalOfTheResentTaskIsJudgedAgainstItsOwnAcknowledgement(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
@@ -160,6 +165,7 @@ func TestARefusalOfTheResentTaskIsJudgedAgainstItsOwnAcknowledgement(t *testing.
 // charged nothing (died): one dead process is one death, and this one costs the claim a death
 // and a launch failure rather than nothing at all.
 func TestAnInterruptedTaskWhoseWriteFailedIsTakenBackAtTheNextDeath(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})

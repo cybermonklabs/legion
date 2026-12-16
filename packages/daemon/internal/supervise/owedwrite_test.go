@@ -279,6 +279,7 @@ func serverError(code, message string) func(*testing.T) error {
 // the wrapper would drop the write of a claim fact only memory holds for a statement no server
 // ever read.
 func TestTheOwedWriteErrorsAreTheOnesNoServerAnsweredAbout(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// err is built per test rather than shared, so one row's error identity can never be the
@@ -481,6 +482,7 @@ func TestTheOwedWriteErrorsAreTheOnesNoServerAnsweredAbout(t *testing.T) {
 }
 
 func TestACallerFaultIsNotRetried(t *testing.T) {
+	t.Parallel()
 	h, counted := newCountedHarness(t)
 	h.reach(StateReady)
 	err := &RowRefusedError{Rule: RuleBigintFit, Err: errors.New("the generation does not fit")}
@@ -528,6 +530,7 @@ func owedTurnStart(t *testing.T) (*harness, *countingStore) {
 // written for: the agent said it was working, the daemon believed it, and the row went on reading
 // ready until something else happened to write the claim. These hold what the mark is worth.
 func TestTheWriteATurnStartOwedIsMadeAtTheClaimsNextDecision(t *testing.T) {
+	t.Parallel()
 	// The write is made once and the decision fails with the store's own error: the mark adds
 	// nothing to the decision, it only keeps the write from being lost with it. A second write in
 	// the tail of the failing decision would be the machine trying to repair under the same
@@ -633,6 +636,7 @@ func TestTheWriteATurnStartOwedIsMadeAtTheClaimsNextDecision(t *testing.T) {
 // stops did wait on the database, and a cancellation the stop did not make is no stop's, so both
 // keep the Warn.
 func TestAClaimWriteTheDaemonsStopCutShortIsOwedAtInfo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		stopping bool
