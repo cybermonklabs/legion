@@ -439,6 +439,11 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 			}
 			a := planTask{id: ids[0], steps: aSteps, agents: []claim.Agent{claim.Agent(aSteps[0] + "-a"), "checker-a"}, needs: tc.needs,
 				state: record.TaskRunning, place: tc.a}
+			if tc.a == (record.TaskPlace{}) {
+				// No write of this release runs a task at no act; a case with no place for a seeds
+				// the row an older release left there (then).
+				a.state = record.TaskWaiting
+			}
 			b := planTask{id: ids[1], steps: []string{"implementer", "checker"}, agents: []claim.Agent{"implementer-b", "checker-b"}, state: record.TaskWaiting}
 			if tc.b.Kind != "" {
 				b.state, b.place = record.TaskRunning, tc.b
