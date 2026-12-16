@@ -293,11 +293,11 @@ func (c *ghRelayCache) request(request *http.Request, onError func()) *ghCacheRe
 }
 
 // ghFinishedObjects are the REST paths of objects GitHub never changes once they exist: a job's
-// log, a run's logs, an attempt's logs, an artifact's archive, and a blob, which its SHA names.
-// A second read of one in a pod is one a cache kept for the pod's life would answer.
+// log, an attempt's logs, an artifact's archive, and a blob, which its SHA names. A second read of
+// one in a pod is one a cache kept for the pod's life would answer. A run's logs are not one: a
+// re-run gives the same path the new attempt's logs, so such a cache would answer with stale ones.
 var ghFinishedObjects = []string{
 	"/repos/*/*/actions/jobs/*/logs",
-	"/repos/*/*/actions/runs/*/logs",
 	"/repos/*/*/actions/runs/*/attempts/*/logs",
 	"/repos/*/*/actions/artifacts/*/zip",
 	"/repos/*/*/git/blobs/*",

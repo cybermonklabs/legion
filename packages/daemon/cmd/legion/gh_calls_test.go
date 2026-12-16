@@ -1119,11 +1119,11 @@ func ghCallInPod(t *testing.T, dir string) *ghCallRecord {
 	return record
 }
 
-// A read of a finished object, which GitHub never changes once it exists (a job's or a run's log,
-// an attempt's log, an artifact's archive, a blob), counts on its route as first where no call of
+// A read of a finished object, which GitHub never changes once it exists (a job's log, an
+// attempt's logs, an artifact's archive, a blob), counts on its route as first where no call of
 // the pod read that exact path before, and as repeated where one did, in the same call or an
 // earlier one. A read GitHub refused or never answered is no read, a read in another pod is no
-// repeat, and no other route counts either.
+// repeat, and no other route counts either, a run's logs among them, which a re-run replaces.
 func TestGhLinesCountRepeatedReadsOfFinishedObjects(t *testing.T) {
 	t.Parallel()
 	pod := filepath.Join(t.TempDir(), "legion-gh")
@@ -1140,7 +1140,7 @@ func TestGhLinesCountRepeatedReadsOfFinishedObjects(t *testing.T) {
 	for route, want := range map[string]map[string]int{
 		"actions/jobs/*/logs":     {"charged": 3, "first": 1, "repeated": 1},
 		"actions/jobs/*":          {"charged": 1},
-		"actions/runs/*/logs":     {"charged": 1, "first": 1},
+		"actions/runs/*/logs":     {"charged": 1},
 		"actions/runs/*/attempts": {"charged": 1, "first": 1},
 		"actions/artifacts/*/zip": {"charged": 1, "first": 1},
 		"git/blobs/*":             {"charged": 1, "first": 1},
