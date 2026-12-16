@@ -599,6 +599,9 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers("usePaneSelection | - | form | (columns) ? …", { reason: REASONS[13] }),
+  ...answers("usePaneSelection | - | form | if (generation.id !== openId)", {
+    reason: REASONS[13],
+  }),
   ...answers(
     'InboxBody | - | form | if (mode === "list" && handRow()?.kind !== "ask" && owner instanceof HTMLAnchorElement) return …',
     { reason: REASONS[13] }
