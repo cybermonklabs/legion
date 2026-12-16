@@ -271,7 +271,8 @@ func TestIdentifierWatchdogNamesASilentRun(t *testing.T) {
 			t.Errorf("the dump's first line %q does not hold %q", head, want)
 		}
 	}
-	const parkedFrame = "main.identifierWatchdogParked("
+	// A test binary names this package's functions by its import path, not as main.
+	const parkedFrame = "cmd/dispatch.identifierWatchdogParked("
 	if !strings.Contains(stacks, parkedFrame) {
 		t.Errorf("the dump holds no stack of the goroutine parked in %s:\n%s", parkedFrame, stacks)
 	}
@@ -374,7 +375,7 @@ func TestIdentifierWatchdogEndsARunWhoseOutputBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, frame := range []string{"main.(*identifierBlockingWriter).Write(", "main.(*identifierWatchdog).forward("} {
+	for _, frame := range []string{"cmd/dispatch.(*identifierBlockingWriter).Write(", "cmd/dispatch.(*identifierWatchdog).forward("} {
 		if !strings.Contains(string(dump), frame) {
 			t.Errorf("the dump holds no frame %s of the reader stalled on its output:\n%s", frame, dump)
 		}
