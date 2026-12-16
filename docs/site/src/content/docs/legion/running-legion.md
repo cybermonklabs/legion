@@ -1563,11 +1563,15 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   ```
 
 - **The Dispatch and Envoy tokens** go in the files `dispatch_token_file` and `envoy_token_file`
-  name. The daemon hands each pod its own copy; no pod reads your files. With
-  `dispatch_token_broker: true` in place of `dispatch_token_file`, the daemon trades its own pod
-  identity at the secrets broker for a Dispatch token of its own, each role trades its pod's
-  identity for one of its own session, and a launch into a pod that carries that identity carries
-  no Dispatch token
+  name. The daemon hands each pod its own copy; no pod reads your files. A daemon that configures
+  `dispatch_url` needs `dispatch_token_broker: true`, and its boot refuses it without the setting:
+  Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the
+  token it trades. Under `runtime: kubernetes` the setting replaces `dispatch_token_file`: the
+  daemon trades its own pod identity at the secrets broker for a Dispatch token of its own, each
+  role trades its pod's identity for one of its own session, and a launch into a pod that carries
+  that identity carries no Dispatch token. A tmux daemon takes the setting beside
+  `dispatch_token_file`, which stays the bearer every pane presents, while the daemon's own calls
+  present its traded token
   ([The daemon's own Dispatch credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
   Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
   may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of

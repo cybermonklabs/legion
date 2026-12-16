@@ -232,6 +232,11 @@ var variablesTheRuntimeRemoves = []removedClass{
 	// The names of another agent's session, and git's environment configuration, which would make
 	// a pane register as that session or commit under that configuration.
 	{runtime.SessionIdentityNames, named(runtime.SessionIdentityNames)},
+	// The machine identity a process trades at the secrets broker (cipherclient.MachineIdentity;
+	// its token file is a credential-shaped name): under dispatch_token_broker the daemon's own,
+	// which it trades for a token of the session legion-daemon:<project>, so a pane told it could
+	// trade it for that token.
+	{machineIdentityNames, named(machineIdentityNames)},
 	{runtime.GitConfigurationNames, named(runtime.GitConfigurationNames)},
 	{gitConfigurationPatterns(), prefixed(runtime.GitConfigurationPrefixes)},
 	// The private server the daemon's own tmux client talks to, and the pane it runs in.
@@ -244,6 +249,12 @@ var variablesTheRuntimeRemoves = []removedClass{
 	{append(slices.Clone(runtime.SessionPlacingNames), "a value holding a URL with a password"),
 		func(name, value string) bool { return runtime.PaneVariableRefusal(name, value) != "" }},
 }
+
+// machineIdentityNames are the variables that name the machine identity a process proves at the
+// secrets broker, beside the token file AGENT_SECRETS_MACHINE_TOKEN_FILE names (envoy's
+// cipherclient.MachineIdentity): the kind of identity, and the audience or the account it is
+// proved for. A pane inherits none of them (variablesTheRuntimeRemoves).
+var machineIdentityNames = []string{"AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_AUDIENCE", "AGENT_SECRETS_POOL_ACCOUNT", "AGENT_SECRETS_POOL_AUDIENCE"}
 
 // named is the class of exactly the names in list, and prefixed the class of every name one of
 // prefixes begins.

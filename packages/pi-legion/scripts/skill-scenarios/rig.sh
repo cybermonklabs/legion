@@ -731,10 +731,10 @@ tmux() { command tmux -S "$tmux_socket" "$@"; }
 # What a command started, for its exit trap: the run directory and its agent's tmux session, the
 # pids lib/rig.sh's start_process sets (a run's own Dispatch server among them), the pid of
 # run_tester_proof's hold_tester_role, and the services' ports, URLs and directory.
-R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_scenario=''
+R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' broker_pid='' runs_pid='' batch_scenario=''
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd='' command_pid='' entry_pid=''
 owned_cgroup=''
-S='' envoy_port='' dispatch_port='' pg_socket='' pg_url='' nats_url=''
+S='' envoy_port='' dispatch_port='' broker_port='' pg_socket='' pg_url='' nats_url=''
 run_log_members=(logs daemon.log dispatch-proxy.jsonl model-standin.jsonl)
 
 run_logs_dir() {
@@ -1691,7 +1691,7 @@ stop_panes() {
 stop_run() {
   local status=$? pid swept=0 cleanup_status=0
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
-  for pid in "$omp_pid" "$entry_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$holder_pid" "$command_pid"; do
+  for pid in "$omp_pid" "$entry_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$broker_pid" "$holder_pid" "$command_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
   done
   [ -z "$session" ] || stop_panes "$session" || cleanup_status=$?
@@ -1837,7 +1837,10 @@ listener_answers() {
 
 # start_dispatch DATABASE_URL [CHECKOUT [with-comments]] starts the e2e harness's Dispatch on
 # that database, from CHECKOUT's run-server.sh (this checkout's by default). The fake GitHub and,
-# by default, fake Envoy ports are 1, where nothing listens. The broker switch is empty.
+# by default, fake Envoy ports are 1, where nothing listens. Its secrets broker is this checkout's
+# e2e/fake-broker.ts (start_broker), whatever CHECKOUT is: the label daemon trades its machine
+# identity there for its own Dispatch token (daemon_request's brokerUrl), and the server reads that
+# token back there.
 # With with-comments, Dispatch uses the batch's listener and NATS so its outbox delivers comments.
 # With no DISPATCH_E2E_PORT, run-server.sh serves Dispatch on a port the kernel chose, held until
 # the server serves on it, and the server reports it (`msg="dispatch: listening"
@@ -1877,7 +1880,8 @@ start_dispatch() {
     server=$driver
     export RIG_DISPATCH_NATS_URL="$nats"
   fi
-  DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 DISPATCH_E2E_AGENT_SECRETS_URL='' \
+  start_broker
+  DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 FAKE_BROKER_PORT=$broker_port \
     DISPATCH_E2E_SERVER_BIN="$server" \
     start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
@@ -1885,6 +1889,19 @@ start_dispatch() {
   dispatch_port=$(report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:')
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v1/whoami" \
     curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
+}
+
+# start_broker starts this checkout's e2e/fake-broker.ts on a port the kernel chose, which it
+# reports (`fake broker listener on 127.0.0.1:<port>`), and sets broker_port. The run's exit stops
+# it with the run's other services (stop_run).
+start_broker() {
+  local log=$evidence/logs/broker.log
+  : >"$log"
+  # An empty FAKE_BROKER_PORT is the unset one to harness-ports.ts: the kernel chooses the port.
+  FAKE_BROKER_PORT='' start_process broker bun "$root/packages/dispatch/e2e/fake-broker.ts"
+  await_start broker "$broker_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
+    report_port "$log" 'fake broker listener on 127\.0\.0\.1:'
+  broker_port=$(report_port "$log" 'fake broker listener on 127\.0\.0\.1:')
 }
 
 # One batch at a time per work directory: $work/services/up is its lock, taken before the batch
@@ -3744,7 +3761,7 @@ forward_holds() {
 
 # daemon_request WORLD_DIR prints the request of `label-texts.sh daemon` (RigDaemonRequest):
 # the world's moment, role, issue and steps, the world's directory,
-# the run's own Dispatch, the batch's listener and Envoy bearer, the gh stand-in's
+# the run's own Dispatch and its secrets broker (start_broker), the batch's listener and Envoy bearer, the gh stand-in's
 # log, the pinned Oh My Pi, the run's HOME and the label's profile, the directory of the panes' own
 # output, and the run's directory, whose bin/ goes first on the real pane's PATH. paneDaemon is
 # `label`, and `intercept-report` only for the path check's control
@@ -3766,14 +3783,14 @@ daemon_request() {
   esac
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   jq -n --slurpfile w "$1/world.json" --arg world "$1" --arg dispatch "http://127.0.0.1:$dispatch_port" \
-    --arg dispatchToken "$work/services/dispatch-token" --arg envoy "$(service_value ENVOY_URL)" \
+    --arg dispatchToken "$work/services/dispatch-token" --arg broker "http://127.0.0.1:$broker_port" --arg envoy "$(service_value ENVOY_URL)" \
     --arg ghLog "$R/calls.jsonl" \
     --arg omp "$omp" --arg home "$R/home" --arg profile "$profile" --arg paneLogs "$R/panes" \
     --arg caseRepository "${case_repository:-}" \
     --arg paneDaemon "$pane_daemon" --arg runDir "$R" --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" '
     $w[0] as $w
     | {moment: $w.moment, role: $w.role, issue: $w.issue, steps: $w.steps, world: $world,
-       dispatchUrl: $dispatch, dispatchTokenFile: $dispatchToken, envoyUrl: $envoy,
+       dispatchUrl: $dispatch, dispatchTokenFile: $dispatchToken, brokerUrl: $broker, envoyUrl: $envoy,
        ghLog: $ghLog, omp: $omp, home: $home, profile: $profile,
        paneLogs: $paneLogs, paneDaemon: $paneDaemon, runDir: $runDir, envoyTokenFile: $envoyToken}
     | if $caseRepository == "" then . else . + {caseRepository: $caseRepository} end'

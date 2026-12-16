@@ -234,10 +234,11 @@ type Config struct {
 	DispatchURL       string
 	DispatchTokenFile string
 	// DispatchTokenBroker is `dispatch_token_broker`: the daemon's Dispatch credential is its own
-	// pod identity, traded at the secrets broker, rather than the bearer DispatchTokenFile names,
-	// which is "" whenever this is true (resolveDispatchTokenBroker). Only `runtime: kubernetes`
-	// takes it, and only beside DispatchURL and runtime.kubernetes.agent_secrets.exchange_audience.
-	// The loader reads no environment, so it decides nothing about that trade: boot makes it.
+	// machine identity, traded at the secrets broker, and never the bearer DispatchTokenFile names.
+	// Under `runtime: kubernetes` DispatchTokenFile is "" whenever this is true, and the setting
+	// needs runtime.kubernetes.agent_secrets.exchange_audience; under `runtime: tmux` it needs
+	// DispatchTokenFile, the bearer every pane presents (resolveDispatchTokenBroker). The loader
+	// reads no environment, so it decides nothing about that trade: boot makes it.
 	DispatchTokenBroker bool
 	// ControllerOnlyExchange is `controller_only_exchange` in effect: only the daemon-launched
 	// controller's pod carries the exchange identity and trades it for its own Dispatch credential,

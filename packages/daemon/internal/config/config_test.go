@@ -501,10 +501,10 @@ const (
 )
 
 // `dispatch_token_broker: true` makes the daemon's Dispatch credential its own pod identity,
-// traded at the secrets broker (dispatch://INFRA-4425 R1). Beside dispatch_token_file, without
-// dispatch_url, and without runtime.kubernetes.agent_secrets.exchange_audience it is each refused,
-// naming the key; with dispatch_url and the audience it loads, and that dispatch_url needs no
-// token file.
+// traded at the secrets broker (dispatch://INFRA-4425 R1). Under runtime kubernetes, beside
+// dispatch_token_file, without dispatch_url, and without
+// runtime.kubernetes.agent_secrets.exchange_audience it is each refused, naming the key; with
+// dispatch_url and the audience it loads, and that dispatch_url needs no token file.
 func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	broker := kubernetesWith(dispatchTokenLine, brokerOn)
 	noURL := strings.Replace(broker, "dispatch_url: https://dispatch.internal.example\n", "", 1)
@@ -514,7 +514,7 @@ func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	const noAudience = "dispatch_token_broker needs runtime.kubernetes.agent_secrets.exchange_audience: under the setting a launch carries no Dispatch token, and each role trades its pod's exchange identity for its own, which no pod carries while exchange_audience is unset"
 	for name, tc := range map[string]struct{ body, want string }{
 		"beside dispatch_token_file": {kubernetesWith(dispatchTokenLine, dispatchTokenLine+brokerOn) + exchangeAudienceBlock,
-			"dispatch_token_file and dispatch_token_broker are both set: the daemon's Dispatch credential is the bearer a file holds or its own pod identity traded at the secrets broker, never both"},
+			"dispatch_token_file and dispatch_token_broker are both set: under runtime kubernetes the daemon's Dispatch credential is its own pod identity traded at the secrets broker, and each role trades its pod's identity for its own, so nothing reads the file; remove dispatch_token_file"},
 		"without dispatch_url":                          {noURL + exchangeAudienceBlock, "dispatch_token_broker is set but dispatch_url is not"},
 		"with a broker that names no exchange_audience": {broker + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile, noAudience},
 		"with no broker block at all":                   {broker, noAudience},
@@ -535,6 +535,41 @@ func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	if !cfg.DispatchTokenBroker || cfg.DispatchTokenFile != "" || cfg.DispatchTokenTransitionFile != "" || cfg.DispatchURL != "https://dispatch.internal.example" {
 		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenFile = %q, DispatchTokenTransitionFile = %q, DispatchURL = %q; want the setting on, no token file, no transition file and the URL",
 			cfg.DispatchTokenBroker, cfg.DispatchTokenFile, cfg.DispatchTokenTransitionFile, cfg.DispatchURL)
+	}
+}
+
+// Under runtime tmux `dispatch_token_broker: true` is the daemon's own credential alone: a pane has
+// no identity to trade, so dispatch_token_file stays beside it as the panes' bearer, and the
+// setting needs no exchange audience. Without dispatch_token_file it is refused, naming the key
+// and why; with it the file loads beside the setting, its path resolved against the configuration's
+// directory, and without dispatch_url the setting is refused as under kubernetes.
+func TestATmuxDaemonTakesTheBrokerBesideThePanesBearer(t *testing.T) {
+	withFile := minimalFile + brokerOn
+	cfg, err := Load(writeConfigFile(t, withFile), noEnv)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.DispatchTokenBroker || cfg.DispatchTokenFile != "/var/run/legion/DISPATCH_TOKEN" || cfg.Runtime.Name != "tmux" {
+		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenFile = %q, runtime %q; want the setting on beside the panes' bearer under tmux",
+			cfg.DispatchTokenBroker, cfg.DispatchTokenFile, cfg.Runtime.Name)
+	}
+	withoutFile := strings.Replace(withFile, "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n", "", 1)
+	if withoutFile == withFile {
+		t.Fatal("minimalFile names no dispatch_token_file to take out")
+	}
+	withoutURL := strings.Replace(withFile, "dispatch_url: http://127.0.0.1:8080\n", "", 1)
+	if withoutURL == withFile {
+		t.Fatal("minimalFile names no dispatch_url to take out")
+	}
+	for name, tc := range map[string]struct{ body, want string }{
+		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer every pane presents to Dispatch, since a pane has no identity of its own to trade; the daemon's own calls present its traded token"},
+		"without dispatch_url":        {withoutURL, "dispatch_token_broker is set but dispatch_url is not"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(writeConfigFile(t, tc.body), noEnv); err == nil || err.Error() != tc.want {
+				t.Fatalf("Load error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -2673,7 +2708,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 
 		{key: "dispatch_url", line: "dispatch_url: https://dispatch.example", class: modelled},
 		{key: "dispatch_token_file", line: "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN", class: modelled},
-		{key: "dispatch_token_broker", line: "dispatch_token_broker: true", class: kubernetesOnly, want: "dispatch_token_broker is not used when runtime is tmux: a tmux daemon has no pod identity to trade at the secrets broker; remove dispatch_token_broker"},
+		{key: "dispatch_token_broker", line: "dispatch_token_broker: true", class: modelled},
 		{key: "dispatch_token_transition_file", line: "dispatch_token_transition_file: /var/run/legion/DISPATCH_TOKEN_TRANSITION", class: kubernetesOnly, want: "dispatch_token_transition_file is not used when runtime is tmux: it holds the shared Dispatch token a pod built before dispatch_token_broker gets, and a tmux daemon starts no pod; remove dispatch_token_transition_file"},
 		{key: "controller_only_exchange", line: "controller_only_exchange: true", class: kubernetesOnly, want: "controller_only_exchange is not used when runtime is tmux: a tmux daemon launches no controller pod to carry the exchange identity; remove controller_only_exchange"},
 		{key: "projects", line: "projects: {DEMO: {}}", class: modelled},
