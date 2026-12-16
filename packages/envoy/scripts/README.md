@@ -2030,13 +2030,16 @@ resolve`) read the file itself, so the fill keys each entry by the commit the ta
 `@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's BUILD file.
 
 The held builds are Bazel outputs. Each pinned commit is fetched first: `dispatch_release_source`
-(`defs.bzl`) is a bare repository holding that commit alone, a tar of its install (`bun install
+(`defs.bzl`) is a tar of that commit's tree (`git archive`), a tar of its install (`bun install
 --frozen-lockfile --ignore-scripts`, every `node_modules` directory) and its Go modules as a
 `GOPROXY=file://` tree, each zip pinned by the commit's sums; it is the one action of a release
 that reads the network. `dispatch_release_build` then runs `build-dispatch-build.sh --commit <pin>
---repo <fetched repo> --node-modules <fetched tar>` with `GOPROXY=file://<fetched modules>`, with no
-network, so the remote cache keeps both and a run fetches or builds only when the pin, the script
-or the tools change. `//packages/envoy/scripts:dispatch_previous_release`,
+--archive <fetched tar> --node-modules <fetched tar>` with `GOPROXY=file://<fetched modules>`, with
+no network, so the remote cache keeps both and a run fetches or builds only when the pin, the
+script or the tools change. The fetch is an action, not a repository rule, for the reason
+`go_module_proxy` is one: a repository is fetched again in every output base that analyzes a target
+holding it (measured: 2.7 GB and 247 s for one release), while an action's output is served from
+the cache.
 `:dispatch_first_rollout_release` and `:dispatch_retry_rollback_release` are the three releases.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release

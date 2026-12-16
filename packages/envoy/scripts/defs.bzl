@@ -34,8 +34,19 @@ commit's sums. It is the one action of a release that reads the network (require
 commit is a string the BUILD file gives from @dispatch_build_pins (bazel/dispatch_pins.bzl), so its
 key is that commit, the pinned Bun and Go, and the remote cache keeps it until the pin moves.
 
+It is a build action, not a repository rule, for the reason go_module_proxy is one
+(bazel/go/module_proxy.bzl): a repository is fetched in every output base that analyzes a target
+holding it, and nothing of it is cached between them, while an action's output is keyed by its
+inputs and served from the remote cache. Measured on one build pod: a repository rule that runs a
+command ran again in a second output base with a warm disk cache, where the same command as an
+action was a cache hit; this fetch is 2.7 GB and 247 s cold, 30 s warm. As a repository rule every
+CI leg that reaches these tests would pay that for each of the three releases, also when every
+test is a cache hit. What the fetch-phase rule protects, that each download is pinned, holds here:
+the commit is its own sha, the install runs `bun install --frozen-lockfile`, and every module zip
+kept is pinned by an h1: line of that commit's go.sum (bazel/tools/go-module-pinned.sh).
+
 dispatch_release_build: the directory build-dispatch-build.sh writes for that commit, built from
-the fetched source alone (--repo, --node-modules, GOPROXY=file://), with no network, so the remote
+the fetched source alone (--archive, --node-modules, GOPROXY=file://), with no network, so the remote
 cache keeps it too: a run builds it only when the source, the script or the tools change.
 
 dispatch_next_release_build: release N+1, which the next-release rows boot (nextRelease,
