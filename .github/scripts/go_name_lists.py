@@ -77,6 +77,9 @@ from targets import AUDIT_TAG, NATIVE_TAG, SHARED_IMAGE_TAG  # noqa: E402
 # The build whose test files the rules read: linux/amd64, ubuntu-24.04's (the Go jobs on
 # ubuntu-24.04-arm compile linux/arm64).
 GOOS, GOARCH = "linux", "amd64"
+# The build the native legs run (ci-job-envoy-go.yaml's and ci-job-envoy-go-race-docs.yaml's
+# ubuntu-24.04-arm runners), whose one skip pattern rule 5's collision check is about.
+NATIVE_GOOS, NATIVE_GOARCH = "linux", "arm64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
 # A label a test's args name by a make variable, as $(rootpath <label>) and its kin write it.
@@ -185,12 +188,13 @@ def module_of(directory: Path) -> Path:
     raise ValueError(f"{directory} is in no Go module")
 
 
-def declared_by_package(packages: set) -> dict:
-    """{package: frozenset of declared test names} for each package of `packages` (rules 1 and 4).
+def declared_by_package(packages: set, goos: str = GOOS, goarch: str = GOARCH) -> dict:
+    """{package: frozenset of declared test names} for each package of `packages` (rules 1, 4 and 5).
 
     `packages` are the packages that hold a name list (a target's -test.run or -test.skip, or a
-    test_groups.bzl). Their test files are listed with `go list` under the tag sets those files
-    need (go_build_tags.compiled_files), with CGO_ENABLED=1.
+    test_groups.bzl), or rule 5's candidates. Their test files are listed with `go list` for
+    goos/goarch under the tag sets those files need (go_build_tags.compiled_files), with
+    CGO_ENABLED=1.
     """
     by_module: dict = {}
     for package in sorted(packages):
@@ -199,7 +203,7 @@ def declared_by_package(packages: set) -> dict:
             by_module.setdefault(module_of(directory), []).append(directory)
     built: set = set()
     for module, dirs in by_module.items():
-        built |= compiled_files(module, GOOS, GOARCH, dirs, CGO_ENABLED="1")
+        built |= compiled_files(module, goos, goarch, dirs, CGO_ENABLED="1")
     declared = {}
     for package in sorted(packages):
         names = set()
@@ -549,18 +553,17 @@ def main():
             problems.append(f"{path} lists counted tests, and no Go test target of //{package} holds a counted test "
                             "binary, so the native legs leave them out and no target runs them")
     # A native leg's skip is one pattern over every package of its job, so a counted name another
-    # package of the module also declares would be left out there too. The candidates are the
-    # packages `go list ./...` finds whose test files name a counted test outside comments and
-    # strings; declared_by_package keeps only the files the build compiles.
+    # package of the module also declares would be left out there too.
+    native = {"GOOS": NATIVE_GOOS, "GOARCH": NATIVE_GOARCH, "CGO_ENABLED": "1"}
     for module in sorted({module for module, _ in owners}):
         counted = {name for owner_module, name in owners if owner_module == module}
         candidates = set()
-        for relative in go_legs.go_packages(module.as_posix()):
+        for relative in go_legs.go_packages(module.as_posix(), native):
             package = module.as_posix() if relative == "." else (module / relative).as_posix()
             if any(counted & {name for _, name in tests_of(go_code_only(path.read_text(errors="replace")))}
                    for path in Path(package).glob("*_test.go")):
                 candidates.add(package)
-        for package, declared in sorted(declared_by_package(candidates).items()):
+        for package, declared in sorted(declared_by_package(candidates, NATIVE_GOOS, NATIVE_GOARCH).items()):
             for name in sorted(declared & counted):
                 listing = owners[(module, name)]
                 if package not in listing:

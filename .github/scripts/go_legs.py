@@ -286,7 +286,7 @@ def problems(module: str, entry: dict, packages: list, legs_path: str = LEGS) ->
     return found
 
 
-def go_packages(module: str) -> list:
+def go_packages(module: str, env: dict = None) -> list:
     """The packages `go list ./...` prints in the module, as directories under it. It lists them as
     `go list -e -find -f {{.Dir}} ./...` with GOPROXY=off and GOFLAGS empty, as
     go_build_tags.compiled does, under go_build_tags.go_environment(): the caller's toolchain,
@@ -301,11 +301,13 @@ def go_packages(module: str) -> list:
     job's, lists the module with no network and writes nothing. -e keeps a package with an error of
     its own, a parse error say, in the listing rather than failing it. The
     directories are the same as plain `go list ./...` prints: a directory whose every file a
-    constraint excludes is no package either way."""
+    constraint excludes is no package either way. env, when given, sets the platform to list for
+    (GOOS, GOARCH, CGO_ENABLED) over all of that."""
     directory = ROOT / module
     listing = subprocess.run([toolchain_go(directory), "list", "-e", "-find", "-f", "{{.Dir}}", "./..."],
                              cwd=directory, capture_output=True, text=True,
-                             env={**go_environment(), "GOPROXY": "off", "GOFLAGS": "", "GOTOOLCHAIN": "local"})
+                             env={**go_environment(), "GOPROXY": "off", "GOFLAGS": "", "GOTOOLCHAIN": "local",
+                                  **(env or {})})
     if listing.returncode != 0:
         sys.stderr.write(listing.stderr)
         raise RuntimeError(f"`go list ./...` in {module} failed (its errors are above), so which packages the "

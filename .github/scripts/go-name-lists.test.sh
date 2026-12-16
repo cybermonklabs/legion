@@ -358,6 +358,15 @@ printf '//go:build ignore\n\npackage other\n\nimport "testing"\n\nfunc TestCount
 printf 'package other\n\nimport "testing"\n\nfunc TestOther(t *testing.T) {}\n' > "$other/kept_test.go"
 run_check counted_shared_ignored
 check "a name in a file the build leaves out: exits 0" "$(is "$status" 0)"
+printf '//go:build arm64\n\npackage other\n\nimport "testing"\n\nfunc TestCountedA(t *testing.T) {}\n' > "$other/other_test.go"
+run_check counted_shared_arm64_file
+check "a name in a test file only the native legs' linux/arm64 build compiles: exits 1" "$(is "$status" 1)"
+check "  and names the package" "$(contains "$out" "^//packages/daemon/internal/other declares TestCountedA")"
+rm "$other/kept_test.go"
+printf '//go:build arm64\n\npackage other\n' > "$other/other.go"
+run_check counted_shared_arm64_package
+check "a name in a package only linux/arm64 builds: exits 1" "$(is "$status" 1)"
+check "  and names the package" "$(contains "$out" "^//packages/daemon/internal/other declares TestCountedA")"
 rm -r "$other"
 
 echo "case: rule 5 fails naming a package with a counted part and no counted.bzl"
