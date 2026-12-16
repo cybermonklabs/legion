@@ -1841,6 +1841,7 @@ exports_files(
     visibility = [
         "//.github/actions/architecture-check:__pkg__",
         "//bazel:__pkg__",
+        "//packages/daemon:__pkg__",
         "//scripts:__pkg__",
     ],
 )

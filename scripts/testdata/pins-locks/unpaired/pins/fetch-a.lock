@@ -1,0 +1,3 @@
+# pins-lock-v1
+# template a.tar A_SHA256 https://example.invalid/a-${A_VERSION}.tar
+b.tar sha256:3e499e752620c6a90ed59a200a18132411045ba50ea06c76673ecd53298e5151 https://example.invalid/b-1.tar

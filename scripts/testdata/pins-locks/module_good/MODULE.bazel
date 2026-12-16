@@ -1,0 +1,13 @@
+module(name = "pins_fixture")
+
+dockerfile_fetch = use_repo_rule("//bazel:inputs.bzl", "dockerfile_fetch")
+
+dockerfile_fetch(name = "fixture_fetch_a", lock = "//:pins/fetch-a.lock")
+
+# A call over several lines, whose comment holds a parenthesis ( and a lock = "//:pins/x.lock".
+dockerfile_fetch(
+    name = "fixture_fetch_b",
+    lock = "//docker:pins/fetch-b.lock",  # the package docker
+)
+
+# dockerfile_fetch(name = "fixture_fetch_gone", lock = "//:pins/gone.lock")

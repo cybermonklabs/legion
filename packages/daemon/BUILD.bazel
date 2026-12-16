@@ -165,6 +165,19 @@ harness_test(
     ],
 )
 
+# Job test-arm64: relock.sh's harness (bash packages/daemon/docker/relock.test.sh): `relock.sh pins`
+# over a scratch tree whose template is a file:// URL, which must write the checksum of the bytes
+# it fetched, never the ARG's, and leave the gate failing until the ARG follows.
+harness_test(
+    name = "relock_test",
+    src = "docker/relock.test.sh",
+    data = [
+        "docker/relock.sh",
+        "//.github/scripts:test-lib.sh",
+        "//scripts:check-pins-locks.sh",
+    ],
+)
+
 # Job test-arm64: `go vet -tags e2e ./...`, the host go's vet with its analyzers, in the checkout:
 # no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
 # job. The host go reads this module, the envoy module it imports through go.work, the workspace

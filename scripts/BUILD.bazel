@@ -188,6 +188,25 @@ exports_files(
     visibility = ["//packages/daemon:__pkg__"],
 )
 
+# Job test-arm64: the pins-lock gate (check-pins-locks.sh) over its fixtures: a version bump the
+# lock does not follow, a relocked lock whose ARG is stale, sha512 rows, a duplicated ARG default,
+# an unknown name, pin expansion, the MODULE.bazel cross-check, and no lock at all, each held to its
+# failure line.
+harness_test(
+    name = "check_pins_locks_test",
+    src = "check-pins-locks.test.sh",
+    data = [
+        "check-pins-locks.sh",
+        "//.github/scripts:test-lib.sh",
+    ] + glob(["testdata/pins-locks/**"]),
+)
+
+# The pins-lock gate, for the worker image's pins test and relock's harness (//packages/daemon).
+exports_files(
+    ["check-pins-locks.sh"],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
 # EXCLUDED).
 

@@ -1,0 +1,9 @@
+dockerfile_fetch = use_repo_rule("//bazel:inputs.bzl", "dockerfile_fetch")
+
+dockerfile_fetch(name = "fixture_no_lock")
+
+LOCK = "//:pins/fetch-a.lock"
+
+dockerfile_fetch(name = "fixture_variable", lock = LOCK)
+
+dockerfile_fetch(name = "fixture_relative", lock = ":pins/fetch-a.lock")
