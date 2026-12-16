@@ -205,7 +205,7 @@ function unsavedEntries(clientId: number, edits: readonly RecordedUpdate[]): Uns
   );
   return keptEntries(rows).map((entry) => ({
     from: entry.from,
-    text: entry.runs.length === 0 ? undefined : entry.runs.join("\n"),
+    text: entry.summary.insertedText === "" ? undefined : entry.summary.insertedText,
     to: entry.to,
   }));
 }

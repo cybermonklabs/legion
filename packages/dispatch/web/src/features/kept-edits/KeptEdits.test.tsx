@@ -138,6 +138,7 @@ function scriptedTransport(seed?: Y.Doc): {
         },
         doc,
         readmit() {},
+        saved: async () => ({ unsaved: [] }),
       };
     },
   };
