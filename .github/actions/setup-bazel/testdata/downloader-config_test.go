@@ -238,9 +238,11 @@ func addModule(t *testing.T, registry, name, version, url, prefix string, a arch
 	write(t, filepath.Join(dir, "source.json"), string(source))
 }
 
-// addStub writes one module version of the fixture registry without a source: a MODULE.bazel that
-// declares it at version and depends on nothing, and the version in the module's metadata.json. It
-// returns the directory of that version, where addModule writes the source.
+// addStub writes one module version of the fixture registry: a MODULE.bazel that declares it at
+// version and depends on nothing, a source.json whose source is that version's own directory
+// (local_path), since Bazel reads a repository spec for every module of the graph, and the version
+// in the module's metadata.json. It returns the directory of that version, where addModule writes
+// an archive's source.json in place of the stub's.
 func addStub(t *testing.T, registry, name, version string) string {
 	t.Helper()
 	dir := filepath.Join(registry, "modules", name)
@@ -261,8 +263,14 @@ func addStub(t *testing.T, registry, name, version string) string {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(dir, "metadata.json"), string(body))
-	write(t, filepath.Join(dir, version, "MODULE.bazel"), fmt.Sprintf("module(name = %q, version = %q)\n", name, version))
-	return filepath.Join(dir, version)
+	versionDir := filepath.Join(dir, version)
+	write(t, filepath.Join(versionDir, "MODULE.bazel"), fmt.Sprintf("module(name = %q, version = %q)\n", name, version))
+	source, err := json.Marshal(map[string]string{"type": "local_path", "path": versionDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(versionDir, "source.json"), string(source))
+	return versionDir
 }
 
 // bazelDep is one bazel_dep call of a module file, whose arguments depName and depVersion read;
