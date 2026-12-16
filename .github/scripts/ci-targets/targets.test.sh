@@ -14,8 +14,12 @@
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
 # leg-prepare tag, and on pull_request an empty answer: an impacted file naming no target of this
 # repository, and a change whose impacted targets hold no test, where an empty change passes; a
-# failed bazel query, which names Bazel's lines for each missing label and the rule naming it, or
-# where Bazel names none, the one impacted label whose query alone fails), the
+# failed bazel query, which carries every ERROR line of Bazel's but its closing summary, each once,
+# continuation lines and a Starlark traceback's closing `Error in` line joined; the data walk's
+# `<rule> lists <label> in its data`; where Bazel names no missing label, the query over no label,
+# whose failure means the fault is outside the set, a query that does not change with its set left
+# unsearched, and the one impacted label whose query alone fails, all of the search within its
+# 300 s budget, past which every process of the killed query ends), the
 # legs each class needs (one per LEG_SECONDS of estimated work or per its longest test, at least one,
 # never more than the job's maximum, so a tiny selection starts one leg a class and an empty class
 # one empty leg), the bootstrap's dealt partition and the table's packed one, each leg's flags and
@@ -40,10 +44,12 @@ import math
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 HERE = Path(sys.argv[1])
@@ -92,6 +98,15 @@ FAKE_BAZEL = textwrap.dedent(r'''
     else:
         sys.exit(f"fake bazel: unexpected query {text!r}")
     answered = [label for label in labels if label in graph]
+    # A rule marked stubborn_child makes the query start a child that ignores SIGTERM, as a Bazel
+    # client starts processes bazelisk does not wait on; its pid goes to FAKE_LOG.children.
+    if any(graph[label].get("stubborn_child") for label in answered):
+        import subprocess
+        child = subprocess.Popen([sys.executable, "-c", "import signal, time; "
+                                  "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(os.environ["FAKE_LOG"] + ".children", "a") as children:
+            children.write(f"{child.pid}\n")
     time.sleep(max([graph[label].get("sleep_seconds", 0) for label in answered], default=0))
     summary = "ERROR: Evaluation of query failed: errors were encountered while computing transitive closure\n"
     # A package that fails to load fails every query that reads //..., naming the package, not a label.
@@ -664,17 +679,18 @@ class QueryFailures(unittest.TestCase):
     def error_line(self, graph):
         return next(line for line in graph.stderr.splitlines() if line.startswith("::error::"))
 
-    def module(self, budget=None):
+    def module(self, **settings):
+        """targets.py as a module, each of settings set on it (DIAGNOSIS_SECONDS=2, say)."""
         spec = importlib.util.spec_from_file_location("targets", TARGETS)
         targets = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(targets)
-        if budget is not None:
-            targets.DIAGNOSIS_SECONDS = budget
+        for name, value in settings.items():
+            setattr(targets, name, value)
         return targets
 
-    def refusal(self, graph, call, budget=None):
+    def refusal(self, graph, call, **settings):
         """The refusal text of call(targets), run against graph's stand-in bazel."""
-        targets = self.module(budget)
+        targets = self.module(**settings)
         saved = dict(os.environ)
         os.environ.update({key: graph.env()[key] for key in ("BAZEL", "FAKE_GRAPH", "FAKE_LOG")})
         try:
@@ -684,10 +700,6 @@ class QueryFailures(unittest.TestCase):
             os.environ.clear()
             os.environ.update(saved)
         return str(refused.exception)
-
-    def queries(self, graph):
-        path = Path(graph.env()["FAKE_LOG"])
-        return path.read_text().splitlines() if path.exists() else []
 
     def test_a_deleted_data_label_is_named_with_the_rule_that_lists_it(self):
         # Targets job 153098762465: delivery_test's data listed labels a change deleted. The
@@ -736,7 +748,7 @@ class QueryFailures(unittest.TestCase):
         self.assertIn("ERROR: /work/broken/BUILD.bazel:3:1: name 'oops' is not defined", message)
         self.assertNotIn("alone", message)
         self.assertNotIn("Evaluation of query failed", message)
-        self.assertEqual(len(self.queries(graph)), 2)
+        self.assertEqual(len(graph.queries()), 2)
         # Through select, whichever query meets the broken package first, no label is blamed.
         routed = Graph(fixture)
         self.assertEqual(routed.select("pull_request", impacted=impacted).returncode, 1, routed.stderr)
@@ -751,18 +763,48 @@ class QueryFailures(unittest.TestCase):
         message = self.refusal(graph, lambda targets: targets.query_xml(
             lambda labels: 'attr(tags, "\\bslow\\b", tests(//...))', ["//a:arm_test", "//x:x86_test"]))
         self.assertIn("the query does not depend on its set of labels", message)
-        self.assertEqual(len(self.queries(graph)), 1)
+        self.assertEqual(len(graph.queries()), 1)
 
-    def test_the_search_stops_at_its_budget_and_keeps_bazels_lines(self):
-        # Each query that holds the broken test takes 3 s; the search may take 2 s in all, so it
-        # stops on the narrowed query that holds it and refuses with Bazel's own ERROR line.
+    def test_the_search_stops_at_its_budget_and_ends_every_process_of_the_query(self):
+        # Each query that holds the broken test takes 8 s and starts a child that ignores SIGTERM, as
+        # a Bazel client starts processes bazelisk does not wait on. The search may take 5 s in all,
+        # enough for the quick queries before it, so it stops on the narrowed query that holds the
+        # broken test, refuses with Bazel's own ERROR line, and ends that query's child too: SIGTERM
+        # to its process group, then SIGKILL.
         fixture = dict(GRAPH)
-        fixture["//p:broken_test"] = {"kind": "go_test", "silent_failure": True, "sleep_seconds": 3}
+        fixture["//p:broken_test"] = {"kind": "go_test", "silent_failure": True, "sleep_seconds": 8,
+                                      "stubborn_child": True}
         graph = Graph(fixture)
-        message = self.refusal(graph, lambda targets: targets.population(self.IMPACTED), budget=2)
-        self.assertIn("the search for the failing label stopped at its budget of 2 s", message)
-        self.assertIn("ERROR: Evaluation of query failed: errors were encountered while computing transitive closure",
-                      message)
+        children = Path(f"{graph.log}.children")
+        try:
+            message = self.refusal(graph, lambda targets: targets.population(self.IMPACTED),
+                                   DIAGNOSIS_SECONDS=5, QUERY_TERM_SECONDS=1)
+            self.assertIn("the search for the failing label stopped at its budget of 5 s", message)
+            self.assertIn("ERROR: Evaluation of query failed: errors were encountered while computing transitive closure",
+                          message)
+            # The first query, which had no budget, ended on its own; the narrowed one was killed.
+            pids = [int(line) for line in children.read_text().split()]
+            self.assertEqual(len(pids), 2, pids)
+            self.assertTrue(self.ends(pids[-1]), f"the killed query's child {pids[-1]} is still running")
+        finally:
+            for pid in (int(line) for line in (children.read_text().split() if children.exists() else [])):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+    def ends(self, pid, seconds=5):
+        """Whether the process pid ends (or is left a zombie) within seconds."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            try:
+                state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            except (FileNotFoundError, ProcessLookupError):
+                return True
+            if state == "Z":
+                return True
+            time.sleep(0.1)
+        return False
 
     def test_bazels_continuation_lines_join_the_line_before(self):
         # Targets job 152127360538: a deleted package's message breaks before the rule that names it.
@@ -779,6 +821,22 @@ class QueryFailures(unittest.TestCase):
         self.assertTrue(lines[0].startswith("ERROR: /__w/legion/legion/BUILD.bazel:466:10: no such package"), lines)
         self.assertTrue(lines[0].endswith(
             "mark it as a package. - .github/actions/bazel-test and referenced by '//:dispatch_browser_runtime_inputs'"), lines)
+
+    def test_a_starlark_traceback_keeps_its_message(self):
+        # A macro's fail(): Starlark indents the frames and closes the traceback at column 0 with
+        # `Error in fail: <message>` (EvalException.formatCallStack), which joins its ERROR line.
+        stderr = ("ERROR: /work/foo/BUILD.bazel:3:9: Traceback (most recent call last):\n"
+                  "\tFile \"/work/foo/BUILD.bazel\", line 3, column 9, in <toplevel>\n\t\tmy_macro(name = \"x\")\n"
+                  "\tFile \"/work/tools/m.bzl\", line 2, column 9, in my_macro\n\t\tfail(msg)\n"
+                  "Error in fail: //tools:m.bzl: 'deps' must name a go_library, not //foo:data\n"
+                  "ERROR: error loading package 'foo': Package 'foo' contains errors\n"
+                  "Error: a line closing no traceback stays out\n")
+        lines = self.module().error_lines(stderr)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(lines[0].startswith("ERROR: /work/foo/BUILD.bazel:3:9: Traceback (most recent call last):"), lines)
+        self.assertTrue(lines[0].endswith("fail(msg) Error in fail: //tools:m.bzl: 'deps' must name a go_library, "
+                                          "not //foo:data"), lines)
+        self.assertEqual(lines[1], "ERROR: error loading package 'foo': Package 'foo' contains errors")
 
 
 class Browser(unittest.TestCase):

@@ -109,6 +109,7 @@ import json
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -186,18 +187,38 @@ def quoted_set(labels):
     return "set(" + " ".join(f'"{label}"' for label in sorted(labels)) + ")"
 
 
+# How long a query killed past its budget has to end after SIGTERM before SIGKILL.
+QUERY_TERM_SECONDS = 10
+
+
 def run_query(expression, timeout=None):
     """`bazel query --output=xml` over expression, through --query_file, since an impacted set can
     hold thousands of labels. Returns the finished process, or None where it ran past timeout
-    seconds (subprocess.run then kills it)."""
+    seconds. The query runs in a session of its own, so a timeout reaches every process of it, not
+    only bazelisk: SIGTERM to its process group, which the Bazel client turns into a cancel of the
+    server's command, then SIGKILL after QUERY_TERM_SECONDS."""
     with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
         handle.write(expression + "\n")
         path = handle.name
+    command = [bazel(), "query", "--output=xml", "--noxml:default_values", f"--query_file={path}"]
     try:
-        return subprocess.run([bazel(), "query", "--output=xml", "--noxml:default_values", f"--query_file={path}"],
-                              capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return None
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              start_new_session=True) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.communicate(timeout=QUERY_TERM_SECONDS)
+                except subprocess.TimeoutExpired:
+                    pass
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.communicate()
+                return None
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     finally:
         os.unlink(path)
 
@@ -225,11 +246,15 @@ class QueryFailed(Refusal):
 
 def error_lines(stderr):
     """Bazel's ERROR lines, each joined with the lines after it that start with whitespace (Bazel
-    breaks a missing package's message before its "and referenced by '<rule>'"), without Bazel's
-    closing summary, each once in order."""
+    breaks a missing package's message before its "and referenced by '<rule>'", and a Starlark
+    traceback indents its frames), and with the `Error in <fn>: ` or `Error: ` line that closes a
+    Starlark traceback at column 0 (EvalException.formatCallStack), without Bazel's closing summary,
+    each once in order."""
     joined = []
     for line in stderr.splitlines():
-        if line[:1].isspace() and joined:
+        closes_trace = (line.startswith(("Error in ", "Error: ")) and joined
+                        and "Traceback (most recent call last):" in joined[-1])
+        if (line[:1].isspace() or closes_trace) and joined:
             joined[-1] = f"{joined[-1]} {line.strip()}"
         else:
             joined.append(line.strip())
