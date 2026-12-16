@@ -144,7 +144,8 @@ export function lineBreakAfter(text: string, end: number): number {
  *  paragraph or heading, or into a compared paragraph, it may keep them where it absorbed the same
  *  lines into a block of the same kind before the key (`absorbs`). A supplied item on that first
  *  line may be absent from micromark's items, even after a split moves it, but only inside its
- *  intended owner's validated absorption. That owner must itself be compared, as an affected item
+ *  intended owner's validated absorption: into the paragraph right above it in that owner, its
+ *  words or a later paragraph of it. That owner must itself be compared, as an affected item
  *  or the block just before one, and exist with its intended holder and quotes. Every other item's
  *  existence, holder and quotes are compared all the same.
  *  Holders are compared by where their markers stand, never by depth. Both readings read a task's
@@ -208,8 +209,9 @@ export function rawReadsNamed(
     ) {
       return false;
     }
-    const own = first(after.box, holder);
-    const kept = first(after.raw, owner);
+    const own = previousSibling(after.box, block);
+    const kept = own === undefined ? undefined : raw.leaves.get(lineStart(written, own.at));
+    if (kept !== undefined && kept.holder !== owner) return false;
     // A supplied item is empty: an item with words of its own is compared by them.
     if (own === undefined || words(first(after.box, block)) !== "") return false;
     const line = lineStart(written, block.at);

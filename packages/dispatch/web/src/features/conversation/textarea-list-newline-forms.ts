@@ -288,21 +288,24 @@ export function blankForms(
   // affected item, is separated too: where the box reads that line as a block of its own and
   // check 2 does not let it stay absorbed, every passing form frees it. A block of its own that
   // goes on past that line, as a paragraph micromark took in whole, frees the run right under its
-  // last line.
-  const freed = (words: ReadBlock | undefined) =>
-    words === undefined
-      ? []
-      : linesBetween(text, words.at, words.end)
-          .filter((line) => !absorbed.has(line))
-          .flatMap((line) => {
-            const own = box.filter((block) => lineStart(text, block.at) === line);
-            if (own.length === 0) return [];
-            const lasts = own
-              .filter((block) => !block.holds)
-              .map((block) => lineStart(text, block.end));
-            return [line, ...lasts].map((last) => text.indexOf("\n", last) + 1);
-          })
-          .filter((under) => under > 0 && isRunTop(text, box, under));
+  // last line. The lines of the box's own paragraph that the words start with were taken in by
+  // nothing, so an affected item's own words free no run, and fewer untouched lines change.
+  const freed = (words: ReadBlock | undefined) => {
+    if (words === undefined) return [];
+    const own = box.find((block) => block.kind === "paragraph" && block.at === words.at);
+    const ownEnd = own === undefined ? -1 : lineStart(text, own.end);
+    return linesBetween(text, words.at, words.end)
+      .filter((line) => !absorbed.has(line) && line > ownEnd)
+      .flatMap((line) => {
+        const blocks = box.filter((block) => lineStart(text, block.at) === line);
+        if (blocks.length === 0) return [];
+        const lasts = blocks
+          .filter((block) => !block.holds)
+          .map((block) => lineStart(text, block.end));
+        return [line, ...lasts].map((last) => text.indexOf("\n", last) + 1);
+      })
+      .filter((under) => under > 0 && isRunTop(text, box, under));
+  };
   const affectedWords = affected.map((block) => {
     const item = raw.find((each) => each.kind === "listItem" && each.at === block.at);
     return raw.find(

@@ -328,6 +328,27 @@ for (const [text, caret, written] of [
   });
 }
 
+// In an item whose later paragraphs each have a line of markers alone under them, a split at the
+// end of one of those paragraphs moves the rest into the new item, and Dispatch keeps the last
+// line of markers in the paragraph above it, as it did before the key, so the plain form is
+// written. A split at the start of such a paragraph frees only the runs around the moved lines,
+// not the ones under the item's own words or the runs those free in turn.
+const CHAINS = "- a\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1.";
+
+test("the newline key keeps a line of markers absorbed into a moved later paragraph", () => {
+  expect(pressedNewline(CHAINS, 46)).toEqual({
+    caret: 49,
+    text: "- a\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n- \n  1.\n  - - \n  b\n  1.",
+  });
+});
+
+test("the newline key separates only the runs around the lines a split moves", () => {
+  expect(pressedNewline(CHAINS, 45)).toEqual({
+    caret: 46,
+    text: "- a\n  - - \n  b\n  1.\n  - - \n  b\n\n  1.\n  - - \n- b\n\n  1.\n  - - \n  b\n\n  1.",
+  });
+});
+
 // A new task after a task whose box a tab follows takes the same separator, and its words are the
 // split item's words. A second tab there would put a blank in front of them.
 test("the newline key gives a new task the tab its kept box has", () => {
