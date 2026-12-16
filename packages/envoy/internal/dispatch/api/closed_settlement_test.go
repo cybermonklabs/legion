@@ -168,11 +168,19 @@ func recordedAskAuthor(t *testing.T, database *store.Store, document, blockID st
 	return actor, true
 }
 
-// documentOwesSettlement is whether document has a pending-settlement row.
+// documentOwesSettlement is whether document has a pending-settlement row. The read ends where
+// the shared wait gives up (testwait.GiveUpAt), so a read the database holds up does not outlast a
+// wait that polls it. It takes no cleanup, since a poll calls it many times.
 func documentOwesSettlement(t *testing.T, database *store.Store, document string) bool {
 	t.Helper()
+	ctx := context.Background()
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
 	var owed bool
-	if err := database.Pool.QueryRow(context.Background(), `
+	if err := database.Pool.QueryRow(ctx, `
 		select exists (select from doc_settlements_pending where artifact_id = $1)
 	`, document).Scan(&owed); err != nil {
 		t.Fatalf("read whether %s owes a settlement: %v", document, err)
