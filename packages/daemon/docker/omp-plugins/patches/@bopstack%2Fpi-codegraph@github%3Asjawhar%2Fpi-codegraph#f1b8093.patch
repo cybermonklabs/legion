@@ -40,7 +40,7 @@ index 29ca5e761976c7f7099f75f2fc4f10c156b5ba2b..81dab722b4984a2034afaf97cc5511af
  		const req = required_list(desc);
  		const opt = optional_list(desc);
 +		if (MAINTENANCE_ACTIONS.has(desc.action)) {
-+			out += `| \`${desc.action}\` | — | ${req} | ${opt} | the launcher's warm-up only | — |\n`;
++			out += `| \`${desc.action}\` | — | ${req} | ${opt} | Legion only | — |\n`;
 +			continue;
 +		}
 +		const cli = cli_preview(desc);
@@ -111,10 +111,10 @@ index ddf694b13fb47fa986d864fa5b478f9100f8a57e..cea24cbb520d24210c19540fb8f061cd
  		label: "CodeGraph",
  		description:
 -			"Code intelligence over an indexed knowledge graph. Explore source/call paths, read exact nodes/files, query symbols, inspect files, trace callers/callees/impact, find affected tests, and maintain the CodeGraph index.",
-+			"Code intelligence over an indexed knowledge graph. Explore source/call paths, read exact nodes/files, query symbols, inspect files, trace callers/callees/impact, and find affected tests, over the index that the launcher's warm-up builds.",
++			"Code intelligence over an indexed knowledge graph. Explore source/call paths, read exact nodes/files, query symbols, inspect files, trace callers/callees/impact, and find affected tests, over the index that Legion builds.",
  		promptSnippet:
 -			"Use codegraph for code intelligence: explore source/call paths, read exact nodes/files, query symbols, inspect files, trace callers/callees/impact, find affected tests, and maintain the CodeGraph index.",
-+			"Use codegraph for code intelligence: explore source/call paths, read exact nodes/files, query symbols, inspect files, trace callers/callees/impact, and find affected tests, over the index that the launcher's warm-up builds.",
++			"Use codegraph for code intelligence: explore source/call paths, read exact nodes/files, query symbols, inspect files, trace callers/callees/impact, and find affected tests, over the index that Legion builds.",
  		promptGuidelines: CODEGRAPH_GUIDELINES.split("\n"),
  		parameters: Type.Object({
  			action: Type.String({
@@ -124,7 +124,7 @@ index ddf694b13fb47fa986d864fa5b478f9100f8a57e..cea24cbb520d24210c19540fb8f061cd
  				Type.Boolean({
 -					description: "Force re-index when status reports old engine",
 +					description:
-+						"Force flag for `init` and `index`. Only the launcher's warm-up runs those actions.",
++						"Force flag for `init` and `index`. Only Legion runs those actions.",
  				}),
  			),
  		}),
@@ -137,7 +137,7 @@ index 0000000000000000000000000000000000000000..d4475bce2cd010c7762ae8c8aa10e01a
 +import { createReadStream } from "node:fs";
 +
 +export const LEGION_CODEGRAPH_RULE =
-+	"In a Legion issue pod only the launcher's warm-up builds and updates this CodeGraph index; a session never does. Before a query or a `status` call, run `find <project>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`: while it prints the path, the warm-up is building, so read the source and make no `codegraph` call. Read a file changed since the build, and any project with no index, from the source with your usual tools.";
++	"In a Legion issue pod only Legion builds and updates this CodeGraph index; a session never does. Before a query or a `status` call, run `find <project>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`: while it prints the path, Legion is building it, so read the source and make no `codegraph` call. Read a file changed since the build, and any project with no index, from the source with your usual tools.";
 +
 +export const MAINTENANCE_ACTIONS = new Set(["init", "index", "sync", "unlock"]);
 +
@@ -149,18 +149,18 @@ index 0000000000000000000000000000000000000000..d4475bce2cd010c7762ae8c8aa10e01a
 +	value.includes(ESC) ? value.replace(ANSI_RE, "").replace(OSC_RE, "") : value;
 +
 +const CHANGED_FILE =
-+	"Read it from the source: only the launcher's warm-up updates the index.";
++	"Read it from the source: only Legion updates the index.";
 +const CHANGED_FILES =
-+	"Read them from the source: only the launcher's warm-up updates the index.";
++	"Read them from the source: only Legion updates the index.";
 +const NO_INDEX =
-+	"No CodeGraph index here: read the source with your usual tools; only the launcher's warm-up builds the index.";
++	"No CodeGraph index here: read the source with your usual tools; only Legion builds the index.";
 +const EMPTY_INDEX =
-+	"The index holds no file yet: read the source with your usual tools; only the launcher's warm-up fills the index.";
++	"The index holds no file yet: read the source with your usual tools; only Legion fills the index.";
 +const BUILD_RUNNING =
 +	"An index build is running in another process: read the source, and make no `codegraph` call until it ends.";
 +const INCOMPLETE_INDEX = "Read the source for what it lacks.";
 +export const MAINTENANCE_ONLY =
-+	"Only the launcher's warm-up builds and updates the index. Read the source with your usual tools.";
++	"Only Legion builds and updates the index. Read the source with your usual tools.";
 +
 +type Stream = "stdout" | "stderr";
 +type Scope = "diagnostic" | "stderr" | "plain" | "worktree" | "freshness";
@@ -200,7 +200,7 @@ index 0000000000000000000000000000000000000000..d4475bce2cd010c7762ae8c8aa10e01a
 +		source: cli_source(`info('Run "codegraph sync" to update the index')`),
 +		rules: [{
 +			pattern: /^Run "codegraph sync" to update the index$/,
-+			replacement: "Read the changed files from the source: only the launcher's warm-up updates the index.",
++			replacement: "Read the changed files from the source: only Legion updates the index.",
 +		}],
 +	},
 +	{ // E3: project not initialized
@@ -384,7 +384,7 @@ index 0000000000000000000000000000000000000000..d4475bce2cd010c7762ae8c8aa10e01a
 +		rules: [
 +			{
 +				pattern: /^Until you re-sync, the CodeGraph index stays frozen — it will not pick up edits on its own\.$/,
-+				replacement: "The CodeGraph index does not pick up edits on its own. Read a file changed since the build from the source: only the launcher's warm-up updates the index.",
++				replacement: "The CodeGraph index does not pick up edits on its own. Read a file changed since the build from the source: only Legion updates the index.",
 +			},
 +			{
 +				pattern: /^(?:Skipped — run `codegraph sync` after changes to refresh the index|Run `codegraph sync` (?:after changing files to refresh the index|anytime to refresh immediately|after changes instead)|Add `codegraph sync .+` to (?:it|them) to refresh the index there too)\.$/,
@@ -517,7 +517,7 @@ index 0000000000000000000000000000000000000000..d4475bce2cd010c7762ae8c8aa10e01a
 +		source: cli_source("to ${PROJECT_CONFIG_FILENAME} and re-index:"),
 +		rules: [{
 +			pattern: /^If (?:it's your code, add it|they're your code, add them) to codegraph\.json and re-index:$/,
-+			replacement: "Read those excluded files from the source: only the launcher's warm-up builds the index.",
++			replacement: "Read those excluded files from the source: only Legion builds the index.",
 +		}],
 +	},
 +	{ // E19: failure to stop the project daemon

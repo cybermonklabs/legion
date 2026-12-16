@@ -12,7 +12,7 @@ tags:
   - mutation-testing
   - worker-shim
 date: 2026-10-16
-status: active
+status: superseded in part by INFRA-3570 — the warm-up wait this floor was derived for is gone with the shim's CodeGraph warm-up, so the floor is now 6 s (the agent's grace plus the stdout drain) and `MinWarmUpDrain` no longer exists; the shim still accepts the old `--stop-grace` (and `--warm-codegraph`), hidden and ignored, so a daemon of the release before still starts it, which is this note's skew rule; the floor-at-load and minimal-floor rules stand
 module: packages/daemon/internal/shim/shim.go, packages/daemon/internal/config/config.go
 applies_when:
   - A wait is derived as "what a budget leaves" and the derivation reaches zero for some configuration the loader still accepts
