@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -91,14 +92,32 @@ func identityLockWaitersOf(t *testing.T, pool *store.Pool, number int) int {
 	return count
 }
 
-// lockWaiters is the count of backends of the database that wait on a lock of any kind.
+// lockWaiters is the count of backends of the database that wait on a lock of any kind, read from
+// pg_locks (lockwaittest.Waiting).
 func lockWaiters(t *testing.T, pool *store.Pool) int {
 	t.Helper()
 	var count int
-	if err := pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`).Scan(&count); err != nil {
+	if err := pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting).Scan(&count); err != nil {
 		t.Fatalf("read the lock waiters: %v", err)
 	}
 	return count
+}
+
+// checkRecorded fails t unless the row's pull request is recorded, with no fact kept and the kept
+// settlement's checks on its row (head, pr-checks-result failing), when the test reads it.
+func checkRecorded(t *testing.T, r *replayRow, when, second, first string) {
+	t.Helper()
+	rec := r.record()
+	if !rec.Recorded {
+		t.Fatalf("#%d is not recorded %s (record %+v)", r.number, when, rec)
+	}
+	if len(rec.Kept) != 0 {
+		t.Errorf("kept facts of #%d %s = %v, want none: its recording takes them", r.number, when, rec.Kept)
+	}
+	if rec.CheckedHead != "head" || !slices.Contains(rec.Failing, "pr-checks-result") {
+		t.Errorf("#%d's checks %s = head %q failing %v, want the kept settlement's (head, pr-checks-result failing): the %s wrote the pull request over the %s's recording\nrow: %s",
+			r.number, when, rec.CheckedHead, rec.Failing, second, first, rec.row)
+	}
 }
 
 // c-unrecorded-replay's test of the two boot recorders of one pull request at once, through
@@ -115,8 +134,9 @@ func lockWaiters(t *testing.T, pool *store.Pool) int {
 // The facts take no fact lock (intake.TestHooks.Unserialized), so only the identity lock can put
 // the two in series.
 //
-// A run passes when the second recorder waited, the pull request is recorded with nothing kept, the
-// settlement applied once and its checks stand on the row, and neither recorder failed its apply.
+// A run passes when the second recorder waited, the pull request is recorded with nothing kept and
+// the kept settlement's checks on its row both once the two recorders committed and once the reads
+// that follow ended, the settlement applied once, and neither recorder failed its apply.
 func TestTheTwoBootRecordersOfAPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, first := range []string{"start read", "boot links"} {
@@ -185,15 +205,12 @@ func raceBootRecorders(t *testing.T, first string) {
 	tookLock.free()
 	r.awaitMark("github", "opened-read:%#"+strconv.Itoa(r.number)+":%")
 	testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the boot fact", func() bool { return b.bootMarks() > 0 })
+	// Read at once: the start read's read of the merge state, which follows its opened, can read the
+	// row before the second recorder's write commits and write it whole after, putting back what that
+	// write wiped.
+	checkRecorded(t, r, "once both recorders committed", second, first)
 	r.settle()
-
-	rec := r.record()
-	if !rec.Recorded {
-		t.Fatalf("#%d is not recorded (record %+v)", r.number, rec)
-	}
-	if len(rec.Kept) != 0 {
-		t.Errorf("kept facts of #%d = %v, want none: its recording takes them", r.number, rec.Kept)
-	}
+	checkRecorded(t, r, "once the reads that follow ended", second, first)
 	applied := 0
 	for _, name := range r.applies() {
 		if strings.HasPrefix(name, "settlement of ") {
@@ -202,10 +219,6 @@ func raceBootRecorders(t *testing.T, first string) {
 	}
 	if applied != 1 {
 		t.Errorf("the kept settlement applied %d times, want once (the facts applied %q)", applied, r.applies())
-	}
-	if rec.CheckedHead != "head" || !slices.Contains(rec.Failing, "pr-checks-result") {
-		t.Errorf("#%d's checks = head %q failing %v, want the kept settlement's (head, pr-checks-result failing): the %s wrote the pull request over the %s's recording\nrow: %s",
-			r.number, rec.CheckedHead, rec.Failing, second, first, rec.row)
 	}
 	if logs := b.logs.String(); strings.Contains(logs, "could not apply its boot") {
 		t.Errorf("the boot's fact failed an apply:\n%s", tailLines(logs, 40))
