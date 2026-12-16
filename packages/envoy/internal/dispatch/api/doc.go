@@ -212,6 +212,16 @@
 // The bounds limit the memory and the work of one replay, not a span of time: how many events
 // commit in a minute varies.
 //
+// A socket whose upgrade named a build in web_build and no document-delete capability in
+// web_capabilities is an earlier page's. Its event subscriptions are sent no artifact.restored,
+// and no artifact.removed of a document a delete has marked (its row of artifact_deletions),
+// replayed or live: such a page can draw neither. The removal of a document that carries no mark
+// reaches it as before. The filter is fixed at the upgrade, so a socket open from before a flag
+// changed keeps it, and the same rule leaves artifact.restored out of GET
+// /api/v1/issues/{key}/events, GET /api/v2/issues/{key}/events and GET /api/v2/events/pages for a
+// request whose Dispatch-Web-Build and Dispatch-Web-Capabilities say the same, before the page's
+// limit and in its ETag. A caller that names no build reads every event.
+//
 // If an event subscription overflows the relay’s liveEventsBuffer, it tries to catch up from
 // the stored log within the same replay bounds.
 //

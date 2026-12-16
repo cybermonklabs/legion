@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
 const (
@@ -106,6 +107,9 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if s.earlierPageOmitsRestores(r) {
+		options.excludeTypes = withoutRestores(options.excludeTypes)
 	}
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
@@ -326,6 +330,41 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 	}
 	arguments = append(arguments, options.excludeTypes)
 	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
+}
+
+// artifactRestoredEventType is the event a restore of a deleted document appends. No page of a
+// build before the document-delete capability can draw it: its eventDescription and
+// activityDescription have no answer for a type they do not know, so the region drawing it fails.
+const artifactRestoredEventType = "artifact.restored"
+
+// artifactRemovedEventType is the event a document's removal appends, which every build draws.
+// A delete of a written document (the release after this one) appends it too, and leaves the
+// document's row of artifact_deletions behind; that one an earlier page is not sent
+// (omittedFromAnEarlierPage).
+const artifactRemovedEventType = "artifact.removed"
+
+// earlierPageOmitsRestores reports whether r is an earlier page's read of an issue's events: a
+// page that names its build and not the document-delete capability, whose code cannot draw a
+// restore. Such a read leaves artifact.restored out, in SQL before the page's limit, so the page
+// is answered a full page of events it can draw and pages to the first one with no gap. A request
+// that names no build, an agent's or the command line's, reads every event. The
+// event_omission_off test hook turns the omission off, so a test can show what it stops.
+func (s *server) earlierPageOmitsRestores(r *http.Request) bool {
+	return webcaps.EarlierPage(r.Context()) && s.deps.SafeDeleteHooks.EventOmissionOn()
+}
+
+// withoutRestores is types with artifactRestoredEventType among them, sorted with no repeat as
+// parseEventExcludeTypes answers the list a query spelled. So the exclusion hashes into the feed's
+// validator (eventFeedETag, eventFeedV2ETag) and with it into the key the answer is kept under:
+// an earlier page and a current page reading one issue are never answered one another's bytes, and
+// neither is answered a 304 against the other's validator.
+func withoutRestores(types []string) []string {
+	if slices.Contains(types, artifactRestoredEventType) {
+		return types
+	}
+	excluded := append(slices.Clip(types), artifactRestoredEventType)
+	slices.Sort(excluded)
+	return excluded
 }
 
 func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, options eventListOptions) ([]model.Event, error) {

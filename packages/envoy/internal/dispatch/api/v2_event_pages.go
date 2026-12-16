@@ -104,7 +104,11 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	pages, err := s.readIssueEventPagesV2(r.Context(), query, before)
+	var excludeTypes []string
+	if s.earlierPageOmitsRestores(r) {
+		excludeTypes = withoutRestores(nil)
+	}
+	pages, err := s.readIssueEventPagesV2(r.Context(), query, before, excludeTypes)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -116,7 +120,15 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 // readOwnerEventsV2, not event membership or these four fields. This projection therefore
 // performs no reader-dependent payload or graph reads.
 // The lateral range reads at most EventsLimit events per existing issue, on one snapshot.
-func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
+// excludeTypes are the event types each page leaves out, inside the lateral so each issue's page
+// holds EventsLimit events it keeps; none leaves the statement the one it was without them.
+func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64, excludeTypes []string) ([]issueEventPageV2, error) {
+	arguments := []any{query.Issue, before, query.EventsLimit}
+	exclude := ""
+	if len(excludeTypes) > 0 {
+		arguments = append(arguments, excludeTypes)
+		exclude = fmt.Sprintf(" and not (e.type = any($%d))", len(arguments))
+	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor
 		from unnest($1::text[], $2::bigint[]) with ordinality as requested(issue_key, before_seq, ordinality)
@@ -124,11 +136,11 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 		left join lateral (
 			select e.seq, e.type, e.created_at, e.actor
 			from events e
-			where e.issue_key = i.key and e.seq < requested.before_seq
+			where e.issue_key = i.key and e.seq < requested.before_seq`+exclude+`
 			order by e.seq desc limit $3
 		) page on true
 		order by requested.ordinality, page.seq desc
-	`, query.Issue, before, query.EventsLimit)
+	`, arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("read issue event pages: %w", err)
 	}

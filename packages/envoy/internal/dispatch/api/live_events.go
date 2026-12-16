@@ -3,9 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -59,6 +62,29 @@ const (
 	// (resumeAfterOverflow).
 	liveEventsBuffer = 64
 )
+
+// earlierPageSocketKey carries on a live socket's context whether the page that opened it is an
+// earlier page: one that named its build and not the document-delete capability
+// (webcaps.LiveSocketIsEarlierPage), read once at the upgrade (serveLiveSocket). Such a page
+// cannot draw a document's restore, and its editor is torn down by the removal of a document it
+// holds open, so its events subscription sends it neither (omittedFromAnEarlierPage).
+type earlierPageSocketKey struct{}
+
+// withEarlierPageSocket is ctx saying that an earlier page opened this socket. A socket of a page
+// that can draw every event, the common one, costs no context value.
+func withEarlierPageSocket(ctx context.Context, earlier bool) context.Context {
+	if !earlier {
+		return ctx
+	}
+	return context.WithValue(ctx, earlierPageSocketKey{}, true)
+}
+
+// earlierPageSocket reports what withEarlierPageSocket recorded, and false where it recorded
+// nothing: a subscription of a current page's socket, and one no socket started (a test's).
+func earlierPageSocket(ctx context.Context) bool {
+	earlier, _ := ctx.Value(earlierPageSocketKey{}).(bool)
+	return earlier
+}
 
 // startEventsView checks an events view and its resume, then starts the view's subscription. The
 // view names its kind alone, and the resume the decimal id of the last event the page applied.
@@ -114,6 +140,8 @@ func (s *server) startEventsSubscription(ctx context.Context, stream liveStreame
 // the id before the first one missing from the new log, whose ids restart at 1, which is every
 // event committed then and none still open.
 func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string, since *int64) {
+	// Fixed for the subscription's life, from the page that opened its socket.
+	earlier := earlierPageSocket(ctx)
 	replacedFrom := int64(-1)
 	var subscription relaySubscription
 	var subscribed bool
@@ -174,7 +202,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
 		return
 	}
-	if !sendReplayedEvents(ctx, stream, sub, replay.events) {
+	if !s.sendReplayedEvents(ctx, stream, sub, replay.events, earlier) {
 		return
 	}
 
@@ -209,6 +237,12 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				if event.Event.ID <= after {
 					continue
 				}
+				// An event the page cannot draw is passed over, and after moves past it, so a
+				// catch-up after a relay drop does not read it again.
+				if earlier && s.omittedFromAnEarlierPage(ctx, event.Event) {
+					after = event.Event.ID
+					continue
+				}
 				if stream.SendWait(ctx, liveEventFrame(sub, event)) != nil {
 					return
 				}
@@ -236,7 +270,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 			}
 			subscription.cancel()
 			subscription = next
-			if !sendReplayedEvents(ctx, stream, sub, caughtUp.events) {
+			if !s.sendReplayedEvents(ctx, stream, sub, caughtUp.events, earlier) {
 				slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
 				return
 			}
@@ -246,15 +280,89 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	}
 }
 
-// sendReplayedEvents writes each replayed event's frame on sub, in order; false once the
-// subscription has ended.
-func sendReplayedEvents(ctx context.Context, stream liveStreamer, sub string, events []relayedEvent) bool {
+// sendReplayedEvents writes each replayed event's frame on sub, in order, passing over the events
+// an earlier page cannot draw (omittedFromAnEarlierPage) when earlier says its page is one; false
+// once the subscription has ended.
+func (s *server) sendReplayedEvents(ctx context.Context, stream liveStreamer, sub string, events []relayedEvent, earlier bool) bool {
 	for _, event := range events {
+		if earlier && s.omittedFromAnEarlierPage(ctx, event.Event) {
+			continue
+		}
 		if stream.SendWait(ctx, liveEventFrame(sub, event)) != nil {
 			return false
 		}
 	}
 	return true
+}
+
+// omittedFromAnEarlierPage reports whether event is one the earlier page this subscription serves
+// is not sent, replayed or live (spec R7): a document's restore, which no such page can draw, and
+// the removal of a document a delete has marked at least once, which would tear down the editor
+// the page holds open on it and lose the input it has not saved. The removal of a document that
+// carries no mark is the removal of an untouched document, which every build draws and which
+// leaves nothing to come back to, so it goes out as it always has.
+//
+// The event_omission_off test hook sends every event, so a test can show what the omission stops.
+func (s *server) omittedFromAnEarlierPage(ctx context.Context, event model.Event) bool {
+	if !s.deps.SafeDeleteHooks.EventOmissionOn() {
+		return false
+	}
+	switch event.Type {
+	case artifactRestoredEventType:
+		return true
+	case artifactRemovedEventType:
+	default:
+		return false
+	}
+	document, named := removedDocumentID(event)
+	if !named {
+		// No document to read a mark of, so no delete of one this page holds open.
+		return false
+	}
+	marked, err := s.documentDeleteMarked(ctx, document)
+	if err != nil {
+		// A removal the page should not have been sent costs it its editor and the input it has
+		// not saved; one it is not sent costs it a row in a list until it reads the list again. So
+		// a mark this read cannot judge is read as one that stands.
+		s.log().Warn("dispatch: an earlier page's events subscription could not read whether a removed document was marked deleted; it leaves the event out",
+			"artifact", document, "error", err)
+		return true
+	}
+	return marked
+}
+
+// removedDocumentID is the document an artifact.removed names in its payload (artifact_removal.go,
+// deleteArtifactAs), in the spelling Postgres takes, and false where the payload names none.
+func removedDocumentID(event model.Event) (string, bool) {
+	payload, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return "", false
+	}
+	var named struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(payload, &named); err != nil {
+		return "", false
+	}
+	parsed, err := uuid.Parse(named.Artifact.ID)
+	if err != nil {
+		return "", false
+	}
+	return parsed.String(), true
+}
+
+// documentDeleteMarked reports whether a delete has marked the document at least once:
+// its row of artifact_deletions, which a delete writes and a restore keeps. One statement for each
+// artifact.removed an earlier page's subscription judges, and none for any other event.
+func (s *server) documentDeleteMarked(ctx context.Context, document string) (bool, error) {
+	var marked bool
+	if err := s.deps.Store.Pool.QueryRow(ctx,
+		`select exists (select 1 from artifact_deletions where artifact_id = $1)`, document).Scan(&marked); err != nil {
+		return false, fmt.Errorf("read whether the document was deleted: %w", err)
+	}
+	return marked, nil
 }
 
 // eventReplay is what one events subscription is replayed before its live events, or after an

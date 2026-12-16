@@ -277,6 +277,10 @@ type ownerEventsRead struct {
 	ids  []int64
 	sort querySort
 	page pageQuery
+	// excludeTypes are the event types the read leaves out, in SQL before its limit and its
+	// total, sorted with no repeat (withoutRestores); nil leaves out none. Only an earlier page's
+	// read of an issue's events sets it (listIssueEventsV2).
+	excludeTypes []string
 }
 
 // ownerEventsReadOf reads an owner's log's query: its positions against last, the log's last seq,
@@ -333,6 +337,9 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	if len(read.ids) > 0 {
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
+	if len(read.excludeTypes) > 0 {
+		conditions = append(conditions, "not (e.type = any("+argument(read.excludeTypes)+"))")
+	}
 	where := strings.Join(conditions, " and ")
 	var total int
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e where `+where, arguments...).Scan(&total); err != nil {
@@ -367,6 +374,9 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
+	for _, kind := range read.excludeTypes {
+		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
+	}
 	return s.listETag(hash, trees)
 }
 
@@ -391,6 +401,9 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if s.earlierPageOmitsRestores(r) {
+		read.excludeTypes = withoutRestores(read.excludeTypes)
 	}
 	trees := wantsDisplayTrees(r)
 	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)

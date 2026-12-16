@@ -1209,6 +1209,7 @@ go_test(
         "duplicate_titles_test.go",
         "duplicates_force_test.go",
         "duplicates_test.go",
+        "earlier_page_events_test.go",
         "earlier_page_test.go",
         "edit_read_back_test.go",
         "edit_refusals_both_versions_test.go",

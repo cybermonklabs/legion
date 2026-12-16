@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -508,7 +509,12 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	aged := s.clock().NewTimer(s.liveSocketAge())
 	defer aged.Stop()
-	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
+	// Whether the page that opened this socket is an earlier page is read once, here: a page's
+	// build and capabilities are its own and do not change while it is open, so each subscription
+	// the socket starts, on a context derived from this one (subscribeLive), judges every event
+	// against the page that opened it, including a socket opened before a flag changed.
+	earlier := webcaps.LiveSocketIsEarlierPage(r.URL.Query())
+	socket := newLiveSocket(withEarlierPageSocket(r.Context(), earlier), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
 	if retired {
