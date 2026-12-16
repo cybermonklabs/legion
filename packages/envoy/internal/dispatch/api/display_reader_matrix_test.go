@@ -193,6 +193,7 @@ func TestTheDisplayReaderReadsEachOriginOnBothBuilds(t *testing.T) {
 		openDollarTree = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"What is $x"}]}]}`
 		openFenceTree  = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"What is"}]},` +
 			`{"type":"paragraph","content":[{"type":"text","text":"$$ x"}]}]}`
+		openTextGroupTree = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Cost $\\text{if $x>0$"}]}]}`
 
 		ordinaryQuestionTree = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Ship $x^2$ now?"}]}]}`
 		creatingQuestionTree = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Ship x^2 now?"}]}]}`
@@ -212,8 +213,13 @@ func TestTheDisplayReaderReadsEachOriginOnBothBuilds(t *testing.T) {
 	const (
 		openDollarHead = "What is $x"
 		openFenceHead  = "What is\n\n$$\nx"
-		commented      = "Ship $n$ now?\n\n- [x] <!-- -->\n\nDone."
-		staleQuestion  = "Ship $y$ now?"
+		// A head of `Cost $\text{if $x>0$} y$ now`, one formula, cut inside its text group. Read uncut in
+		// the math grammar, its first dollar meets the next with a space before it and closes nothing,
+		// and the group's own `$x>0$` then pairs, a formula of part of the source; read as the cut it
+		// is, the group the cut left open fails that first try and every later one on the line.
+		openTextGroupHead = `Cost $\text{if $x>0$`
+		commented         = "Ship $n$ now?\n\n- [x] <!-- -->\n\nDone."
+		staleQuestion     = "Ship $y$ now?"
 	)
 	mathStamp := pmdoc.MathRendererVersion
 	flatQuestion := perBuild[string]{ordinary: ordinaryQuestionTree, creating: creatingQuestionTree}
@@ -268,10 +274,16 @@ func TestTheDisplayReaderReadsEachOriginOnBothBuilds(t *testing.T) {
 			{pmdoc.StoredText("**Pay**", nil), alike(strongTree)},
 			{pmdoc.StoredText("1. First", nil), alike(orderedListTree)},
 		}},
-		{"heads cut inside a formula (Cut): the formula they leave open as text, alike on both builds", []originRead{
+		{"a head of What is $x$? ending inside its formula, a lone dollar no grammar pairs cut or not: text, alike on both builds", []originRead{
 			{pmdoc.InputText(openDollarHead).Cut(), alike(openDollarTree)},
+		}},
+		{"heads cut inside a display formula (Cut): its fence and source as text, alike on both builds", []originRead{
 			{pmdoc.InputText(openFenceHead).Cut(), alike(openFenceTree)},
 			{pmdoc.RenderedText(openFenceHead, true).Cut(), alike(openFenceTree)},
+		}},
+		{"heads cut inside a formula's text group, whose inner dollars pair where a math grammar reads them uncut (Cut): no formula, alike on both builds", []originRead{
+			{pmdoc.InputText(openTextGroupHead).Cut(), alike(openTextGroupTree)},
+			{pmdoc.RenderedText(openTextGroupHead, true).Cut(), alike(openTextGroupTree)},
 		}},
 	}
 
