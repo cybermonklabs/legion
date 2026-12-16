@@ -51,11 +51,11 @@ func promoteMembers(t *testing.T, pool *pgxpool.Pool, admission *Admission, root
 }
 
 // putThreeTasks writes key's plan at generation 1 of three tasks, each with the steps `implementer
-// reviewer tester` of agents of its own, each given waiting, and moves a to the implementer's step 1,
-// b to the reviewer's step 2 and c to the tester's step 3, where its owner stops it, so the store
-// reads the implementer's and the reviewer's steps as running and the tester's as no running step (a
-// stopped task's step is none). A test writes it before key's seed (seedPut), which leaves a plan the
-// test wrote first as it stands and writes no runs for a plan of several tasks.
+// reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
+// reviewer's step 2, and c stopped at the tester's step 3, so the store reads the implementer's and
+// the reviewer's steps as running and the tester's as no running step (a stopped task's step is
+// none). A test writes it before key's seed (seedPut), which leaves a plan the test wrote first as
+// it stands and writes no runs for a plan of several tasks.
 func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -72,25 +72,17 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 			GivenBy: architect, GivenAt: fixedNow}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
-		for _, task := range []string{"a", "b", "c"} {
+		for i, task := range []string{"a", "b", "c"} {
 			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
-				State: record.TaskWaiting})
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}})
 			for position, role := range []string{"implementer", "reviewer", "tester"} {
 				steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: task, Position: position + 1, Role: role,
 					Type: plan.BuiltinRoles()[role].Type, Agent: claim.Agent(role + "-" + task)})
 			}
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		tasks[2].State, tasks[2].StoppedReason = record.TaskStopped, "the owner stopped it"
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", key, err)
-		}
-		for i, task := range []string{"a", "b", "c"} {
-			place := record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), place, record.TaskRunning); err != nil {
-				t.Fatalf("move task %s of %s to step %d: %v", task, key, place.Position, err)
-			}
-		}
-		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"), "the owner stopped it"); err != nil {
-			t.Fatalf("stop task c of %s: %v", key, err)
 		}
 	})
 }
@@ -266,9 +258,9 @@ func enteredRoles(t *testing.T, pool *pgxpool.Pool, key string) ([]string, []rec
 }
 
 // putCheckerBesideImplementer writes key's plan at generation 1 of two tasks, each with the steps
-// `implementer checker` of agents of its own, each given waiting, and moves a to the implementer's
-// step 1 and b to the checker's step 2, so the store reads the implementer's step at implementing and
-// the checker's at step.
+// `implementer checker` of agents of its own: a running at the implementer's step 1 and b at the
+// checker's step 2, so the store reads the implementer's step at implementing and the checker's at
+// step.
 func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -285,23 +277,17 @@ func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 			GivenBy: architect, GivenAt: fixedNow}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
-		for _, task := range []string{"a", "b"} {
+		for i, task := range []string{"a", "b"} {
 			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
-				State: record.TaskWaiting})
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}})
 			steps = append(steps,
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 1, Role: string(claim.RoleImplementer), Type: plan.TypeImplementation,
 					Agent: claim.Agent("implementer-" + task)},
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 2, Role: string(checker), Type: plan.TypeTesting,
 					Agent: claim.Agent("checker-" + task)})
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", key, err)
-		}
-		for i, task := range []string{"a", "b"} {
-			place := record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), place, record.TaskRunning); err != nil {
-				t.Fatalf("move task %s of %s to step %d: %v", task, key, place.Position, err)
-			}
 		}
 	})
 }
@@ -366,13 +352,9 @@ func TestAPromotionStartsTheJoinedReviewerOnItsOwnClaim(t *testing.T) {
 		}
 		version := record.PlanVersion{Issue: member, Generation: 1, Source: record.PlanSourceDefault, GivenAt: fixedNow}
 		tasks := []record.PlanTask{{Issue: member, Generation: 1, Task: task, BlockText: "The project's default steps.", StepsByDefault: true,
-			State: record.TaskWaiting}}
-		if err := records.PutPlan(t.Context(), tx, version, tasks, steps); err != nil {
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3}}}
+		if err := recordtest.PutPlan(t.Context(), tx, records, version, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", member, err)
-		}
-		if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, member, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 3},
-			record.TaskRunning); err != nil {
-			t.Fatalf("move the task of %s to its tester's step: %v", member, err)
 		}
 	})
 	parent := rmRoot

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -55,8 +56,8 @@ func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimSt
 		v := record.PlanVersion{Issue: twoStepsKey, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: fixedNow}
 		tasks := []record.PlanTask{
-			{Issue: twoStepsKey, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting},
-			{Issue: twoStepsKey, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskWaiting},
+			{Issue: twoStepsKey, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskRunning, Place: at},
+			{Issue: twoStepsKey, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskRunning, Place: at},
 			{Issue: twoStepsKey, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Do c.", State: record.TaskWaiting, Needs: []string{"a", "b"},
 				Merges: true},
 		}
@@ -69,13 +70,8 @@ func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimSt
 			step("b", 1, "implementer", "implementer-2"), step("b", 2, "reviewer", "reviewer-2"),
 			step("c", 1, "implementer", "implementer-3"),
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", twoStepsKey, err)
-		}
-		for _, task := range []string{"a", "b"} {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, twoStepsKey, 1, task), at, record.TaskRunning); err != nil {
-				t.Fatalf("move task %s of %s to its reviewer's step: %v", task, twoStepsKey, err)
-			}
 		}
 	})
 	seedTreeAndMember(t, pool, twoStepsRoot, twoStepsKey, phase.Reviewing, 1, false)

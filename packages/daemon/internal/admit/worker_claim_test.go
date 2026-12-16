@@ -220,8 +220,8 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 	stored := &record.StoredPlan{
 		Version: record.PlanVersion{Issue: key, Generation: 1, Version: 1},
 		Tasks: []record.PlanTask{
-			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting},
-			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskWaiting},
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskRunning, Place: stepA.Place},
+			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskRunning, Place: stepB.Place},
 		},
 		Steps: map[string][]record.PlanStep{
 			"a": {{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"}},
@@ -238,13 +238,8 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 		stored.Version.ArtifactID, stored.Version.Source = "plan", record.PlanSourceOwner
 		stored.Version.GivenBy, stored.Version.GivenAt = agentToken(t, key, "architect"), fixedNow
 		steps := append(slices.Clone(stored.Steps["a"]), stored.Steps["b"]...)
-		if err := records.PutPlan(ctx, tx, stored.Version, stored.Tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, stored.Version, stored.Tasks, steps); err != nil {
 			t.Fatal(err)
-		}
-		for task, place := range map[string]record.TaskPlace{"a": stepA.Place, "b": stepB.Place} {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), place, record.TaskRunning); err != nil {
-				t.Fatal(err)
-			}
 		}
 		startStepRun(t, tx, records, key, 1, "a", stepA.Place, implA, record.RunEntry{Entry: 2}, fixedNow)
 		startStepRun(t, tx, records, key, 1, "b", stepB.Place, implB, record.RunEntry{Entry: 1}, fixedNow)
@@ -348,10 +343,11 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 				records := record.NewStore()
 				v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 					Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: fixedNow}
-				place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 				tasks := []record.PlanTask{
-					{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting},
-					{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskWaiting},
+					{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+					{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 				}
 				steps := []record.PlanStep{
 					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
@@ -360,13 +356,8 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 				if err := records.DeletePlan(t.Context(), tx, key, 1); err != nil {
 					t.Fatal(err)
 				}
-				if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+				if err := recordtest.PutPlan(context.Background(), tx, records, v, tasks, steps); err != nil {
 					t.Fatalf("seed the two-task plan: %v", err)
-				}
-				for _, task := range []string{"a", "b"} {
-					if err := records.MoveTask(context.Background(), tx, storedTaskID(t, tx, records, key, 1, task), place, record.TaskRunning); err != nil {
-						t.Fatalf("move task %s to its implementer's step: %v", task, err)
-					}
 				}
 				if err := records.PutPhase(context.Background(), tx,
 					record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implB, StepTask: "b", StepPlace: 1, Entry: 1}); err != nil {
@@ -376,8 +367,8 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 					record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implA, StepTask: "a", StepPlace: 1, Entry: 2}); err != nil {
 					t.Fatalf("seed a's implementer row: %v", err)
 				}
-				startStepRun(t, tx, records, key, 1, "a", place, implA, record.RunEntry{Entry: 2}, fixedNow)
-				startStepRun(t, tx, records, key, 1, "b", place, implB, record.RunEntry{Entry: 1}, fixedNow)
+				startStepRun(t, tx, records, key, 1, "a", tasks[0].Place, implA, record.RunEntry{Entry: 2}, fixedNow)
+				startStepRun(t, tx, records, key, 1, "b", tasks[1].Place, implB, record.RunEntry{Entry: 1}, fixedNow)
 				if err := workflow.StartOrOwe(context.Background(), tx, records, key, record.SuperviseRequest{
 					Op: "start", Tree: key, Role: claim.RoleImplementer, Claim: implB, PlanTask: "b",
 					Generation: 1, Phase: phase.Implementing, Task: "Build b.", NeedsSlot: true,
@@ -459,9 +450,9 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 				records := record.NewStore()
 				v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 					Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: fixedNow}
-				place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 				tasks := []record.PlanTask{
-					{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting},
+					{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 				}
 				steps := []record.PlanStep{
 					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-row"},
@@ -469,17 +460,14 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 				if err := records.DeletePlan(t.Context(), tx, key, 1); err != nil {
 					t.Fatal(err)
 				}
-				if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+				if err := recordtest.PutPlan(context.Background(), tx, records, v, tasks, steps); err != nil {
 					t.Fatalf("seed the one-task plan: %v", err)
-				}
-				if err := records.MoveTask(context.Background(), tx, storedTaskID(t, tx, records, key, 1, "a"), place, record.TaskRunning); err != nil {
-					t.Fatalf("move task a to its implementer's step: %v", err)
 				}
 				if err := records.PutPhase(context.Background(), tx,
 					record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: row, StepTask: "a", StepPlace: 1, Entry: 1}); err != nil {
 					t.Fatalf("seed a's implementer row: %v", err)
 				}
-				startStepRun(t, tx, records, key, 1, "a", place, named, record.RunEntry{Entry: 1}, fixedNow)
+				startStepRun(t, tx, records, key, 1, "a", tasks[0].Place, named, record.RunEntry{Entry: 1}, fixedNow)
 				if err := workflow.StartOrOwe(context.Background(), tx, records, key, record.SuperviseRequest{
 					Op: "start", Tree: key, Role: claim.RoleImplementer, Claim: named, PlanTask: "a",
 					Generation: 1, Phase: phase.Implementing, Task: "Build a.", NeedsSlot: true,
@@ -532,36 +520,29 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 	}
 }
 
-// putTwoImplementerTasks writes key's plan at generation 1 of two tasks, a and b, each given waiting
-// and moved to its step 1, an implementer's step of an agent of its own, impl-a's and impl-b's, as
-// plan rows written through the store. It answers the two agents' claim tokens.
+// putTwoImplementerTasks writes key's plan at generation 1 of two tasks, a and b, each running at
+// its step 1, an implementer's step of an agent of its own, impl-a's and impl-b's, as plan rows
+// written through the store. It answers the two agents' claim tokens.
 func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim.Token, claim.Token) {
 	t.Helper()
 	implA, implB := agentToken(t, key, "impl-a"), agentToken(t, key, "impl-b")
 	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
 		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 			Source: record.PlanSourceOwner, GivenBy: agentToken(t, key, claim.Agent(claim.RoleArchitect)), GivenAt: fixedNow}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
 		for _, task := range []string{"a", "b"} {
 			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
-				State: record.TaskWaiting})
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 			steps = append(steps,
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("impl-" + task)},
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 2, Role: "tester", Type: "testing", Agent: claim.Agent("test-" + task)})
 		}
-		if err := records.DeletePlan(t.Context(), tx, key, 1); err != nil {
+		if err := record.NewStore().DeletePlan(t.Context(), tx, key, 1); err != nil {
 			t.Fatal(err)
 		}
-		if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(context.Background(), tx, record.NewStore(), v, tasks, steps); err != nil {
 			t.Fatalf("seed the two-task plan of %s: %v", key, err)
-		}
-		for _, task := range []string{"a", "b"} {
-			if err := records.MoveTask(context.Background(), tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-				record.TaskRunning); err != nil {
-				t.Fatalf("move task %s of %s to its implementer's step: %v", task, key, err)
-			}
 		}
 	})
 	return implA, implB
@@ -765,19 +746,13 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 		var steps []record.PlanStep
 		for _, task := range []string{"a", "b"} {
 			tasks = append(tasks, record.PlanTask{Issue: member, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
-				State: record.TaskWaiting})
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 		}
 		steps = append(steps,
 			record.PlanStep{Issue: member, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
 			record.PlanStep{Issue: member, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation"})
-		if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(context.Background(), tx, records, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", member, err)
-		}
-		for _, task := range []string{"a", "b"} {
-			if err := records.MoveTask(context.Background(), tx, storedTaskID(t, tx, records, member, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-				record.TaskRunning); err != nil {
-				t.Fatalf("move task %s of %s to its implementer's step: %v", task, member, err)
-			}
 		}
 		if err := records.PutPhase(context.Background(), tx,
 			record.PhaseRow{Issue: member, Role: claim.RoleImplementer, Claim: implA, StepTask: "a", StepPlace: 1, Entry: 1}); err != nil {

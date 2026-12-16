@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // statementCounter counts every statement a pool's connections send, and the rows every query
@@ -53,28 +54,24 @@ func slottedKey(i int) string { return fmt.Sprintf("LEGION-%d", 1000+i) }
 func slottedWorkerKey(i int) string { return fmt.Sprintf("LEGION-%d", 3000+i) }
 
 // seedSlottedWorker records key as a running root of its own tree in implementing, as
-// seedSlottedInPhase records one, whose plan holds one task, a, `implementer reviewer`, given
-// waiting and moved to its implementer's step: a candidate whose phase worker the slot repair names
-// from the open runs of its steps (readSlotHolders, admit's phaseWorkersOf). Its implementer stands
-// on no entry and it holds no claim, so the repair owes it nothing and sends it nothing.
+// seedSlottedInPhase records one, whose plan holds one task, a, `implementer reviewer`, running at
+// its implementer's step: a candidate whose phase worker the slot repair names from the open runs
+// of its steps (readSlotHolders, admit's phaseWorkersOf). Its implementer stands on no entry and
+// it holds no claim, so the repair owes it nothing and sends it nothing.
 func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 	t.Helper()
 	seedSlottedInPhase(t, pool, testProject, key, rank, phase.Implementing, nil)
 	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
 		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 			GivenBy: "owner", GivenAt: fixedNow}
-		tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", Merges: true, State: record.TaskWaiting}}
+		tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", Merges: true,
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}
 		steps := []record.PlanStep{
 			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
 		}
-		if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(context.Background(), tx, record.NewStore(), v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", key, err)
-		}
-		if err := records.MoveTask(context.Background(), tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-			record.TaskRunning); err != nil {
-			t.Fatalf("move task a of %s to its implementer's step: %v", key, err)
 		}
 	})
 }

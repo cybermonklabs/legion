@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // seedIssueAt seeds issue standing at at in tx, through records, as daemontest.SeedAt does: the one
@@ -26,9 +27,9 @@ func seedPut(ctx context.Context, tx pgx.Tx, records record.Store, issue record.
 }
 
 // replaceSeededPlan replaces, in tx, the default plan the seed of key wrote at version's
-// generation with version, tasks and steps, the steps' agents named as a registration names them
-// (record.NameAgents), and seeds key, as the record held it before the replacement, again at at
-// on that plan (seedIssueAt).
+// generation with version, tasks and steps, each task where it stands (recordtest.PutPlan) and the
+// steps' agents named as a registration names them (record.NameAgents), and seeds key, as the
+// record held it before the replacement, again at at on that plan (seedIssueAt).
 func replaceSeededPlan(ctx context.Context, tx pgx.Tx, records record.Store, key string, version record.PlanVersion,
 	tasks []record.PlanTask, steps []record.PlanStep, at phase.Phase,
 ) error {
@@ -39,7 +40,7 @@ func replaceSeededPlan(ctx context.Context, tx pgx.Tx, records record.Store, key
 	if err := records.DeletePlan(ctx, tx, key, version.Generation); err != nil {
 		return fmt.Errorf("replace the default plan of %s: %w", key, err)
 	}
-	if err := records.PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
+	if err := recordtest.PutPlan(ctx, tx, records, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
 		return fmt.Errorf("put the plan of %s: %w", key, err)
 	}
 	return seedIssueAt(ctx, tx, records, *issue, at)
