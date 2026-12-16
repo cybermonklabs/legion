@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -314,15 +315,15 @@ func cleanHeldThenCleaned(t *testing.T, db *Store, held pgx.Tx, seen func() int)
 	}
 }
 
-// TestAReEmbedAfterADeletedMarkKeepsItsPartitionDirtyWhileASnapshotSeesTheCopy holds the embed
-// worker's write of a new vector for a document marked deleted to marking the partition it deletes
-// the document's copy from dirty, under its own xid (migration 20261216053206): a document is
-// edited, then marked deleted, which marks LABL dirty and queues the repair; another login takes a
-// snapshot; the embed worker writes the edit's new vector, and meaning_vectors_sync, finding no
-// readable owner, deletes the copy LABL's label names; the repair then deletes nothing. The clean
-// must leave LABL held while that snapshot can see the copy, and clean it once the snapshot ends.
-// Without the migration the copy's xmax is newer than LABL's only dirty row, and the clean
-// accepted LABL with the dead row left.
+// TestAReEmbedAfterADeletedMarkKeepsItsPartitionDirtyWhileASnapshotSeesTheCopy holds a pass to
+// leaving LABL out of search while a snapshot can still see a copy the embed worker's write deleted
+// for a document marked deleted: a document is edited, then marked deleted, which marks LABL dirty
+// and queues the repair; another login takes a snapshot; the embed worker writes the edit's new
+// vector, and meaning_vectors_sync, finding no readable owner, deletes the copy LABL's label names;
+// the repair then deletes nothing. The write committed before the pass's read, so the read's xmax
+// is past it, and the clean must leave LABL held while that snapshot can see the copy, and clean it
+// once the snapshot ends. Before the reading snapshot's xmax was required, the clean accepted LABL
+// with the dead row left, the copy's xmax being newer than LABL's only dirty row.
 func TestAReEmbedAfterADeletedMarkKeepsItsPartitionDirtyWhileASnapshotSeesTheCopy(t *testing.T) {
 	t.Parallel()
 	const document = "60606060-6060-4606-8606-606060606060"
@@ -364,12 +365,13 @@ func TestAReEmbedAfterADeletedMarkKeepsItsPartitionDirtyWhileASnapshotSeesTheCop
 	})
 }
 
-// TestAStaleCopyDeletedByAnotherWriteKeepsItsPartitionDirty holds the windows' delete trigger to
-// marking dirty the partition it deletes a hidden owner's copy from (migration 20261216053206):
+// TestAStaleCopyDeletedByAnotherWriteKeepsItsPartitionDirty holds a pass to leaving LABL out of
+// search while a snapshot can still see a hidden owner's copy the windows' delete trigger deleted:
 // LABL-1 moves to OTHR, which marks LABL dirty and queues the repairs; another login takes a
 // snapshot; the issue's comment is then soft-deleted with its windows, and the delete trigger
 // deletes the comment's copy from LABL, the partition its windows' label names, while the soft
-// delete marks only OTHR. The clean must leave LABL held while that snapshot can see the copy.
+// delete marks only OTHR. The clean must leave LABL held while that snapshot can see the copy: the
+// delete committed before the pass's read, so the read's xmax is past it.
 func TestAStaleCopyDeletedByAnotherWriteKeepsItsPartitionDirty(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -634,4 +636,83 @@ func TestAHideCommittedBetweenTheSyncsCheckAndItsDeleteKeepsItsPartitionHeld(t *
 		t.Fatal(err)
 	}
 	heldWhileThenCleaned(t, db, inFlight, fmt.Sprintf("hide %s, in flight %s, embed write %s", hideXID, inFlightXID, w.xid))
+}
+
+// TestACopyDeleteInFlightKeepsItsOwnersRepairUnswept holds why the embeddings triggers that delete a
+// hidden owner's copy (meaning_vectors_sync, and the statement triggers of a windows delete and of
+// a cleared vector) need to write no dirty row: such a delete runs in a write to the owner's
+// embeddings rows, which holds their row locks and the deleted copy's until it commits, so the
+// repair the hiding write queued cannot sweep while it is in flight, and a pass, which skips the
+// partition until that sweep, reads the dirty rows only after the write has committed, at an xmax
+// past it. For each of the three triggers, written as the dispatch login and as another login
+// (whose write the repair's wait for older transactions of the dispatch login does not cover, so
+// the row locks alone hold the sweep): a comment is soft-deleted, then the write deletes its copy
+// and stays open. A repair pass leaves the repair unswept, and the read finds it pending. Once the
+// write commits, the repair sweeps, the read's xmax is past the write's xid, and the clean removes
+// the deleted copy.
+func TestACopyDeleteInFlightKeepsItsOwnersRepairUnswept(t *testing.T) {
+	t.Parallel()
+	for _, path := range []struct{ name, write string }{
+		{"sync", `update embeddings set embedding = ` + firstAxisVector("0.5") + `, embedded_at = now() where kind = 'comment_block' and id = $1`},
+		{"delete_stmt", `delete from embeddings where kind = 'comment_block' and id = $1`},
+		{"clear_stmt", `update embeddings set embedding = null, model = null where kind = 'comment_block' and id = $1`},
+	} {
+		for _, login := range []string{"the dispatch login", "another login"} {
+			t.Run(path.name+", "+login, func(t *testing.T) {
+				t.Parallel()
+				db := openLabelTestStore(t)
+				ctx := context.Background()
+				comment, window := commentWithAWindow(t, db, "1")
+				execFixture(t, ctx, db, "hide the comment", `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment)
+				var write pgx.Tx
+				var err error
+				if login == "another login" {
+					other := otherLogin(t, db)
+					execFixture(t, ctx, db, "let the other login write", `grant all on all tables in schema public to `+other.Config().User+`; grant all on all sequences in schema public to `+other.Config().User)
+					write, err = other.Begin(ctx)
+				} else {
+					write, err = db.Pool.Begin(ctx)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer write.Rollback(ctx)
+				writeXID := xidOf(t, write)
+				if _, err := write.Exec(ctx, path.write, window); err != nil {
+					t.Fatalf("the write: %v", err)
+				}
+				var left int
+				if err := write.QueryRow(ctx, `select count(*) from meaning_vectors_p_labl where owner_id = $1`, comment).Scan(&left); err != nil || left != 0 {
+					t.Fatalf("in the write's own view LABL still holds %d copies of the comment (%v), so the write deleted none", left, err)
+				}
+				if _, err := RepairMeaningVectorOwners(ctx, db.Pool, MeaningVectorOwnerRepairBatch); err != nil {
+					t.Fatal(err)
+				}
+				if during := labelIndex(t, db); !during.RepairsPending {
+					t.Fatalf("while the write (xid %s) is in flight the read finds no repair pending (dirty rows %v): a pass could clean LABL before the write commits", writeXID, during.Dirty)
+				}
+				if err := write.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				repairAll(t, db)
+				for deadline := time.Now().Add(10 * time.Second); deadRows(t, db) == 0; time.Sleep(100 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("the statistics never counted the deleted copy as a dead row")
+					}
+				}
+				after := labelIndex(t, db)
+				written, err := strconv.ParseUint(writeXID, 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if after.SnapshotXmax <= written {
+					t.Errorf("after the write committed the read's xmax is %d, not past the write's xid %d", after.SnapshotXmax, written)
+				}
+				clean, err := db.CleanMeaningVectorPartition(ctx, after, MeaningVectorCleanWait)
+				if err != nil || clean.Outcome != MeaningVectorCleaned || deadRows(t, db) != 0 {
+					t.Fatalf("control: after the write committed and the repair swept, the clean answered %+v, %v with %d dead rows", clean, err, deadRows(t, db))
+				}
+			})
+		}
+	}
 }

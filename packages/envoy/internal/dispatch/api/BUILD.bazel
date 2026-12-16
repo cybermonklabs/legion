@@ -1461,6 +1461,7 @@ go_test(
         "meaning_vectors_fill_test.go",
         "meaning_vectors_indexes_test.go",
         "meaning_vectors_owner_repair_test.go",
+        "meaning_vectors_residency_test.go",
         "merge_bot_groups_test.go",
         "merge_bot_rank_test.go",
         "merge_bot_shadow_checks_test.go",
