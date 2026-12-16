@@ -990,6 +990,13 @@ theorem endingOf_task (s : State) (t : Task) (p : Phase) (row : Row) (entry : Ru
   dsimp only [Id.run, pure, bind]
   split <;> rfl
 
+theorem moveEnding_snd (s : State) (t : Task) (p : Phase) (row : Row) (entry : Run) :
+    (moveEnding s t p row entry).2 = (endingOf s t p row entry).2 := rfl
+
+theorem moveEnding_task (s : State) (t : Task) (p : Phase) (row : Row) (entry : Run) :
+    (moveEnding s t p row entry).2.task = t.id :=
+  endingOf_task s t p row entry
+
 theorem settled_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     Settled st (settleAttestations st) := by
   unfold settleAttestations
@@ -1027,7 +1034,7 @@ theorem settled_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     all_goals first
       | with_reducible exact hx.skip
       | with_reducible exact rejoin_step hx
-      | with_reducible exact move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _)
+      | with_reducible exact move_step hx hS hxl hxN hr hw _ _ _ (moveEnding_task _ _ _ _ _)
 
 theorem settle_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : settleAttestations st = st := by
   unfold settleAttestations
