@@ -1030,7 +1030,8 @@ var s4SignOffCases = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffC
 	"Workflow.SignOffCases.open_child_refuses", "Workflow.SignOffCases.repeat_changes_nothing",
 	"Workflow.SignOffCases.unsigned_stays", "Workflow.SignOffCases.lingering_stays",
 	"Workflow.SignOffCases.last_step_done", "Workflow.SignOffCases.held_stays",
-	"Workflow.SignOffCases.no_step_before_stays", "Workflow.SignOffCases.attesting_left")
+	"Workflow.SignOffCases.no_step_before_stays", "Workflow.SignOffCases.attesting_left",
+	"Workflow.SignOffCases.attesting_moves_silently")
 
 func TestLean_SignOffCases_moves_on(t *testing.T) { s4SignOffCases.Check(t, "Workflow.SignOffCases.moves_on") }
 
@@ -1070,6 +1071,10 @@ func TestLean_SignOffCases_no_step_before_stays(t *testing.T) {
 
 func TestLean_SignOffCases_attesting_left(t *testing.T) {
 	s4SignOffCases.Check(t, "Workflow.SignOffCases.attesting_left")
+}
+
+func TestLean_SignOffCases_attesting_moves_silently(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.attesting_moves_silently")
 }
 
 var s4C5SignOffs = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5", "Workflow.Ok.settleSignOffs")
@@ -1125,4 +1130,22 @@ func TestLean_Faults_SignOffMutants_refutes_acceptanceReport(t *testing.T) {
 
 func TestLean_Faults_SignOffMutants_refutes_tellsEnd(t *testing.T) {
 	s4FaultsSignOffMutants.Check(t, "Workflow.Faults.SignOffMutants.refutes_tellsEnd")
+}
+
+// INFRA-6532 S4, LEGION 2026-12-16: the attestation settle tells no phase-finished notice of a sign-off.
+
+var s4FaultsAttestSignOffTold = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestSignOffTold",
+	"Workflow.Faults.AttestSignOffTold.differs", "Workflow.Faults.AttestSignOffTold.refutes",
+	"Workflow.Faults.AttestSignOffTold.copy_meets")
+
+func TestLean_Faults_AttestSignOffTold_differs(t *testing.T) {
+	s4FaultsAttestSignOffTold.Check(t, "Workflow.Faults.AttestSignOffTold.differs")
+}
+
+func TestLean_Faults_AttestSignOffTold_refutes(t *testing.T) {
+	s4FaultsAttestSignOffTold.Check(t, "Workflow.Faults.AttestSignOffTold.refutes")
+}
+
+func TestLean_Faults_AttestSignOffTold_copy_meets(t *testing.T) {
+	s4FaultsAttestSignOffTold.Check(t, "Workflow.Faults.AttestSignOffTold.copy_meets")
 }

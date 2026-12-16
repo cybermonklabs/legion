@@ -19,6 +19,8 @@ not attest, unless the case says otherwise.
 - `held_stays`, `no_step_before_stays`: a task held at its acceptance, and an acceptance with no step before it, are
   left.
 - `attesting_left`: on an attesting plan this pass moves nothing; a task there with no wait stays (today's engine path).
+- `attesting_moves_silently`: on an attesting plan, the attestation settle moves the task signed off at its acceptance
+  and tells no phase-finished notice of the sign-off (LEGION, 2026-12-16).
 -/
 
 namespace Workflow
@@ -104,6 +106,22 @@ theorem attesting_left :
     ((step attestingState (NewSettle 300)).1.tasks.getD 0 default).«at» = 3 := by
   decide +kernel
 
+/-- An attesting plan: `a` waits for attestation at its acceptance, signed off, on a line with no merge (implementer,
+reviewer, the acceptance, retro), so no merge gate holds its move. -/
+def attestingSigned : State := { signedState with
+  attests := true,
+  tasks := [{ (default : Task) with
+              id := "a", «at» := 3, state := TaskRunning, wait := WaitAttestation, line := defaultLine.take 4 }] }
+
+/-- On an attesting plan, the attestation settle moves the task signed off at its acceptance to its retro, its
+acceptance's run ended passed, and tells no phase-finished notice of the sign-off (`noticeFor`, engine.go:4802-4803;
+LEGION, 2026-12-16). -/
+theorem attesting_moves_silently :
+    let out := step attestingSigned (NewSettle 300)
+    (out.1.tasks.getD 0 default).«at» = 4 ∧ out.2.all (·.kind != EffectNotice) = true ∧
+    out.2.any (fun f => f.kind == EffectEndStep && f.step.place == 3 && f.step.result == ResultPassed) = true := by
+  decide +kernel
+
 /-- info: 'Workflow.SignOffCases.moves_on' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moves_on
 /-- info: 'Workflow.SignOffCases.beneath_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -126,6 +144,8 @@ theorem attesting_left :
 #guard_msgs in #print axioms no_step_before_stays
 /-- info: 'Workflow.SignOffCases.attesting_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms attesting_left
+/-- info: 'Workflow.SignOffCases.attesting_moves_silently' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms attesting_moves_silently
 
 end SignOffCases
 

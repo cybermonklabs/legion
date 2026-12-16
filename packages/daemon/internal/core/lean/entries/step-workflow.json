@@ -4499,6 +4499,11 @@
       "test": "TestLean_SignOffCases_attesting_left"
     },
     {
+      "name": "Workflow.SignOffCases.attesting_moves_silently",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_attesting_moves_silently"
+    },
+    {
       "name": "Workflow.Ok.settleSignOffs",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_Ok_settleSignOffs"
@@ -4552,6 +4557,21 @@
       "name": "Workflow.Faults.SignOffMutants.refutes_tellsEnd",
       "module": "Cores.Workflow.Faults.SignOffMutants",
       "test": "TestLean_Faults_SignOffMutants_refutes_tellsEnd"
+    },
+    {
+      "name": "Workflow.Faults.AttestSignOffTold.differs",
+      "module": "Cores.Workflow.Faults.AttestSignOffTold",
+      "test": "TestLean_Faults_AttestSignOffTold_differs"
+    },
+    {
+      "name": "Workflow.Faults.AttestSignOffTold.refutes",
+      "module": "Cores.Workflow.Faults.AttestSignOffTold",
+      "test": "TestLean_Faults_AttestSignOffTold_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestSignOffTold.copy_meets",
+      "module": "Cores.Workflow.Faults.AttestSignOffTold",
+      "test": "TestLean_Faults_AttestSignOffTold_copy_meets"
     }
   ],
   "faults": [
@@ -5821,6 +5841,16 @@
       "test": "TestLean_Faults_SignOffMutants_refutes_tellsEnd",
       "valid": "Workflow.Faults.SignOffIgnored.copy_meets",
       "valid_test": "TestLean_Faults_SignOffIgnored_copy_meets"
+    },
+    {
+      "id": "attest-sign-off-told",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestSignOffTold",
+      "refutes": "Workflow.settle_moves",
+      "witness": "Workflow.Faults.AttestSignOffTold.refutes",
+      "test": "TestLean_Faults_AttestSignOffTold_refutes",
+      "valid": "Workflow.Faults.AttestSignOffTold.copy_meets",
+      "valid_test": "TestLean_Faults_AttestSignOffTold_copy_meets"
     }
   ]
 }

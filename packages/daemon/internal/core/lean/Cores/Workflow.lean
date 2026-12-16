@@ -77,6 +77,7 @@ import Cores.Workflow.Faults.ReviewReturnSol
 import Cores.Workflow.Faults.ReviewReturnRefused
 import Cores.Workflow.Rows.OpenSpec
 import Cores.Workflow.SettleDetermined
+import Cores.Workflow.Faults.AttestSignOffTold
 import Cores.Workflow.Faults.GateReadAfterOthers
 import Cores.Workflow.Rows.EnterExact
 import Cores.Workflow.Faults.ReviewReturnWholeSol
