@@ -382,10 +382,9 @@ function pictureNote(note: string): { readonly sizes: string } | "path" | undefi
   if (isSizes(inner)) return { sizes: note }
   if (!inner.startsWith(PATH_OPEN) || inner.length === PATH_OPEN.length) return undefined
   const join = inner.lastIndexOf(SIZES_JOIN)
-  if (join > PATH_OPEN.length && isSizes(inner.slice(join + 2))) {
-    return { sizes: `${NOTE_OPEN}${inner.slice(join + 2)}]` }
-  }
-  return "path"
+  if (join <= PATH_OPEN.length) return "path"
+  const sizes = inner.slice(join + SIZES_JOIN.length - SIZES_OPEN.length)
+  return isSizes(sizes) ? { sizes: `${NOTE_OPEN}${sizes}]` } : "path"
 }
 
 /**

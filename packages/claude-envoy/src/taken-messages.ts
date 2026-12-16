@@ -22,12 +22,6 @@ export function takenMessagesDirectory(stateDirectory: string, sessionId: string
   return join(stateDirectory, "turns", `${encodeURIComponent(sessionId)}${TAKEN_SUFFIX}`)
 }
 
-/** The directory of the Codex thread's queued take attributions (`QUEUED_SUFFIX`), beside its take
- *  directory. */
-export function queuedTakesDirectory(stateDirectory: string, thread: string): string {
-  return join(stateDirectory, "turns", `${encodeURIComponent(thread)}${QUEUED_SUFFIX}`)
-}
-
 /** The name of `messageId`'s take marker in its session's take directory. The suffix keeps "."
  *  and ".." ids inside the directory too. */
 export function takenMarkerName(messageId: string): string {
