@@ -179,9 +179,14 @@ type recoveredFact struct {
 // base, which only a move of the head or of the base changes. Each of those moves owes a read the
 // record keeps the debt of - a head move clears the answer, a push onto the base marks BaseMoved
 // (mergeAnswerOwed) - so a changed answer on a record owed none is a push onto the base the daemon
-// never got. A review comes from readReviews. GitHub's merge state is not among them: GitHub
-// recomputes it as checks conclude and reviews are asked for, which owe a read only in an open
-// review round (workflow's mergeStateOwed), so it differs at a start with no delivery lost.
+// never got. So is `mergeable` null (UNKNOWN) for the head and base pr holds a computed answer
+// for: GitHub recomputes whether a head merges after a push onto its base and starts that only
+// once a client asks, so the start's read is often the first request after such a push, and is
+// answered null
+// (https://docs.github.com/en/rest/guides/using-the-rest-api-to-interact-with-your-git-database#checking-mergeability-of-pull-requests).
+// A review comes from readReviews. GitHub's merge state is not among them: GitHub recomputes it as
+// checks conclude and reviews are asked for, which owe a read only in an open review round
+// (workflow's mergeStateOwed), so it differs at a start with no delivery lost.
 func recoveredFacts(pr record.PullRequest, pull githubPullRequest) []recoveredFact {
 	var facts []recoveredFact
 	state := pull.State
@@ -191,13 +196,17 @@ func recoveredFacts(pr record.PullRequest, pull githubPullRequest) []recoveredFa
 	if state != string(pr.State) {
 		facts = append(facts, recoveredFact{field: "state", recorded: string(pr.State), read: state})
 	}
-	if head := storetext.Text(pull.Head.SHA); head != "" && head != pr.HeadSHA {
+	head := storetext.Text(pull.Head.SHA)
+	headMoved := head != "" && head != pr.HeadSHA
+	if headMoved {
 		facts = append(facts, recoveredFact{field: "head", recorded: pr.HeadSHA, read: head})
 	}
-	if pr.Base != "" && pull.Base.Ref != "" && pull.Base.Ref != pr.Base {
+	baseMoved := pr.Base != "" && pull.Base.Ref != "" && pull.Base.Ref != pr.Base
+	if baseMoved {
 		facts = append(facts, recoveredFact{field: "base", recorded: pr.Base, read: pull.Base.Ref})
 	}
-	if read := pull.mergeability(); state == string(record.PullRequestOpen) && mergeabilityComputed(pr.Mergeability) && mergeabilityComputed(read) && read != pr.Mergeability {
+	if read := pull.mergeability(); state == string(record.PullRequestOpen) && mergeabilityComputed(pr.Mergeability) && read != pr.Mergeability &&
+		(mergeabilityComputed(read) || !headMoved && !baseMoved) {
 		facts = append(facts, recoveredFact{field: "mergeable", recorded: string(pr.Mergeability), read: string(read)})
 	}
 	return facts

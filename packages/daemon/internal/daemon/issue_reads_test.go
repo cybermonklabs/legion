@@ -339,7 +339,9 @@ func (a startAnswer) json(number int, issue string, updated time.Time) string {
 // The daemon's start reads every open pull request the record holds again, and a fact GitHub
 // answers that the record does not hold is one some event never brought: a lost synchronize, close
 // or merge, a review whose webhook never came, a base GitHub retargeted the pull request onto (its
-// `edited` is decoded to no fact), or a push onto the base that changed whether the head merges.
+// `edited` is decoded to no fact), or a push onto the base that changed whether the head merges or
+// that GitHub is still recomputing it after: `mergeable` null for the head and base the record holds
+// a computed answer for, which is what GitHub answers the first request after such a push.
 // For each record that owes the start no read, the start read logs one recovered_by_boot_read line
 // naming each such fact with what the record held and what GitHub answered, beside the clocks a
 // reader matches to Dispatch's delivery log, and logs nothing for a record GitHub answers as it
@@ -381,6 +383,10 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 			want: map[string][2]string{"base": {"main", "release/1.0"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
 		{name: "a lost push onto the base", pr86: at(func(a *startAnswer) { a.mergeable, a.mergeState = "false", "dirty" }),
 			want: map[string][2]string{"mergeable": {"MERGEABLE", "CONFLICTING"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
+		{name: "a lost push onto the base that GitHub still computes", pr86: at(func(a *startAnswer) { a.mergeable, a.mergeState = "null", "unknown" }),
+			want: map[string][2]string{"mergeable": {"MERGEABLE", "UNKNOWN"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
+		{name: "a lost synchronize that GitHub still computes", pr86: at(func(a *startAnswer) { a.head, a.mergeable, a.mergeState = "pushed", "null", "unknown" }),
+			want: map[string][2]string{"head": {"code", "pushed"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
 		{name: "a lost review", review: true, pr86: at(func(a *startAnswer) { a.head = captureHead }),
 			want: map[string][2]string{"review": {"", "5463503611"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
 		{name: "nothing GitHub answers differs", pr86: currentAnswer,
