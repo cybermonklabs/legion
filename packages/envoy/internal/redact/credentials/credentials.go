@@ -114,11 +114,15 @@ var detector = sync.OnceValue(func() *detect.Detector {
 // stays readable; the assigned-secret rule of credentials.toml reads a short or low-entropy value
 // of a name that holds a secret.
 //
-// Two rules get one allowlist back each. generic-api-key gets hostAfterHostKey: its whole match is a
-// key that names a host (auth host:, api_base=) and a lowercase DNS name, which a result line names
-// and no credential is. A host after a key that names no host (auth: <host>, token=<host>) is still
-// hidden, which costs a line a host name and nothing more. assigned-secret gets dispatchKeyValue: a
-// value shaped like a Dispatch key (issue_key=INFRA-4192) is no secret.
+// Two rules get allowlists back. generic-api-key gets hostAfterHostKey: its whole match is a key
+// that names a host (auth host:, api_base=) and a lowercase DNS name, which a result line names and
+// no credential is. A host after a key that names no host (auth: <host>, token=<host>) is still
+// hidden, which costs a line a host name and nothing more. assigned-secret gets two, each
+// read against its whole match: issueKeyAssignment, a name that names an issue's or a project's key
+// and a value shaped like a Dispatch key (issue_key=INFRA-4192, project_key: INFRA); and
+// repositoryAfterKeyName, a name that ends in key and a value shaped like a GitHub owner and
+// repository (deploy_key: theorem-labs/agent-infra). Neither is a secret. Under any other name of
+// that rule (password=WINTER-2025, DB_PASS=ab12/cd34) such a value is hidden.
 func newDetector(extra string) (*detect.Detector, error) {
 	vp := viper.New()
 	vp.SetConfigType("toml")
@@ -142,7 +146,8 @@ func newDetector(extra string) (*detect.Detector, error) {
 	}
 	allow := []struct{ rule, description, target, regex string }{
 		{"generic-api-key", "a lowercase DNS name after a key that names a host", "match", hostAfterHostKey},
-		{"assigned-secret", "a value shaped like a Dispatch key", "", dispatchKeyValue},
+		{"assigned-secret", "a Dispatch key after a name that names one", "match", issueKeyAssignment},
+		{"assigned-secret", "a GitHub owner and repository after a name that ends in key", "match", repositoryAfterKeyName},
 	}
 	for _, a := range allow {
 		rule, ok := cfg.Rules[a.rule]
@@ -153,7 +158,7 @@ func newDetector(extra string) (*detect.Detector, error) {
 		if err := allowlist.Validate(); err != nil {
 			return nil, err
 		}
-		rule.Allowlists = []*config.Allowlist{allowlist}
+		rule.Allowlists = append(rule.Allowlists, allowlist)
 		cfg.Rules[a.rule] = rule
 	}
 	d := detect.NewDetector(cfg)
@@ -161,8 +166,18 @@ func newDetector(extra string) (*detect.Detector, error) {
 	return d, nil
 }
 
-// dispatchKeyValue is a value shaped like a Dispatch key: a project's key, a hyphen and a number.
-const dispatchKeyValue = `^[A-Z][A-Z0-9]*-[0-9]+$`
+// issueKeyAssignment is a match of assigned-secret that is, from its start, at most the one
+// character the rule reads before a name, the name of an issue's, a parent's, an epic's or a
+// project's key, written with up to two leading hyphens as a flag (--project-key=), its assignment,
+// and a project's key or an issue's key, quoted or not, with nothing after it.
+const issueKeyAssignment = `^[^0-9A-Za-z_.-]?-{0,2}["']?(?i:issue|parent|epic|project)[_.-]?(?i:key)["']?[ \t]*[:=][ \t]*["']?[A-Z][A-Z0-9]*(?:-[0-9]+)?["']?$`
+
+// repositoryAfterKeyName is a match of assigned-secret that is, from its start, at most the one
+// character the rule reads before a name, a name that ends in key after a word and a _, - or .
+// (deploy_key), its assignment, and a GitHub owner and repository, quoted or not, with nothing
+// after it. A password or a secret is never read as one: only a key's name makes a slug a
+// repository's.
+const repositoryAfterKeyName = `^[^0-9A-Za-z_.-]?["']?[\w.-]*[0-9A-Za-z][_.-](?i:key)["']?[ \t]*[:=][ \t]*["']?[A-Za-z0-9-]+/[A-Za-z0-9._-]+["']?$`
 
 // misanchoredLiteral is the regex of gitleaks' global allowlist that anchors only its first and
 // last words, and anchoredLiteral the regex that takes its place.
