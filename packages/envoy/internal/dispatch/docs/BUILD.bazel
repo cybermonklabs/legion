@@ -718,11 +718,7 @@ go_test_part(
         ]),
         "-test.v",
     ],
-    # deadline: a hang guard. It passed in 187-304 s (Jobs infra-legion-envoygo-proof-zkvkw and
-    # -fgccx); in the 302-target run on 16 CPUs (Job infra-legion-envoygo-proof-k76h6) four of its
-    # tests (the render-reuse storms and the upload memory bounds) had not ended at 480 s, so the
-    # guard is three times its slowest pass.
-    deadline = 900,
+    deadline = 480,
     # Its own tags: a plain build, which takes neither docs_test's race-build memory nor a sandbox
     # exit, and starts the Postgres server docs_test's services name. cpu:4: its parallel tests
     # (the upload rebuild alone takes 127 s of a run) keep four CPUs busy. Scheduled as one CPU, it
