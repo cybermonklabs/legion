@@ -355,7 +355,7 @@ type testServerOptions struct {
 	// busySlotWait, which it holds every slot through.
 	slotWait time.Duration
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
-	// statement and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound.
+	// statement and keyword fallback (server.cutStatementBound); zero keeps searchCutBound.
 	// Only a test sets it.
 	cutStatementBound time.Duration
 	// claimWalkStatement is the statement the claim's Legion-managed walk runs

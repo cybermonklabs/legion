@@ -629,7 +629,7 @@ export function isMapTooLarge(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 422 && error.code === "MAP_TOO_LARGE";
 }
 
-// A search whose keyword or meaning statement ran past the server's 15 s bound (`503
+// A search whose keyword or meaning statement ran past the server's 4.5 s bound (`503
 // SEARCH_TIMEOUT`): a search that reaches the bound costs the database the whole of it, so sending
 // it again on its own only multiplies that cost and finds nothing more. It gets no automatic retry
 // (`isRetryableQueryError`), and no focus, reconnect or refresh of the live feed sends it again

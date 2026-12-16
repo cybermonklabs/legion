@@ -37,38 +37,35 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	ctx := context.Background()
 	parameters := searchParameters{text: "cached meaning", project: "CACHE", limit: 5, viewer: everyProjectViewer}
 	arguments := presentMeaningArguments(t, ctx, database, parameters, queryVector(), (&fakeEmbedder{}).Identity())
-	tx, err := directServer(deps).beginMeaningScan(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	const prepared = "meaning_value_aware_cache"
-	if _, err := tx.Conn().Prepare(ctx, prepared, searchKinds(0).statements().meaningScoped); err != nil {
-		t.Fatal(err)
-	}
-	vector := embed.Literal(queryVector())
-	literals := make([]string, len(arguments))
-	for index, argument := range arguments {
-		literals[index] = searchSplitLiteral(t, argument, vector)
-	}
-	explain := "explain (analyze, format json) execute " + prepared + "(" +
-		strings.Join(searchSplitValues(literals, vector), ", ") + ")"
-	for execution := 1; execution <= 6; execution++ {
-		var raw []byte
-		if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
-			t.Fatalf("execution %d: %v", execution, err)
+	if err := directServer(deps).beginMeaningScan(ctx, func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
+		const prepared = "meaning_value_aware_cache"
+		if _, err := tx.Conn().Prepare(ctx, prepared, searchKinds(0).statements().meaningScoped); err != nil {
+			return err
 		}
-		explaintest.OnePlan(t, raw)
-	}
-	var generic, custom int64
-	if err := tx.QueryRow(ctx,
-		"select generic_plans, custom_plans from pg_prepared_statements where name = $1", prepared).Scan(&generic, &custom); err != nil {
-		t.Fatal(err)
-	}
-	if generic != 0 || custom != 6 {
-		t.Errorf("after execution 6: generic=%d custom=%d, want 0 generic and 6 value-aware plans", generic, custom)
-	}
-	if err := tx.Rollback(ctx); err != nil {
+		vector := embed.Literal(queryVector())
+		literals := make([]string, len(arguments))
+		for index, argument := range arguments {
+			literals[index] = searchSplitLiteral(t, argument, vector)
+		}
+		explain := "explain (analyze, format json) execute " + prepared + "(" +
+			strings.Join(searchSplitValues(literals, vector), ", ") + ")"
+		for execution := 1; execution <= 6; execution++ {
+			var raw []byte
+			if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
+				return fmt.Errorf("execution %d: %w", execution, err)
+			}
+			explaintest.OnePlan(t, raw)
+		}
+		var generic, custom int64
+		if err := tx.QueryRow(ctx,
+			"select generic_plans, custom_plans from pg_prepared_statements where name = $1", prepared).Scan(&generic, &custom); err != nil {
+			return err
+		}
+		if generic != 0 || custom != 6 {
+			t.Errorf("after execution 6: generic=%d custom=%d, want 0 generic and 6 value-aware plans", generic, custom)
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	var restored string
@@ -78,12 +75,9 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	if restored != "force_generic_plan" {
 		t.Fatalf("pooled plan policy = %q, want its original force_generic_plan", restored)
 	}
-	keyword, err := directServer(deps).beginKeywordRead(ctx, searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, 15*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = keyword.Rollback(ctx) }()
-	if err := keyword.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
+	if err := directServer(deps).beginKeywordRead(ctx, searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, SearchStatementBound, func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
+		return tx.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if restored != "force_generic_plan" {
@@ -133,7 +127,12 @@ select origin.text, $3::timestamptz from q cross join r cross join txt cross joi
 }
 
 // A large project among small ones must retain the message HNSW walk without the
-// artificial planner switches the one-row index-shape test below needs.
+// artificial planner switches the one-row index-shape test below needs. The plan is read in the
+// transaction the server opens for the statement (beginMeaningRead), as a search of the present
+// runs it, under the walk's settings (searchMeaningWalkScan). The control reads the same statement
+// under searchMeaningScan alone, a related-item check's settings (beginMeaningScan), where
+// pgvector prices a walk of 200 windows through the kind's graph (ef_search 400) above one through
+// every kind's: so the walk's settings are what keep the present's message walk on its kind's index.
 //
 // The twenty thousand windows of another kind make embeddings_cosine, the graph of every kind's
 // vectors, large enough that the planner walks the message kind's own graph: with them it prices
@@ -146,7 +145,7 @@ select origin.text, $3::timestamptz from q cross join r cross join txt cross joi
 // to comments and search_items, which no read of this statement touches.
 func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	t.Parallel()
-	_, database, _ := newTestServer(t, testServerOptions{})
+	_, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	const commentWindows = 20000
 	// Identical vectors let HNSW pack many row IDs into one graph node; the
@@ -236,44 +235,55 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	parameters := searchParameters{text: "unmatchedlexeme", project: "CACHE", limit: 5,
 		kinds: searchNoKind &^ (1 << searchMessageKind), viewer: everyProjectViewer}
 	statement := parameters.kinds.statements().meaningScoped
-	settings := []string{
-		"set local hnsw.ef_search = 400",
-		"set local hnsw.iterative_scan = relaxed_order",
-		"set local plan_cache_mode = force_custom_plan",
-	}
 	arguments := presentMeaningArguments(t, ctx, database, parameters, queryVector(), identity)
-	opaque := strings.Replace(statement, searchQOpener(12, true), searchQOpener(12, false), 1)
-	if opaque == statement {
-		t.Fatal("the fixture did not replace the live query-parameter CTE")
-	}
-	control := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, opaque, settings, arguments...)
-	for _, node := range explaintest.Nodes(t, control) {
-		if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 {
-			t.Fatal("the fixture's materialized-parameter control already walks the kind index")
+	explain := func(present bool, sql string) json.RawMessage {
+		var raw []byte
+		read := func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
+			if present {
+				// readBM25 resets the bm25 read's plan settings before the statement runs.
+				if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
+					return fmt.Errorf("reset the bm25 read's plan settings: %w", err)
+				}
+			}
+			return tx.QueryRow(ctx, "explain (analyze, format json) "+sql, arguments...).Scan(&raw)
 		}
+		served := directServer(deps)
+		var err error
+		if present {
+			err = served.beginMeaningRead(ctx, parameters, served.statementBound(), read)
+		} else {
+			err = served.beginMeaningScan(ctx, read)
+		}
+		if err != nil {
+			t.Fatalf("explain the scoped meaning statement: %v", err)
+		}
+		return explaintest.OnePlan(t, raw)
+	}
+	kindWalk := func(plan json.RawMessage) (explaintest.Node, bool) {
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 && node.Rows > 0 {
+				return node, true
+			}
+		}
+		return explaintest.Node{}, false
+	}
+	if node, walked := kindWalk(explain(false, statement)); walked {
+		t.Fatalf("the fixture's control, the statement without the walk's settings, already walks the kind index: %s", node.String())
 	}
 	// Compare the same statement with its access tests made true. This is the
 	// pre-access-filter baseline, not a verbatim statement from main.
 	withoutAccess := strings.ReplaceAll(statement, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
-	baseline := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, withoutAccess, settings, arguments...)
-	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, settings, arguments...)
 	for _, candidate := range []struct {
 		name string
 		plan json.RawMessage
-	}{{"without access tests", baseline}, {"with access tests", plan}} {
-		nodes := explaintest.Nodes(t, candidate.plan)
-		found := false
-		for _, node := range nodes {
-			if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 && node.Rows > 0 {
-				t.Logf("%s: %s loops=%.0f rows=%.0f shared_hits=%.0f shared_reads=%.0f filter=%s",
-					candidate.name, node.Index, node.Loops, node.Rows, node.SharedHitBlocks, node.SharedReadBlocks, node.Filter)
-				found = true
-				break
-			}
-		}
-		if !found {
+	}{{"without access tests", explain(true, withoutAccess)}, {"with access tests", explain(true, statement)}} {
+		node, walked := kindWalk(candidate.plan)
+		if !walked {
 			t.Errorf("%s: the large project's message arm never walked embeddings_cosine_message_block:\n%s", candidate.name, candidate.plan)
+			continue
 		}
+		t.Logf("%s: %s loops=%.0f rows=%.0f shared_hits=%.0f shared_reads=%.0f filter=%s",
+			candidate.name, node.Index, node.Loops, node.Rows, node.SharedHitBlocks, node.SharedReadBlocks, node.Filter)
 	}
 }
 
@@ -676,7 +686,7 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 		return node.Relation == "issues" && strings.Contains(strings.Join(node.conditions(), " "), "project_key")
 	}); cut == nil {
 		t.Errorf("while the fill runs the joined message arm cuts its %d candidates by no issue's project inside its limit, so another project's crowd takes them:\n%s",
-			searchWindowCandidates, planString(t, planJSON))
+			searchMeaningWalkWindows, planString(t, planJSON))
 	}
 	if window := limit.find(readsTheWindowsProject); window != nil {
 		t.Errorf("while the fill runs the joined message arm tests the window row's project at %s, which loses every row the fill has not labelled:\n%s",

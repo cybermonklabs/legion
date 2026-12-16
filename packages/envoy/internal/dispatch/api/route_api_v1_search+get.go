@@ -17,7 +17,7 @@ var _ = declareRoute(routeDecl{
 		" All kinds share a ranking score. At the present time, hits include snippets with <mark> highlights " +
 		"and href links into the dashboard. A page contains results, total, reachable, limit, offset, " +
 		fmt.Sprintf("took_ms, and search_id. limit is %d to %d and defaults to %d. offset is non-negative and defaults to "+
-			"0. At the present time total counts matches up to %d, plus reachable hits the count leaves out; total_capped says when the count stopped at its cap. At a past time total counts every match. reachable counts the results available to pages from up to the best %d ",
+			"0. At the present time total counts matches up to %d, plus reachable hits the count leaves out; total_capped says total is a lower bound: the count stopped at its cap, or a search its keyword statement answered counted what its read found. At a past time total counts every match. reachable counts the results available to pages from up to the best %d ",
 			searchMinLimit, searchMaxLimit, searchDefaultLimit, contracts.SearchTotalCap, contracts.SearchKindDepth) +
 		"candidates per kind on each search leg. search_id identifies the search record. The command bar uses " +
 		"it to report an opened hit. Builds without search records omit search_id. An ask hit includes ask " +
@@ -59,19 +59,20 @@ var _ = declareRoute(routeDecl{
 })
 
 // searchTimingDescription states the deployment's bounds: a server the deployment builds sets no
-// cutStatementBound, searchBound or searchCutKeywordBudget, so the zero server's split at a cut,
-// of SearchStatementBound, is the one it searches under.
+// cutStatementBound, searchBound or searchCutKeywordBudget, so the zero server's bounds at a cut
+// are the ones it searches under.
 func searchTimingDescription() string {
 	meaning, keyword := (&server{}).searchBoundsAtACut()
 	return fmt.Sprintf(
-		"A regular search statement has a %d-second limit. The keyword half of a search, its candidate "+
-			"read and a keywords-only search's page statement, has %s of it. At a cut the meaning statement has %s. "+
+		"A search's statements have a limit of %s, and the database transaction they run in ends at most %s "+
+			"after it. The keyword half of a search, its candidate read and a keywords-only search's "+
+			"page statement, has %s of it. At a cut the meaning statement has %s. "+
 			"A search at a cut of only comments, documents or both runs no meaning statement, and its keyword statement has the keyword half's %s. "+
 			"Search scans check every %s whether the client disconnected. When a "+
 			"meaning statement times out, the server logs it and tries one keyword query while the request still "+
-			"waits. The fallback has up to %s, or %s at a cut. ",
-		wholeDurationUnits(SearchStatementBound, time.Second), secondsDescription(searchKeywordBound),
-		secondsDescription(meaning), secondsDescription(searchKeywordBound),
+			"waits, in a transaction of its own. The fallback has up to %s, or %s at a cut. ",
+		secondsDescription(SearchStatementBound), secondsDescription(searchTransactionMargin),
+		secondsDescription(searchKeywordBound), secondsDescription(meaning), secondsDescription(searchKeywordBound),
 		intervalInWords(wholeDurationUnits(searchClientConnectionCheckInterval, time.Second), "second"),
 		secondsDescription(searchTimeoutFallbackBudget), secondsDescription(keyword),
 	)

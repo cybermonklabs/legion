@@ -19,11 +19,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_SEARCH_HEDGE_AFTER": func(t *testing.T) {
-		// A positive Go duration below the bound on a search statement, whitespace at either
+		// A positive Go duration below the bound on a search's statements, whitespace at either
 		// end ignored, handed to the router, which passes it to the API's dependencies
 		// (routes.BuildAppContext). Unset or empty, it is 0, no hedge. Any other value refuses
 		// the boot, naming the variable and the value.
-		for value, want := range map[string]time.Duration{"": 0, " ": 0, "9s": 9 * time.Second, " 9s ": 9 * time.Second, "14.999s": 14999 * time.Millisecond, "1ms": time.Millisecond} {
+		for value, want := range map[string]time.Duration{"": 0, " ": 0, "3s": 3 * time.Second, " 3s ": 3 * time.Second, "4.499s": 4499 * time.Millisecond, "1ms": time.Millisecond} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value})
 			if boot.SearchHedgeAfter != want {
 				t.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q: SearchHedgeAfter = %s, want %s", value, boot.SearchHedgeAfter, want)
@@ -32,9 +32,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q: the router is handed SearchHedgeAfter = %s, want %s", value, options.SearchHedgeAfter, want)
 			}
 		}
-		for _, value := range []string{"0", "0s", "-9s", "15s", "1m", "9", "nine seconds"} {
+		for _, value := range []string{"0", "0s", "-3s", "4.5s", "9s", "1m", "3", "three seconds"} {
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value},
-				`DISPATCH_SEARCH_HEDGE_AFTER="`+value+`" (expected a positive Go duration below 15s`)
+				`DISPATCH_SEARCH_HEDGE_AFTER="`+value+`" (expected a positive Go duration below 4.5s`)
 		}
 	},
 })

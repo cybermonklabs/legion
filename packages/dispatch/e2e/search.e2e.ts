@@ -784,7 +784,7 @@ test("a project-document hit is grouped under the document and opens it; a messa
   }
 });
 
-// A search statement that runs past the server's 15 s bound answers `503 SEARCH_TIMEOUT`, and
+// A search statement that runs past the server's 4.5 s bound answers `503 SEARCH_TIMEOUT`, and
 // sending it again on its own costs the database the bound again and finds nothing more, so the
 // app never does: the query retry policy skips automatic retry for it (`isSearchTimeout`, which
 // `isRetryableQueryError` exempts, web/src/api/client.ts), where it retries every other failure
@@ -794,7 +794,7 @@ test("a project-document hit is grouped under the document and opens it; a messa
 // Retry, a palette reopened and the words typed, the words typed again or a changed query is a
 // new search.
 //
-// The route answers every search of the term itself: no seeding makes a statement run 15 s. The
+// The route answers every search of the term itself: no seeding makes a statement run 4.5 s. The
 // bar sends two searches of it (`useTieredSearch`): the keystroke's, which asks for the keyword
 // leg alone (`keywords_only=true`, on /api/v1/search/results), and the pause's, which asks for
 // meaning too (/api/v1/search). The list is the keystroke's until the pause's search has an
@@ -810,7 +810,7 @@ test("a search answered 503 SEARCH_TIMEOUT is sent once and says Search failed. 
     body: JSON.stringify({
       code: "SEARCH_TIMEOUT",
       error:
-        "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
+        "the search did not finish within its 4.5s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
     }),
     contentType: "application/json",
     status: 503,

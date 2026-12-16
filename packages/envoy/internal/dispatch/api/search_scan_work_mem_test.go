@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -52,14 +53,14 @@ func TestOnlyAProjectScopedSearchOfThePresentGivesItsCountSixteenMegabytesOfWork
 	cutOfOneProject := search("ORRERY")
 	cutOfOneProject.versions = &store.TextVersions{Cut: cut.Time()}
 	keywordRead, meaningRead := (*server).beginKeywordRead, (*server).beginMeaningRead
-	relatedCheck := func(served *server, ctx context.Context, _ searchParameters, _ time.Duration) (pgx.Tx, error) {
-		return served.beginMeaningScan(ctx)
+	relatedCheck := func(served *server, ctx context.Context, _ searchParameters, _ time.Duration, read searchRead) error {
+		return served.beginMeaningScan(ctx, read)
 	}
 	for _, scan := range []struct {
 		name       string
 		ctx        context.Context
 		parameters searchParameters
-		begin      func(*server, context.Context, searchParameters, time.Duration) (pgx.Tx, error)
+		begin      func(*server, context.Context, searchParameters, time.Duration, searchRead) error
 		// bm25Read is whether the transaction runs a BM25 read before the statement that counts.
 		bm25Read bool
 		want     string
@@ -75,21 +76,21 @@ func TestOnlyAProjectScopedSearchOfThePresentGivesItsCountSixteenMegabytesOfWork
 		{"related-item check", ctx, searchParameters{}, relatedCheck, false, pooled},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
-			tx, err := scan.begin(served, scan.ctx, scan.parameters, searchStatementBound)
-			if err != nil {
-				t.Fatalf("begin the scan: %v", err)
-			}
-			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			if memory := showWorkMem(t, tx, "inside the scan"); memory != scan.want {
-				t.Errorf("work_mem = %q in the scan's transaction, want %s", memory, scan.want)
-			}
-			if scan.bm25Read {
-				if _, err := readBM25(ctx, tx, scan.parameters, searchStatementBound); err != nil {
-					t.Fatalf("run the bm25 read: %v", err)
+			if err := scan.begin(served, scan.ctx, scan.parameters, searchStatementBound, func(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
+				if memory := showWorkMem(t, tx, "inside the scan"); memory != scan.want {
+					t.Errorf("work_mem = %q in the scan's transaction, want %s", memory, scan.want)
 				}
-				if memory := showWorkMem(t, tx, "after the bm25 read"); memory != scan.want {
-					t.Errorf("work_mem = %q in the scan's transaction after its bm25 read, want %s for the statement that counts", memory, scan.want)
+				if scan.bm25Read {
+					if _, err := readBM25(ctx, tx, scan.parameters, deadline); err != nil {
+						return fmt.Errorf("run the bm25 read: %w", err)
+					}
+					if memory := showWorkMem(t, tx, "after the bm25 read"); memory != scan.want {
+						t.Errorf("work_mem = %q in the scan's transaction after its bm25 read, want %s for the statement that counts", memory, scan.want)
+					}
 				}
+				return nil
+			}); err != nil {
+				t.Fatalf("run the scan: %v", err)
 			}
 		})
 	}
