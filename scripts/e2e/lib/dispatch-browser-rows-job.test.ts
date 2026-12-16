@@ -13,20 +13,23 @@ import type { Server } from "bun";
 //
 // The program's row_verdict, loaded as a module by a python3 each row spawns, judges Playwright
 // line-reporter output the row writes in the shape Playwright 1.64.1 prints it: an expect-fail
-// row, a negative control, holds only on exit 1 with a failed test, each failed test's report
-// naming an assertion's error, and none interrupted or unrun, never on `No tests found`; an
-// expect-pass row holds only on exit 0 with a test passed and none failed.
+// row, a negative control, holds only on exit 1 with a failed test, the first error of each
+// failed test an assertion at the place its fail_at names, and none interrupted, skipped or unrun,
+// never on `No tests found` or on an assertion the test's setup failed; an expect-pass row holds
+// only on exit 0 with a test passed and none failed.
 //
 // The real harness runs against a stand-in kubectl first on its PATH, which records every call and
 // answers for one Job, and a server this file starts, which answers the metadata server's token
 // request (GCE_METADATA_HOST) and Cloud Storage's object reads (STORAGE_EMULATOR_HOST), which the
 // harness makes with no credential. It exits 1 when a row did not hold, and 2 when the logs
 // archive is missing or does not match results.json's digest, when results.json names a failure,
-// another commit or other rows, when the Job failed without complete results, a Job it deletes by
-// name, and when the create's answer never came, a Job it deletes by its run's label. It exits 3
-// when the Job failed at its deadline without complete results, a Job it deletes by name. A host
-// without setsid is refused before any Job is created, and its dry run validates the manifest all
-// the same. DISPATCH_BROWSER_ROWS_POLL_SECONDS=1 keeps each of its waits to a second.
+// another commit, another control commit or other rows, when the Job failed without complete
+// results, a Job it deletes by name, and when the create's answer never came, a Job it deletes by
+// its run's label. It exits 3 when the Job failed at its deadline without complete results, a Job
+// it deletes by name. A host without setsid, and a row list whose expect-fail row names no usable
+// fail_at, are refused before any Job is created, and a dry run without setsid validates the
+// manifest all the same. What it prints of results.json holds no terminal control.
+// DISPATCH_BROWSER_ROWS_POLL_SECONDS=1 keeps each of its waits to a second.
 
 const harness = join(import.meta.dir, "..", "dispatch-browser-rows-job.sh");
 const program = join(import.meta.dir, "dispatch-browser-rows-job.py");
@@ -50,6 +53,7 @@ type Row = {
   grep: string | null;
   client: "head" | "control";
   expect: "pass" | "fail";
+  fail_at: string | null;
 };
 type Verdict = { held: boolean; totals: [string, string][]; failed_tests: string[] };
 // A harness run under way, and its stdout and stderr, read to their ends.
@@ -84,6 +88,7 @@ const negativeControl: Row = {
   grep: "Tab on a list line indents it",
   client: "control",
   expect: "fail",
+  fail_at: "^e2e/textarea-list-tab\\.e2e\\.ts:23:",
 };
 const tested: Row = {
   ...negativeControl,
@@ -91,6 +96,7 @@ const tested: Row = {
   grep: null,
   client: "head",
   expect: "pass",
+  fail_at: null,
 };
 
 // Tests' titles as the line reporter prints them, run from packages/dispatch.
@@ -136,8 +142,8 @@ function summary(kind: string, titles: readonly string[]): string[] {
 // Failed tests' errors as Playwright 1.64.1 prints them, each line as it stands under the report's
 // four-space indent: the message, the code around the error's line with a caret under its column,
 // and the stack. They are a failed assertion's; one whose assertion names a message of its own, in
-// a test.step; the sign-in fixture's that threw; and a hook's that threw, whose quoted code holds
-// the assertion that never ran.
+// a test.step; the sign-in fixture's that threw; a hook's that threw, whose quoted code holds the
+// assertion that never ran; and the setup's, an assertion in the helper that opens the box.
 const assertionError = [
   "Error: expect(received).toBe(expected) // Object.is equality",
   "",
@@ -213,6 +219,31 @@ const hookError = [
   "",
   "Error Context: ../../../out/list-tab-control/a-nested-list-Shift-Tab-on-a-nested-line-lifts-it-chromium/error-context.md",
 ];
+const setupError = [
+  "Error: expect(locator).toBeVisible() failed",
+  "",
+  "Locator: getByRole('textbox', { name: 'Comment' })",
+  "Expected: visible",
+  "Timeout: 5000ms",
+  "Error: element(s) not found",
+  "",
+  "Call log:",
+  '  - Expect "toBeVisible" with timeout 5000ms',
+  "  - waiting for getByRole('textbox', { name: 'Comment' })",
+  "",
+  "",
+  "   at textarea-lists.ts:91",
+  "",
+  '  89 |   const field = scope.getByRole("textbox", { name });',
+  "  90 |   await field.click();",
+  "> 91 |   await expect(field).toBeVisible();",
+  "     |                       ^",
+  "  92 |   return field;",
+  "    at openBox (/work/head/packages/dispatch/e2e/textarea-lists.ts:91:23)",
+  "    at /work/head/packages/dispatch/e2e/textarea-list-tab.e2e.ts:22:17",
+  "",
+  "Error Context: ../../../out/list-tab-control/textarea-list-tab-Tab-on-a-list-line-indents-it-chromium/error-context.md",
+];
 
 // One test that failed its assertion, before the summary.
 const failure = [...opening(failedTitle), ...report(1, failedTitle, assertionError)];
@@ -233,18 +264,23 @@ verdictHost.describe("row_verdict", () => {
     });
   });
 
-  verdictHost.test("an expect-fail row that left a test unrun does not hold", () => {
-    const verdict = rowVerdict(negativeControl, 1, [
-      ...failure,
-      ...summary("failed", [failedTitle]),
-      "  2 did not run",
-    ]);
-    expect(verdict.held).toBe(false);
-    expect(verdict.totals).toEqual([
-      ["1", "failed"],
-      ["2", "did not run"],
-    ]);
-  });
+  for (const [what, kind] of [
+    ["left a test unrun", "did not run"],
+    ["skipped a test", "skipped"],
+  ]) {
+    verdictHost.test(`an expect-fail row that ${what} does not hold`, () => {
+      const verdict = rowVerdict(negativeControl, 1, [
+        ...failure,
+        ...summary("failed", [failedTitle]),
+        `  2 ${kind}`,
+      ]);
+      expect(verdict.held).toBe(false);
+      expect(verdict.totals).toEqual([
+        ["1", "failed"],
+        ["2", kind],
+      ]);
+    });
+  }
 
   verdictHost.test("an expect-fail row that failed no test does not hold", () => {
     const verdict = rowVerdict(negativeControl, 1, [
@@ -271,6 +307,7 @@ verdictHost.describe("row_verdict", () => {
         "",
         `    Expected: ${green('"  - one"')}`,
         `    Received: ${red('"- one"')}`,
+        `    ${dim("    at /work/head/packages/dispatch/e2e/textarea-list-tab.e2e.ts:23:36")}`,
         "",
         dim("    Error Context: test-results/error-context.md"),
         "",
@@ -286,9 +323,20 @@ verdictHost.describe("row_verdict", () => {
     }
   );
 
-  // The report's title names the test.step the assertion failed in, after the summary's title.
-  verdictHost.test("an expect-fail row holds on an assertion that names its own message", () => {
+  verdictHost.test("a failed test's title reaches failed_tests with no terminal control", () => {
+    const marked = `${failedTitle}\u001b]52;c;Y2xpcGJvYXJk\u0007`;
     const verdict = rowVerdict(negativeControl, 1, [
+      ...opening(marked),
+      ...report(1, marked, assertionError),
+      ...summary("failed", [marked]),
+    ]);
+    expect(verdict).toEqual({ held: true, totals: [["1", "failed"]], failed_tests: [failedTitle] });
+  });
+
+  // The report's title names the test.step the assertion failed in, after the summary's title.
+  verdictHost.test("an expect-fail row holds on an assertion message its fail_at names", () => {
+    const row = { ...negativeControl, fail_at: "^Error: Tab keeps both endpoints$" };
+    const verdict = rowVerdict(row, 1, [
       ...opening(failedTitle),
       ...report(1, `${failedTitle} › press Tab`, namedAssertionError),
       ...summary("failed", [failedTitle]),
@@ -296,8 +344,9 @@ verdictHost.describe("row_verdict", () => {
     expect(verdict).toEqual({ held: true, totals: [["1", "failed"]], failed_tests: [failedTitle] });
   });
 
+  // Each fail_at below names the place the error was thrown, so only its kind can fail the row.
   verdictHost.test("an expect-fail row whose fixture setup threw does not hold", () => {
-    const verdict = rowVerdict(negativeControl, 1, [
+    const verdict = rowVerdict({ ...negativeControl, fail_at: "^e2e/users\\.ts:29:" }, 1, [
       ...opening(failedTitle),
       ...report(1, failedTitle, signInError),
       ...summary("failed", [failedTitle]),
@@ -311,12 +360,41 @@ verdictHost.describe("row_verdict", () => {
 
   // The code the report quotes holds an assertion, but the error it reports is the hook's.
   verdictHost.test("an expect-fail row whose hook threw does not hold", () => {
-    const verdict = rowVerdict({ ...negativeControl, grep: "Shift\\+Tab" }, 1, [
+    const verdict = rowVerdict({ ...negativeControl, grep: "Shift\\+Tab", fail_at: ":36:" }, 1, [
       ...opening(liftTitle),
       ...report(1, liftTitle, hookError),
       ...summary("failed", [liftTitle]),
     ]);
     expect(verdict).toEqual({ held: false, totals: [["1", "failed"]], failed_tests: [liftTitle] });
+  });
+
+  // The control client fails the box's setup before the key the row is for, as a client from
+  // before the box existed would.
+  verdictHost.test("an expect-fail row whose test failed a setup assertion does not hold", () => {
+    const verdict = rowVerdict(negativeControl, 1, [
+      ...opening(failedTitle),
+      ...report(1, failedTitle, setupError),
+      ...summary("failed", [failedTitle]),
+    ]);
+    expect(verdict).toEqual({
+      held: false,
+      totals: [["1", "failed"]],
+      failed_tests: [failedTitle],
+    });
+  });
+
+  // A soft setup assertion failed first, and the key assertion after it.
+  verdictHost.test("an expect-fail row judges only each failed test's first error", () => {
+    const verdict = rowVerdict(negativeControl, 1, [
+      ...opening(failedTitle),
+      ...report(1, failedTitle, [...setupError.slice(0, -2), "", ...assertionError]),
+      ...summary("failed", [failedTitle]),
+    ]);
+    expect(verdict).toEqual({
+      held: false,
+      totals: [["1", "failed"]],
+      failed_tests: [failedTitle],
+    });
   });
 
   verdictHost.test(
@@ -382,14 +460,19 @@ verdictHost.describe("row_verdict", () => {
     expect(verdict).toEqual({ held: false, totals: [["1", "passed"]], failed_tests: [] });
   });
 
-  verdictHost.test("an expect-fail row that names no grep does not hold", () => {
-    const verdict = rowVerdict({ ...negativeControl, grep: null }, 1, [
-      ...failure,
-      ...summary("failed", [failedTitle]),
-    ]);
-    expect(verdict.held).toBe(false);
-    expect(verdict.failed_tests).toEqual([failedTitle]);
-  });
+  for (const [what, change] of [
+    ["no grep", { grep: null }],
+    ["no fail_at", { fail_at: null }],
+  ] as const) {
+    verdictHost.test(`an expect-fail row that names ${what} does not hold`, () => {
+      const verdict = rowVerdict({ ...negativeControl, ...change }, 1, [
+        ...failure,
+        ...summary("failed", [failedTitle]),
+      ]);
+      expect(verdict.held).toBe(false);
+      expect(verdict.failed_tests).toEqual([failedTitle]);
+    });
+  }
 
   verdictHost.test("an expect-pass row with no test passed does not hold", () => {
     expect(rowVerdict(tested, 0, ["", "Running 2 tests using 1 worker", "  2 skipped"])).toEqual({
@@ -505,13 +588,20 @@ describe("the harness", () => {
    * harness's jsonpath, the reason only where that jsonpath reads one, and empty where CONDITIONS
    * names none. With refuseCreate the stand-in's create answers no name and exits 1. With
    * withoutSetsid the harness runs on a PATH of the stand-in and links to the programs it runs,
-   * setsid left out. With dryRun the harness is given --dry-run. The metadata server answers a
+   * setsid left out. With dryRun the harness is given --dry-run, with rows that row list in place
+   * of the one row list-tab, and with controlCommit --control-commit. The metadata server answers a
    * token, so a harness that would send one to the Storage emulator has one to send.
    */
   function startHarness(
     dir: string,
     conditions: string,
-    options: { refuseCreate?: boolean; withoutSetsid?: boolean; dryRun?: boolean } = {}
+    options: {
+      refuseCreate?: boolean;
+      withoutSetsid?: boolean;
+      dryRun?: boolean;
+      rows?: readonly object[];
+      controlCommit?: string;
+    } = {}
   ): Started {
     const bin = join(dir, "bin");
     mkdirSync(bin);
@@ -546,7 +636,8 @@ esac
       path = `${bin}:${tools}`;
     }
     const rows = join(dir, "rows.json");
-    writeFileSync(rows, JSON.stringify([{ label: "list-tab", spec: "textarea-list-tab.e2e.ts" }]));
+    const list = options.rows ?? [{ label: "list-tab", spec: "textarea-list-tab.e2e.ts" }];
+    writeFileSync(rows, JSON.stringify(list));
     const port = server?.port;
     if (port === undefined) throw new Error("the server did not start");
     const run = Bun.spawn(
@@ -568,6 +659,7 @@ esac
         "--out",
         join(dir, "out"),
         ...(options.dryRun ? ["--dry-run"] : []),
+        ...(options.controlCommit ? ["--control-commit", options.controlCommit] : []),
       ],
       {
         env: {
@@ -652,6 +744,22 @@ esac
     }
   );
 
+  // A title as the tested commit may write it: OSC 52, which writes the clipboard, an OSC 8 link
+  // closed by ST, and the 8-bit OSC and CSI.
+  harnessHost.test("the verdict prints a failed title with no terminal control", async () => {
+    const dir = scratch();
+    const title = `${failedTitle}\u001b]52;c;Y2xpcGJvYXJk\u0007\u001b]8;;https://example.invalid/\u001b\\ link\u001b]8;;\u001b\\\u009d0;x\u009c\u009b2J`;
+    const failed = { exit: 1, held: false, totals: [["1", "failed"]], failed_tests: [title] };
+    objects = new Map([
+      [results, resultsJson({ rows: { "list-tab": { ...tested, ...failed } }, verdict: "fail" })],
+      [logs, archive],
+    ]);
+    const { code, out } = await finished(startHarness(dir, "Complete "));
+    expect(code, out).toBe(1);
+    expect(out).toContain(`    failed: ${failedTitle} link\n`);
+    expect([...out].filter((char) => /\p{Cc}/u.test(char) && char !== "\n")).toEqual([]);
+  });
+
   harnessHost.test("a run whose logs archive is missing exits 2", async () => {
     const dir = scratch();
     objects = new Map([[results, resultsJson()]]);
@@ -723,6 +831,57 @@ esac
     expect(code, out).toBe(2);
     expect(out).toContain("not proved: results.json's rows are not this run's rows");
   });
+
+  // A run with a negative control: the head's row, and the control client's row, whose failed
+  // test failed first at the assertion its fail_at names.
+  const controlCommit = "456789abcdef0123456789abcdef0123456789ab";
+  const passed = { exit: 0, held: true, totals: [["3", "passed"]], failed_tests: [] };
+  const controlHeld = {
+    ...negativeControl,
+    exit: 1,
+    held: true,
+    totals: [["1", "failed"]],
+    failed_tests: [failedTitle],
+  };
+  for (const [what, change, control, exit] of [
+    ["whose control row held at its fail_at exits 0", {}, {}, 0],
+    ["with another control commit in results.json exits 2", { control_commit: commit }, {}, 2],
+    ["with another fail_at in results.json's control row exits 2", {}, { fail_at: "e2e/" }, 2],
+  ] as const) {
+    harnessHost.test(`a run ${what}`, async () => {
+      const dir = scratch();
+      const rows = {
+        "list-tab": { ...tested, ...passed },
+        "list-tab-control": { ...controlHeld, ...control },
+      };
+      objects = new Map([
+        [results, resultsJson({ control_commit: controlCommit, rows, ...change })],
+        [logs, archive],
+      ]);
+      const list = [{ label: "list-tab", spec: tested.spec }, negativeControl];
+      const { code, out } = await finished(
+        startHarness(dir, "Complete ", { rows: list, controlCommit })
+      );
+      expect(code, out).toBe(exit);
+    });
+  }
+
+  // The stand-in's Job has failed, so a harness that created one would exit 2 at once as well.
+  for (const [what, row] of [
+    ["an expect-fail row with no fail_at", { ...negativeControl, fail_at: null }],
+    ["an expect-fail row whose fail_at does not compile", { ...negativeControl, fail_at: "(" }],
+    ["an expect-pass row with a fail_at", { ...tested, fail_at: negativeControl.fail_at }],
+  ] as const) {
+    harnessHost.test(`${what} is refused before any Job is created`, async () => {
+      const dir = scratch();
+      objects = new Map();
+      const { code, out } = await finished(
+        startHarness(dir, "Failed ", { rows: [row], controlCommit })
+      );
+      expect(code, out).toBe(2);
+      expect(calls(dir), out).toEqual([]);
+    });
+  }
 
   harnessHost.test(
     "a Job that fails without complete results is deleted and the run exits 2",

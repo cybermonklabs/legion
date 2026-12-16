@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Dispatch's browser rows in one Kubernetes Job: the list-key checks c-tab-each-box and
-# c-list-continue, before a merge and again as the production check c-tab-production at the commit
-# production serves. One Job, on the worker image the caller names by digest, fetches one commit of
+# Dispatch's browser rows in one Kubernetes Job, before a merge or at the commit production serves.
+# One Job, on the worker image the caller names by digest, fetches one commit of
 # a public GitHub repository, merges a second commit into it where --merge-with names one, builds
 # Dispatch's web client, its contracts and the dispatch-e2e server from that tree, and builds the
 # web client of --control-commit where one is named. It starts a PostgreSQL of its own, installs
@@ -42,14 +41,14 @@
 #                                   are served, for a negative control.
 #   --repo <owner>/<name>           the public repository the commits are in (default
 #                                   cybermonklabs/legion).
-#   --rows <file>                   a JSON array of rows, each {"label", "spec", "project", "grep",
-#                                   "client", "expect"}; "spec" is a file under
+#   --rows <file>                   required: a JSON array of rows, each {"label", "spec",
+#                                   "project", "grep", "client", "expect"}; "spec" is a file under
 #                                   packages/dispatch/e2e/, "project" a Playwright project of
 #                                   e2e/playwright.config.ts (default chromium), "grep" a --grep
 #                                   pattern or null, "client" head or control (default head) and
 #                                   "expect" pass or fail (default pass); a row that expects fail
-#                                   names a grep. The default list is the reviewed rows of
-#                                   c-tab-each-box and c-list-continue, printed by --print-rows.
+#                                   names a grep. packages/dispatch/e2e/textarea-list.rows.json
+#                                   holds the rows of the textareas' list keys.
 #   --image <ref>@sha256:<64 hex>   required: the worker image the Job runs, by digest, never by
 #                                   tag. It must hold git, bun, go, python3 and PostgreSQL under
 #                                   /usr/lib/postgresql/<version>/bin.
@@ -75,7 +74,6 @@
 #                                   dispatch-browser-rows-).
 #   --out <directory>               where this harness writes results.json and logs.tar.gz (default:
 #                                   a new directory under ${TMPDIR:-/tmp}).
-#   --print-rows                    print the default row list and exit.
 #   --dry-run                       render the manifest, validate it with kubectl (the namespace's
 #                                   admission where this credential may create a Job, else
 #                                   kubectl's own schema), create nothing, and exit; it needs no
@@ -116,19 +114,20 @@
 # the Job starts another attempt, which runs the program from its start under the same Job name
 # and so writes the same objects.
 #
-# This script is synchronous and runs for as long as the Job does, an hour and more for the default
-# rows. Its clean-up is an EXIT trap set before the create: on every exit that read no complete
-# results.json (an INT, TERM or HUP, a Job that failed without them, the deadline, a refused
-# create) it deletes the Job, by its name, or by this run's label where the create's answer never
-# came, so no Job runs on to its deadline unread; a Job whose complete results were read is left
-# to ttlSecondsAfterFinished. Once the trap runs, its shell ignores further INT, TERM and HUP and
-# runs each kubectl in a session of its own, and it prints `dispatch-browser-rows-job: exit
-# <status>` last. Since its clean-up is a trap, a role that runs it from its own bash tool runs it
-# detached, the way docs/kubernetes.md, "Running a workload in the cluster from a role", sets out:
+# This script is synchronous and runs for as long as the Job does, an hour and more for the
+# textareas' list-key rows. Its clean-up is an EXIT trap set before the create: on every exit that
+# read no complete results.json (an INT, TERM or HUP, a Job that failed without them, the
+# deadline, a refused create) it deletes the Job, by its name, or by this run's label where the
+# create's answer never came, so no Job runs on to its deadline unread; a Job whose complete
+# results were read is left to ttlSecondsAfterFinished. Once the trap runs, its shell ignores
+# further INT, TERM and HUP and runs each kubectl in a session of its own, and it prints
+# `dispatch-browser-rows-job: exit <status>` last. Since its clean-up is a trap, a role that runs
+# it from its own bash tool runs it detached, the way docs/kubernetes.md, "Running a workload in
+# the cluster from a role", sets out:
 #
 #   log=$(mktemp "${TMPDIR:-/tmp}/dispatch-browser-rows.XXXXXX")
 #   flock "$log" setsid -f bash scripts/e2e/dispatch-browser-rows-job.sh \
-#     --commit <sha> --image <digest> --bucket <bucket> --object-prefix <prefix> \
+#     --commit <sha> --rows <file> --image <digest> --bucket <bucket> --object-prefix <prefix> \
 #     --kubeconfig <path> --namespace <namespace> --node-selector <key=value> \
 #     --label <key=value> … --annotation <key=value> … > "$log" 2>&1 < /dev/null
 #   flock "$log" cat "$log"     # waits for the run to end, then prints everything it printed
@@ -160,42 +159,29 @@ deadline=9000
 prefix=dispatch-browser-rows-
 out=""
 dry_run=0
-print_rows=0
-
-default_rows='[
-  {"label": "textarea-list-tab", "spec": "textarea-list-tab.e2e.ts"},
-  {"label": "textarea-list-continue", "spec": "textarea-list-continue.e2e.ts"},
-  {"label": "textarea-list-typing", "spec": "textarea-list-typing.e2e.ts"},
-  {"label": "textarea-list-controls", "spec": "textarea-list-controls.e2e.ts"},
-  {"label": "list-tab", "spec": "list-tab.e2e.ts"},
-  {"label": "rich-list-tab", "spec": "rich-list-tab.e2e.ts"},
-  {"label": "keyboard-stub", "spec": "keyboard.stub.e2e.ts", "project": "stub"},
-  {"label": "agent-skill-completion", "spec": "agent-skill-completion.e2e.ts"},
-  {"label": "btw-empty", "spec": "btw.e2e.ts", "grep": "/btw with nothing after it"},
-  {"label": "agents-mode", "spec": "agents.e2e.ts", "grep": "a mode no selected agent advertises leaves Send dead"}
-]'
 
 usage() {
   cat << 'USAGE'
-usage: scripts/e2e/dispatch-browser-rows-job.sh --commit <40 hex> --image <ref>@sha256:<64 hex>
+usage: scripts/e2e/dispatch-browser-rows-job.sh --commit <40 hex> --rows <file>
+                                                --image <ref>@sha256:<64 hex>
                                                 --bucket <name> --object-prefix <prefix>
                                                 [--merge-with <40 hex>] [--control-commit <40 hex>]
-                                                [--repo <owner>/<name>] [--rows <file>]
+                                                [--repo <owner>/<name>]
                                                 [--kubeconfig <path>] [--namespace <namespace>]
                                                 [--node-selector <key=value>[,<key=value>…]]
                                                 [--label <key=value>]… [--annotation <key=value>]…
                                                 [--cpu <quantity>] [--memory <quantity>]
                                                 [--disk <quantity>] [--deadline <seconds>]
                                                 [--prefix <name->] [--out <directory>]
-                                                [--print-rows] [--dry-run]
+                                                [--dry-run]
 
   --commit          the commit to build and test.
   --merge-with      a commit merged into --commit before the build, such as the base branch's tip.
   --control-commit  a commit whose web client the rows with "client": "control" are served.
   --repo            the public GitHub repository of the commits (default cybermonklabs/legion).
-  --rows            a JSON array of rows {label, spec, project, grep, client, expect}; the default
-                    is the reviewed rows of c-tab-each-box and c-list-continue (--print-rows). A
-                    row that expects fail names a grep.
+  --rows            a JSON array of rows {label, spec, project, grep, client, expect}, such as
+                    packages/dispatch/e2e/textarea-list.rows.json. A row that expects fail names a
+                    grep.
   --image           the worker image the Job runs, by digest.
   --bucket          the Cloud Storage bucket the Job writes its results to.
   --object-prefix   the object prefix under that bucket.
@@ -210,7 +196,6 @@ usage: scripts/e2e/dispatch-browser-rows-job.sh --commit <40 hex> --image <ref>@
   --deadline        activeDeadlineSeconds of the Job and its pod, at most 43200 (default 9000).
   --prefix          the Job's metadata.generateName, ending in a hyphen.
   --out             where results.json and logs.tar.gz are written (default: a new directory).
-  --print-rows      print the default row list and exit.
   --dry-run         render the manifest, validate it with kubectl, create nothing, and exit.
 
 The values of --image, --bucket, --object-prefix, --kubeconfig, --namespace, --node-selector and
@@ -234,7 +219,6 @@ refuse() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry_run=1; shift; continue ;;
-    --print-rows) print_rows=1; shift; continue ;;
     -h | --help) usage; exit 0 ;;
     --*=*) option=${1%%=*}; value=${1#*=}; shift ;;
     --*) [ $# -ge 2 ] || refuse "$1 takes a value"; option=$1; value=$2; shift 2 ;;
@@ -265,11 +249,6 @@ while [ $# -gt 0 ]; do
 done
 
 command -v python3 > /dev/null 2>&1 || refuse "no python3 on PATH: it renders the manifest and reads the results"
-
-if [ "$print_rows" = 1 ]; then
-  printf '%s\n' "$default_rows"
-  exit 0
-fi
 
 sha_shape='^[0-9a-f]{40}$'
 [[ $commit =~ $sha_shape ]] || refuse "--commit ${commit:-<none>} is no 40-character lower-case commit"
@@ -304,12 +283,9 @@ if [ -z "$namespace" ]; then
   namespace=$(cat "$namespace_file")
 fi
 [[ $namespace =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || refuse "the namespace $namespace is no Kubernetes name"
-if [ -n "$rows_file" ]; then
-  [ -r "$rows_file" ] || refuse "the rows file $rows_file is not readable"
-  rows=$(cat "$rows_file")
-else
-  rows=$default_rows
-fi
+[ -n "$rows_file" ] || refuse "no --rows: name the file of the rows to run"
+[ -r "$rows_file" ] || refuse "the rows file $rows_file is not readable"
+rows=$(cat "$rows_file")
 for pair in "${labels[@]}" "${annotations[@]}"; do
   [[ $pair == *=* ]] || refuse "the label or annotation $pair is no key=value pair"
 done

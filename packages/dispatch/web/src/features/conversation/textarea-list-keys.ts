@@ -4,20 +4,10 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
 import { diffRange } from "./block-spans";
-import { changesNothing } from "./textarea-list-move";
 import { listNewlineEdit } from "./textarea-list-newline";
-import type { NewlineEdit, SourceEdit } from "./textarea-list-source";
+import type { SourceEdit } from "./textarea-list-edits";
 import { listSelectionTabEdit } from "./textarea-list-tab";
 import { listTypingEdit } from "./textarea-list-typing";
-
-/**
- * The box's input handling for lists: the key handlers a host calls for Tab and Shift+Tab
- * (`textareaListKey`) and for its newline key (`textareaListNewline`), and the native listeners
- * that read typing, pastes, drops and an input method's words (`listenListTyping`). Each makes its
- * edit as one native command, whose undo the browser keeps (`listCommand`), and tells a host that
- * records each edit's input type when that command runs (`listEditRuns`). It plans no edit: the
- * plans are `textarea-list-tab.ts`'s, `textarea-list-newline.ts`'s and `textarea-list-typing.ts`'s.
- */
 
 /** Whether a box takes no typing now: disabled, read only, or inside a part marked disabled, as a
  *  held box is. */
@@ -79,29 +69,96 @@ function listCommand(
   }
 }
 
-/** Makes a list edit of the box's text, `text` for `start`..`end`, as one native command, whose
- *  undo the browser keeps: insertText, or delete where `text` is empty. The caret then goes to
- *  `caret`; where the browser refuses the command the selection goes back where it was. Returns
- *  whether the browser made it. An edit that changes nothing, as for blanks typed alone
- *  (`listTypingEdit`), makes no command, so it adds no undo step, and leaves the caret where it
- *  was: it counts as made. */
-function makeListEdit(field: HTMLTextAreaElement, edit: NewlineEdit): boolean {
-  if (edit.start === edit.end && edit.text === "") return true;
-  const { selectionStart, selectionEnd } = field;
-  // A collapsed insertText joins the typing before it into one undo step. Selecting, the caret
-  // alone included, closes that typing first, so undo restores the words typed before the edit.
+/** A selection of the box: its two ends and the way the person made it. */
+interface BoxSelection {
+  readonly start: number;
+  readonly end: number;
+  readonly direction?: "forward" | "backward" | "none";
+}
+
+/** A list edit as the box's Undo and Redo meet it: the text it took out at `start` and the text it
+ *  put in there, the length of the whole text it left, and the selection before and after it. */
+interface ListStep {
+  readonly start: number;
+  readonly removed: string;
+  readonly inserted: string;
+  readonly length: number;
+  readonly before: BoxSelection;
+  readonly after: BoxSelection;
+}
+
+/** Each box's list edits that its Undo can still take back (`undo`) and that its Redo can make
+ *  again (`redo`), the latest last. The browser keeps the edits themselves, but its Undo of a
+ *  native command selects the text it put back, where the document editor's Undo puts back the
+ *  person's selection, so the box keeps the selections. */
+const listSteps = new WeakMap<
+  HTMLTextAreaElement,
+  { readonly undo: ListStep[]; readonly redo: ListStep[] }
+>();
+
+/** Makes a list edit of the box's text, `edit.text` for `edit.start`..`edit.end`, as one native
+ *  command, whose undo the browser keeps, and leaves `selection`, moving the box back to where it
+ *  scrolled from where `keepScroll`. An edit that changes nothing makes no command, so it adds no
+ *  undo step, and leaves the selection where it was. "tooLong" is an edit that would pass the
+ *  box's `maxLength`, which native insertText would cut, and "refused" one the browser refused,
+ *  where the selection goes back where it was; neither changes the text. */
+function makeListEdit(
+  field: HTMLTextAreaElement,
+  edit: SourceEdit,
+  selection: BoxSelection,
+  keepScroll = false
+): "made" | "tooLong" | "refused" {
+  if (exceedsMaxLength(field, edit)) return "tooLong";
+  if (edit.start === edit.end && edit.text === "") return "made";
+  const { selectionStart, selectionEnd, selectionDirection, scrollTop, value } = field;
+  // Selecting also closes preceding typing, including for a collapsed insertion.
   field.setSelectionRange(edit.start, edit.end);
   const made =
     edit.text === "" ? listCommand(field, "delete") : listCommand(field, "insertText", edit.text);
   if (!made) {
-    field.setSelectionRange(selectionStart, selectionEnd);
-    return false;
+    field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+    return "refused";
   }
-  // The browser leaves the caret after the inserted text, which can reach past the new item's
-  // marker line or past the inner marker's indent. Placing the caret where the edit says also
-  // closes the command's undo step, so the characters typed next are a step of their own.
-  field.setSelectionRange(edit.caret, edit.caret);
-  return true;
+  // Moving the selection closes this command before the next typing step.
+  field.setSelectionRange(selection.start, selection.end, selection.direction);
+  if (keepScroll) moveTheBox(field, scrollTop - field.scrollTop);
+  let steps = listSteps.get(field);
+  if (steps === undefined) {
+    steps = { redo: [], undo: [] };
+    listSteps.set(field, steps);
+  }
+  steps.undo.push({
+    after: selection,
+    before: { direction: selectionDirection, end: selectionEnd, start: selectionStart },
+    inserted: edit.text,
+    length: field.value.length,
+    removed: value.slice(edit.start, edit.end),
+    start: edit.start,
+  });
+  steps.redo.length = 0;
+  return "made";
+}
+
+/** After the engine's Undo of the box's latest list edit, puts back the selection from before it,
+ *  and after its Redo, the selection the edit left. An Undo or a Redo of any other edit, the
+ *  person's own typing among them, keeps the engine's selection: the box finds its own edit by the
+ *  text that edit leaves in place. */
+function followHistory(field: HTMLTextAreaElement, inputType: "historyRedo" | "historyUndo") {
+  const steps = listSteps.get(field);
+  if (steps === undefined) return;
+  const undo = inputType === "historyUndo";
+  const [from, to] = undo ? [steps.undo, steps.redo] : [steps.redo, steps.undo];
+  const step = from.at(-1);
+  if (step === undefined) return;
+  const { value } = field;
+  const [length, words] = undo
+    ? [step.length - step.inserted.length + step.removed.length, step.removed]
+    : [step.length, step.inserted];
+  if (value.length !== length || !value.startsWith(words, step.start)) return;
+  from.pop();
+  to.push(step);
+  const { direction, end, start } = undo ? step.before : step.after;
+  field.setSelectionRange(start, end, direction);
 }
 
 /** Runs after reference-picker keys. Tab and Shift+Tab move the caret's list item, or every item
@@ -132,35 +189,20 @@ export function textareaListKey(
     event.shiftKey
   );
   if (edit === undefined) return false;
-  if (changesNothing(edit)) {
-    // No command, so no undo step, and the selection stays; the key still keeps the focus.
-    event.preventDefault();
-    event.stopPropagation();
-    return true;
-  }
-  const { selectionStart, selectionEnd, selectionDirection, scrollTop } = field;
-  // Native insertText can truncate a replacement at maxLength, so refuse the whole edit.
-  const maxLength = field.maxLength;
-  if (
-    maxLength >= 0 &&
-    field.value.length - (edit.end - edit.start) + edit.replacement.length > maxLength
-  ) {
-    event.preventDefault();
-    event.stopPropagation();
-    return true;
-  }
-  // Selecting a range separates consecutive native commands into individual undo steps.
-  field.setSelectionRange(edit.start, edit.end);
-  const inserted = listCommand(field, "insertText", edit.replacement);
-  if (inserted) {
-    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd), selectionDirection);
-    moveTheBox(field, scrollTop - field.scrollTop);
-    event.preventDefault();
-    event.stopPropagation();
-  } else {
-    field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
-  }
-  return inserted;
+  const made = makeListEdit(
+    field,
+    { end: edit.end, start: edit.start, text: edit.replacement },
+    {
+      direction: field.selectionDirection,
+      end: edit.map(field.selectionEnd),
+      start: edit.map(field.selectionStart),
+    },
+    true
+  );
+  if (made === "refused") return false;
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
 }
 
 /** The key that adds a line in a box: Enter, or Shift+Enter where the box sends on Enter. */
@@ -184,7 +226,7 @@ export function textareaListNewline(
   if (edit === undefined) return false;
   // Native insertText can truncate the new item at maxLength. The browser's own newline then
   // adds what still fits, as it does outside a list.
-  if (exceedsMaxLength(field, edit) || !makeListEdit(field, edit)) return false;
+  if (makeListEdit(field, edit, { end: edit.caret, start: edit.caret }) !== "made") return false;
   event.preventDefault();
   event.stopPropagation();
   return true;
@@ -213,10 +255,11 @@ function inputWords(event: InputEvent): string | undefined {
 /** Words a cancelable input puts in at the caret (`WORDS_INPUTS`): where `listTypingEdit` has an
  *  edit for them there, the box makes it (`makeListEdit`) in place of the browser's own input. An
  *  edit that adds nothing, as for blanks alone, makes no command, so it adds no undo step, and
- *  the input is cancelled with the text and the caret as they were. Any other input is the
- *  browser's: an input of another kind, of a composition or over a selection, the input of the
- *  list's own command (`listCommandRuns`), any input in a box that takes no typing now, and one
- *  past the box's `maxLength`, which the browser's own input cuts to what fits. */
+ *  the input is cancelled with the text and the caret as they were. So is an edit past the box's
+ *  `maxLength`, as Tab past it is, since the browser's own input would leave the words on the
+ *  outer item's line, which Markdown reads as one item. Any other input is the browser's: an
+ *  input of another kind, of a composition or over a selection, the input of the list's own
+ *  command (`listCommandRuns`), and any input in a box that takes no typing now. */
 function typeWords(event: InputEvent, field: HTMLTextAreaElement): void {
   if (listCommandRuns || !WORDS_INPUTS.has(event.inputType)) return;
   const { selectionStart, selectionEnd } = field;
@@ -224,8 +267,8 @@ function typeWords(event: InputEvent, field: HTMLTextAreaElement): void {
   const data = inputWords(event);
   if (data === undefined) return;
   const edit = listTypingEdit(field.value, selectionStart, data);
-  if (edit === undefined || exceedsMaxLength(field, edit)) return;
-  if (!makeListEdit(field, edit)) return;
+  if (edit === undefined) return;
+  if (makeListEdit(field, edit, { end: edit.caret, start: edit.caret }) === "refused") return;
   event.preventDefault();
   event.stopPropagation();
 }
@@ -271,9 +314,10 @@ function droppedAt(field: HTMLTextAreaElement, before: string, data: string): nu
  *  differs between its text and that edit's text (`makeListEdit`), and the caret goes where the
  *  edit puts it: after the words, or back at `at` for blanks alone, which the change takes out
  *  again. The browser has already made its own undo step for the words, so this is a second one,
- *  after it. Anything else stays as the browser wrote it: words with no edit, empty ones among
- *  them, a box that takes no typing now, a text in another shape, and an edit past the box's
- *  `maxLength`. */
+ *  after it. Where that change would pass the box's `maxLength`, the words come back out, with
+ *  the caret at `at`, as typed words past it are cancelled (`typeWords`). Anything else stays as
+ *  the browser wrote it: words with no edit, empty ones among them, a box that takes no typing
+ *  now, and a text in another shape. */
 function listWrittenWords(
   field: HTMLTextAreaElement,
   before: string,
@@ -287,7 +331,9 @@ function listWrittenWords(
   if (field.value !== written) return;
   const listed = before.slice(0, edit.start) + edit.text + before.slice(edit.end);
   const change = { ...differingRange(written, listed), caret: edit.caret };
-  if (!exceedsMaxLength(field, change)) makeListEdit(field, change);
+  if (makeListEdit(field, change, { end: change.caret, start: change.caret }) === "tooLong") {
+    makeListEdit(field, differingRange(written, before), { end: at, start: at });
+  }
 }
 
 /** Puts list typing (`listTypingEdit`) on the box, for every way words go in at its caret, so
@@ -299,7 +345,8 @@ function listWrittenWords(
  *  at its `input`, against the text its `beforeinput` found, after any deletion of a move, and the
  *  place the browser put them (`droppedAt`). A composition that starts over a selection is left
  *  to the browser, and so is a composition or a drop the box loses the focus during, or a drop
- *  another input comes between. Returns the step that takes the listeners off. */
+ *  another input comes between. Its Undo and Redo of a list edit put back that edit's selections
+ *  (`followHistory`). Returns the step that takes the listeners off. */
 export function listenListTyping(field: HTMLTextAreaElement): () => void {
   let composing: { readonly caret: number; readonly value: string } | undefined;
   let dropping: { readonly data: string; readonly value: string } | undefined;
@@ -321,8 +368,14 @@ export function listenListTyping(field: HTMLTextAreaElement): () => void {
     (event) => {
       const drop = dropping;
       dropping = undefined;
-      if (drop === undefined || !(event instanceof InputEvent)) return;
-      if (event.inputType !== "insertFromDrop") return;
+      if (!(event instanceof InputEvent)) return;
+      if (event.inputType === "historyUndo" || event.inputType === "historyRedo") {
+        followHistory(field, event.inputType);
+        return;
+      }
+      // Any other edit but the list's own ends what the browser can redo.
+      if (!listCommandRuns) listSteps.get(field)?.redo.splice(0);
+      if (drop === undefined || event.inputType !== "insertFromDrop") return;
       const at = droppedAt(field, drop.value, drop.data);
       if (at !== undefined) listWrittenWords(field, drop.value, at, drop.data);
     },
@@ -353,5 +406,8 @@ export function listenListTyping(field: HTMLTextAreaElement): () => void {
     },
     { signal }
   );
-  return () => listening.abort();
+  return () => {
+    listening.abort();
+    listSteps.delete(field);
+  };
 }

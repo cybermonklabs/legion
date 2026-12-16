@@ -1,0 +1,390 @@
+import { boxBlocks, sourceLine } from "./textarea-list-box-reading";
+import {
+  blankStart,
+  innerLead,
+  type ListMarker,
+  marker,
+  markerAt,
+  markerLine,
+} from "./textarea-list-marker";
+import {
+  type Block,
+  emptyItemChain,
+  type Item,
+  lineEndAt,
+  lineStart,
+} from "./textarea-list-reading";
+import {
+  blockEnd,
+  continuedItem,
+  itemAt,
+  itemBlockOnLine,
+  type Located,
+  locate,
+} from "./textarea-list-tree";
+
+/** Where the Proof editor's caret stands in a list item, the item a caret stands in, and which
+ *  lines are an item's own lines, as the list keys read them. */
+
+/** Whether `node`, a block of a list item, is words of the item as the list keys read them: a
+ *  paragraph, or a heading whose underline is a line that holds a list marker alone. GFM reads
+ *  `-` there as a setext underline, but the keys read the item's words above it as a paragraph and
+ *  the marker as an empty item, as Tab writes it there (`emptyItemChain`). */
+function itemWords(text: string, node: Block): boolean {
+  if (node.type === "paragraph") return true;
+  const end = node.position?.end.offset;
+  if (node.type !== "heading" || end === undefined) return false;
+  const line = sourceLine(text, end);
+  return emptyItemChain(text.slice(line.contentStart, line.end));
+}
+
+/** Where each line of `text` that is no list item line starts: a list item line is a line of one
+ *  of the item's own paragraphs (`itemWords`). Each line that GFM reads as part of another block
+ *  inside an item is none: a heading, a quote, a table, code, indented or fenced, an HTML block, a
+ *  thematic break or a link reference definition, also where the block starts on the item's
+ *  marker line, as in `- # Title`, `- > a b`, `- ```js` or `- | a | b |`. A quote's lines before
+ *  its first block are its own too, as the marker line of `- >` over `  > b`. A list inside such a
+ *  quote holds items whose own paragraphs are list item lines, and a quote that holds a list keeps
+ *  its items' paragraphs list item lines. Each block outside every item is no list item line
+ *  either. On such a line the list keys do what they do outside a list, as the Proof editor's list
+ *  Tab moves only the items whose own paragraphs a caret or a selection touches (`touchesParagraph`
+ *  in `packages/proof-editor/src/list-tab.ts`), and its Tab in a table moves between cells. An
+ *  empty item's marker line holds no block and is a list item line. Where `definitions`, as Tab
+ *  and Shift+Tab read the lines, the marker line of an item whose first block is a reference
+ *  definition that starts there is a list item line too: Tab and Shift+Tab move a list item with
+ *  its blocks, a definition among them, wherever the caret stands in it, while the newline key's
+ *  list item line is a line of the item's own paragraph.
+ *  `blocks` are `text`'s own, as the box reads it (`boxBlocks`). */
+export function blockLines(
+  text: string,
+  blocks: readonly Block[],
+  definitions = false
+): ReadonlySet<number> {
+  const lines = new Set<number>();
+  const visit = (nodes: readonly Block[], item: Item | undefined) => {
+    for (const node of nodes) {
+      if (node.type === "listItem") visit(node.children, node);
+      else if (node.type === "list") visit(node.children, undefined);
+      else if (node.type === "blockquote") {
+        const first = node.children[0]?.position?.start.offset;
+        const from = node.position?.start.offset;
+        const to = first === undefined ? blockEnd(text, node) : lineStart(text, first) - 1;
+        if (from !== undefined && to !== undefined) addLines(from, to);
+        visit(node.children, undefined);
+      } else if (item === undefined || !itemWords(text, node)) {
+        const from = node.position?.start.offset;
+        const to = blockEnd(text, node);
+        if (from === undefined || to === undefined) continue;
+        const ownLine =
+          definitions &&
+          item !== undefined &&
+          node.type === "definition" &&
+          node === item.children[0] &&
+          node.position?.start.line === item.position?.start.line;
+        if (!ownLine) {
+          addLines(from, to);
+          continue;
+        }
+        // A definition that goes on past the marker line keeps its later lines none.
+        const next = text.indexOf("\n", from) + 1;
+        if (next > 0 && next <= to) addLines(next, to);
+      }
+    }
+  };
+  const addLines = (from: number, to: number) => {
+    for (let at = lineStart(text, from); at <= to; ) {
+      lines.add(at);
+      const newline = text.indexOf("\n", at);
+      if (newline === -1) break;
+      at = newline + 1;
+    }
+  };
+  visit(blocks, undefined);
+  return lines;
+}
+
+/** The list item whose own line starts at `start` in `tree`, `text`'s own as the box reads it
+ *  (`boxBlocks`), where the caller has already read it: a line of markers alone right under an
+ *  item's words holds the chain of empty items the box reads there, so a caret past the first
+ *  marker's start stands in the inner item (`caretItem`). */
+function locateLine(
+  text: string,
+  start: number,
+  tree: readonly Block[] = boxBlocks(text)
+): Located | undefined {
+  return locate(tree, text.slice(0, start).split("\n").length);
+}
+
+/** Where GFM's words start in the paragraph that opens at `words`, read up to `end`: after a
+ *  task's box and the space or tab after it, where words follow on the box's line, or after the
+ *  line break and the next line's quotes and indent, where the box ends its line and the paragraph
+ *  goes on past it before `end`; at `words` anywhere else. Given the paragraph's end, as
+ *  `openingWords` gives it, that is where GFM's words start, and at `words` GFM reads the box as
+ *  words, as CommonMark without GFM always does. Given the end of the box's line, as `itemPlace`
+ *  gives it, only a box that words follow on that line is found: a box alone on its line before
+ *  words on the next line is still a task's box to GFM, as `[X]` in `- [X]\n  words`, and
+ *  `openingWords` reads it. */
+export function afterTaskBox(text: string, words: number, end: number): number {
+  const box = /\[[ xX]\](?:[ \t]*(\r?\n)|[ \t](?=[ \t]*[^ \t\r\n]))/y;
+  box.lastIndex = words;
+  const match = box.exec(text);
+  if (match === null) return words;
+  const after =
+    match[1] === undefined ? box.lastIndex : sourceLine(text, box.lastIndex).contentStart;
+  return after < end ? after : words;
+}
+
+/** The marker, on the marker line whose marker `head` reads, of the item whose place `offset`
+ *  stands at (`itemPlace`): `head`'s, or, for an offset past the place after `head`'s marker and
+ *  padding, inside the marker of an item on the same line, that inner item's, and so on inward. */
+function placeMarker(text: string, head: ListMarker, offset: number): ListMarker {
+  let item = head;
+  let words = item.at + item.token.length + item.padding.length;
+  while (!item.empty && offset > words) {
+    const inner = markerAt(text, words);
+    if (inner?.at !== words) break;
+    item = inner;
+    words = item.at + item.token.length + item.padding.length;
+  }
+  return item;
+}
+
+/** Where `offset`, on the marker line whose marker `head` reads, stands in the Proof editor: an
+ *  offset before the item's words stands at their start, since the editor has no place in the
+ *  indent, quote prefix, marker, padding or task box before them, where a box that words follow on
+ *  its line is a task's (`afterTaskBox`): a box before words on the next line is `openingWords`'s.
+ *  An offset past an item's place, inside the marker of an item on the same line, stands at that
+ *  inner item's words (`placeMarker`). An empty item has one place, after its marker and box. An
+ *  offset in or after the words stays where it is. */
+export function itemPlace(text: string, head: ListMarker, offset: number): number {
+  const item = placeMarker(text, head, offset);
+  if (item.empty) return Math.max(offset, item.end);
+  const words = item.at + item.token.length + item.padding.length;
+  return Math.max(offset, afterTaskBox(text, words, item.end));
+}
+
+/** Whether `place`, on the marker line whose marker `head` reads, is the one place of an empty
+ *  item that ends right there with no space or tab (`itemPlace`): the line's end, right after a
+ *  bare marker or a task's box, `[ ]` or `[x]`. Words typed there would join the marker and make it
+ *  no marker, as `*Zed` is, or join the box and make it no box, as `[x]Zed` is, so each key that
+ *  leaves the caret there writes a space first: Tab and Shift+Tab (`spaceAfterMarker` in
+ *  `textarea-list-tab.ts`) and the newline key, for a box it moves to the new item. */
+export function needsSpaceAt(text: string, head: ListMarker, place: number): boolean {
+  const item = placeMarker(text, head, place);
+  return item.empty && place === item.end && !/[ \t]/.test(text[place - 1]);
+}
+
+/** Whether the marker line whose marker `head` reads holds nothing after its marker but maybe a
+ *  task's box alone: an empty item's line (`empty`), or `[X]` alone, which GFM reads as a task's
+ *  box where the item's words open on the next line, and as the item's words where they do not.
+ *  Only such an item can open its words on a later line (`openingWords`). */
+export function holdsBoxOrNothing(text: string, head: ListMarker): boolean {
+  const words = head.at + head.token.length + head.padding.length;
+  return head.empty || /^\[X\][ \t]*$/.test(text.slice(words, head.end));
+}
+
+/** The task's box that opens the words of the item whose marker `head` reads, with the blanks
+ *  after it on the marker line, as GFM reads one and the Proof editor holds it; undefined where
+ *  that line opens with none. It is `[ ]` or `[x]` alone on a blank marker line (`empty`), a box
+ *  that words follow on its line after a space or a tab, or, where `wordsBelow`, as where the
+ *  item's words open on the next line (`openingWords`), a box alone on the line, `[X]` included.
+ *  `[X]` alone with no words below is the item's words. */
+export function markerLineBox(
+  text: string,
+  head: ListMarker,
+  wordsBelow: boolean
+): string | undefined {
+  const words = head.at + head.token.length + head.padding.length;
+  const box = head.empty || wordsBelow ? /^\[[ xX]\][ \t]*/ : /^\[[ xX]\][ \t]+(?=[^ \t])/;
+  return box.exec(text.slice(words, head.end))?.[0];
+}
+
+/** Where the words of `item`, whose marker `head` reads, start where its marker line holds none,
+ *  a task's box aside (`holdsBoxOrNothing`), and its first paragraph goes on past that line: at
+ *  that paragraph's start on the next line, or, after a box alone on the marker line, `[X]`
+ *  included, where GFM's words start on the next line (`afterTaskBox`). The Proof editor holds
+ *  those words as the item's first paragraph, and its caret has no place on the marker line before
+ *  them. Undefined for any other item: one with words on its marker line, one that holds nothing
+ *  more, a bare marker a probe fills (`probeAfter`), and one that opens with another block. */
+export function openingWords(text: string, item: Item, head: ListMarker): number | undefined {
+  const first = item.children[0];
+  const start = first?.type === "paragraph" ? first.position?.start.offset : undefined;
+  const end = first?.position?.end.offset;
+  if (
+    !holdsBoxOrNothing(text, head) ||
+    start === undefined ||
+    end === undefined ||
+    end <= head.end
+  ) {
+    return undefined;
+  }
+  const words = head.at + head.token.length + head.padding.length;
+  // In a task the paragraph CommonMark reads opens with the box, on the marker line.
+  const opening = words < head.end && start === words ? afterTaskBox(text, words, end) : start;
+  return opening > head.end ? opening : undefined;
+}
+
+/** Where a list Tab puts `offset`, on the marker line whose marker `head` reads: as `itemPlace`
+ *  reads it, but at the start of the words of `item`, the item `head` marks, where its marker line
+ *  holds none and its first paragraph goes on past it (`openingWords`). If blanks follow an
+ *  empty non-task item's marker, its one place is one character past the marker: its content
+ *  column after a space, or the column a tab reaches, a spelling the editor never writes. A bare
+ *  marker keeps its end, where Tab writes the space the caret then goes past. */
+export function wordsPlace(
+  text: string,
+  head: ListMarker,
+  offset: number,
+  item: Item | undefined
+): number {
+  const words = item === undefined ? undefined : openingWords(text, item, head);
+  if (words !== undefined) return words;
+  if (blankStart(head) && head.padding !== "") return head.at + head.token.length + 1;
+  return itemPlace(text, head, offset);
+}
+
+/** `wordsPlace` of `offset` on the marker line whose marker `head` reads, for the item whose place
+ *  `offset` stands at (`placeMarker`), which `tree` holds. Only an item whose marker line holds
+ *  nothing after its marker but maybe a task's box can open its words on a later line
+ *  (`holdsBoxOrNothing`). */
+export function itemWordsPlace(
+  text: string,
+  head: ListMarker,
+  offset: number,
+  tree: readonly Block[]
+): number {
+  const item = placeMarker(text, head, offset);
+  const node = holdsBoxOrNothing(text, item) ? itemAt(tree, item.at) : undefined;
+  return wordsPlace(text, item, offset, node);
+}
+
+/** The list item whose words the line that starts at `start` goes on with after their first
+ *  line, a line that looks like a marker included, and the block of those words that holds it
+ *  (`continuedItem`, in `tree`, `text`'s own as the box reads it, `boxBlocks`), and where
+ *  `opening`, the item whose first paragraph opens on that line after a marker line that holds
+ *  nothing after its marker. A caret there stands in that item's words, as the Proof editor's
+ *  does. Undefined where the line goes on with no item's words, as a line of markers alone that
+ *  the box reads as empty items under an item's words, which is those items' own. */
+export function continuedLine(
+  text: string,
+  start: number,
+  tree: readonly Block[],
+  opening = false
+) {
+  return continuedItem(tree, text.slice(0, start).split("\n").length, opening);
+}
+
+/** The list item that holds, right among its own blocks after its first, the paragraph whose first
+ *  line is the line that starts at `start` in `text`, in `tree`, `text`'s own as the box reads it
+ *  (`boxBlocks`), and that paragraph: a later paragraph of the item, whose lines are list item
+ *  lines as its first paragraph's are. A paragraph of a quote or of a nested item inside the item
+ *  is that block's own. Undefined where no item holds such a paragraph there. */
+export function laterParagraph(text: string, start: number, tree: readonly Block[]) {
+  const line = text.slice(0, start).split("\n").length;
+  return itemBlockOnLine(
+    tree,
+    line,
+    (child, index) => index > 0 && child.type === "paragraph" && child.position?.start.line === line
+  );
+}
+
+/** The item whose words the caret at `caret` stands in, on the line that starts at `start`,
+ *  where the item `found` starts and `head` reads its marker; that item's marker, and what goes
+ *  before a new marker of its list (`lead`), the line's indent and any markers before the item
+ *  written as spaces (`innerLead`). Where `found` opens with a list whose first item's marker
+ *  follows `head` on the line, a caret past the place after `head`'s marker and padding stands in
+ *  the inner item, as `itemPlace` reads it, and so on inward, as the Proof editor's caret stands
+ *  in the inner item there. Where `found` opens on that line with a quote that opens with a
+ *  list, as in `- > - q`, or with quotes nested on the line down to one that does, as in
+ *  `- > > - q`, the line is no list item line of `found`, which the editor holds with an empty
+ *  first paragraph before the quote, but one of that list's first item: every caret on it stands
+ *  in that item, as in `> - q` or `> > - q`, at the innermost quote's first level, and a new marker
+ *  of its list goes after the line's quotes, the markers before them as spaces. */
+function caretItem(text: string, start: number, caret: number, found: Located, head: ListMarker) {
+  let item = found;
+  let itemHead = head;
+  for (;;) {
+    const words = itemHead.at + itemHead.token.length + itemHead.padding.length;
+    const first = item.item.children[0];
+    if (first?.type === "blockquote" && first.position?.start.offset === words) {
+      // The innermost of the quotes that open on the line, each the first block of the one before.
+      let quote = first;
+      let quotes = item.quotes + 1;
+      for (;;) {
+        const inside = quote.children[0];
+        const at = inside?.position?.start.offset;
+        if (inside?.type !== "blockquote" || at === undefined || at > lineEndAt(text, start)) break;
+        quote = inside;
+        quotes++;
+      }
+      const list = quote.children[0];
+      const inner = list?.type === "list" ? list.children[0] : undefined;
+      const at = inner?.position?.start.offset;
+      const innerHead =
+        at === undefined || at > lineEndAt(text, start) ? undefined : markerAt(text, at, quotes);
+      if (list?.type !== "list" || inner === undefined || innerHead === undefined) break;
+      item = {
+        after: quote.children.slice(1),
+        before: undefined,
+        depth: item.depth + quotes - item.quotes + 2,
+        item: inner,
+        lineQuotes: item.lineQuotes,
+        list,
+        parent: undefined,
+        previous: undefined,
+        quotes,
+      };
+      itemHead = innerHead;
+      continue;
+    }
+    if (itemHead.empty || caret <= words || first?.type !== "list") break;
+    const inner = first.children[0];
+    if (inner?.position?.start.offset !== words) break;
+    const innerHead = markerAt(text, words, item.quotes);
+    if (innerHead === undefined) break;
+    item = {
+      after: item.item.children.slice(1),
+      before: undefined,
+      depth: item.depth + 2,
+      item: inner,
+      lineQuotes: item.lineQuotes,
+      list: first,
+      parent: item.item,
+      previous: undefined,
+      quotes: item.quotes,
+    };
+    itemHead = innerHead;
+  }
+  return { found: item, head: itemHead, lead: innerLead(text, start, itemHead) };
+}
+
+/** The item whose words the caret at `caret` stands in (`caretItem`), on the line that starts at
+ *  `start` (`locateLine`, in `tree` where given): that item, as `Located`, with its marker `head`,
+ *  what goes before a new marker of its list (`lead`), and the words of its first paragraph
+ *  (`nodes`), none where it opens with another block. */
+export function caretLineItem(text: string, start: number, caret: number, tree?: readonly Block[]) {
+  const located = locateLine(text, start, tree);
+  if (located === undefined) return undefined;
+  const lineHead = marker(text, located.item, located.quotes);
+  if (lineHead === undefined) return undefined;
+  const { found, head, lead } = caretItem(text, start, caret, located, lineHead);
+  const first = found.item.children[0];
+  const nodes = first?.type === "paragraph" ? first.children : [];
+  return { found, head, lead, nodes };
+}
+
+/** The list item `item` on its own marker line, as `caretLineItem` reads the item a caret at the
+ *  start of its words stands in there, past any markers before it on that line, in `tree`,
+ *  `text`'s own, and where that line starts (`start`). The keys act on the item whose words a
+ *  later line goes on with (`continuedLine`) as on its marker line. Undefined where `item` has no
+ *  marker there, or where such a caret stands in another item, as in a quote inside an item. */
+export function ownLineItem(text: string, item: Item, tree: readonly Block[]) {
+  const at = item.position?.start.offset;
+  const head = at === undefined ? undefined : markerAt(text, at);
+  if (at === undefined || head === undefined) return undefined;
+  const start = lineStart(text, at);
+  const candidate = markerLine(text, start);
+  if (candidate === undefined) return undefined;
+  const words = head.at + head.token.length + head.padding.length;
+  const own = caretLineItem(text, start, words, tree);
+  return own?.found.item === item ? { ...own, start } : undefined;
+}

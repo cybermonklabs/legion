@@ -14,8 +14,8 @@ import {
   itemWords,
   type MarkdownNode,
 } from "../../__tests__/markdown-list-items";
+import type { NewlineEdit } from "./textarea-list-edits";
 import { listNewlineEdit } from "./textarea-list-newline";
-import type { NewlineEdit } from "./textarea-list-source";
 import { listTabEdit } from "./textarea-list-tab";
 import { listTypingEdit } from "./textarea-list-typing";
 

@@ -4,13 +4,14 @@ import { gfmAutolinkLiteral } from "micromark-extension-gfm-autolink-literal";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
 
+import type { SourceEdit } from "./textarea-list-edits";
 import {
   type Destination,
   keepsTypedBlocks,
   type MovedBlock,
   readsBack,
 } from "./textarea-list-readback";
-import { readEvents, type SourceEdit } from "./textarea-list-source";
+import { readEvents } from "./textarea-list-reading";
 
 type Events = ReturnType<typeof readEvents>["events"];
 

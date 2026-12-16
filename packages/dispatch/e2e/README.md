@@ -1080,6 +1080,9 @@ Both run `e2e/download-names.e2e.ts`, which reads how the engine names a downloa
 `filename*` and `filename` of its `Content-Disposition`, and whether it asks the server again
 for a download address it holds. WebKit writes each space of the name it reads from `filename*`
 as `_`, which that file's row of a name with spaces expects.
+Both also run the writing-box list rows of `e2e/textarea-list-grid.e2e.ts` whose words reach a
+line of two markers by keys, a paste, a drag or Undo, since the box's own command runs inside
+each engine's input events there.
 `firefox-download-navigation` runs the one row of
 `e2e/shell.e2e.ts` that follows a Download link before a chunk fails. `webkit-iphone` runs the
 phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts`,

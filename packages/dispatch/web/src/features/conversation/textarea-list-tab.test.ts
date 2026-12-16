@@ -23,8 +23,8 @@ import {
   standInExecCommand,
 } from "./textarea-list-fixture";
 import { textareaListKey, textareaListNewline } from "./textarea-list-keys";
-import { changesNothing, joinEdits } from "./textarea-list-move";
-import { TABLES } from "./textarea-list-source";
+import { changesNothing, joinEdits } from "./textarea-list-edits";
+import { TABLES } from "./textarea-list-reading";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
 test("a replaced empty marker maps its end past the writer's inserted space", () => {

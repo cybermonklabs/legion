@@ -67,8 +67,9 @@ type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "labe
  * under "Writing": the keys that send and add a line, the two marks the live view's box reads in
  * what is typed, the three marks that open the reference picker, then the list keys. Enter sends
  * or saves in two boxes, the live view's and the one at the bottom of the new issue page
- * (`IssueComposer`), whose newline key is Shift+Enter. Every other box adds a line on Enter, and
- * that includes each box of the default issue page, its Conversation tab's box too. Each row of
+ * (`IssueComposer`), whose newline key is Shift+Enter. An ask's option label adds the next option
+ * on Enter, Ctrl+Enter included, since a label is one line. Every other box adds a line on Enter,
+ * and that includes each box of the default issue page, its Conversation tab's box too. Each row of
  * Enter or Shift+Enter therefore names the boxes it holds for. `/` opens the live view's list
  * where it starts the message or follows a space or a line break (`AgentThread.tsx`'s
  * `slashAtCaret`), and `!` at the start of a Send or Aside is the session's shell input. `@`, `#`
@@ -80,7 +81,12 @@ type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "labe
  * row of its own: both on one row are wider than a phone's screen.
  */
 const WRITING_KEYS: readonly ShortcutRow[] = [
-  { enabled: true, id: "send", keys: ["$mod+Enter"], label: "Send" },
+  {
+    enabled: true,
+    id: "send",
+    keys: ["$mod+Enter"],
+    label: "Send, or add the next option in an ask's option label",
+  },
   {
     enabled: true,
     id: "send-on-enter",
@@ -92,7 +98,7 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "new-line",
     keys: ["Enter"],
     label:
-      "New line, or the next list item, in every other box, including each box of the default issue page",
+      "New line, or the next list item, in every other box, including each box of the default issue page. The next option in an ask's option label",
   },
   {
     enabled: true,

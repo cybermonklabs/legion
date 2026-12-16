@@ -14,7 +14,7 @@ import { createIssue, getArtifactText } from "./api";
 import { documentEditor, openSpec, placeCaretIn } from "./editor";
 import { listItems, selectionInEditor } from "./list-items";
 import { refPicker } from "./ref-picker";
-import { expect, type Page, test } from "./test";
+import { expect, type Page, test } from "./textarea-list-test";
 import {
   type Box,
   boxes,
@@ -113,17 +113,15 @@ for (const box of [...boxes, "issue page composer"] as const) {
       const lifted = `${three}\n${list.outdented}`;
       const ended = `${three}\n\n`;
       /** The newline key at the end of `before` makes `after`, with the caret at its end. One undo
-       *  takes back the key alone, with the words typed before it kept, and the key then makes
-       *  `after` again. Where the key only added text, undo leaves the caret at the end of
-       *  `before`; where it replaced some, undo selects that text again, and the caret goes back. */
+       *  takes back the key alone, with the words typed before it kept and the caret back where it
+       *  stood, and the key then makes `after` again. */
       const continueList = async (before: string, after: string) => {
         await field.press(newline);
         await expect(field).toHaveValue(after);
         await expectCaret(field, after.length);
         await field.press("ControlOrMeta+z");
         await expect(field).toHaveValue(before);
-        if (after.startsWith(before)) await expectCaret(field, before.length);
-        else await caret(field, before.length);
+        await expectCaret(field, before.length);
         await field.press(newline);
         await expect(field).toHaveValue(after);
       };
@@ -320,9 +318,7 @@ for (const { after, at, before, blocks, items, path, rule, to, typed, word } of 
     await expectCaret(field, to);
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);
-    // Undo selects again what the key's edit replaced, which can reach past the caret, so the
-    // caret goes back where it was.
-    await caret(field, at);
+    await expectCaret(field, at);
     await field.press("Enter");
     await expect(field).toHaveValue(after);
     await field.pressSequentially(word);
@@ -440,17 +436,21 @@ test("comment: the newline key on the empty last task of a sublist moves it out 
   expect(gfmItems(typed)).toEqual(editorItems);
 });
 
-// A ten-digit number is no list marker, so the newline key adds a plain line and the list keeps
-// its one item.
-// SLOW(>=2s): Opens a real comment and presses Enter after the largest number CommonMark reads.
+// SLOW(>=2s): Opens a real comment, where the newline key after item 999999998 starts item
+// 999999999, the largest number CommonMark reads. A ten-digit number is no list marker, so the key
+// after that item's words adds a plain line.
 test("comment: after item 999999999 the newline key adds a plain line", async ({ page }) => {
   const world = await seedWritingBoxes();
   const { field } = await openBox(page, world, "comment");
   await field.focus();
-  await field.pressSequentially("999999999. One");
+  await field.pressSequentially("999999998. One");
   await field.press("Enter");
-  await expect(field).toHaveValue("999999999. One\n");
-  await expectCaret(field, "999999999. One\n".length);
+  await expect(field).toHaveValue("999999998. One\n999999999. ");
+  await expectCaret(field, "999999998. One\n999999999. ".length);
+  await page.keyboard.insertText("Two");
+  await field.press("Enter");
+  await expect(field).toHaveValue("999999998. One\n999999999. Two\n");
+  await expectCaret(field, "999999998. One\n999999999. Two\n".length);
 });
 
 for (const box of ["agent live composer", "issue page composer"] as const) {
@@ -484,7 +484,7 @@ for (const box of ["agent live composer", "issue page composer"] as const) {
 
 /** `item` as the document stores it where the box writes an empty task, `- [ ] `, which GFM reads
  *  as an item whose words are `[ ]`: the document stores the editor's empty task as an empty
- *  plain item, `- ` (R7's first difference). */
+ *  plain item, `- `, since Markdown reads no empty task back as a task. */
 const asStoredEmptyTask = ([words, parent, depth, box]: GfmItem): GfmItem => [
   words === "[ ]" ? "" : words,
   parent === "[ ]" ? "" : parent,
@@ -513,9 +513,10 @@ for (const { after, before, keys, paragraph, quote } of [
   // the newline key splits the item as the editor's Enter does: a new empty item goes above, and
   // the item keeps its box and its content. Where the item is a task, the box writes that empty
   // item as an unchecked empty task, which GFM reads as the words `[ ]`, and the document stores
-  // the editor's as a plain empty item (R7's first difference), so the box's text is compared with
-  // the Markdown the document stores with that one difference taken out: each item's words,
-  // parent, depth and box. The box keeps the focus, and one undo takes back the key.
+  // the editor's as a plain empty item, since Markdown reads no empty task back as a task. So the
+  // box's text is compared with the Markdown the document stores with that one difference taken
+  // out: each item's words, parent, depth and box. The box keeps the focus, and one undo takes
+  // back the key.
   test(`comment: Enter on a blank marker line splits an item that holds more as the editor does: ${JSON.stringify(before)}`, async ({
     page,
   }) => {

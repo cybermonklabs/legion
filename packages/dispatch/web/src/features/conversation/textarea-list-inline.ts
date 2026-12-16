@@ -1,15 +1,13 @@
 import { decodeNamedCharacterReference } from "decode-named-character-reference";
 
-import type { Block, Inline } from "./textarea-list-source";
+import { sourceLine } from "./textarea-list-box-reading";
+import { type Block, type Inline, lineEndAt } from "./textarea-list-reading";
 
 /**
  * Where the list keys put a caret or a selection's end inside an item's words, as the Proof editor
- * does: the marks the newline key closes and opens again (`splitMarks`), the literal delimiter
- * runs whose split parts need escaping (`literalDelimiterRun`), the constructs the keys keep
- * whole (`unitAround`, `unitEdge`), and the place past the opening delimiters of the marks the
- * words open with (`afterOpeners`). It reads the words of the tree `textarea-list-source.ts`
- * reads and plans no edit: the plans of `textarea-list-tab.ts` and `textarea-list-newline.ts` use
- * these places.
+ * does, and how the newline key's split treats the words on each side of it: the marks it closes
+ * and opens again, the literal delimiters and the backslashes that would read otherwise at a new
+ * edge, and the hard breaks it keeps. It plans no edit.
  */
 
 /** A mark of an item's words that the newline key closes before its new line and opens again
@@ -20,7 +18,7 @@ import type { Block, Inline } from "./textarea-list-source";
  *  `flanking` says whether GFM's flanking rules bind its delimiters, as they bind strong's,
  *  emphasis' and strikethrough's, which open before no Unicode whitespace and close after none;
  *  a link's brackets and a code span's backticks open and close beside any. */
-interface Mark {
+export interface Mark {
   readonly start: number;
   readonly end: number;
   readonly wordsStart: number;
@@ -287,4 +285,162 @@ export function wordsAt(nodes: readonly Block[], offset: number): readonly Inlin
     }
   }
   return [];
+}
+
+/** Whether an unescaped backslash ends the words of the marks split at `cut`, the end of the
+ *  innermost one's words before the caret, which start at `wordsStart` among the inline `nodes`.
+ *  Such a backslash would escape the first closing delimiter put right after it, and GFM would
+ *  read the marks' delimiters as words: it is a backslash of the words, which a second backslash
+ *  keeps, as the editor writes it. A hard break, a backslash right before the end of a line the
+ *  paragraph goes on past, ends no words here: the split item keeps it (`completedBreakRun`). A
+ *  backslash that ends a bare web address belongs to the address, which a delimiter right after
+ *  it ends, so it ends no words here and stays as it is. */
+export function loneBackslashEnds(
+  text: string,
+  nodes: readonly Inline[],
+  wordsStart: number,
+  cut: number
+): boolean {
+  let backslashes = 0;
+  while (cut - backslashes > wordsStart && text[cut - 1 - backslashes] === "\\") backslashes++;
+  return backslashes % 2 === 1 && unitEdge(text, nodes, cut - 1) === cut - 1;
+}
+
+/** A split can make literal delimiters flank words, or expose a shortcut reference or an
+ *  autolink. The original text leaf distinguishes those characters from existing marks; a link's
+ *  own words are its mark's, and an autolink is already a unit, so neither is literal here. */
+export function literalTextAt(
+  nodes: readonly Inline[],
+  at: number
+): Extract<Inline, { readonly type: "text" }> | undefined {
+  for (const node of nodes) {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start === undefined || end === undefined || at < start || at >= end) continue;
+    if (node.type === "text") return node;
+    if (node.type === "link" || node.type === "linkReference") return undefined;
+    if ("children" in node) {
+      const found = literalTextAt(node.children, at);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
+/** Whether a delimiter run between `before` and `after` can open (`left`) or close (`right`), by
+ *  CommonMark's flanking rules; a line's start or end is whitespace. */
+function flanking(before: string, after: string) {
+  const space = (char: string) => char === "" || /\s/u.test(char);
+  const mark = (char: string) => /[\p{P}\p{S}]/u.test(char);
+  return {
+    left: !space(after) && (!mark(after) || space(before) || mark(before)),
+    right: !space(before) && (!mark(before) || space(after) || mark(after)),
+  };
+}
+
+/** A literal delimiter run that the split cuts where one of its parts can open or close a mark at
+ *  its new edge, or one that the split leaves at the end of the first item's words or at the
+ *  start of the new item's words where that new edge lets it open or close a mark it could not
+ *  before. A run neither part of which can open or close stays the same words without escapes. A
+ *  run whose flanking the edge does not widen stays as it is, for the block-syntax escapes of each
+ *  side to judge. */
+export function literalSplitRun(
+  text: string,
+  nodes: readonly Inline[],
+  at: number
+): readonly [number, number] | undefined {
+  const inside = literalDelimiterRun(text, nodes, at);
+  if (inside !== undefined) {
+    const first = flanking(text[inside[0] - 1] ?? "", "");
+    const second = flanking("", text[inside[1]] ?? "");
+    return first.left || first.right || second.left || second.right ? inside : undefined;
+  }
+  const charAt = /[*_~]/.test(text[at] ?? "") ? at : at - 1;
+  const node = literalTextAt(nodes, charAt);
+  const char = text[charAt];
+  const from = node?.position?.start.offset;
+  const to = node?.position?.end.offset;
+  if (from === undefined || to === undefined || !/[*_~]/.test(char ?? "")) return undefined;
+  const [start, end] = delimiterRun(text, char, [charAt, charAt + 1], [from, to]);
+  if (start >= end || (start !== at && end !== at)) return undefined;
+  const before = text[start - 1] ?? "";
+  const after = text[end] ?? "";
+  const was = flanking(before, after);
+  const now = start === at ? flanking("", after) : flanking(before, "");
+  return (now.left && !was.left) || (now.right && !was.right) ? [start, end] : undefined;
+}
+
+/** A parsed inline child can end at the next line's start, before that line's containers.
+ *  Those containers are not part of closing syntax relocated onto the split's earlier line. */
+export function relocatedClose(text: string, wordsEnd: number, end: number): string {
+  return text.slice(Math.max(wordsEnd, sourceLine(text, wordsEnd).contentStart), end);
+}
+
+/** Where the words from `wordsStart` to `to` among the inline `nodes` end where the newline key
+ *  ends an item's words or closes the marks it splits after them. Where `flanking`, as for
+ *  strong, emphasis and strikethrough, which close after no Unicode whitespace, they end before
+ *  what of it ends them; else before the spaces and tabs CommonMark drops at a line's end, as a
+ *  link keeps the rest (`cut`). A backslash that ends the words left before closing delimiters,
+ *  also one at the end of the paragraph's last line, which GFM reads as a word, is a backslash of
+ *  the words, which keeps a second one before them (`backslash`, `loneBackslashEnds`). */
+export function closingPlace(
+  text: string,
+  nodes: readonly Inline[],
+  wordsStart: number,
+  to: number,
+  flanking: boolean
+) {
+  const words = text.slice(wordsStart, to);
+  const cut = wordsStart + (flanking ? words.trimEnd() : words.replace(/[ \t]+$/, "")).length;
+  return { backslash: loneBackslashEnds(text, nodes, wordsStart, cut) ? "\\" : "", cut };
+}
+
+/** A run of hard breaks the split item keeps (`completedBreakRun`): where it starts, each break as
+ *  written up to its line break (`spellings`, a backslash or spaces), and where the words after it
+ *  start (`place`). */
+export interface BreakRun {
+  readonly start: number;
+  readonly spellings: readonly string[];
+  readonly place: number;
+}
+
+/** The run of hard breaks right before `at` among the inline `nodes`, where `at` stands at the
+ *  start of the words of the line after the run, or at the end of the line its last break ends,
+ *  which stands after that break, its later edge where both are as near. The split item keeps the
+ *  run, one break or more, and breaks need content after them to stay breaks rather than a
+ *  backslash of the words or nothing. A caret before a break's source is not after that break,
+ *  even when the line's container prefix maps it there. Undefined where no break stands right
+ *  before `at`, and where a mark's closing delimiter stands between them, as where a link closes
+ *  right after the run. */
+export function completedBreakRun(
+  text: string,
+  nodes: readonly Inline[],
+  at: number
+): BreakRun | undefined {
+  const spellings: string[] = [];
+  let start = 0;
+  let end = 0;
+  const visit = (nodes: readonly Inline[]): void => {
+    for (const node of nodes) {
+      const from = node.position?.start.offset;
+      const to = node.position?.end.offset;
+      if (from === undefined || to === undefined || from >= at) continue;
+      if ("children" in node) {
+        visit(node.children);
+      } else if (
+        node.type === "break" &&
+        (to <= at || (at === lineEndAt(text, from) && to === text.indexOf("\n", at) + 1))
+      ) {
+        if (spellings.length === 0) start = from;
+        spellings.push(text.slice(from, lineEndAt(text, from)));
+        end = to;
+      } else {
+        spellings.length = 0;
+      }
+    }
+  };
+  visit(nodes);
+  if (spellings.length === 0) return undefined;
+  const place = sourceLine(text, end).contentStart;
+  return at > place ? undefined : { place, spellings, start };
 }

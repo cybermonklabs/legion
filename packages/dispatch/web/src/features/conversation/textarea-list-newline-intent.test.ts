@@ -14,7 +14,8 @@ import {
 } from "../../__tests__/markdown-list-items";
 import { applyNewlineEdit, pressedNewline, typeMore, typeZed } from "./textarea-list-fixture";
 import { checkedNewline, type NewlinePlan } from "./textarea-list-newline-intent";
-import { boxBlocks, type SourceEdit } from "./textarea-list-source";
+import { boxBlocks } from "./textarea-list-box-reading";
+import type { SourceEdit } from "./textarea-list-edits";
 
 /** The text `marked` holds without its `‸`, and the caret where the `‸` stands. */
 function marked(text: string) {

@@ -8,7 +8,8 @@ import { expect, test } from "bun:test";
 
 import { firstItem, gfmItems, gfmTree, itemWords } from "../../__tests__/markdown-list-items";
 import { itemRuns, pressedNewline, pressNewline, typeZed } from "./textarea-list-fixture";
-import { boxBlocks, type Inline, readerBlocks } from "./textarea-list-source";
+import { boxBlocks, micromarkBlocks as readerBlocks } from "./textarea-list-box-reading";
+import type { Inline } from "./textarea-list-reading";
 
 // The editor has no place inside a picture, an inline HTML tag, an escape or a character
 // reference, which it holds as the one character it stands for, and splits an autolink, a bare

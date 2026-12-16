@@ -469,33 +469,50 @@ for (const engine of COMMAND_ENGINES) {
   });
 }
 
-// Blanks pasted alone before the inner marker of a line of two markers add nothing: list typing
-// cancels the paste and makes no edit, so no input follows it. The key after it carries its own
-// input type, the command's in WebKit and none in Chromium, whose command fires no `beforeinput`,
-// and never the paste's, for which span mapping would put a held block back.
+// Blanks put alone before the inner marker of a line of two markers add nothing. List typing
+// cancels a paste of them, so no input follows it, and takes a drop's out again once the browser
+// has written them, so the box holds what React drew and React reports no change. The key after
+// either carries its own input type, the command's in WebKit and none in Chromium, whose command
+// fires no `beforeinput`, and never the paste's or the drop's, for which span mapping would put
+// the cut block back into the list.
 for (const engine of COMMAND_ENGINES) {
-  test(`blanks pasted alone at a line of two markers leave the next key its own input type in ${engine}`, async () => {
-    const changes: MentionFieldChange[] = [];
-    const user = userEvent.setup();
-    const { restore } = renderField(undefined, false, { body: "- Alpha\n- - Bravo", changes });
-    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-    const { restore: restoreCommand } = standInExecCommand(field, engine);
-    try {
-      await user.click(field);
-      field.setSelectionRange("- Alpha\n- ".length, "- Alpha\n- ".length);
-      await user.paste("  ");
-      expect(field.value).toBe("- Alpha\n- - Bravo");
-      expect(changes).toEqual([]);
-      await user.keyboard("{Tab}");
-      expect(field.value).toBe("- Alpha\n  - - Bravo");
-      expect(changes.map((change) => change.inputType)).toEqual([
-        engine === "WebKit" ? "insertText" : undefined,
-      ]);
-    } finally {
-      restoreCommand();
-      restore();
-    }
-  });
+  for (const put of ["pasted", "dropped"] as const) {
+    test(`blanks ${put} alone at a line of two markers leave the next key its own input type in ${engine}`, async () => {
+      const before = "Zed\n\n- Alpha\n  - Zed\n  - Bravo\n- - Charlie";
+      const changes: MentionFieldChange[] = [];
+      const user = userEvent.setup();
+      const { restore } = renderField(undefined, false, { body: before, changes });
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+      const { restore: restoreCommand } = standInExecCommand(field, engine);
+      try {
+        await user.click(field);
+        field.setSelectionRange(0, "Zed\n\n".length);
+        await user.cut();
+        const cut = "- Alpha\n  - Zed\n  - Bravo\n- - Charlie";
+        const inner = cut.length - "- Charlie".length;
+        if (put === "pasted") {
+          field.setSelectionRange(inner, inner);
+          await user.paste("  ");
+        } else act(() => dropWords(field, "  ", inner));
+        expect(field.value).toBe(cut);
+        field.setSelectionRange("- Alpha\n".length, "- Alpha\n  - Zed\n  - Bravo".length);
+        await user.keyboard("{Shift>}{Tab}{/Shift}");
+        const after = "- Alpha\n- Zed\n- Bravo\n- - Charlie";
+        expect(field.value).toBe(after);
+        expect(changes.map((change) => change.inputType)).toEqual([
+          "deleteByCut",
+          engine === "WebKit" ? "insertText" : undefined,
+        ]);
+        expect(spansAfter(before, changes)).toEqual({
+          held: [{ cut: "Zed\n\n", id: "b1", offset: 0, text: "Zed" }],
+          live: [{ end: after.length, id: "b2", start: 0 }],
+        });
+      } finally {
+        restoreCommand();
+        restore();
+      }
+    });
+  }
 }
 
 // Keys typed straight after a pick, with no wait between them, land right after the mention and

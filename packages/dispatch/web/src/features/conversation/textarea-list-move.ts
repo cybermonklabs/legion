@@ -1,54 +1,34 @@
+import { sourceLine } from "./textarea-list-box-reading";
+import { joinEdits, type ListTabEdit, type SourceEdit } from "./textarea-list-edits";
+import {
+  contentIndent,
+  followsParagraph,
+  type ListMarker,
+  marker,
+  selectionMarker,
+} from "./textarea-list-marker";
+import { holdsBoxOrNothing, openingWords } from "./textarea-list-place";
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   type Block,
-  blockEnd,
-  contentIndent,
-  endingParagraph,
-  fits,
-  followsParagraph,
-  holdsBoxOrNothing,
   type Item,
   type List,
-  type ListMarker,
-  type Located,
   lineEndAt,
   lineStart,
-  marker,
-  openingWords,
+  lineView,
   type PrefixPiece,
-  type SourceEdit,
   type SourceLine,
-  selectionMarker,
-  sourceLine,
-} from "./textarea-list-source";
+  sourceLead,
+} from "./textarea-list-reading";
+import { blockEnd, endingParagraph, fits, type Located } from "./textarea-list-tree";
 
 /**
- * The item moves both keys plan with: the re-indent of an item's lines (`writeLine`, `shiftLines`,
- * `moveItem`), how an item put right under a paragraph line is written there (`itemOpening`), the
- * blank lines that go where a key puts more into an empty item (`blanksAfterEmptyItem`), Tab and
- * Shift+Tab on one item (`itemTabEdit`), Shift+Tab's plan for one item, which the newline key
- * lifts an empty item with too (`itemLiftPlan`), the lift of items out of their list
- * (`liftItems`), and the one edit that makes many source changes (`joinEdits`). A key changes
- * only the lines of the items and blocks it moves; the read-back of `textarea-list-readback.ts`
- * holds back a Tab plan that would read another block otherwise, and the newline key's contract
- * (`textarea-list-newline-intent.ts`) a newline plan. Tab and Shift+Tab over a caret or a
- * selection plan with them in `textarea-list-tab.ts`, and the newline key in
- * `textarea-list-newline.ts`. Reading the source they change is `textarea-list-source.ts`'s.
+ * The item moves both keys plan with: the re-indent of an item's lines, how an item put right
+ * under a paragraph line is written there, the blank lines that go where a key puts more into an
+ * empty item, and the lift of items out of their list. A key changes only the lines of the items
+ * and blocks it moves; Tab's read-back (`readsBack`) and the newline key's contract hold back a
+ * plan that would read another block otherwise.
  */
-
-/** A list key's edit of a box's text: `replacement` for `start`..`end`, and where an offset of the
- *  old text stands in the new one. */
-export interface ListTabEdit {
-  readonly start: number;
-  readonly end: number;
-  readonly replacement: string;
-  readonly map: (position: number) => number;
-}
-
-/** Whether `edit` leaves the text as it was: it puts nothing in place of nothing. */
-export function changesNothing(edit: ListTabEdit): boolean {
-  return edit.start === edit.end && edit.replacement === "";
-}
 
 /** The marker's container ordinal, counting quotes and list items, not its Markdown list depth.
  *  The same ordinal selects that item's indentation on a later line. */
@@ -184,6 +164,71 @@ export function shiftLines(
     const next = text.indexOf("\n", at);
     if (next === -1) break;
     at = next + 1;
+  }
+}
+
+/** A new marker with no words cannot keep lazy paragraph lines without their missing containers.
+ *  A lazy line keeps its own quotes, and the marker line's containers past them go in after those
+ *  (`sourceLead`). A missing quote follows directly; before any other piece, a last quote with no
+ *  blank needs its own space so the following indent keeps its columns past the quote's content.
+ *  A fence or HTML block that `item` leaves open holds the text's last line of only blanks, which
+ *  the item's content column takes in full, though micromark ends the block, and the item, at
+ *  that line's start, past `end`: past a new content column its blanks would be the block's, so it
+ *  moves too. */
+export function shiftLaterLines(
+  text: string,
+  head: ListMarker,
+  end: number,
+  item: Item,
+  shift: number,
+  quotes: number,
+  edits: SourceEdit[],
+  blankMarker: boolean,
+  after: number
+): void {
+  const depth = itemDepth(text, head);
+  const content = contentIndent(head);
+  let lazy = blankMarker;
+  for (let at = text.indexOf("\n", after) + 1; at > 0 && at < end; ) {
+    const line = sourceLine(text, at);
+    const view = lineView(line, quotes);
+    const blank = lineIsBlank(text, line, depth);
+    if (!blank && lazy && (view.quotes < quotes || view.indent < content)) {
+      if (view.quotes === quotes) {
+        writeLine(line, content + shift - view.indent, lineTarget(line, depth), edits);
+      } else {
+        const marker = sourceLine(text, head.at);
+        const own = marker.start + lineView(marker, view.quotes).prefixEnd;
+        const to = marker.start + head.prefixEnd;
+        const nextPiece = marker.pieces.find(
+          (piece) =>
+            piece.start >= own && piece.start < to && (piece.kind === "quote" || piece.columns > 0)
+        );
+        const containers = sourceLead(marker, to, own);
+        const indent = " ".repeat(content + shift + (head.needsQuoteSpace ? 1 : 0));
+        const quoteSpace = view.needsQuoteSpace && nextPiece?.kind !== "quote" ? " " : "";
+        writeLine(line, -view.indent, lineTarget(line, depth), edits);
+        edits.push({
+          end: line.contentStart,
+          start: line.contentStart,
+          text: `${quoteSpace}${containers}${indent}`,
+        });
+      }
+    } else {
+      lazy = false;
+      if (shift !== 0 && view.indent >= content && (!blank || line.verbatim)) {
+        writeLine(line, shift, lineTarget(line, depth), edits);
+      }
+    }
+    const next = text.indexOf("\n", at);
+    if (next === -1) break;
+    at = next + 1;
+  }
+  const open = item.position?.end.offset;
+  if (shift === 0 || open === undefined || open <= end || text.includes("\n", open)) return;
+  const line = sourceLine(text, open);
+  if (lineIsBlank(text, line, depth) && lineView(line, quotes).indent >= content) {
+    writeLine(line, shift, lineTarget(line, depth), edits);
   }
 }
 
@@ -447,41 +492,10 @@ export function liftItems(
   return blanks !== undefined ? blocksStart : end;
 }
 
-/** The edit that makes `edits`, in order of `start` and apart, to `text` from `start` to `end`.
- *  `map` takes an offset where an edit puts text in past that text, also where another edit ends
- *  there, so a caret after a respelled bare marker goes past the space written after it. */
-export function joinEdits(
-  text: string,
-  start: number,
-  end: number,
-  edits: readonly SourceEdit[]
-): ListTabEdit {
-  const pieces: string[] = [];
-  let copied = start;
-  for (const edit of edits) {
-    pieces.push(text.slice(copied, edit.start), edit.text);
-    copied = edit.end;
-  }
-  pieces.push(text.slice(copied, end));
-  const replacement = pieces.join("");
-  const map = (position: number) => {
-    let shift = 0;
-    for (const edit of edits) {
-      if (position < edit.start) break;
-      if (position < edit.end) {
-        return edit.start + shift + Math.min(position - edit.start, edit.text.length);
-      }
-      shift += edit.text.length - (edit.end - edit.start);
-    }
-    return position + shift;
-  };
-  return { end, map, replacement, start };
-}
-
 /** The moves of a key's plan for one item: its edits, in the order the moves make them, each
  *  block it moves, with where it then stands (`readsBack`), and where the last line it changes
  *  ends. */
-export interface ItemMovePlan {
+interface ItemMovePlan {
   readonly edits: SourceEdit[];
   readonly moved: MovedBlock[];
   readonly end: number;
@@ -493,8 +507,7 @@ export interface ItemMovePlan {
  *  (`selectionMarker`). `unchanged` where it stands in no item, where its parent's marker cannot
  *  be read, or where it already stands at that marker's column; undefined where its own marker
  *  or a block the lift moves has no place in the source. Shift+Tab (`itemTabEdit`) and the newline
- *  key on the last empty item of a sublist (`emptyItemPlan` in `textarea-list-newline.ts`) both
- *  move the item with this plan. */
+ *  key on the last empty item of a sublist (`emptyItemPlan`) both move the item with this plan. */
 export function itemLiftPlan(text: string, found: Located): ItemMovePlan | "unchanged" | undefined {
   const quotes = found.quotes;
   const current = selectionMarker(text, found.item, quotes);

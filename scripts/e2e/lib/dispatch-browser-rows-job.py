@@ -7,11 +7,13 @@ client, to serve as a negative control. Then it starts a PostgreSQL of its own, 
 Playwright's Chromium, and runs each row the harness names, one spec file at a time with
 --workers=1 and --retries=0, each on a database of its own. A row of `expect: pass` holds when
 Playwright exits 0 with at least one test passed and none failed. A row of `expect: fail`, a
-negative control, names a grep and holds only on the failure of the tests it names: Playwright
-exits 1 with at least one test failed, each failed test's report names an assertion's error
-(`expect(`), and no test was interrupted or did not run. So a spec or grep that matches no test,
-a server start that fails, and a fixture or hook that throws rather than asserts hold no row. Each
-row's result names its failed tests.
+negative control, names a grep and a fail_at, and holds only on the failure fail_at names:
+Playwright exits 1 with at least one test failed, the first error of each failed test's report is
+an assertion's (`expect(`) whose message's first line or whose stack's first frame under e2e/
+fail_at matches, and no test was interrupted, skipped or did not run. So a spec or grep that
+matches no test, a server start that fails, a fixture or hook that throws rather than asserts, and
+an assertion of the test's setup before the one fail_at names hold no row. Each row's result
+names its failed tests.
 
 The Job holds no checkout, so the harness writes this file into the Job's command. Everything it
 reads comes from the environment the harness sets:
@@ -20,7 +22,7 @@ reads comes from the environment the harness sets:
   DBR_COMMIT          the 40-character commit to build
   DBR_MERGE_WITH      a commit to merge into DBR_COMMIT before building, or empty
   DBR_CONTROL_COMMIT  a commit whose web client the rows with client "control" are served, or empty
-  DBR_ROWS            a JSON array of rows: {label, spec, project, grep, client, expect}
+  DBR_ROWS            a JSON array of rows: {label, spec, project, grep, client, expect, fail_at}
   DBR_BUCKET          the Cloud Storage bucket the results go to
   DBR_OBJECT_PREFIX   the object prefix under that bucket; the Job writes <prefix>/<job>/...
   DBR_JOB             the Job's name, from the downward API
@@ -34,7 +36,8 @@ published, on which the Job's pod failure policy fails the Job; results.json the
 
 It writes Cloud Storage at https://storage.googleapis.com, with the token the metadata server
 gives the Job's pod (at GCE_METADATA_HOST where that is set). Its run is under
-`if __name__ == '__main__'`, so a test can load this file as a module and call row_verdict.
+`if __name__ == '__main__'`, so a test can load this file as a module and call row_verdict, and the
+harness loads it to print results.json through `escape`.
 """
 
 import hashlib, json, os, re, resource, shlex, shutil, subprocess, sys, tarfile, threading, time, urllib.error, urllib.parse, urllib.request
@@ -261,30 +264,63 @@ def postgres_bin():
 
 
 # What Playwright's line reporter prints, as Playwright 1.64.1 writes it (the playwright package's
-# lib/runner/index.js: LineReporter, and TerminalReporter's summary and failure reports). With its
-# colours on, under FORCE_COLOR or on a terminal, it writes them, and it writes the cursor-up and
-# erase-line pair `ESC[1A ESC[2K` before each line it rewrites, the summary's first line among
-# them; with its colours off it strips every escape itself. The verdict reads the text without
-# them.
-escape = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
+# lib/runner/index.js: LineReporter, and TerminalReporter's summary and failure reports). It writes
+# the cursor-up and erase-line pair `ESC[1A ESC[2K` before each line it rewrites, the summary's
+# first line among them, and its colours under FORCE_COLOR or on a terminal. A test's title and
+# what a test prints are the tested commit's, and so is results.json, since that commit's code runs
+# in the Job's pod: an OSC there, such as OSC 52, which writes the clipboard, acts on the terminal
+# that shows it. So the verdict reads, and the harness prints, the text without CSI and OSC
+# sequences, each in its 7-bit and its 8-bit form, and without any other control character but a
+# tab and a line feed, so that no other sequence can start.
+escape = re.compile(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)?'
+                    r'|[\x00-\x08\x0b-\x1f\x7f-\x9f]')
 # The summary it prints last: a line `  <count> <kind>` at two spaces for each kind of outcome,
 # `passed` followed by the run's duration in parentheses, and under `failed`, `interrupted` and
 # `flaky` each such test's title at four spaces, padded with a rule of U+2500 to 100 columns.
 summary_line = re.compile(r'  (\d+) (passed|failed|interrupted|flaky|skipped|did not run)(?: \(\S+\))?')
 # The report it prints as a test fails: `  <n>) <title>`, padded with the rule, where the title
 # goes on with ` <U+203A> <step>` when the error was inside a test.step, then each of the test's
-# errors, every line at four spaces or more. An assertion's error opens with the matcher's line
-# `expect(<receiver>).<matcher>(...)` after `Error: `, or, where the assertion names a message of
-# its own, after the line `Error: <message>`. A fixture or a hook that throws opens its error with
-# its own message, a timeout with `Test timeout of`, and a test the run stopped with
-# `Test was interrupted.`
+# errors in turn, every line at four spaces or more. An error opens with its message. An
+# assertion's message opens with the matcher's line `expect(<receiver>).<matcher>(...)` after
+# `Error: `, or, where the assertion names a message of its own, with `Error: <message>`, a blank
+# line and the matcher's line. A fixture or a hook that throws opens its message with its own
+# words, a timeout with `Test timeout of`, and a test the run stopped with `Test was interrupted.`
+# The code the report quotes follows the message, `> 23 |`, `  22 |` and the caret's `     |`,
+# after `   at <file>:<line>` where that file is not the test's, and then the error's stack, a
+# frame to a line, `    at <file>:<line>:<column>` or `    at <function> (<file>:<line>:<column>)`.
 report_header = re.compile(r'  \d+\) (.*)')
-assertion_line = re.compile(r'    (?:Error: )?expect\(')
+matcher_line = re.compile(r'(?:Error: )?expect\(')
+quoted_line = re.compile(r'[> ] *\d* \||   at \S+:\d+$')
+stack_line = re.compile(r'    at ')
+e2e_frame = re.compile(r'    at (?:.* \()?(?:.*/)?(e2e/[^\s():]+:\d+:\d+)\)?')
 
 
 def title_of(line):
     """A test's title from its summary or report line: the line without its indent or rule."""
     return re.sub(r'\s*\u2500*$', '', line.strip())
+
+
+def first_error(errors):
+    """The first error of a failed test, from the lines ERRORS of its report under the header:
+    (whether it is an assertion's, its message's first line, and its stack's first frame in a file
+    under e2e/ as `e2e/<path>:<line>:<column>`, or '')."""
+    lines = [error[4:] for error in errors]
+    start = next((index for index, line in enumerate(lines) if line.strip()), len(lines))
+    end = start
+    while end < len(lines) and not quoted_line.match(lines[end]) and not stack_line.match(lines[end]):
+        end += 1
+    message = lines[start:end] or ['']
+    while end < len(lines) and (not lines[end].strip() or quoted_line.match(lines[end])):
+        end += 1
+    frames = []
+    while end < len(lines) and stack_line.match(lines[end]):
+        frames.append(lines[end])
+        end += 1
+    frame = next((found.group(1) for found in map(e2e_frame.fullmatch, frames) if found), '')
+    named = message.index('') + 1 if '' in message else len(message)
+    asserted = bool(matcher_line.match(message[0])) or (
+        message[0].startswith('Error: ') and named < len(message) and message[named].startswith('expect('))
+    return asserted, message[0], frame
 
 
 def row_verdict(row, code, log_text):
@@ -293,13 +329,14 @@ def row_verdict(row, code, log_text):
     pairs and failed_tests the titles of the tests it lists as failed.
 
     An expect-pass row holds on exit 0 with at least one test passed and none failed. An
-    expect-fail row holds only on the failure its grep names: exit 1 with at least one test
-    failed, each failed test's report naming an assertion's error, and no test interrupted or
-    left unrun. So no row holds where no test ran: Playwright exits 1 on `No tests found` with no
-    summary, and a server start that fails fails no test or leaves tests unrun. Nor does a control
-    whose failed test's report names no assertion, as the report of a fixture or a hook that threw
-    does not, or whose run stopped with a test interrupted. A fixture that fails an `expect` of its
-    own reads as an assertion here."""
+    expect-fail row holds only on the failure its grep and its fail_at name: exit 1 with at least
+    one test failed, the first error of each failed test an assertion's whose message's first line
+    or whose stack's first frame under e2e/ fail_at, a Python regular expression, matches, and no
+    test interrupted, skipped or left unrun. So no row holds where no test ran: Playwright exits 1
+    on `No tests found` with no summary, and a server start that fails fails no test or leaves
+    tests unrun. Nor does a control whose failed test's first error is no assertion, as that of a
+    fixture or a hook that threw is not, or is an assertion before the one fail_at names, such as
+    the setup's check that a box is visible, which a client from before that box fails first."""
     lines = escape.sub('', log_text).splitlines()
     totals, counts, listed, reports = [], {}, {}, []
     for index, line in enumerate(lines):
@@ -319,19 +356,22 @@ def row_verdict(row, code, log_text):
                 if error and not error.startswith('    '):
                     break
                 errors.append(error)
-            reports.append((title_of(report.group(1)), any(assertion_line.match(error) for error in errors)))
+            reports.append((title_of(report.group(1)), first_error(errors)))
     failed_tests = listed.get('failed', [])
 
-    def failed_in_assertion(title):
+    def failed_at(title):
         # A report's title is the summary's, or the summary's with ` <U+203A> <step>` after it.
-        return any(asserted for report, asserted in reports if report == title or report.startswith(title + ' \u203a '))
+        found = [error for report, error in reports if report == title or report.startswith(title + ' \u203a ')]
+        return bool(found) and all(
+            asserted and (re.search(row['fail_at'], message) or (frame and re.search(row['fail_at'], frame)))
+            for asserted, message, frame in found)
 
     if row['expect'] == 'pass':
         held = code == 0 and counts.get('passed', 0) > 0 and counts.get('failed', 0) == 0
     else:
-        held = (bool(row.get('grep')) and code == 1 and counts.get('failed', 0) > 0
-                and len(failed_tests) == counts['failed'] and all(map(failed_in_assertion, failed_tests))
-                and counts.get('interrupted', 0) == 0 and counts.get('did not run', 0) == 0)
+        held = (bool(row.get('grep')) and bool(row.get('fail_at')) and code == 1 and counts.get('failed', 0) > 0
+                and len(failed_tests) == counts['failed'] and all(map(failed_at, failed_tests))
+                and not any(counts.get(kind, 0) for kind in ('interrupted', 'skipped', 'did not run')))
     return {'held': held, 'totals': totals, 'failed_tests': failed_tests}
 
 

@@ -26,7 +26,7 @@ import {
   typeMore,
   typeZed,
 } from "./textarea-list-fixture";
-import { boxBlocks } from "./textarea-list-source";
+import { boxBlocks } from "./textarea-list-box-reading";
 
 /** The blocks GFM reads in the first list item of `markdown`, in order: each paragraph as its
  *  words, a task's box not among them, and each other block as its type. */

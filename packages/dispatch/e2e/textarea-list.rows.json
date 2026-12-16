@@ -1,0 +1,14 @@
+[
+  { "label": "textarea-list-tab", "spec": "textarea-list-tab.e2e.ts" },
+  { "label": "textarea-list-tab-moves", "spec": "textarea-list-tab-moves.e2e.ts" },
+  { "label": "textarea-list-grid", "spec": "textarea-list-grid.e2e.ts", "grep": "grid: " },
+  { "label": "textarea-list-continue", "spec": "textarea-list-continue.e2e.ts" },
+  { "label": "textarea-list-typing", "spec": "textarea-list-typing.e2e.ts" },
+  { "label": "textarea-list-controls", "spec": "textarea-list-controls.e2e.ts" },
+  { "label": "list-tab", "spec": "list-tab.e2e.ts" },
+  { "label": "rich-list-tab", "spec": "rich-list-tab.e2e.ts" },
+  { "label": "keyboard-stub", "spec": "keyboard.stub.e2e.ts", "project": "stub" },
+  { "label": "agent-skill-completion", "spec": "agent-skill-completion.e2e.ts" },
+  { "label": "btw-empty", "spec": "btw.e2e.ts", "grep": "/btw with nothing after it" },
+  { "label": "agents-mode", "spec": "agents.e2e.ts", "grep": "a mode no selected agent advertises leaves Send dead" }
+]

@@ -6,10 +6,9 @@
 import { gfmItems } from "../web/src/__tests__/markdown-list-items";
 import { createComment, createIssue, getArtifactText } from "./api";
 import { documentEditor, openSpec, placeCaretIn } from "./editor";
-import { wordsInField } from "./issue-page-l";
 import { selectionInEditor } from "./list-items";
-import { expect, test } from "./test";
-import { caret, expectCaret, openBox } from "./textarea-lists";
+import { expect, test } from "./textarea-list-test";
+import { caret, composeText, dragOnto, expectCaret, openBox } from "./textarea-lists";
 import { seedWritingBoxes } from "./writing-boxes";
 
 // Words typed at the start of the outer item's words on a line of two markers, right before the
@@ -67,12 +66,10 @@ test("comment: words an input method composes at the start of a line of two mark
   const { field } = await openBox(page, world, "comment");
   const before = "- Alpha\n- - Bravo";
   const typed = "- Alpha\n- Zed\n  - Bravo";
-  const cdp = await page.context().newCDPSession(page);
   for (const at of ["- Alpha\n".length, "- Alpha\n- ".length]) {
     await field.fill(before);
     await caret(field, at);
-    await cdp.send("Input.imeSetComposition", { selectionEnd: 3, selectionStart: 3, text: "Zed" });
-    await cdp.send("Input.insertText", { text: "Zed" });
+    await composeText(page, "Zed");
     await expect(field).toHaveValue(typed);
     expect(gfmItems(await field.inputValue())).toEqual([
       ["Alpha", null, 1, null],
@@ -169,11 +166,12 @@ test("comment: words pasted with a blank before them on a line of two markers ke
   }
 });
 
-// SLOW(>=2s): Opens a real comment and puts ` Zed`, words that start with a blank, at the start of a
-// line of two markers and before its inner marker: typed key by key, as one inserted text, and
-// written with an input method (Chrome DevTools, so Chromium only). Each way keeps Bravo under the
-// outer item Zed, as the row above reads the editor's paste, and the focus stays in the box.
 for (const way of ["pressSequentially", "insertText", "composition"] as const) {
+  // SLOW(>=2s): Opens a real comment and puts ` Zed`, words that start with a blank, at the start
+  // of a line of two markers and before its inner marker: typed key by key, as one inserted text,
+  // and written with an input method (Chrome DevTools, so Chromium only). Each way keeps Bravo
+  // under the outer item Zed, as the row above reads the editor's paste, and the focus stays in
+  // the box.
   test(`comment: words with a blank before them on a line of two markers keep the inner item: ${way}`, async ({
     page,
   }) => {
@@ -181,32 +179,18 @@ for (const way of ["pressSequentially", "insertText", "composition"] as const) {
     const words = " Zed";
     const world = await seedWritingBoxes();
     const { field } = await openBox(page, world, "comment");
-    const cdp = way === "composition" ? await page.context().newCDPSession(page) : undefined;
     for (const at of places) {
       await field.fill(before);
       await caret(field, at);
       if (way === "pressSequentially") await field.pressSequentially(words);
       else if (way === "insertText") await page.keyboard.insertText(words);
-      else {
-        await cdp?.send("Input.imeSetComposition", {
-          selectionEnd: words.length,
-          selectionStart: words.length,
-          text: words,
-        });
-        await cdp?.send("Input.insertText", { text: words });
-      }
+      else await composeText(page, words);
       expect(gfmItems(await field.inputValue())).toEqual(items);
       await expect(field).toBeFocused();
     }
   });
 }
 
-// SLOW(>=2s): Opens a real spec and a real comment where the line of two markers has more under
-// it: Kid, a sublist of the inner item Bravo, or Second, an item after Bravo in the outer item's
-// sublist. It pastes ` Zed`, words that start with a blank, into the editor's outer item, in its
-// empty paragraph above Bravo, and puts the same words into the box at the line's start and
-// before the inner marker, typed key by key and pasted. The editor keeps Kid under Bravo and
-// Second beside Bravo under Zed; the box keeps the same items, depths and words, and the focus.
 for (const [before, items] of [
   [
     "- Alpha\n- - Bravo\n    - Kid",
@@ -227,6 +211,12 @@ for (const [before, items] of [
     ],
   ],
 ] as const) {
+  // SLOW(>=2s): Opens a real spec and a real comment where the line of two markers has more under
+  // it: Kid, a sublist of the inner item Bravo, or Second, an item after Bravo in the outer item's
+  // sublist. It pastes ` Zed`, words that start with a blank, into the editor's outer item, in its
+  // empty paragraph above Bravo, and puts the same words into the box at the line's start and
+  // before the inner marker, typed key by key and pasted. The editor keeps Kid under Bravo and
+  // Second beside Bravo under Zed; the box keeps the same items, depths and words, and the focus.
   test(`comment: words with a blank before them on a line of two markers keep what is under it, as the editor does: ${JSON.stringify(before)}`, async ({
     context,
     page,
@@ -275,8 +265,8 @@ for (const [before, items] of [
 // SLOW(>=2s): Opens a real spec and a real comment holding a line of two markers indented under
 // Alpha, and presses Shift+Tab with the caret at the start of Bravo's words, the inner item, in
 // each one. The editor lifts Bravo beside the emptied outer item under Alpha and writes a blank
-// before it; the box keeps no blank, under difference (2). Typing words into that emptied item
-// makes their Markdown readings agree. The comment keeps the focus, and one undo takes back
+// before it; the box writes no blank line beside an empty item. Typing words into that emptied
+// item makes their Markdown readings agree. The comment keeps the focus, and one undo takes back
 // the lift before its typed reading is compared with the editor's.
 test("comment: Shift+Tab on the inner item of an indented line of two markers keeps the items, as the editor does", async ({
   page,
@@ -370,39 +360,7 @@ test("comment: words dropped at the start of a line of two markers or before its
   await expect(word).toHaveCount(1);
   for (const at of places) {
     await field.fill(before);
-    await field.scrollIntoViewIfNeeded();
-    await expect(word).toBeInViewport();
-    // The place `at` of the box's text on the screen, from the box's own padding, border, line
-    // height and scroll, and the width of the text before it on its line in the box's font: half
-    // a line down that line, and one pixel past that width, inside the next character's first
-    // half, so the drop lands at `at`.
-    const { width } = await wordsInField(
-      field,
-      before.slice(before.lastIndexOf("\n", at - 1) + 1, at)
-    );
-    const text = await field.evaluate((element) => {
-      if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
-      const style = getComputedStyle(element);
-      const box = element.getBoundingClientRect();
-      const lineHeight =
-        style.lineHeight === "normal"
-          ? Number.parseFloat(style.fontSize) * 1.2
-          : Number.parseFloat(style.lineHeight);
-      const left = box.left + element.clientLeft + Number.parseFloat(style.paddingLeft);
-      const top = box.top + element.clientTop + Number.parseFloat(style.paddingTop);
-      return { left: left - element.scrollLeft, lineHeight, top: top - element.scrollTop };
-    });
-    const lines = before.slice(0, at).split("\n").length;
-    const place = { x: text.left + width + 1, y: text.top + text.lineHeight * (lines - 0.5) };
-    await word.selectText();
-    const from = await word.evaluate((element) => {
-      const box = element.getBoundingClientRect();
-      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-    });
-    await page.mouse.move(from.x, from.y);
-    await page.mouse.down();
-    await page.mouse.move(place.x, place.y, { steps: 5 });
-    await page.mouse.up();
+    await dragOnto(field, word, at);
     await expect(field).toHaveValue(typed);
     await expect(word).toHaveText("Zed");
     await field.press("ControlOrMeta+z");

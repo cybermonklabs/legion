@@ -265,6 +265,10 @@ export function MentionField({
   const pendingTextEdit = useRef<
     { inputType: string; range: TextEditRange | undefined } | undefined
   >(undefined);
+  /** The text React drew into the box last. React reports an input, through `onChange`, only
+   *  where it leaves the box holding other text. */
+  const drawnBody = useRef(body);
+  drawnBody.current = body;
   const listboxId = useId();
   const delivered = writing.delivers;
   const picker = useRefPicker({
@@ -371,9 +375,11 @@ export function MentionField({
   // A paste's own `beforeinput` was cancelled, so the command's range is one of the text the host
   // holds, and the record takes it. A drop's words are already in the box, so the command's range
   // is one of the dropped text, which the host has not read: the record takes no range, and
-  // `editRange` reads it from the texts before and after. A `beforeinput` cancelled with no edit,
-  // as list typing cancels blanks put in before an inner marker, fires no `input`, so a listener
-  // after list typing's drops its record, and the next edit carries its own input type.
+  // `editRange` reads it from the texts before and after. An input that makes no edit reaches no
+  // `changed`: a `beforeinput` list typing cancelled fires no `input`, as for blanks pasted before
+  // an inner marker, and an `input` that leaves the box holding the text React drew fires no
+  // `onChange`, as when list typing takes a drop's blanks out again. Listeners after list
+  // typing's drop the record of either, so the next edit carries its own input type.
   const bodyFieldRef = useCallback((node: HTMLTextAreaElement | null) => {
     element.current = node;
     if (node === null) return;
@@ -394,22 +400,28 @@ export function MentionField({
         range: pending === "insertFromDrop" ? undefined : { end, start },
       };
     };
-    // Listeners of one node run in the order they were added, so this one reads what list typing
-    // did with the event. Where list typing made its own command in place of the input, that
-    // command's `input` has already run `changed`, which took the record.
+    // Listeners of one node run in the order they were added, so these read what list typing did
+    // with the event, and React's, at the root, run after them. Where list typing made its own
+    // command in place of the input, that command's `input` has already run `changed`, which took
+    // the record.
     const forgetCancelledEdit = (input: InputEvent) => {
       if (input.defaultPrevented) pendingTextEdit.current = undefined;
+    };
+    const forgetUnreportedEdit = () => {
+      if (node.value === drawnBody.current) pendingTextEdit.current = undefined;
     };
     const pickerKeyDown = (event: globalThis.KeyboardEvent) => pickerKey.current(event);
     node.addEventListener("beforeinput", recordEdit);
     const stopListTyping = listenListTyping(node);
     node.addEventListener("beforeinput", forgetCancelledEdit);
+    node.addEventListener("input", forgetUnreportedEdit);
     node.addEventListener("keydown", pickerKeyDown);
     return () => {
       cancelListTabExit(node);
       node.removeEventListener("beforeinput", recordEdit);
       stopListTyping();
       node.removeEventListener("beforeinput", forgetCancelledEdit);
+      node.removeEventListener("input", forgetUnreportedEdit);
       node.removeEventListener("keydown", pickerKeyDown);
       element.current = null;
     };

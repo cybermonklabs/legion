@@ -1,35 +1,27 @@
-import { joinEdits } from "./textarea-list-move";
+import { boxBlocks, isEmptyItemChain, micromarkBlocks as readerBlocks, sourceLine } from "./textarea-list-box-reading";
+import {
+  editedText,
+  joinEdits,
+  type NewlineEdit,
+  placeAfter,
+  placeBefore,
+  putAt,
+  type SourceEdit,
+} from "./textarea-list-edits";
+import { endsBreakRun, holdsWords, quotedBlankLine } from "./textarea-list-marker";
 import {
   blockImages,
   type Destination,
   destinationsOf,
-  editedText,
   identities,
   keepsTypedBlocks,
   type MovedBlock,
   outline,
-  placeAfter,
   placements,
   type ReadBlock,
 } from "./textarea-list-readback";
-import {
-  type Block,
-  boxBlocks,
-  emptyItemChain,
-  endsBreakRun,
-  holdsWords,
-  isEmptyItemChain,
-  lineEndAt,
-  lineStart,
-  lineView,
-  type NewlineEdit,
-  quoteCounts,
-  quotedBlankLine,
-  quotesAt,
-  readerBlocks,
-  type SourceEdit,
-  sourceLine,
-} from "./textarea-list-source";
+import { type Block, emptyItemChain, lineEndAt, lineStart, lineView } from "./textarea-list-reading";
+import { quoteCounts, quotesAt } from "./textarea-list-tree";
 import { listTypingEdit } from "./textarea-list-typing";
 
 /**
@@ -532,19 +524,6 @@ function absorbs(
 function lineBreakAfter(text: string, end: number): number {
   const at = text.indexOf("\n", Math.max(end - 1, 0));
   return at === -1 ? text.length : at;
-}
-
-/** Where `at`, an offset of the text `edits` write, stood in the text before them; undefined
- *  inside the text an edit writes. */
-function placeBefore(edits: readonly SourceEdit[], at: number): number | undefined {
-  let shift = 0;
-  for (const edit of edits) {
-    const from = edit.start + shift;
-    if (at < from) break;
-    if (at < from + edit.text.length) return undefined;
-    shift += edit.text.length - (edit.end - edit.start);
-  }
-  return at - shift;
 }
 
 /** Check 2: whether Dispatch's reading of `written`, which `edits` write from `text`, reads each
@@ -1113,26 +1092,6 @@ function blankForms(
     if (second !== undefined) forms.push({ blanks: [second, ...third], name: "both blank lines" });
   }
   return forms;
-}
-
-/** `edits`, in order of `start` and apart, with `put` written where the text they write holds
- *  `at`: as an edit of its own where that text keeps the text before them, also right before an
- *  edit that starts there, and anywhere else inside the text of the edit that writes `at`. */
-function putAt(edits: readonly SourceEdit[], at: number, put: string): SourceEdit[] {
-  let shift = 0;
-  for (const [index, edit] of edits.entries()) {
-    const from = edit.start + shift;
-    if (at <= from) {
-      const own = { end: at - shift, start: at - shift, text: put };
-      return [...edits.slice(0, index), own, ...edits.slice(index)];
-    }
-    if (at < from + edit.text.length) {
-      const text = `${edit.text.slice(0, at - from)}${put}${edit.text.slice(at - from)}`;
-      return [...edits.slice(0, index), { ...edit, text }, ...edits.slice(index + 1)];
-    }
-    shift += edit.text.length - (edit.end - edit.start);
-  }
-  return [...edits, { end: at - shift, start: at - shift, text: put }];
 }
 
 /** Whether a protected block that stood after the named item, outside it, changes in either

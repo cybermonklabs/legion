@@ -1,27 +1,24 @@
+import { boxBlocks } from "./textarea-list-box-reading";
+import type { NewlineEdit } from "./textarea-list-edits";
 import {
   blankStart,
-  boxBlocks,
-  caretLineItem,
-  holdsTwoMarkers,
   innerLead,
   interruptsParagraph,
   type ListMarker,
-  type Located,
-  lineStart,
   markerAt,
   markerLine,
-  type NewlineEdit,
   probeAfter,
   quotedBlankLine,
-  withProbes,
-} from "./textarea-list-source";
+} from "./textarea-list-marker";
+import { caretLineItem } from "./textarea-list-place";
+import { holdsTwoMarkers, lineStart, withProbes } from "./textarea-list-reading";
+import type { Located } from "./textarea-list-tree";
 
 /**
  * Typing planning: the edit for words typed or put in at the start of an item's words where the
  * item opens, on its own marker line, with the marker of its sublist's first item, as after the
- * first `- ` of `- - Bravo` (`listTypingEdit`). The edit has the newline key's shape
- * (`NewlineEdit`). Reading the source, and that shape, are `textarea-list-source.ts`'s; catching
- * the box's inputs and making the edit is `textarea-list-keys.ts`'s.
+ * first `- ` of `- - Bravo`. Catching the box's inputs and making the edit is
+ * `textarea-list-keys.ts`'s.
  */
 
 /** Whether the item `found`, whose marker `head` reads, has its words start at `place` and its

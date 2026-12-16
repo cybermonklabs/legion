@@ -224,11 +224,13 @@ Two boxes send on `Enter`: the live view's message box, as at the agent's termin
 the bottom of the new issue page, where `Enter` also saves a comment being edited.
 **New issue page**, under **Preview** in Settings, turns that page on. In those two boxes,
 `Shift+Enter` starts a new line. It also does what the two `Enter` rows for a list item say.
-`Ctrl+Enter` sends there, as in every box.
+`Ctrl+Enter` sends there, as in every box but an ask's option label.
 
 Every other box starts a new line on `Enter`. That includes each box of the default issue page,
 such as the box at the foot of its Conversation tab. In every other box, `Shift+Enter` starts a
 plain new line, in a list item too.
+
+An ask's option label is one line: `Enter` and `Ctrl+Enter` add the next option there.
 
 To open the reference picker, type `@`, `#` or `[[` at the start of a word: at the start of the
 text, or after a space, a tab, a line break, an opening bracket or a quote mark.
@@ -236,8 +238,8 @@ The `@` of an email address and the `#` of `issue#5` open nothing.
 
 | Keys | Action |
 | --- | --- |
-| `Ctrl+Enter` | Send |
-| `Enter` in every other box, including each box of the default issue page | New line |
+| `Ctrl+Enter` | Send, or add the next option in an ask's option label |
+| `Enter` in every other box, including each box of the default issue page | New line, or the next option in an ask's option label |
 | `Enter` in the live view's message box or the box at the bottom of the new issue page | Send, or save an edited comment |
 | `Shift+Enter` in the live view's message box or the box at the bottom of the new issue page | New line |
 | `/` in the live view's message box, at the start of the message or after a space or a line break | Open a list of the delivery modes the session takes, and in a Send or Aside, the commands and skills the session lists. Arrow keys choose; `Tab` or `Enter` picks; `Escape` closes the list. |

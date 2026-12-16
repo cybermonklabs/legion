@@ -5,22 +5,18 @@
  * maxLength, a held comment, Escape in the decline note and the reason, and the keyboard exit. */
 import { listComments } from "./api";
 import { holdPosts } from "./sends";
-import { expect, test } from "./test";
+import { expect, test } from "./textarea-list-test";
 import { caret, expectCaret, openBox, strings } from "./textarea-lists";
 import { SESSION, seedWritingBoxes } from "./writing-boxes";
 
-// A box carries no key instruction and no help control of its own: the app's Keyboard shortcuts
-// and the docs explain the keys. Each row names the instruction its box's hint carried at rest,
-// and the help button the live view drew under its box. The live view's accessible name still
-// names its delivery mode and recipient.
 for (const { box, controls, instruction, recipients } of [
   {
     box: "agent live composer",
     controls: ["What the message box does"],
-    instruction: "/ for send modes",
+    instruction: /(?:^|[, ])[/!] for /u,
     recipients: [SESSION.title],
   },
-  { box: "issue page composer", controls: [], instruction: "(Enter sends)", recipients: [] },
+  { box: "issue page composer", controls: [], instruction: /\(Enter sends\)/u, recipients: [] },
 ] as const) {
   // SLOW(>=2s): Opens a real box at rest at 1280 px and reads its accessible name, placeholder, title and the page's buttons.
   test(`${box}: the box carries no key instruction and no help control of its own`, async ({
@@ -35,7 +31,7 @@ for (const { box, controls, instruction, recipients } of [
       );
     }
     for (const attribute of ["placeholder", "aria-label", "title"]) {
-      expect((await field.getAttribute(attribute)) ?? "").not.toContain(instruction);
+      expect((await field.getAttribute(attribute)) ?? "").not.toMatch(instruction);
     }
     for (const name of controls) {
       await expect(page.getByRole("button", { name })).toHaveCount(0);

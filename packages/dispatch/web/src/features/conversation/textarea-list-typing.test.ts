@@ -808,21 +808,18 @@ for (const [left, made, after] of [
 // A drop stays as the browser dropped it where its words land elsewhere than a line of two
 // markers, though the caret stood at one, where the browser changed the words, as by a space it
 // adds, where the box lost the focus or another input came between the drop's `beforeinput` and
-// its `input`, in a box that takes no typing, where the edit would pass the box's maxLength, and
-// where another listener took the drop.
+// its `input`, in a box that takes no typing, and where another listener took the drop.
 for (const [state, written] of [
   ["elsewhere", "- Alpha\n- - BravoZed"],
   ["changed words", "- Alpha\n- Zed - Bravo"],
   ["blur", "- Alpha\n- Zed- Bravo"],
   ["another input", "- Alpha\n- Zed- Bravo"],
   ["readOnly", "- Alpha\n- Zed- Bravo"],
-  ["maxLength", "- Alpha\n- Zed- Bravo"],
   ["taken", "- Alpha\n- - Bravo"],
 ] as const) {
   test(`a drop before the inner marker leaves ${state} as the browser dropped it`, () => {
     const field = markedBox("- Alpha\n- |- Bravo");
     field.readOnly = state === "readOnly";
-    if (state === "maxLength") field.maxLength = "- Alpha\n- - Bravo".length + 3;
     // Another listener of the box, ahead of list typing, that takes the drop.
     if (state === "taken") field.addEventListener("beforeinput", (event) => event.preventDefault());
     withListTyping(field, (commands) => {
@@ -844,8 +841,7 @@ for (const [state, written] of [
 
 // Typing there leaves alone an input of a box that takes no typing, of a composition, one another
 // listener took, one over a selection, a typed or pasted one, a replacement, which puts its words
-// in place of other words than the selection, line breaks with no words, typed or pasted, and words
-// the box's maxLength would cut, typed or pasted, which the browser's own input cuts to what fits.
+// in place of other words than the selection, and line breaks with no words, typed or pasted.
 for (const [state, inputType, data] of [
   ["readOnly", "insertText", "Z"],
   ["disabled", "insertText", "Z"],
@@ -857,15 +853,12 @@ for (const [state, inputType, data] of [
   ["replacement", "insertReplacementText", "Z"],
   ["line break", "insertText", "\n"],
   ["line break", "insertFromPaste", " \n\t "],
-  ["maxLength", "insertText", "Z"],
-  ["maxLength", "insertFromPaste", "Zed"],
 ] as const) {
   test(`typing before the inner marker leaves ${state} input alone: ${inputType}`, () => {
     const marked = state === "selection" ? "- |- |Bravo" : "- |- Bravo";
     const field = markedBox(marked);
     field.readOnly = state === "readOnly";
     field.disabled = state === "disabled";
-    if (state === "maxLength") field.maxLength = "- - Bravo".length + 3;
     if (state === "held") {
       const group = document.createElement("fieldset");
       group.setAttribute("aria-disabled", "true");
@@ -886,9 +879,8 @@ for (const [state, inputType, data] of [
 
 // A composition's words stay as the browser wrote them in a box that takes no typing, where the
 // composition started over a selection or wrote no words, where the box lost the focus during it,
-// where the text it left is not the one it started from with its words at its caret, as when the
-// input method wrote them in place of what stood before the caret, and where the edit would pass
-// the box's maxLength.
+// and where the text it left is not the one it started from with its words at its caret, as when
+// the input method wrote them in place of what stood before the caret.
 for (const [state, written] of [
   ["readOnly", "- Zed- Bravo"],
   ["disabled", "- Zed- Bravo"],
@@ -896,11 +888,9 @@ for (const [state, written] of [
   ["empty", "- - Bravo"],
   ["blur", "- Zed- Bravo"],
   ["another text", "Zed- Bravo"],
-  ["maxLength", "- Zed- Bravo"],
 ] as const) {
   test(`a composition before the inner marker leaves ${state} alone`, () => {
     const field = markedBox(state === "selection" ? "- |- |Bravo" : "- |- Bravo");
-    if (state === "maxLength") field.maxLength = "- - Bravo".length + 3;
     withListTyping(field, (commands) => {
       const data = state === "empty" ? "" : "Zed";
       compose(field, "compositionstart");
@@ -914,6 +904,29 @@ for (const [state, written] of [
       compose(field, "compositionend", data);
       expect(commands).toEqual([]);
       expect(field.value).toBe(written);
+    });
+  });
+}
+
+// Words whose rewrite at a line of two markers would pass the box's maxLength do not land, though
+// the words alone would fit: a typed or pasted input is cancelled, as Tab past maxLength changes
+// nothing, and words the browser has already written, by a drop or an input method, are taken
+// back out, so the outer item's line never holds them as the browser wrote them, which Markdown
+// reads as one item.
+for (const [way, made] of [
+  ["insertText", 0],
+  ["keys", 0],
+  ["insertFromPaste", 0],
+  ["insertFromDrop", 1],
+  ["composition", 1],
+] as const) {
+  test(`${way} before the inner marker past the box's maxLength leaves the text as it was`, () => {
+    const field = markedBox("- Alpha\n- |- Bravo");
+    field.maxLength = "- Alpha\n- - Bravo".length + 3;
+    withListTyping(field, (commands) => {
+      WAYS[way](field);
+      expect(commands).toHaveLength(made);
+      expectMarked(field, "- Alpha\n- |- Bravo");
     });
   });
 }

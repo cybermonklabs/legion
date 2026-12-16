@@ -1,15 +1,9 @@
+import { boxBlocks, sourceLine } from "./textarea-list-box-reading";
+import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
 import { afterOpeners } from "./textarea-list-inline";
-import {
-  afterTaskBox,
-  type Block,
-  boxBlocks,
-  type Inline,
-  lineStart,
-  markerAt,
-  markerLineBox,
-  type SourceEdit,
-  sourceLine,
-} from "./textarea-list-source";
+import { markerAt } from "./textarea-list-marker";
+import { afterTaskBox, markerLineBox } from "./textarea-list-place";
+import { type Block, type Inline, lineStart } from "./textarea-list-reading";
 
 /**
  * The readings each plan of a list key passes before the key writes it. Tab and Shift+Tab over a
@@ -25,9 +19,9 @@ import {
  *  `item` in the text before the key (`into`), an item that stood beside it there; where that
  *  item stands, in the item or quote that holds it or at the top level (`beside`), where that item
  *  held it before the key; or nowhere (`gone`), as an empty item whose marker the newline key
- *  takes off (`emptyItemPlan` in `textarea-list-newline.ts`), where its line keeps only what
- *  stood before that marker: its quotes and indent, or the marker of the item that held it on that
- *  line, as `- - ` becomes `- `. */
+ *  takes off (`emptyItemPlan`), where its line keeps only what stood before that marker: its
+ *  quotes and indent, or the marker of the item that held it on that line, as `- - ` becomes
+ *  `- `. */
 export type Destination =
   | { readonly kind: "into"; readonly item: number }
   | { readonly kind: "beside"; readonly item: number }
@@ -104,8 +98,8 @@ function plainWords(nodes: readonly Inline[]): string {
 /** Each block of `text` as `blocks`, a reading of the whole of `text`, reads it, the box's
  *  (`boxBlocks`) where none is given, in document order, so an item or a quote comes before the
  *  blocks it holds: every block but a list, whose items stand right in the item or quote that
- *  holds the list. A split moves and drops blanks between words (R7's differences (5) and (6)),
- *  so `words` has none. Undefined where a block has no place in the source. */
+ *  holds the list. A split moves and drops blanks between words, so `words` has none. Undefined
+ *  where a block has no place in the source. */
 export function outline(
   text: string,
   blocks: readonly Block[] = boxBlocks(text)
@@ -180,37 +174,6 @@ export function outline(
   return visit(blocks, undefined, false) ? read : undefined;
 }
 
-/** `text` once `edits`, in order of `start` and apart, are made to it. */
-export function editedText(text: string, edits: readonly SourceEdit[]): string {
-  const pieces: string[] = [];
-  let copied = 0;
-  for (const edit of edits) {
-    pieces.push(text.slice(copied, edit.start), edit.text);
-    copied = edit.end;
-  }
-  pieces.push(text.slice(copied));
-  return pieces.join("");
-}
-
-/** Where each offset of a text stands once `edits`, in order of `start` and apart, are made to it:
- *  past each edit that ends at or before it, so an offset where text is put in stands after that
- *  text, as a marker or a line a key puts an indent or a blank line before does; an offset inside
- *  the text an edit replaces stands where the edit's text then starts, as far into it as it stood
- *  in what it replaced. */
-export function placeAfter(edits: readonly SourceEdit[]): (offset: number) => number {
-  return (offset) => {
-    let shift = 0;
-    for (const edit of edits) {
-      if (edit.start > offset) break;
-      if (offset < edit.end) {
-        return edit.start + shift + Math.min(offset - edit.start, edit.text.length);
-      }
-      shift += edit.text.length - (edit.end - edit.start);
-    }
-    return offset + shift;
-  };
-}
-
 /** The blocks of `blocks`, a reading of `text`, by their identity there: an item or a quote by
  *  where it starts (`holders`), any other block by the line it starts on (`leaves`), as
  *  CommonMark starts no two such blocks on one line, and the quotes among them (`quotes`). */
@@ -269,7 +232,7 @@ export function destinationsOf(
 }
 
 /** Where a block of the text before a key stands once the key is made (`placements`). */
-export type Placement =
+type Placement =
   | { readonly kind: "gone"; readonly block: ReadBlock }
   | { readonly kind: "held"; readonly block: ReadBlock; readonly holder: ReadBlock | undefined }
   | { readonly kind: "fault"; readonly block: ReadBlock; readonly fault: string };

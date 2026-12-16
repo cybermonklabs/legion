@@ -1,48 +1,46 @@
+import { boxBlocks } from "./textarea-list-box-reading";
+import {
+  changesNothing,
+  composeEdits,
+  editedText,
+  joinEdits,
+  type ListTabEdit,
+  type SourceEdit,
+} from "./textarea-list-edits";
 import { afterOpeners, splitMarks, unitEdge, wordsAt } from "./textarea-list-inline";
 import {
+  contentIndent,
+  continuesParagraph,
+  type ListMarker,
+  markerLine,
+  selectionMarker,
+} from "./textarea-list-marker";
+import {
   blanksAfterEmptyItem,
-  changesNothing,
   itemOpening,
   itemTabEdit,
-  joinEdits,
   joinsList,
-  type ListTabEdit,
   liftItems,
   moveItem,
 } from "./textarea-list-move";
-import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   afterTaskBox,
-  type Block,
   blockLines,
-  boxBlocks,
   caretLineItem,
-  contentIndent,
   continuedLine,
-  continuesParagraph,
-  endingParagraph,
-  fits,
-  type Item,
-  itemLines,
   itemWordsPlace,
-  type List,
-  type ListMarker,
-  lineEndAt,
-  lineStart,
-  markerLine,
   needsSpaceAt,
   ownLineItem,
-  type SourceEdit,
-  selectionMarker,
   wordsPlace,
-} from "./textarea-list-source";
+} from "./textarea-list-place";
+import { type MovedBlock, readsBack } from "./textarea-list-readback";
+import { type Block, type Item, type List, lineEndAt, lineStart } from "./textarea-list-reading";
+import { endingParagraph, fits, itemLines } from "./textarea-list-tree";
 
 /**
  * Tab and Shift+Tab planning: the edit either key makes for the caret's item (`listTabEdit`) or
  * for every item a selection touches (`listSelectionTabEdit`), one replacement of the box's text
- * with a map of its offsets. The item moves it plans with are in `textarea-list-move.ts`, the
- * reading of the source in `textarea-list-source.ts` and the places in an item's words in
- * `textarea-list-inline.ts`. Making the edit in the box is `textarea-list-keys.ts`'s.
+ * with a map of its offsets. Making the edit in the box is `textarea-list-keys.ts`'s.
  */
 
 /** Moves the item whose words the caret stands in, an inner item where markers share its line
@@ -115,10 +113,11 @@ export function listTabEdit(
 function spaceAfterMarker(text: string, edit: ListTabEdit, at: number): ListTabEdit {
   const start = Math.min(edit.start, at);
   const end = Math.max(edit.end, at);
-  // The text from `start` to `end` once `edit` is made: no offset before `edit.start` moves.
-  const made = text.slice(start, edit.start) + edit.replacement + text.slice(edit.end, end);
   const place = edit.map(at);
-  const before = place > start ? made[place - start - 1] : text[start - 1];
+  const made = { end: edit.end, start: edit.start, text: edit.replacement };
+  const space = { end: place, start: place, text: " " };
+  const replacement = editedText(text, composeEdits(text, made, [space]), start, end);
+  const before = place > start ? replacement[place - start - 1] : text[start - 1];
   if (before === " ") return edit;
   return {
     end,
@@ -127,7 +126,7 @@ function spaceAfterMarker(text: string, edit: ListTabEdit, at: number): ListTabE
       const mapped = edit.map(position);
       return mapped > place ? mapped + 1 : mapped;
     },
-    replacement: `${made.slice(0, place - start)} ${made.slice(place - start)}`,
+    replacement,
     start,
   };
 }

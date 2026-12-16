@@ -23,7 +23,7 @@ import {
   type NewlinePlan,
   TYPED_WORD,
 } from "./textarea-list-newline-intent";
-import { editedText, placeAfter } from "./textarea-list-readback";
+import { editedText, placeAfter } from "./textarea-list-edits";
 import {
   type Block,
   blockEnd,
