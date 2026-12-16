@@ -95,6 +95,7 @@ go_library(
         "task_form_comments.go",
         "tasks.go",
         "testhooks.go",
+        "text.go",
         "token.go",
         "update.go",
         "valid_document.go",
