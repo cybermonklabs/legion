@@ -253,8 +253,18 @@ func TestTheAskListListsNoAskOfAProjectItsCallerDoesNotRead(t *testing.T) {
 			ID string `json:"id"`
 		}](t, asked).ID
 	}
-	hidden := []string{rig.private.ask, sessionAsk(namingToken, rig.private.issue)}
-	shown := []string{rig.public.ask, sessionAsk(scopedToken, rig.public.issue), seedConversationFileAsk(t, rig.database)}
+	// Each project's own document declares a question block, which is an ask of that document
+	// (privateDocumentRig.place), so each project holds one more ask than the rig opens on its issue.
+	documentAsk := func(document string) string {
+		t.Helper()
+		var id string
+		if err := rig.database.Pool.QueryRow(context.Background(), `select id::text from asks where artifact_id = $1::uuid`, document).Scan(&id); err != nil {
+			t.Fatalf("read the ask of document %s: %v", document, err)
+		}
+		return id
+	}
+	hidden := []string{rig.private.ask, sessionAsk(namingToken, rig.private.issue), documentAsk(rig.private.document)}
+	shown := []string{rig.public.ask, sessionAsk(scopedToken, rig.public.issue), seedConversationFileAsk(t, rig.database), documentAsk(rig.public.document)}
 	to := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	ownerToken := mintPersonalToken(t, rig.handler, brokerTestPerson, "owner", nil).Token
 	read := func(who string, response *httptest.ResponseRecorder) askListPage {
@@ -348,11 +358,12 @@ func TestTheAskListListsNoAskOfAProjectItsCallerDoesNotRead(t *testing.T) {
 		}
 	}
 
-	// The rig opens the private project's ask before any other, so the first page of one row of
-	// the list by age is the private project's for the owner.
+	// The rig writes the public project's document first and the private project's next, so of the
+	// list by age the owner's second row is the private document's question, and a page that starts
+	// there is cut after the private asks are left out.
 	byAge := owner("/api/v2/asks?state=all&sort=created_at")
-	if !slices.Contains(hidden, byAge.ids()[0]) {
-		t.Fatalf("the owner's oldest ask is %s, want one of the private project's %v", byAge.ids()[0], hidden)
+	if len(byAge.ids()) < 2 || !slices.Contains(hidden, byAge.ids()[1]) {
+		t.Fatalf("the owner's asks by age are %v, want the second one of the private project's %v", byAge.ids(), hidden)
 	}
 	for _, page := range []struct{ offset, limit int }{{0, 1}, {1, 1}, {1, 2}, {3, 2}} {
 		path := "/api/v2/asks?state=all&sort=created_at&offset=" + strconv.Itoa(page.offset) + "&limit=" + strconv.Itoa(page.limit)
