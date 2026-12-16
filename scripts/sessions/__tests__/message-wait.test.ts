@@ -869,9 +869,10 @@ test("a short window asks the archive nothing, also for a row gone by the time i
 });
 
 // A crowd of sessions, each with competing copies, two of one write here: every session is
-// counted from its newest copy. How many manifest reads run at once is archive.ts's mapped,
-// which archive-mapped.test.ts drives directly; this row checks what the reads return.
-test("every session of a crowd with competing copies is read from its newest copy", async () => {
+// counted once, with its arrival. Which copy is the newest is checked by the rows that read a
+// session's text; how many manifest reads run at once, and that a session's copies are read one
+// after the other, by archive-mapped.test.ts and archive-rows.test.ts.
+test("every session of a crowd with competing copies is counted once, with its arrival", async () => {
   const db = await scratchDatabase("crowd");
   const crowd: Fixture[] = Array.from({ length: 20 }, (_, place) => ({
     id: `01a20000-0000-7000-8000-${String(place).padStart(12, "0")}`,

@@ -126,8 +126,9 @@ interface NamedObject {
   readonly name?: unknown;
 }
 
-/** Where the archive's objects are: a bucket, or a directory laid out as one. */
-interface ObjectStore {
+/** Where the archive's objects are: a bucket, or a directory laid out as one. A test drives
+ *  `archiveOf` over one of its own. */
+export interface ObjectStore {
   /** Every object name that starts with `prefix`, sorted. */
   names(prefix: string): Promise<readonly string[]>;
   /** One object's bytes, at the generation the manifest named where it named one. */
@@ -460,7 +461,9 @@ export interface Archive {
   text(row: ArchivedRow): Promise<string>;
 }
 
-function archiveOf(store: ObjectStore, database: string): Archive {
+/** The archive of `database` in `store`. `openArchive` builds it over a bucket or a directory; a
+ *  test builds it over a store of its own, to see the reads `rows` makes. */
+export function archiveOf(store: ObjectStore, database: string): Archive {
   /** Each session's manifests, `session id -> [its group's newest write, its name]`, once the
    *  whole database's manifests have been listed. */
   let listed: Map<string, [number, string][]> | null = null;
