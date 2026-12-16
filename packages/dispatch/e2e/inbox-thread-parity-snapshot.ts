@@ -871,6 +871,51 @@ export async function installElementTimingCensus(
   return () => page.evaluate(() => (Reflect.get(window, "__elementTimingCensus") as () => Json)());
 }
 
+/** The context the app gave an Inbox open's completed-result mark, as `watchOpenMarks` read it. */
+export type OpenMarkContext = { [key: string]: Json };
+
+/** Records the context of each Inbox open's completed-result mark (`TIMING_MARK.inboxOpen`)
+ *  `page` makes from now on while `row` is selected, read inside the page's own `addAction` call
+ *  as `watchThreadSurface` reads its capture. A change of the selected row starts the record
+ *  over, so an open of `row` pressed before the watch, whose mark can land after it, is left out
+ *  once `row` is selected again. Answers the read of the contexts recorded so far. */
+export async function watchOpenMarks(
+  page: Page,
+  row: string
+): Promise<() => Promise<OpenMarkContext[]>> {
+  await page.waitForFunction(
+    () => (window as SnapshotWindow).DD_RUM?.getInitConfiguration() !== undefined
+  );
+  await page.evaluate(
+    ({ mark, row }) => {
+      const rum = (window as SnapshotWindow).DD_RUM;
+      if (rum === undefined) throw new Error("the page's RUM has not loaded");
+      const selectedRow = () =>
+        document.querySelector('[data-inbox-selected="true"]')?.getAttribute("data-inbox-row");
+      const marks: OpenMarkContext[] = [];
+      let selected = selectedRow();
+      new MutationObserver(() => {
+        if (selectedRow() === selected) return;
+        selected = selectedRow();
+        marks.length = 0;
+      }).observe(document, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["data-inbox-selected"],
+      });
+      const addAction = rum.addAction.bind(rum);
+      rum.addAction = (name, context) => {
+        if (name === mark && selectedRow() === row)
+          marks.push(JSON.parse(JSON.stringify(context ?? {})));
+        addAction(name, context);
+      };
+      Reflect.set(window, "__openMarks", marks);
+    },
+    { mark: TIMING_MARK.inboxOpen, row }
+  );
+  return () => page.evaluate(() => Reflect.get(window, "__openMarks") as OpenMarkContext[]);
+}
+
 export async function showReplyBox(page: Page): Promise<Locator> {
   const pane = inboxPane(page);
   const box = pane.getByRole("textbox", { name: /^(Reply|Comment)$/ }).first();

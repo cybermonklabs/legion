@@ -150,6 +150,20 @@ In `ReadingPane.tsx` at both `625b499ceb67b9ceb056545301d98329fe9e18f9` and `ce0
 The source-named exemption is in `inbox-thread-parity-stages.ts`; it never exempts thread content, ask actions or ask state, and the same action must be present after placement.
 After placement, only the comparison's named content corrections may differ.
 
+The `issue-comment: replies holding only a GitHub line link, in a paragraph and in a list item, open again with the snippets' lines drawn, and the open ends at a native paint` row draws GitHub line links' snippets in an Inbox thread.
+It adds two replies from Bob to the `issue-comment` thread, each holding only a link to lines of `src/first.go` at a fixed commit of `acme/inbox-parity`: one as a paragraph of its own, whose figure takes the paragraph's place, and one as a tight list item, which stays around its figure.
+The fake GitHub holds that public repository, and a project every person sees names it, so the snippet route answers Alice its lines through the App alone, with no linked account; `e2e/github-line-snippets.e2e.ts` holds what the route answers each reader.
+Alice's read mark leaves the two replies the thread's only unread ones, so each open places them in view.
+The row's first open reads the snippets and draws their figures.
+The row then opens the thread again from the list, and the page draws the figures from the answers it kept before the reopened bodies first paint: in a candidate, just after the open's renewal of each body, so the renewal's target moves onto each figure.
+Both builds record that open as `issue-comment/github-snippet`, and each reply's figure (its link, file, lines, commit, language and code) as `issue-comment/github-snippet/figures`; the row fails where a reply draws no such figure.
+A candidate's open must hold each reply's lines at its completed-result mark, with both figures in view, and the mark must be timed by an element's native paint (`render_source` `element`), not by a frame estimate.
+The row attaches the context of each such mark, read inside the page's own `addAction` call (`watchOpenMarks`), as `github-snippet-open-marks.json`.
+Two controls must fail it.
+A candidate that draws no snippet figure fails at the first open's figures.
+A candidate whose snippet drawing does not carry the open's target onto the figure (`drawGitHubSnippets` with no `continued`, and `continueInboxOpenTarget` copying no tag) fails at the mark, which a frame estimate times: the list item keeps the tag, and Chromium credits the words to the figure's own boxes, so it never times the item.
+The paragraph reply alone would not catch that control, since a rescan then finds the figure's lines and Chromium times them.
+
 The agent conversation exercises a live session reply and separately probes the issue-only `PATCH` and `DELETE /api/v1/messages/{id}` routes with that reply's author.
 Their observed refusals must preserve both stored and drawn content.
 Its withdrawal row stops turns through `POST /api/v2/agents/{session_id}/interrupts`, with the session's answer set through the `as=interrupt` test-hook arm of `POST /api/v1/agents/{session_id}/stream/_test/publish`.
