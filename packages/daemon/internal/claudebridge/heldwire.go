@@ -309,6 +309,9 @@ func (b *bridge) reportSession() {
 		return
 	}
 	b.heldReported, b.heldCount, b.heldReason = true, count, reason
+	if reason == HeldRecordUnsaved {
+		return
+	}
 	b.cfg.Held.Session(count, reason)
 }
 
