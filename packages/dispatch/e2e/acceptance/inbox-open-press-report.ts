@@ -95,6 +95,7 @@ import {
 import { INBOX_OPEN_HOLDER_KINDS, INBOX_OPEN_MISSING } from "../../web/src/lib/inbox-open-end";
 import {
   type InboxOpenIncomplete,
+  type InboxOpenReaderAct,
   RENDER_SOURCE,
   TIMING_MARK,
 } from "../../web/src/lib/timing-contract";
@@ -188,19 +189,40 @@ interface PressJudgement {
   /** A missing observation counted above `GATE_P90_MS` by its mark's lower bound: its hold kept
    *  that part of the view from being shown until past the target. Its time stays unknown. */
   readonly byLowerBound: boolean;
-  /** The reader's scroll before completion that the press's mark records, ms from the press. */
-  readonly readerScroll: number | null;
-  /** The reader's resize of the window before completion that the press's mark records, ms from
-   *  the press. */
-  readonly readerResize: number | null;
+  /** The reader's scroll before completion that the press's mark records, ms from the press, and
+   *  whether the mark says it came before Chromium painted an element in view out of view. */
+  readonly readerScroll: ReaderAct | null;
+  /** The reader's resize of the window before completion that the press's mark records, as
+   *  `readerScroll` gives it. */
+  readonly readerResize: ReaderAct | null;
   /** The scroll before completion that the press's mark records as one the page could not tell
-   *  from its own or the reader's, with the limit it hit; null where the mark records none. */
-  readonly ambiguousScroll: { readonly at: number; readonly limit: string } | null;
+   *  from its own or the reader's, as `readerScroll` gives it, with the limit it hit; null where
+   *  the mark records none. */
+  readonly ambiguousScroll: (ReaderAct & { readonly limit: string }) | null;
   /** The completion check the page's watch last stopped at, for a missing observation whose mark
    *  records why: `nothing_in_view` where no demanded element was in view at all. */
   readonly missedCheck: InboxOpenIncomplete | null;
   /** A probe run's reading of the press; null in a run without the insertion probe. */
   readonly probe: ProbeJudgement | null;
+}
+
+/** An act a press's mark records, ms from the press; `beforePaint` where the mark says it came
+ *  before Chromium painted an element in view out of view. The lab's driver makes no reader's act,
+ *  so either way the page recorded one that was not its own. */
+interface ReaderAct {
+  readonly at: number;
+  readonly beforePaint: boolean;
+}
+
+function readerAct({ at_ms, before_paint }: InboxOpenReaderAct): ReaderAct {
+  return { at: at_ms, beforePaint: before_paint === true };
+}
+
+const BEFORE_PAINT = ", before Chromium painted an element in view out of view";
+
+/** How a gate's detail and an attempt's line say that `act` came before the out-of-view paint. */
+function paintNote(act: ReaderAct): string {
+  return act.beforePaint ? BEFORE_PAINT : "";
 }
 
 /** A press of a probe run, read from the insertion probe's record through the shared end rule. */
@@ -664,7 +686,8 @@ function judgePress(
     event !== undefined &&
     noFigure === null &&
     (probe === null ? markClass === "estimate" : probe.ms === null);
-  const bound = mark?.missedPaint?.lower_bound;
+  const missed = mark?.missedPaint;
+  const bound = missed?.lower_bound;
   return {
     boundCause,
     boundClass,
@@ -698,17 +721,14 @@ function judgePress(
         : event === undefined
           ? "no mark"
           : "completed",
-    missedCheck: mark?.missedPaint?.incomplete ?? null,
+    missedCheck: missed?.incomplete ?? null,
     probe,
-    readerResize: mark?.missedPaint?.reader_resize?.at_ms ?? null,
+    readerResize: missed?.reader_resize === undefined ? null : readerAct(missed.reader_resize),
     ambiguousScroll:
-      mark?.missedPaint?.ambiguous_scroll === undefined
+      missed?.ambiguous_scroll === undefined
         ? null
-        : {
-            at: mark.missedPaint.ambiguous_scroll.at_ms,
-            limit: mark.missedPaint.ambiguous_scroll.limit,
-          },
-    readerScroll: mark?.missedPaint?.reader_scroll?.at_ms ?? null,
+        : { ...readerAct(missed.ambiguous_scroll), limit: missed.ambiguous_scroll.limit },
+    readerScroll: missed?.reader_scroll === undefined ? null : readerAct(missed.reader_scroll),
     sequence: press.sequence,
     thread,
   };
@@ -762,7 +782,7 @@ function judgeSequence(
         : [
             [
               press,
-              `a scroll ${press.ambiguousScroll.at} ms after the press could not be told from the page's own (${press.ambiguousScroll.limit}), and the lab's driver never scrolls`,
+              `a scroll ${press.ambiguousScroll.at} ms after the press${press.ambiguousScroll.beforePaint ? `${BEFORE_PAINT},` : ""} could not be told from the page's own (${press.ambiguousScroll.limit}), and the lab's driver never scrolls`,
             ],
           ]
     ),
@@ -772,7 +792,7 @@ function judgeSequence(
         : [
             [
               press,
-              `the reader resized the window ${press.readerResize} ms after the press, which the lab's driver never does`,
+              `the reader resized the window ${press.readerResize.at} ms after the press${paintNote(press.readerResize)}, which the lab's driver never does`,
             ],
           ]
     ),
@@ -782,7 +802,7 @@ function judgeSequence(
         : [
             [
               press,
-              `the reader scrolled ${press.readerScroll} ms after the press, which the lab's driver never does`,
+              `the reader scrolled ${press.readerScroll.at} ms after the press${paintNote(press.readerScroll)}, which the lab's driver never does`,
             ],
           ]
     ),
@@ -1756,14 +1776,18 @@ function attemptLines(
         ...(press.byLowerBound ? ["counted above the target by its lower bound"] : []),
         ...(press.readerScroll === null
           ? []
-          : [`the reader scrolled ${press.readerScroll} ms after the press`]),
+          : [
+              `the reader scrolled ${press.readerScroll.at} ms after the press${paintNote(press.readerScroll)}`,
+            ]),
         ...(press.readerResize === null
           ? []
-          : [`the reader resized the window ${press.readerResize} ms after the press`]),
+          : [
+              `the reader resized the window ${press.readerResize.at} ms after the press${paintNote(press.readerResize)}`,
+            ]),
         ...(press.ambiguousScroll === null
           ? []
           : [
-              `a scroll ${press.ambiguousScroll.at} ms after the press could not be told from the page's own (${press.ambiguousScroll.limit})`,
+              `a scroll ${press.ambiguousScroll.at} ms after the press${press.ambiguousScroll.beforePaint ? `${BEFORE_PAINT},` : ""} could not be told from the page's own (${press.ambiguousScroll.limit})`,
             ]),
       ].join("; ");
       lines.push(

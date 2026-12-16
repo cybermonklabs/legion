@@ -53,9 +53,12 @@ function inboxSpeed(report: InboxReport): "pass" | "miss" | "unknown" | "pending
 
 const TARGET = STEPS["inbox-open"].target;
 
+const BEFORE_PAINT = "before Chromium painted an element in view out of view";
+
 /** A missing observation's page record, in one line: the check that kept its open from a native
  *  paint, the entries by the check each stopped at, its lower bound, the reader's scroll and
- *  resize, and a scroll the page could not tell from its own. */
+ *  resize, and a scroll the page could not tell from its own, each said to be no cause where it
+ *  came before the out-of-view paint. */
 function missedPaintLine(event: InboxEvent, md: (text: string) => string): string[] {
   const missed = event.missedPaint;
   if (missed === undefined) return [];
@@ -65,18 +68,25 @@ function missedPaintLine(event: InboxEvent, md: (text: string) => string): strin
   const unpainted = missed.unpainted.length + (missed.unpainted_more ?? 0);
   const changes = missed.changes.length + (missed.changes_more ?? 0);
   const { ms, hold, kept_view } = missed.lower_bound;
+  const { ambiguous_scroll, reader_resize, reader_scroll } = missed;
   const scroll =
-    missed.reader_scroll === undefined
+    reader_scroll === undefined
       ? ""
-      : ` The reader scrolled before completion, ${missed.reader_scroll.at_ms} ms after the press.`;
+      : reader_scroll.before_paint === true
+        ? ` The reader scrolled ${reader_scroll.at_ms} ms after the press, ${BEFORE_PAINT}, so that scroll is no cause.`
+        : ` The reader scrolled before completion, ${reader_scroll.at_ms} ms after the press.`;
   const resize =
-    missed.reader_resize === undefined
+    reader_resize === undefined
       ? ""
-      : ` The reader resized the window before completion, ${missed.reader_resize.at_ms} ms after the press.`;
+      : reader_resize.before_paint === true
+        ? ` The reader resized the window ${reader_resize.at_ms} ms after the press, ${BEFORE_PAINT}, so that resize is no cause.`
+        : ` The reader resized the window before completion, ${reader_resize.at_ms} ms after the press.`;
   const ambiguous =
-    missed.ambiguous_scroll === undefined
+    ambiguous_scroll === undefined
       ? ""
-      : ` A scroll before completion, ${missed.ambiguous_scroll.at_ms} ms after the press, could not be told from the page's own (${missed.ambiguous_scroll.limit}).`;
+      : ambiguous_scroll.before_paint === true
+        ? ` A scroll ${ambiguous_scroll.at_ms} ms after the press could not be told from the page's own (${ambiguous_scroll.limit}); it came ${BEFORE_PAINT}, so it is no cause.`
+        : ` A scroll before completion, ${ambiguous_scroll.at_ms} ms after the press, could not be told from the page's own (${ambiguous_scroll.limit}).`;
   const counted = aboveByLowerBound(event, TARGET)
     ? `Its lower bound counts it above the ${TARGET} ms target in the p90 verdict only; its time is unknown.`
     : "Its time is unknown.";

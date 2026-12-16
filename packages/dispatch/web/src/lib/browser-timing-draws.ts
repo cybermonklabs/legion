@@ -14,6 +14,7 @@ import {
   INBOX_AMBIGUOUS_SCROLL,
   INBOX_ENTRY_CHECK,
   INBOX_OPEN_BODY_ATTRIBUTE,
+  INBOX_OPEN_HELD_ATTRIBUTE,
   INBOX_OPEN_INCOMPLETE,
   INBOX_OPEN_NAMING_ATTRIBUTE,
   INBOX_OPEN_RECORD_LIMIT,
@@ -113,10 +114,11 @@ export const DRAW_ATTRIBUTES = [
   "hidden",
 ];
 // An inline style can hide, show or move a holder without any other counted change, and the names
-// a result waits on settle by an attribute alone.
+// a result waits on and what it holds back settle by an attribute alone.
 const INBOX_OPEN_ATTRIBUTES = [
   ...DRAW_ATTRIBUTES,
   INBOX_OPEN_BODY_ATTRIBUTE,
+  INBOX_OPEN_HELD_ATTRIBUTE,
   INBOX_OPEN_NAMING_ATTRIBUTE,
   "style",
 ];
@@ -126,13 +128,14 @@ const INBOX_OPEN_BODIES = `[${INBOX_OPEN_BODY_ATTRIBUTE}]`;
 const FIRST_SCREEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, "data-front"];
 
 /** Whether a pass stopped at each completion check keeps that part of the result from being shown,
- *  rather than only delaying the mark: a body still formatting, a picture still loading and a
- *  stand-in in view show less than the result will; a byline its registry may still rename, a body
- *  with no timed element in view and no body in view show, as far as the watch can tell, what the
- *  result will. */
+ *  rather than only delaying the mark: a body still formatting, a picture still loading, a box held
+ *  back and a stand-in in view show less than the result will; a byline its registry may still
+ *  rename, a body with no timed element in view and no body in view show, as far as the watch can
+ *  tell, what the result will. */
 const KEPT_VIEW: Readonly<Record<InboxOpenIncomplete, boolean>> = {
   [INBOX_OPEN_INCOMPLETE.pendingMarkdown]: true,
   [INBOX_OPEN_INCOMPLETE.pictureLoading]: true,
+  [INBOX_OPEN_INCOMPLETE.heldBack]: true,
   [INBOX_OPEN_INCOMPLETE.laterShown]: true,
   [INBOX_OPEN_INCOMPLETE.namesPending]: false,
   [INBOX_OPEN_INCOMPLETE.bodyWithoutTarget]: false,
@@ -186,15 +189,15 @@ type Shown = readonly (readonly ShownAt[])[];
  * other starts at the column. Down from a box, each takes the first box in the page's order that
  * stands in the view, and looks into it while the view shows it only in part. A box stands in the
  * view by its border box, down to the foot of its scrollable overflow where it lets its overflow
- * show. The browser passes over a box with no height, one whose `overflow-anchor` is `none`, a
- * fixed or sticky one, and an absolutely positioned one whose containing block (`offsetParent`)
- * stands outside the column.
+ * show. A box whose `display` is `contents` draws no box of its own, and the browser takes the
+ * boxes inside it in its place. The browser passes over a box with no height, one whose
+ * `overflow-anchor` is `none`, a fixed or sticky one, and an absolutely positioned one whose
+ * containing block (`offsetParent`) stands outside the column.
  *
  * Unlike the browser, the walk takes no run of text, takes a box whose `display` is `inline` as a
- * box, does not look into a box whose `display` is `contents`, looks for an absolutely positioned
- * box only under its DOM parent, and takes no `scroll-padding` off the view. Where the browser
- * anchors to text, or to a box inside one the walk took, the box the walk took changes height
- * with its top still (`text_anchor`).
+ * box, looks for an absolutely positioned box only under its DOM parent, and takes no
+ * `scroll-padding` off the view. Where the browser anchors to text, or to a box inside one the
+ * walk took, the box the walk took changes height with its top still (`text_anchor`).
  */
 function shownIn(column: HTMLElement): ShownAt[][] {
   const top = column.getBoundingClientRect().top + column.clientTop;
@@ -214,9 +217,13 @@ function shownIn(column: HTMLElement): ShownAt[][] {
         element.offsetParent !== null &&
         column.contains(element.offsetParent)
       ));
-  /** Where the view shows `element` at all, its border box and whether the view shows it whole. */
-  const inView = (element: Element): { rect: DOMRect; whole: boolean } | undefined => {
+  /** Where the view shows `element` at all, its border box and whether the view shows it whole;
+   *  `contents` where it draws no box of its own. */
+  const inView = (element: Element): { rect: DOMRect; whole: boolean } | "contents" | undefined => {
     const rect = element.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0 && getComputedStyle(element).display === "contents") {
+      return "contents";
+    }
     let foot = rect.bottom;
     let style: CSSStyleDeclaration | undefined;
     const overflowFoot = rect.top + element.clientTop + element.scrollHeight;
@@ -228,17 +235,27 @@ function shownIn(column: HTMLElement): ShownAt[][] {
     if (passedOver(element, style ?? getComputedStyle(element))) return;
     return { rect, whole: rect.top >= top && foot <= bottom };
   };
-  const chain = (from: Element, shown: ShownAt[]): ShownAt[] => {
-    for (let box: Element | undefined = from; box !== undefined; ) {
-      const inside: Element = box;
-      box = undefined;
-      for (const child of inside.children) {
-        const seen = inView(child);
-        if (seen === undefined) continue;
-        shown.push(placed(child, seen.rect));
-        if (!seen.whole) box = child;
-        break;
+  /** The first box under `inside`, in the page's order, that the view shows and the browser may
+   *  anchor to, looked for inside a box that draws none of its own as if its boxes stood in its
+   *  place. */
+  const firstShown = (
+    inside: Element
+  ): { element: Element; rect: DOMRect; whole: boolean } | undefined => {
+    for (const child of inside.children) {
+      const seen = inView(child);
+      if (seen === "contents") {
+        const found = firstShown(child);
+        if (found !== undefined) return found;
+      } else if (seen !== undefined) {
+        return { element: child, ...seen };
       }
+    }
+  };
+  const chain = (from: Element, shown: ShownAt[]): ShownAt[] => {
+    let found = firstShown(from);
+    while (found !== undefined) {
+      shown.push(placed(found.element, found.rect));
+      found = found.whole ? undefined : firstShown(found.element);
     }
     return shown;
   };
@@ -253,7 +270,7 @@ function shownIn(column: HTMLElement): ShownAt[][] {
       }
     }
     const seen = viable ? inView(field) : undefined;
-    if (seen !== undefined) {
+    if (seen !== undefined && seen !== "contents") {
       const first = [placed(field, seen.rect)];
       chains.push(seen.whole ? first : chain(field, first));
     }
@@ -879,13 +896,22 @@ export class BrowserDraws {
       if (finish()) done(draw, frameBound?.at, missed);
     };
     // Whether the last completion pass found the result still drawing: a visible body's Markdown
-    // pending, a visible picture still loading, a stand-in for replies still to draw in view, or a
-    // byline in view whose session the agent registry has not settled. No frame bound is taken
-    // then, so the one-second wait for a native paint starts only once the result is drawn.
+    // pending, a visible picture still loading, a box held back unpainted in view, a stand-in for
+    // replies still to draw in view, or a byline in view whose session the agent registry has not
+    // settled. No frame bound is taken then, so the one-second wait for a native paint starts only
+    // once the result is drawn.
     let drawing = false;
     const laterInView = (): boolean => {
       for (const later of root.querySelectorAll(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)) {
         if (later.closest(selector) !== null && inboxOpenInView(later)) return true;
+      }
+      return false;
+    };
+    // A box held back is laid out where it will show once the hold lets it go, and its paint
+    // comes only then, so it holds by where its box lies rather than by what is painted.
+    const heldInView = (): boolean => {
+      for (const held of root.querySelectorAll(`[${INBOX_OPEN_HELD_ATTRIBUTE}]`)) {
+        if (held.closest(selector) !== null && inboxOpenInView(held, "held")) return true;
       }
       return false;
     };
@@ -917,6 +943,7 @@ export class BrowserDraws {
       drawing =
         check === INBOX_OPEN_INCOMPLETE.pendingMarkdown ||
         check === INBOX_OPEN_INCOMPLETE.pictureLoading ||
+        check === INBOX_OPEN_INCOMPLETE.heldBack ||
         check === INBOX_OPEN_INCOMPLETE.laterShown ||
         check === INBOX_OPEN_INCOMPLETE.namesPending ||
         ((check === INBOX_OPEN_INCOMPLETE.bodyWithoutTarget ||
@@ -960,7 +987,7 @@ export class BrowserDraws {
         const body = element.closest(INBOX_OPEN_BODIES);
         if (
           loading
-            ? !inboxOpenInView(element, true)
+            ? !inboxOpenInView(element, "placed")
             : (body !== null && !bodyShown(body)) || !inboxOpenInView(element)
         ) {
           continue;
@@ -1000,6 +1027,9 @@ export class BrowserDraws {
           unwitnessed = true;
         }
       }
+      // The checks above pass over what is held back as unpainted, bodies and bylines among it,
+      // so a body missing from view can be held back: the hold is named first.
+      if (heldInView()) return stopAt(INBOX_OPEN_INCOMPLETE.heldBack);
       if (unwitnessed) return stopAt(INBOX_OPEN_INCOMPLETE.bodyWithoutTarget);
       if (bodies === 0) return stopAt(INBOX_OPEN_INCOMPLETE.noBody);
       if (laterInView()) return stopAt(INBOX_OPEN_INCOMPLETE.laterShown);
@@ -1099,7 +1129,8 @@ export class BrowserDraws {
       // the page. It makes no later entry for such an element, so only an act after that paint can
       // have brought the element into view: the reader's latest own scroll before the last pass of
       // a scroller around the element, the latest such scroll the watch could not tell from the
-      // page's, and the reader's latest resize of the window.
+      // page's, and the reader's latest resize of the window. Where no act of a kind came after
+      // such a paint, the record keeps the latest that came before, marked as explaining nothing.
       const paintedOut = new Map<Element, number>();
       for (const { element, reason } of missing) {
         if (reason === INBOX_OPEN_MISSING.paintedOutOfView) {
@@ -1115,23 +1146,39 @@ export class BrowserDraws {
         if (inserted !== undefined && (entry.paintTime ?? entry.renderTime) <= inserted) continue;
         if (entry.renderTime > at) paintedOut.set(element, entry.renderTime);
       }
-      let scrolledAt: number | undefined;
-      let ambiguous: AmbiguousScroll | undefined;
-      let resizedAt: number | undefined;
+      type Kept<A> = { readonly act: A; readonly beforePaint: boolean };
+      const keep = <A extends { readonly at: number }>(
+        kept: Kept<A> | undefined,
+        act: A,
+        paintedAt: number
+      ): Kept<A> | undefined => {
+        if (act.at > last.at) return kept;
+        const beforePaint = act.at <= paintedAt;
+        if (kept === undefined || (kept.beforePaint && !beforePaint)) return { act, beforePaint };
+        return kept.beforePaint === beforePaint && act.at > kept.act.at
+          ? { act, beforePaint }
+          : kept;
+      };
+      let scrolled: Kept<{ readonly at: number }> | undefined;
+      let ambiguous: Kept<AmbiguousScroll> | undefined;
+      let resized: Kept<{ readonly at: number }> | undefined;
       for (const [element, paintedAt] of paintedOut) {
-        const explains = (at: number) => at > paintedAt && at <= last.at;
-        if (acts.resize.at !== undefined && explains(acts.resize.at)) resizedAt = acts.resize.at;
+        if (acts.resize.at !== undefined) {
+          resized = keep(resized, { at: acts.resize.at }, paintedAt);
+        }
         for (const [scroller, at] of acts.scrolls) {
-          if (!explains(at) || (scroller instanceof Node && !scroller.contains(element))) continue;
-          if (scrolledAt === undefined || at > scrolledAt) scrolledAt = at;
+          if (scroller instanceof Node && !scroller.contains(element)) continue;
+          scrolled = keep(scrolled, { at }, paintedAt);
         }
         for (const [scroller, scroll] of acts.ambiguous) {
-          if (!explains(scroll.at) || (scroller instanceof Node && !scroller.contains(element))) {
-            continue;
-          }
-          if (ambiguous === undefined || scroll.at > ambiguous.at) ambiguous = scroll;
+          if (scroller instanceof Node && !scroller.contains(element)) continue;
+          ambiguous = keep(ambiguous, scroll, paintedAt);
         }
       }
+      const actRecord = ({ act, beforePaint }: Kept<{ readonly at: number }>) => ({
+        at_ms: ms(act.at),
+        ...(beforePaint ? { before_paint: true as const } : {}),
+      });
       const bound =
         holding !== undefined
           ? { at: now, hold: holding }
@@ -1159,9 +1206,9 @@ export class BrowserDraws {
         lower_bound: { hold: bound.hold, kept_view: KEPT_VIEW[bound.hold], ms: ms(bound.at) },
         ...(ambiguous === undefined
           ? {}
-          : { ambiguous_scroll: { at_ms: ms(ambiguous.at), limit: ambiguous.limit } }),
-        ...(resizedAt === undefined ? {} : { reader_resize: { at_ms: ms(resizedAt) } }),
-        ...(scrolledAt === undefined ? {} : { reader_scroll: { at_ms: ms(scrolledAt) } }),
+          : { ambiguous_scroll: { ...actRecord(ambiguous), limit: ambiguous.act.limit } }),
+        ...(resized === undefined ? {} : { reader_resize: actRecord(resized) }),
+        ...(scrolled === undefined ? {} : { reader_scroll: actRecord(scrolled) }),
         targets: demanded.length,
         unpainted: unpainted.kept,
         ...(unpainted.more > 0 ? { unpainted_more: unpainted.more } : {}),
@@ -1216,8 +1263,9 @@ export class BrowserDraws {
               watch.queue();
             } else if (drawing) {
               // A result still incomplete at the open's bound (a body pending, a picture loading,
-              // a stand-in in view, names unsettled) is a late-content run, never an estimate: an
-              // estimate stands for a completed result whose native paint went unobserved.
+              // a box held back or a stand-in in view, names unsettled) is a late-content run,
+              // never an estimate: an estimate stands for a completed result whose native paint
+              // went unobserved.
               finish();
               inboxOpen.overBound();
             } else {

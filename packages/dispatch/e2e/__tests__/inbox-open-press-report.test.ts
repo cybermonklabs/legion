@@ -1510,7 +1510,7 @@ test("a lab record whose missing observation carries the reader's scroll fails t
 
   expect(pressOf(judgement, "phone", "agent", "repeated", 6)).toMatchObject({
     ms: null,
-    readerScroll: 90,
+    readerScroll: { at: 90, beforePaint: false },
   });
   expect(failed(judgement)).toEqual([
     { gate: "native", kind: "agent", layout: "phone", sequence: "repeated" },
@@ -1534,7 +1534,7 @@ test("a lab record whose missing observation carries the reader's resize of the 
 
   expect(pressOf(judgement, "phone", "agent", "repeated", 6)).toMatchObject({
     ms: null,
-    readerResize: 110,
+    readerResize: { at: 110, beforePaint: false },
     readerScroll: null,
   });
   expect(failed(judgement)).toEqual([
@@ -1562,7 +1562,7 @@ test("a lab record whose missing observation carries a scroll the page could not
   const judgement = judge(replace(caseOf("phone", "agent"), ambiguous));
 
   expect(pressOf(judgement, "phone", "agent", "repeated", 6)).toMatchObject({
-    ambiguousScroll: { at: 120, limit: "mixed_frame" },
+    ambiguousScroll: { at: 120, beforePaint: false, limit: "mixed_frame" },
     ms: null,
     readerScroll: null,
   });
@@ -1576,6 +1576,49 @@ test("a lab record whose missing observation carries a scroll the page could not
     n: REQUIRED_PRESSES,
   });
 });
+
+// The lab's driver makes no reader's act at all, so any act the page records, even one before
+// Chromium painted the element out of view, is one the page did not record as its own.
+test.each([
+  {
+    gate: "scroll",
+    field: "reader_scroll",
+    act: { at_ms: 90 },
+    detail:
+      "the reader scrolled 90 ms after the press, before Chromium painted an element in view out of view, which the lab's driver never does",
+  },
+  {
+    gate: "resize",
+    field: "reader_resize",
+    act: { at_ms: 110 },
+    detail:
+      "the reader resized the window 110 ms after the press, before Chromium painted an element in view out of view, which the lab's driver never does",
+  },
+  {
+    gate: "ambiguous",
+    field: "ambiguous_scroll",
+    act: { at_ms: 120, limit: "mixed_frame" },
+    detail:
+      "a scroll 120 ms after the press, before Chromium painted an element in view out of view, could not be told from the page's own (mixed_frame), and the lab's driver never scrolls",
+  },
+] as const)(
+  "a lab record whose missing observation carries $field made before the out-of-view paint fails the $gate gate, naming the act as made before that paint",
+  ({ gate, field, act, detail }) => {
+    const mark = missedPaint(260, { kept_view: false, ms: 240 });
+    const flagged = open("phone", "agent", "repeated", 6, {
+      ...mark,
+      missed_paint: { ...mark.missed_paint, [field]: { ...act, before_paint: true } },
+    });
+    const judgement = judge(replace(caseOf("phone", "agent"), flagged));
+
+    expect(failed(judgement)).toEqual([
+      { gate: "native", kind: "agent", layout: "phone", sequence: "repeated" },
+      { gate, kind: "agent", layout: "phone", sequence: "repeated" },
+    ]);
+    expect(judgement.failures[1]?.detail).toBe(`repeated-6 (${detail})`);
+    expect(pressOf(judgement, "phone", "agent", "repeated", 6)).toMatchObject({ ms: null });
+  }
+);
 
 // --- the insertion probe ----------------------------------------------------------------------
 

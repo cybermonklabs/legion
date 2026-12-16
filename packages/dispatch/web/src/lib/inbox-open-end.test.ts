@@ -456,7 +456,7 @@ test("a picture at no size is in view by its place only where that place lies in
   const picture = column.querySelector("img") as HTMLElement;
   place(picture, new DOMRect(12, 40, 0, 0));
   expect(inboxOpenInView(picture)).toBe(false);
-  expect(inboxOpenInView(picture, true)).toBe(true);
+  expect(inboxOpenInView(picture, "placed")).toBe(true);
   // Below the column's foot, still in the window; below the window; left of the window.
   for (const rect of [
     new DOMRect(12, 696, 0, 0),
@@ -464,11 +464,36 @@ test("a picture at no size is in view by its place only where that place lies in
     new DOMRect(-1, 40, 0, 0),
   ]) {
     place(picture, rect);
-    expect(inboxOpenInView(picture, true)).toBe(false);
+    expect(inboxOpenInView(picture, "placed")).toBe(false);
   }
   picture.hidden = true;
   place(picture, new DOMRect(12, 40, 0, 0));
-  expect(inboxOpenInView(picture, true)).toBe(false);
+  expect(inboxOpenInView(picture, "placed")).toBe(false);
+});
+
+// A box a thread holds back is laid out and not painted (`visibility: hidden`) until the hold lets
+// it go, and then shows where it stands.
+test("a box held back unpainted lies in view by its box, whatever its visibility, only where that box lies in every cut", () => {
+  const column = drawn(
+    "<section style='overflow-y: auto'><div style='visibility: hidden'><p>Held back</p></div></section>"
+  );
+  place(column, new DOMRect(0, 0, 600, 696), { height: 696, width: 600 });
+  const held = column.querySelector("div") as HTMLElement;
+  place(held, new DOMRect(0, 680, 400, 40));
+  expect(inboxOpenInView(held)).toBe(false);
+  expect(inboxOpenInView(held, "held")).toBe(true);
+  // Below the column's foot, still in the window; below the window; a box of no size.
+  for (const rect of [
+    new DOMRect(0, 696, 400, 40),
+    new DOMRect(0, 900, 400, 40),
+    new DOMRect(0, 40, 0, 0),
+  ]) {
+    place(held, rect);
+    expect(inboxOpenInView(held, "held")).toBe(false);
+  }
+  held.hidden = true;
+  place(held, new DOMRect(0, 680, 400, 40));
+  expect(inboxOpenInView(held, "held")).toBe(false);
 });
 
 /** A code block in a 600 px column that scrolls its two lines sideways inside its 300 px box,
@@ -570,10 +595,9 @@ test("a text holder's words are cut by its table's sideways scroller", () => {
 });
 
 test("the in-view rule runs from its source text, as a page script carries it", () => {
-  const carried = new Function(`return (${inboxOpenInView.toString()})`)() as (
-    element: Element,
-    placed?: boolean
-  ) => boolean;
+  const carried = new Function(
+    `return (${inboxOpenInView.toString()})`
+  )() as typeof inboxOpenInView;
   const { item, restore } = itemAtTheColumnFoot(696.47);
   try {
     expect(carried(item)).toBe(false);
@@ -583,7 +607,7 @@ test("the in-view rule runs from its source text, as a page script carries it", 
   const picture = drawn("<img alt=''>");
   place(picture, new DOMRect(12, 40, 0, 0));
   expect(carried(picture)).toBe(false);
-  expect(carried(picture, true)).toBe(true);
+  expect(carried(picture, "placed")).toBe(true);
 });
 
 test("the end rule's module imports nothing, so a frozen base and a page script can take it whole", async () => {

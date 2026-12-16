@@ -15,6 +15,7 @@ import {
   type InboxAmbiguousScrollLimit,
   type InboxEntryCheck,
   type InboxOpenMissedPaint,
+  type InboxOpenReaderAct,
   isDisplayMissingReason,
   NAMED_PRESS_NAMES,
   PRESS_LIMIT_MS,
@@ -175,6 +176,15 @@ function missedPaintFields(
   };
 }
 
+/** An act a missed-paint record names, whole: its time, and its mark where the page made it
+ *  before Chromium's out-of-view paint, which can only be `true`; none where it is out of shape. */
+function readerAct(value: unknown): InboxOpenReaderAct | undefined {
+  const raw = record(value);
+  const at = time(raw?.at_ms);
+  if (at === undefined || (raw?.before_paint !== undefined && raw.before_paint !== true)) return;
+  return { at_ms: at, ...(raw?.before_paint === true ? { before_paint: true as const } : {}) };
+}
+
 /** A page's record of why an Inbox open ended at a frame estimate, whole and as the page wrote
  *  it, or none: a record with any field out of its shape names nothing. */
 export function projectMissedPaint(value: unknown): MissedPaint | undefined {
@@ -185,9 +195,9 @@ export function projectMissedPaint(value: unknown): MissedPaint | undefined {
   const ms = time(bound?.ms);
   const hold = oneOf<MissedPaint["lower_bound"]["hold"]>(bound?.hold, incompleteChecks);
   const keptView = bound?.kept_view;
-  const scrollAt = time(record(raw.reader_scroll)?.at_ms);
-  const resizeAt = time(record(raw.reader_resize)?.at_ms);
-  const ambiguousAt = time(record(raw.ambiguous_scroll)?.at_ms);
+  const scroll = readerAct(raw.reader_scroll);
+  const resize = readerAct(raw.reader_resize);
+  const ambiguous = readerAct(raw.ambiguous_scroll);
   const limit = oneOf<InboxAmbiguousScrollLimit>(
     record(raw.ambiguous_scroll)?.limit,
     ambiguousLimits
@@ -197,19 +207,19 @@ export function projectMissedPaint(value: unknown): MissedPaint | undefined {
     ms === undefined ||
     hold === undefined ||
     typeof keptView !== "boolean" ||
-    (raw.reader_scroll !== undefined && scrollAt === undefined) ||
-    (raw.reader_resize !== undefined && resizeAt === undefined) ||
-    (raw.ambiguous_scroll !== undefined && (ambiguousAt === undefined || limit === undefined))
+    (raw.reader_scroll !== undefined && scroll === undefined) ||
+    (raw.reader_resize !== undefined && resize === undefined) ||
+    (raw.ambiguous_scroll !== undefined && (ambiguous === undefined || limit === undefined))
   )
     return;
   return {
     ...fields,
-    ...(ambiguousAt === undefined || limit === undefined
+    ...(ambiguous === undefined || limit === undefined
       ? {}
-      : { ambiguous_scroll: { at_ms: ambiguousAt, limit } }),
+      : { ambiguous_scroll: { ...ambiguous, limit } }),
     lower_bound: { hold, kept_view: keptView, ms },
-    ...(resizeAt === undefined ? {} : { reader_resize: { at_ms: resizeAt } }),
-    ...(scrollAt === undefined ? {} : { reader_scroll: { at_ms: scrollAt } }),
+    ...(resize === undefined ? {} : { reader_resize: resize }),
+    ...(scroll === undefined ? {} : { reader_scroll: scroll }),
   };
 }
 

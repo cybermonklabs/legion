@@ -747,6 +747,87 @@ test("format 6 gives the lower-bound count and the reader-scroll, reader-resize 
     expect(() => checkRecord(markdown.replace(from, to))).toThrow(/Inbox open lower bounds/);
 });
 
+test("a missing observation keeps an act its page marked as made before the out-of-view paint, says it is no cause, and a mark other than true is out of shape", () => {
+  const estimate = { render_source: "frame_bound", render_bound_ms: 16 };
+  const before = {
+    ...missedPaint,
+    ambiguous_scroll: { at_ms: 80, before_paint: true as const, limit: "mixed_frame" as const },
+    reader_resize: { at_ms: 70, before_paint: true as const },
+    reader_scroll: { at_ms: 60, before_paint: true as const },
+  };
+  const garbled = [
+    { ...missedPaint, reader_scroll: { at_ms: 60, before_paint: false } },
+    { ...missedPaint, reader_resize: { at_ms: 70, before_paint: "yes" } },
+    { ...missedPaint, ambiguous_scroll: { at_ms: 80, before_paint: 1, limit: "mixed_frame" } },
+  ];
+  const summary = makeReport(
+    input([
+      ...fast(),
+      open("before", { ...estimate, missed_paint: before }),
+      ...garbled.map((record, i) => open(`garbled-${i}`, { ...estimate, missed_paint: record })),
+    ])
+  );
+  const kept = new Map(
+    required(summary.inboxOpen).events.map((event) => [event.id, event.missedPaint])
+  );
+  expect(kept.get("before")).toEqual(before);
+  for (const id of garbled.map((_, i) => `garbled-${i}`)) expect(kept.get(id)).toBeUndefined();
+  const markdown = renderReport(summary, [], []);
+  const line = required(
+    markdown.split("\n").find((each) => each.startsWith("Inbox missing observation before:"))
+  );
+  for (const named of [
+    "The reader scrolled 60 ms after the press, before Chromium painted an element in view out of view, so that scroll is no cause.",
+    "The reader resized the window 70 ms after the press, before Chromium painted an element in view out of view, so that resize is no cause.",
+    "A scroll 80 ms after the press could not be told from the page's own (mixed_frame); it came before Chromium painted an element in view out of view, so it is no cause.",
+  ]) {
+    expect(line).toContain(named);
+  }
+  expect(line).not.toContain("before completion");
+  checkRecord(markdown);
+  expect(() =>
+    checkRecord(markdown.replace('"before_paint":true', '"before_paint":false'))
+  ).toThrow(/missed-paint record/);
+});
+
+test("format 6's reader-scroll, reader-resize and ambiguous-scroll shares leave out an act made before the out-of-view paint", () => {
+  const records = [
+    ["scrolled", { ...missedPaint, reader_scroll: { at_ms: 60 } }],
+    ["scrolled-before", { ...missedPaint, reader_scroll: { at_ms: 60, before_paint: true } }],
+    ["resized-before", { ...missedPaint, reader_resize: { at_ms: 70, before_paint: true } }],
+    [
+      "ambiguous-before",
+      {
+        ...missedPaint,
+        ambiguous_scroll: { at_ms: 80, before_paint: true, limit: "text_anchor" },
+      },
+    ],
+  ] as const;
+  const summary = makeReport(
+    input([...fast(), ...records.map(([id, record]) => frameEstimate(id, record))])
+  );
+  for (const cohort of ["configured", "all"] as const)
+    expect(required(summary.inboxOpen).cohorts[cohort]).toMatchObject({
+      ambiguousScroll: 0,
+      missing: 4,
+      readerResize: 0,
+      readerScroll: 1,
+      unknownTime: 4,
+    });
+  const markdown = renderReport(summary, [], []);
+  for (const cohort of ["configured", "all"])
+    expect(markdown).toContain(
+      `Inbox open ${cohort} lower bounds and view changes: 0 missing observations over 200 ms by their lower bound, counted above the target in the p90 verdict only; 1 of 24 eligible opens scrolled by the reader before completion, 0 of 24 resized by the reader before completion and 0 of 24 scrolled in a way the page could not tell from its own, each with unknown time.`
+    );
+  checkRecord(markdown);
+  for (const [from, to] of [
+    ["1 of 24 eligible opens", "2 of 24 eligible opens"],
+    ["0 of 24 resized", "1 of 24 resized"],
+    ["and 0 of 24 scrolled", "and 1 of 24 scrolled"],
+  ])
+    expect(() => checkRecord(markdown.replace(from, to))).toThrow(/Inbox open lower bounds/);
+});
+
 test("a read without the repair manifest gives the same rows whatever an open's missed-paint record says", () => {
   const base = allSteps();
   const records = [

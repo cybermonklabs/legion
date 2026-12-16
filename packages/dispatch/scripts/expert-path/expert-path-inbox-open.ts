@@ -1,5 +1,9 @@
 import { dirname, resolve } from "node:path";
-import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
+import {
+  type InboxOpenMissedPaint,
+  type InboxOpenReaderAct,
+  PRESS_LIMIT_MS,
+} from "../../web/src/lib/timing-contract";
 import {
   assetPattern,
   commitPattern,
@@ -232,16 +236,21 @@ function judgeInboxCohort(
         : verdict;
   const count = (kind: InboxObservation) =>
     eligible.filter((event) => event.observation === kind).length;
+  // An act its page marked as made before the out-of-view paint brought nothing into view.
+  const caused = (act: (missed: InboxOpenMissedPaint) => InboxOpenReaderAct | undefined) =>
+    eligible.filter((event) => {
+      const named = event.missedPaint === undefined ? undefined : act(event.missedPaint);
+      return named !== undefined && named.before_paint !== true;
+    }).length;
   return {
     total: events.length,
     judged: known.length,
     native,
     bound: known.length - native,
     byLowerBound: eligible.filter((event) => aboveByLowerBound(event, target)).length,
-    readerScroll: eligible.filter((event) => event.missedPaint?.reader_scroll !== undefined).length,
-    readerResize: eligible.filter((event) => event.missedPaint?.reader_resize !== undefined).length,
-    ambiguousScroll: eligible.filter((event) => event.missedPaint?.ambiguous_scroll !== undefined)
-      .length,
+    readerScroll: caused((missed) => missed.reader_scroll),
+    readerResize: caused((missed) => missed.reader_resize),
+    ambiguousScroll: caused((missed) => missed.ambiguous_scroll),
     preRepair: events.length - eligible.length,
     uncertain: eligible.filter((event) => event.provenance === "unknown").length,
     unknownTime: eligible.filter(

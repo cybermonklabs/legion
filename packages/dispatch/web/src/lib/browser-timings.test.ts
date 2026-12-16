@@ -34,6 +34,7 @@ import { readRumConfig, scrubRumEvent } from "./rum";
 import {
   displayTiming,
   INBOX_OPEN_BODY_ATTRIBUTE,
+  INBOX_OPEN_HELD_ATTRIBUTE,
   INBOX_OPEN_NAMING_ATTRIBUTE,
 } from "./timing-contract";
 
@@ -3053,26 +3054,28 @@ test("the browser's clamp of a reading column whose content got shorter names ne
 
 // Chromium makes no later entry for an element it painted out of view, so only an act after that
 // paint can have brought the element into view: an act before it explains nothing, and the open is
-// a missing observation whose cause it does not name.
+// a missing observation whose record keeps that act's time marked as made before the paint.
 test.each([
-  "the reader's scroll",
-  "the reader's resize of the window",
-  "a scroll of the reading column the watch could not tell from anchoring",
+  { act: "the reader's scroll", field: "reader_scroll", limit: {} },
+  { act: "the reader's resize of the window", field: "reader_resize", limit: {} },
+  {
+    act: "a scroll of the reading column the watch could not tell from anchoring",
+    field: "ambiguous_scroll",
+    limit: { limit: "first_scroll" },
+  },
 ] as const)(
-  "%s before the out-of-view paint of the element in view names no cause of the missing observation",
-  async (act) => {
+  "$act before the out-of-view paint of the element in view is recorded as made before that paint",
+  async ({ field, limit }) => {
     await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
-      if (act === "a scroll of the reading column the watch could not tell from anchoring") {
-        readingColumn(pane);
-      }
+      if (field === "ambiguous_scroll") readingColumn(pane);
       let top = 900;
       content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
       timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
       to(202);
-      if (act === "the reader's resize of the window") {
+      if (field === "reader_resize") {
         window.dispatchEvent(new Event("resize"));
       } else {
-        if (act === "the reader's scroll") {
+        if (field === "reader_scroll") {
           pane.dispatchEvent(new Event("wheel", { bubbles: true }));
         }
         pane.scrollTop += 50;
@@ -3091,12 +3094,45 @@ test.each([
         missed_paint: { checks: { not_visible: 1 }, unpainted: ["root"] },
         render_source: "frame_bound",
       });
-      for (const cause of ["reader_scroll", "reader_resize", "ambiguous_scroll"]) {
-        expect(mark).not.toHaveProperty(`missed_paint.${cause}`);
+      expect(mark).toHaveProperty(`missed_paint.${field}`, {
+        at_ms: 102,
+        before_paint: true,
+        ...limit,
+      });
+      for (const other of ["reader_scroll", "reader_resize", "ambiguous_scroll"]) {
+        if (other !== field) expect(mark).not.toHaveProperty(`missed_paint.${other}`);
       }
     });
   }
 );
+
+// Each field holds one act: the latest that explains the out-of-view paint where one does, else
+// the latest made before it.
+test("an act after the out-of-view paint is recorded as its cause over one made before it, and a kind of act with none after it keeps the one before", async () => {
+  await withNativeInboxOpen(({ timings, press, result, pane, content, screen, frame, to }) => {
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    to(202);
+    pane.dispatchEvent(new Event("wheel", { bubbles: true }));
+    result.dispatchEvent(new Event("scroll"));
+    window.dispatchEvent(new Event("resize"));
+    to(210);
+    screen.emit([paintedOutOfView(content, 205)]);
+    to(300);
+    pane.dispatchEvent(new Event("wheel", { bubbles: true }));
+    pane.dispatchEvent(new Event("scroll"));
+    top = 0;
+    frame(316);
+    frame(332);
+    to(1_332);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toHaveProperty("missed_paint.reader_scroll", { at_ms: 200 });
+    expect(mark).toHaveProperty("missed_paint.reader_resize", { at_ms: 102, before_paint: true });
+    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
 
 // The open's watch samples the reading column as it arms, at the commit that drew the result, so a
 // scroll heard before the watch's first frame is read against what that commit drew, not against
@@ -3171,24 +3207,31 @@ test("a reader's wheel after the reading column's content grew before the open's
 });
 
 // The geometry of the forced anchoring sequence as Chromium 156 ran it
-// (`inbox-open-forced.multiprocess.e2e.ts`, `visible-b-after-anchoring`): the page places the
-// column at 1360 px while the root's body is still drawing, so what the column shows then ends at
-// the root; the body is drawn and the root left out of the browser's choice of an anchor, which is
-// then the replies below it. A block put in above the view pushes the replies 316 px down, and the
-// browser scrolls the column to 1676 px before a frame the watch samples and reports it after;
-// then the block and 864 px more of the root go, and the browser scrolls the column back to
-// 496 px, which brings B, painted out of view, into it. Both scrolls are the browser's anchoring.
+// (`inbox-open-forced.multiprocess.e2e.ts`, `visible-b-after-anchoring`). The thread's turns stand
+// in a wrapper that draws no box of its own (`display: contents`, `QuotableText`), which the
+// browser looks through to the turns as if they stood in its place. The page places the column at
+// 1360 px while the root's body is still drawing; the body is drawn and the root left out of the
+// browser's choice of an anchor, which is then the replies below it. A block put in above the
+// view pushes the replies 316 px down, and the browser scrolls the column to 1676 px, its
+// anchoring; then the block and 864 px more of the root go, and the browser scrolls the column
+// back to 496 px, the end of what it now holds, which brings B, painted out of view, into it.
 test("the forced anchoring sequence's two anchoring scrolls name neither the reader's scroll nor an ambiguous one", async () => {
   await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
     const layOut = laidOutColumn(pane);
+    const body = document.createElement("div");
+    const quotable = document.createElement("div");
     const thread = document.createElement("div");
     const root = document.createElement("div");
     const replies = document.createElement("div");
+    quotable.style.display = "contents";
+    const bodyAt = layOut(body, 0, 1_760);
     const threadAt = layOut(thread, 0, 1_760);
     const rootAt = layOut(root, 0, 1_500);
     const repliesAt = layOut(replies, 1_508, 200);
     thread.append(root, replies);
-    pane.prepend(thread);
+    quotable.append(thread);
+    body.append(quotable);
+    pane.prepend(body);
     let top = 900;
     content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
     timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
@@ -3205,7 +3248,7 @@ test("the forced anchoring sequence's two anchoring scrolls name neither the rea
     to(280);
     const block = document.createElement("div");
     root.append(block);
-    for (const grown of [threadAt, rootAt]) grown.height += 316;
+    for (const grown of [bodyAt, threadAt, rootAt]) grown.height += 316;
     repliesAt.offset += 316;
     pane.scrollTop = 1_676;
     await mutationsDelivered();
@@ -3214,8 +3257,9 @@ test("the forced anchoring sequence's two anchoring scrolls name neither the rea
     pane.dispatchEvent(new Event("scroll"));
     to(300);
     block.remove();
-    for (const shrunk of [threadAt, rootAt]) shrunk.height -= 1_180;
+    for (const shrunk of [bodyAt, threadAt, rootAt]) shrunk.height -= 1_180;
     repliesAt.offset -= 1_180;
+    Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 496 + 768 });
     pane.scrollTop = 496;
     top = 57;
     await mutationsDelivered();
@@ -3442,6 +3486,127 @@ test.each([
   });
 });
 
+/** A tagged reply laid out at `box` that the thread holds back unpainted after a block still
+ *  settling. */
+function heldReply(box: () => DOMRect): HTMLElement {
+  const held = document.createElement("div");
+  held.setAttribute(INBOX_OPEN_HELD_ATTRIBUTE, "");
+  held.style.visibility = "hidden";
+  held.getBoundingClientRect = box;
+  const reply = document.createElement("p");
+  reply.textContent = "A reply drawn after a block still settling";
+  reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+  reply.setAttribute("elementtiming", tag("reply"));
+  reply.getBoundingClientRect = box;
+  held.append(reply);
+  return held;
+}
+
+/** What the thread's hold does when it lets `held` go: its box shows where it stands. */
+function letGo(held: HTMLElement): void {
+  held.removeAttribute(INBOX_OPEN_HELD_ATTRIBUTE);
+  held.style.removeProperty("visibility");
+}
+
+// The held reply shows, and is first painted, only once the hold lets it go, so an end at the
+// paints of what was shown before it would come before the reply shows.
+test("a held reply in view holds the open, which ends at the reply's paint once the hold lets it go", async () => {
+  await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+    const held = heldReply(() => new DOMRect(0, 50, 200, 40));
+    result.append(held);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(216);
+    frame(232);
+    to(250);
+    screen.emit([elementPaint(content, 240)]);
+    to(1_300);
+    expect(screen.mark).not.toHaveBeenCalled();
+    letGo(held);
+    await mutationsDelivered();
+    frame(1_316);
+    frame(1_332);
+    to(1_340);
+    screen.emit([elementPaint(held.firstElementChild as Element, 1_320)]);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 1_220,
+          element_timing: "supported",
+          estimate_ms: 1_232,
+          press_to_mark_ms: 1_240,
+          render_source: "element",
+        },
+      ],
+    ]);
+  });
+});
+
+test("a held reply holds the open only while its box lies in the window: pushed below it, it holds nothing", async () => {
+  await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+    let box = new DOMRect(0, 50, 200, 40);
+    result.append(heldReply(() => box));
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(216);
+    frame(232);
+    to(250);
+    screen.emit([elementPaint(content, 240)]);
+    to(1_300);
+    expect(screen.mark).not.toHaveBeenCalled();
+    // A block above it settles taller, and pushes it below the fold.
+    box = new DOMRect(0, 900, 200, 40);
+    result.prepend(document.createElement("div"));
+    await mutationsDelivered();
+    frame(1_316);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 140,
+          element_timing: "supported",
+          press_to_mark_ms: 1_216,
+          render_source: "element",
+        },
+      ],
+    ]);
+  });
+});
+
+test("a held reply holds the open only while its box lies in its scroller's view: scrolled out of it, it holds nothing", async () => {
+  await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+    const scroller = document.createElement("div");
+    scroller.style.overflowY = "auto";
+    scroller.getBoundingClientRect = () => new DOMRect(0, 0, 200, 300);
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 200 });
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
+    let box = new DOMRect(0, 50, 200, 40);
+    scroller.append(heldReply(() => box));
+    result.append(scroller);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(216);
+    frame(232);
+    to(250);
+    screen.emit([elementPaint(content, 240)]);
+    to(1_300);
+    expect(screen.mark).not.toHaveBeenCalled();
+    // Still inside the window, below the scroller's foot.
+    box = new DOMRect(0, 400, 200, 40);
+    scroller.dispatchEvent(new Event("scroll"));
+    frame(1_316);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 140,
+          element_timing: "supported",
+          press_to_mark_ms: 1_216,
+          render_source: "element",
+        },
+      ],
+    ]);
+  });
+});
+
 /** Puts in the result what holds the open at `hold`, and answers what releases it. */
 function holding(
   hold: string,
@@ -3477,6 +3642,11 @@ function holding(
     result.append(later);
     return () => later.remove();
   }
+  if (hold === "held_back") {
+    const held = heldReply(() => new DOMRect(0, 50, 200, 40));
+    result.append(held);
+    return () => letGo(held);
+  }
   if (hold === "names_pending") {
     const byline = inView(document.createElement("span"));
     byline.setAttribute(INBOX_OPEN_NAMING_ATTRIBUTE, "");
@@ -3498,12 +3668,13 @@ function holding(
 }
 
 // R1 counts a missing observation above the target only where its lower bound's hold kept that
-// part of the view from being shown: a body pending, a picture loading or a stand-in in view did;
-// a byline still naming, a body with no timed element in view, or no body in view only delayed
-// the mark as far as the watch can tell.
+// part of the view from being shown: a body pending, a picture loading, a box held back or a
+// stand-in in view did; a byline still naming, a body with no timed element in view, or no body in
+// view only delayed the mark as far as the watch can tell.
 test.each([
   { hold: "pending_markdown", kept_view: true },
   { hold: "picture_loading", kept_view: true },
+  { hold: "held_back", kept_view: true },
   { hold: "later_shown", kept_view: true },
   { hold: "names_pending", kept_view: false },
   { hold: "body_without_target", kept_view: false },

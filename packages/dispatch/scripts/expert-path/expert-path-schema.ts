@@ -509,12 +509,16 @@ export interface InboxCohort {
   bound: number;
   /** Missing observations counted above the target by their lower bound, never as a time. */
   byLowerBound: number;
-  /** Eligible opens whose reader scrolled before completion, which keep unknown time. */
+  /** Eligible opens whose reader scrolled before completion and after Chromium painted an element
+   *  in view out of view, which keep unknown time; a scroll marked `before_paint` is no cause. */
   readerScroll: number;
-  /** Eligible opens whose reader resized the window before completion, which keep unknown time. */
+  /** Eligible opens whose reader resized the window before completion and after Chromium painted
+   *  an element in view out of view, which keep unknown time; a resize marked `before_paint` is no
+   *  cause. */
   readerResize: number;
-  /** Eligible opens with a scroll before completion the page could not tell from its own or the
-   *  reader's, which keep unknown time. */
+  /** Eligible opens with a scroll before completion and after Chromium painted an element in view
+   *  out of view that the page could not tell from its own or the reader's, which keep unknown
+   *  time; such a scroll marked `before_paint` is no cause. */
   ambiguousScroll: number;
   preRepair: number;
   uncertain: number;

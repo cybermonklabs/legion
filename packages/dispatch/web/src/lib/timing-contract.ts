@@ -51,6 +51,10 @@ export const INBOX_OPEN_BODY_ATTRIBUTE = "data-inbox-open-body";
  *  that session (`SessionName`), so an open is not complete while a byline in view can still
  *  change what it draws: its name, or its state mark. */
 export const INBOX_OPEN_NAMING_ATTRIBUTE = "data-inbox-open-naming";
+/** Stands on what a selected thread holds back unpainted while it opens, after a block still
+ *  settling (`ThreadBody.tsx`), so an open is not complete while such a box lies in view: its
+ *  content shows only once the hold lets it go. */
+export const INBOX_OPEN_HELD_ATTRIBUTE = "data-inbox-open-held";
 
 /** What a missed-paint record names an identifier by: the part after the open's own prefix,
  *  `other-open` for another open's target, whose thread the record does not name, or a page
@@ -86,12 +90,15 @@ export const INBOX_ENTRY_CHECK = {
   unjudged: "unjudged",
 } as const;
 export type InboxEntryCheck = (typeof INBOX_ENTRY_CHECK)[keyof typeof INBOX_ENTRY_CHECK];
-/** The completion checks of an Inbox open's result watch, each one a pass can stop at. A pass that
- *  gets past every hold stops at `target_unpainted` while a demanded element in view has no valid
- *  entry, and at `nothing_in_view` while no demanded element is in view at all. */
+/** The completion checks of an Inbox open's result watch, each one a pass can stop at. A pass
+ *  stops at `held_back` while a box the thread holds back unpainted (`INBOX_OPEN_HELD_ATTRIBUTE`)
+ *  lies in view by where its box lies, whatever its visibility. A pass that gets past every hold
+ *  stops at `target_unpainted` while a demanded element in view has no valid entry, and at
+ *  `nothing_in_view` while no demanded element is in view at all. */
 export const INBOX_OPEN_INCOMPLETE = {
   pendingMarkdown: "pending_markdown",
   pictureLoading: "picture_loading",
+  heldBack: "held_back",
   bodyWithoutTarget: "body_without_target",
   noBody: "no_body",
   laterShown: "later_shown",
@@ -153,18 +160,21 @@ export type InboxOpenMissedPaint = {
   /** The reader's latest scroll before completion of a scroller around an element in view that
    *  Chromium had painted out of view: their wheel, touch, scroll key or scrollbar, or any scroll
    *  of the reading column the page did not write (find-in-page, a link to a block, an assistive
-   *  tool, another script). Chromium makes no later entry for such an element, so the open has no
-   *  time. */
-  reader_scroll?: { at_ms: number };
+   *  tool, another script). Chromium makes no later entry for such an element, so a scroll after
+   *  that paint is why the open has no time. Where no scroll came after it, the latest one before
+   *  it, which brought nothing into view, carries `before_paint`. */
+  reader_scroll?: InboxOpenReaderAct;
   /** The reader's latest resize of the window before completion, where an element in view had
    *  been painted out of view: the page cannot resize the window, and Chromium makes no later
-   *  entry for such an element. */
-  reader_resize?: { at_ms: number };
+   *  entry for such an element. Where no resize came after that paint, the latest one before it
+   *  carries `before_paint`. */
+  reader_resize?: InboxOpenReaderAct;
   /** The latest scroll before completion of the reading column around an element in view that
    *  Chromium had painted out of view, which the page did not write and the watch could not tell
    *  from the browser's scroll anchoring, and the limit it hit (`INBOX_AMBIGUOUS_SCROLL`). It is
-   *  named in place of `reader_scroll` for that scroll. */
-  ambiguous_scroll?: { at_ms: number; limit: InboxAmbiguousScrollLimit };
+   *  named in place of `reader_scroll` for that scroll. Where no such scroll came after that
+   *  paint, the latest one before it carries `before_paint`. */
+  ambiguous_scroll?: InboxOpenReaderAct & { limit: InboxAmbiguousScrollLimit };
   /** The press to the release of the last hold that kept the result from being complete, that
    *  hold, and whether it kept that part of the view from being shown (`kept_view`) rather than
    *  only delaying the mark. */
@@ -172,6 +182,12 @@ export type InboxOpenMissedPaint = {
   /** The page changes the watch counted after it armed. */
   layout_changes: number;
 };
+
+/** When a missed-paint record's act came, ms from the press. `before_paint` marks one made at or
+ *  before Chromium painted out of view every element in view it could have brought into view: it
+ *  explains no missing paint. An act without it came after such a paint, and is why the open has
+ *  no time. */
+export type InboxOpenReaderAct = { at_ms: number; before_paint?: true };
 
 export type RenderTiming =
   | { render_source: typeof RENDER_SOURCE.element }
