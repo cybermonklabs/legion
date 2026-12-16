@@ -52,8 +52,8 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * daemon's says so (`unprompted`). Such a turn — a phase reminder this plugin starts itself with
  * `pi.sendMessage`, an Envoy message, a background job's result — has no prompt result, so the
  * daemon judges it from this report alone, as it judges a prompted turn from that prompt's result,
- * when the report is new and in the window of reports the daemon keeps for the claim's current
- * launch (`turnOutcome` in `packages/daemon/internal/supervise/turnoutcome.go`): a refusal whose
+ * when the report is new to the claim's window of reports and of the claim's current launch
+ * (`turnOutcome` in `packages/daemon/internal/supervise/turnoutcome.go`): a refusal whose
  * status cannot clear, and that the host does not class as OpenAI's cyber-policy refusal, fails the
  * claim, and any other refusal counts in the claim's run of provider-error turns, unless the clean
  * report of a later turn reached the daemon first. No status is ever read out of the refusal's
