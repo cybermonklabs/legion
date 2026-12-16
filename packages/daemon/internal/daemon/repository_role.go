@@ -354,21 +354,22 @@ func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, bra
 		case <-ctx.Done():
 			return roleFile{}, ctx.Err()
 		}
-		if text, err = github.GetRaw(ctx, roleFileAt(role, commit)); commitUnknown(err) {
-			r.forgetHead(repo, branch, commit)
-			if r.holdsCopy(roleFileKey(repo, role)) {
-				return roleFile{}, fmt.Errorf("read %s of %s at %s: GitHub answered twice that it knows no such commit, which may be one it does not serve yet",
-					repositoryRolePath(role), repo, commit)
-			}
-			if commit, err = readHead(ctx, github, repo, branch); err != nil {
-				return roleFile{}, err
-			}
-			text, err = github.GetRaw(ctx, roleFileAt(role, commit))
+		text, err = github.GetRaw(ctx, roleFileAt(role, commit))
+	}
+	if held && commitUnknown(err) {
+		r.forgetHead(repo, branch, commit)
+		if r.holdsCopy(roleFileKey(repo, role)) {
+			return roleFile{}, fmt.Errorf("read %s of %s at %s: GitHub answered twice that it knows no such commit, which may be one it does not serve yet",
+				repositoryRolePath(role), repo, commit)
 		}
+		if commit, err = readHead(ctx, github, repo, branch); err != nil {
+			return roleFile{}, err
+		}
+		text, err = github.GetRaw(ctx, roleFileAt(role, commit))
 	}
 	file := roleFile{commit: commit}
 	switch {
-	case notFound(err):
+	case roleFileNotFound(err):
 	case err != nil:
 		return roleFile{}, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
 	default:
@@ -410,8 +411,8 @@ func roleFileAt(role claim.Role, commit string) string {
 	return "/contents/" + repositoryRolePath(role) + "?ref=" + url.QueryEscape(commit)
 }
 
-// notFound is whether err is GitHub's 404.
-func notFound(err error) bool {
+// roleFileNotFound is whether err is GitHub's 404.
+func roleFileNotFound(err error) bool {
 	var answer *githubrest.Answer
 	return errors.As(err, &answer) && answer.Status == http.StatusNotFound
 }
