@@ -3,7 +3,9 @@
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this
 target's args. The Go test macros use it around their inner Go binary or their checked/tagged
-runner; deadline_test adds the outer deadline without another test target. Tool packages and the
+runner; deadline_test adds the outer deadline without another test target. With `services` the
+servers of bazel/go/services.bzl start before the run (bazel/sh/defs.bzl's service_sh_test), and
+with-tools.sh runs as the inner test svcinit starts. Tool packages and the
 complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
 repository's resolved-library manifest.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
@@ -28,7 +30,7 @@ GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or
 comes from the runner.
 """
 
-load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "test_tags")
+load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_sh_test", "test_tags")
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
@@ -164,25 +166,46 @@ def merge_data(data, extra):
             merged.append(label)
     return merged
 
-def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], **kwargs):
+def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], services = [], **kwargs):
     """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label
     of the wrapped executable, with this target's args. test can be an inner test or the script
     that runs it and checks its output. The wrapped test's own env and args are not read; this
     public test carries them and its data. data also holds labels named by this target's args or
     env through $(rlocationpath), which Bazel expands only for labels in its own data. With a
     deadline, deadline_test puts the complete run, tool setup and checks included, under
-    deadline.sh without creating another selectable test."""
+    deadline.sh without creating another selectable test. With services, the servers of
+    bazel/go/services.bzl start before the run and stop after it (service_sh_test), and the
+    deadline bounds their startup and cleanup too; the tools' variables are then the inner test's,
+    the process with-tools.sh runs in."""
     if not tools:
         fail("with_tools_test %s: no tools; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)
     test_env = dict(env)
     test_env.update(declared.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
+    data = merge_data(merge_data([test], data), declared.data)
+    if services:
+        service_sh_test(
+            name = name,
+            inner = name + "_run",
+            label = "with_tools_test //%s:%s" % (native.package_name(), name),
+            runner = "//bazel/tools:with-tools.sh",
+            args = kwargs.pop("args", []),
+            data = data,
+            services = services,
+            env = env,
+            inner_env = {key: value for key, value in test_env.items() if key not in env},
+            deadline = deadline,
+            tags = tags,
+            cacheable = cacheable,
+            **kwargs
+        )
+        return
     deadline_test(
         name = name,
         src = "//bazel/tools:with-tools.sh",
         deadline = deadline,
-        data = merge_data(merge_data([test], data), declared.data),
+        data = data,
         env = test_env,
         tags = tags,
         cacheable = cacheable,
