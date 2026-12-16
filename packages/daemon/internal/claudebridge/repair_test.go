@@ -232,7 +232,7 @@ var (
 	startedOnInterrupt = repairInterrupt + " " + dispatchUUID + " interrupt"
 )
 
-// Decision 3's taken case, repaired at the next start (decision 10(a)): Claude Code took a frame
+// A stopped take, repaired at the next start: Claude Code took a frame
 // and a stop targeted it, a crash lost its rows with no model response, output or failed write of
 // its turn after its handover, and the journal's recovery record names the row its row followed.
 // Before Claude Code starts, the start writes the frame's row, its exact message after that row,
@@ -337,10 +337,9 @@ func TestARepairACrashCutShortIsFinishedAtTheNextStartWritingEachRowOnce(t *test
 // The start writes no stopped turn where nothing proves where its rows go or that they are lost:
 // a row after the one its row followed, which the stopped turn would hide from a resume; no row it
 // followed; a row of its turn that survives; or a subagent row written since its handover. Nor
-// where the frame is not in decision 3's taken case: a model response of its capture after its
-// handover, or output of its turn. Each frame is taken with its turn incomplete, and none is
-// handed over again, an agent's message whose rows' parent the journal does not hold among them,
-// which the head handed over again.
+// where the frame is no stopped take: a model response of its capture after its handover, or
+// output of its turn. Each frame is taken with its turn incomplete, and none is handed over again,
+// an agent's message whose rows' parent the journal does not hold among them.
 func TestAStartWritesNoStoppedTurnWithoutItsEvidence(t *testing.T) {
 	_, line := repairSeed(t, true)
 	native := claudeUserRow(dispatchUUID, repairParent, frameMessage(t, line))
@@ -385,7 +384,7 @@ func TestAStartWritesNoStoppedTurnWithoutItsEvidence(t *testing.T) {
 				t.Fatalf("the start did not say it writes no stopped turn because %s:\n%s", row.why, r.log)
 			}
 			if row.why == "" && strings.Contains(r.log.String(), "stopped turn") {
-				t.Fatalf("the start judged a repair of a frame outside decision 3's taken case:\n%s", r.log)
+				t.Fatalf("the start judged a repair of a frame that is no stopped take:\n%s", r.log)
 			}
 			r.logged("with its turn incomplete")
 			r.quiet()

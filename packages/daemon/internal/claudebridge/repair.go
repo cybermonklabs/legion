@@ -15,8 +15,8 @@ import (
 )
 
 // A frame Claude Code took and a stop targeted, whose rows a crash lost with no model answer,
-// output or failed write of its turn recorded after its hand-over, is decision 3's taken case: a
-// replay would run again what the person stopped, and with no repair the resumed session lacks the
+// output or failed write of its turn recorded after its hand-over, is a stopped take: a replay
+// would run again what the person stopped, and with no repair the resumed session lacks the
 // frame. The next start writes the frame's stopped turn into the restored transcript before Claude
 // Code starts: the frame's own row and the interrupt row a stop leaves, as Claude Code writes a turn
 // a stop ended before any model answer, each labelled as Legion's (repairLabel). Recovery then
@@ -87,9 +87,9 @@ type stoppedTake struct {
 }
 
 // takenDuringStop keeps d, a frame Claude Code took while a stop of its turn is pending, for the
-// read of its row after Claude Code's next result (observeTakenRows). Only such a frame can come
-// to decision 3's taken case with its turn's records in the journal: one taken before a stop has
-// already reached a model.
+// read of its row after Claude Code's next result (observeTakenRows). Only such a frame can become
+// a stopped take with its turn's records in the journal: one taken before a stop has already
+// reached a model.
 func (b *bridge) takenDuringStop(d delivery) {
 	if b.pendingStop == nil || d.id == "" || d.uuid == "" {
 		return
@@ -319,7 +319,7 @@ func readTranscriptFileAt(path string) (transcriptFileRows, error) {
 	return readTranscriptFileRows(path, file)
 }
 
-// stoppedTurn is an attempt in decision 3's taken case that a start may write the stopped turn of
+// stoppedTurn is a stopped take that a start may write the stopped turn of
 // (owedStoppedTurns): its newest hand-over, the row id of the frame's own row, the parent that row
 // named, and the time of the stop's interrupt, the later of the stop's record and the take's.
 type stoppedTurn struct {
@@ -334,7 +334,7 @@ type stoppedTurn struct {
 // take and the record of a stop that targeted it (JournalStopTarget) that no released record of
 // that stop undid, a recovery record of the frame's own row under that hand-over's row id, no
 // output or failed write that names it, no model answer's response of its capture after it, and no
-// repair made durable: decision 3's taken case wherever the transcript lacks the frame's rows.
+// repair made durable: a stopped take wherever the transcript lacks the frame's rows.
 func owedStoppedTurns(records []JournalRecord, j *Journal) []stoppedTurn {
 	type held struct {
 		handover, stop, observed *JournalRecord
@@ -429,8 +429,8 @@ func (cfg Config) claudeMayRun(records []JournalRecord) string {
 	return ""
 }
 
-// repairStoppedTurns writes, before Claude Code starts, the stopped turn of each attempt of j in
-// decision 3's taken case whose rows the restored transcript lacks (repairStoppedTurn).
+// repairStoppedTurns writes, before Claude Code starts, the stopped turn of each stopped take of j
+// whose rows the restored transcript lacks (repairStoppedTurn).
 func (b *bridge) repairStoppedTurns(j *Journal) {
 	if j == nil {
 		return
