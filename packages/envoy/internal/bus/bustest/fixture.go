@@ -104,13 +104,15 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 // (bus.WithEnvironment(testnats.SeedOnly(seed))), which win over that empty one. A failed
 // provisioning fails t.
 //
-// Every wait it makes is read from the test's give-up, not a margin a loaded runner can pass with
-// nothing wrong: the client is Answered's, so each of its requests waits the span Answered reads
-// once from the time left to the give-up, and its start hang guard is that time; its JetStream
-// requests, the marker read among them, each wait the span testnats.MaxWait reads once, as
-// provisioning starts, not nats.go's own five seconds; and each bucket is created through
-// bus.EnsureKeyValue (ensureCopied), whose create ends at the test's give-up (testwait.Context) or
-// the client's guard, where bus.CreateCopiedBucket's ends at the bus's own 36 s.
+// Every wait it makes is read from the test's own deadline, not a margin a loaded runner can pass
+// with nothing wrong, unless options override it: the client takes Answered's defaults, so a
+// request of its with no deadline of its own waits the span Answered reads once from the time left
+// to the test's give-up, and its start hang guard is that time; its JetStream requests, the marker
+// read among them, each wait the span testnats.MaxWait reads once, as provisioning starts, to the
+// end of a wait on the server's own fact, not nats.go's own five seconds; and each bucket is
+// created through bus.EnsureKeyValue (ensureCopied), whose create ends at the test's give-up
+// (testwait.Context) or the client's guard, where bus.CreateCopiedBucket's ends at the bus's own
+// 36 s.
 func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.ConnectOption) {
 	t.Helper()
 	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))

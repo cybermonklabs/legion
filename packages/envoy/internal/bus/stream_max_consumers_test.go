@@ -41,7 +41,8 @@ func deployStreamWithCap(t *testing.T, js nats.JetStreamContext, maxConsumers in
 // reads once, as the context is made, from the time left to the end of a wait on the server's own
 // fact, not a span of the fixture's own: the one in-process server answers every request, and on
 // a loaded machine later than nats.go's 5 s default. A request that is never answered fails its
-// case by name, as the test's other waits do, rather than at go test's timeout.
+// case by name at the end of that span, as the test's other waits do; one sent long after the
+// context was made can be ended by go test's own timeout first.
 func consumerCapFixture(t *testing.T) (string, nats.JetStreamContext) {
 	t.Helper()
 	uri := testnats.URL(t)

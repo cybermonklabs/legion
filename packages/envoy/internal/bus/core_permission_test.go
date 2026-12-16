@@ -25,8 +25,9 @@ const (
 
 // grantedClient connects a bus client as a user NATS lets publish only to the granted role topic
 // and to inboxes, and returns it with a plain connection of the same user that the tests subscribe
-// through. The client's start and requests each wait the span bustest.Answered reads once from
-// the time left to the test's give-up.
+// through. The client takes bustest.Answered's defaults: a request with no deadline of its own
+// waits the span Answered reads once from the time left to the test's give-up, and the start's
+// hang guard is that time.
 func grantedClient(t *testing.T) (*bus.Client, *natsgo.Conn) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -89,8 +90,9 @@ func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 
 // jetStreamGrantedClient connects a stream-owning bus client as a user NATS lets publish only to
 // the subjects allow names, beside the JetStream API and the inboxes the client needs to create
-// its stream and to be answered on it. The client's start and requests each wait the span
-// bustest.Answered reads once from the time left to the test's give-up.
+// its stream and to be answered on it. The client takes bustest.Answered's defaults: a request with
+// no deadline of its own waits the span Answered reads once from the time left to the test's
+// give-up, and the start's hang guard is that time.
 func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -423,8 +425,9 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 // revokedCoreClient connects a client as a user the server first grants subject, subscribes it in
 // queue, and then has the server reload without the grant, which revokes the subscription. It
 // returns the client, the server, its granting configuration and a count of the subscriptions to
-// subject the server received after a point in its log. The client's start and requests each wait
-// the span bustest.Answered reads once from the time left to the test's give-up.
+// subject the server received after a point in its log. The client takes bustest.Answered's
+// defaults: a request with no deadline of its own waits the span Answered reads once from the time
+// left to the test's give-up, and the start's hang guard is that time.
 func revokedCoreClient(t *testing.T, subject, queue string) (*bus.Client, *testnats.Server, string, func(from int) int) {
 	t.Helper()
 	seed, public := testnats.User(t)

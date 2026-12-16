@@ -983,15 +983,14 @@ const unbounded = time.Duration(math.MaxInt64)
 // package on a server's own fact gives up (testDeadline), so a server that never gets there fails
 // its test, naming the wait, rather than the binary panicking with every goroutine's stack. With
 // less than twice that left, the wait gives up halfway to the deadline instead, so a short
-// -timeout still leaves it half of what remains. It is main's end for these waits, kept so that
-// every caller of main's names waits as long as it did on main: the shared wait
-// (testwait.GiveUpAt) gives up 30 s before the deadline however little is left, so with less than
-// a minute left it gives up sooner, and under a -timeout of 30 s or less it asks once and fails.
+// -timeout still leaves it half of what remains. The shared wait (testwait.GiveUpAt) gives up 30 s
+// before the deadline however little is left, so with less than a minute left it gives up sooner
+// than these waits, and under a -timeout of 30 s or less it asks once and fails.
 const startMargin = 30 * time.Second
 
 // testDeadline is when a wait of t on a server's own fact gives up: startMargin before t's
 // deadline, or halfway to it, as startMargin says, and never when t names no deadline (bounded
-// false), so the wait lasts as long as the binary does. It reads the wall clock, as main's did.
+// false), so the wait lasts as long as the binary does. It reads the wall clock.
 // Each such wait ends on its fact: a server accepting connections (awaitReady), a cluster's
 // JetStream ready (Cluster.AwaitReady), a bucket every member answers for (Cluster.AwaitBucket), a
 // seed the server admits (awaitSeed). A server can take longer than a fixed wait

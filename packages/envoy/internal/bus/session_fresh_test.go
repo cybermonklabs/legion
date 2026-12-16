@@ -37,9 +37,10 @@ func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *c
 
 // freshSessionConsumersWithoutBucket is freshSessionConsumersOnStream with no selection bucket, and
 // a plain connection of the test's own to the server. Both clients are built through answered, as
-// sessionConsumersOnStream's are, so each of their JetStream requests waits the span answered
-// reads once from the time left to the test's give-up, not the bus's ten seconds: a request a
-// loaded runner answers after those ten seconds is answered.
+// sessionConsumersOnStream's are, so a bus request of theirs with no deadline of its own waits the
+// span answered reads once from the time left to the test's give-up, not the bus's ten seconds (a
+// selection-store read the caller gives no deadline takes the store's own five seconds instead): a
+// request a loaded runner answers after those ten seconds is answered.
 func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)

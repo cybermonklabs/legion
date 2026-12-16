@@ -88,9 +88,10 @@ func (r knownTouchRig) requireTouched(t *testing.T, id string, revision uint64) 
 // shared wait's context (testwait.Context), in place of the pass the hourly timer starts. That
 // pass runs under the store's own context, which holds no deadline, so its read from the stream's
 // leader takes the bus's RequestTimeout on the client's wall clock, which a loaded runner can
-// outlast with nothing wrong. Here, while the test binary has a deadline, that read ends only at
-// the shared wait's give-up, and the row judges this one pass. The rig's timer clock does not
-// move and its Ready never answers, so no pass of the store's own runs beside it.
+// outlast with nothing wrong. Here, while the test binary has a deadline, that read is bounded only
+// by the shared wait's give-up and ends sooner on an answer or an error, and the row judges this one
+// pass. The rig's timer clock does not move and its Ready never answers, so no pass of the store's
+// own runs beside it.
 func (r knownTouchRig) passWithin(t *testing.T) {
 	t.Helper()
 	r.known.pass(testwait.Context(t))
