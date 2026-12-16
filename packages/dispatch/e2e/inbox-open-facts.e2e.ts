@@ -6,16 +6,17 @@
  *  gets one entry that covers all its lines; (4) a table cell outside its table's sideways
  *  scroller gets an empty entry or none, and the in-view rule calls it not in view; (5) a keyed
  *  inner text box in a link or a button gets an entry of its own after a swap and draws as the
- *  words in the control do, and a byline whose host cuts it draws its row as main draws the line,
- *  read from element screenshots in the app's own CSS. A row that cannot decide its fact fails and
+ *  words in the control do, and the candidate's byline lines (cut by their host, or wrapping in a
+ *  turn head) draw as main's, read from element screenshots in the app's own CSS, and keep main's
+ *  height and baseline under a coarse pointer too. A row that cannot decide its fact fails and
  *  says why. A last row records an observation and decides nothing: whether an inline name with
  *  a paint layer of its own, in a turn head whose line wraps, gets an entry of its own. Each row
  *  writes what it saw, with the Chromium version, to its JSON in its output directory and prints
  *  it; the fifth also attaches its screenshots.
  *
- *  @stack real Chromium's own paint entries and drawing, which no recording replays. The fifth
- *  row signs in and draws over the app's own page, for the app's built style sheet; every other
- *  row's page is answered by a route. */
+ *  @stack real Chromium's own paint entries and drawing, which no recording replays. The two
+ *  rows of the fifth fact sign in and draw over the app's own page, for the app's built style
+ *  sheet; every other row's page is answered by a route. */
 import { writeFileSync } from "node:fs";
 
 import {
@@ -31,6 +32,7 @@ import {
   LINK_WORDS_CLASS,
   MARK_CLASS,
   NAME_BOX_CLASS,
+  WRAPPING_NAME_CLASS,
 } from "../web/src/features/refs/byline-classes";
 import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenInView } from "../web/src/lib/inbox-open-end";
 import { textMutedOnCanvas } from "../web/src/theme/classes";
@@ -43,8 +45,8 @@ import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
 test.describe.configure({ retries: 0 });
-// Every row but the fifth reads no server, so the page's context stays signed out; the fifth
-// opens a signed-in context of its own.
+// The rows other than the fifth fact's read no server, so the page's context stays signed out;
+// the fifth fact's open signed-in contexts of their own.
 test.use({ signedIn: false });
 
 /** The longest a row waits for an entry it expects. Chromium reports a paint within a few frames,
@@ -830,10 +832,10 @@ test("fact 4: a table cell outside its table's sideways scroller gets an entry w
 });
 
 /** The classes fact 5 draws its bylines with. The byline's own come from `byline-classes.ts`, the
- *  module `SessionName.tsx`, `AskHeader.tsx` and `ReplyQuote.tsx` draw them from, so a change
- *  there reaches this fact. Each line's own layout is as those two hosts write it: the block
- *  header's asked line, its type and colour, and `TruncatedText`'s host; and the reply quote's
- *  row and host. */
+ *  module `SessionName.tsx`, `AskHeader.tsx`, `ReplyQuote.tsx` and the turn heads draw them from,
+ *  so a change there reaches this fact. Each line's own layout is as its host writes it: the block
+ *  header's asked line, its type and colour, and `TruncatedText`'s host; the reply quote's row
+ *  and host; and a turn head's line (`ThreadBody.tsx`). */
 const BYLINE = {
   agent: AGENT_SPAN_CLASS,
   askedHost: {
@@ -857,32 +859,93 @@ const BYLINE = {
   quoteLine: `flex min-w-0 max-w-full items-center border-l-2 pl-2 text-xs ${secondaryButtonBorder} ${textMutedOnCanvas} gap-1`,
   tail: BYLINE_TAIL_ATTRIBUTE,
   textBox: INBOX_OPEN_TEXT_BOX_ATTRIBUTE,
+  turnLine: `mb-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`,
   words: { plain: LINK_WORDS_CLASS, underlined: `${LINK_WORDS_CLASS} underline` },
+  wrappingName: WRAPPING_NAME_CLASS,
 } as const;
 
 type BylineForm = "base" | "candidate" | "control";
 
-/** The byline lines fact 5 draws, each as main draws it (`base`) and as the cut row
- *  (`candidate`), and the block header's also as the cut row whose name draws no underline of its
- *  own (`control`): the block header's asked line at a width, in px, that cuts the long name and
- *  at one that holds it whole, and the reply quote's line at one that cuts inside the name, which
- *  an attribution and the quote's own words follow. */
-const BYLINE_CASES: readonly {
+/** One byline line fact 5 draws, as main draws it (`base`), as the candidate draws it
+ *  (`candidate`), and for the block header's line also as the candidate whose name draws no
+ *  underline of its own (`control`). */
+interface BylineCase {
+  /** The words after the name: the reply quote's attribution, inside the session's root, and its
+   *  own words after the root. */
+  readonly after: readonly string[];
+  readonly attribution: string;
+  /** What main's drawing does at this width: cut inside the name, cut inside the words after it,
+   *  hold the whole line, or wrap the name across lines. */
+  readonly cut: "name" | "tail" | "whole" | "wraps";
   readonly forms: readonly BylineForm[];
   readonly key: string;
-  readonly line: "asked" | "quote";
+  readonly line: "asked" | "quote" | "turn";
+  readonly name: string;
+  /** The line's width, in px. */
   readonly width: number;
-}[] = [
-  { forms: ["base", "candidate", "control"], key: "asked-narrow", line: "asked", width: 260 },
-  { forms: ["base", "candidate", "control"], key: "asked-wide", line: "asked", width: 900 },
-  { forms: ["base", "candidate"], key: "quote-narrow", line: "quote", width: 220 },
-];
-const CUT_CASES = ["asked-narrow", "quote-narrow"] as const;
+}
 
 /** A name with no descender, so its underline runs unbroken (an underline skips a descender's
- *  ink), and long enough that the narrow lines cut it. */
+ *  ink), and long enough that a narrow line cuts it and a turn head wraps it. */
 const LONG_NAME = "reviewer session whose title is much more than the header has room to show";
-const ATTRIBUTION = " (for alice)";
+
+const BYLINE_CASES: readonly BylineCase[] = [
+  {
+    after: [],
+    attribution: "",
+    cut: "name",
+    forms: ["base", "candidate", "control"],
+    key: "asked-narrow",
+    line: "asked",
+    name: LONG_NAME,
+    width: 260,
+  },
+  {
+    after: [],
+    attribution: "",
+    cut: "whole",
+    forms: ["base", "candidate", "control"],
+    key: "asked-wide",
+    line: "asked",
+    name: LONG_NAME,
+    width: 900,
+  },
+  {
+    after: ["'s passage"],
+    attribution: " (for alice)",
+    cut: "name",
+    forms: ["base", "candidate"],
+    key: "quote-name",
+    line: "quote",
+    name: LONG_NAME,
+    width: 220,
+  },
+  // `EditedMark` draws its words as text of their own after the quote's.
+  {
+    after: ["'s passage", " · edited"],
+    attribution: " (for owner)",
+    cut: "tail",
+    forms: ["base", "candidate"],
+    key: "quote-tail",
+    line: "quote",
+    name: "reviewer",
+    width: 250,
+  },
+  {
+    after: [],
+    attribution: "",
+    cut: "wraps",
+    forms: ["base", "candidate"],
+    key: "turn",
+    line: "turn",
+    name: LONG_NAME,
+    width: 300,
+  },
+];
+const CUT_KEYS = BYLINE_CASES.filter(({ cut }) => cut === "name" || cut === "tail").map(
+  ({ key }) => key
+);
+const QUOTE_KEYS = BYLINE_CASES.filter(({ line }) => line === "quote").map(({ key }) => key);
 
 /** Each control an owner's inner text box stands in, and the box it draws there: a link's box
  *  holds its words in their own colour and underline (`SessionName.tsx`), a button's holds them
@@ -895,9 +958,9 @@ const CONTROL_CASES = [
 ] as const;
 const CONTROL_WORDS = "Approve the plan and its two documents";
 
-/** The element screenshots fact 5 takes: each byline line in each of its forms, and each
- *  control's holder in its base and candidate form, and for a link in its no-underline form. A
- *  button draws no underline, so it has no such form. */
+/** The element screenshots fact 5 takes with the pointer off every row: each byline line in each
+ *  of its forms, and each control's holder in its base and candidate form, and for a link in its
+ *  no-underline form. A button draws no underline, so it has no such form. */
 const SHOT_IDS = [
   ...BYLINE_CASES.flatMap(({ forms, key }) => forms.map((form) => `line-${form}-${key}`)),
   ...CONTROL_CASES.flatMap(({ control, name }) =>
@@ -919,108 +982,279 @@ const DIFFERING_PIXELS = 8;
 /** A pixel is ink where one of its channels differs from its shot's background by this much. */
 const INK_CONTRAST = 64;
 
+/** Opens the app's page, lays an empty stage over it so the app's style sheet draws the rows'
+ *  classes in the app's own document, and puts the probe on it. */
+async function openAppStage(page: Page): Promise<void> {
+  await page.goto("/");
+  await page.evaluate(() => {
+    if (document.getElementById("stage") !== null) {
+      throw new Error("the app's page holds a #stage of its own");
+    }
+    const stage = document.createElement("main");
+    stage.id = "stage";
+    stage.style.cssText =
+      "position: fixed; inset: 0; z-index: 2147483646; overflow: hidden; background: var(--color-root-canvas);";
+    document.body.append(stage);
+  });
+  await page.evaluate(installProbe, {
+    inViewSource: inboxOpenInView.toString(),
+    waitMs: ENTRY_WAIT_MS,
+  });
+}
+
+/** Runs in the page, so it refers to nothing outside its own body: draws each byline case in each
+ *  of its forms on the stage, one row under the other, waits for their paint, and measures them,
+ *  each position also relative to the row's own host. */
+async function drawBylines({
+  cases,
+  classes,
+}: {
+  cases: readonly BylineCase[];
+  classes: typeof BYLINE;
+}) {
+  const facts = window.__inboxOpenFacts;
+  if (facts === undefined) throw new Error("the fact probe is not on the page");
+  const stage = facts.byId("stage");
+  const lineClasses = {
+    asked: classes.askedLine,
+    quote: classes.quoteLine,
+    turn: classes.turnLine,
+  };
+  const leads = { asked: "Asked by ", quote: "Replying to ", turn: "" };
+  const hostClasses = {
+    asked: classes.askedHost,
+    quote: classes.quoteHost,
+    turn: { base: "", cut: "" },
+  };
+
+  const byline = ({ after, attribution, key, line, name, width }: BylineCase, form: BylineForm) => {
+    const cut = form !== "base";
+    const row = facts.make(line === "turn" ? "p" : "span", null, "", lineClasses[line]);
+    row.id = `fact5-line-${form}-${key}`;
+    if (line === "asked") row.setAttribute("data-dispatch-ask-asked", "");
+    const host = facts.make("span", null, "", cut ? hostClasses[line].cut : hostClasses[line].base);
+    if (line === "asked") host.title = name;
+    const lead = leads[line];
+    if (lead !== "") host.append(cut ? facts.make("span", null, lead, classes.cutWords) : lead);
+    const agent = facts.make("span", null, "", classes.agent);
+    agent.setAttribute("data-agent-name", "fact5-session");
+    agent.setAttribute("data-agent-state", "running");
+    const mark = facts.make("span", null, "", classes.mark);
+    mark.setAttribute("role", "img");
+    mark.setAttribute("aria-label", "Running");
+    const link = facts.make("a", null, "", cut ? classes.link.cut : classes.link.base);
+    link.setAttribute("href", "#fact5-session");
+    const text = document.createTextNode(name);
+    // Main draws the name as the link's own words. The candidate draws it in a box of its own
+    // that Chromium times apart: on a line a host cuts, the name box; in a turn head, whose line
+    // wraps, an inline span with a paint layer of its own.
+    let nameHolder: HTMLElement | null = null;
+    if (cut) {
+      nameHolder = facts.make(
+        "span",
+        form === "candidate" ? `fact5-name-${key}` : null,
+        "",
+        line === "turn" ? classes.wrappingName : classes.nameBox
+      );
+      nameHolder.setAttribute(classes.textBox, "");
+      const shown = facts.make(
+        "span",
+        null,
+        "",
+        form === "control" ? classes.words.plain : classes.words.underlined
+      );
+      shown.append(text);
+      nameHolder.append(shown);
+      link.append(nameHolder);
+    } else {
+      link.append(text);
+    }
+    agent.append(mark, link);
+    // On the candidate's cut row each run of words after the name is a tail, which the host gives
+    // up before the name.
+    const tails: HTMLElement[] = [];
+    const follow = (parent: HTMLElement, words: readonly string[]): void => {
+      if (words.length === 0) return;
+      if (!cut) {
+        parent.append(...words);
+        return;
+      }
+      const tail = facts.make("span", null, "");
+      tail.setAttribute(classes.tail, "");
+      tail.append(...words);
+      parent.append(tail);
+      tails.push(tail);
+    };
+    follow(agent, attribution === "" ? [] : [attribution]);
+    host.append(agent);
+    follow(host, after);
+    let afterText: Text | null = null;
+    if (line === "turn") {
+      afterText = document.createTextNode(" · ");
+      host.append(afterText, facts.make("time", null, "5 minutes ago"));
+    }
+    row.append(host);
+    if (line === "asked") {
+      const dot = facts.make("span", null, "·", "shrink-0");
+      dot.setAttribute("aria-hidden", "true");
+      row.append(dot, facts.make("span", null, "5 minutes ago", "shrink-0"));
+    }
+    return { afterText, form, host, key, line, mark, nameHolder, row, tails, text, width };
+  };
+
+  facts.step = "bylines";
+  const drawnBylines = cases.flatMap((bylineCase) =>
+    bylineCase.forms.map((form) => byline(bylineCase, form))
+  );
+  for (const [index, placedByline] of drawnBylines.entries()) {
+    const holder = facts.make(
+      "div",
+      null,
+      "",
+      placedByline.line === "asked" ? classes.askedText : undefined
+    );
+    holder.style.cssText = `position: absolute; left: 16px; top: ${16 + index * 40}px; width: ${placedByline.width}px;`;
+    holder.append(placedByline.row);
+    stage.append(holder);
+  }
+  facts.take();
+  await document.fonts.ready;
+  const settled = await facts.settle("fact5-bylines");
+
+  const measure = ({
+    afterText,
+    host,
+    mark,
+    nameHolder,
+    row,
+    tails,
+    text,
+  }: (typeof drawnBylines)[number]) => {
+    const holder = text.parentElement;
+    if (holder === null) throw new Error("the byline's name stands in no element");
+    const letters = (node: Text, from: number, to: number) => {
+      const range = document.createRange();
+      range.setStart(node, from);
+      range.setEnd(node, to);
+      return range;
+    };
+    const whole = document.createRange();
+    whole.selectNodeContents(text);
+    const ruler = new OffscreenCanvas(1, 1).getContext("2d");
+    if (ruler === null) throw new Error("no 2d context to measure an ellipsis");
+    const style = getComputedStyle(holder);
+    ruler.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const hostBox = facts.box(host);
+    const hostClip = facts.clip(host);
+    const inHost = (box: { bottom: number; left: number; right: number; top: number }) => ({
+      bottom: box.bottom - hostBox.top,
+      left: box.left - hostBox.left,
+      right: box.right - hostBox.left,
+      top: box.top - hostBox.top,
+    });
+    const boxClip = nameHolder === null ? null : facts.clip(nameHolder);
+    const first = facts.box(letters(text, 0, 1));
+    const markBox = facts.box(mark);
+    const nameRects = [...whole.getClientRects()].map((rect) => inHost(rect));
+    // How much of each tail shows inside the host, which clips everything past its edge.
+    const tailWidths = tails.map((tail) => {
+      const box = facts.box(tail);
+      return Math.max(0, Math.min(box.right, hostClip.right) - Math.max(box.left, hostClip.left));
+    });
+    return {
+      after: afterText === null ? null : inHost(facts.box(letters(afterText, 0, 1))),
+      cutsItsName: nameHolder !== null && nameHolder.scrollWidth > nameHolder.clientWidth,
+      ellipsisAdvance: ruler.measureText("…").width,
+      first,
+      host: hostClip,
+      hostColor: getComputedStyle(host).color,
+      hostHeight: hostBox.height,
+      hostScrollWidth: host.scrollWidth,
+      inHost: {
+        baseline: first.bottom - hostBox.top,
+        firstLeft: first.left - hostBox.left,
+        markLeft: markBox.left - hostBox.left,
+        markTop: markBox.top - hostBox.top,
+      },
+      line: facts.box(row),
+      mark: markBox,
+      nameEnd: facts.box(whole).right,
+      nameLines: new Set(nameRects.map((rect) => Math.round(rect.top))).size,
+      nameRects,
+      nameStartsInHost: first.left < hostClip.right - 1,
+      tailWidths,
+      visibleTails: tailWidths.filter((width) => width >= 1).length,
+      // The nearer of the edges that clip the words: the host's, and a name box's own.
+      wordsClipRight: Math.min(hostClip.right, boxClip?.right ?? Number.POSITIVE_INFINITY),
+    };
+  };
+
+  return {
+    bylines: Object.fromEntries(
+      drawnBylines.map(
+        (measured) => [`${measured.form}-${measured.key}`, measure(measured)] as const
+      )
+    ),
+    names: Object.fromEntries(
+      cases.map(({ key }) => {
+        const paints = facts.paints(`fact5-name-${key}`);
+        return [
+          key,
+          { nonEmpty: paints.filter((paint) => !facts.empty(paint)).length, paints },
+        ] as const;
+      })
+    ),
+    settled,
+    supported: facts.supported,
+    window: { height: innerHeight, width: innerWidth },
+  };
+}
+
+/** Runs in the page, so it refers to nothing outside its own body: the classes on the stage that
+ *  no style rule names, which draw nothing, so a drawing would not be the app's; and the style
+ *  sheets it could not read. */
+function unruledClasses(): { missingClasses: string[]; unreadableSheets: string[] } {
+  const stage = document.getElementById("stage");
+  if (stage === null) throw new Error("the app's page has no stage");
+  const selectors: string[] = [];
+  const unreadableSheets: string[] = [];
+  const walk = (rules: CSSRuleList): void => {
+    for (const rule of rules) {
+      if (rule instanceof CSSStyleRule) selectors.push(rule.selectorText);
+      if (rule instanceof CSSGroupingRule) walk(rule.cssRules);
+    }
+  };
+  for (const sheet of document.styleSheets) {
+    try {
+      walk(sheet.cssRules);
+    } catch {
+      unreadableSheets.push(sheet.href ?? "a sheet with no address");
+    }
+  }
+  const ruled = selectors.join("\n");
+  const tokens = new Set(
+    [...stage.querySelectorAll("[class]")].flatMap((element) => [...element.classList])
+  );
+  return {
+    missingClasses: [...tokens].filter((token) => !ruled.includes(`.${CSS.escape(token)}`)).sort(),
+    unreadableSheets,
+  };
+}
+
 // SLOW(>=2s): it signs in and loads the app's page for the app's own style sheet, and takes and
-// reads eighteen element screenshots.
-test("fact 5: a keyed inner text box in a link or a button gets an entry of its own and draws as the base form does, and the cut byline's row draws as main's, in the app's own CSS", async ({
+// reads twenty-six element screenshots.
+test("fact 5: a keyed inner text box in a link or a button gets an entry of its own and draws as the base form does, and the candidate's byline lines draw as main's, in the app's own CSS", async ({
   browser,
 }, testInfo) => {
   const context = await asUser(browser, "alice", { viewport: { height: 720, width: 1280 } });
   try {
     const page = await context.newPage();
-    await page.goto("/");
-    // The rows stand over the app in its own document, so its style sheet draws their classes.
-    await page.evaluate(() => {
-      if (document.getElementById("stage") !== null) {
-        throw new Error("the app's page holds a #stage of its own");
-      }
-      const stage = document.createElement("main");
-      stage.id = "stage";
-      stage.style.cssText =
-        "position: fixed; inset: 0; z-index: 2147483646; overflow: hidden; background: var(--color-root-canvas);";
-      document.body.append(stage);
-    });
-    await page.evaluate(installProbe, {
-      inViewSource: inboxOpenInView.toString(),
-      waitMs: ENTRY_WAIT_MS,
-    });
-    const built = await page.evaluate(
-      async ({ attribution, bylineCases, cases, classes, name, words }) => {
+    await openAppStage(page);
+    const built = await page.evaluate(drawBylines, { cases: BYLINE_CASES, classes: BYLINE });
+    const controlled = await page.evaluate(
+      async ({ cases, classes, words }) => {
         const facts = window.__inboxOpenFacts;
         if (facts === undefined) throw new Error("the fact probe is not on the page");
-        const stage = facts.byId("stage");
-        const placed = (left: number, top: number, width: number, className: string) => {
-          const holder = facts.make("div", null, "", className);
-          holder.style.cssText = `position: absolute; left: ${left}px; top: ${top}px; width: ${width}px;`;
-          stage.append(holder);
-          return holder;
-        };
-
-        const byline = (form: BylineForm, key: string, line: "asked" | "quote", width: number) => {
-          const cut = form !== "base";
-          const asked = line === "asked";
-          const row = facts.make("span", null, "", asked ? classes.askedLine : classes.quoteLine);
-          row.id = `fact5-line-${form}-${key}`;
-          if (asked) row.setAttribute("data-dispatch-ask-asked", "");
-          const hosts = asked ? classes.askedHost : classes.quoteHost;
-          const host = facts.make("span", null, "", cut ? hosts.cut : hosts.base);
-          if (asked) host.title = name;
-          const lead = asked ? "Asked by " : "Replying to ";
-          host.append(cut ? facts.make("span", null, lead, classes.cutWords) : lead);
-          const agent = facts.make("span", null, "", classes.agent);
-          agent.setAttribute("data-agent-name", "fact5-session");
-          agent.setAttribute("data-agent-state", "running");
-          const mark = facts.make("span", null, "", classes.mark);
-          mark.setAttribute("role", "img");
-          mark.setAttribute("aria-label", "Running");
-          const link = facts.make("a", null, "", cut ? classes.link.cut : classes.link.base);
-          link.setAttribute("href", "#fact5-session");
-          const text = document.createTextNode(name);
-          let textBox: HTMLElement | null = null;
-          if (cut) {
-            textBox = facts.make(
-              "span",
-              form === "candidate" ? `fact5-cut-${key}` : null,
-              "",
-              classes.nameBox
-            );
-            textBox.setAttribute(classes.textBox, "");
-            const shown = facts.make(
-              "span",
-              null,
-              "",
-              form === "candidate" ? classes.words.underlined : classes.words.plain
-            );
-            shown.append(text);
-            textBox.append(shown);
-            link.append(textBox);
-          } else {
-            link.append(text);
-          }
-          agent.append(mark, link);
-          // The reply quote names an agent acting for someone and says whose passage it quotes;
-          // on the cut row each is a tail, which the host gives up before the name.
-          const tails: HTMLElement[] = [];
-          const follow = (parent: HTMLElement, after: string): void => {
-            if (!cut) {
-              parent.append(after);
-              return;
-            }
-            const tail = facts.make("span", null, after);
-            tail.setAttribute(classes.tail, "");
-            parent.append(tail);
-            tails.push(tail);
-          };
-          if (!asked) follow(agent, attribution);
-          host.append(agent);
-          if (!asked) follow(host, "'s passage");
-          row.append(host);
-          if (asked) {
-            const dot = facts.make("span", null, "·", "shrink-0");
-            dot.setAttribute("aria-hidden", "true");
-            row.append(dot, facts.make("span", null, "5 minutes ago", "shrink-0"));
-          }
-          return { form, host, key, line, mark, row, tails, text, textBox, width };
-        };
         const boxOf = (tag: string, box: string, identifier: string): HTMLElement => {
           const element = facts.make("span", identifier, "", box);
           element.setAttribute(classes.textBox, "");
@@ -1039,23 +1273,9 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
           }
           return control;
         };
-
-        facts.step = "build";
-        const drawnBylines = bylineCases.flatMap(({ forms, key, line, width }) =>
-          forms.map((form) => byline(form, key, line, width))
-        );
-        for (const [index, placedByline] of drawnBylines.entries()) {
-          const holder = placed(
-            16,
-            16 + index * 40,
-            placedByline.width,
-            placedByline.line === "asked" ? classes.askedText : ""
-          );
-          holder.append(placedByline.row);
-        }
+        facts.step = "controls";
         // The base form is the words drawn in the control itself, as main draws them.
         for (const [index, { box, control: tag, name: label }] of cases.entries()) {
-          const top = 360 + index * 48;
           const base = controlOf(tag, label, classes.link.base);
           base.append(words);
           const candidate = controlOf(tag, label, classes.link.cut);
@@ -1072,14 +1292,15 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
             forms.push(["control", 704, plain]);
           }
           for (const [form, left, control] of forms) {
-            const holder = placed(left, top, 320, classes.askedText);
+            const holder = facts.make("div", null, "", classes.askedText);
             holder.id = `fact5-${label}-${form}`;
+            holder.style.cssText = `position: absolute; left: ${left}px; top: ${520 + index * 48}px; width: 320px;`;
             holder.append(control);
+            facts.byId("stage").append(holder);
           }
         }
         facts.take();
-        await document.fonts.ready;
-        const builtSettled = await facts.settle("fact5-build");
+        const built = await facts.settle("fact5-controls");
 
         // A changed key makes React delete the old box and place a new one in the control it
         // keeps. The new box holds the same words, so it still draws as the base form does.
@@ -1107,133 +1328,51 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
             },
           ] as const);
         }
-
-        const measure = ({
-          host,
-          mark,
-          row,
-          tails,
-          text,
-          textBox,
-        }: (typeof drawnBylines)[number]) => {
-          const holder = text.parentElement;
-          if (holder === null) throw new Error("the byline's name stands in no element");
-          const first = document.createRange();
-          first.setStart(text, 0);
-          first.setEnd(text, 1);
-          const whole = document.createRange();
-          whole.selectNodeContents(text);
-          const ruler = new OffscreenCanvas(1, 1).getContext("2d");
-          if (ruler === null) throw new Error("no 2d context to measure an ellipsis");
-          const style = getComputedStyle(holder);
-          ruler.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-          const hostClip = facts.clip(host);
-          const boxClip = textBox === null ? null : facts.clip(textBox);
-          const firstLetter = facts.box(first);
-          // How much of each tail shows inside the host, which clips everything past its edge.
-          const tailWidths = tails.map((tail) => {
-            const box = facts.box(tail);
-            return Math.max(
-              0,
-              Math.min(box.right, hostClip.right) - Math.max(box.left, hostClip.left)
-            );
-          });
-          return {
-            cutsItsName: textBox !== null && textBox.scrollWidth > textBox.clientWidth,
-            ellipsisAdvance: ruler.measureText("…").width,
-            first: firstLetter,
-            host: hostClip,
-            hostColor: getComputedStyle(host).color,
-            hostHeight: facts.box(host).height,
-            line: facts.box(row),
-            mark: facts.box(mark),
-            nameEnd: facts.box(whole).right,
-            nameStartsInHost: firstLetter.left < hostClip.right - 1,
-            tailWidths,
-            textBox:
-              textBox === null
-                ? null
-                : {
-                    clientWidth: textBox.clientWidth,
-                    clip: boxClip,
-                    scrollWidth: textBox.scrollWidth,
-                  },
-            visibleTails: tailWidths.filter((width) => width >= 1).length,
-            // The nearer of the edges that clip the words: the host's, and a box's own.
-            wordsClipRight: Math.min(hostClip.right, boxClip?.right ?? Number.POSITIVE_INFINITY),
-          };
-        };
-
-        // A class no style rule names draws nothing, and the drawing would not be the app's.
-        const selectors: string[] = [];
-        const unreadableSheets: string[] = [];
-        const walk = (rules: CSSRuleList): void => {
-          for (const rule of rules) {
-            if (rule instanceof CSSStyleRule) selectors.push(rule.selectorText);
-            if (rule instanceof CSSGroupingRule) walk(rule.cssRules);
-          }
-        };
-        for (const sheet of document.styleSheets) {
-          try {
-            walk(sheet.cssRules);
-          } catch {
-            unreadableSheets.push(sheet.href ?? "a sheet with no address");
-          }
-        }
-        const ruled = selectors.join("\n");
-        const tokens = new Set(
-          [...stage.querySelectorAll("[class]")].flatMap((element) => [...element.classList])
-        );
         return {
-          bylines: Object.fromEntries(
-            drawnBylines.map(
-              (measured) => [`${measured.form}-${measured.key}`, measure(measured)] as const
-            )
-          ),
           controls: Object.fromEntries(controls),
-          cut: Object.fromEntries(
-            bylineCases.map(({ key }) => {
-              const paints = facts.paints(`fact5-cut-${key}`);
-              return [
-                key,
-                { nonEmpty: paints.filter((paint) => !facts.empty(paint)).length, paints },
-              ] as const;
-            })
-          ),
-          missingClasses: [...tokens]
-            .filter((token) => !ruled.includes(`.${CSS.escape(token)}`))
-            .sort(),
           settled: {
-            build: builtSettled,
+            controls: built,
             ...Object.fromEntries(controls.map(([label, seen]) => [label, seen.settled] as const)),
           },
-          supported: facts.supported,
-          unreadableSheets,
-          window: { height: innerHeight, width: innerWidth },
         };
       },
-      {
-        attribution: ATTRIBUTION,
-        bylineCases: BYLINE_CASES,
-        cases: CONTROL_CASES,
-        classes: BYLINE,
-        name: LONG_NAME,
-        words: CONTROL_WORDS,
-      }
+      { cases: CONTROL_CASES, classes: BYLINE, words: CONTROL_WORDS }
     );
+    const ruled = await page.evaluate(unruledClasses);
 
     // Off every row, so no shot draws a hover.
     await page.mouse.move(1272, 712);
     const shots: Record<string, string> = {};
-    for (const id of SHOT_IDS) {
-      const shot = await page.locator(`#fact5-${id}`).screenshot({ animations: "disabled" });
+    const shoot = async (id: string, element: string): Promise<void> => {
+      const shot = await page.locator(`#fact5-${element}`).screenshot({ animations: "disabled" });
       const path = testInfo.outputPath(`fact-5-${id}.png`);
       writeFileSync(path, shot);
       await testInfo.attach(`fact-5-${id}`, { contentType: "image/png", path });
       shots[id] = shot.toString("base64");
+    };
+    for (const id of SHOT_IDS) await shoot(id, id);
+    // Each reply quote's line again with the pointer on its name, near the name's start, which
+    // every form draws inside its host.
+    for (const key of QUOTE_KEYS) {
+      for (const form of ["base", "candidate"] as const) {
+        await page.locator(`#fact5-line-${form}-${key} a`).hover({ position: { x: 4, y: 4 } });
+        await shoot(`hover-line-${form}-${key}`, `line-${form}-${key}`);
+      }
     }
+    await page.mouse.move(1272, 712);
+
     const drawn = await page.evaluate(
-      async ({ built, bylineCases, cases, contrast, cutCases, shots, slack, tolerance }) => {
+      async ({
+        built,
+        bylineCases,
+        cases,
+        contrast,
+        cutKeys,
+        quoteKeys,
+        shots,
+        slack,
+        tolerance,
+      }) => {
         const decode = async (base64: string): Promise<ImageData> => {
           const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
           const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
@@ -1303,8 +1442,8 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
             sizes: { a: [first.width, first.height], b: [second.width, second.height] },
           };
         };
-        // The stretches of a byline's shot, by main's boxes: the host's own words, the state mark,
-        // the name with its ellipsis, and what follows the host.
+        // The stretches of a byline's shot, by main's boxes: the words before the state mark, the
+        // mark, the name and what follows it inside the host, and what follows the host.
         const regionsOf = (key: string): Region[] => {
           const base = geometry(`base-${key}`);
           const left = base.line.left;
@@ -1350,7 +1489,9 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
 
         // On a cut line, where the ink ends is the ellipsis' right edge. The underline is the row
         // of ink under the name; the ellipsis' colour is its strongest pixel above that row, in
-        // the three quarters of its width that no glyph or underline before it reaches.
+        // the three quarters of its width that no glyph or underline before it reaches. Text is
+        // drawn with subpixel antialiasing, so that pixel carries colour fringes: it tells two
+        // drawings apart, not the ink's own value.
         const readCut = (form: BylineForm, key: string) => {
           const { background, drawnLine, ink, inkRight, shot } = lineInk(form, key);
           if (inkRight === null) {
@@ -1407,7 +1548,8 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
             background,
             ellipsisColour,
             ellipsisUnderlineInk,
-            inkRight: inkRight + drawnLine.line.left,
+            // The ellipsis' right edge, from its host's left edge.
+            inkRight: inkRight + drawnLine.line.left - drawnLine.host.left,
             underlineCoverage: coverage,
             underlineRow,
           };
@@ -1426,6 +1568,16 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
                     ] as const
                 )
             ),
+            ...quoteKeys.flatMap((key) => [
+              [
+                `hover-line-candidate-${key}`,
+                compare(`hover-line-base-${key}`, `hover-line-candidate-${key}`, regionsOf(key)),
+              ] as const,
+              [
+                `hover-line-base-${key}`,
+                compare(`line-base-${key}`, `hover-line-base-${key}`, regionsOf(key)),
+              ] as const,
+            ]),
             ...cases.flatMap(({ control, name }) =>
               (control === "a" ? ["candidate", "control"] : ["candidate"]).map(
                 (form) =>
@@ -1434,10 +1586,10 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
             ),
           ]),
           cuts: Object.fromEntries(
-            cutCases.map((key) => {
+            cutKeys.map((key) => {
               const base = readCut("base", key);
               const candidate = readCut("candidate", key);
-              const hostRight = geometry(`base-${key}`).host.right;
+              const hostWidth = geometry(`base-${key}`).host.width;
               return [
                 key,
                 {
@@ -1451,17 +1603,18 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
                             Math.abs(value - (candidate.ellipsisColour?.[channel] ?? value))
                           )
                         ),
-                  // The candidate's ink end against main's, and each against its host's edge.
+                  // The candidate's ellipsis edge against main's, each from its host's left edge,
+                  // and each against its host's width.
                   gap:
                     base.inkRight === null || candidate.inkRight === null
                       ? null
                       : candidate.inkRight - base.inkRight,
-                  hostRight,
+                  hostWidth,
                   withinHost: {
-                    base: base.inkRight !== null && base.inkRight <= hostRight + 1,
+                    base: base.inkRight !== null && base.inkRight <= hostWidth + 1,
                     candidate:
                       candidate.inkRight !== null &&
-                      candidate.inkRight <= geometry(`candidate-${key}`).host.right + 1,
+                      candidate.inkRight <= geometry(`candidate-${key}`).host.width + 1,
                   },
                 },
               ] as const;
@@ -1474,6 +1627,44 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
               return [form, inkRight === null ? null : inkRight + drawnLine.line.left] as const;
             })
           ),
+          // A wrapping name's line pieces and the words after it, against main's, each from its
+          // host's top left.
+          wraps: Object.fromEntries(
+            bylineCases
+              .filter(({ cut }) => cut === "wraps")
+              .map(({ key }) => {
+                const base = geometry(`base-${key}`);
+                const candidate = geometry(`candidate-${key}`);
+                const sameCount = base.nameRects.length === candidate.nameRects.length;
+                return [
+                  key,
+                  {
+                    afterDifference:
+                      base.after === null || candidate.after === null
+                        ? null
+                        : Math.max(
+                            Math.abs(base.after.left - candidate.after.left),
+                            Math.abs(base.after.top - candidate.after.top)
+                          ),
+                    largestRectDifference: sameCount
+                      ? Math.max(
+                          0,
+                          ...base.nameRects.flatMap((rect, index) => {
+                            const other = candidate.nameRects[index];
+                            return [
+                              Math.abs(rect.left - other.left),
+                              Math.abs(rect.top - other.top),
+                              Math.abs(rect.right - other.right),
+                              Math.abs(rect.bottom - other.bottom),
+                            ];
+                          })
+                        )
+                      : null,
+                    pieces: { base: base.nameRects.length, candidate: candidate.nameRects.length },
+                  },
+                ] as const;
+              })
+          ),
         };
       },
       {
@@ -1481,42 +1672,70 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
         bylineCases: BYLINE_CASES,
         cases: CONTROL_CASES,
         contrast: INK_CONTRAST,
-        cutCases: CUT_CASES,
+        cutKeys: CUT_KEYS,
+        quoteKeys: QUOTE_KEYS,
         shots,
         slack: DIFFERING_PIXELS,
         tolerance: CHANNEL_TOLERANCE,
       }
     );
-    const chromium = await report(testInfo, browser, "fact-5", { built, drawn });
+    const chromium = await report(testInfo, browser, "fact-5", { built, controlled, drawn, ruled });
 
-    expectDecidable(chromium, "fact 5", built);
+    expectDecidable(chromium, "fact 5", {
+      settled: { bylines: built.settled, ...controlled.settled },
+      supported: built.supported,
+    });
     expect(
-      built.unreadableSheets,
+      ruled.unreadableSheets,
       "these style sheets of the app's page could not be read, so fact 5 cannot tell whether the app's CSS draws every class it uses"
     ).toEqual([]);
     expect(
-      built.missingClasses,
-      "the app's style sheet has no rule for these classes, so fact 5 cannot draw the bylines in the app's CSS"
+      ruled.missingClasses,
+      "the app's style sheet has no rule for these classes, so fact 5 cannot draw its rows in the app's CSS"
     ).toEqual([]);
-    for (const key of CUT_CASES) {
+    for (const { cut, key } of BYLINE_CASES) {
       const base = built.bylines[`base-${key}`];
-      expect(
-        base.nameEnd,
-        `the ${key} line does not cut the long name in the base drawing (the name ends at x ${base.nameEnd}, the host at x ${base.host.right}), so fact 5 cannot compare a cut`
-      ).toBeGreaterThan(base.host.right + 1);
-      expect(
-        base.nameStartsInHost,
-        `the ${key} line cuts before the name in the base drawing (its first letter at x ${base.first.left}, the host's edge at x ${base.host.right}), so fact 5 cannot compare a cut inside it`
-      ).toBe(true);
-      expect(
-        drawn.cuts[key].base.underlineRow,
-        `the base drawing's shot of the ${key} line shows no underline under the cut name, so fact 5 cannot read one`
-      ).not.toBeNull();
+      if (cut === "name") {
+        expect(
+          base.nameEnd,
+          `the ${key} line does not cut the long name in main's drawing (the name ends at x ${base.nameEnd}, the host at x ${base.host.right}), so fact 5 cannot compare a cut`
+        ).toBeGreaterThan(base.host.right + 1);
+        expect(
+          base.nameStartsInHost,
+          `the ${key} line cuts before the name in main's drawing (its first letter at x ${base.first.left}, the host's edge at x ${base.host.right}), so fact 5 cannot compare a cut inside it`
+        ).toBe(true);
+        expect(
+          drawn.cuts[key].base.underlineRow,
+          `main's drawing of the ${key} line shows no underline under the cut name, so fact 5 cannot read one`
+        ).not.toBeNull();
+      }
+      if (cut === "tail") {
+        expect(
+          base.nameEnd,
+          `the ${key} line cuts the name in main's drawing (the name ends at x ${base.nameEnd}, the host at x ${base.host.right}), so fact 5 cannot compare a cut after it`
+        ).toBeLessThan(base.host.right - 1);
+        expect(
+          base.host.left + base.hostScrollWidth,
+          `the ${key} line holds all its words in main's drawing, so fact 5 cannot compare a cut after the name`
+        ).toBeGreaterThan(base.host.right + 1);
+      }
+      if (cut === "wraps") {
+        expect(
+          base.nameLines,
+          `main's turn head holds the name on one line, so fact 5 cannot compare a name that wraps`
+        ).toBeGreaterThanOrEqual(2);
+      }
     }
-    expect(
-      built.bylines["candidate-quote-narrow"].tailWidths.length,
-      "the reply quote's cut row holds no attribution and passage words as tails, so fact 5 cannot read them"
-    ).toBe(2);
+    for (const key of QUOTE_KEYS) {
+      expect(
+        built.bylines[`candidate-${key}`].tailWidths.length,
+        `the candidate's ${key} line holds its attribution and its words after the name in other than two tails, so fact 5 cannot read them`
+      ).toBe(2);
+      expect(
+        drawn.comparisons[`hover-line-base-${key}`].matches,
+        `main's ${key} line draws the same with the pointer on its name, so fact 5 cannot compare a hover`
+      ).toBe(false);
+    }
     // Chromium gives a clipping box its words' width rounded down to a whole pixel (a host of
     // 624 px for 624.42 px of words), so a name that fits ends less than 1 px past the edge that
     // clips it. Its ink then runs to the host's last pixel, where a cut's ellipsis ends short of it.
@@ -1532,6 +1751,7 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
       ).toBeGreaterThanOrEqual(wide.host.right - 1);
     }
 
+    // Each row stands 40 px under the one before, so a position is compared from its own host.
     for (const { forms, key } of BYLINE_CASES) {
       const base = built.bylines[`base-${key}`];
       const candidate = built.bylines[`candidate-${key}`];
@@ -1557,83 +1777,111 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
         .toBeLessThanOrEqual(1);
       expect
         .soft(
-          Math.abs(candidate.first.bottom - base.first.bottom),
-          `the candidate's name stands on y ${candidate.first.bottom} in the ${key} line, main's on y ${base.first.bottom} (the bottom of each first letter's text box)`
+          Math.abs(candidate.inHost.baseline - base.inHost.baseline),
+          `the candidate's name stands ${candidate.inHost.baseline} px below its host's top in the ${key} line, main's ${base.inHost.baseline} px (the bottom of each first letter's text box)`
         )
         .toBeLessThanOrEqual(1);
       expect
         .soft(
-          Math.abs(candidate.first.left - base.first.left),
-          `the candidate's name starts at x ${candidate.first.left} in the ${key} line, main's at x ${base.first.left}`
+          Math.abs(candidate.inHost.firstLeft - base.inHost.firstLeft),
+          `the candidate's name starts ${candidate.inHost.firstLeft} px from its host's left in the ${key} line, main's ${base.inHost.firstLeft} px`
         )
         .toBeLessThanOrEqual(1);
       expect
         .soft(
-          Math.abs(candidate.mark.left - base.mark.left),
-          `the candidate's state mark stands at x ${candidate.mark.left} in the ${key} line, main's at x ${base.mark.left}`
+          Math.abs(candidate.inHost.markLeft - base.inHost.markLeft),
+          `the candidate's state mark stands ${candidate.inHost.markLeft} px from its host's left in the ${key} line, main's ${base.inHost.markLeft} px`
         )
         .toBeLessThanOrEqual(0.5);
       expect
         .soft(
-          Math.abs(candidate.mark.top - base.mark.top),
-          `the candidate's state mark stands at y ${candidate.mark.top} in the ${key} line, main's at y ${base.mark.top}`
+          Math.abs(candidate.inHost.markTop - base.inHost.markTop),
+          `the candidate's state mark stands ${candidate.inHost.markTop} px below its host's top in the ${key} line, main's ${base.inHost.markTop} px`
         )
         .toBeLessThanOrEqual(0.5);
       expect
         .soft(
-          built.cut[key].nonEmpty,
-          `Chromium ${chromium} made no entry with a non-empty intersection for the candidate's name box in the ${key} line`
+          built.names[key].nonEmpty,
+          `Chromium ${chromium} made no entry with a non-empty intersection for the candidate's name in the ${key} line`
         )
         .toBeGreaterThan(0);
     }
-    for (const key of CUT_CASES) {
-      const cut = drawn.cuts[key];
+    for (const { cut, key } of BYLINE_CASES.filter(({ key }) => CUT_KEYS.includes(key))) {
+      const read = drawn.cuts[key];
       expect
         .soft(
-          built.bylines[`candidate-${key}`].cutsItsName,
-          `the candidate's box holds the whole long name in the ${key} line, so it cuts nothing`
-        )
-        .toBe(true);
-      expect
-        .soft(
-          Math.abs(cut.gap ?? Number.POSITIVE_INFINITY),
-          `the candidate's cut ends its ink at x ${cut.candidate.inkRight} in the ${key} line, main's at x ${cut.base.inkRight}; the host ends at x ${cut.hostRight}`
+          Math.abs(read.gap ?? Number.POSITIVE_INFINITY),
+          `the candidate's ellipsis ends ${read.candidate.inkRight} px from its host's left in the ${key} line, main's ${read.base.inkRight} px; the host is ${read.hostWidth} px wide`
         )
         .toBeLessThanOrEqual(1);
       expect
-        .soft(cut.withinHost, `a cut's ink passes its host's right edge in the ${key} line`)
+        .soft(read.withinHost, `an ellipsis passes its host's right edge in the ${key} line`)
         .toEqual({ base: true, candidate: true });
       expect
         .soft(
-          cut.ellipsisColourDifference ?? Number.POSITIVE_INFINITY,
-          `the candidate's ellipsis in the ${key} line is drawn in rgb(${cut.candidate.ellipsisColour}), main's in rgb(${cut.base.ellipsisColour}), the host's ink being ${built.bylines[`base-${key}`].hostColor}`
+          read.ellipsisColourDifference ?? Number.POSITIVE_INFINITY,
+          `the candidate's ellipsis in the ${key} line is drawn differently from main's: its strongest pixel is rgb(${read.candidate.ellipsisColour}), main's rgb(${read.base.ellipsisColour}), the host's ink being ${built.bylines[`base-${key}`].hostColor}`
         )
         .toBeLessThanOrEqual(CHANNEL_TOLERANCE);
-      expect
-        .soft(cut.base.ellipsisUnderlineInk, `main's ellipsis in the ${key} line is underlined`)
-        .toBe(0);
-      expect
-        .soft(
-          cut.candidate.underlineRow,
-          `the candidate's cut name in the ${key} line draws no underline`
-        )
-        .not.toBeNull();
-      expect
-        .soft(
-          cut.candidate.ellipsisUnderlineInk,
-          `the candidate's ellipsis in the ${key} line is underlined`
-        )
-        .toBe(0);
+      if (cut === "name") {
+        expect
+          .soft(
+            built.bylines[`candidate-${key}`].cutsItsName,
+            `the candidate's name box holds the whole long name in the ${key} line, so it cuts nothing`
+          )
+          .toBe(true);
+        expect
+          .soft(read.base.ellipsisUnderlineInk, `main's ellipsis in the ${key} line is underlined`)
+          .toBe(0);
+        expect
+          .soft(
+            read.candidate.underlineRow,
+            `the candidate's cut name in the ${key} line draws no underline`
+          )
+          .not.toBeNull();
+        expect
+          .soft(
+            read.candidate.ellipsisUnderlineInk,
+            `the candidate's ellipsis in the ${key} line is underlined`
+          )
+          .toBe(0);
+      }
     }
     expect
       .soft(
-        built.bylines["candidate-quote-narrow"].visibleTails,
-        `the reply quote's tails show inside its host where main cuts inside the name (each tail's width inside the host: ${JSON.stringify(built.bylines["candidate-quote-narrow"].tailWidths)})`
+        built.bylines["candidate-quote-name"].visibleTails,
+        `the reply quote's tails show inside its host where main cuts inside the name (each tail's width inside the host: ${JSON.stringify(built.bylines["candidate-quote-name"].tailWidths)})`
       )
       .toBe(0);
+    for (const key of QUOTE_KEYS) {
+      expect
+        .soft(
+          drawn.comparisons[`hover-line-candidate-${key}`].matches,
+          `with the pointer on the name, the candidate's ${key} line does not draw as main's: ${JSON.stringify(drawn.comparisons[`hover-line-candidate-${key}`])}`
+        )
+        .toBe(true);
+    }
+    expect
+      .soft(
+        drawn.wraps.turn.pieces.candidate,
+        `the candidate's turn head breaks the name into ${drawn.wraps.turn.pieces.candidate} pieces, main's into ${drawn.wraps.turn.pieces.base}`
+      )
+      .toBe(drawn.wraps.turn.pieces.base);
+    expect
+      .soft(
+        drawn.wraps.turn.largestRectDifference ?? Number.POSITIVE_INFINITY,
+        `the candidate's name pieces in the turn head stand apart from main's, from each host's top left: ${JSON.stringify(built.bylines["candidate-turn"].nameRects)} against ${JSON.stringify(built.bylines["base-turn"].nameRects)}`
+      )
+      .toBeLessThanOrEqual(0.5);
+    expect
+      .soft(
+        drawn.wraps.turn.afterDifference ?? Number.POSITIVE_INFINITY,
+        `the turn head's words after the name start at ${JSON.stringify(built.bylines["candidate-turn"].after)} from the candidate's host, at ${JSON.stringify(built.bylines["base-turn"].after)} from main's`
+      )
+      .toBeLessThanOrEqual(0.5);
 
     for (const { name } of CONTROL_CASES) {
-      const seen = built.controls[name];
+      const seen = controlled.controls[name];
       expect
         .soft(seen.first.length, `the first box in the ${name} control got no entry`)
         .toBeGreaterThan(0);
@@ -1663,6 +1911,65 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
           `the ${name} words drawn with no underline draw as the base form does, so the comparison cannot see an underline`
         )
         .toBe(false);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): it signs in and loads the app's page for the app's own style sheet.
+test("fact 5 under a coarse pointer: the candidate's byline lines keep main's height and baseline where the app pads an inline link", async ({
+  browser,
+}, testInfo) => {
+  // Under 1280 px with a touch screen, `styles.css` gives `.dispatch-inline-link` 6 px of block
+  // padding, which costs main's inline link no layout.
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 720, width: 1024 },
+  });
+  try {
+    const page = await context.newPage();
+    await openAppStage(page);
+    const coarse = await page.evaluate(
+      () => matchMedia("(width < 80rem) and (any-pointer: coarse)").matches
+    );
+    const built = await page.evaluate(drawBylines, { cases: BYLINE_CASES, classes: BYLINE });
+    const ruled = await page.evaluate(unruledClasses);
+    const chromium = await report(testInfo, browser, "fact-5-coarse", { built, coarse, ruled });
+
+    expectDecidable(chromium, "fact 5 under a coarse pointer", {
+      settled: { bylines: built.settled },
+      supported: built.supported,
+    });
+    expect(
+      coarse,
+      "the page does not match (width < 80rem) and (any-pointer: coarse), so fact 5 cannot read the app's coarse-pointer layout"
+    ).toBe(true);
+    expect(
+      ruled.missingClasses,
+      "the app's style sheet has no rule for these classes, so fact 5 cannot draw its rows in the app's CSS"
+    ).toEqual([]);
+    for (const { key } of BYLINE_CASES) {
+      const base = built.bylines[`base-${key}`];
+      const candidate = built.bylines[`candidate-${key}`];
+      expect
+        .soft(
+          Math.abs(candidate.hostHeight - base.hostHeight),
+          `under a coarse pointer the candidate's host is ${candidate.hostHeight} px tall in the ${key} line, main's ${base.hostHeight} px`
+        )
+        .toBeLessThanOrEqual(1);
+      expect
+        .soft(
+          Math.abs(candidate.line.height - base.line.height),
+          `under a coarse pointer the candidate's ${key} line is ${candidate.line.height} px tall, main's ${base.line.height} px`
+        )
+        .toBeLessThanOrEqual(1);
+      expect
+        .soft(
+          Math.abs(candidate.inHost.baseline - base.inHost.baseline),
+          `under a coarse pointer the candidate's name stands ${candidate.inHost.baseline} px below its host's top in the ${key} line, main's ${base.inHost.baseline} px`
+        )
+        .toBeLessThanOrEqual(1);
     }
   } finally {
     await context.close();
