@@ -2,10 +2,11 @@
 # packages/envoy/scripts/database-skips-check.sh
 #
 # The check the Dispatch API's race targets run after their tests pass (`check` of
-# //packages/envoy/internal/dispatch/api:api_test, :api_group1_test, :api_group2_test and
-# :api_dispatch_cli_test; bazel/go/defs.bzl runs it): the job envoy-go-race-api-database-skips's
-# count (.github/workflows/ci-job-envoy-go-race-api.yaml), which ran database-skips-targets.py over
-# the legs' test logs, taken here over this run of the one target. As database-skips-targets.py does
+# //packages/envoy/internal/dispatch/api:api_test, :api_group1_test, :api_group2_test,
+# :api_dispatch_cli_test and :api_access_plan_test; bazel/go/defs.bzl runs it): the job
+# envoy-go-race-api-database-skips's count (.github/workflows/ci-job-envoy-go-race-api.yaml), which
+# ran database-skips-targets.py over the legs' test logs, taken here over this run of the one
+# target. As database-skips-targets.py does
 # for each target, it converts the test's log with `go tool test2json -p <package>` and runs
 # database-skips.sh --report over those events and ./<package>/, with -run= and -skip= the
 # target's own -test.run and -test.skip, so a database skip that EXPECTED_SKIPS does not name, or
