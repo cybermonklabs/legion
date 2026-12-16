@@ -2,15 +2,20 @@
 // who reads a project (access.Resolve): every route whose path names a document, by its id, by its
 // issue's or its project's slug, as one of an issue's or a project's documents, or as the target of
 // a mark, answers a caller that does not read the project as it answers a target that does not
-// exist. A path that names the document by its id reaches its handler, whose read of the document
-// by that id answers it as an id no document has, so every refusal the handler makes before that
-// read is the missing id's too; any other path is refused before its handler runs. So are the
-// reads of the reference graph whose query names a document and a Define of a document. The
-// project's owner and a person its access list names read it, a public project's document answers
-// as before, and an agent credential reads what its person sees and its list covers: a broker token
-// that lists the private project reads it, one that lists another project does not, and a personal
-// token, which lists none, reads no private project. The document socket's tests, on the rig this
-// file builds, are in private_project_document_socket_test.go.
+// exist. Every route under /artifacts/{id}, GET and PUT /api/v1/me/documents/{id}/read and the
+// marks of a document at /api/v2/me/marks/document/{id} do so by construction: the request reaches
+// its handler, whose read of the document by that id answers it as an id no document has, so every
+// refusal the handler makes before that read is the missing id's too. A path that names documents
+// by an issue's or a project's key is refused before its handler runs, where a missing key reaches
+// the handler, so it may still tell a hidden key from a missing one by a refusal the handler makes
+// before its read, of the body or the input; row security closes that, as it closes every read of
+// a private project's issue by its key. The reads of the reference graph whose query names a
+// document and a Define of a document answer such a document as a missing one too. The project's
+// owner and a person its access list names read it, a public project's document answers as before,
+// and an agent credential reads what its person sees and its list covers: a broker token that lists
+// the private project reads it, one that lists another project does not, and a personal token,
+// which lists none, reads no private project. The document socket's tests, on the rig this file
+// builds, are in private_project_document_socket_test.go.
 package api
 
 import (
@@ -610,9 +615,10 @@ func (rig *privateDocumentRig) answer(caller documentCaller, method, target, bod
 // body and every header (answerDifferences, asMissing reading missing's targets as hidden's). A
 // path that names the document by its id (byID) holds no residual: its handler reads the hidden
 // document as a missing one, so every refusal it makes before that read is the missing one's too.
-// A path that names it by its issue's or its project's key keeps the existence-only residual:
-// where missing is itself a refusal of the input - its status or its body is not notFound's - the
-// route refuses a missing target for its input before it reads the target and refuses the hidden
+// A path that names it by its issue's or its project's key keeps the existence-only residual, which
+// row security closes: where missing is itself a refusal of the input - its status or its body is
+// not notFound's - the route refuses a missing target for its input before it reads the target and
+// refuses the hidden
 // one for its project. hidden may then carry notFound's status and body (asNotFound reading
 // notFound's targets as hidden's), and must still carry every header missing carries: those
 // headers are the same request's, at the same path, under the same Idempotency-Key once asMissing
@@ -660,9 +666,10 @@ func publicAnswerFault(public, missing *httptest.ResponseRecorder, as *strings.R
 // version by number with version 0 too. A route whose path names the document by its id answers
 // every input exactly as for a missing id, whatever it refuses before it reads the document; one
 // that names it by its issue's or its project's key may answer an input a missing target is refused
-// for before it is read with that route's refusal of a missing target instead (hiddenAnswerFault).
-// A request with no credential is answered for the public project's document as for a missing one
-// too. A route whose path names the document by its id is read with the id in each spelling
+// for before it is read with that route's refusal of a missing target instead (hiddenAnswerFault),
+// a residual row security closes. A request with no credential is answered for the public
+// project's document as for a missing one too. A route whose path names the document by its id is
+// read with the id in each spelling
 // Postgres reads as that id (documentIDSpellings), so no spelling tells a private document from a
 // missing one.
 func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
@@ -741,9 +748,10 @@ var documentIDSpellings = []struct {
 // document by its id answers each body exactly as for a missing id, whatever it refuses before it
 // reads the document; one that names it by its issue's or its project's key may answer a body a
 // missing target is refused for before it is read with that route's refusal of a missing target
-// instead (hiddenAnswerFault). A request with no credential is answered for the public project's
-// document as for a missing one too; it is sent with no Idempotency-Key, which the keyed layer
-// would refuse before anything else for want of a caller. Every other write is sent with an
+// instead (hiddenAnswerFault), a residual row security closes. A request with no credential is
+// answered for the public project's document as for a missing one too; it is sent with no
+// Idempotency-Key, which the keyed layer would refuse before anything else for want of a caller.
+// Every other write is sent with an
 // Idempotency-Key, and the hidden write is sent again under its key: the keyed layer stores the
 // refusal, so the replay is the same answer. A route whose path names the document by its id is
 // written with the id in each of documentIDSpellings.
