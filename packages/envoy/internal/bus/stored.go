@@ -575,7 +575,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		return nil, err
 	}
 	held, replied := c.lockHeld(ctx), false
-	defer func() { endReplies(replies, replied && !held && lifeCurrent(life)) }()
+	defer func() { endReplies(replies, replied && (held || !held) && lifeCurrent(life)) }()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		// A reply already queued answers a request the connection's loss cut off in its flush.
 		// replied stays false: the connection was lost, so the inbox ends off the caller's
@@ -704,7 +704,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		return nil, err
 	}
 	held, replied := c.lockHeld(ctx), false
-	defer func() { endReplies(subscription, replied && !held && lifeCurrent(life)) }()
+	defer func() { endReplies(subscription, replied && (held || !held) && lifeCurrent(life)) }()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		// A reply already queued answers a request the connection's loss cut off in its flush, as
 		// requestConfirmedOn's does.

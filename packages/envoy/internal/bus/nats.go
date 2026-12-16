@@ -4637,7 +4637,7 @@ type PendingForward struct {
 // ends the inbox off that goroutine, and so does every reply of a forward whose caller holds a lock.
 func (f *PendingForward) Wait() (StoredAck, error) {
 	replied := false
-	defer func() { endReplies(f.replies, replied && !f.held && lifeCurrent(f.watch.life)) }()
+	defer func() { endReplies(f.replies, replied && lifeCurrent(f.watch.life)) }()
 	deadlineCtx := f.ctx
 	if deadlineCtx == nil {
 		var cancel context.CancelFunc
