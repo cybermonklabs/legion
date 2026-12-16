@@ -75,7 +75,6 @@ export interface MachineTmuxServer {
   readonly sessions: readonly MachineTmuxSession[];
 }
 
-/** What names one tmux server (`serverKey`). */
 export type TmuxServerIdentity = Pick<MachineTmuxServer, "host" | "serverPid" | "socket">;
 
 /** How far behind the drawing is: its oldest row, and whether that is past the bound above. */

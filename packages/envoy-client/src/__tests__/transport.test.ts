@@ -227,6 +227,7 @@ describe("EnvoyClient", () => {
       else process.env.ENVOY_MACHINE_LABEL = saved;
     }
 
+    expect(recorded.requests).toHaveLength(2);
     const [labelled, unlabelled] = (await Promise.all(
       recorded.requests.map((request) => request.json())
     )) as Record<string, unknown>[];

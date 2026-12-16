@@ -2874,7 +2874,11 @@ func TestSessionsHandlerReportsTheMachineLabelWhereARegistrationNamedOne(t *test
 	if pod := byID["ses_pod"]; pod["machine_label"] != "example-devpods" || pod["host"] != "example-pod-a" || pod["machine_id"] != "example-listener" {
 		t.Fatalf("labelled row = %v, want machine_label example-devpods beside host example-pod-a and machine_id example-listener", pod)
 	}
-	if label, named := byID["ses_box"]["machine_label"]; named {
+	box, listed := byID["ses_box"]
+	if !listed {
+		t.Fatalf("rows = %v, want the unlabelled session ses_box listed", response)
+	}
+	if label, named := box["machine_label"]; named {
 		t.Fatalf("unlabelled row carries machine_label %v, want the key left out", label)
 	}
 }

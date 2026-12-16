@@ -616,8 +616,7 @@ function AgentRow({
   // The row's attributes name the session as its `AgentName` does: by its current registry title.
   const label = text.sessionText(agent.session_id, agent.title);
   const machine = sessionMachine(agent);
-  // The row shows a labelled session's label; the hover names its pod too, which no page shows
-  // elsewhere.
+  // The link names only the label, so the hover adds the pod a labelled session runs in.
   const hoverMachine = machine === agent.host ? machine : `${machine} (${agent.host})`;
   const machineAndDir = `${hoverMachine} · ${agent.dir}`;
   // From `md` the row is one line, so the directory keeps the segment that names the session's

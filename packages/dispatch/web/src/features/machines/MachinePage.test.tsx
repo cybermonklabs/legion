@@ -283,7 +283,6 @@ test("two tmux servers on one socket are told apart by their process ids", async
   }
 });
 
-/** A session of a pod under the machine label `example-devpods`. */
 function inPod(host: string): Partial<Agent> {
   return { host, machine_id: host, machine_label: "example-devpods" };
 }
