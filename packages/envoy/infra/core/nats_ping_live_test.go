@@ -40,7 +40,8 @@ import (
 // as an error (core/nats_callout.go says why no setting moves that PING).
 //
 // The other two freeze a keyed client for 15 s, as a client whose event loop blocks, and then let
-// it go on.
+// it go on. They set the server's authorization timeout the same way, since the client's one
+// connect is not what they measure either.
 //
 // Each of the four builds a rig of its own (newCalloutRig), so the four run beside each other.
 
@@ -195,13 +196,15 @@ type stallOutcome struct {
 	closed string
 }
 
-// stallAClient runs the hub's image on config and connects rig's static user through a
-// testnats.Proxy, which it freezes for clientStall and then restores. The round trip after the
-// restore waits on the test's deadline: ConnectSeed sets NoReconnect, so a connection the server
-// closed during the stall fails it at once.
+// stallAClient runs the hub's image on config with the authorization timeout set from the test's
+// deadline (withTestAuthorizationTimeout), since the one connect it makes through the proxy is not
+// sent again and the server's 2 s from accept to CONNECT is not what the stall tests measure, and
+// connects rig's static user through a testnats.Proxy, which it freezes for clientStall and then
+// restores. The round trip after the restore waits on the test's deadline: ConnectSeed sets
+// NoReconnect, so a connection the server closed during the stall fails it at once.
 func stallAClient(t *testing.T, rig *calloutRig, config string) stallOutcome {
 	t.Helper()
-	uri, monitor := startHubOn(t, config)
+	uri, monitor := startHubOn(t, withTestAuthorizationTimeout(t, config))
 	monitorRead := testwait.Context(t)
 	connectWhenUp(t, uri, rig.staticSeed).Close()
 	proxy := testnats.StartProxy(t, uri)
