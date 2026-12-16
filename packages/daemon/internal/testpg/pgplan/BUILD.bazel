@@ -37,14 +37,10 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":pgplan"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
-    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
-    # the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    # Its tests run on a PostgreSQL server of their own (//bazel/postgres:server), so its parallel
+    # tests draw parallel workers from a pool no other target's tests share.
+    services = ["postgres"],
+    tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
