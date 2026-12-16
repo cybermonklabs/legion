@@ -6725,6 +6725,7 @@ func (h *identifierRefusalsHarness) readPool(t *testing.T, s *identifierRoleStac
 }
 
 func TestIdentifierRefusalsLive(t *testing.T) {
+	identifierArmWatchdog(t)
 	inputs := loadIdentifierRefusalsInputs(t)
 	if inputs.Mode != idRefModeWarningOnly {
 		idRefEffectCapture.Store(true)
