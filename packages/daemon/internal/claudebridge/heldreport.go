@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -97,10 +98,13 @@ type HeldReporter interface {
 
 // WithdrawalRead is what Withdrawal read: Withdrawn where Dispatch's record shows the attempt
 // withdrawn, Body the message's body in that record, whole, "" where it gives none (a deleted
-// message), and Err where the record could not be read, which says nothing either way.
+// message), Unreached where that record shows the attempt never reached Claude Code by Dispatch's
+// account (heldThread.unreached), and Err where the record could not be read, which says nothing
+// either way.
 type WithdrawalRead struct {
 	Withdrawn bool
 	Body      string
+	Unreached bool
 	Err       error
 }
 
@@ -311,11 +315,19 @@ func (r *heldReports) Withdrawal(message, envelope string) <-chan WithdrawalRead
 	r.running++
 	go func() {
 		defer r.done()
-		deliveries, body, err := r.readDeliveries(message, "withdrawal")
-		read := WithdrawalRead{Body: body, Err: err}
-		for _, d := range deliveries {
-			if d.withdrawnHere(r.session, envelope) {
-				read.Withdrawn = true
+		thread, err := r.readThread(message, "withdrawal")
+		if err != nil {
+			answer <- WithdrawalRead{Err: err}
+			return
+		}
+		m := thread.message(message)
+		read := WithdrawalRead{Unreached: thread.unreached(message, r.session, envelope)}
+		if m != nil {
+			read.Body = m.Body
+			for _, d := range m.Deliveries {
+				if d.withdrawnHere(r.session, envelope) {
+					read.Withdrawn = true
+				}
 			}
 		}
 		answer <- read
@@ -345,7 +357,7 @@ func (r *heldReports) WithdrawalReply(message, reason string) <-chan WithdrawalR
 
 // replyWithdrawn is WithdrawalReply's read of message and its post.
 func (r *heldReports) replyWithdrawn(message, reason string) WithdrawalReplied {
-	deliveries, _, err := r.readDeliveries(message, "reply")
+	deliveries, err := r.readDeliveries(message, "reply")
 	if err != nil {
 		return WithdrawalReplied{Err: err}
 	}
@@ -486,7 +498,7 @@ func (r *heldReports) done() {
 // waiting that is not.
 func (r *heldReports) resolve(message string) {
 	defer r.done()
-	deliveries, _, err := r.readDeliveries(message, "message")
+	deliveries, err := r.readDeliveries(message, "message")
 	read := err == nil
 	r.mu.Lock()
 	held := r.messages[message]
@@ -535,14 +547,18 @@ func (r *heldReports) post(ctx context.Context, send heldSend) {
 }
 
 // heldThread is what GET /api/v2/messages/{id} answers that resolve reads: the thread's root
-// and its replies, each with its body and its delivery attempts.
+// and its replies, each with its author, its body and its delivery attempts.
 type heldThread struct {
 	heldThreadMessage
 	Replies []heldThreadMessage `json:"replies"`
 }
 
 type heldThreadMessage struct {
-	ID         string         `json:"id"`
+	ID     string `json:"id"`
+	Author struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"author"`
 	Body       string         `json:"body"`
 	Deliveries []heldDelivery `json:"deliveries"`
 }
@@ -553,12 +569,63 @@ type heldDelivery struct {
 	EnvelopeID            *string `json:"envelope_id"`
 	State                 string  `json:"state"`
 	Error                 *string `json:"error"`
+	CreatedAt             *string `json:"created_at"`
 	AcceptedAt            *string `json:"accepted_at"`
 	ReplyID               *string `json:"reply_id"`
+	ReplyReason           *string `json:"reply_reason"`
 	WithdrawnAt           *string `json:"withdrawn_at"`
 	WriteReceipt          *string `json:"write_receipt"`
 	WriteReceiptExpiredAt *string `json:"write_receipt_expired_at"`
 	HeldReason            *string `json:"held_reason"`
+}
+
+// message is id's message in t, the root or a reply, and nil where t holds none.
+func (t heldThread) message(id string) *heldThreadMessage {
+	if t.ID == id {
+		return &t.heldThreadMessage
+	}
+	for i := range t.Replies {
+		if t.Replies[i].ID == id {
+			return &t.Replies[i]
+		}
+	}
+	return nil
+}
+
+// movedAcceptedSendReply is the reply a closing relay of claude-envoy posts on an accepted Send it
+// never handed to Claude Code (MOVED_ACCEPTED_SEND_REPLY, packages/pi-shared/src/dispatch-user-turn.ts).
+const movedAcceptedSendReply = "The session closed before the agent saw this message. The message can reach the agent if this session resumes."
+
+// unreached is whether t, Dispatch's record of message, shows a person's Send whose attempt of
+// session under Envoy envelope envelope never reached Claude Code by Dispatch's account, as
+// claude-envoy's own recovery reads it (unreachedAttempt, packages/pi-shared/src/accept-user-turn.ts):
+// a person wrote the message; the session accepted the attempt with no write receipt; nothing
+// withdrew, failed or gave a reason for it; its one answer, if any, is the session's own moved
+// Send's reply; and Dispatch opened it within Envoy's window (deliveryDuplicateWindow), so its
+// frame may still come.
+func (t heldThread) unreached(message, session, envelope string) bool {
+	m := t.message(message)
+	if m == nil || m.Author.Kind != "user" {
+		return false
+	}
+	i := slices.IndexFunc(m.Deliveries, func(d heldDelivery) bool {
+		return d.SessionID == session && d.EnvelopeID != nil && *d.EnvelopeID == envelope
+	})
+	if i < 0 {
+		return false
+	}
+	d := m.Deliveries[i]
+	if d.AcceptedAt == nil || d.WriteReceipt != nil || d.withdrawn() || d.ReplyReason != nil || d.State == "failed" || d.CreatedAt == nil {
+		return false
+	}
+	if opened, err := time.Parse(time.RFC3339Nano, *d.CreatedAt); err != nil || time.Since(opened) > deliveryDuplicateWindow {
+		return false
+	}
+	if d.ReplyID == nil {
+		return true
+	}
+	reply := t.message(*d.ReplyID)
+	return reply != nil && reply.Author.Kind == "session" && reply.Author.ID == session && reply.Body == movedAcceptedSendReply
 }
 
 // holds is whether d is an attempt this session accepted that nothing settled, as Dispatch's
@@ -606,34 +673,38 @@ func (d heldDelivery) withdrawn() bool {
 		strings.HasPrefix(*d.Error, legacyWithdrawalRefusal)
 }
 
-// readDeliveries is every delivery attempt of message in Dispatch's record of its thread and the
-// message's body there, or why the record could not be read, which it logs once for route and each
-// kind of failure.
-func (r *heldReports) readDeliveries(message, route string) ([]heldDelivery, string, error) {
+// readDeliveries is every delivery attempt of message in Dispatch's record of its thread
+// (readThread).
+func (r *heldReports) readDeliveries(message, route string) ([]heldDelivery, error) {
+	thread, err := r.readThread(message, route)
+	if err != nil {
+		return nil, err
+	}
+	if m := thread.message(message); m != nil {
+		return m.Deliveries, nil
+	}
+	return nil, nil
+}
+
+// readThread is Dispatch's record of message's thread, or why it could not be read, which it logs
+// once for route and each kind of failure.
+func (r *heldReports) readThread(message, route string) (heldThread, error) {
 	target := r.base + "/api/v2/messages/" + url.PathEscape(message) + "?session=" + url.QueryEscape(r.session)
 	status, answer, err := r.call(r.ctx, http.MethodGet, target, nil, heldThreadBytes)
 	switch {
 	case err != nil:
 		r.logOnce(route, failureKind(err), "could not read Dispatch's record of message %s: %v", message, err)
-		return nil, "", err
+		return heldThread{}, err
 	case status/100 != 2:
 		r.logOnce(route, refusalKind(status, answer), "Dispatch refused the read of message %s: %d %s", message, status, strings.TrimSpace(string(answer)))
-		return nil, "", fmt.Errorf("Dispatch refused the read of message %s: %d", message, status)
+		return heldThread{}, fmt.Errorf("Dispatch refused the read of message %s: %d", message, status)
 	}
 	var thread heldThread
 	if err := json.Unmarshal(answer, &thread); err != nil {
 		r.logOnce(route, "decode", "could not read Dispatch's answer for message %s: %v", message, err)
-		return nil, "", fmt.Errorf("read Dispatch's answer for message %s: %w", message, err)
+		return heldThread{}, fmt.Errorf("read Dispatch's answer for message %s: %w", message, err)
 	}
-	var deliveries []heldDelivery
-	var body string
-	for _, m := range append([]heldThreadMessage{thread.heldThreadMessage}, thread.Replies...) {
-		if m.ID == message {
-			deliveries = append(deliveries, m.Deliveries...)
-			body = m.Body
-		}
-	}
-	return deliveries, body, nil
+	return thread, nil
 }
 
 // heldThreadBytes bounds the read of a message's thread, which carries the text and attempts of

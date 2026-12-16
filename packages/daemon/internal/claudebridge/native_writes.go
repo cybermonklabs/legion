@@ -662,11 +662,14 @@ func (b *bridge) awaitUnechoed(d delivery) {
 // (takeByRestoredRow). Otherwise it claims the UUID and waits in the queue. Another attempt's row
 // of the same message is no such line: each attempt's exact line is its own. A line of a UUID that
 // rule refused, its own or its legacy UUID, which nothing above holds, is refused the same way
-// and never written (outnumbered). A line that names no legacy UUID, and that nothing above holds,
-// is superseded where an exact line has claimed its UUID or where the snapshot records a row of
-// the same message (familyOf, superseded). Only the legacy UUID's own row, or such a restored row,
-// answers an exact line taken: a line that names no legacy UUID is answered by its own UUID alone,
-// and a match of a message's UUIDs proves no write.
+// and never written (outnumbered). A frame a restart hands over once more, or a later line of its
+// attempt (replayOf), that nothing above holds goes through that rule first, whatever its line
+// names, since a bridge that kept no journal may have run it after its handover under a row id no
+// record names: a row of its words takes it, and it is never written again. A line that names no
+// legacy UUID, and that nothing above holds, is superseded where an exact line has claimed its UUID
+// or where the snapshot records a row of the same message (familyOf, superseded). Only the legacy
+// UUID's own row, or such a restored row, answers an exact line taken: a line that names no legacy
+// UUID is answered by its own UUID alone, and a match of a message's UUIDs proves no write.
 //
 // queued is d's being a line of the queue that a read just reconciled (reconciled). Lines that wait
 // in pending on its UUID then wait on d itself, unless a frame of that UUID is handed over, being
@@ -703,6 +706,9 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery, queued bool) b
 	if reason, refused := b.outnumbered[d.uuid]; refused && !held {
 		b.refuseOutnumbered(d, reason)
 		b.settleWaiting(d.uuid, func(w delivery) { b.refuseOutnumbered(w, reason) })
+		return true
+	}
+	if b.replayOf(d) != nil && !held && b.takeByRestoredRow(d) {
 		return true
 	}
 	switch {
@@ -878,7 +884,7 @@ func (b *bridge) decideRestored(ds []delivery) {
 	var texts []string
 	byText := make(map[string][]delivery)
 	for _, d := range ds {
-		words, _, _ := restoredWords(d)
+		words, _, _ := b.restoredWords(d)
 		if _, seen := byText[words]; !seen {
 			texts = append(texts, words)
 		}
@@ -1024,12 +1030,19 @@ const deliveryDuplicateWindow = 72 * time.Hour
 
 // restoredWords is the words of d's message as the line rule reads them (comparableWords) and the
 // time of that message's event, by which the first-start rule matches d to a restored row, and
-// false where d gives neither. A card, a line that names a legacy UUID and no Dispatch message,
-// whose content lays out the envelope of the message that UUID names (cardWords), gives the
-// message's body and the time the envelope gives its event, floored to the second as the card
-// writes it. A person's Send's line gives its own words and the time of its frame's envelope
-// (delivery.published); a line that gives no time, as an older plugin's, gives neither.
-func restoredWords(d delivery) (string, time.Time, bool) {
+// false where d gives neither. A delivery of an attempt a restart hands over again (replayOf), its
+// frame or a later line of it, gives the words of the frame its newest handover recorded and the
+// time of that handover: whatever ran it since, a bridge that kept no journal among them, wrote its
+// row after then. A card, a line that names a legacy UUID and no Dispatch message, whose content
+// lays out the envelope of the message that UUID names (cardWords), gives the message's body and
+// the time the envelope gives its event, floored to the second as the card writes it. A person's
+// Send's line gives its own words and the time of its frame's envelope (delivery.published); a
+// line that gives no time, as an older plugin's, gives neither.
+func (b *bridge) restoredWords(d delivery) (string, time.Time, bool) {
+	if s := b.replayOf(d); s != nil {
+		words := frameWords(s.handover.Line)
+		return words, s.handover.At, words != ""
+	}
 	if d.message == "" {
 		message, body, published, ok := cardWords(d.wireID(), d.content)
 		return comparableWords(body), published, ok && heldTag(message) == d.legacy
@@ -1038,13 +1051,38 @@ func restoredWords(d delivery) (string, time.Time, bool) {
 	return comparableWords(d.content), published, err == nil
 }
 
+// replayOf is the attempt d is a delivery of where a restart hands that attempt's frame over once
+// more (replay), and nil otherwise. A later line of it is counted as the frame is, so it is decided
+// with that frame though the record of the frame's take or refusal is not yet durable.
+func (b *bridge) replayOf(d delivery) *attemptState {
+	s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]
+	if s == nil || s.outcome != recoveredReplayed {
+		return nil
+	}
+	return s
+}
+
+// frameWords is the words of a user message frame the bridge writes to Claude Code's stdin, as the
+// line rule reads a row's (restoredRowOf).
+func frameWords(line []byte) string {
+	var frame struct {
+		Message struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &frame) != nil {
+		return ""
+	}
+	return comparableWords(contentText(frame.Message.Content))
+}
+
 // restoredRowsOf is each restored row d may take, by its index in bridge.restored, whether a card
 // or Send took it or not: one restoredRowsAt gives for the time of d's message's event whose words
 // are d's (restoredWords). Such a match proves no write: a row of the same words that is not d,
 // such as text typed into the pane from restoredSkew before d's message was published on, is one d
 // may take though d never ran.
 func (b *bridge) restoredRowsOf(d delivery) []int {
-	words, published, ok := restoredWords(d)
+	words, published, ok := b.restoredWords(d)
 	if !ok || words == "" {
 		return nil
 	}
@@ -1092,7 +1130,7 @@ func (b *bridge) restoredRowsAt(d delivery, published time.Time) []int {
 // Send cannot be told (refusedUntold), and each card the rule decides its Send (keptCard), so the
 // relay's notice that gives the card up never reaches Claude Code. Before the snapshot loads the
 // card waits in the queue, which asks again at its send (sendNext); a card the rule may not take
-// goes on as any card does, and any hold a failed read reported of its Send ends (dropHold).
+// goes on (cardGoesOn).
 func (b *bridge) decidedByRestoredBody(d delivery, message string) bool {
 	if b.native == nil {
 		return false
@@ -1110,7 +1148,7 @@ func (b *bridge) decidedByRestoredBody(d delivery, message string) bool {
 		return true
 	}
 	if len(b.keptCardRows(d, line, at)) == 0 {
-		b.dropHold(line)
+		b.cardGoesOn(d, line)
 		return false
 	}
 	if d.dispatchBody == "" {
@@ -1123,7 +1161,7 @@ func (b *bridge) decidedByRestoredBody(d delivery, message string) bool {
 		return true
 	}
 	if !b.takeByRestoredRow(line) {
-		b.dropHold(line)
+		b.cardGoesOn(d, line)
 		return false
 	}
 	b.keptCard(d.id, message)
@@ -1133,6 +1171,33 @@ func (b *bridge) decidedByRestoredBody(d delivery, message string) bool {
 		b.refusedUntold(line)
 	}
 	return true
+}
+
+// cardGoesOn lets d, a card of a person's Send the first-start rule takes nothing for, go on, and
+// ends any hold a failed read reported of its Send (dropHold). It goes as a card, except at the
+// first start after a run of a bridge that kept no journal (restoredFirst), where Dispatch's record
+// shows its attempt never reached Claude Code (dispatchUnreached) and no rule row holds its body's
+// words: a plugin an upgrade kept accepted that Send as the old pane stopped, so Claude Code never
+// had it, and that plugin sends it back only as this card. There it goes as the person's own line,
+// line (keptCardLine), its body as Dispatch's record gives it, under its attempt's row id, and is
+// answered on the card's request by the card's own id; a picture of it reaches Claude Code as its
+// link, as in the card. That happens where the card waits at the queue's head, as its send asks
+// (sendNext), whose line then takes the card's place.
+func (b *bridge) cardGoesOn(d, line delivery) {
+	b.dropHold(line)
+	words := comparableWords(d.dispatchBody)
+	if !b.restoredFirst || !d.dispatchUnreached || words == "" ||
+		slices.ContainsFunc(b.restored, func(row restoredRow) bool { return row.words == words }) {
+		return
+	}
+	if len(b.queue) == 0 || b.queue[0].id != d.id || b.queue[0].uuid != d.uuid {
+		return
+	}
+	b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, which Dispatch's record shows never reached Claude Code and no row of the restored transcript holds: it goes as the person's own line, under row %s", d.id, line.message, line.uuid)
+	own := d
+	own.id, own.uuid, own.message, own.content, own.card = line.id, line.uuid, line.message, line.content, d.id
+	own.derived, own.dispatchRead, own.dispatchBody, own.dispatchUnreached = false, false, "", false
+	b.queue[0] = own
 }
 
 // keptCardLine is the line of claude-envoy 7.3.0's Send of message that d, a card of it, stands for
@@ -1218,9 +1283,10 @@ func (b *bridge) restoredMarks() (marks, kept map[string]struct{}) {
 
 // recordRestoredRows records the rows the first read of this start loaded for the first-start rule
 // that no record names as a line's own, legacy or row UUID and no restored_rows record holds yet,
-// the rows of a bridge that kept no journal (JournalRestoredRows), and only once that record is
-// durable has the journal's own rewrites record how far they read (transcriptRows.markReads): a
-// rewrite's transcript_read record never covers such a row before the journal keeps it.
+// the rows of a bridge that kept no journal (JournalRestoredRows), which makes this start the first
+// after that bridge's run (restoredFirst), and only once that record is durable has the journal's
+// own rewrites record how far they read (transcriptRows.markReads): a rewrite's transcript_read
+// record never covers such a row before the journal keeps it.
 func (b *bridge) recordRestoredRows() {
 	_, known := b.restoredMarks()
 	for _, r := range b.journal.Records() {
@@ -1240,6 +1306,7 @@ func (b *bridge) recordRestoredRows() {
 		b.rows.markReads()
 		return
 	}
+	b.restoredFirst = true
 	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRestoredRows, Rows: rows}}, durable: b.rows.markReads, unwritable: keepTrying})
 }
 
