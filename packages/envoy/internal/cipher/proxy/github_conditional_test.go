@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"reflect"
 	"runtime"
 	"strconv"
@@ -1086,6 +1087,9 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 			started, releasePinned := make(chan struct{}), make(chan struct{})
 			defer close(releasePinned)
 			const candidates = 33
+			// Every connection of this row stays open in the client's idle pool, whose default
+			// holds two: one for the validation and one for each candidate (hangUps below).
+			client.Transport.(*http.Transport).MaxIdleConnsPerHost = candidates + 1
 			finish := make([]chan struct{}, candidates)
 			for i := range finish {
 				finish[i] = make(chan struct{})
@@ -1154,9 +1158,20 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 				return r.proxy.githubCache.bytes, r.proxy.githubCache.lru.Len()
 			}
 			answers := make([]*http.Response, candidates)
+			// hangUps is each candidate connection the client closed rather than kept: a client
+			// closes the connection of an answer it has read to its end when its idle pool is full.
+			// The proxy ends a call once the service's stream has ended, which can be after the
+			// client has read the answer's last byte, and a close that reaches the proxy before
+			// then cuts the call, which then stores no candidate.
+			hangUps := make(chan error, candidates)
+			trace := &httptrace.ClientTrace{PutIdleConn: func(err error) {
+				if err != nil {
+					hangUps <- err
+				}
+			}}
 			charge := 0
 			for i := range candidates {
-				request, err := newRequest(testwait.Context(t), http.MethodGet, "https://"+conditionalHost+"/candidate/"+strconv.Itoa(i), "", "Authorization", "Bearer "+workerPlaceholder)
+				request, err := newRequest(httptrace.WithClientTrace(testwait.Context(t), trace), http.MethodGet, "https://"+conditionalHost+"/candidate/"+strconv.Itoa(i), "", "Authorization", "Bearer "+workerPlaceholder)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1220,6 +1235,13 @@ func TestGitHubConditionalStoreCandidateBudget(t *testing.T) {
 				answers[i].Body.Close()
 				if err != nil || n != int64(len(tail)) {
 					t.Fatalf("candidate %d tail was not streamed: %d %v", i, n, err)
+				}
+				// The client reports a connection it closes before its read returns the end of
+				// the answer.
+				select {
+				case err := <-hangUps:
+					t.Fatalf("candidate %d: the client closed a candidate's connection rather than keep it: %v", i, err)
+				default:
 				}
 				wantCache := "none"
 				if i < accepted {
