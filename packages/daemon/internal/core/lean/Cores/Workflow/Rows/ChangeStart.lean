@@ -46,9 +46,10 @@ theorem changeStarts_rule : PhaseGuardRule changeStarts := by
 /-- The issue stands in verifying: a task waits on its merge. -/
 def standsVerifying (s : State) : Bool := s.tasks.any fun t => standing t == Verifying
 
-/-- The state a cancel before any merge reaches, once its open run has ended. -/
+/-- The state a cancel before any merge reaches: the cancel ends the task's open run itself (`endOpenRuns`;
+LEGION, 22:33Z). -/
 def cancelled : State :=
-  { (step (integration aOnMain) (NewHeadFailed 200 (ciAt "f" "f1"))).1 with openRuns := [] }
+  (step (integration aOnMain) (NewHeadFailed 200 (ciAt "f" "f1"))).1
 
 /-- The cancel was before any merge: no task of that state waits on its merge, and it has no open run. -/
 theorem cancelled_before_merge :

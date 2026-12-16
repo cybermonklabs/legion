@@ -1,4 +1,4 @@
-import Cores.Workflow.Rows.HeadFailed
+import Cores.Workflow.Rows.HeadFailedBranches
 
 /-!
 # Row 6's guard: only an open run holds the defect's next change
@@ -11,8 +11,9 @@ do not hold it; the change's plan version decides what becomes of them. The runn
 
 `cancel_frees_change` is row 1's cancel read against this guard: the cancel owes no start, so it opens no
 attempt, and once the open runs end the next change can start, whatever the cancelled task and the tasks that
-need it wait on. `Faults/WaitingHoldsChange.lean` plants the guard that counts a waiting task as running and
-shows the deadlock it makes.
+need it wait on. The cancel ends its task's own open runs itself (`endOpenRuns`; LEGION, 22:33Z), which
+`HeadFailedWhole` states. `Faults/WaitingHoldsChange.lean` plants the guard that counts a waiting task as running
+and shows the deadlock it makes.
 -/
 
 namespace Workflow.Rows.ChangeGuard

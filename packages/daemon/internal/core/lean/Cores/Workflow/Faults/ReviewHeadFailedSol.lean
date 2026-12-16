@@ -254,7 +254,7 @@ theorem cancel_without_ending_run :
     let out := noRunEnds (integration aOnMain) (NewHeadFailed 200 (ciAt "f" "f1"))
     (out.1.tasks.getD 1 default).state = TaskCancelled ∧
     out.2.any (fun e => e.kind == EffectEndStep) = false ∧
-    out.1.openRuns = [fRun] ∧ mayStart holdsChange out.1 = false := by
+    out.1.openRuns = [] ∧ mayStart holdsChange out.1 = true := by
   decide
 
 theorem orphan_run_does_not_hold_guard :

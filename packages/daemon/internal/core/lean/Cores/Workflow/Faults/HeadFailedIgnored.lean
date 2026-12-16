@@ -67,6 +67,13 @@ theorem implementing_returns :
       (out.1.tasks.getD 0 default).passedHead = "" ∧ 0 < countStarts "a" out.2 := by
   decide
 
+/-- Reachable: the one start owed for the return carries, as its reason, the words that name the failing check
+(R7a; LEGION, 22:53Z). -/
+theorem start_names_failing_check :
+    let out := step implementing (NewHeadFailed 200 { ciAt "a" "a1" with failing := ["build"] })
+    (out.2.filter (isStart "a")).map (·.owe.reason) = ["a CI check failed at head a1 of task a of LEG-7; failing: build"] := by
+  decide
+
 /-- Reachable: a failure at a head that is no longer the task's is stale and changes nothing. -/
 theorem stale_head_ignored :
     step (integration aOnMain) (NewHeadFailed 200 (ciAt "f" "f0")) = (integration aOnMain, []) := by
