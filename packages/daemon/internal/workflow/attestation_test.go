@@ -1008,6 +1008,67 @@ func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 	}
 }
 
+// C's pass carries its join's input, A at head-a, to C's passed head head-c, and C's pull request
+// merged at head-c. Neither proves that head-c contains A: C stays passed with a read of head-c
+// queued, and the read's answer alone is C's coverage at head-c.
+func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		contains bool
+	}{
+		{name: "the head lacks the input"},
+		{name: "the head contains the input", contains: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// E keeps the issue in the workflow once C is done.
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+			pr := f.pulls["c"]
+			pr.State = record.PullRequestMerged
+			seedPR(t, f.pool, pr)
+			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+			})
+			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			if c.State != record.TaskPassed {
+				t.Fatalf("C was finalized at its merged head on coverage no read of that head found: %+v", c)
+			}
+			var read record.TaskBranch
+			for _, row := range issueOutboxOf(t, f.pool, f.issue.Key, string(record.OutboxKindTaskBranch)) {
+				payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindTaskBranch, Issue: f.issue.Key, Payload: row.payload})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if branch := payload.(record.TaskBranch); branch.ReadAttestations && branch.Task == "c" {
+					read = branch
+				}
+			}
+			if !read.ReadAttestations {
+				t.Fatal("no ancestry read of C's merged head was queued")
+			}
+			found := map[string]string{"head:c": "head-c"}
+			if tc.contains {
+				found["a"] = "head-a"
+			}
+			fact := intake.TaskJoined{Issue: f.issue.Key, Generation: 1, Task: "c", Branch: c.BranchOf(f.issue.Key), Needs: c.Needs,
+				Attempt: read.Attempt, Head: "head-c", Inputs: found, SourceHeads: map[string]string{"a": "head-a"},
+				ReadAttestations: true, AttestationPosition: read.AttestationPosition, AttestationEntry: read.AttestationEntry}
+			mustTake(t, "the ancestry read of C", applyFactsRaw(t, f.pool, f.engine)("read-c", fact))
+			want := record.TaskPassed
+			if tc.contains {
+				want = record.TaskDone
+			}
+			if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != want || !maps.Equal(c.JoinedInputs, found) {
+				t.Fatalf("C after its read = %+v, want state %s and the read's coverage %v", c, want, found)
+			}
+		})
+	}
+}
+
 // A step of the type implementation before the implementer passes with no commit. The root's
 // one task a, which needs none, walks `coder implementer` (a plan plan/validate.go accepts) under a
 // deployment that defines the coder as a role of the type implementation, on a run that selects
