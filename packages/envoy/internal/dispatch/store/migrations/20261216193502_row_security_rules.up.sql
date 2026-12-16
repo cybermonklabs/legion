@@ -933,7 +933,7 @@ as $$ select true $$;
 
 create function public.dispatch_rule_i(issue_key text) returns boolean
 language sql stable parallel safe
-as $$ select true $$;
+as $$ select false $$;
 
 create function public.dispatch_limited_rule_i(issue_key text) returns boolean
 language sql stable parallel safe
