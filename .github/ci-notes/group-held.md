@@ -16,7 +16,7 @@ tests finish is still worth keeping: every leg writes each result it computes to
 So such a run starts no new test work and keeps what it is doing:
 
 - `targets` checks first, and a group the queue no longer holds gets no selection, so no leg of it
-  starts.
+  starts. `pr-title` checks before its text check and `private-names` before its scan.
 - Each test leg checks right after its checkout, and stops there, before any setup, when the
   queue no longer holds its group.
 - Each test leg checks again right before its ordinary `bazel test`. A leg that reaches that step
@@ -28,15 +28,21 @@ So such a run starts no new test work and keeps what it is doing:
 - ci-ok withholds the verdict ([below](#the-withheld-verdict)).
 
 A stopped job ends at the step that found the group gone, with an `::error::` naming the branch's
-two reads: its later steps skip, and its `always()` and post steps run. The run's train (a dispatch
-of a `refs/heads/force-march/` ref) is held to the same rule over its branch.
+two reads: its later steps skip, and its `always()` and post steps run. The merge bot's dispatch
+and a named replacement dispatch on a `gh-readonly-queue/` branch, and the train (a dispatch of a
+`refs/heads/force-march/` ref), are held to the same rule over their branch.
 
 The check reads the branch twice, 10 seconds apart, and finds the group gone only when both reads
 were made, both list the remote's `HEAD`, and both show the branch absent or at another commit. A
 branch the queue deletes and makes again within seconds is not read as gone, and a read that fails
-or lists nothing never stops a run: failing a group the queue still holds would take it out of the
-queue. A run whose branch the queue never deletes (on 2026-11-29, 1 such branch in 14 days, against
-3,787 merge-group runs) runs to its end.
+or lists nothing never stops a job: failing a group the queue still holds would take it out of the
+queue.
+
+An accepted exception: a group whose branch the queue never deletes runs to its end, though a newer
+group of the same pull request replaced it, because the check reads the branch and no other group.
+The cancel act this replaced stopped such a run when the pull request's next group started. On
+2026-11-29, 1 such branch was found in 14 days, against 3,787 merge-group runs, and its verdict
+lands on a head no group of the queue holds.
 
 Why the stop is inside each job, and no canceller acts from outside: GitHub cancels a whole run,
 never one job of it. A graceful cancel (`POST .../cancel`) sends SIGINT to every running step, so
@@ -61,15 +67,20 @@ can't reuse the runs that would have finished. Fix test reuse, stop finding excu
 
 ## The withheld verdict
 
-ci-ok needs every other job, so when it starts every leg has ended. Before it sets up Bun or judges,
-it runs `group-held.sh --withhold`. For a group the queue no longer holds, the step force-cancels
-the run: ci-ok's check run concludes `cancelled`, with no verdict, and the run concludes
-`cancelled`, as a let-go group's run did before. It holds `actions: write` for that call.
+ci-ok needs every other job, so when it starts every leg has ended. Right before it judges, under
+`always()`, it runs `group-held.sh --withhold`. For a group the queue no longer holds, the step
+force-cancels the run: ci-ok's check run concludes `cancelled`, with no verdict, and the run
+concludes `cancelled`, as a let-go group's run did before. It holds `actions: write` for that call.
+A verdict needs a read that shows the branch at the run's head: a read that saw nothing is made
+again, up to four times 10 seconds apart, and if none sees, ci-ok fails UNKNOWN and posts no pass.
 
 A job that starts always gets a check run, and a job's own exit can only end it `success` or
 `failure`; a skipped required check counts as passing, so a skipped ci-ok is no withheld verdict. A
 force-cancel refused, or a run still going 300 s after GitHub accepted one, fails ci-ok, which
 posts no pass either way.
+
+The check and the judge are two steps, so a group the queue lets go in the seconds between them
+still gets its verdict. That verdict is on its own head, which no group of the queue holds then.
 
 A verdict posted for a group's head is read for that head alone. A group the queue built again at
 the same commit is the same tree, and the check finds its branch at the run's head, so ci-ok judges
@@ -77,7 +88,9 @@ it.
 
 ## How to prove it
 
-The rule is proven on the train's route, which starts every job of a merge group on a branch:
+The rule is proven on the train's route, which starts every job of a merge group on a branch but
+`pr-title` and `private-names` (their checks are the same step, held to it by
+`group-held.test.sh`):
 
 1. Push a branch `force-march/<name>` at a commit whose tests no other run has (a commit that adds
    a `--test_env` of its own to `.bazelrc`'s ci config), and dispatch ci.yaml on it as

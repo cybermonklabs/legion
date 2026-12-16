@@ -3,7 +3,8 @@
 # that run it stop a removed group's work before it starts and withhold its verdict, while the
 # tests it already runs finish and reach the remote cache (.github/ci-notes/group-held.md).
 #
-# A merge-group run tests the head of its gh-readonly-queue branch, and the train's run (a
+# A merge-group run tests the head of its gh-readonly-queue branch; the merge bot's dispatch and a
+# named replacement dispatch on such a branch test its head too, and the train's run (a
 # workflow_dispatch of a refs/heads/force-march/ ref) the head of its branch. The queue keeps a
 # group's branch at the group's head while it holds the group, and deletes the branch when the
 # group leaves it: merged, replaced by a newer group of the same pull request, or removed. Any
@@ -11,23 +12,27 @@
 #
 # It reads the branch and the remote's HEAD (`git ls-remote` of
 # $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git). It exits 0, held, when a read shows the branch at
-# this run's head (GITHUB_SHA). It exits 1, gone, only on a confirmed change: two reads,
+# this run's head (GITHUB_SHA). It finds the group gone only on a confirmed change: two reads,
 # GROUP_HELD_PAUSE_SECONDS apart (10 when unset), both made, both listing HEAD, and both showing
 # the branch absent or at another commit, so a branch the queue deletes and makes again within
-# seconds is not read as gone. A read that fails, or lists no HEAD, saw nothing: the run goes on as
-# though held, with a ::warning:: naming the read, since failing a group the queue still holds
-# would take that group out of the queue.
+# seconds is not read as gone. A read that fails, or lists no HEAD, saw nothing.
 #
-# Without an argument (the step of targets and of each test leg), gone prints an ::error:: and
-# exits 1, which ends the job at that step: its later steps skip, and its always() and post steps
-# (the remote cache drain among them) run.
+# Without an argument (the step of targets, of pr-title, of private-names and of each test leg),
+# gone prints an ::error:: and exits 1, which ends the job at that step: its later steps skip, and
+# its always() and post steps (the remote cache drain among them) run. A read that saw nothing lets
+# the job go on, with a ::warning:: naming the read: stopping a group the queue still holds would
+# fail its check and take it out of the queue.
 #
-# With --withhold (ci-ok's step), gone force-cancels this run (GITHUB_RUN_ID, with GH_TOKEN, which
+# With --withhold (ci-ok's step, right before it judges), a verdict needs a read that shows the
+# branch at this run's head: a read that saw nothing is made again, up to GROUP_HELD_VERDICT_READS
+# times (4 when unset) GROUP_HELD_PAUSE_SECONDS apart, and one that never sees exits 1 UNKNOWN, so
+# ci-ok fails and posts no pass. Gone force-cancels this run (GITHUB_RUN_ID, with GH_TOKEN, which
 # needs actions: write) and waits, up to GROUP_HELD_WAIT_SECONDS (300 when unset), for GitHub to
 # end the job. ci-ok needs every other job, so they have all ended by then: the force-cancel ends
 # ci-ok alone, its check run concludes cancelled, with no verdict, and the run concludes cancelled.
 # A refused force-cancel, or a job still running at the wait's end, exits 1, so ci-ok fails and
-# still posts no pass.
+# still posts no pass. The judge step after it reads no branch, so a group the queue lets go in the
+# seconds between the two steps still gets its verdict, on a head no group of the queue holds.
 #
 # Inputs: GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA, GITHUB_SERVER_URL and GITHUB_REPOSITORY, as
 # the runner sets them, and GITHUB_RUN_ID and GH_TOKEN for --withhold.
@@ -51,7 +56,8 @@ ref=${GITHUB_REF:?GITHUB_REF must name the ref the run is of}
 head=${GITHUB_SHA:?GITHUB_SHA must name the run head}
 pause=${GROUP_HELD_PAUSE_SECONDS:-10}
 case "$event:$ref" in
-  merge_group:refs/heads/gh-readonly-queue/* | workflow_dispatch:refs/heads/force-march/*)
+  merge_group:refs/heads/gh-readonly-queue/* | workflow_dispatch:refs/heads/gh-readonly-queue/* | \
+    workflow_dispatch:refs/heads/force-march/*)
     branch=${ref#refs/heads/}
     ;;
   *)
@@ -90,10 +96,33 @@ read_branch() {
 # shown <read>: a read's answer as words.
 shown() { if [ "$1" = absent ]; then echo "absent"; else echo "at $1"; fi; }
 
-first=$(read_branch first) || held "the first read of $branch saw nothing"
+# observed <which>: one read for --withhold, made again while it sees nothing, up to
+# GROUP_HELD_VERDICT_READS times; exits 1 UNKNOWN when none saw.
+observed() {
+  local tries=${GROUP_HELD_VERDICT_READS:-4} try=1 answer
+  until answer=$(read_branch "$1"); do
+    if [ "$try" -ge "$tries" ]; then
+      echo "::error::group-held: UNKNOWN: $try reads of $branch, $pause s apart, saw nothing, so ci-ok posts no verdict for a group it cannot show the queue still holds" >&2
+      exit 1
+    fi
+    try=$((try + 1))
+    sleep "$pause"
+  done
+  echo "$answer"
+}
+
+if [ "$withhold" = true ]; then
+  first=$(observed first)
+else
+  first=$(read_branch first) || held "the first read of $branch saw nothing"
+fi
 [ "$first" != "$head" ] || held "$branch is at this run's head $head"
 sleep "$pause"
-second=$(read_branch second) || held "the second read of $branch saw nothing"
+if [ "$withhold" = true ]; then
+  second=$(observed second)
+else
+  second=$(read_branch second) || held "the second read of $branch saw nothing"
+fi
 [ "$second" != "$head" ] || held "$branch is at this run's head $head again at the second read"
 
 what="the merge queue no longer holds this run's group: $branch was $(shown "$first"), and $pause s later $(shown "$second"), where this run's head is $head"

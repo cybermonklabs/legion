@@ -162,7 +162,9 @@ jobs:
           retention-days: 7
           overwrite: true
       # why: .github/ci-notes/group-held.md#a-group-the-queue-let-go
-      - name: Stop when the queue no longer holds this run's group
+      - &held
+        id: held
+        name: Stop when the queue no longer holds this run's group
         run: .github/scripts/group-held.sh
       # The one base of the run: bazel-diff's, and every history check's (LEGION_BASE_SHA in each
       # leg, read from the selection's base.txt). A merge-bot staging dispatch's migration-base
@@ -285,6 +287,9 @@ jobs:
         with:
           sparse-checkout: ${{ github.event_name != 'pull_request' && '.github' || '' }}
           persist-credentials: false
+      - name: Stop when the queue no longer holds this run's group
+        if: github.event_name != 'schedule'
+        run: .github/scripts/group-held.sh
 
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
         if: ${{ github.event_name != 'schedule' && !github.event.pull_request.draft }}
@@ -400,6 +405,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *held
 
       - name: Check no file names the private deployment repository, company, internal host or tailnet host
         env:
@@ -461,11 +467,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # why: .github/ci-notes/group-held.md#a-group-the-queue-let-go
-      - &held
-        id: held
-        name: Stop when the queue no longer holds this run's group
-        run: .github/scripts/group-held.sh
+      - *held
       - &selection
         name: Download this run's selection
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -1015,17 +1017,18 @@ jobs:
           echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group, the queue's or the merge bot's, is tested once, the queue builds a new group rather than re-running one, the bot reads attempt 1, and this attempt judges a tree neither is waiting on."
           exit 1
       - *checkout
-      # why: .github/ci-notes/group-held.md#the-withheld-verdict
-      - name: Withhold the verdict of a group the queue no longer holds
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/group-held.sh --withhold
       - uses: ./.github/actions/setup-bun
       - name: Account for every browser target's rows
         if: github.event_name != 'pull_request' || !github.event.pull_request.draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-ok-browser-rows.sh
+      # why: .github/ci-notes/group-held.md#the-withheld-verdict
+      - name: Withhold the verdict of a group the queue no longer holds
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/group-held.sh --withhold
       - name: Judge every job of this run
         if: always()
         env:

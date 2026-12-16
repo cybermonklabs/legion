@@ -167,6 +167,38 @@ run_held workflow_dispatch "refs/heads/$train"
 check "it exits 1" "$(is "$status" 1)"
 check "the error names the train's branch" "$(contains "$out" "^::error::the merge queue no longer holds this run's group: $train was absent")"
 
+echo "case: the merge bot's dispatch on a queue branch whose group is gone: gone"
+fresh
+run_held workflow_dispatch "refs/heads/$queue"
+check "it exits 1" "$(is "$status" 1)"
+check "the error names the queue branch" "$(contains "$out" "^::error::the merge queue no longer holds this run's group: $queue was absent")"
+
+echo "case: --withhold, a dispatch on a queue branch whose group is gone: the run is force-cancelled"
+fresh
+run_held workflow_dispatch "refs/heads/$queue" --withhold
+check "it force-cancelled run 4242 once" \
+  "$(is "$(cat "$work/calls")" "gh api --silent --method POST repos/o/r/actions/runs/4242/force-cancel")"
+
+echo "case: --withhold, every read fails: ci-ok fails UNKNOWN, after four reads, with no call to GitHub"
+fresh
+REPOSITORY=o/missing run_held merge_group "refs/heads/$queue" --withhold
+check "it exits 1" "$(is "$status" 1)"
+check "it says UNKNOWN and posts no verdict" "$(contains "$out" '^::error::group-held: UNKNOWN: 4 reads of .* saw nothing, so ci-ok posts no verdict')"
+check "four failed reads warned" "$(is "$(grep -c '^::warning::group-held: the first read of .*o/missing.git failed' <<<"$out")" 4)"
+check "it paused three times" "$(is "$(lines "$work/sleeps")" 3)"
+check "it made no gh call" "$(is "$(lines "$work/calls")" 0)"
+
+echo "case: --withhold, a read that lists no HEAD is made again, and the next read at the head is held"
+fresh
+branch_at "$queue" "$head"
+git -C "$server/o/r.git" symbolic-ref HEAD refs/heads/nowhere
+echo "git -C '$server/o/r.git' symbolic-ref HEAD refs/heads/main" > "$work/between"
+run_held merge_group "refs/heads/$queue" --withhold
+git -C "$server/o/r.git" symbolic-ref HEAD refs/heads/main
+check "it exits 0" "$(is "$status" 0)"
+check "the first read warned UNKNOWN" "$(contains "$out" '^::warning::group-held: UNKNOWN: the first read of .* listed no HEAD')"
+check "the second try saw the branch at the head" "$(contains "$out" "is at this run's head $head, so this run goes on")"
+check "it made no gh call" "$(is "$(lines "$work/calls")" 0)"
 echo "case: --withhold, held: no call to GitHub"
 fresh
 branch_at "$queue" "$head"
@@ -198,16 +230,20 @@ check "it exits 2" "$(is "$status" 2)"
 check "it prints the usage" "$(contains "$out" '^::error::usage: group-held.sh \[--withhold\]')"
 
 # The wiring: each job that starts work for a group runs group-held.sh: targets before it selects,
-# each test leg before its first setup step and again right before its ordinary bazel test, each
-# envoy-go leg right after its checkout and again right before its go test, and ci-ok, with
-# --withhold, before it sets up Bun or judges, holding actions: write. wiring prints one fault a
-# line, nothing when every step is in place.
+# pr-title before its text check, private-names before its scan, each test leg before its first
+# setup step and again right before its ordinary bazel test, each envoy-go leg right after its
+# checkout and again right before its go test, and ci-ok, with --withhold under always(), right
+# before it judges, holding actions: write. A check that cannot stop its job is a fault too: one
+# with continue-on-error, or with an if: other than pr-title's checkout's own (no schedule), and a
+# test step that a status function (always(), failure(), cancelled()) lets run after a stop.
+# wiring prints one fault a line, nothing when every step is in place.
 wiring() {
   python3 - "$1" "$2" "$3" <<'PY'
-import sys, yaml
+import re, sys, yaml
 
 ci, envoy_go, race_docs = (yaml.safe_load(open(path)) for path in sys.argv[1:4])
 faults = []
+STATUS = re.compile(r"\b(always|failure|cancelled)\(\)")
 
 def held(step, withhold=False):
     run = str(step.get("run", ""))
@@ -223,15 +259,30 @@ def before(job, steps, first, then, what):
     elif j is not None and i > j:
         faults.append(f"{job} runs group-held.sh after {what.removeprefix('before ')}")
 
+def stops(job, steps):
+    for step in steps:
+        if held(step) and (step.get("continue-on-error") or str(step.get("if", "")) not in ("", "github.event_name != 'schedule'")):
+            faults.append(f"{job}'s check can let its work go on (if: {step.get('if', '')!r}, continue-on-error: {step.get('continue-on-error', False)!r})")
+
+def runs_after_stop(job, step):
+    if STATUS.search(str(step.get("if", ""))):
+        faults.append(f"{job}'s step '{step.get('name')}' runs after group-held.sh stopped the leg")
+
 jobs = ci["jobs"]
-targets = jobs["targets"]["steps"]
-before("targets", targets, held, lambda s: "targets.py select" in str(s.get("run", "")), "before its selection")
+before("targets", jobs["targets"]["steps"], held, lambda s: "targets.py select" in str(s.get("run", "")), "before its selection")
+before("pr-title", jobs["pr-title"]["steps"], held, lambda s: "pr-title-check.sh" in str(s.get("run", "")), "before its text check")
+before("private-names", jobs["private-names"]["steps"], held, lambda s: "check-private-names.sh" in str(s.get("run", "")), "before its scan")
+for job in ("targets", "pr-title", "private-names"):
+    stops(job, jobs[job]["steps"])
 for job in ("test-arm64", "test-x86_64", "test-browser"):
     steps = jobs[job]["steps"]
+    stops(job, steps)
     before(job, steps, held, lambda s: "steps.restores" in str(s.get("if", "")), "before its first setup step")
     ordinary = index(steps, lambda s: "ci-leg.sh ordinary" in str(s.get("run", "")))
     if ordinary is None or ordinary == 0 or not held(steps[ordinary - 1]):
         faults.append(f"{job} runs no group-held.sh right before its ordinary bazel test")
+    else:
+        runs_after_stop(job, steps[ordinary])
     for step in steps:
         if "graph-checks.sh" in str(step.get("run", "")) or str(step.get("name", "")).endswith("for the graph checks"):
             condition = str(step.get("if", ""))
@@ -241,21 +292,24 @@ for name, document, test in (("ci-job-envoy-go.yaml", envoy_go, "Unit test envoy
                              ("ci-job-envoy-go-race-docs.yaml", race_docs, "Race-test the document service")):
     for job, body in document["jobs"].items():
         steps = body["steps"]
+        stops(f"{name} {job}", steps)
         checkout = index(steps, lambda s: str(s.get("uses", "")).startswith("actions/checkout@"))
         if checkout is None or checkout + 1 >= len(steps) or not held(steps[checkout + 1]):
             faults.append(f"{name} {job} runs no group-held.sh right after its checkout")
         tested = index(steps, lambda s: s.get("name") == test)
         if not tested or not held(steps[tested - 1]):
             faults.append(f"{name} {job} runs no group-held.sh right before its step '{test}'")
+        else:
+            runs_after_stop(f"{name} {job}", steps[tested])
 ci_ok = jobs["ci-ok"]
 steps = ci_ok["steps"]
 withheld = index(steps, lambda s: held(s, withhold=True))
 judge = index(steps, lambda s: s.get("name") == "Judge every job of this run")
-bun = index(steps, lambda s: str(s.get("uses", "")) == "./.github/actions/setup-bun")
 if withheld is None:
     faults.append("ci-ok runs no group-held.sh --withhold")
-elif (judge is not None and withheld > judge) or (bun is not None and withheld > bun):
-    faults.append("ci-ok runs group-held.sh --withhold after it sets up Bun or judges")
+elif judge is None or withheld != judge - 1 or "always()" not in str(steps[withheld].get("if", "")) \
+        or steps[withheld].get("continue-on-error"):
+    faults.append("ci-ok does not run group-held.sh --withhold under always() right before it judges")
 if (ci_ok.get("permissions") or {}).get("actions") != "write":
     faults.append("ci-ok does not hold actions: write, which its force-cancel needs")
 print("\n".join(faults))
@@ -291,18 +345,41 @@ mutate ci.yaml 's = d["jobs"]["test-x86_64"]["steps"]; i = next(i for i, x in en
 run_wiring
 check "the fault names test-x86_64" "$(is "$out" "test-x86_64 runs no group-held.sh right before its ordinary bazel test")"
 
-echo "case: workflow: targets without its check is named (control)"
+echo "case: workflow: targets, pr-title and private-names without their checks are named (control)"
 copy
-mutate ci.yaml 'd["jobs"]["targets"]["steps"] = [x for x in d["jobs"]["targets"]["steps"] if "group-held.sh" not in str(x.get("run", ""))]'
+mutate ci.yaml 'for j in ("targets", "pr-title", "private-names"): d["jobs"][j]["steps"] = [x for x in d["jobs"][j]["steps"] if "group-held.sh" not in str(x.get("run", ""))]'
 run_wiring
-check "the fault names targets" "$(is "$out" "targets runs no group-held.sh before its selection")"
+check "the three faults are named" "$(is "$out" "targets runs no group-held.sh before its selection
+pr-title runs no group-held.sh before its text check
+private-names runs no group-held.sh before its scan")"
 
-echo "case: workflow: ci-ok judging before it withholds, and without actions: write, is named (control)"
+echo "case: workflow: a check that cannot stop its job is named (control)"
 copy
-mutate ci.yaml 's = d["jobs"]["ci-ok"]["steps"]; i = next(i for i, x in enumerate(s) if "--withhold" in str(x.get("run", ""))); s.append(s.pop(i)); d["jobs"]["ci-ok"]["permissions"]["actions"] = "read"'
+# A step the file shares through a YAML anchor is one object here, so each mutation replaces the
+# step with a changed copy, which changes that one job alone.
+mutate ci.yaml 's = d["jobs"]["test-browser"]["steps"]; i = next(i for i, x in enumerate(s) if x.get("id") == "held-test"); s[i] = {**s[i], "if": "false"}; t = d["jobs"]["private-names"]["steps"]; j = next(i for i, x in enumerate(t) if "group-held.sh" in str(x.get("run", ""))); t[j] = {**t[j], "continue-on-error": True}'
 run_wiring
-check "both faults are named" "$(is "$out" "ci-ok runs group-held.sh --withhold after it sets up Bun or judges
+check "both faults are named" "$(is "$out" "private-names's check can let its work go on (if: '', continue-on-error: True)
+test-browser's check can let its work go on (if: 'false', continue-on-error: False)")"
+
+echo "case: workflow: a test step that runs after a stop is named (control)"
+copy
+mutate ci.yaml 's = d["jobs"]["test-arm64"]["steps"]; i = next(i for i, x in enumerate(s) if "ci-leg.sh ordinary" in str(x.get("run", ""))); s[i] = {**s[i], "if": "always()"}'
+run_wiring
+check "the fault names the ordinary test" "$(is "$out" "test-arm64's step 'Run this leg's ordinary bazel test' runs after group-held.sh stopped the leg")"
+
+echo "case: workflow: ci-ok withholding before its accounting, and without actions: write, is named (control)"
+copy
+mutate ci.yaml 's = d["jobs"]["ci-ok"]["steps"]; i = next(i for i, x in enumerate(s) if "--withhold" in str(x.get("run", ""))); s.insert(2, s.pop(i)); d["jobs"]["ci-ok"]["permissions"]["actions"] = "read"'
+run_wiring
+check "both faults are named" "$(is "$out" "ci-ok does not run group-held.sh --withhold under always() right before it judges
 ci-ok does not hold actions: write, which its force-cancel needs")"
+
+echo "case: workflow: ci-ok withholding without always() is named (control)"
+copy
+mutate ci.yaml 'next(x for x in d["jobs"]["ci-ok"]["steps"] if "--withhold" in str(x.get("run", ""))).pop("if")'
+run_wiring
+check "the fault is named" "$(is "$out" "ci-ok does not run group-held.sh --withhold under always() right before it judges")"
 
 echo "case: workflow: the graph checks running after a stopped leg are named (control)"
 copy
@@ -311,10 +388,11 @@ mutate ci.yaml 's = next(x for x in d["jobs"]["test-arm64"]["steps"] if "graph-c
 run_wiring
 check "the fault names the step" "$(contains "$out" "^test-arm64's step 'Check the graph, its inputs, the image triggers and the Go test name lists' runs after group-held.sh stopped the leg$")"
 
-echo "case: workflow: an envoy-go leg without its check is named (control)"
+echo "case: workflow: an envoy-go leg without its checks is named (control)"
 copy
 mutate ci-job-envoy-go.yaml 'j = next(iter(d["jobs"].values())); j["steps"] = [x for x in j["steps"] if "group-held.sh" not in str(x.get("run", ""))]'
 run_wiring
-check "both of its checks are named" "$(contains "$out" "^ci-job-envoy-go.yaml envoy-go-legs runs no group-held.sh right after its checkout$")"
+check "both of its checks are named" "$(is "$out" "ci-job-envoy-go.yaml envoy-go-legs runs no group-held.sh right after its checkout
+ci-job-envoy-go.yaml envoy-go-legs runs no group-held.sh right before its step 'Unit test envoy Go package'")"
 
 summary "group-held.sh: the reads, the decision, --withhold, and the steps that run it"
