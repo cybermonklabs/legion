@@ -38,6 +38,7 @@ func keptPodRefused(h *harness) error {
 // run out, both of which the workflow's held and worker-died notices carry to the architect
 // (internal/daemon's workflow_supervision.go, workflow's claimFailed). It is no leak-check cause.
 func TestALaunchRefusedForAnUnrecordedKeptPodIsChargedAndNamesThePodAndItsVolume(t *testing.T) {
+	t.Parallel()
 	limit := testLimits().LaunchFailures
 	h := newHarness(t)
 	refused := keptPodRefused(h)
