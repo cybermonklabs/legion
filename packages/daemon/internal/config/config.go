@@ -313,6 +313,13 @@ type Config struct {
 	// an issue's Dispatch status can stand wrong before the daemon puts it back: an operator who
 	// raises it to quiet the controller slows that repair by as much.
 	ControllerWakeInterval time.Duration
+	// IssueReconcileInterval is the period of the daemon's issue reconcile
+	// (`issue_reconcile_interval_seconds`, five minutes by default), which reads the project's Dispatch
+	// listing and applies each recorded issue's status, label or parent the listing shows otherwise,
+	// as the event that moved it would have applied it (internal/daemon's reconcileIssues). So it is
+	// how long a move whose event the daemon lost stands unapplied where the intake gave up nothing,
+	// since a give-up wakes the reconcile at once.
+	IssueReconcileInterval time.Duration
 	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
 	// the file says the daemon does.
 	ControllerLaunch ControllerLaunch

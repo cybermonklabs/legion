@@ -318,6 +318,15 @@ type workflowRuntime struct {
 	// (retryListedWritesOnce).
 	listedWritesMu   sync.Mutex
 	listedWritesOwed map[string]listedWriteOwed
+	// issueReconcileEvery is the period of the issue reconcile, the refresher's ninth job
+	// (reconcileIssues: config.Config.IssueReconcileInterval), and issueReconcileWake its wake, one
+	// request held at most (wake), which the intake's give-up of a Dispatch event asks at once
+	// (intake.ConsumerSpec.DispatchGivenUp). issueRepairs counts every difference between a record
+	// and Dispatch's listing the reconcile has repaired since the daemon started, which each repair's
+	// line carries.
+	issueReconcileEvery time.Duration
+	issueReconcileWake  chan struct{}
+	issueRepairs        atomic.Uint64
 	// rereadWake, recoverWake, heardWake, heldWake, liveWake and followWake are the refresher's
 	// wakes, one request held at most each (wake): a bad answer kept outside the refresher (its
 	// second job's clock), a repository left unread or answered again (its third,
@@ -584,6 +593,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
+		issueReconcileEvery: cfg.IssueReconcileInterval, issueReconcileWake: make(chan struct{}, 1),
 		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
@@ -805,6 +815,21 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 // the retry to owe it (oweListedWrites); a recovery's listing takes no recorded issue, so it
 // leaves none out.
 func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool) ([]string, map[string]listedWriteOwed, error) {
+	return w.applyListing(ctx, issues, keep, boot, nil)
+}
+
+// listingWatch is what a caller of applyListing reads, in the listing's own transaction, of each
+// issue admission decides from the listing: its record before admission's reconcile and after the
+// transaction's settle, by key, nil for an issue the workflow does not record. The two differ only
+// by what that transaction changed, never by a fact applied before or after it, since every fact
+// takes the lock the transaction holds. Both stand only once applyListing returns no error.
+type listingWatch struct {
+	before, after map[string]*record.Issue
+}
+
+// applyListing is reconcileListing, which fills watch, where one is given, in the listing's
+// transaction (listingWatch).
+func (w *workflowRuntime) applyListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {
 	// The transaction performs no I/O: what admission reads of a listed issue's repository, the
 	// Dispatch chain above a todo issue's parent, and who set the label of a labelled triage root
 	// the workflow does not record, are read now, up one walk over the whole listing
@@ -890,6 +915,10 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// has not applied that change when the fact applies (workflow's statusMoved). It names
 			// that person too (intake.DispatchIssue.PersonActor), as the change's own event would, so
 			// a request it makes keeps who asked, and a done or a backlog it shows is that person's.
+			// A session's change other than the daemon's own names that session
+			// (intake.DispatchIssue.ActorSession), by the rule the decoder names an event's session by,
+			// so the engine sets its lifecycle status back as it sets back that change's own event
+			// (workflow's sessionStatusWrite), rather than taking it as a person's move.
 			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
 			// its record and identity as they stand, and owes it to the retry after the boot;
 			// every other failed read fails the listing (listedWriteLeftOut says which is which).
@@ -906,6 +935,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 					fact.DaemonActor = change.DaemonActor
 					if change.Actor.Person() {
 						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
+					}
+					if change.Actor.Kind == "session" && !change.DaemonActor {
+						fact.ActorSession = change.Actor.ID
 					}
 					if change.WriteID != "" {
 						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
@@ -1039,10 +1071,23 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		if err != nil {
 			return err
 		}
+		if watch != nil {
+			if watch.before, err = w.recordsOfFacts(ctx, tx, decided); err != nil {
+				return err
+			}
+		}
 		if refused, err = reconcile(ctx, tx, decided, target, position); err != nil {
 			return err
 		}
-		return settle(ctx, tx)
+		if err := settle(ctx, tx); err != nil {
+			return err
+		}
+		if watch != nil {
+			if watch.after, err = w.recordsOfFacts(ctx, tx, decided); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return nil, nil, fmt.Errorf("reconcile admission: %w", err)
 	}

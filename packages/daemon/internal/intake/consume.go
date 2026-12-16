@@ -155,6 +155,12 @@ type ConsumerSpec struct {
 	// statement of the record counts it in), as the daemon's records wake a lane for every row
 	// they write. None (a test) wakes nothing, and the outbox's sweep finds the row.
 	WakeOutbox func(issue string, kind record.OutboxKind)
+	// DispatchGivenUp is told once a transaction that gave up a message of the Dispatch consumer
+	// has committed: a give-up at the bound or the retention, a message that did not decode, and a
+	// message the consumer moved past (the failure sweep). The event given up may have moved an
+	// issue's status, label or parent, which nothing else then tells the daemon, so the daemon reads
+	// Dispatch's listing at once in its place (its issue reconcile). None (a test) tells nobody.
+	DispatchGivenUp func()
 	// HandlerLimit is how long one message's handling may run before it is cut. A caller that
 	// sets none gets HandlerLimitFor(AckWait), which gives one AckWait to each bounded read a
 	// fact may make (boundedReadsPerFact names them) and one window more for the part nothing

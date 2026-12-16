@@ -446,6 +446,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ControllerWakeInterval }},
 		},
 		{
+			Name: "issue_reconcile_interval_seconds", RequiredBy: "no",
+			Description: "How often the daemon reads its project's Dispatch listing and applies each issue's status, `legion` label or parent that the listing shows otherwise than the daemon's record, as the event that moved it would have applied it: how long a move whose event the daemon lost stands unapplied, where the intake gave nothing up, since a give-up starts that read at once. Each read is one listing of the whole project, the read the daemon's boot makes; an issue's event log is read only where its record differs.",
+			Positive:    &positiveKey{Value: 300, Duration: func(c *Config) *time.Duration { return &c.IssueReconcileInterval }},
+		},
+		{
 			Name: "controller_turn_bound_minutes", Default: "`90`", RequiredBy: "no",
 			Description: "Under `controller: daemon`, how many minutes a turn of the project's controller may stay open, whether or not steps still arrive in it, before the daemon ends that launch as its stall backstop ends one and counts the end against the session; the next launch resumes the session, and, once the session has finished a turn, a second such end with no finished turn between starts a fresh session. Decimals allowed; `0` turns the rule off.",
 			Read:        reads(readMinutesOrOff, func(f *fileConfig, v *time.Duration) { f.ControllerTurnBound = v }),

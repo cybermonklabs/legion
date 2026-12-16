@@ -234,6 +234,7 @@ func defaultsFor(port int) Config {
 		SlowCommandTimeout:                      300 * time.Second,
 		ProbeInterval:                           30 * time.Second,
 		ControllerWakeInterval:                  time.Hour,
+		IssueReconcileInterval:                  5 * time.Minute,
 		LaunchFailureLimit:                      3,
 		PromptFailureLimit:                      3,
 		PromptRetireLimit:                       2,

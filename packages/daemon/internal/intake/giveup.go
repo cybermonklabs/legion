@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -498,9 +499,9 @@ func (r consumerRun) noteFailed(message jetstream.Msg, decoded decodedMessage, s
 }
 
 // recordGiveUp records in tx, in which given was given up, the stream position of its delivery,
-// and registers the hooks its commit runs: the wake of the outbox lane of the notice that counted
-// it (wakeOnGiveUps), then the line that logs the give-up with JetStream's delivery count
-// (logGiveUp). whole is the error before the record cut it.
+// and registers the hooks its commit runs: the wakes the give-up asks (wakeOnGiveUps), then the
+// line that logs the give-up with JetStream's delivery count (logGiveUp). whole is the error
+// before the record cut it.
 func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, given record.IntakeFailure, whole string, attributes ...any) error {
 	if err := r.position(metadata, false).record(ctx, tx); err != nil {
 		return err
@@ -512,14 +513,17 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 }
 
 // wakeOnGiveUps registers, on the transaction of ctx in which given were given up, the commit
-// hook that wakes the outbox lane of the project's controller notices once, where any of them was
-// counted in one (ConsumerSpec.WakeOutbox).
+// hooks that wake the outbox lane of the project's controller notices once, where any of them was
+// counted in one (ConsumerSpec.WakeOutbox), and that tell the daemon's issue reconcile once, where
+// any of them was a message of the Dispatch consumer (ConsumerSpec.DispatchGivenUp): the event
+// given up may have moved an issue's status, label or parent, which no other event then carries.
 func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.IntakeFailure) {
-	for _, failure := range given {
-		if failure.NoticeID != 0 && spec.WakeOutbox != nil {
-			store.OnCommit(ctx, func() { spec.WakeOutbox(spec.Project, record.OutboxKindControllerNotice) })
-			return
-		}
+	if spec.WakeOutbox != nil && slices.ContainsFunc(given, func(failure record.IntakeFailure) bool { return failure.NoticeID != 0 }) {
+		store.OnCommit(ctx, func() { spec.WakeOutbox(spec.Project, record.OutboxKindControllerNotice) })
+	}
+	dispatch := dispatchConsumerName(spec.Project)
+	if spec.DispatchGivenUp != nil && slices.ContainsFunc(given, func(failure record.IntakeFailure) bool { return failure.Consumer == dispatch }) {
+		store.OnCommit(ctx, spec.DispatchGivenUp)
 	}
 }
 

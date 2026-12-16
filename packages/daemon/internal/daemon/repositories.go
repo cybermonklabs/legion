@@ -981,7 +981,7 @@ func (r *retrying) ran(retry bootprobe.Retry) {
 // isDue is whether at, a job's due time, has come by now; a zero at never does.
 func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 
-// refreshRepositories is the refresher: one goroutine that runs eight jobs until ctx ends, each
+// refreshRepositories is the refresher: one goroutine that runs nine jobs until ctx ends, each
 // started by its own cause, and none of them a read of a repository mapping, which Dispatch
 // keeps for no daemon any longer.
 //
@@ -1012,6 +1012,11 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 //     the write of its listed status that failed on Dispatch's side (retryListedWritesOnce), on
 //     reads().retry while any is owed (owesListedWrites). Only the boot's listing, before the
 //     refresher starts, and the job's own passes change what is owed, so no wake asks for it.
+//  9. The issue reconcile (reconcileIssues), every issueReconcileEvery from the end of its last
+//     pass, the first one interval after the refresher starts, since the boot has just read the
+//     same listing, and at once when the intake gives up a Dispatch event (issueReconcileWake),
+//     whose pass also starts the interval again. A runtime with no interval (a test's) runs it on
+//     the wake alone.
 //
 // Each job's clock is its own (retrying), so a wake of one never moves another's wait. The jobs
 // share the goroutine, so one waits while another runs: a recovery woken during the first job's
@@ -1025,6 +1030,14 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	w.prepareAtStart(ctx)
 	retry := w.reads().retry
 	var reread, recovery, heard, live, follow, listedWrites retrying
+	// reconcileAt is when the issue reconcile's next pass on the interval is due, zero for none.
+	var reconcileAt time.Time
+	reconciled := func() {
+		if w.issueReconcileEvery > 0 {
+			reconcileAt = time.Now().Add(w.issueReconcileEvery)
+		}
+	}
+	reconciled()
 	liveFailed := false
 	for {
 		now := time.Now()
@@ -1043,7 +1056,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due, listedWrites.due} {
+		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due, listedWrites.due, reconcileAt} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -1067,6 +1080,9 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 			liveFailed = w.refreshLive(ctx) != nil
 		case <-w.followWake:
 			w.followRecorded(ctx)
+		case <-w.issueReconcileWake:
+			w.reconcileIssues(ctx, issueReconcileOnGiveUp)
+			reconciled()
 		case <-timer:
 			now := time.Now()
 			if isDue(reread.due, now) {
@@ -1105,6 +1121,10 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 			if isDue(listedWrites.due, now) {
 				w.retryListedWritesOnce(ctx)
 				listedWrites.ran(retry)
+			}
+			if isDue(reconcileAt, now) {
+				w.reconcileIssues(ctx, issueReconcileOnInterval)
+				reconciled()
 			}
 		}
 	}
