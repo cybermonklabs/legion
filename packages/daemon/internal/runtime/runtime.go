@@ -136,7 +136,7 @@ type Runtime interface {
 	// (pod_update_grace_minutes) whatever the roles answered and whatever runs, a holding
 	// suspension excepted. A place whose drift is only of kinds that drain, and that no start waits
 	// on, keeps working as it is until it is next made; one on an older image the daemon replaces
-	// at a quiet moment (internal/daemon's quietReplacement).
+	// at a quiet moment (internal/daemon's replaceQuietPod).
 	//
 	// ErrPodGone is the place the locator records not being there, or being ended for something
 	// other than this round's own replacement, which is neither drift nor a failure to ask:

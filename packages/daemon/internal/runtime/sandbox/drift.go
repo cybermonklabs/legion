@@ -32,9 +32,10 @@ var (
 // operator's volumes and mounts, its disk, its sandbox, a role's overlays, its leak check digest,
 // an owner the daemon newly serves, an exchange identity its roles still trade with — keeps
 // working on what it was made with until it is next made. A pod on an older image is next made
-// when the daemon finds it quiet: no turn runs and no role reports work of its own running. The
-// daemon then saves its workspace and replaces it, with no round (internal/daemon's
-// quietReplacement), and the next pod is built from the configuration then. Every other kind
+// when the daemon finds it quiet, at an event of one of its claims: no turn runs and no role
+// reports work of its own running. The daemon then reads its workspace and replaces it, with no
+// round and no save (internal/daemon's
+// replaceQuietPod), and the next pod is built from the configuration then. Every other kind
 // that drains waits for the next pod. For a kind that breaks the daemon opens an update round over the pod.
 // The round asks each role in it to do the steps of its update message (supervise.UpdateTask) and
 // answer (api's claims/ready-for-update), and replaces the pod once every asked role has

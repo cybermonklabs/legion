@@ -533,7 +533,11 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 		return false, err
 	}
 	if live && read.err == nil {
-		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(issue, pod, reasons, read.work)}, at)
+		kept := podKeptMessage(issue, pod, reasons, read.work)
+		if read.quiet {
+			kept = quietKeptWorkerMessage(issue, pod, read.work)
+		}
+		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: kept}, at)
 		if err != nil {
 			return false, fmt.Errorf("encode the message of %s's kept pod: %w", issue, err)
 		}

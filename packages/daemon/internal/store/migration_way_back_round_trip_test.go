@@ -27,6 +27,7 @@ var sliceRoundTripVersions = []int{
 	ownerStepsVersion, taskHeldVersion, stepRunWaitsVersion, 20261211130303, savedStartPullVersion,
 	heldCatchUpsDroppedVersion, backlogPauseVersion, idleReleaseRemovedVersion, suspensionRemovedVersion,
 	deliveryShimRecordVersion, stoppedTaskHoldsNothingVersion, backstopWakesRemovedVersion,
+	silenceDeadlinesVersion,
 }
 
 // The versions of the p-agents slice's migrations that tests outside their own files name.
@@ -37,6 +38,7 @@ const (
 	deliveryShimRecordVersion      = 20261214120500
 	stoppedTaskHoldsNothingVersion = 20261214120600
 	backstopWakesRemovedVersion    = 20261215144843
+	silenceDeadlinesVersion        = 20261216063446
 )
 
 // databaseState is what a round trip of a migration must give back: the schema as schemaShape

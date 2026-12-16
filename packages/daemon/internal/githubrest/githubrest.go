@@ -164,13 +164,6 @@ func (c Client) Patch(ctx context.Context, path string, body, into any) error {
 	return err
 }
 
-// Delete sends DELETE to path under the client's API, with no body. An answer other than 2xx is
-// an *Answer.
-func (c Client) Delete(ctx context.Context, path string) error {
-	_, _, err := c.call(ctx, http.MethodDelete, c.API+path, nil, nil)
-	return err
-}
-
 // PostStatus is Post that answers GitHub's 2xx status too, for a write GitHub answers with one of
 // two statuses that mean two things: POST /merges is 201 with the merge commit, or 204, which
 // carries no body, when the base holds the head already. A 204 reads nothing into into. An answer

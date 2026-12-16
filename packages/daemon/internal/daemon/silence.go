@@ -55,7 +55,7 @@ func workerBackgroundEventID(token claim.Token, generation uint64, reported time
 	return fmt.Sprintf("worker-background:%s:%d:%s", token, generation, reported.UTC().Format(time.RFC3339Nano))
 }
 
-// tellSilentPhaseWorkers applies, over the claims the orphan sweep already read, one
+// tellSilentPhaseWorkers applies, over claims whose silence deadline came (wakeDueSilences), one
 // intake.WorkerSilent for each claim that is up and between turns, in no update round, with its
 // last step past this deployment's bound (config.Config.WorkerSilence) and no report of its
 // session's own explaining that quiet (workflow.ReportExplainsQuiet), and one
@@ -73,8 +73,7 @@ func workerBackgroundEventID(token claim.Token, generation uint64, reported time
 // while that record stands, and gets the wait notice fact once its last step is past
 // workflow.WaitSilenceBound (silenceFact). The mark is read once a pass, for the distinct issues
 // of the claims past the bound whose report explains none of their quiet, and not at all for a
-// pass with no such claim (store.Store.IssuesReleasedForWait), so such a worker costs no fact
-// transaction a minute while it waits.
+// pass with no such claim (store.Store.IssuesReleasedForWait).
 //
 // Each claim's facts are minted in claim order, its silence fact before its background fact.
 //
@@ -156,6 +155,136 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 	}
 	// workflowRuntime.applySweepFacts logs every failure, and the next sweep retries it.
 	_ = s.applySweepFacts(ctx, facts)
+}
+
+// wakeSilences wakes the silence deadlines' timer (runSilenceDeadlines) without blocking: a claim
+// event can have set a deadline due at once.
+func (s *supervision) wakeSilences() {
+	if s.silenceWoken == nil {
+		return
+	}
+	select {
+	case s.silenceWoken <- struct{}{}:
+	default:
+	}
+}
+
+// runSilenceDeadlines is the one timer of the silence deadlines (store.SilenceDue): it judges the
+// deadlines due (wakeDueSilences) and sleeps until the earliest one left, or until a claim event
+// wakes it (wakeSilences), until ctx ends. No pass reads every claim: a claim between turns holds
+// one row, written due at once by each write of the claim and each report of its session.
+func (s *supervision) runSilenceDeadlines(ctx context.Context) {
+	for {
+		next, ok := s.wakeDueSilences(ctx)
+		var timer *time.Timer
+		var after <-chan time.Time
+		if ok {
+			timer = time.NewTimer(max(next.Sub(s.plan.clock.Now()), 0))
+			after = timer.C
+		}
+		select {
+		case <-ctx.Done():
+		case <-s.silenceWoken:
+		case <-after:
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+		if ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+// wakeDueSilences judges each claim whose silence deadline has come (store.Store.DueSilences) as
+// the silence pass judges it (tellSilentPhaseWorkers), from the claims of their issues read now,
+// and moves each deadline to the claim's next (nextSilenceDue), or deletes it where the claim is no
+// longer between turns or is gone. It answers the earliest deadline left, and false where none
+// stands or it could not be read. A failed read is logged, and the next event or deadline judges
+// again.
+func (s *supervision) wakeDueSilences(ctx context.Context) (time.Time, bool) {
+	now := s.plan.clock.Now()
+	due, err := s.supervisor.store.DueSilences(ctx, s.plan.project, now)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("silence deadlines: read the due deadlines", "error", err)
+		}
+		return time.Time{}, false
+	}
+	if len(due) > 0 {
+		byToken := map[claim.Token]supervise.Claim{}
+		read := map[string]bool{}
+		for _, d := range due {
+			if read[d.Issue] {
+				continue
+			}
+			read[d.Issue] = true
+			claims, err := s.supervisor.IssueClaims(ctx, d.Issue)
+			if err != nil {
+				if ctx.Err() == nil {
+					s.log.Error("silence deadlines: read the claims of an issue with a due deadline", "issue", d.Issue, "error", err)
+				}
+				continue
+			}
+			for _, c := range claims {
+				byToken[c.Token] = c
+			}
+		}
+		var judged []supervise.Claim
+		for _, d := range due {
+			if c, ok := byToken[d.Token]; ok {
+				judged = append(judged, c)
+			}
+		}
+		s.tellSilentPhaseWorkers(ctx, judged)
+		for _, d := range due {
+			c, ok := byToken[d.Token]
+			if !read[d.Issue] {
+				continue
+			}
+			if !ok || c.Issue == "" || (c.State != supervise.StateReady && c.State != supervise.StateIdle) {
+				err = s.supervisor.store.CloseSilenceDue(ctx, d)
+			} else {
+				err = s.supervisor.store.MoveSilenceDue(ctx, d, s.nextSilenceDue(c, now))
+			}
+			if err != nil && ctx.Err() == nil {
+				s.log.Error("silence deadlines: move a judged deadline", "claim", d.Token, "error", err)
+			}
+		}
+	}
+	next, ok, err := s.supervisor.store.NextSilenceDue(ctx, s.plan.project)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("silence deadlines: read the next deadline", "error", err)
+		}
+		return time.Time{}, false
+	}
+	return next, ok
+}
+
+// nextSilenceDue is the next moment c's silence is judged, after now: the earliest of the moments
+// a judgment of it can change at that is still to come — its last step past the bound
+// (config.Config.WorkerSilence) and past workflow.WaitSilenceBound, its background report past
+// config.Config.WorkerBackground, and its session's next reminder — and a bound from now where
+// none is. That last term judges a silence already told again a bound later, which its fact's
+// identity tells nobody twice (workerSilentEventID), and an owner's silence over a run that started
+// since, which the claim's own moments do not name (ownersSilent).
+func (s *supervision) nextSilenceDue(c supervise.Claim, now time.Time) time.Time {
+	last := c.Step.LastStep()
+	moments := []time.Time{last.Add(s.cfg.WorkerSilence), last.Add(workflow.WaitSilenceBound)}
+	if c.ActivityBackground {
+		moments = append(moments, c.ActivityAt.Add(s.cfg.WorkerBackground))
+	}
+	if !c.ActivityNextReminderAt.IsZero() {
+		moments = append(moments, c.ActivityNextReminderAt)
+	}
+	next := now.Add(s.cfg.WorkerSilence)
+	for _, at := range moments {
+		if at.After(now) && at.Before(next) {
+			next = at
+		}
+	}
+	return next
 }
 
 // ownersSilent is the facts of each architect of owners, every one idle past bound since its last

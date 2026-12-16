@@ -1,22 +1,22 @@
 kind: Changed
 body: |-
-  A new image now reaches a running issue's pod. A pod on an older image, with no drift that breaks
-  it, is replaced once it is quiet: no turn of the issue runs, every role in the pod reports
-  nothing of its own running, and no claim is in a decision. The daemon first saves the workspace
-  to the issue's saved branches through a role's shim, the reviewer's last. Only a replacement
-  that goes ahead, or one whose pod went before its call, has the roles started in the next pod put
-  back on the work the save pushed; one that a turn or a busy role stops deletes the branches its
-  save pushed. A save
-  that fails keeps the pod and tells the issue's architect, and the next try waits until a role of
-  the issue starts or runs a turn, or an hour after a save that could not be made. Such a
-  replacement asks no role anything, opens no update round, logs its own line, and counts against
-  `pod_update_rounds_per_minute`. Other drift that drains still waits for the pod to be next made.
+  A new image now reaches a running issue's pod. A daemon start with a new image marks each pod
+  that runs an older one, with no drift that breaks it, and the daemon replaces each marked pod at
+  its next quiet moment: no turn of the issue runs, every role in the pod reports nothing of its
+  own running, and no claim is in a decision. The end of a turn and a session's report are each
+  such a moment, so the daemon waits on those events rather than on a sweep. The replacement saves
+  nothing: each role pushes its own work at the end of its turn, and a read of the workspace that
+  finds work origin does not hold keeps the pod and asks the worker of its open step to push it.
+  Such a replacement asks no role anything, opens no update round, logs its own line, and counts
+  against `pod_update_rounds_per_minute`. Other drift that drains still waits for the pod to be
+  next made.
 
-  The silence sweep judges the worker of each open step of an issue, whatever phase the issue's
-  record names: the silence repair, the controller tick's silent list and the stalled-tree measure
-  no longer pass over a silent worker because the issue reads a phase such as accepting, and an
-  architect silent over an open acceptance of any task of its plan is told that acceptance again,
-  each acceptance judged by its own run, however recently another task's run started.
+  A worker's silence is judged at one deadline for each claim between turns, in place of a read of
+  every claim each minute: a write of the claim, or a report of its session, sets its deadline due
+  at once, and one timer wakes at the earliest. The silence sweep still judges the worker of each
+  open step of an issue, whatever phase the issue's record names, and an architect silent over an
+  open acceptance of any task of its plan is told that acceptance again, each acceptance judged by
+  its own run.
 time: 2026-12-15T19:25:15Z
 custom:
   Issue: INFRA-3570

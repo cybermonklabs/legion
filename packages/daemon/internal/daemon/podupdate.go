@@ -30,8 +30,8 @@ import (
 // working under (runtime.DriftKind's Drains: the image, the reservation, the operator's volumes and
 // mounts, the disk, the sandbox, a role's overlays, the leak check digest, an owner newly served,
 // the roles of the deployment it was built without) keeps working until it is next made; a pod on
-// an older image is next made at a quiet moment, saved and replaced with no round
-// (quietReplacement, podquiet.go). For a kind that breaks it — the account, the enrollment, the
+// an older image is next made at a quiet moment, with no round and no save
+// (replaceQuietPod, podquiet.go). For a kind that breaks it — the account, the enrollment, the
 // exchange identity, the session store, a gh layout from before contract 152, an unreadable shape
 // record, a contract below the floor, a pod made below the workspace-merged-heads entry whose
 // issue's record names a merged head (mergedHeadsDrift) — and for a start or a claim of a role
@@ -155,12 +155,9 @@ func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervis
 		if ctx.Err() != nil {
 			return
 		}
-		switch {
-		case replace.quiet:
-			s.replaceQuietPod(ctx, replace)
-		case replace.by == viaIssue:
+		if replace.by == viaIssue {
 			s.replaceIssuePodForRound(ctx, replace)
-		default:
+		} else {
 			s.replacePodForRound(ctx, replace)
 		}
 	}
@@ -312,8 +309,8 @@ func (s *supervisor) podUpdateGroups(claims []supervise.Claim) ([]string, map[st
 // Then the drift, which is also what says the pod is not there: a round open over a pod the
 // runtime no longer has ends at that reading, and a pod whose drift is only of kinds its roles keep
 // working under and that no start waits on (runtime.DriftReasons.OpensRound false), with no round
-// open over it, opens none: a pod on an older image is replaced at a quiet moment, after its
-// workspace is saved (quietReplacement), and every other such pod waits until it is next made. A
+// open over it, opens none: a pod on an older image is replaced at a quiet moment, on the events
+// of its claims (podquiet.go), and every other such pod waits until it is next made. A
 // round open over the pod the claims still record goes on, drift or no drift, once this daemon has
 // read that pod's drift since its boot: once opened, such a round ends only by replacing its pod,
 // by keeping it for the work on its disk (keepPodForRound), or because that pod is gone. The one
@@ -523,15 +520,9 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.takeBootRound(open)
 	}
 	if open == "" && !drift.reasons.OpensRound() {
-		// Drift that drains opens no round: its roles keep working in the pod, and a pod on an
-		// older image is replaced at a quiet moment, after its workspace is saved
-		// (quietReplacement). A reading whose repository record or plan could not be read decides
-		// nothing: the issue may have left the pod's repository, which breaks the pod and opens a
-		// round instead, and the save would go to the repository the issue left.
-		if drift.recordUnread || drift.plans.err() != nil {
-			return nil
-		}
-		return s.quietReplacement(ctx, issue, group, pod, drift.reasons, sweep, clock)
+		// Drift that drains opens no round: its roles keep working in the pod. A pod on an older
+		// image is replaced at a quiet moment, on the events of its claims (podquiet.go).
+		return nil
 	}
 	if open == "" && !drift.reasons.Breaks() {
 		// A start or a claim that waits on the pod opens this round (waitingStartDrift, rolesDrift: a
@@ -1211,7 +1202,7 @@ type podReplacement struct {
 	// (viaLaunch, endRoundALaunchReplaced), and the sweep hands none on.
 	by roundReplacer
 	// quiet is the replacement of a pod on an older image whose drift breaks nothing, made at a
-	// quiet moment with no round on any claim and no ask (quietReplacement, replaceQuietPod).
+	// quiet moment with no round on any claim and no ask (replaceQuietPod).
 	quiet bool
 }
 
@@ -1454,20 +1445,6 @@ type roundCall struct {
 	// call is the runtime's call (ReplacePod, or runtime.IssuePodReplacer's ReplaceIssuePod), with
 	// the last word it asks.
 	call func(ctx context.Context, due func(context.Context) error) error
-	// save, where set, is made in place of the read of the workspace (readPodWorkspace): the
-	// quiet replacement's save (saveQuietPod), whose failure keeps the pod as a
-	// failed read does. untaken, where set, is called with the read on each path on which the call
-	// replaces nothing and leaves no record standing: a keep, a record that could not be written, and
-	// a last word that refused (forgetQuietSave).
-	save    func(ctx context.Context, at time.Time) workspaceRead
-	untaken func(ctx context.Context, issue string, read workspaceRead)
-}
-
-// untakenBy calls rc.untaken with read where rc has one.
-func (rc roundCall) untakenBy(ctx context.Context, issue string, read workspaceRead) {
-	if rc.untaken != nil {
-		rc.untaken(ctx, issue, read)
-	}
 }
 
 // replaceForRound is the one tail of a round's two calls of the runtime, once the call has read the
@@ -1516,20 +1493,14 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 			"issue", issue, "round", round, "pod", pod, "deciding", namesOf(waiting))
 		return
 	}
-	var read workspaceRead
-	if rc.save != nil {
-		read = rc.save(ctx, at)
-	} else {
-		read = s.readPodWorkspace(ctx, issue, round, rc.process, replace.by, at)
-	}
-	read.origin = roundRepository(told, round)
+	read := s.readPodWorkspace(ctx, issue, round, rc.process, replace.by, at)
+	read.origin, read.quiet = roundRepository(told, round), replace.quiet
 	// A read that found no path of the pod that can read it keeps the pod as any read that is
 	// not clean does, unless a person's confirmation of that pod holds now (roundConfirmed): the
 	// replacement then goes on, and its last word records, under the pod's launch turn, that the
 	// confirmation let it through, where it must still hold (useRoundConfirmation).
 	if roundKeeps(reasons, read) && !s.roundConfirmed(ctx, issue, pod, &read) {
 		s.keepPodForRound(ctx, issue, round, pod, reasons, read, told)
-		rc.untakenBy(ctx, issue, read)
 		return
 	}
 	// The replacement's record, written before the call, so the last word the runtime asks under
@@ -1539,7 +1510,6 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	// to finish or forget (finishReplacements).
 	recorded, ok := s.recordRoundReplacement(ctx, issue, round, pod, reasons, read)
 	if !ok {
-		rc.untakenBy(ctx, issue, read)
 		return
 	}
 	read.operation = recorded.Operation
@@ -1557,7 +1527,6 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, rc.due(issue, round, read, &ended))); err != nil {
 		if errors.Is(err, errReplacementNotDue) {
 			s.log.Info(rc.notDue, "issue", issue, "round", round, "pod", pod, "reason", err)
-			rc.untakenBy(ctx, issue, read)
 			return
 		}
 		if ctx.Err() == nil {
@@ -1571,9 +1540,6 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	}
 	if s.overtakenByLaunch(ctx, recorded, round, asked, rc.name) {
 		return
-	}
-	if read.quiet && !asked {
-		s.markQuietSaveOfGonePod(ctx, issue, read)
 	}
 	s.roundReplaced(ctx, issue, round, pod, reasons, ended, rc.named, rc.lost, read, told, rc.earlierWork, recorded, !asked)
 }
@@ -1717,13 +1683,13 @@ func (s *supervision) roundReplaced(ctx context.Context, issue, round, pod, reas
 		return finish, false
 	case read.quiet:
 		// A quiet replacement records no round on any claim (podquiet.go), so it has no round to
-		// end; its line names the pod, the drift it was made for and the save made before it, and
+		// end; its line names the pod, the drift it was made for and the read made before it, and
 		// says whether the call found the pod gone before it asked its last word (yield).
 		quietLine := quietReplacedLine
 		if yield {
 			quietLine = quietGoneLine
 		}
-		s.log.Info(quietLine, append(append(line, "reasons", reasons, "branches", read.saved), read.attrs()...)...)
+		s.log.Info(quietLine, append(append(line, "reasons", reasons), read.attrs()...)...)
 		return finish, true
 	case finish.Yielded:
 		s.log.Info("supervise: a launch's delete of the issue's Sandbox and its kept volume took the pod of this update round before the round's call; the call took nothing, and the round is over with no notice of its own, since the launch's finish tells the architect from the read of this record and its own",
@@ -1765,11 +1731,9 @@ type workspaceRead struct {
 	origin    ghrepo.Repository
 	confirmed *heldConfirmation
 	operation string
-	// quiet is a quiet replacement's save, made in place of the read (saveQuietPod), and saved
-	// the refs that save pushed, which the restore mark names to the next pod's launches
-	// (quietReplacementDue) and which a replacement that took nothing deletes (forgetQuietSave).
+	// quiet is the read of a quiet replacement (replaceQuietPod), which no round on any claim
+	// records: its keep and its finish say so (keepPodForRound, roundReplaced).
 	quiet bool
-	saved []string
 }
 
 // clean is whether the read was made and found nothing that origin does not hold: the one read a

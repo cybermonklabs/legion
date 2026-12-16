@@ -191,17 +191,28 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 		at = received
 	}
 	var known bool
+	var issue string
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `with reported as (
+		if err := tx.QueryRow(ctx, `with reported as (
 			update claims set activity_at = $2, activity_background = $3, activity_kinds = $4,
 				activity_next_reminder_at = $5, updated_at = now()
 			where token = $1 and generation = $6 and (activity_at is null or activity_at <= $2) returning token)
-			select exists (select 1 from claims where token = $1 and generation = $6)`,
+			select exists (select 1 from claims where token = $1 and generation = $6),
+				coalesce((select issue from claims where token = $1), '')`,
 			// Only the three known kinds are kept (claim.BackgroundWork.KnownKinds): they reach the
 			// architect's worker-background-stalled notice and the daemon's log.
 			string(token), at, a.BackgroundWork.Running,
 			strings.Join(a.BackgroundWork.KnownKinds(), ","), reminder, int64(generation),
-		).Scan(&known)
+		).Scan(&known, &issue); err != nil {
+			return err
+		}
+		// A report can end the reason the claim's silence was judged later (a background job, a
+		// reminder), so its deadline comes due at once and the daemon judges it again.
+		if _, err := tx.Exec(ctx, `update silence_deadlines set due = 'epoch', pulls = pulls + 1 where token = $1`, string(token)); err != nil {
+			return err
+		}
+		s.claimEventOnCommit(ctx, issue)
+		return nil
 	})
 	if err != nil {
 		return false, fmt.Errorf("put the activity of claim %s: %w", token, err)
@@ -370,6 +381,18 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // whichever decision makes a write, the store holds the change and what it queued together, or
 // neither, and each row it queued is woken once for the commit that queued it.
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
+	if err := s.putClaimRow(ctx, tx, c); err != nil {
+		return err
+	}
+	if err := keepSilenceDeadline(ctx, tx, c); err != nil {
+		return fmt.Errorf("put claim %s: %w", c.Token, err)
+	}
+	s.claimEventOnCommit(ctx, c.Issue)
+	return nil
+}
+
+// putClaimRow is putClaim's write of the claim's own row and what it queues.
+func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
 	if !holders && state == nil && !left {
 		return upsertClaimAndWork(ctx, tx, c)

@@ -2992,10 +2992,12 @@ type supervision struct {
 	// (ownerSilentEventID): a run that starts later is a new fact, and a run that has not started
 	// mints none.
 	openRuns func(ctx context.Context, issues []string) (map[string][]record.Run, error)
-	// deleteSavedRefs deletes refs, branches a quiet replacement's save pushed to the origin of
-	// issue's repository (workspace.SavedRef), where that replacement took nothing
-	// (forgetQuietSave); nil in a deployment with no workflow.
-	deleteSavedRefs func(ctx context.Context, issue string, refs []string) error
+	// quiet is the pods on an older image the daemon's start marked, and the claim events that
+	// name them (podquiet.go); nil, in a supervision that runs no claims, replaces none.
+	quiet *quietMarks
+	// silenceWoken wakes the silence deadlines' one timer at each claim event (wakeSilences,
+	// runSilenceDeadlines); nil wakes nothing.
+	silenceWoken chan struct{}
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
 	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records
@@ -3625,7 +3627,11 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	if err != nil {
 		return fmt.Errorf("observe the runtime: %w", err)
 	}
-	s.wg.Add(3)
+	// The quiet replacements and the silence deadlines are woken by the claim events the store hands
+	// on as each write of a claim commits (claimEvent), each on a goroutine of its own.
+	s.quiet, s.silenceWoken = newQuietMarks(), make(chan struct{}, 1)
+	s.supervisor.store.TrackClaimEvents(s.claimEvent)
+	s.wg.Add(5)
 	go func() {
 		defer s.wg.Done()
 		for observation := range observations {
@@ -3641,6 +3647,14 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		// The sweep runs on a goroutine of its own beside the machines for supervision's life, so
 		// it takes a hold mark of its own.
 		s.reconcileOrphans(store.ForConcurrentWorker(s.supervisor.ctx))
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.runQuietReplacements(store.ForConcurrentWorker(s.supervisor.ctx))
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.runSilenceDeadlines(store.ForConcurrentWorker(s.supervisor.ctx))
 	}()
 	s.endPluginRounds(s.claims)
 	// A claim whose record says its end is decided is relaunched for that end in the boot's pass
@@ -4052,12 +4066,12 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 // pod replacement put on a claim's process whose act the runtime reads as not made
 // (reconcilePodReplacementHolds), re-posts StalePlugin to every stale claim the lane relaunches
 // without a task (refreshStalePlugins) — the retry a relaunch the boot pass could not complete
-// needs — carries every update round a step (reconcilePodUpdates), ends the turn of every claim
-// whose agent has stopped stepping (backstopStalledTurns), and tells the workflow of every phase
-// worker that nothing will prompt (tellSilentPhaseWorkers). All five ride the sweep because it is
+// needs — carries every update round a step (reconcilePodUpdates), and ends the turn of every claim
+// whose agent has stopped stepping (backstopStalledTurns). All four ride the sweep because it is
 // the one periodic pass that already reads the claims, rather than running a timer of their own;
-// its minute is far below the smallest backstop bound a configuration can hold, and far below the
-// floor under `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
+// its minute is far below the smallest backstop bound a configuration can hold. Every one of them
+// takes the one list sweepClaims reads. A worker's silence is no part of it: each claim between
+// turns holds a deadline the daemon wakes at (runSilenceDeadlines).
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -4081,7 +4095,6 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		s.refreshStalePlugins(ctx, claims, "sweep")
 		s.reconcilePodUpdates(ctx, claims)
 		s.backstopStalledTurns(ctx, claims)
-		s.tellSilentPhaseWorkers(ctx, claims)
 	}
 }
 

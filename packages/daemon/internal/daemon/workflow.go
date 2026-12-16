@@ -2939,7 +2939,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	supervision.supervisor.OnDurableState(w.claimDurableState)
 	supervision.applySweepFacts = w.applySweepFacts
 	supervision.openRuns = w.openRuns
-	supervision.deleteSavedRefs = w.deleteSavedRefs
 	if w.pauses != nil {
 		// The flag is read again at each sweep, so a pause made or ended through a
 		// daemon of an earlier release during an upgrade, which takes no project hold, reaches this
@@ -2966,54 +2965,6 @@ func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[st
 		return nil
 	})
 	return open, err
-}
-
-// deleteSavedRefs deletes each of refs, a saved branch of issue (workspace.SavedRef), from the
-// repository the issue's record holds, through the implement App (servedClient, deleteSavedBranches):
-// supervision.deleteSavedRefs.
-func (w *workflowRuntime) deleteSavedRefs(ctx context.Context, key string, refs []string) error {
-	issue, err := w.recordedIssue(ctx, key)
-	if err != nil {
-		return err
-	}
-	if issue == nil {
-		return fmt.Errorf("delete the saved branches of %s: the record holds no such issue", key)
-	}
-	recorded, err := ghrepo.Parse("the repository of "+key, issue.Repo)
-	if err != nil {
-		return fmt.Errorf("delete the saved branches of %s: %w", key, err)
-	}
-	github, _, err := w.servedClient(ctx, recorded)
-	if err != nil {
-		return err
-	}
-	return deleteSavedBranches(ctx, github, refs)
-}
-
-// deleteSavedBranches deletes each of refs from the repository github is scoped to. A ref GitHub
-// answers it does not hold (422 "Reference does not exist", refAbsent) is deleted already; every
-// other refusal, a 404 or another 422 among them, is an error that names the ref.
-func deleteSavedBranches(ctx context.Context, github githubrest.Client, refs []string) error {
-	var failed []error
-	for _, ref := range refs {
-		if err := github.Delete(ctx, "/git/refs/"+githubrest.RefPath(strings.TrimPrefix(ref, "refs/"))); err != nil && !refAbsent(err) {
-			failed = append(failed, fmt.Errorf("delete %s: %w", ref, err))
-		}
-	}
-	return errors.Join(failed...)
-}
-
-// refAbsent says whether err is GitHub's 422 for a ref it does not hold. GitHub answers other
-// refusals of a ref's delete with 422 too, such as one a repository rule refuses.
-func refAbsent(err error) bool {
-	var answer *githubrest.Answer
-	if !errors.As(err, &answer) || answer.Status != http.StatusUnprocessableEntity {
-		return false
-	}
-	var refusal struct {
-		Message string `json:"message"`
-	}
-	return json.Unmarshal([]byte(answer.Body), &refusal) == nil && refusal.Message == "Reference does not exist"
 }
 
 // messageMarked is workflow.Config.MessageMarked: the claim token's machine is told the mark a

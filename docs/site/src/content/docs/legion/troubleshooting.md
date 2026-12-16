@@ -1505,6 +1505,9 @@ The rule is this: the claim is the worker of an open step of the issue, a step o
 That bound is 30 minutes by default, and the configuration refuses a value under 16 minutes when it loads.
 So in a plan of several tasks, a worker of one task's retro or merge is found silent while another task stands at its owner's acceptance.
 
+The daemon judges it at one deadline for each claim between turns, and reads no list of every claim: a write of the claim, or a report of its session, sets that claim's deadline due at once, and one timer wakes at the earliest deadline of the project.
+A claim whose next turn starts holds no deadline at all.
+
 An issue the daemon records as waiting on another issue — one that gave its admission slot back for a Dispatch blocker that is not `done`, or for an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`.
 While that record stands, the daemon writes no start row for its worker, since the start would wait for the slot and hold the pod meanwhile.
 Past the 24 hours it writes one `worker-silent` notice that names that bound and says it sent nothing, and the controller's tick names the worker silent from then on.
