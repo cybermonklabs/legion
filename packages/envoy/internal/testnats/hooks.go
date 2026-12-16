@@ -115,13 +115,11 @@ var missing = map[string]map[Point]string{
 		DedupeReset:                  "its purge of remembered ids takes the stream's own lock, which its update holds across the re-arm and the store of the new window, so no purge runs between the two and the point is not hooked",
 		DedupePurged:                 "its purge of remembered ids is not hooked: the order dedupe.reset forces is impossible on this version",
 	},
-	"2.15.1": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
-	"2.15.3": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
+	"2.15.4": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
 }
 
-// sendQMadeWithAccount is why nats-server v2.15.1 and v2.15.3 have neither send queue point: each
-// makes its Raft send queue with the system account (newSendQ(acc)) and registers the queue's
-// client with that.
+// sendQMadeWithAccount is why nats-server v2.15.4 has neither send queue point: it makes its Raft
+// send queue with the system account (newSendQ(acc)) and registers the queue's client with that.
 const sendQMadeWithAccount = "its Raft send queue is made with the system account, so no start leaves the queue's client without one and the point is not hooked"
 
 // Exists reports whether the linked nats-server has the point, and why not when it has not.
