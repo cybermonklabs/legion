@@ -120,7 +120,12 @@ def _row_sides(row, name, registry):
     if primary:
         if row.get("primary_source") not in _URL_SOURCES:
             fail("ci_tools_archive: the row %s of .github/ci-tools.yaml reads its primary with %r, and this rule reads %s" % (name, row.get("primary_source"), ", ".join(_URL_SOURCES)))
-        sides.append(struct(word = row["primary_source"], url = primary, member = row.get("primary_member", ""), served_digest = row.get("primary_digest", ""), file = _base_name(primary), token = ""))
+        member = row.get("primary_member", "")
+        if member and not row.get("primary_digest"):
+            # The archive is extracted before the member is held to the row's digest, so the
+            # archive itself must be held to a digest first.
+            fail("ci_tools_archive: the row %s of .github/ci-tools.yaml takes %s out of %s and pins no primary_digest for that archive, which would be extracted unverified" % (name, member, primary))
+        sides.append(struct(word = row["primary_source"], url = primary, member = member, served_digest = row.get("primary_digest", ""), file = _base_name(primary), token = ""))
     if second == "ghcr-mirror":
         if not registry or "/" not in registry:
             fail("ci_tools_archive: .github/ci-tools.yaml names no registry: package <host>/<path>, where the ghcr-mirror copy of the row %s lives" % name)
