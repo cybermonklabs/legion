@@ -18,46 +18,40 @@ open Workflow Workflow.Rows Workflow.Rows.HeadFailed Workflow.Rows.ChangeGuard W
 theorem implementing_contract : PlanContract implementing := by
   unfold PlanContract Contract ImplementsAtSteps ImplFirst; decide
 
-theorem integration_contract (a : Task) (h : PlanContract (integration a)) : PlanContract (integration a) := h
-
 theorem on_main_contract : PlanContract (integration aOnMain) := by
   unfold PlanContract Contract ImplementsAtSteps ImplFirst; decide
 
 /-- H1: a start with the wrong place, role, claim and entry. -/
 theorem wrong_starts_refused : ¬ HeadFailedWhole ReviewHeadFailedSol.wrongStarts := by
   intro h
-  have := (((h implementing 200 (ciAt "a" "a1") implementing_contract).2 (by decide)).2.1 (by decide)).2.2.2.2.2.2.2.2.1
-  exact absurd this (by decide)
+  obtain ⟨-, -, -, -, -, himpl, -, -⟩ := (h implementing 200 (ciAt "a" "a1") implementing_contract).2.1 (by decide) (by decide)
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hw, -⟩ := himpl (by decide)
+  exact absurd hw (by decide)
 
 /-- H1: every start owed twice. -/
 theorem extra_starts_refused : ¬ HeadFailedWhole ReviewHeadFailedSol.extraStarts := by
   intro h
-  have := (((h implementing 200 (ciAt "a" "a1") implementing_contract).2 (by decide)).2.1 (by decide)).2.2.2.2.2.2.2.1 "a"
-  exact absurd this (by decide)
+  obtain ⟨-, -, -, -, -, himpl, -, -⟩ := (h implementing 200 (ciAt "a" "a1") implementing_contract).2.1 (by decide) (by decide)
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, hs, -⟩ := himpl (by decide)
+  exact absurd (hs "a") (by decide)
 
 /-- H1: the defect and the cancel name another place and reason. -/
 theorem wrong_defect_refused : ¬ HeadFailedWhole ReviewHeadFailedSol.wrongStarts := by
   intro h
-  have := (((h (integration aOnMain) 200 (ciAt "f" "f1") on_main_contract).2 (by decide)).2.2.1 (by decide)
-    (by decide)).2.2.1
-  exact absurd this (by decide)
+  obtain ⟨-, -, -, -, -, -, hcancel, -⟩ := (h (integration aOnMain) 200 (ciAt "f" "f1") on_main_contract).2.1 (by decide) (by decide)
+  exact absurd (hcancel (by decide) (by decide)).1 (by decide)
 
 /-- H2: the implementing task left passed, waiting, with its old head. -/
 theorem stuck_implementer_refused : ¬ HeadFailedWhole ReviewHeadFailedSol.stuckImplementer := by
   intro h
-  have := (((h implementing 200 (ciAt "a" "a1") implementing_contract).2 (by decide)).2.1 (by decide)).2.2.2.2.1
-  exact absurd this (by decide)
+  obtain ⟨-, -, -, -, -, himpl, -, -⟩ := (h implementing 200 (ciAt "a" "a1") implementing_contract).2.1 (by decide) (by decide)
+  exact absurd (himpl (by decide)).2.2.1 (by decide)
 
 /-- H3: the cancel ends no run. -/
 theorem no_run_ends_refused : ¬ HeadFailedWhole ReviewHeadFailedSol.noRunEnds := by
   intro h
-  have hrun : HasOpenRun (integration aOnMain) (named (integration aOnMain) (ciAt "f" "f1")) := by
-    unfold HasOpenRun; decide
-  obtain ⟨i, hi⟩ := ((h (integration aOnMain) 200 (ciAt "f" "f1") on_main_contract).2 (by decide)).1 hrun
-  have hk : ((ReviewHeadFailedSol.noRunEnds (integration aOnMain) (NewHeadFailed 200 (ciAt "f" "f1"))).2.getLast?.map
-      (·.kind)) = some EffectCancelTask := by decide
-  rw [hi] at hk
-  simp [endEffect, EffectEndStep, EffectCancelTask] at hk
+  obtain ⟨hends, -⟩ := (h (integration aOnMain) 200 (ciAt "f" "f1") on_main_contract).2.1 (by decide) (by decide)
+  exact absurd hends (by decide)
 
 /-- H4: the guard that never holds starts the change over an open run. -/
 theorem never_holds_refused : ¬ GuardRule (mayStart ReviewHeadFailedSol.neverHolds) := by

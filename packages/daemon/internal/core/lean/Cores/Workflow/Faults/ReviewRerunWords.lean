@@ -3,10 +3,14 @@ import Cores.Workflow.Rows.Rerun
 /-!
 # Review of rule 4: a rerun notice may carry no role, no count and no words
 
-`RerunRule` reads a rerun notice's kind, `to`, task and place, and nothing else: not its role, nor the count and
-words of `rerunFreshWords` / `rerunControllerWords` (`rule-4-for-go.md`: "Still being pinned"). `garbled` is the
-copy's `returnWork` with each rerun notice it adds stripped of its role and its words. It meets `RerunRule`
-(`garbled_rerun`); `control` shows the copy's notice carries the role and words and `garbled`'s carries neither.
+At 8dde7084 `RerunRule` read a rerun notice's kind, `to`, task and place, and nothing else: not its role, nor the count
+and words of `rerunFreshWords` / `rerunControllerWords` (`rule-4-for-go.md`: "Still being pinned"). `garbled` is the
+copy's `returnWork` with each rerun notice it adds stripped of its role and its words. The review at 9be6a081 proved
+it met that statement (`garbled_rerun`): garbling keeps every count that reads neither the role nor the words
+(`countP_garble`), and each effect's kind, recipient, task and place (`garble_cases`). `control` shows the copy's
+notice carries the role and words and `garbled`'s carries neither.
+
+Since 80fd9bee `RerunRule` states each notice whole and refuses `garbled` (`refutes`).
 -/
 
 namespace Workflow.Faults.ReviewRerunWords
@@ -45,48 +49,6 @@ theorem garble_cases (e : Effect) : garble e = { e with notice.role := "", notic
   · exact Or.inl rfl
   · exact Or.inr rfl
 
-theorem garbled_rerun : RerunRule garbled := by
-  intro st ti rt c reason round ended worked h1 h2 h3 h4 h5 h6 h7 h8 h9 h10
-  have h := rerun_rule st ti rt c reason round ended worked h1 h2 h3 h4 h5 h6 h7 h8 h9 h10
-  simp only [] at h ⊢
-  obtain ⟨hA, hB, hC, m, hm, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10⟩ := h
-  have hdrop : (returnWork st ti rt c reason round ended worked).effects.drop st.effects.length = m := by
-    rw [hm]; simp
-  refine ⟨hA, hB, hC, m.map garble, by show st.effects ++ _ = _; rw [hdrop],
-    by rw [countP_garble _ (fun _ => rfl)]; exact c1,
-    by rw [countP_garble _ (fun _ => rfl)]; exact c2, ?_, ?_, ?_,
-    by rw [countP_garble _ (fun _ => rfl)]; exact c6, ?_,
-    by rw [countP_garble _ (fun _ => rfl)]; exact c8, ?_, ?_⟩
-  · intro e he
-    obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp he
-    have := c3 e0 he0
-    rcases garble_cases e0 with hg | hg <;> rw [hg] <;> exact this
-  · intro e he
-    obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp he
-    have := c4 e0 he0
-    rcases garble_cases e0 with hg | hg <;> rw [hg] <;> exact this
-  · intro e he
-    obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp he
-    have := c5 e0 he0
-    rcases garble_cases e0 with hg | hg <;> rw [hg] <;> exact this
-  · intro e he
-    obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp he
-    have := c7 e0 he0
-    rcases garble_cases e0 with hg | hg <;> rw [hg] <;> exact this
-  · intro e he
-    obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp he
-    have := c9 e0 he0
-    rcases garble_cases e0 with hg | hg <;> rw [hg] <;> exact this
-  · intro e he hr
-    obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp he
-    rw [garble_same isRerunNotice (fun _ => rfl)] at hr
-    obtain ⟨pre, x, hpre, hx⟩ := c10 e0 he0 hr
-    refine ⟨pre.map garble, garble x, by rw [hpre]; simp, ?_⟩
-    rcases garble_cases x with hg | hg <;> rw [hg] <;> exact hx
-
-/-- info: 'Workflow.Faults.ReviewRerunWords.garbled_rerun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms garbled_rerun
-
 /-- The outliner of task `a` fails with the limit 2 and one run again counted. -/
 def failing : Stepping := { s := planState [outliner, implementer] 1 2, effects := [], «at» := 200 }
 
@@ -101,5 +63,18 @@ theorem control :
     ((garbled failing 0 0 default "" false default default).effects.filter (isNoticeOf NoticeRerunFresh)).map
       (fun e => (e.notice.role, e.notice.why)) = [("", "")] := by
   decide
+
+/-- The statement refuses `garbled`: the owner's notice carries neither the step's role nor `rerunFreshWords`. -/
+theorem refutes : ¬ RerunRule garbled := by
+  intro h
+  obtain ⟨m, hm, -, -, -, -, -, -, hfn, -⟩ := (h failing 0 0 default "" false default default (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
+    (fun h => absurd h (by decide)) (by decide) (by decide) (by decide) (by decide)).2.2.2.2.2
+  have hm' : m = (garbled failing 0 0 default "" false default default).effects := by rw [hm]; rfl
+  rw [hm'] at hfn
+  exact absurd hfn (by decide)
+
+/-- info: 'Workflow.Faults.ReviewRerunWords.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes
 
 end Workflow.Faults.ReviewRerunWords

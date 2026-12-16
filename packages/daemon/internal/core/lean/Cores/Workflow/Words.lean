@@ -125,6 +125,11 @@ def headFailedDefectWords (issue task : String) (hf : HeadFailed) : String :=
   headFailedWords issue task hf ++
     ", and the work of each task it reads is on main, so no return takes it back."
 
+/-- Go's `headFailedMoreWords` (LEGION, 00:01Z): what the worker of a fix already under way is told where
+a later settlement of the same head names checks that newly fail. -/
+def headFailedMoreWords (issue task head : String) (newly : List String) : String :=
+  s!"more checks fail at head {head} of task {task} of {issue}: {", ".intercalate newly}"
+
 /-- Go's `rerunFreshWords`: why a step that ran again `count` times in a row starts a fresh agent. -/
 def rerunFreshWords (issue task : String) (place : Int64) (role : String) (count : Int64) : String :=
   s!"step {place} ({role}) of task {task} of {issue} ran again {count} times in a row, so it starts a fresh agent."

@@ -85,7 +85,7 @@ theorem refutes : ¬ RerunRule everyMultiple := by
   intro h
   obtain ⟨m, hm, hfr, -⟩ := (h failing 0 0 default "" false default default (by decide) (by decide) (by decide)
     (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide)) (by decide) (by decide)).2.2.2
+    (fun h => absurd h (by decide)) (by decide) (by decide) (by decide) (by decide)).2.2.2.2.2
   have hm' : m = (everyMultiple failing 0 0 default "" false default default).effects := by rw [hm]; rfl
   rw [hm'] at hfr
   exact absurd hfr (by decide)

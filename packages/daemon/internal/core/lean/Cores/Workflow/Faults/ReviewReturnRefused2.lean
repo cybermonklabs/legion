@@ -41,10 +41,12 @@ theorem reordered_refused : ¬ ReturnWhole ReviewReturnOrderSol.reordered := by
   intro h
   have hdue : CapDue ReviewReturnOrderSol.fixture (ReviewReturnOrderSol.fixture.s.tasks.getD 0 default) 0 false :=
     ⟨Or.inr ⟨by decide, Or.inl (by decide)⟩, by decide, by decide⟩
-  have hbad := ((h.2 ReviewReturnOrderSol.fixture 0 0 default "" false ReviewReturnOrderSol.ended default
+  have hbad := ((returnExact_r3 h.2 ReviewReturnOrderSol.fixture 0 0 default "" false
+    ReviewReturnOrderSol.ended default
     (by decide) (by decide) (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide)
     (by unfold Working; decide) (fun h => absurd h (by decide))).2.2.2.2 (by decide)).1 hdue
-  have hgood := ((return_exact ReviewReturnOrderSol.fixture 0 0 default "" false ReviewReturnOrderSol.ended default
+  have hgood := ((returnExact_r3 return_exact ReviewReturnOrderSol.fixture 0 0 default "" false
+    ReviewReturnOrderSol.ended default
     (by decide) (by decide) (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide)
     (by unfold Working; decide) (fun h => absurd h (by decide))).2.2.2.2 (by decide)).1 hdue
   rw [ReviewReturnOrderSol.reordered_fixture] at hbad

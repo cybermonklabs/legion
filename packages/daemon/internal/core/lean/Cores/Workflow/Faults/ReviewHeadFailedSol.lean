@@ -106,9 +106,9 @@ def extraStarts : StepFn := fun s ev =>
 theorem extraStarts_satisfies_rule : HeadFailedRule extraStarts := by
   intro s at_ hf hc
   obtain ⟨hStale, hCurrent⟩ := head_failed_rule s at_ hf hc
-  refine ⟨fun h => ?_, fun h => ?_⟩
+  refine ⟨fun h => ?_, fun h hr => ?_⟩
   · simp only [extraStarts, hStale h, duplicateStarts]
-  · obtain ⟨hi, hc, hw⟩ := hCurrent h
+  · obtain ⟨hi, hc, hw⟩ := hCurrent h hr
     refine ⟨fun himp hret => ?_, fun himp hall => ?_, fun himp hall => ?_⟩
     · obtain ⟨hlen, hat, hp, hr, hs, hd, hframe⟩ := hi himp hret
       exact ⟨hlen, hat, hp, hr, by simpa only [extraStarts, (duplicate_counts _).2] using Nat.mul_pos (by decide : 0 < 2) hs,
@@ -188,7 +188,7 @@ theorem ignoreGap_satisfies_rule : HeadFailedRule ignoreGap := by
   by_cases hs : s = gapState
   · subst s
     simp only [ignoreGap, ↓reduceIte]
-    refine ⟨fun _ => by trivial, fun _ => ⟨?_, ?_, ?_⟩⟩
+    refine ⟨fun _ => by trivial, fun _ _ => ⟨?_, ?_, ?_⟩⟩
     · intro hi hr
       exact False.elim (gap_not_return_step ((gap_named hf) ▸ hr))
     · intro hi
@@ -254,7 +254,7 @@ theorem cancel_without_ending_run :
     let out := noRunEnds (integration aOnMain) (NewHeadFailed 200 (ciAt "f" "f1"))
     (out.1.tasks.getD 1 default).state = TaskCancelled ∧
     out.2.any (fun e => e.kind == EffectEndStep) = false ∧
-    out.1.openRuns = [fRun] ∧ mayStart holdsChange out.1 = false := by
+    out.1.openRuns = [] ∧ mayStart holdsChange out.1 = true := by
   decide
 
 theorem orphan_run_does_not_hold_guard :
@@ -278,7 +278,7 @@ def leaveIntegrationRunning : StepFn := fun s ev =>
 theorem leaving_integration_running_is_rejected : ¬ HeadFailedRule leaveIntegrationRunning := by
   intro h
   have hwait := ((h (integration aThroughF) 200 (ciAt "f" "f1")
-    (by unfold Contract ImplementsAtSteps; decide)).2 (by decide)).2.2 (by decide) (by decide)
+    (by unfold Contract ImplementsAtSteps; decide)).2 (by decide) (by decide)).2.2 (by decide) (by decide)
   exact absurd hwait.2.2.1 (by decide)
 
 def returnMainInput : StepFn := fun s ev =>
@@ -289,7 +289,7 @@ def returnMainInput : StepFn := fun s ev =>
 theorem returning_on_main_input_is_rejected : ¬ HeadFailedRule returnMainInput := by
   intro h
   have hcancel := ((h (integration aOnMain) 200 (ciAt "f" "f1")
-    (by unfold Contract ImplementsAtSteps; decide)).2 (by decide)).2.1 (by decide) (by decide)
+    (by unfold Contract ImplementsAtSteps; decide)).2 (by decide) (by decide)).2.1 (by decide) (by decide)
   have hframe := hcancel.2.2.2.2.2.2 0 (by decide)
   exact absurd hframe (by decide)
 
@@ -315,9 +315,9 @@ theorem stuckImplementer_satisfies_rule : HeadFailedRule stuckImplementer := by
         rw [ite_eq_left ⟨hcur, hi⟩]
         rfl
       rw [heq]
-      refine ⟨fun hn => False.elim (hn hcur), fun _ => ⟨?_, ?_, ?_⟩⟩
+      refine ⟨fun hn => False.elim (hn hcur), fun _ hlr => ⟨?_, ?_, ?_⟩⟩
       · intro _ hret
-        obtain ⟨hlen, hat, hp, hr, hs, hd, hframe⟩ := (hrule.2 hcur).1 hi hret
+        obtain ⟨hlen, hat, hp, hr, hs, hd, hframe⟩ := (hrule.2 hcur hlr).1 hi hret
         have hk : ti < out.1.tasks.length := by
           rw [hlen]
           exact (taskIndex_mem hcur.1).1

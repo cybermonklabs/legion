@@ -3,15 +3,18 @@ import Cores.Workflow.Rows.StartsExact
 import Cores.Workflow.Rows.CapTells
 import Cores.Workflow.Rows.OpenSpec
 import Cores.Workflow.Rows.CapDoc
+import Cores.Workflow.Rows.EnterExact
 
 /-!
-# Row 5, whole: the return's start exactly, the open of its obligation, and the cap's effects in order
+# Row 5, whole: what the return adds, exactly and in order
 
 The re-checks of `ReturnRule` (`Faults/ReviewReturnSol.lean`, `Faults/ReviewReturnRecipientsSol.lean`) and of the
-first `ReturnWhole` (`Faults/ReviewReturnWholeSol.lean`, `Faults/ReviewReturnOrderSol.lean`) built step functions
-that meet them while owing a start at the wrong place, role, claim or entry, owing it twice, changing the cap's roles
-or text, telling one more agent, opening the start's obligation with the wrong kind, subject, owner, bound or
-deadline, or putting the cap's effects in another order. `ReturnWhole` adds to `ReturnRule`:
+earlier `ReturnWhole`s (`Faults/ReviewReturnWholeSol.lean`, `Faults/ReviewReturnOrderSol.lean`,
+`Faults/ReviewReturnExactRefused.lean`) built step functions that meet them while owing a start at the wrong place,
+role, claim or entry, owing it twice, changing the cap's roles or text, telling one more agent, opening the start's
+obligation with the wrong payload, putting the cap's effects in another order, withdrawing another task's
+obligation, holding the start on children where none hold it, or posting the cap's message before the start.
+`ReturnWhole` adds to `ReturnRule`:
 
 - the return owes exactly one start of the task and none of any other task;
 - that start carries every field the rule names (`specOf`: place, role, claim and phase of the destination's
@@ -20,10 +23,16 @@ deadline, or putting the cap's effects in another order. `ReturnWhole` adds to `
   the open doc.go words for it (`OpensRight`, `Rows/OpenSpec.lean`): kind, subject, episode, owner, bound, until;
 - the effects of the cap's kinds it adds are, in order and up to their ids, the ones doc.go names
   (`capTellsDoc`): where the round is counted at the cap, the post of the cap's message where the cap is first
-  told, the owner's notice, then a tell to each agent the cap prompts; otherwise none.
+  told, the owner's notice, then a tell to each agent the cap prompts; otherwise none;
+- the effects it adds are exactly, in doc.go's order (lines 349-356): the entry of the task at its destination by
+  the cause that answers first (`EnteredAs`, as `enter_exact` states it: the withdrawals the entry may emit, the
+  start with its open or the wait on open children, the phase-finished notice), the start beginning a new session
+  exactly where design row 4 says (`FreshAt`); then the cap's effects; then row 4's tells; then one `end_step`
+  of the failed run, naming the destination.
 
-`return_whole` proves it of the copy's `returnWork`. `ReturnExactR2` is the statement the second re-check read;
-`returnExact_r2` proves `ReturnExact` implies it, so every step function that statement refused stays refused.
+`return_whole` proves it of the copy's `returnWork`. `ReturnExactR3` and `ReturnExactR2` are the statements the
+earlier re-checks read; `returnExact_r3` and `returnExact_r2` prove `ReturnExact` implies them, so every step
+function they refused stays refused.
 -/
 
 namespace Workflow.Rows.ReturnRule
@@ -68,11 +77,86 @@ def capTellsDoc (s : State) (T : Task) (p : Int64) : List Effect :=
   agents.map fun a => { (default : Effect) with
     kind := EffectTell, tell := { claim := a.claim, role := a.role, task := T.id, why := words.2.2 } }
 
+/-! ## Row 4's count, and the entry by its cause -/
+
+/-- Design row 4: the count of runs again in a row after a return of `T` to `d`: one more where `d` is `T`'s own
+place, else 0. -/
+def rerunsAfter (T : Task) (d : Int64) : Int64 := if d = T.«at» then T.reruns + 1 else 0
+
+/-- Design row 4 (LEGION, 18:24Z and 21:28Z): the run again of `T` at `d` that brings its count of runs again to
+`s`'s limit H, a positive rerunFreshAfter (0 never), begins a new session. -/
+def FreshAt (s : State) (T : Task) (d : Int64) : Prop :=
+  0 < s.rerunFreshAfter ∧ d = T.«at» ∧ T.reruns + 1 = s.rerunFreshAfter
+
+instance (s : State) (T : Task) (d : Int64) : Decidable (FreshAt s T d) := by unfold FreshAt; infer_instance
+
+/-- doc.go 349-352 and 602-654: what entering `t` moved back adds to the effects of `st`, by the cause that answers
+first, as `enter_exact` (`Rows/EnterExact.lean`) states it; its start begins a new session exactly where `fresh`
+(design row 4), and otherwise is the start the entry writes. The causes are read on `st` before the return writes
+`t` back at its own index, which changes none of them (`enteredAs_put`). -/
+def EnteredAs (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice) (fresh : Bool)
+    (A : List Effect) : Prop :=
+  let step := (stepAt t t.«at»).1
+  (ChildrenHold st.s t ended.phase →
+    ∃ aw n, A = [aw, n] ∧ aw.kind = EffectAwaitChildren ∧
+      aw.owe = { (default : Owe) with
+        claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+        movedBack := true, report := c, fresh } ∧
+      n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner) ∧
+  (¬ ChildrenHold st.s t ended.phase → Busy st.s t →
+    ∃ ms aa op tail, A = ms ++ [aa, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧ aa.kind = EffectAwaitAgent ∧
+      aa.owe = { (default : Owe) with
+        claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+        movedBack := true, report := c, reason, fresh } ∧
+      OpenRight st.s.issue st.s.owner aa op ∧ EndedTail ended tail) ∧
+  (¬ ChildrenHold st.s t ended.phase → ¬ Busy st.s t →
+    ∃ ms ot op tail, A = ms ++ [ot, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧ ot.kind = EffectOweTask ∧
+      ot.owe = { (default : Owe) with
+        claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+        entry := nextEntry st.s step.role, movedBack := true, report := c, reason, fresh } ∧
+      OpenRight st.s.issue st.s.owner ot op ∧ EndedTail ended tail)
+
 /-! ## The statement -/
 
-/-- What `ReturnRule` leaves free of the start, of its open and of the cap's effects. `added` is what the return
-adds to the effects. -/
+/-- What `ReturnRule` leaves free of the start, of its open, of the cap's effects and of their order. `added` is
+what the return adds to the effects. The last clause is the exact list: the entry (`EnteredAs`), the cap's effects,
+row 4's tells, the `end_step`, the last three up to their ids. Row 4's tells are the copy's `rerunTells`, which
+`RerunRule` (`Rows/Rerun.lean`) pins to row 4's words; the two statements compose. -/
 def ReturnExact (rw : ReturnFn) : Prop :=
+  ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (round : Bool) (ended : Notice)
+    (worked : StepRecord),
+    ti < st.s.tasks.length → (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti →
+    implements (st.s.tasks.getD ti default) = true →
+    (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+    (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
+    Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
+    (0 < rt → Working (st.s.tasks.getD ti default) rt) →
+    let T := st.s.tasks.getD ti default
+    let out := rw st ti rt c reason round ended worked
+    let d := (out.s.tasks.getD ti default).«at»
+    let added := out.effects.drop st.effects.length
+    (∀ i, starts i out = starts i st + one T.id i) ∧
+    count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
+      count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
+    st.effects <+: out.effects ∧
+    OpensRight st.s.issue st.s.owner added ∧
+    ((ended.kind == NoticePullRequestBlocked) = false →
+      (CapDue st T rt round →
+        (added.filter isCap).map (fun e => { e with id := 0 }) = capTellsDoc st.s T T.«at») ∧
+      (¬ CapDue st T rt round → added.filter isCap = [])) ∧
+    ∃ E rest, added = E ++ rest ∧ EnteredAs st { T with «at» := d } c reason ended (decide (FreshAt st.s T d)) E ∧
+      ∃ caps, (CapDue st T rt round → caps = capTellsDoc st.s T T.«at») ∧ (¬ CapDue st T rt round → caps = []) ∧
+        rest.map (fun e => { e with id := 0 }) =
+          (caps ++ (rerunTells st.s { T with «at» := d, reruns := rerunsAfter T d } (d == T.«at»)).2 ++
+            [{ (default : Effect) with
+                kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := d } }]).map
+            (fun e : Effect => { e with id := 0 })
+
+/-- Row 5 and R7, whole. -/
+def ReturnWhole (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExact rw
+
+/-- The statement before the exact list (commit d638ec77): `ReturnExact` without its last clause. -/
+def ReturnExactR3 (rw : ReturnFn) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (round : Bool) (ended : Notice)
     (worked : StepRecord),
     ti < st.s.tasks.length → (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti →
@@ -95,8 +179,8 @@ def ReturnExact (rw : ReturnFn) : Prop :=
         (added.filter isCap).map (fun e => { e with id := 0 }) = capTellsDoc st.s T T.«at») ∧
       (¬ CapDue st T rt round → added.filter isCap = []))
 
-/-- Row 5 and R7, whole. -/
-def ReturnWhole (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExact rw
+/-- Row 5 and R7 as the third re-check read them. -/
+def ReturnWholeR3 (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExactR3 rw
 
 /-- The statement the second re-check read (`review-model-sol.md`, "Rule 1 re-check 2"): each owed start followed
 by an open of its episode, and the cap's effects by their count and the copy's `capTells` each somewhere. -/
@@ -481,6 +565,367 @@ theorem opensAfter_rerunTail (E : Stepping) (owed : Nat) (id : String) (t : Task
   · exact opensAfter_markFresh E owed id h
   · exact h
 
+/-! ## Entering a task keeps the limit of runs again -/
+
+/-- `st`'s limit of runs again (design row 4's H, the deployment's rerunFreshAfter) is `r`. -/
+abbrev LimitIs (r : Int64) (st : Stepping) : Prop := st.s.rerunFreshAfter = r
+
+theorem limitIs_emit {r : Int64} (st : Stepping) (e : Effect) (h : LimitIs r st) : LimitIs r (emit st e).2 := h
+
+theorem limitIs_owe {r : Int64} (st : Stepping) (kind : EffectKind) (o : Owe) (h : LimitIs r st) :
+    LimitIs r (owe st kind o) := h
+
+theorem limitIs_tellEnded {r : Int64} (st : Stepping) (n : Notice) (h : LimitIs r st) : LimitIs r (tellEnded st n) := by
+  unfold tellEnded
+  split <;> exact h
+
+theorem limitIs_mootOwed {r : Int64} (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) (h : LimitIs r st) :
+    LimitIs r (mootOwed st m by_) := by
+  unfold mootOwed
+  simp only [Id.run_bind]
+  split
+  all_goals
+    exact forIn_inv (β := Stepping × List Owed) _ _ _ (fun q => LimitIs r q.1) h (fun o q hq => by split <;> exact hq)
+
+theorem limitIs_mootAgentTask {r : Int64} (st : Stepping) (task : String) (by_ : Core.Withdrawal) (h : LimitIs r st) :
+    LimitIs r (mootAgentTask st task by_) := by
+  unfold mootAgentTask
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_inv (β := Stepping × Nat) _ _ _ (fun q => LimitIs r q.1) h ?_
+  intro _ q hq
+  split
+  · exact hq
+  · split <;> exact hq
+
+theorem limitIs_waitAgent {r : Int64} (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time)
+    (h : LimitIs r st) : LimitIs r (waitAgent st t step start since) := by
+  have h1 := limitIs_mootAgentTask st t.id Core.EntrySuperseded h
+  unfold waitAgent
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  generalize mootAgentTask st t.id Core.EntrySuperseded = q at h1 ⊢
+  exact h1
+
+theorem limitIs_forget {r : Int64} (st : Stepping) (task : String) (h : LimitIs r st) :
+    LimitIs r (forgetRunningAgent st task) := by
+  unfold forgetRunningAgent
+  split
+  · exact h
+  · dsimp only
+    split <;> exact h
+
+theorem limitIs_remember {r : Int64} (st : Stepping) (t : Task) (step : LineStep) (claim : String) (h : LimitIs r st) :
+    LimitIs r (rememberRunningAgent st t step claim) := by
+  unfold rememberRunningAgent
+  split <;> exact h
+
+theorem limitIs_rememberHeld {r : Int64} (st : Stepping) (task : String) (h : LimitIs r st) :
+    LimitIs r (rememberHeldRetroAgent st task) := by
+  unfold rememberHeldRetroAgent
+  simp only [Id.run_bind, Id.run_pure]
+  repeat' split
+  all_goals first | exact h | exact limitIs_remember _ _ _ _ h
+
+theorem limitIs_ite {r : Int64} {c : Prop} [Decidable c] {a b : Stepping} (ha : LimitIs r a) (hb : LimitIs r b) :
+    LimitIs r (if c then a else b) := by
+  split
+  · exact ha
+  · exact hb
+
+/-- `opens_since` for `LimitIs`. -/
+macro "limit_kept" : tactic =>
+  `(tactic| repeat' (first
+    | with_reducible assumption
+    | with_reducible refine limitIs_ite ?_ ?_
+    | with_reducible refine limitIs_emit _ _ ?_
+    | with_reducible refine limitIs_owe _ _ _ ?_
+    | with_reducible refine limitIs_tellEnded _ _ ?_
+    | with_reducible refine limitIs_mootOwed _ _ _ ?_
+    | with_reducible refine limitIs_mootAgentTask _ _ _ ?_
+    | with_reducible refine limitIs_waitAgent _ _ _ _ _ ?_
+    | with_reducible refine limitIs_remember _ _ _ _ ?_
+    | with_reducible refine limitIs_rememberHeld _ _ ?_
+    | dsimp only))
+
+theorem limitIs_takeMerge {r : Int64} (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice)
+    (h : LimitIs r st) : LimitIs r (takeMerge st t step claim ended) := by
+  unfold takeMerge
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  limit_kept
+
+theorem limitIs_holdsStart {r : Int64} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
+    (h : LimitIs r st) : LimitIs r (holdsStart st t mb c ended).2 := by
+  unfold holdsStart holdRetro awaitChildren
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  repeat' split
+  all_goals limit_kept
+
+theorem limitIs_enterReady {r : Int64} (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
+    (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (h : LimitIs r st) :
+    LimitIs r (enterReady st t step claim mb c reason ended fromAgent failed) := by
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  limit_kept
+  all_goals
+    refine limitIs_takeMerge _ _ _ _ _ ?_
+    limit_kept
+
+/-- Entering a task keeps the limit of runs again. -/
+theorem limitIs_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
+    (enter st t mb c reason ended).s.rerunFreshAfter = st.s.rerunFreshAfter := by
+  have h1 := limitIs_holdsStart (forgetRunningAgent st t.id) t mb c ended
+    (limitIs_forget st t.id (r := st.s.rerunFreshAfter) rfl)
+  show LimitIs st.s.rerunFreshAfter (enter st t mb c reason ended)
+  unfold enter
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
+  obtain ⟨holds, st2⟩ := p
+  dsimp only at h1 ⊢
+  limit_kept
+  refine limitIs_enterReady _ _ _ _ _ _ _ _ _ _ ?_
+  limit_kept
+
+/-! ## Row 4's tells and the fresh mark -/
+
+theorem rerunTells_fresh (s : State) (t : Task) (again : Bool) :
+    (rerunTells s t again).1 = true ↔ 0 < s.rerunFreshAfter ∧ again = true ∧ t.reruns = s.rerunFreshAfter := by
+  unfold rerunTells
+  dsimp only
+  cases again
+  · simp
+  · by_cases hp : s.rerunFreshAfter ≤ 0
+    · have hn : ¬ 0 < s.rerunFreshAfter := fun h => absurd hp (Int64.not_le.mpr h)
+      simp [hp, hn]
+    · have hp' : 0 < s.rerunFreshAfter := Int64.not_le.mp hp
+      by_cases h1 : t.reruns = s.rerunFreshAfter
+      · cases (stepAt t t.«at»).1.owner <;> simp [hp, hp', h1]
+      · by_cases h2 : t.reruns = 2 * s.rerunFreshAfter
+        · have h3 : ¬ 2 * s.rerunFreshAfter = s.rerunFreshAfter := fun h => h1 (h2.trans h)
+          cases (stepAt t t.«at»).1.owner <;> simp [hp, hp', h1, h2, h3]
+        · simp [hp, hp', h1, h2]
+
+theorem rerunTells_congr {s s' : State} {t u : Task} (again : Bool) (h1 : s.rerunFreshAfter = s'.rerunFreshAfter)
+    (h2 : s.issue = s'.issue) (h3 : s.owner = s'.owner) (h4 : t.id = u.id) (h5 : t.line = u.line)
+    (h6 : t.«at» = u.«at») (h7 : t.reruns = u.reruns) : rerunTells s t again = rerunTells s' u again := by
+  unfold rerunTells
+  simp only [stepAt_congr h5, h1, h2, h3, h4, h6, h7]
+
+/-- From `fr` on, where the only start of `id` stands at `j`, `oweFreshFrom` marks that one. -/
+theorem oweFreshFrom_one (l : List Effect) (fr j : Nat) (id : String) (hj : fr ≤ j) (hl : j < l.length)
+    (hc : isStart id (l.getD j default) = true)
+    (hu : ∀ i, fr ≤ i → i < l.length → isStart id (l.getD i default) = true → i = j) :
+    (oweFreshFrom l fr id).1 = l.set j { l.getD j default with owe.fresh := true } := by
+  have key : (forIn (m := Id) l ((none : Option Nat), 0) fun e (q : Option Nat × Nat) =>
+      if (decide (q.2 ≥ fr) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent || e.kind == EffectAwaitChildren) &&
+          e.owe.task == id) = true then pure (ForInStep.yield (some q.2, q.2 + 1))
+      else pure (ForInStep.yield (q.1, q.2 + 1))).1 = some j := by
+    have h := forIn_prefix l ((none : Option Nat), 0) (fun e (q : Option Nat × Nat) =>
+      if (decide (q.2 ≥ fr) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent || e.kind == EffectAwaitChildren) &&
+          e.owe.task == id) = true then pure (ForInStep.yield (some q.2, q.2 + 1))
+      else pure (ForInStep.yield (q.1, q.2 + 1)))
+      (fun done (q : Option Nat × Nat) => q.2 = done.length ∧ q.1 = if j < done.length then some j else none)
+      ⟨rfl, by simp⟩ ?_
+    · rw [h.2, ite_eq_left hl]
+    · intro done a rest b hl' hb
+      obtain ⟨h1, h2⟩ := hb
+      have ha : l.getD done.length default = a := by
+        rw [hl', List.getD_eq_getElem?_getD, List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]
+        rfl
+      have hlt : done.length < l.length := by rw [hl']; simp
+      by_cases hcond : (decide (b.2 ≥ fr) && (a.kind == EffectOweTask || a.kind == EffectAwaitAgent ||
+          a.kind == EffectAwaitChildren) && a.owe.task == id) = true
+      · refine ⟨(some b.2, b.2 + 1), by simp only [hcond, ↓reduceIte]; rfl, by simp [h1], ?_⟩
+        have hge : fr ≤ done.length := by
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+          omega
+        have hs : isStart id (l.getD done.length default) = true := by
+          rw [ha]
+          simp only [isStart]
+          simp only [Bool.and_eq_true] at hcond ⊢
+          exact ⟨hcond.1.2, hcond.2⟩
+        have := hu done.length hge hlt hs
+        simp [h1, this]
+      · refine ⟨(b.1, b.2 + 1), by simp only [hcond, Bool.false_eq_true, ↓reduceIte]; rfl, by simp [h1], ?_⟩
+        rw [h2]
+        simp only [List.length_append, List.length_singleton]
+        by_cases hjd : j < done.length
+        · simp [hjd, show j < done.length + 1 by omega]
+        · by_cases hje : j = done.length
+          · subst hje
+            exfalso
+            apply hcond
+            rw [← ha] at *
+            simp only [isStart, Bool.and_eq_true] at hc
+            simp only [Bool.and_eq_true, decide_eq_true_eq, h1]
+            exact ⟨⟨hj, hc.1⟩, hc.2⟩
+          · simp [hjd, show ¬ j < done.length + 1 by omega]
+  unfold oweFreshFrom
+  simp only [Id.run_bind]
+  split
+  · rename_i heq
+    exact absurd (heq.symm.trans key) (by simp)
+  · rename_i at_ heq
+    obtain rfl : at_ = j := Option.some.inj (heq.symm.trans key)
+    rfl
+
+theorem getD_mem_of_lt {l : List Effect} {i : Nat} (h : i < l.length) : l.getD i default ∈ l := by
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h]
+  exact List.getElem_mem h
+
+/-- From `pre.length` on, `oweFreshFrom` marks the one start of `id` that follows `ms`. -/
+theorem oweFreshFrom_mid (pre ms post : List Effect) (s0 : Effect) (id : String) (hs0 : isStart id s0 = true)
+    (hms : ∀ x ∈ ms, isStart id x = false) (hpost : ∀ x ∈ post, isStart id x = false) :
+    (oweFreshFrom (pre ++ ms ++ s0 :: post) pre.length id).1 = pre ++ ms ++ { s0 with owe.fresh := true } :: post := by
+  have hR : ∀ i, pre.length ≤ i →
+      (pre ++ ms ++ s0 :: post).getD i default = (ms ++ s0 :: post).getD (i - pre.length) default := by
+    intro i hi
+    rw [List.append_assoc, List.getD_eq_getElem?_getD, List.getElem?_append_right hi, ← List.getD_eq_getElem?_getD]
+  have hj : (pre ++ ms ++ s0 :: post).getD (pre.length + ms.length) default = s0 := by
+    rw [hR _ (by omega), show pre.length + ms.length - pre.length = ms.length by omega, List.getD_eq_getElem?_getD,
+      List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]
+    rfl
+  rw [oweFreshFrom_one _ pre.length (pre.length + ms.length) id (by omega) (by simp) (by rw [hj]; exact hs0) ?_, hj]
+  · rw [List.append_assoc, List.set_append, ite_eq_right (by omega),
+      show pre.length + ms.length - pre.length = ms.length by omega, List.set_append, ite_eq_right (by omega),
+      Nat.sub_self, List.set_cons_zero, ← List.append_assoc]
+  · intro i hi hil hsi
+    rw [hR i hi] at hsi
+    by_cases h1 : i - pre.length < ms.length
+    · have hm : (ms ++ s0 :: post).getD (i - pre.length) default ∈ ms := by
+        rw [List.getD_eq_getElem?_getD, List.getElem?_append_left h1, ← List.getD_eq_getElem?_getD]
+        exact getD_mem_of_lt h1
+      rw [hms _ hm] at hsi
+      cases hsi
+    · by_cases h2 : i = pre.length + ms.length
+      · exact h2
+      · have h3 : i - pre.length - ms.length - 1 < post.length := by simp at hil; omega
+        have hp : (ms ++ s0 :: post).getD (i - pre.length) default ∈ post := by
+          rw [List.getD_eq_getElem?_getD, List.getElem?_append_right (by omega),
+            show i - pre.length - ms.length = (i - pre.length - ms.length - 1) + 1 by omega, List.getElem?_cons_succ,
+            ← List.getD_eq_getElem?_getD]
+          exact getD_mem_of_lt h3
+        rw [hpost _ hp] at hsi
+        cases hsi
+
+/-- The rerun's fresh mark, where `F`, on the effects of an entry. -/
+theorem marked_effects (X : Stepping) (pre ms post : List Effect) (s0 : Effect) (id : String) (F : Bool)
+    (hX : X.effects = pre ++ ms ++ s0 :: post) (hs0 : isStart id s0 = true) (hms : ∀ x ∈ ms, isStart id x = false)
+    (hpost : ∀ x ∈ post, isStart id x = false) :
+    (if F = true then markFresh X pre.length id else X).effects =
+      pre ++ ms ++ (if F = true then { s0 with owe.fresh := true } else s0) :: post := by
+  cases F
+  · simpa using hX
+  · obtain ⟨ws, cw, hm⟩ := markFresh_eq X pre.length id
+    simp only [↓reduceIte]
+    rw [hm]
+    show (oweFreshFrom X.effects pre.length id).1 = _
+    rw [hX, oweFreshFrom_mid pre ms post s0 id hs0 hms hpost]
+
+theorem mark_owe (F : Bool) (s0 : Effect) (o : Owe) (h : s0.owe = o) (hf : o.fresh = false) :
+    (if F = true then { s0 with owe.fresh := true } else s0).owe = { o with fresh := F } := by
+  cases F
+  · simp only [Bool.false_eq_true, ↓reduceIte, h]
+    cases o
+    simp_all
+  · simp only [↓reduceIte]
+    show { s0.owe with fresh := true } = _
+    rw [h]
+
+theorem mark_kind (F : Bool) (s0 : Effect) : (if F = true then { s0 with owe.fresh := true } else s0).kind = s0.kind := by
+  cases F <;> rfl
+
+theorem mark_open {issue owner : String} (F : Bool) {s0 o : Effect} (h : OpenRight issue owner s0 o) :
+    OpenRight issue owner (if F = true then { s0 with owe.fresh := true } else s0) o := by
+  cases F
+  · exact h
+  · exact openRight_congr h ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ ⟨rfl, rfl⟩
+
+theorem isStart_quiet {id : String} {e : Effect}
+    (h : e.kind = EffectMoot ∨ e.kind = EffectOpen ∨ e.kind = EffectNotice) : isStart id e = false := by
+  rcases h with h | h | h <;>
+    simp [isStart, h, EffectMoot, EffectOpen, EffectNotice, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
+
+theorem tail_quiet {ended : Notice} {tail : List Effect} (h : EndedTail ended tail) :
+    ∀ x ∈ tail, x.kind = EffectNotice := by
+  rcases h with ⟨-, rfl⟩ | ⟨-, n, rfl, hn, -⟩
+  · intro x hx; cases hx
+  · intro x hx
+    rw [List.mem_singleton.mp hx]
+    exact hn
+
+theorem mootOf_kind {st : Stepping} {t : Task} {step : LineStep} {x : Effect} (h : MootOf st t step x) :
+    x.kind = EffectMoot := by
+  rcases h with ⟨o, -, -, -, -, hx⟩ | ⟨w, -, -, -, hx⟩ <;> rw [hx]
+
+/-- Entering `u`, written at its index, then marking its start fresh where `F`, adds what `EnteredAs` says. -/
+theorem marked_exact (st : Stepping) (u : Task) (c : Handoff) (reason : String) (ended : Notice) (k : Nat)
+    (hkk : (taskIndex st.s.tasks u.id).1 = k) (hkl : k < st.s.tasks.length) (hget : st.s.tasks.getD k default = u)
+    (ha : (stepAt u u.«at»).1.phase ≠ Accepting) (hr : (stepAt u u.«at»).1.phase ≠ Retro)
+    (hm : (stepAt u u.«at»).1.phase ≠ Merging) (F : Bool) :
+    ∃ A, (if F = true then markFresh (enter st u true c reason ended) st.effects.length u.id
+          else enter st u true c reason ended).effects = st.effects ++ A ∧ EnteredAs st u c reason ended F A := by
+  obtain ⟨-, -, -, -, hC, hB, hR⟩ := enter_exact st u c reason ended k hkk hkl hget ha hr hm
+  by_cases hc : ChildrenHold st.s u ended.phase
+  · obtain ⟨-, -, -, -, -, -, aw, n, he, h1, h2, h3, h4, h5⟩ := hC hc
+    have hst : isStart u.id aw = true := by simp [isStart, h1, h2, EffectAwaitChildren]
+    refine ⟨[(if F = true then { aw with owe.fresh := true } else aw), n], ?_, fun _ => ?_,
+      fun hn => absurd hc hn, fun hn => absurd hc hn⟩
+    · rw [marked_effects _ st.effects [] [n] aw u.id F (by rw [he]; simp) hst (fun x hx => by cases hx)
+        (fun x hx => by rw [List.mem_singleton.mp hx]; exact isStart_quiet (Or.inr (Or.inr h3)))]
+      simp
+    · exact ⟨_, n, rfl, by rw [mark_kind]; exact h1, mark_owe F aw _ h2 rfl, h3, h4, h5⟩
+  · by_cases hb : Busy st.s u
+    · obtain ⟨-, ms, aa, op, tail, -, he, hms, h1, h2, h3, h4, -⟩ := hB hc hb
+      have hst : isStart u.id aa = true := by simp [isStart, h1, h2, EffectAwaitAgent]
+      refine ⟨ms ++ [(if F = true then { aa with owe.fresh := true } else aa), op] ++ tail, ?_,
+        fun hn => absurd hn hc, fun _ _ => ?_, fun _ hn => absurd hb hn⟩
+      · rw [marked_effects _ st.effects ms (op :: tail) aa u.id F (by rw [he]; simp) hst
+          (fun x hx => isStart_quiet (Or.inl (mootOf_kind (hms x hx))))
+          (fun x hx => by
+            rcases List.mem_cons.mp hx with rfl | hx
+            · exact isStart_quiet (Or.inr (Or.inl h3.1))
+            · exact isStart_quiet (Or.inr (Or.inr (tail_quiet h4 x hx))))]
+        simp
+      · exact ⟨ms, _, op, tail, rfl, hms, by rw [mark_kind]; exact h1, mark_owe F aa _ h2 rfl, mark_open F h3, h4⟩
+    · obtain ⟨-, ms, ot, op, tail, he, hms, h1, h2, h3, h4, -⟩ := hR hc hb
+      have hst : isStart u.id ot = true := by simp [isStart, h1, h2, EffectOweTask]
+      refine ⟨ms ++ [(if F = true then { ot with owe.fresh := true } else ot), op] ++ tail, ?_,
+        fun hn => absurd hn hc, fun _ hn => absurd hn hb, fun _ _ => ?_⟩
+      · rw [marked_effects _ st.effects ms (op :: tail) ot u.id F (by rw [he]; simp) hst
+          (fun x hx => isStart_quiet (Or.inl (mootOf_kind (hms x hx))))
+          (fun x hx => by
+            rcases List.mem_cons.mp hx with rfl | hx
+            · exact isStart_quiet (Or.inr (Or.inl h3.1))
+            · exact isStart_quiet (Or.inr (Or.inr (tail_quiet h4 x hx))))]
+        simp
+      · exact ⟨ms, _, op, tail, rfl, hms, by rw [mark_kind]; exact h1, mark_owe F ot _ h2 rfl, mark_open F h3, h4⟩
+
+theorem mootOf_put (st : Stepping) (k : Nat) (u t : Task) (step : LineStep) (x : Effect) (hid : u.id = t.id)
+    (hat : u.«at» = t.«at») : MootOf { st with s.tasks := putTask st.s.tasks k u } u step x ↔ MootOf st t step x := by
+  unfold MootOf
+  rw [hid, hat]
+
+/-- Writing `u` back at its own index, with `t`'s id, line and place, changes no cause of the entry. -/
+theorem enteredAs_put (st : Stepping) (k : Nat) (u t : Task) (c : Handoff) (reason : String) (ended : Notice)
+    (F : Bool) (A : List Effect) (hX : (st.s.tasks.getD k default).id = u.id) (hid : u.id = t.id)
+    (hl : u.line = t.line) (hat : u.«at» = t.«at»)
+    (h : EnteredAs { st with s.tasks := putTask st.s.tasks k u } u c reason ended F A) :
+    EnteredAs st t c reason ended F A := by
+  have hs : stepAt u u.«at» = stepAt t t.«at» := by rw [hat, stepAt_congr hl]
+  have hCH : ChildrenHold { st.s with tasks := putTask st.s.tasks k u } u ended.phase ↔
+      ChildrenHold st.s t ended.phase := by
+    unfold ChildrenHold
+    rw [hs]
+    simp [putTask]
+  have hB : Busy { st.s with tasks := putTask st.s.tasks k u } u ↔ Busy st.s t := by
+    rw [EnterExact.busy_put st.s k u hX]
+    unfold Busy
+    rw [hid, hs]
+  unfold EnteredAs at h ⊢
+  simp only [mootOf_put st k u t _ _ hid hat] at h
+  dsimp only at h ⊢
+  rw [hCH, hB, hs, hid, hat] at h
+  exact h
+
 /-! ## The theorem -/
 
 theorem filter_cap_map (l : List Effect) :
@@ -578,7 +1023,26 @@ theorem return_exact : ReturnExact returnWork := by
     opensSince_emit L endE (by simp [endE, EffectEndStep, EffectOweTask, EffectAwaitAgent]) hSL
   obtain ⟨-, -, mO, hmO, hrO⟩ := hSO
   obtain ⟨TT, hTT, hTTm⟩ := tellsLoop_added (ct.2 ++ R.2) M
-  refine ⟨fun i => ?_, ?_, ⟨mO, hmO.symm⟩, by rw [hmO, List.drop_left]; exact hrO, fun hn => ?_⟩
+  have hcap2 : (CapDue st T rt round → ct.2 = capTellsDoc st.s T T.«at») ∧ (¬ CapDue st T rt round → ct.2 = []) := by
+    have hcounts := counts_iff T rt round hok hN
+    refine ⟨fun ⟨hC, hmg, hcap⟩ => ?_, fun hnd => ?_⟩
+    · have hc : (round || P.2) = true := hcounts.mp hC
+      have hct' : ct = countRound st.s T2 st.s.pullRequest T.«at» := by simp only [ct, hc, ↓reduceIte]
+      rw [hct', countRound_tells_exact st.s T2 st.s.pullRequest T.«at» hmg hcap]
+      exact capTells_doc st.s T T2 T.«at» hN rfl rfl rfl rfl rfl
+    · by_cases hc : (round || P.2) = true
+      · have hct' : ct = countRound st.s T2 st.s.pullRequest T.«at» := by simp only [ct, hc, ↓reduceIte]
+        rw [hct']
+        apply countRound_tells_none
+        by_cases hmg : openMergeForHead st.s.pullRequest = true
+        · exact Or.inl hmg
+        · right
+          cases hcap : (st.s.roundCap > 0 && T2.rounds + 1 - T2.conflictRounds >= st.s.roundCap)
+          · rfl
+          · exact absurd ⟨hcounts.mpr hc, by simpa using hmg, hcap⟩ hnd
+      · have hct' : ct = (T2, []) := by simp only [ct, hc, Bool.false_eq_true, ↓reduceIte]
+        rw [hct']
+  refine ⟨fun i => ?_, ?_, ⟨mO, hmO.symm⟩, by rw [hmO, List.drop_left]; exact hrO, fun hn => ?_, ?_⟩
   · -- exactly one start of the task, none of another
     have h1 := starts_enter_exact i st1 ct.1 true c reason ended hk ha hr hm
     have h2 := (rerunTail_spec (isStart i) (fun e h => quiet_start i h) (isStart_fresh i) E st.effects.length ct.1.id
@@ -616,38 +1080,63 @@ theorem return_exact : ReturnExact returnWork := by
         (ct.2.filter isCap).map (fun e => { e with id := 0 }) := by
       rw [hadded, List.filter_append, List.filter_append, hM0, hend0, List.nil_append, List.append_nil,
         filter_cap_map, hTTm, ← filter_cap_map, List.filter_append, hRc, List.append_nil]
-    have hcounts := counts_iff T rt round hok hN
-    refine ⟨fun ⟨hC, hmg, hcap⟩ => ?_, fun hnd => ?_⟩
-    · have hc : (round || P.2) = true := hcounts.mp hC
-      have hct' : ct = countRound st.s T2 st.s.pullRequest T.«at» := by simp only [ct, hc, ↓reduceIte]
-      have htells : ct.2 = capTellsDoc st.s T T.«at» := by
-        rw [hct', countRound_tells_exact st.s T2 st.s.pullRequest T.«at» hmg hcap]
-        exact capTells_doc st.s T T2 T.«at» hN rfl rfl rfl rfl rfl
-      rw [hcaps, List.filter_eq_self.mpr (fun e he => capTells_cap st.s T2 T.«at» e (by
-        rw [← countRound_tells_exact st.s T2 st.s.pullRequest T.«at» hmg hcap, ← hct']; exact he)), htells,
-        capTellsDoc_ids]
-    · have hnil : ct.2 = [] := by
-        by_cases hc : (round || P.2) = true
-        · have hct' : ct = countRound st.s T2 st.s.pullRequest T.«at» := by simp only [ct, hc, ↓reduceIte]
-          rw [hct']
-          apply countRound_tells_none
-          by_cases hmg : openMergeForHead st.s.pullRequest = true
-          · exact Or.inl hmg
-          · right
-            cases hcap : (st.s.roundCap > 0 && T2.rounds + 1 - T2.conflictRounds >= st.s.roundCap)
-            · rfl
-            · exact absurd ⟨hcounts.mpr hc, by simpa using hmg, hcap⟩ hnd
-        · have hct' : ct = (T2, []) := by simp only [ct, hc, Bool.false_eq_true, ↓reduceIte]
-          rw [hct']
-      rw [hnil] at hcaps
+    refine ⟨fun hdue => ?_, fun hnd => ?_⟩
+    · rw [hcaps, hcap2.1 hdue, List.filter_eq_self.mpr (fun e he => capTells_cap st.s T2 T.«at» e (by
+        rw [capTells_doc st.s T T2 T.«at» hN rfl rfl rfl rfl rfl]; exact he)), capTellsDoc_ids]
+    · rw [hcap2.2 hnd] at hcaps
       exact List.map_eq_nil_iff.mp hcaps
+  · -- the exact list, in doc.go's order
+    have hkl : ti < st1.s.tasks.length := by simp [st1, putTask, hti]
+    obtain ⟨A, hA, hEA⟩ := marked_exact st1 ct.1 c reason ended ti hidx hkl hget ha hr hm R.1
+    have hMA : M.effects = st.effects ++ A := hA
+    have hEA' := enteredAs_put st ti ct.1 { T with «at» := P.1 } c reason ended R.1 A (by rw [hTdef, hcid]) hcid hcline
+      hcat hEA
+    have hER : E.s.rerunFreshAfter = st.s.rerunFreshAfter := limitIs_enter st1 ct.1 true c reason ended
+    have hcr : ct.1.reruns = rerunsAfter T P.1 := by
+      have h2 : T2.reruns = rerunsAfter T P.1 := by
+        show (if (P.1 == T.«at») = true then T.reruns + 1 else 0) = (if P.1 = T.«at» then T.reruns + 1 else 0)
+        by_cases hP : P.1 = T.«at» <;> simp [hP]
+      by_cases hc : (round || P.2) = true
+      · have hct' : ct = countRound st.s T2 st.s.pullRequest T.«at» := by simp only [ct, hc, ↓reduceIte]
+        rw [hct', EnterExact.countRound_frame]
+        exact h2
+      · have hct' : ct = (T2, []) := by simp only [ct, hc, Bool.false_eq_true, ↓reduceIte]
+        rw [hct']
+        exact h2
+    have hRdoc : R = rerunTells st.s { T with «at» := P.1, reruns := rerunsAfter T P.1 } (P.1 == T.«at») :=
+      rerunTells_congr _ hER hEi hEo hcid hcline hcat hcr
+    have hF : R.1 = decide (FreshAt st.s T P.1) := by
+      have hiff : R.1 = true ↔ FreshAt st.s T P.1 := by
+        rw [hRdoc, rerunTells_fresh]
+        unfold FreshAt rerunsAfter
+        by_cases hP : P.1 = T.«at» <;> simp [hP]
+      exact Bool.eq_iff_iff.mpr (hiff.trans decide_eq_true_iff.symm)
+    rw [hF] at hEA'
+    have hadded2 : (emit L endE).2.effects.drop st.effects.length =
+        A ++ (TT ++ [{ endE with id := L.s.lastEffect + 1 }]) := by
+      show (L.effects ++ [{ endE with id := L.s.lastEffect + 1 }]).drop st.effects.length = _
+      rw [hL, hTT, hMA]
+      simp
+    refine ⟨A, TT ++ [{ endE with id := L.s.lastEffect + 1 }], hadded2, hEA', ct.2, hcap2.1, hcap2.2, ?_⟩
+    rw [List.map_append, hTTm, ← hRdoc]
+    simp only [List.map_append, List.map_cons, List.map_nil, List.append_assoc]
+    rfl
 
 theorem return_whole : ReturnWhole returnWork := ⟨return_rule, return_exact⟩
 
 /-- info: 'Workflow.Rows.ReturnRule.return_whole' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms return_whole
 
-/-! ## The statement the second re-check read follows -/
+/-! ## The earlier statements follow -/
+
+/-- `ReturnExact` implies the statement before its exact list. -/
+theorem returnExact_r3 {rw : ReturnFn} (h : ReturnExact rw) : ReturnExactR3 rw := by
+  intro st ti rt c reason round ended worked hti hfirst himp hok hN hsteps hw hwrt
+  have h' := h st ti rt c reason round ended worked hti hfirst himp hok hN hsteps hw hwrt
+  exact ⟨h'.1, h'.2.1, h'.2.2.1, h'.2.2.2.1, h'.2.2.2.2.1⟩
+
+/-- info: 'Workflow.Rows.ReturnRule.returnExact_r3' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnExact_r3
 
 /-- Every start of `l` opened by an open of its episode, and each one `m` adds opened as doc.go words it: every start
 of `l ++ m` is opened by an open of its episode. -/
@@ -667,8 +1156,8 @@ theorem opensAfter_append_right {issue owner : String} {l m : List Effect} (hl :
       Nat.add_sub_cancel_left]
     exact ho
 
-/-- `ReturnExact` implies the statement the second re-check read. -/
-theorem returnExact_r2 {rw : ReturnFn} (h : ReturnExact rw) : ReturnExactR2 rw := by
+/-- The statement before the exact list implies the statement the second re-check read. -/
+theorem returnExactR3_r2 {rw : ReturnFn} (h : ReturnExactR3 rw) : ReturnExactR2 rw := by
   intro st ti rt c reason round ended worked hti hfirst himp hok hN hsteps hw hwrt
   have h' := h st ti rt c reason round ended worked hti hfirst himp hok hN hsteps hw hwrt
   simp only [] at h' ⊢
@@ -691,6 +1180,12 @@ theorem returnExact_r2 {rw : ReturnFn} (h : ReturnExact rw) : ReturnExactR2 rw :
     exact ⟨f.id, by rw [← hm]; exact List.mem_append_right _ (List.mem_filter.mp hf).1⟩
   · rw [hcount, hno hdc]
     rfl
+
+/-- info: 'Workflow.Rows.ReturnRule.returnExactR3_r2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnExactR3_r2
+
+/-- `ReturnExact` implies the statement the second re-check read. -/
+theorem returnExact_r2 {rw : ReturnFn} (h : ReturnExact rw) : ReturnExactR2 rw := returnExactR3_r2 (returnExact_r3 h)
 
 /-- info: 'Workflow.Rows.ReturnRule.returnExact_r2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnExact_r2

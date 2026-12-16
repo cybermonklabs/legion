@@ -4,14 +4,19 @@ import Cores.Workflow.Rows.Rerun
 # Review of rule 4: the controller is told again at 2H for a step the owner works
 
 Row 4's design (`report-model-rows.md`, "Row 4"): "for a step the owner works, the controller is told at H
-instead, and nothing more at 2H". `RerunRule` counts a `rerun-controller` notice wherever the count reaches `2H`,
-owner or not, which is the copy's `rerunTells` (its `2 * h` arm reads no `owner`).
+instead, and nothing more at 2H". At 8dde7084 `RerunRule` counted a `rerun-controller` notice wherever the count
+reached `2H`, owner or not, which was the copy's `rerunTells` (its `2 * h` arm read no `owner`). The review at
+9be6a081 showed that copy met the statement (`copy_satisfies := rerun_rule`) and that the statement refused the design
+(`refutes_rule : ¬ RerunRule ownerOnce`). eb47b5dc gave the copy the design's `2H` arm, so `ownerOnce` is now the
+copy, and `RerunRule`'s controller clause reads the owner at `2H`.
 
-- `copy_tells_again`: the copy's `step` tells the controller at `2H` for a step the owner works; with
-  `Rerun.owner_worked` (told at `H`), the controller hears twice in one stay.
-- `copy_satisfies`: `RerunRule` holds of that copy (it is `rerun_rule`).
-- `refutes_rule`: `RerunRule` refuses `ownerOnce`, the copy with the design's words (nothing at `2H` where the owner
-  works the step).
+- `tellsTwice`: the witness, the copy's `returnWork` with its `rerunTells` before eb47b5dc (`twiceTells`), the copy
+  that met the statement at 8dde7084.
+- `copy_tells_once`: the copy's `step` now tells no one at `2H` for a step the owner works; with
+  `Rerun.owner_worked` (told at `H`), the controller hears once in one stay.
+- `control`: at the count 4, `tellsTwice` tells the controller and the copy tells no one; both write the same count.
+- `copy_meets`: `RerunRule` holds of the copy, which follows the design.
+- `refutes`: `RerunRule` refuses `tellsTwice`.
 -/
 
 namespace Workflow.Faults.ReviewRerunOwner2H
@@ -22,18 +27,19 @@ open Workflow Workflow.Rows Workflow.Rows.ReturnRule Workflow.Rows.Rerun Workflo
 def ownerLine : List LineStep := [{ outliner with owner := true }, implementer]
 
 /-- The copy's `step`: the owner's step fails with three runs again counted and the limit 2; the count reaches
-4, twice the limit, and the controller is told. -/
-theorem copy_tells_again :
+4, twice the limit, and no one is told. -/
+theorem copy_tells_once :
     let r := step (planState ownerLine 3 2) fails
-    (r.1.tasks.getD 0 default).reruns = 4 ∧ toldOf NoticeRerunController "" r.2 = 1 := by
+    (r.1.tasks.getD 0 default).reruns = 4 ∧ toldOf NoticeRerunController "" r.2 = 0 ∧
+      r.2.countP isRerunNotice = 0 := by
   decide
 
-/-- The copy meets the statement. -/
-theorem copy_satisfies : RerunRule returnWork := rerun_rule
+/-- The statement holds of the copy, which follows the design. -/
+theorem copy_meets : RerunRule returnWork := rerun_rule
 
-/-- The design's rerun tells: as the copy's, except that no notice is told at `2H` where the owner works the
-step. -/
-def ownerOnceTells (s : State) (t : Task) (again : Bool) : Bool × List Effect :=
+/-- The rerun tells before eb47b5dc: as the copy's, except that at `2H` the controller is told whether the owner
+works the step or not. -/
+def twiceTells (s : State) (t : Task) (again : Bool) : Bool × List Effect :=
   let h := s.rerunFreshAfter
   let step := (stepAt t t.«at»).1
   let notice (to kind why : String) : Effect := { (default : Effect) with
@@ -45,11 +51,11 @@ def ownerOnceTells (s : State) (t : Task) (again : Bool) : Bool × List Effect :
   else if t.reruns == h then
     if step.owner then (true, [notice "" NoticeRerunController fresh])
     else (true, [notice s.owner NoticeRerunFresh fresh])
-  else if t.reruns == 2 * h && !step.owner then (false, [notice "" NoticeRerunController still])
+  else if t.reruns == 2 * h then (false, [notice "" NoticeRerunController still])
   else (false, [])
 
-/-- The copy's `returnWork` with `ownerOnceTells` for `rerunTells`. -/
-def ownerOnce (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String) (round : Bool)
+/-- The copy's `returnWork` with `twiceTells` for `rerunTells`: the copy before eb47b5dc. -/
+def tellsTwice (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String) (round : Bool)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let (why, isDefect) := defectOf st.s (st.s.tasks.getD ti default) returnTo
   if isDefect then
@@ -80,7 +86,7 @@ def ownerOnce (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) 
   st := { st with s.tasks := putTask st.s.tasks ti t }
   let owed := st.effects.length
   st := enter st t true carried reason ended
-  let (fresh, rerunTold) := ownerOnceTells st.s t again
+  let (fresh, rerunTold) := twiceTells st.s t again
   if fresh then
     let (effects, waited, held) := oweFreshFrom st.effects owed t.id
     st := { st with effects }
@@ -94,26 +100,26 @@ def ownerOnce (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) 
 /-- The owner's step fails with three runs again counted and the limit 2. -/
 def failing : Stepping := { s := planState ownerLine 3 2, effects := [], «at» := 200 }
 
-/-- The control: at the count 4 the copy tells the controller and `ownerOnce` tells no one; both write the same
+/-- The control: at the count 4, `tellsTwice` tells the controller and the copy tells no one; both write the same
 count. -/
 theorem control :
     ((returnWork failing 0 0 default "" false default default).s.tasks.getD 0 default).reruns = 4 ∧
-    ((ownerOnce failing 0 0 default "" false default default).s.tasks.getD 0 default).reruns = 4 ∧
-    (returnWork failing 0 0 default "" false default default).effects.countP (isNoticeOf NoticeRerunController) = 1 ∧
-    (ownerOnce failing 0 0 default "" false default default).effects.countP isRerunNotice = 0 := by
+    ((tellsTwice failing 0 0 default "" false default default).s.tasks.getD 0 default).reruns = 4 ∧
+    (returnWork failing 0 0 default "" false default default).effects.countP isRerunNotice = 0 ∧
+    (tellsTwice failing 0 0 default "" false default default).effects.countP (isNoticeOf NoticeRerunController) = 1 := by
   decide
 
-/-- The statement refuses the design's words: it demands the controller's notice at `2H` of an owner's step. -/
-theorem refutes_rule : ¬ RerunRule ownerOnce := by
+/-- The statement refuses the copy before eb47b5dc: it tells the controller at `2H` of an owner's step. -/
+theorem refutes : ¬ RerunRule tellsTwice := by
   intro h
   obtain ⟨m, hm, -, -, -, -, -, -, -, hc, -, -⟩ := (h failing 0 0 default "" false default default (by decide)
     (by decide) (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide)) (by decide) (by decide)).2.2.2
-  have hm' : m = (ownerOnce failing 0 0 default "" false default default).effects := by rw [hm]; rfl
+    (fun h => absurd h (by decide)) (by decide) (by decide) (by decide) (by decide)).2.2.2.2.2
+  have hm' : m = (tellsTwice failing 0 0 default "" false default default).effects := by rw [hm]; rfl
   rw [hm'] at hc
   exact absurd hc (by decide)
 
-/-- info: 'Workflow.Faults.ReviewRerunOwner2H.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+/-- info: 'Workflow.Faults.ReviewRerunOwner2H.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes
 
 end Workflow.Faults.ReviewRerunOwner2H

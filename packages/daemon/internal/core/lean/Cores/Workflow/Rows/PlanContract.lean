@@ -3,10 +3,14 @@ import Cores.Workflow.Rows.HeadFailed
 /-!
 # The plan's contract on a task's line, and where a task that implements returns
 
-`plan/validate.go:930-940` refuses a step of a role that reads the pull request (tester, reviewer,
-acceptance) before the task's implementer step, and `plan.Line` puts the retro and the merge after the
-plan's steps (`plan/plan.go:590-593`). So in a task that implements, every acceptance, retro and merge step
-stands after a step of the type implementation (`ImplFirst`). `PlanContract` adds that to `Contract`.
+The plan validator's sources: `plan/validate.go:912-924` refuses a task with no step of the role implementer that
+needs no task, or that names a step of the type implementation; `plan/validate.go:930-940` refuses a step of a role
+that reads the pull request (`readsPullRequest`, `plan/validate.go:855-867`: tester, reviewer, acceptance) before the
+task's implementer step; and `plan.Line` (`plan/plan.go:537-545`) puts the retro and the merge after the plan's steps.
+So in a task that implements, every acceptance, retro and merge step stands after a step of the type implementation
+(`ImplFirst`). `ImplFirst` is a weaker consequence of those checks, not a restatement of them: it asks for some
+earlier step of the type implementation, where the validator asks for the builtin implementer before each step that
+reads the pull request. `PlanContract` adds it to `Contract`.
 
 `returnsToStep_of_contract` derives from it that a task that implements, standing at a step place, returns
 to a working step: an implementation step before it, or its own step where that is a working one.
