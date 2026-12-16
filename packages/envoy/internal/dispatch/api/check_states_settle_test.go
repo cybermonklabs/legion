@@ -384,8 +384,8 @@ func TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart(t *testing.
 // runs no pass. Once the hub listens on a new connection, the loop runs one pass and rests again;
 // that pass has published k1 at H1, no for fail, and left no mark, with no other write. It fails
 // at main, whose idle loop arms its timer a second on, a period. Without the hub's signal after a
-// LISTEN (pglisten.Hub's onConnected), and with no periodic pass, the loop runs no pass after the
-// reconnect and the mark stays owed.
+// LISTEN on a new connection (pglisten.Hub's onConnected), and with no periodic pass, the loop
+// runs no pass after the reconnect and the mark stays owed.
 func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLISTEN(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -417,24 +417,31 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 // reconcile pass, a write marks the issue once a webhook's success of k3's job is in the CI record
 // of H1: the loop's settle publishes k3 yes and leaves one mark due a second after the record
 // leaves the bucket, an hour on (recordCIExpiry), and the loop arms its timer for that mark's due
-// time, not a period on. (b) A mark due 30 s on is inserted as another process's settle leaves
-// one, the release before this one's included: its insert notifies
+// time, not a period on. (b) A mark due 5 minutes on is inserted as another process's settle
+// leaves one, the release before this one's included: its insert notifies
 // (check_states_owed_notify_later), so the resting loop wakes and arms its timer for that due time.
 // Each fails at main, whose idle loop arms its timer a second on, a period; without the
 // migration's trigger, and with no periodic pass, (b)'s loop never wakes.
 func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testing.T) {
 	t.Parallel()
-	// deadline waits for the loop's first armed report whose timer is more than two gaps ahead of
-	// the moment it was made, which no attempt a wake earns is, and fails the test unless its
-	// moment is the mark's due time, read on the database's clock, the database and the test
-	// sharing the machine's clock: not before it, and not later than the reads of one pass.
-	deadline := func(t *testing.T, loop *loopWaits, what string, due time.Time) {
+	// deadline waits for the loop's first armed report that waits longer than the least gap, which
+	// no attempt a wake earns does (its moment is the last pass's start and the gap), and fails the
+	// test unless that wait is the one the mark's due time makes. The pass that armed it read the
+	// next due time (nextDue) on the database's clock after processBefore and dbBefore, and the
+	// loop reported it after that read; its timer is the process's clock then and the due time
+	// less the database's clock then. So the wait it reported is at most due less dbBefore, and at
+	// least due less the database's clock after the report, less the process's time from
+	// processBefore to the report: bounds that compare each clock with itself, so no offset
+	// between the two decides them.
+	deadline := func(t *testing.T, rig *checkStatesRig, loop *loopWaits, what string, due, processBefore, dbBefore time.Time) {
 		t.Helper()
 		armed := testwait.Next(t, what, &loop.reports, func(report loopReport) bool {
-			return report.armed && report.at.Sub(report.made) > 2*checkStatesProduction.minGap
+			return report.armed && report.at.Sub(report.made) > checkStatesProduction.minGap
 		})
-		if armed.at.Before(due.Add(-time.Second)) || armed.at.After(due.Add(10*time.Second)) {
-			t.Fatalf("%s: the loop armed its timer for %s, want the mark's due time %s", what, armed.at, due)
+		dbAfter := databaseNow(t, rig.database.Pool)
+		wait, most, least := armed.at.Sub(armed.made), due.Sub(dbBefore), due.Sub(dbAfter)-armed.made.Sub(processBefore)
+		if wait > most+time.Millisecond || wait < least-time.Millisecond {
+			t.Fatalf("%s: the loop armed its timer %s on, want the wait to the mark's due time %s: between %s and %s", what, wait, due, least, most)
 		}
 	}
 	t.Run("a mark its own settle left", func(t *testing.T) {
@@ -449,6 +456,7 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 		_, loop := startIdleHubbedLoop(t, rig)
 		rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
 		after := lastEventID(t, rig.database)
+		processBefore, dbBefore := time.Now(), databaseNow(t, rig.database.Pool)
 		rig.owe(t, rig.issue)
 		testwait.Until(t, "the loop's settle to publish k3 at H1 yes", func() ([]string, bool) {
 			events := eventsOfCheck(checkStateEventsAfter(t, rig.database, after), "k3", eachHeadH1)
@@ -458,7 +466,7 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 		if len(marks) != 1 || marks[0].dueIn <= 2*checkStatesProduction.minGap {
 			t.Fatalf("the marks of %s after the settle are %+v, want one, due when H1's record leaves the bucket", rig.issue, marks)
 		}
-		deadline(t, loop, "the loop's timer after the settle that left the mark for the record's expiry", marks[0].dueAt)
+		deadline(t, rig, loop, "the loop's timer after the settle that left the mark for the record's expiry", marks[0].dueAt, processBefore, dbBefore)
 	})
 	t.Run("a mark another process left", func(t *testing.T) {
 		t.Parallel()
@@ -467,12 +475,13 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 		settleOwed(t, rig)
 		_, loop := startIdleHubbedLoop(t, rig)
 		var due time.Time
+		processBefore, dbBefore := time.Now(), databaseNow(t, rig.database.Pool)
 		if err := rig.database.Pool.QueryRow(testwait.Context(t), `
-			insert into check_states_owed (issue_key, due_at, failures) values ($1, now() + interval '30 seconds', 1)
+			insert into check_states_owed (issue_key, due_at, failures) values ($1, now() + interval '5 minutes', 1)
 			returning due_at`, rig.issue).Scan(&due); err != nil {
-			t.Fatalf("leave a mark of %s due 30 s on: %v", rig.issue, err)
+			t.Fatalf("leave a mark of %s due 5 minutes on: %v", rig.issue, err)
 		}
-		deadline(t, loop, "the loop's timer after another process left a mark for later", due)
+		deadline(t, rig, loop, "the loop's timer after another process left a mark for later", due, processBefore, dbBefore)
 	})
 }
 
