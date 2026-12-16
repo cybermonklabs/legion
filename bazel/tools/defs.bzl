@@ -57,6 +57,7 @@ TOOLS = {
     ),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
+    "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
     # The three nats-server releases a test starts by version, each in its own variable, since

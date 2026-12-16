@@ -167,9 +167,11 @@ go_test(
     # Its tests use a Postgres server of the target's own (services) and the nats-server processes
     # testnats starts from the declared releases, so it runs in the sandbox under block-network,
     # reaches no server a job runs, and its passes are cached. The consumer-lag judge's test runs
-    # the runner's jq and date, host tools LEGION_RUNNER_TOOLS keys.
+    # scripts/e2e/consumer-lag-judge.sh on the declared jq (tools), the pinned release first on PATH,
+    # and the runner's bash and date, host tools LEGION_RUNNER_TOOLS keys.
     services = ["postgres"],
     tags = ["x86_64"],  # keep
+    tools = ["jq"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
