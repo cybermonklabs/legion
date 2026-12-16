@@ -240,7 +240,8 @@ func heldAllowlistDigests(cfg config.Config) map[string]string {
 }
 
 // pinAllowlistDigests is an error naming every rule, and the global allowlists, whose allowlists
-// in cfg are not the ones releaseAllowlistDigests pins.
+// in cfg are not the ones releaseAllowlistDigests pins, with the digest each holds beside the one
+// pinned: after a gitleaks upgrade, the held digest is the new pin once what changed is read.
 func pinAllowlistDigests(cfg config.Config) error {
 	held := heldAllowlistDigests(cfg)
 	var changed []string
@@ -258,14 +259,18 @@ func pinAllowlistDigests(cfg config.Config) error {
 		return nil
 	}
 	slices.Sort(changed)
+	names := make([]string, len(changed))
+	digests := make([]string, len(changed))
 	for i, id := range changed {
+		names[i] = "rule " + id
 		if id == "" {
-			changed[i] = "the global allowlists"
-		} else {
-			changed[i] = "rule " + id
+			names[i] = "the global allowlists"
 		}
+		digests[i] = fmt.Sprintf("%s: held %s, pinned %s", names[i], cmp.Or(held[id], "none"), cmp.Or(releaseAllowlistDigests[id], "none"))
 	}
-	return fmt.Errorf("gitleaks' allowlists of %s are not the ones this package pins", strings.Join(changed, ", "))
+	return fmt.Errorf("gitleaks' allowlists of %s are not the ones this package pins (%s); after a gitleaks upgrade, "+
+		"read what it changed in those allowlists, then put each held digest, which heldAllowlistDigests computes "+
+		"for the linked release, in releaseAllowlistDigests", strings.Join(names, ", "), strings.Join(digests, "; "))
 }
 
 // pinRegexes is an error naming the regexes allowlists hold beside want, those of want they do not

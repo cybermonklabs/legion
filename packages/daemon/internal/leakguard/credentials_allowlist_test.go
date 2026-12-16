@@ -366,8 +366,9 @@ func TestTheCredentialRulesPinTheReleaseAllowlistRegexes(t *testing.T) {
 // Every allowlist of the release, the global ones and each rule's, is pinned by a digest per rule:
 // a release that adds a regex to generic-api-key's allowlists (`hunter`, which then passes
 // `API_KEY=hunter…`), adds a stopword, or gives an allowlist to a rule that has none is an error
-// naming the rule. Reordering a rule's allowlists or an allowlist's regexes is no change. The
-// control is the release this module links.
+// naming the rule, the digest of the allowlists the release holds for it and the digest this
+// package pins. Reordering a rule's allowlists or an allowlist's regexes is no change. The control
+// is the release this module links.
 func TestTheCredentialRulesPinEveryRulesAllowlists(t *testing.T) {
 	if err := pinReleaseAllowlists(defaultRulesAlone(t).detector.Config); err != nil {
 		t.Fatalf("pinning the linked release's allowlists = %v, want them as pinned", err)
@@ -396,8 +397,9 @@ func TestTheCredentialRulesPinEveryRulesAllowlists(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name, names string
-		change      func(cfg *config.Config)
+		// id is the rule changed, "" for the global allowlists.
+		name, id string
+		change   func(cfg *config.Config)
 	}{
 		{"a regex added to generic-api-key", "generic-api-key", func(cfg *config.Config) {
 			changeRule(cfg, "generic-api-key", func(allowlists []*config.Allowlist) []*config.Allowlist {
@@ -416,7 +418,7 @@ func TestTheCredentialRulesPinEveryRulesAllowlists(t *testing.T) {
 				return append(allowlists, &config.Allowlist{StopWords: []string{"hunter"}})
 			})
 		}},
-		{"a stopword added to the global allowlist", "the global allowlists", func(cfg *config.Config) {
+		{"a stopword added to the global allowlist", "", func(cfg *config.Config) {
 			cfg.Allowlists = slices.Clone(cfg.Allowlists)
 			cfg.Allowlists[0] = rebuilt(cfg.Allowlists[0], cfg.Allowlists[0].Regexes, append(slices.Clone(cfg.Allowlists[0].StopWords), "hunter"))
 		}},
@@ -428,8 +430,18 @@ func TestTheCredentialRulesPinEveryRulesAllowlists(t *testing.T) {
 			if err == nil {
 				t.Fatalf("pinning a release with %s answered no error", tc.name)
 			}
-			if !strings.Contains(err.Error(), tc.names) {
-				t.Errorf("pinning a release with %s = %v, want the error to name %s", tc.name, err, tc.names)
+			names, held := "rule "+tc.id, allowlistDigest(cfg.Rules[tc.id].Allowlists)
+			if tc.id == "" {
+				names, held = "the global allowlists", allowlistDigest(cfg.Allowlists)
+			}
+			if !strings.Contains(err.Error(), names) {
+				t.Errorf("pinning a release with %s = %v, want the error to name %s", tc.name, err, names)
+			}
+			if !strings.Contains(err.Error(), held) {
+				t.Errorf("pinning a release with %s = %v, want the error to name the digest the release holds, %s", tc.name, err, held)
+			}
+			if pinned, ok := releaseAllowlistDigests[tc.id]; ok && !strings.Contains(err.Error(), pinned) {
+				t.Errorf("pinning a release with %s = %v, want the error to name the pinned digest, %s", tc.name, err, pinned)
 			}
 		})
 	}
