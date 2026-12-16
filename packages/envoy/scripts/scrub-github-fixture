@@ -262,7 +262,7 @@ def plain_ids($numbers; $p; $login_re):
     else .token // empty end
   | select($numbers[.] != null);
 def consumer_path: map(if type == "number" then null else ascii_downcase end);
-# Consumer fields: listener contracts/normalize.go, processor intake/cilane projection and intake/reads/pulls.go.
+# Consumer fields: listener normalize/normalize.go, processor intake/cilane projection and intake/reads/pulls.go.
 def consumer_fields:
   {exact: [
     "action", "reason", "ref",

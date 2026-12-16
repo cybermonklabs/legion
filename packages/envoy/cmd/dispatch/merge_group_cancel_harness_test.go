@@ -146,7 +146,7 @@ var (
 	eventB2 = groupCancelEvent{delivery: "group-cancel-b2-checks-requested", action: "checks_requested", group: groupB2}
 )
 
-// envelope is the one envelope the listener publishes of the webhook: contracts' normalize output
+// envelope is the one envelope the listener publishes of the webhook: the normalize package's output
 // for a merge_group event, on the repository's merge_group topic.
 func (e groupCancelEvent) envelope(t *testing.T) contracts.Envelope {
 	t.Helper()
