@@ -70,10 +70,11 @@ type HeldAttempt struct {
 // its journal's state.
 //
 // It is also the bridge's one reader of Dispatch's record of a Send's withdrawal (Withdrawal),
-// and its one writer, with the same credential, of the error replies claude-envoy 7.3.0, 9.x and
-// 10.0.0 never post themselves: the reply for a Send the bridge withdrew that Dispatch never heard
-// of (WithdrawalReply), the reply for a Send the bridge gave up (GivenUpReply), and the cannot-tell
-// reply for a Send the first-start rule refused (CannotTellReply).
+// and its one writer, with the same credential, of the error replies that claude-envoy 7.3.0 to
+// 10.0.6, whose lines carry no take_receipts mark, leave unposted: the reply for a Send the bridge
+// withdrew that Dispatch never heard of (WithdrawalReply), the reply for a Send the bridge gave up
+// (GivenUpReply), and the cannot-tell reply for a Send the first-start rule refused
+// (CannotTellReply).
 type HeldReporter interface {
 	// Attempt reports a's hold, or clears it with HeldNone.
 	Attempt(a HeldAttempt, reason HeldReason)
@@ -94,13 +95,14 @@ type HeldReporter interface {
 	// read runs apart, within heldReportTimeout.
 	Withdrawal(message, envelope string) <-chan WithdrawalRead
 	// WithdrawalReply reads Dispatch's record of message, a Send the bridge withdrew for reason,
-	// and where it shows no attempt of this session withdrawn or refused (withdrawn), posts
-	// claude-envoy 7.3.0's reply for such a Send (withdrawalReply) to the reply route, as this
-	// session, on the one attempt this session accepted that nothing settled (holds), and on
-	// none where the record names none or several. It answers, once, on the channel it returns.
-	// It returns at once; the read and the post run apart, each within heldReportTimeout.
+	// and where it shows no attempt of this session withdrawn or refused (withdrawn), posts the
+	// reply claude-envoy 7.3.0 to 10.0.6 post for such a Send (withdrawalReply) to the reply
+	// route, as this session, on the one attempt this session accepted that nothing settled
+	// (holds), and on none where the record names none or several. It answers, once, on the
+	// channel it returns. It returns at once; the read and the post run apart, each within
+	// heldReportTimeout.
 	WithdrawalReply(message, reason string) <-chan WithdrawalReplied
-	// GivenUpReply is WithdrawalReply for a Send of claude-envoy 7.3.0 or 9.0.x the bridge gave
+	// GivenUpReply is WithdrawalReply for a Send of claude-envoy 7.3.0 to 10.0.6 the bridge gave
 	// up at its third lasting drop, drop (droppedByHook or droppedAtPromptCheck): it posts that
 	// drop's reply (givenUpReplies), which settles the attempt failed and ends its hold.
 	GivenUpReply(message, drop string) <-chan WithdrawalReplied
@@ -758,8 +760,9 @@ func (d heldDelivery) heldHere(session string) bool {
 	return d.SessionID == session && d.Attempt >= 1 && d.AcceptedAt != nil && d.HeldReason != nil
 }
 
-// legacyWithdrawalRefusal opens the reply claude-envoy 7.3.0 posts for a Send the bridge answered
-// withdrawn that no stopped answer of its own named (bridgeWithdrew, src/envoy-channel-server.ts).
+// legacyWithdrawalRefusal opens the reply claude-envoy 7.3.0 to 10.0.6 post for a Send the bridge
+// answered withdrawn that no stopped answer of its own named (bridgeWithdrew,
+// src/envoy-channel-server.ts).
 const legacyWithdrawalRefusal = "Claude Code did not run this message: the Legion bridge withdrew it"
 
 // withdrawalReply is that reply, for a Send the bridge withdrew for reason, word for word.
@@ -767,7 +770,7 @@ func withdrawalReply(reason string) string {
 	return legacyWithdrawalRefusal + " (" + reason + "). Send it again to run it."
 }
 
-// givenUpReplies is the error reply of a Send of claude-envoy 7.3.0 or 9.0.x the bridge gave up at
+// givenUpReplies is the error reply of a Send of claude-envoy 7.3.0 to 10.0.6 the bridge gave up at
 // its third lasting drop, by that drop, word for word the current claude-envoy's for a Send it
 // gives up (GIVEN_UP_REPLIES, src/user-turn-router.ts), which those releases never post.
 var givenUpReplies = map[string]string{
@@ -793,9 +796,10 @@ func (d heldDelivery) withdrawnHere(session, envelope string) bool {
 }
 
 // withdrawn is whether Dispatch's record shows d withdrawn: a stop's answer named it
-// (withdrawn_at), or claude-envoy 7.3.0 failed it with its refusal of a Send the bridge withdrew,
-// which a failed attempt carries as the host's own outcome only where Dispatch did not expire it
-// itself (write_receipt_expired_at, packages/envoy/internal/dispatch/model).
+// (withdrawn_at), or a release of claude-envoy 7.3.0 to 10.0.6 failed it with its refusal of a
+// Send the bridge withdrew, which a failed attempt carries as the host's own outcome only where
+// Dispatch did not expire it itself (write_receipt_expired_at,
+// packages/envoy/internal/dispatch/model).
 func (d heldDelivery) withdrawn() bool {
 	return d.WithdrawnAt != nil || d.State == "failed" && d.WriteReceiptExpiredAt == nil && d.Error != nil &&
 		strings.HasPrefix(*d.Error, legacyWithdrawalRefusal)
