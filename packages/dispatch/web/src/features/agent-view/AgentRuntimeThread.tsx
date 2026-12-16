@@ -513,12 +513,12 @@ function mergeTranscript(
     // A card's frame is drawn as an event row and may hold only the server's cut of the body,
     // so a card that says its message draws the stored body.
     const content =
-      slot === undefined && turn.sender === undefined
+      slot === undefined && turn.via === "turn"
         ? message.content
         : localSendContent(
             message.content,
             source.body,
-            turn.sender !== undefined || turn.text === source.body,
+            turn.via === "card" || turn.text === source.body,
             report
           );
     addUser(

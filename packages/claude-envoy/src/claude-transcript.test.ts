@@ -35,6 +35,7 @@ import {
   TRANSCRIPT_READ_FAILED,
   type TranscriptClock,
 } from "./claude-transcript"
+import { timelineStep } from "./claude-transcript-events"
 import { paneCardText } from "./legion-inbox"
 import { modSession } from "./mod-session"
 import { createUserTurnRouter } from "./user-turn-router"
@@ -2399,3 +2400,153 @@ test("a warm history page from a 512 MiB Claude transcript meets the replay dead
     await writer
   }
 }, 120_000)
+
+const slot = 1 / 1_024
+
+// The one rule the transcript follower and the reader both place a row by, given the chain's last
+// whole place and last slot, the place the row's identity keeps, whether the row takes a place of
+// its own, and its time.
+test.each([
+  [
+    "a row that takes a place stands a millisecond after the chain",
+    { lastSlot: undefined, placed: 1_000 },
+    undefined,
+    true,
+    1_000,
+    { chain: { lastSlot: undefined, placed: 1_001 }, place: 1_001, slot: false },
+  ],
+  [
+    "a row that takes none gets the first slot after the chain, which the chain keeps",
+    { lastSlot: undefined, placed: 1_000 },
+    undefined,
+    false,
+    1_000,
+    { chain: { lastSlot: 1_000 + slot, placed: 1_000 }, place: 1_000 + slot, slot: true },
+  ],
+  [
+    "the next row that takes none gets the next slot",
+    { lastSlot: 1_000 + slot, placed: 1_000 },
+    undefined,
+    false,
+    1_000,
+    {
+      chain: { lastSlot: 1_000 + 2 * slot, placed: 1_000 },
+      place: 1_000 + 2 * slot,
+      slot: true,
+    },
+  ],
+  [
+    "a kept slot stands where it is and moves no chain",
+    { lastSlot: undefined, placed: 1_000 },
+    1_000 + 3 * slot,
+    false,
+    1_000,
+    {
+      chain: { lastSlot: 1_000 + 3 * slot, placed: 1_000 },
+      place: 1_000 + 3 * slot,
+      slot: true,
+    },
+  ],
+  [
+    "a kept whole place moves the chain to it",
+    { lastSlot: 1_000 + slot, placed: 1_000 },
+    1_005,
+    false,
+    1_000,
+    { chain: { lastSlot: undefined, placed: 1_005 }, place: 1_005, slot: false },
+  ],
+  [
+    "a row that takes none before the chain holds a place gets a slot in the millisecond before its own time",
+    { lastSlot: undefined, placed: undefined },
+    undefined,
+    false,
+    1_000,
+    { chain: { lastSlot: 999 + slot, placed: undefined }, place: 999 + slot, slot: true },
+  ],
+  [
+    "the next such row of the same time gets the next slot",
+    { lastSlot: 999 + slot, placed: undefined },
+    undefined,
+    false,
+    1_000,
+    {
+      chain: { lastSlot: 999 + 2 * slot, placed: undefined },
+      place: 999 + 2 * slot,
+      slot: true,
+    },
+  ],
+  [
+    "a row of an earlier time that takes none before the chain holds a place gets the next slot",
+    { lastSlot: 999 + slot, placed: undefined },
+    undefined,
+    false,
+    500,
+    {
+      chain: { lastSlot: 999 + 2 * slot, placed: undefined },
+      place: 999 + 2 * slot,
+      slot: true,
+    },
+  ],
+  [
+    "the first row that takes a place stands at its own time after a slot of that time",
+    { lastSlot: 999 + slot, placed: undefined },
+    undefined,
+    true,
+    1_000,
+    { chain: { lastSlot: undefined, placed: 1_000 }, place: 1_000, slot: false },
+  ],
+  [
+    "the first row that takes a place, earlier than the last slot, stands the millisecond after it",
+    { lastSlot: 999 + 2 * slot, placed: undefined },
+    undefined,
+    true,
+    500,
+    { chain: { lastSlot: undefined, placed: 1_000 }, place: 1_000, slot: false },
+  ],
+  [
+    "a row with no time that takes none before the chain holds a place gets a slot after 0",
+    { lastSlot: undefined, placed: undefined },
+    undefined,
+    false,
+    undefined,
+    { chain: { lastSlot: slot, placed: undefined }, place: slot, slot: true },
+  ],
+  [
+    "a kept slot before the chain holds a place moves no chain",
+    { lastSlot: 999 + slot, placed: undefined },
+    999 + 2 * slot,
+    false,
+    1_000,
+    {
+      chain: { lastSlot: 999 + 2 * slot, placed: undefined },
+      place: 999 + 2 * slot,
+      slot: true,
+    },
+  ],
+  [
+    "a kept whole place before the chain holds a place - a row reported before it was read - moves the chain to it",
+    { lastSlot: undefined, placed: undefined },
+    1_000,
+    false,
+    1_000,
+    { chain: { lastSlot: undefined, placed: 1_000 }, place: 1_000, slot: false },
+  ],
+  [
+    "a row that takes none past the last slot takes the next whole place",
+    { lastSlot: 1_000 + 1_023 * slot, placed: 1_000 },
+    undefined,
+    false,
+    1_000,
+    { chain: { lastSlot: undefined, placed: 1_001 }, place: 1_001, slot: false },
+  ],
+  [
+    "a row that takes none past the last slot before any place takes its own time",
+    { lastSlot: 4_999 + 1_023 * slot, placed: undefined },
+    undefined,
+    false,
+    5_000,
+    { chain: { lastSlot: undefined, placed: 5_000 }, place: 5_000, slot: false },
+  ],
+] as const)("%s", (_label, chain, kept, takesPlace, time, expected) => {
+  expect(timelineStep(chain, kept, takesPlace, time)).toEqual(expected)
+})

@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
-import { type AgentStreamHistoryRead, conversationPlace } from "@legion/pi-shared/agent-stream"
+import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import {
   CLAUDE_PROVIDER,
@@ -28,6 +28,8 @@ import {
   claudeTimelineRow,
   readClaudeTranscriptEvent,
   responseBlockShows,
+  type TimelineChain,
+  timelineStep,
 } from "./claude-transcript-events"
 import { paneCardText } from "./legion-inbox"
 
@@ -734,46 +736,41 @@ function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
   return chain.sort((left, right) => left.start - right.start)
 }
 
-/** Where a read of the transcript places its rows: each row's place, and where the follower's
- *  chain stood after each row that took one, by the byte the row starts at, in file order. */
+/** Where a read of the transcript places its rows: each row's place, and the follower's chain
+ *  after each row, by the byte the row starts at, in file order: its last whole place, or 0 below
+ *  a slot taken before it held one. */
 interface TimelinePlaces {
   readonly places: ReadonlyMap<string, number>
-  readonly chain: readonly (readonly [start: number, chain: number])[]
+  readonly cut: readonly (readonly [start: number, chain: number])[]
 }
 
 /**
  * Each row's place on the conversation's timeline, in file order, as the transcript follower gives
- * it live (`ClaudePlacement`, `conversationPlace`), for the rows that take one: a row that takes a
- * place by itself (`ClaudeTimelineRow`'s `takesPlace`), and a row whose identity keeps the place
- * the follower gave it (`ClaudeRowIdentity`'s `place`), which stands there. A kept place below a
- * millisecond after the row before it is a row the live view drew after the follower had read
- * past it, within that millisecond, and moves no row after it; every other place is one every
- * later row rises from. So a row a page or a restore draws stands where the live view drew it, a
- * streamed step among them, whose first row the follower places at the step's own place rather
- * than its time. A row that takes no place has no entry: one nothing draws moves no row after it,
- * and one drawn with no place kept - before identities kept one, or from a mod with no time of its
- * own - is placed by the publisher's walk.
+ * it live (`timelineStep`), for the rows that take one: a row that takes a place by itself
+ * (`ClaudeTimelineRow`'s `takesPlace`), and a row whose identity keeps the place the follower gave
+ * it (`ClaudeRowIdentity`'s `place`). So a row a page or a restore draws stands where the live view
+ * drew it, a streamed step among them, whose first row the follower places at the step's own place
+ * rather than its time. Every other row has no entry: one nothing draws moves no row after it, and
+ * one drawn with no place kept - before identities kept one, or from a mod with no time of its own
+ * - is placed by the publisher's walk.
  */
 function timelinePlaces(
   native: JsonlIndex<NativeRow>,
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
 ): TimelinePlaces {
   const places = new Map<string, number>()
-  const chain: (readonly [start: number, chain: number])[] = []
-  let placed: number | undefined
+  const cut: (readonly [start: number, chain: number])[] = []
+  let chain: TimelineChain = { lastSlot: undefined, placed: undefined }
   for (const row of native.rows.values()) {
     const kept = identityOf(row.uuid)?.place
-    if (kept !== undefined && placed !== undefined && kept < placed + 1) {
-      places.set(row.uuid, kept)
-    } else if (kept !== undefined || row.takesPlace) {
-      placed = conversationPlace(placed, kept ?? row.time)
-      places.set(row.uuid, placed)
-    } else {
-      continue
-    }
-    chain.push([row.start, placed])
+    const step = timelineStep(chain, kept, row.takesPlace, row.time)
+    chain = step.chain
+    const drawn = kept !== undefined || row.takesPlace
+    if (drawn) places.set(row.uuid, step.place)
+    if (chain.placed !== undefined) cut.push([row.start, chain.placed])
+    else if (drawn) cut.push([row.start, 0])
   }
-  return { chain, places }
+  return { cut, places }
 }
 
 function transcriptMessages(
@@ -1310,7 +1307,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       return warnRead(new TranscriptChanged(unsettledReason("the transcript")))
     }
     // A later read adds to the rows map this snapshot shares, so the places are its own.
-    const { chain, places } = timelinePlaces(snapshot, identityOf)
+    const { cut, places } = timelinePlaces(snapshot, identityOf)
     return {
       dispatchMessageIdOf: (message) =>
         message.role !== "user" || message.tag === undefined ? undefined : tagOf(message.tag),
@@ -1324,7 +1321,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       // greatest whole place of the rows before it, which every later row stands above.
       liveFrom: (through) => {
         let before = Number.NEGATIVE_INFINITY
-        for (const [start, place] of chain) if (start < through) before = place
+        for (const [start, place] of cut) if (start < through) before = place
         return before + 1
       },
       messages: transcriptMessages(snapshot, identityOf, tagOf, options),

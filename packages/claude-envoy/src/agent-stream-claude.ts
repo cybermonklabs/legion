@@ -15,6 +15,7 @@
 import {
   AGENT_STREAM_LIMITS,
   type AgentStreamCommand,
+  type AgentStreamDeliveredMessage,
   agentStreamCardOrigin,
   capAgentStreamText,
   isTypableCommandName,
@@ -105,9 +106,9 @@ export interface ClaudeStreamMessage {
   readonly provider?: string
   readonly model?: string
   readonly tag?: string
-  /** Who wrote the Dispatch message a card this row is delivered (`AgentStreamMessage.sender`):
-   *  the row's content is then that card's body and notes. */
-  readonly sender?: string
+  /** The Dispatch message a card this row is delivered, whole (`AgentStreamMessage.sender`); the
+   *  row's content is then empty. */
+  readonly delivered?: AgentStreamDeliveredMessage
   readonly toolCallId?: string
   readonly toolName?: string
   readonly isError?: boolean
@@ -438,8 +439,12 @@ function fromSender(message: StreamInput, sender: ClaudeRowSender, uuid: string)
     }
   }
   if (message.role !== "user" || sender.role === "user") return message
+  const { delivered } = message
   return {
-    content: message.content,
+    content:
+      delivered === undefined
+        ? message.content
+        : [delivered.body, ...delivered.notes].map((text) => ({ text, type: "text" })),
     id: uuid,
     origin: sender.origin,
     role: "event",
@@ -850,10 +855,10 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       }
     }
     // A card this session claimed that a Dispatch message names (`tagFor`) delivers that message,
-    // whoever wrote it, and the tag outranks the card claim: it is the message's row, its content
-    // the body the card holds and the card's notes, under the sender the card recorded at delivery
-    // (`agentStreamCard`'s `message`). The Agents page checks the body against its own copy before
-    // the row takes that message's place (`dispatchTurns` in
+    // whoever wrote it, and the tag outranks the card claim: it is the message's row, the message
+    // the card holds under the sender the card recorded at delivery (`agentStreamCard`'s
+    // `message`). The Agents page checks the body against its own copy before the row takes that
+    // message's place (`dispatchTurns` in
     // `packages/dispatch/web/src/features/agent-view/conversation.ts`). The tag comes from the
     // card's delivery, never from its words (`ModEvent`'s `dispatchMessageId`).
     const delivered =
@@ -861,13 +866,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         ? agentStreamCard(claimedCard)?.message
         : undefined
     if (delivered !== undefined) {
-      yield {
-        ...row(
-          "user",
-          [delivered.body, ...delivered.notes].map((text) => ({ text, type: "text" as const })),
-        ),
-        sender: delivered.sender,
-      }
+      yield { ...row("user", []), delivered }
       return
     }
     // A row this session wrote that a Dispatch message names is the person's own turn, but a card

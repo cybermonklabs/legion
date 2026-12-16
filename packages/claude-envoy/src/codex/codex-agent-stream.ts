@@ -146,16 +146,21 @@ export function codexRow(
     case "user":
       return {
         dispatchMessageId: event.dispatchMessageId,
-        message: {
-          content: [event.text, ...(event.card?.notes ?? [])].map((text) => ({
-            text,
-            type: "text",
-          })),
-          role: "user",
-          ...(event.card === undefined ? {} : { sender: event.card.sender }),
-          streamId: event.id,
-          timestamp,
-        },
+        message:
+          event.card === undefined
+            ? {
+                content: [{ text: event.text, type: "text" }],
+                role: "user",
+                streamId: event.id,
+                timestamp,
+              }
+            : {
+                content: [],
+                delivered: { body: event.text, notes: event.card.notes, sender: event.card.sender },
+                role: "user",
+                streamId: event.id,
+                timestamp,
+              },
       }
     case "assistant":
       return {

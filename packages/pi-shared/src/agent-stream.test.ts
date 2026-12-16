@@ -2170,9 +2170,10 @@ describe("a card that delivers a Dispatch message", () => {
 });
 
 // Claude Code and Codex hand a card that delivers a Dispatch message over as a user message that
-// names its sender, its body and notes as its content: the publisher writes the same frame Oh My
-// Pi's card becomes, bounded by the frame's bytes rather than by a user part's cap.
-describe("a runtime's user message that names a card's sender", () => {
+// carries the message whole (`delivered`): the publisher writes the same frame Oh My Pi's card
+// becomes, bounded by the frame's bytes rather than by a user part's cap, and reads nothing of the
+// message's content for it.
+describe("a runtime's user message that carries a delivered message", () => {
   test("is the card frame, its heading first, tagged as the caller says", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
@@ -2180,12 +2181,9 @@ describe("a runtime's user message that names a card's sender", () => {
     publisher.record(
       SUBJECT,
       {
-        content: [
-          { text: "Ship the", type: "text" },
-          { text: note, type: "text" },
-        ],
+        content: [],
+        delivered: { body: "Ship the", notes: [note], sender: "alice" },
         role: "user",
-        sender: "alice",
         streamId: "u:row-1",
         tag: "row-1",
         timestamp: 20,
@@ -2209,39 +2207,48 @@ describe("a runtime's user message that names a card's sender", () => {
     });
   });
 
-  // Claude Code's and Codex's frame has Oh My Pi's layout (`formatAgentStreamDeliveredMessage`):
-  // an empty body is still the second part, and a picture before the body goes after it.
-  test.each([
-    [
-      "an empty body",
-      [
-        { text: "", type: "text" },
-        { text: "note: n", type: "text" },
-      ],
-      ["", "note: n"],
-    ],
-    [
-      "a picture before its body",
-      [
-        { data: "the picture's bytes", mimeType: "image/png", type: "image" },
-        { text: "Look.", type: "text" },
-        { text: "note: n", type: "text" },
-      ],
-      ["Look.", PICTURE_PLACEHOLDER, "note: n"],
-    ],
-  ] as const)("keeps the body the second part with %s", (_, content, after) => {
+  test("keeps an empty body the second part, and reads none of the content", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
     publisher.record(
       SUBJECT,
-      { content, role: "user", sender: "alice", timestamp: 20 },
+      {
+        content: [
+          { data: "the picture's bytes", mimeType: "image/png", type: "image" },
+          { text: "Words the content holds.", type: "text" },
+        ],
+        delivered: { body: "", notes: ["note: n"], sender: "alice" },
+        role: "user",
+        timestamp: 20,
+      },
       false,
       DELIVERED_ID
     );
 
     expect(published[0]?.kind === "message" && published[0].message.parts).toEqual(
-      ["Envoy message from alice:", ...after].map((text) => ({ text, type: "text" }))
+      ["Envoy message from alice:", "", "note: n"].map((text) => ({ text, type: "text" }))
     );
+  });
+
+  test.each([
+    ["no sender", { body: "Ship it.", notes: [] }],
+    ["an empty sender", { body: "Ship it.", notes: [], sender: "" }],
+    ["a body that is no text", { body: 7, notes: [], sender: "alice" }],
+    ["a note that is no text", { body: "Ship it.", notes: [7], sender: "alice" }],
+  ] as const)("is a plain user message where the delivered message has %s", (_, delivered) => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      { content: [{ text: "Ship it.", type: "text" }], delivered, role: "user", timestamp: 20 },
+      false,
+      DELIVERED_ID
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message).toMatchObject({
+      parts: [{ text: "Ship it.", type: "text" }],
+    });
+    expect(published[0]?.kind === "message" && published[0].message.sender).toBeUndefined();
   });
 
   test("keeps a body past a user part's cap whole, and a million characters within a second", () => {
@@ -2256,7 +2263,12 @@ describe("a runtime's user message that names a card's sender", () => {
     ] as const) {
       publisher.record(
         SUBJECT,
-        { content: [{ text, type: "text" }], role: "user", sender: "alice", timestamp: at },
+        {
+          content: [],
+          delivered: { body: text, notes: [], sender: "alice" },
+          role: "user",
+          timestamp: at,
+        },
         false,
         DELIVERED_ID
       );
@@ -3098,6 +3110,68 @@ describe("a row's place in the conversation", () => {
       ["e:noted", 102],
     ]);
   });
+
+  test("a partial restore while a viewer watches moves a draft the viewer has read past the transcript rows the walk places at its place", () => {
+    const { published, publisher } = journalHarness();
+    publisher.attachHistory("s1", { read: () => undefined }, () => true);
+    publisher.noteViewer();
+    const request = user(100, "A request.");
+    const restored = {
+      id: "restored",
+      origin: "Oh My Pi background result",
+      role: "event",
+      timestamp: 100,
+    };
+    publisher.record(SUBJECT, request, false, undefined, "journal");
+    publisher.record(SUBJECT, assistant(100, [{ text: "A reply.", type: "text" }]), false);
+    publisher.restore([restored], undefined, () => [request, restored]);
+
+    expect(placed(publisher.replay("s1").frames)).toEqual([
+      ["u100", 100],
+      ["e:restored", 101],
+      ["a100", 102],
+    ]);
+    // The viewer holds the draft's first frame, so its move goes out under a newer `seq`.
+    const draft = published.filter(
+      (frame) => frame.kind === "message" && frame.message.id === "a100"
+    );
+    expect(placed(draft)).toEqual([
+      ["a100", 101],
+      ["a100", 102],
+    ]);
+    expect(draft[1]?.seq).toBeGreaterThan(draft[0]?.seq ?? Number.POSITIVE_INFINITY);
+  });
+
+  test.each(["placed by its host", "moved by its host"])(
+    "a draft its host places moves past a row the journal then places at its place (%s)",
+    (how) => {
+      const { published, publisher } = journalHarness();
+      publisher.noteViewer();
+      publisher.record(SUBJECT, user(100, "A request."), false, undefined, "journal");
+      const draft = assistant(100, [{ text: "A reply.", type: "text" }]);
+      if (how === "placed by its host") {
+        publisher.record(SUBJECT, draft, false, undefined, { at: 110 });
+      } else {
+        publisher.record(SUBJECT, draft, false);
+        publisher.reposition(SUBJECT, "m:a100", { at: 110 });
+      }
+      publisher.record(
+        SUBJECT,
+        { id: "held", origin: "Oh My Pi background result", role: "event", timestamp: 110 },
+        false,
+        undefined,
+        "journal"
+      );
+
+      expect(new Map(placed(published))).toEqual(
+        new Map([
+          ["u100", 100],
+          ["e:held", 110],
+          ["a100", 111],
+        ])
+      );
+    }
+  );
 
   test("a correction made while nobody watches marks the replay stale through it", () => {
     const { advance, publisher } = harness();

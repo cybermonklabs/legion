@@ -3435,9 +3435,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       // Only a card or BTW needs the full body read. An accepted Send or Aside already has the
       // stored body from Dispatch. A read that fails leaves the card with what the event carried.
+      // Whether the event cut the body is kept for the close check below.
       const cut = accepted === undefined ? rendered.cutItem : undefined;
       const wasOpen = sessionOpen(session);
-      if (cut !== undefined) {
+      if (accepted === undefined) {
         rendered = await renderWithWholeBody(
           rendered,
           session,

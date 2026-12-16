@@ -606,6 +606,38 @@ describe("the sender of a row this plugin delivered", () => {
     ])
   })
 
+  // A card's row hands the publisher the message it delivers whole, never laid out as text blocks
+  // for the publisher to read back by position (`HostMessage.delivered`).
+  test("a card's row carries its delivered message whole", () => {
+    const row = codexRow(
+      {
+        at: 10,
+        card: { notes: ["body_note: edited 2026-09-30T01:00:00Z"], sender: "alice" },
+        dispatchMessageId: "send-1",
+        id: "carded",
+        kind: "user",
+        text: "Ship it.",
+      },
+      10,
+      { model: undefined, paths: [] },
+    )
+
+    expect(row).toEqual({
+      dispatchMessageId: "send-1",
+      message: {
+        content: [],
+        delivered: {
+          body: "Ship it.",
+          notes: ["body_note: edited 2026-09-30T01:00:00Z"],
+          sender: "alice",
+        },
+        role: "user",
+        streamId: "carded",
+        timestamp: 10,
+      },
+    })
+  })
+
   // The row Codex's card becomes is the frame Oh My Pi's and Claude Code's cards become: the
   // heading that names the sender, the body, then each note, tagged and naming the sender. A
   // person's own Dispatch message stays one part under no sender.

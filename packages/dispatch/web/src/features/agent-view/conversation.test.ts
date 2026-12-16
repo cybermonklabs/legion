@@ -471,7 +471,7 @@ describe("a user message a Dispatch message became", () => {
     ]);
 
     expect(dispatchTurns(state)).toEqual(
-      new Map([["u10", { dispatchMessageId: "m-1", text: "Where is the dashboard?" }]])
+      new Map([["u10", { dispatchMessageId: "m-1", text: "Where is the dashboard?", via: "turn" }]])
     );
     expect(toThreadMessages(state).map((message) => message.id)).toEqual([
       "u10",
@@ -535,11 +535,7 @@ describe("a user message a Dispatch message became", () => {
         mergeHistory(EMPTY_CONVERSATION, [frame]),
       ]) {
         const turn = dispatchTurns(state).get(id);
-        expect(turn).toEqual({
-          dispatchMessageId: "m-card",
-          sender: "Architect · CORE-1",
-          text: body,
-        });
+        expect(turn).toEqual({ dispatchMessageId: "m-card", text: body, via: "card" });
         if (turn === undefined) throw new Error("Missing card take");
         expect(matchTurnBody(turn, body)).toBe(true);
         const [row] = toThreadMessages(state);
@@ -560,8 +556,8 @@ describe("a user message a Dispatch message became", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [frame]);
     expect(dispatchTurns(state).get("c20:delivery")).toEqual({
       dispatchMessageId: "m-card",
-      sender: "bob",
       text: "",
+      via: "card",
     });
     expect(toThreadMessages(state)[0]?.content).toEqual([
       {
@@ -595,6 +591,7 @@ describe("a user message a Dispatch message became", () => {
     expect(dispatchTurns(state).get("c20:delivery")).toEqual({
       dispatchMessageId: "m-card",
       text: `${body}\n[image]`,
+      via: "turn",
     });
     expect(toThreadMessages(state)[0]?.content).toEqual([
       { text: body, type: "text" },
@@ -627,7 +624,7 @@ describe("a user message a Dispatch message became", () => {
 // the bound rides whole, so no head of a body ever says it.
 describe("a card's body part against a stored body Dispatch's event cut", () => {
   const BOUND = DISPATCH_EVENT_BODY_MAX;
-  const card = (text: string) => ({ dispatchMessageId: "m-1", sender: "Architect", text }) as const;
+  const card = (text: string) => ({ dispatchMessageId: "m-1", text, via: "card" }) as const;
   const blocks = `${"a".repeat(20_000)}\n\n${"b".repeat(15_000)}`;
 
   test("the whole body, read in full, says the message", () => {
@@ -668,7 +665,7 @@ describe("a card's body part against a stored body Dispatch's event cut", () => 
 // is what `conversationParts` (`@legion/pi-shared/agent-stream`) writes for it (INFRA-1026).
 describe("a streamed row read against the body it says it delivered", () => {
   const picture = (name: string) => `![${name}](dispatch://agent/s1/artifact/i3-${name}96-png@v1)`;
-  const row = (text: string) => ({ dispatchMessageId: "m-1", text });
+  const row = (text: string) => ({ dispatchMessageId: "m-1", text, via: "turn" }) as const;
 
   test("a bracketed word no picture accounts for is a word the person never wrote", () => {
     expect(turnSaysBody(row("Ship it?\n[shipped]"), "Ship it?")).toBe(false);

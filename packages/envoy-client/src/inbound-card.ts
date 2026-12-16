@@ -24,7 +24,9 @@ export interface InboundCard {
   /** The card's `note`: that its body names a session other than its sender
    *  (`body names session <id>; the sender is <id>`). */
   readonly note: string | undefined;
-  /** The card's `body_note`: that the event carried its body in part, or not at all. */
+  /** The card's `body_note`: that the event carried its body in part, or not at all; or, on a card
+   *  rendered with the body read whole (`renderWithWholeBody`), the mark of an edit or a delete
+   *  since the event (`WholeBody`'s `mark`). */
   readonly bodyNote: string | undefined;
   /** Who wrote the Dispatch event the card brings, as its `dispatch` block records them: the
    *  actor's id and kind, and for a session the title it stamped, which is all of the actor's

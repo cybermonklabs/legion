@@ -1,10 +1,11 @@
 import { win32 } from "node:path"
 import { AGENT_STREAM_LIMITS, capAgentStreamText, PICTURE_PLACEHOLDER } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
-import type {
-  AgentStreamEvent,
-  AgentStreamPosition,
-  PositionedAgentStreamEvent,
+import {
+  type AgentStreamEvent,
+  type AgentStreamPosition,
+  conversationPlace,
+  type PositionedAgentStreamEvent,
 } from "@legion/pi-shared/agent-stream"
 import { rememberBoundedEntry } from "./bounded-set"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
@@ -534,6 +535,74 @@ const TIMELINE_TYPES: Readonly<Record<ClaudeTimelineType, true>> = {
 
 function isTimelineType(type: unknown): type is ClaudeTimelineType {
   return typeof type === "string" && Object.hasOwn(TIMELINE_TYPES, type)
+}
+
+/**
+ * The places a millisecond holds for the rows the transcript follower reads before the mod
+ * reports them (`timelineStep`). A power of two, so each is exact while a double resolves 2^-10 ms,
+ * which it does below 2^43 ms, until the year 2248.
+ */
+export const SLOTS_PER_MS = 1_024
+
+/** Where the transcript follower's chain stands between two rows: the last whole place it gave a
+ *  row, and the last slot it gave or read back since. */
+export interface TimelineChain {
+  readonly placed: number | undefined
+  readonly lastSlot: number | undefined
+}
+
+/** Where one row stands (`place`), whether that is a slot rather than a whole place, and the chain
+ *  after it. */
+export interface TimelineStep {
+  readonly chain: TimelineChain
+  readonly place: number
+  readonly slot: boolean
+}
+
+/**
+ * The one rule the transcript follower (`ClaudePlacement`) and the transcript reader
+ * (`timelinePlaces` in `./claude-transcript`) place each row of the timeline by, in file order,
+ * so a row stands at one place live, after a restart and in a page.
+ *
+ * A row that takes a place of its own (`takesPlace`), or whose identity keeps a whole place
+ * (`kept`), stands at `conversationPlace` and moves the chain there. Any other row takes the next
+ * slot after the last one, past the chain's last whole place - before the chain holds one, past
+ * the millisecond before the row's own time too (after 0 for a row with none), so slots rise in
+ * file order whatever the times - and past the last slot of that millisecond the next whole place;
+ * only a report of the row after the follower read it draws the slot, and the row's identity then
+ * keeps it. A kept place that is no whole millisecond is such a slot: the row stands there and the
+ * chain stays. Every whole place is a whole millisecond, since every time it rises from is
+ * (`Date.parse`, the mod's `Date.now()`), and every slot is not. The first whole place stands after
+ * the millisecond of the slots before it. So the reader, which takes the same steps over the same
+ * rows, keeps the follower's chain row for row.
+ */
+export function timelineStep(
+  chain: TimelineChain,
+  kept: number | undefined,
+  takesPlace: boolean,
+  time: number | undefined,
+): TimelineStep {
+  const { lastSlot, placed } = chain
+  if (
+    kept !== undefined &&
+    !Number.isInteger(kept) &&
+    (placed === undefined || kept < placed + 1)
+  ) {
+    return { chain: { lastSlot: kept, placed }, place: kept, slot: true }
+  }
+  if (kept === undefined && !takesPlace) {
+    const from =
+      placed === undefined
+        ? Math.max(time === undefined ? 0 : time - 1, lastSlot ?? Number.NEGATIVE_INFINITY)
+        : (lastSlot ?? placed)
+    const next = from + 1 / SLOTS_PER_MS
+    if (next < Math.floor(from) + 1) {
+      return { chain: { lastSlot: next, placed }, place: next, slot: true }
+    }
+  }
+  const newest = placed ?? (lastSlot === undefined ? undefined : Math.floor(lastSlot))
+  const place = conversationPlace(newest, kept ?? time)
+  return { chain: { lastSlot: undefined, placed: place }, place, slot: false }
 }
 
 /** A row of this session's main chain on the conversation's timeline. */

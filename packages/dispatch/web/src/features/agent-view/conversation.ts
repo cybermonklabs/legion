@@ -585,9 +585,11 @@ export function sessionSettingsView(
 export interface DispatchTurn {
   readonly dispatchMessageId: string;
   readonly text: string;
-  /** Who wrote the message, where the session took it as an Envoy card that delivers it
-   *  (`readAgentStreamDeliveredMessage`) rather than as its own user turn. */
-  readonly sender?: string;
+  /** How the session took the message: as an Envoy card that delivers it
+   *  (`readAgentStreamDeliveredMessage`), whose words any bus client could tag, or as its own user
+   *  turn. A card that says its message is drawn as the stored message under its stored author,
+   *  so the card's own sender is no part of the turn. */
+  readonly via: "card" | "turn";
 }
 
 /**
@@ -719,12 +721,16 @@ export function dispatchTurns(
     if (message.role !== "user" || typeof message.dispatchMessageId !== "string") continue;
     const { dispatchMessageId } = message;
     if (message.sender === undefined) {
-      turns.set(message.id, { dispatchMessageId, text: messageTexts(message).join("\n") });
+      turns.set(message.id, {
+        dispatchMessageId,
+        text: messageTexts(message).join("\n"),
+        via: "turn",
+      });
       continue;
     }
     const delivered = readAgentStreamDeliveredMessage(message);
     if (delivered !== undefined) {
-      turns.set(message.id, { dispatchMessageId, sender: delivered.sender, text: delivered.body });
+      turns.set(message.id, { dispatchMessageId, text: delivered.body, via: "card" });
     }
   }
   return turns;
