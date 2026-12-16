@@ -1,19 +1,22 @@
 #!/usr/bin/env bun
 // The graph_items kind in shadow: `bun graph-shadow.ts wake` reads the owner's graph, judges at
 // most two items with a judge that has no tools and reads only its packet, and appends what it
-// would do to its log; `report` prints the log; `check-judge` prints the judge's effective
-// settings, offered tools and advisor, through the omp it is given. It reads Dispatch, GitHub and
-// the graph with the caller's own commands and writes only under --state.
+// would do to its log; `report` prints the log, with the day's ctx agent cost per item the owner
+// acted on; `check-judge` prints the judge's effective settings, offered tools and advisor,
+// through the omp it is given. It reads Dispatch, GitHub, Cloud Monitoring and the graph with the
+// caller's own commands and credentials, and writes only under --state.
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { captureCommand, dispatchApiAnswer, ghAnswer } from "./graph/commands.ts";
+import { captureCommand, captureText, dispatchApiAnswer, ghAnswer } from "./graph/commands.ts";
+import { monitoringGet, monitoringToken } from "./graph/cost.ts";
 import { CTX_READ_TIMEOUT_MS, spawnCtx } from "./graph/ctx.ts";
 import { asObject } from "./graph/json.ts";
 import {
   checkJudge,
   JudgeBinaryError,
   judgeIsolation,
+  modelsFileOf,
   prepareJudgeHome,
   resolveJudgeOmp,
   runJudge,
@@ -21,25 +24,12 @@ import {
 import { GRAPH_JUDGE_LIMIT_MS } from "./graph/listing.ts";
 import { DEFAULT_JUDGE_MODEL, flag, main } from "./graph/shadow.ts";
 
-/** A command's output as a reader's text: its stdout when it exited 0, else its error, trimmed. */
-async function captureText(cmd: string[]): Promise<{ ok: boolean; text: string }> {
-  const r = await captureCommand(cmd, { timeoutMs: CTX_READ_TIMEOUT_MS });
-  return {
-    ok: !r.timedOut && r.code === 0,
-    text: r.timedOut
-      ? `error: the read command ran past ${CTX_READ_TIMEOUT_MS / 1000} s`
-      : r.code === 0
-        ? r.stdout
-        : (r.stderr || r.stdout).trim(),
-  };
-}
-
 const argv = process.argv.slice(2);
 const xdgState = process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state");
 const xdgConfig = process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config");
 const state = flag(argv, "--state") ?? join(xdgState, "legion", "owner-proxy", "graph-items");
 if (flag(argv, "--state") === undefined) argv.push("--state", state);
-if (argv[0] === "wake" && flag(argv, "--config") === undefined) {
+if ((argv[0] === "wake" || argv[0] === "report") && flag(argv, "--config") === undefined) {
   argv.push("--config", join(xdgConfig, "legion", "owner-proxy.yaml"));
 }
 const modelFlag = flag(argv, "--model");
@@ -47,12 +37,7 @@ const home = join(state, "judge-home");
 
 /** The judge's home and settings, made once from the models file of the operator's profile. */
 async function judgeHome(omp: string): Promise<string> {
-  const printed = await captureCommand([omp, "config", "path"], { timeoutMs: CTX_READ_TIMEOUT_MS });
-  const models = join(printed.stdout.trim(), "models.yml");
-  return prepareJudgeHome(
-    home,
-    printed.code === 0 && (await Bun.file(models).exists()) ? models : null
-  );
+  return prepareJudgeHome(home, await modelsFileOf(omp));
 }
 
 if (argv[0] === "check-judge") {
@@ -114,21 +99,20 @@ const code = await main(argv, {
     });
     return dispatchApiAnswer(r.code, r.stdout, r.stderr);
   },
-  dispatchRead: (key) => captureText(["dispatch", "read", "--issue", key, "--events", "10"]),
+  dispatchRead: (key) =>
+    captureText(["dispatch", "read", "--issue", key, "--events", "10"], CTX_READ_TIMEOUT_MS),
   dispatchSearch: (query, project) =>
-    captureText([
-      "dispatch",
-      "search",
-      "--query",
-      query,
-      ...(project === null ? [] : ["--project", project]),
-    ]),
+    captureText(
+      ["dispatch", "search", "--query", query, ...(project === null ? [] : ["--project", project])],
+      CTX_READ_TIMEOUT_MS
+    ),
   gh: async (path) => {
     const r = await captureCommand(["gh", "api", "--include", path], {
       timeoutMs: CTX_READ_TIMEOUT_MS,
     });
     return ghAnswer(r.stdout, r.code);
   },
+  metrics: monitoringGet(() => monitoringToken(fetch, captureCommand), fetch),
   judge: async ({ dir, prompt, model }) =>
     runJudge(
       { omp, dir, home, settings: await settings(), model: modelFlag ?? model },

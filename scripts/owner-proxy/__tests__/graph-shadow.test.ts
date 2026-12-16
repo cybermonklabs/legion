@@ -2,11 +2,13 @@ import { beforeEach, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import type { MetricsGet } from "../graph/cost.ts";
 import type { CtxResult, RunCtx } from "../graph/ctx.ts";
 import { type GraphEntry, parseGraphEntry } from "../graph/entry.ts";
 import { sha256Hex } from "../graph/frontmatter.ts";
 import type { JudgeRun } from "../graph/judge.ts";
 import { main, type ShadowDeps } from "../graph/shadow.ts";
+import { Unreadable } from "../graph/source.ts";
 
 const scratch = temporaryDirectories("graph-shadow");
 let state: string;
@@ -145,6 +147,10 @@ function harness(
     gh: async (path) => {
       calls.push(`gh ${path}`);
       return { status: 404, body: {} };
+    },
+    metrics: async (project) => {
+      calls.push(`metrics ${project}`);
+      throw new Error("unexpected Cloud Monitoring read");
     },
     judge: async ({ dir, prompt }) => {
       const work = JSON.parse(readFileSync(join(dir, "work-item.json"), "utf8"));
@@ -651,7 +657,9 @@ test("malformed project rows make the wake unreadable instead of hiding known is
 });
 
 test("a project row with no default_repo key is a project with no repository, never unreadable", async () => {
-  const h = harness({ answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(CLOSE) })] } });
+  const h = harness({
+    answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(CLOSE) })] },
+  });
   const get = h.deps.dispatchGet;
   h.deps.dispatchGet = async (path) =>
     path === "/api/v1/projects"
@@ -750,6 +758,160 @@ test("the report says the cost is a floor when a model call carried no price", a
   h.output.length = 0;
   await main(["report", "--state", state], h.deps);
   expect(h.output.join("\n")).toContain("1 model calls carried no price, so the cost is a floor");
+});
+
+const COST_CONFIG = { ...CONFIG, graph: { ...CONFIG.graph, metrics_project: "acme-metrics" } };
+
+/** A metric reader that answers `points` and records each project and window it is asked. */
+function costPoints(
+  points: { end: string; mean: number; count: number }[],
+  asked: string[]
+): MetricsGet {
+  return async (project, _filter, start, end) => {
+    asked.push(`${project} ${start} ${end}`);
+    return { points: points.map((p) => ({ ...p, start: p.end })) };
+  };
+}
+
+function wakeRecord(at: string, paths: string[]): string {
+  const wake = {
+    at,
+    source: "graph_items",
+    ok: true,
+    owner: [],
+    waiting_on: paths,
+    items: paths.length,
+    listed: [],
+    running: 0,
+    waiting: 0,
+  };
+  return `${JSON.stringify(wake)}\n`;
+}
+
+function lineAfterJudgeCost(output: string[]): string | undefined {
+  return output[output.findIndex((line) => line.startsWith("Judge cost:")) + 1];
+}
+
+test("the report's cost line is off when graph.metrics_project is not set, beside the judge cost", async () => {
+  const h = harness();
+  expect(await main(["report", "--state", state, "--config", "c.yaml"], h.deps)).toBe(0);
+  expect(lineAfterJudgeCost(h.output)).toBe(
+    "graph_items cost per acted-on item: off (graph.metrics_project not set)"
+  );
+  expect(h.calls).toEqual([]);
+});
+
+test("the report's cost line reads UNKNOWN when the cost metric cannot be read", async () => {
+  const h = harness({ config: COST_CONFIG });
+  const asked: string[] = [];
+  h.deps.metrics = async (project, _filter, start, end) => {
+    asked.push(`${project} ${start} ${end}`);
+    throw new Unreadable(
+      "Cloud Monitoring answered 404 NOT_FOUND for projects/acme-metrics/timeSeries: Cannot find the metric."
+    );
+  };
+  writeFileSync(join(state, "wakes.jsonl"), wakeRecord("2026-12-08T23:00:00.000Z", [A]));
+  expect(await main(["report", "--state", state, "--config", "c.yaml"], h.deps)).toBe(0);
+  expect(lineAfterJudgeCost(h.output)).toBe(
+    "graph_items cost per acted-on item: UNKNOWN (the ctx-agent-cost-usd series of acme-metrics cannot be read: Cloud Monitoring answered 404 NOT_FOUND for projects/acme-metrics/timeSeries: Cannot find the metric.)"
+  );
+  // The day before the report's own clock, and no record history read for a cost not known.
+  expect(asked).toEqual(["acme-metrics 2026-12-09T00:00:00.000Z 2026-12-10T00:00:00.000Z"]);
+  expect(h.calls).toEqual([]);
+});
+
+test("the report's cost line reads UNKNOWN when no wake read the graph before the day began", async () => {
+  const h = harness({ config: COST_CONFIG });
+  h.deps.metrics = costPoints([{ end: "2026-12-09T06:00:00Z", mean: 2, count: 3 }], []);
+  writeFileSync(join(state, "wakes.jsonl"), wakeRecord("2026-12-09T12:00:00.000Z", [A]));
+  expect(await main(["report", "--state", state, "--config", "c.yaml"], h.deps)).toBe(0);
+  expect(lineAfterJudgeCost(h.output)).toBe(
+    "graph_items cost per acted-on item: UNKNOWN (the items acted on 2026-12-09 cannot be read: no readable wake at or before 2026-12-09T00:00:00Z, so the records open that day are not known)"
+  );
+});
+
+test("the report's cost line divides the day's cost by the records whose history shows an outcome that day", async () => {
+  const h = harness({ config: COST_CONFIG });
+  const asked: string[] = [];
+  h.deps.metrics = costPoints(
+    [
+      { end: "2026-12-09T06:00:00Z", mean: 2, count: 2 },
+      { end: "2026-12-09T18:00:00Z", mean: 1, count: 2 },
+    ],
+    asked
+  );
+  const C = "questions/c.md";
+  const closed = (path: string) =>
+    recordText(path)
+      .replace("status: open", "status: answered")
+      .replace(
+        "    tier: 1\n",
+        '    tier: 1\n  - quote: "Done."\n    source: slack:C1/2\n    tier: 1\n'
+      );
+  // Each record opened on 2026-12-01; A and B closed on the day, citing another person's message,
+  // and C changed only before it.
+  const commits: Record<string, { sha: string; at: string; text: string }[]> = {
+    [A]: [
+      { sha: "a1", at: "2026-12-01T00:00:00Z", text: recordText(A) },
+      { sha: "a2", at: "2026-12-09T10:00:00Z", text: closed(A) },
+    ],
+    [B]: [
+      { sha: "b1", at: "2026-12-01T00:00:00Z", text: recordText(B) },
+      { sha: "b2", at: "2026-12-09T15:00:00Z", text: closed(B) },
+    ],
+    [C]: [
+      { sha: "c1", at: "2026-12-01T00:00:00Z", text: recordText(C) },
+      { sha: "c2", at: "2026-12-08T09:00:00Z", text: closed(C) },
+    ],
+  };
+  h.deps.gh = async (route) => {
+    h.calls.push(`gh ${route}`);
+    const [base, query] = route.split("?") as [string, string];
+    const q = new URLSearchParams(query);
+    if (base === "repos/acme/graph/commits") {
+      const since = Date.parse(q.get("since") as string);
+      const until = Date.parse(q.get("until") as string);
+      const body = (commits[q.get("path") as string] ?? [])
+        .filter((c) => Date.parse(c.at) >= since && Date.parse(c.at) <= until)
+        .reverse()
+        .map((c) => ({ sha: c.sha, commit: { committer: { date: c.at }, message: "ingest" } }));
+      return { status: 200, body };
+    }
+    const version = Object.values(commits)
+      .flat()
+      .find((c) => base.endsWith(".md") && q.get("ref") === c.sha);
+    return version === undefined
+      ? { status: 404, body: {} }
+      : {
+          status: 200,
+          body: { content: Buffer.from(version.text).toString("base64"), encoding: "base64" },
+        };
+  };
+  writeFileSync(join(state, "wakes.jsonl"), wakeRecord("2026-12-08T23:00:00.000Z", [A, B, C]));
+  expect(
+    await main(["report", "--state", state, "--config", "c.yaml", "--day", "2026-12-09"], h.deps)
+  ).toBe(0);
+  expect(lineAfterJudgeCost(h.output)).toBe(
+    "graph_items cost per acted-on item: $3.00 (6.00 over 2 items, 2026-12-09)"
+  );
+  expect(asked).toEqual(["acme-metrics 2026-12-09T00:00:00.000Z 2026-12-10T00:00:00.000Z"]);
+  // C had no version since the day began, so its whole history was never read.
+  expect(h.calls.filter((c) => c.includes("ref=c"))).toEqual([]);
+
+  // Control: the day before has its own cost and its own closed record, so another figure.
+  h.output.length = 0;
+  h.deps.metrics = costPoints([{ end: "2026-12-08T06:00:00Z", mean: 5, count: 1 }], []);
+  writeFileSync(join(state, "wakes.jsonl"), wakeRecord("2026-12-07T23:00:00.000Z", [A, B, C]));
+  await main(["report", "--state", state, "--config", "c.yaml", "--day", "2026-12-08"], h.deps);
+  expect(lineAfterJudgeCost(h.output)).toBe(
+    "graph_items cost per acted-on item: $5.00 (5.00 over 1 items, 2026-12-08)"
+  );
+});
+
+test("a report day that is not a date is refused", async () => {
+  const h = harness();
+  expect(await main(["report", "--state", state, "--day", "2026-13-40"], h.deps)).toBe(2);
+  expect(h.output.join("\n")).toContain("usage:");
 });
 
 test.each([

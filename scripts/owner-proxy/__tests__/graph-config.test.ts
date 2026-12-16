@@ -33,7 +33,18 @@ test("shadow takes graph.person, graph.server, graph.repository and due.graph_it
     ownerEmail: "ada@example.org",
     ownerGithub: "ada",
     verdictDueMs: 86_400_000,
+    metricsProject: "",
   });
+});
+
+test("graph.metrics_project names the project the cost line reads, and absent reads as empty", () => {
+  const config = (graph: Record<string, unknown>) =>
+    graphConfigOf(
+      base({ kinds: { graph_items: "shadow" }, graph, due: { graph_item: "24h" } }),
+      parseDuration
+    );
+  expect(config({ ...GRAPH, metrics_project: "acme-metrics" }).metricsProject).toBe("acme-metrics");
+  expect(config(GRAPH).metricsProject).toBe("");
 });
 
 test.each([
@@ -61,6 +72,22 @@ test.each([
       graph: { ...GRAPH, repository: "graph" },
     },
     "graph.repository must be <owner>/<repo>",
+  ],
+  [
+    {
+      kinds: { graph_items: "shadow" },
+      due: { graph_item: "24h" },
+      graph: { ...GRAPH, metrics_project: "Acme_Metrics" },
+    },
+    "graph.metrics_project must be a Google Cloud project id",
+  ],
+  [
+    {
+      kinds: { graph_items: "shadow" },
+      due: { graph_item: "24h" },
+      graph: { ...GRAPH, metrics_project: 42 },
+    },
+    "graph.metrics_project must be a Google Cloud project id",
   ],
   [
     { kinds: { graph_items: "shadow" }, graph: GRAPH },

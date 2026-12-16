@@ -101,6 +101,7 @@ function list(input: {
     ownerEmail: "ada@example.org",
     ownerGithub: "ada",
     verdictDueMs: 86_400_000,
+    metricsProject: "",
   };
   return listGraphWork({
     config,

@@ -18,6 +18,8 @@ export interface GraphConfig {
   ownerGithub: string;
   /** How long one graph item may wait for its verdict. */
   verdictDueMs: number;
+  /** The Google Cloud project whose metrics give the cost line, `""` when the owner names none. */
+  metricsProject: string;
 }
 
 export class GraphConfigError extends Error {}
@@ -80,6 +82,7 @@ export function graphConfigOf(
     ownerEmail: stringField(owner, "email"),
     ownerGithub: stringField(owner, "github"),
     verdictDueMs: 0,
+    metricsProject: "",
   };
   if (mode === "off") return config;
 
@@ -100,5 +103,19 @@ export function graphConfigOf(
   if (due === "") {
     throw new GraphConfigError(`due.graph_item is required when kinds.graph_items is ${mode}`);
   }
-  return { ...config, person, server, repository, verdictDueMs: parseDue(due) };
+  const metricsProject = field(graph, "metrics_project") ?? "";
+  if (
+    typeof metricsProject !== "string" ||
+    (metricsProject !== "" && !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(metricsProject))
+  ) {
+    throw new GraphConfigError("graph.metrics_project must be a Google Cloud project id");
+  }
+  return {
+    ...config,
+    person,
+    server,
+    repository,
+    verdictDueMs: parseDue(due),
+    metricsProject,
+  };
 }

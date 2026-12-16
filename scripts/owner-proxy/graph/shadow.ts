@@ -10,6 +10,7 @@ import {
   type Mode,
   parseDuration,
 } from "./config.ts";
+import { COST_LINE, costLine, dayOutcomes, type MetricsGet } from "./cost.ts";
 import { type GhGet, type PullRequest, reviewCoverage } from "./coverage.ts";
 import type { RunCtx } from "./ctx.ts";
 import {
@@ -22,6 +23,7 @@ import {
 import { asObject, field, isStrings, stringField } from "./json.ts";
 import { answerOf, isolationFault, type JudgeRun } from "./judge.ts";
 import { type GraphWorkItem, listGraphWork } from "./listing.ts";
+import { datedFacts, githubHistory, outcomeEvents } from "./outcome.ts";
 import {
   buildPacket,
   type DispatchRead,
@@ -56,6 +58,8 @@ export interface ShadowDeps {
   /** `dispatch search`, in one project when `project` is set. */
   dispatchSearch: (query: string, project: string | null) => Promise<{ ok: boolean; text: string }>;
   gh: GhGet;
+  /** Cloud Monitoring's time series, which the report's cost line reads. */
+  metrics: MetricsGet;
   judge: (request: { dir: string; prompt: string; model: string }) => Promise<JudgeRun>;
   /** Why the judge's effective settings are not isolated, or null when they are. */
   checkJudge: () => Promise<string | null>;
@@ -90,10 +94,11 @@ const RUNNER_SESSION = "graph-shadow-runner";
 const MAX_SEARCHES = 3;
 const MAX_NEEDED_ISSUES = 5;
 const SEARCH_BYTES = 8_000;
+const DAY_MS = 86_400_000;
 
 const USAGE = `usage:
   graph-shadow wake --config <owner-proxy.yaml> --state <dir> [--repeat <n>] [--omp <binary>] [--model <id>]
-  graph-shadow report --state <dir>
+  graph-shadow report --state <dir> [--config <owner-proxy.yaml>] [--day <YYYY-MM-DD>]
   graph-shadow check-judge [--omp <path>] [--state <dir>]`;
 
 export function flag(argv: string[], name: string): string | undefined {
@@ -120,7 +125,8 @@ async function readLines(path: string): Promise<unknown[]> {
     .map((line) => JSON.parse(line));
 }
 
-async function readEntries(state: string): Promise<GraphEntry[]> {
+/** The runner's entries, one JSON line each in `entries.jsonl`; none when the file is absent. */
+export async function readStateEntries(state: string): Promise<GraphEntry[]> {
   return (await readLines(join(state, "entries.jsonl"))).map(parseGraphEntry);
 }
 
@@ -479,7 +485,7 @@ async function judgeWake(
   deps: ShadowDeps
 ): Promise<number> {
   const { orgs, teams } = settings;
-  const entries = await readEntries(state);
+  const entries = await readStateEntries(state);
   const at = deps.now().toISOString();
   const unreadable = async (reason: string): Promise<number> => {
     const record: WakeRecord = { at, source: "graph_items", ok: false, reason };
@@ -598,8 +604,66 @@ function actLine(entry: GraphEntry): string {
   }
 }
 
-async function report(state: string, deps: ShadowDeps): Promise<number> {
-  const entries = await readEntries(state);
+/**
+ * The records the owner owned or waited on through `day`: each readable wake of the state's
+ * `wakes.jsonl` before the day ended. Without a wake from before the day began, a record that
+ * closed early that day was never listed, so the set is not known.
+ */
+function pathsOpenOn(wakes: readonly WakeRecord[], day: string): string[] {
+  const start = Date.parse(`${day}T00:00:00Z`);
+  const readable = wakes.filter(
+    (w): w is ReadableWake => w.ok && Date.parse(w.at) < start + DAY_MS
+  );
+  if (!readable.some((w) => Date.parse(w.at) <= start)) {
+    throw new Unreadable(
+      `no readable wake at or before ${day}T00:00:00Z, so the records open that day are not known`
+    );
+  }
+  return [...new Set(readable.flatMap((w) => [...w.owner, ...w.waiting_on]))];
+}
+
+/**
+ * The cost line of `day`: the day's ctx agent cost over the records whose history shows an
+ * outcome that day, the records read from the state's wakes rather than a daily record.
+ */
+async function costOf(
+  configPath: string | undefined,
+  day: string,
+  wakes: readonly WakeRecord[],
+  deps: ShadowDeps
+): Promise<string> {
+  if (configPath === undefined) {
+    return `${COST_LINE} UNKNOWN (no --config, so graph.metrics_project is not known)`;
+  }
+  let config: GraphConfig;
+  try {
+    config = graphConfigOf(await deps.readConfig(configPath), parseDuration);
+  } catch (error) {
+    const refused = error instanceof GraphConfigError ? "the config is refused: " : "";
+    return `${COST_LINE} UNKNOWN (${refused}${error instanceof Error ? error.message : String(error)})`;
+  }
+  if (config.mode === "off") return `${COST_LINE} off (kinds.graph_items is off)`;
+  const until = deps.now().toISOString();
+  const who = { person: config.person, github: config.ownerGithub, email: config.ownerEmail };
+  return costLine(config.metricsProject, day, deps.metrics, async () => {
+    const facts = datedFacts(deps.ctx(config.server), deps.dispatchGet, deps.gh);
+    return dayOutcomes(
+      pathsOpenOn(wakes, day),
+      day,
+      until,
+      githubHistory(config.repository, deps.gh),
+      async (path, versions) => (await outcomeEvents(path, versions, who, facts)).events
+    );
+  });
+}
+
+async function report(
+  state: string,
+  deps: ShadowDeps,
+  configPath: string | undefined,
+  day: string
+): Promise<number> {
+  const entries = await readStateEntries(state);
   const wakes = await readWakes(state);
   const latest = latestEntries(entries);
   const tools: string[] = [];
@@ -644,6 +708,7 @@ async function report(state: string, deps: ShadowDeps): Promise<number> {
     cost += spent;
     runs += 1;
   }
+  const costText = await costOf(configPath, day, wakes, deps);
 
   const finals = [...latest.values()].filter((e) => e.state === "final");
   const retries = [...latest.values()].filter((e) => e.state === "retry");
@@ -664,6 +729,7 @@ async function report(state: string, deps: ShadowDeps): Promise<number> {
     `Judgements in progress ${inProgress.length}`,
     `Judge runs ${runs}: tool calls ${tools.length}, tools offered ${offered.length}, advisor events ${advisor}`,
     `Judge cost: $${cost.toFixed(2)} over ${runs} judge runs${unpriced === 0 ? "" : `; ${unpriced} model calls carried no price, so the cost is a floor`}`,
+    costText,
     `Judge models: ${[...models].sort().join(", ") || "none"}`,
     isolated
       ? "Writes: none. In shadow the kind makes no ask, comment, issue or graph write, and no judge had a tool."
@@ -699,7 +765,20 @@ export async function main(argv: string[], deps: ShadowDeps): Promise<number> {
     deps.out(USAGE);
     return 2;
   }
-  if (command === "report") return report(state, deps);
+  if (command === "report") {
+    const day =
+      flag(rest, "--day") ?? new Date(deps.now().getTime() - DAY_MS).toISOString().slice(0, 10);
+    const parsed = Date.parse(`${day}T00:00:00Z`);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+      Number.isNaN(parsed) ||
+      new Date(parsed).toISOString().slice(0, 10) !== day
+    ) {
+      deps.out(USAGE);
+      return 2;
+    }
+    return report(state, deps, flag(rest, "--config"), day);
+  }
   if (command !== "wake") {
     deps.out(USAGE);
     return 2;

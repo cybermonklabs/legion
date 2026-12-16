@@ -86,6 +86,14 @@ export async function prepareJudgeHome(home: string, modelsFile: string | null):
   return settings;
 }
 
+/** The models file of the operator's own profile, which a judge's home gets a copy of; null when none. */
+export async function modelsFileOf(omp: string): Promise<string | null> {
+  const printed = await captureCommand([omp, "config", "path"], { timeoutMs: 60_000 });
+  if (printed.timedOut || printed.code !== 0) return null;
+  const models = join(printed.stdout.trim(), "models.yml");
+  return (await Bun.file(models).exists()) ? models : null;
+}
+
 export class JudgeBinaryError extends Error {}
 
 /** A launcher script starts `#!`; the omp release is a compiled binary. */

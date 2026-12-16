@@ -60,6 +60,17 @@ export async function captureCommand(
   }
 }
 
+/** A read command's output as a reader's text: its stdout when it exited 0, else its error. */
+export async function captureText(
+  cmd: string[],
+  timeoutMs: number
+): Promise<{ ok: boolean; text: string }> {
+  const r = await captureCommand(cmd, { timeoutMs });
+  if (r.timedOut)
+    return { ok: false, text: `error: ${cmd.join(" ")} ran past ${timeoutMs / 1000} s` };
+  return { ok: r.code === 0, text: r.code === 0 ? r.stdout : (r.stderr || r.stdout).trim() };
+}
+
 /** How the readers of the runner turn a command's output into an HTTP-like answer. */
 export interface Answer {
   status: number;

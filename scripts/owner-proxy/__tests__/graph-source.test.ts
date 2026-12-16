@@ -14,6 +14,7 @@ const cfg: GraphConfig = {
   ownerEmail: "ada@example.org",
   ownerGithub: "ada",
   verdictDueMs: 86_400_000,
+  metricsProject: "",
 };
 
 function item(path: string, over: Record<string, unknown> = {}): Record<string, unknown> {
