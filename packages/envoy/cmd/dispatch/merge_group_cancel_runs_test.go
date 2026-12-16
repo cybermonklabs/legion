@@ -61,14 +61,14 @@ func (h *groupCancelHarness) awaitRunRecords(t *testing.T, ids ...int64) {
 //   - X asks checks of a new group of pull request 21 before GitHub lists the group's run, beside a
 //     forged workflow_run envelope naming run 21999 on X's branch and head, which GitHub knows none
 //     of. The first pass reads the forged run and refuses it for the event, and with no evidence of
-//     X's run lists X's branch and head; GitHub lists the run once that listing is answered, so the
-//     second pass, 15 s on, finds it there, with no second read of the forged run. The decision
+//     X's run searches X's branch and head; GitHub lists the run once that search is answered, so
+//     the second pass, 15 s on, finds it there, with no second read of the forged run. The decision
 //     lists the unfinished runs and force-cancels the older group's run 21001.
 //   - Y asks checks of a new group of pull request 22, its run's workflow_run envelope recorded
-//     first, beside run 22003 of pull request 22's group Y1, which GitHub completed and whose every
-//     delivery is lost. Y's pass reads its hinted run by its ID and lists the completed runs of its
-//     branch and head, so it makes no listing of its branch and head's unfinished runs; its
-//     decision lists the unfinished runs and force-cancels 22001 and 22003.
+//     first, beside run 22003 of pull request 22's group Y1, in progress, whose every delivery is
+//     lost. Y's pass reads its hinted run by its ID and makes no search for it; it lists its
+//     group's runs once, naming no status, and the unfinished runs, which name 22003, and its
+//     decision force-cancels 22001 and 22003.
 func TestMergeGroupCancelUsesWorkflowRuns(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, "p1")
@@ -80,15 +80,8 @@ func TestMergeGroupCancelUsesWorkflowRuns(t *testing.T) {
 	)
 	eventX := groupCancelEvent{delivery: "group-cancel-x-checks-requested", action: "checks_requested", group: groupX}
 	eventY := groupCancelEvent{delivery: "group-cancel-y-checks-requested", action: "checks_requested", group: groupY}
-	lookupsOf := func(group groupCancelGroup) []groupCancelRequest {
-		return run.github.where(func(r groupCancelRequest) bool {
-			return r.Kind == "list" && r.Query.Get("branch") == group.branch() && r.Query.Get("status") == ""
-		})
-	}
-	completedOf := func(group groupCancelGroup) []groupCancelRequest {
-		return run.github.where(func(r groupCancelRequest) bool {
-			return r.Kind == "list" && r.Query.Get("branch") == group.branch() && r.Query.Get("status") == "completed"
-		})
+	branchListingsOf := func(group groupCancelGroup) []groupCancelRequest {
+		return run.github.where(func(r groupCancelRequest) bool { return r.Kind == "list" && r.Query.Get("branch") == group.branch() })
 	}
 	statusListings := func() []groupCancelRequest {
 		return run.github.where(func(r groupCancelRequest) bool { return r.Kind == "list" && r.Query.Get("branch") == "" })
@@ -103,9 +96,9 @@ func TestMergeGroupCancelUsesWorkflowRuns(t *testing.T) {
 	run.publishRun(t, "group-cancel-x-forged", "requested", groupCancelRun{ID: 21999, Branch: groupX.branch(), Head: groupX.head, Status: "queued"})
 	run.awaitRunRecords(t, 21999)
 	run.publish(t, eventX)
-	testwait.Until(t, "GitHub's answer to X's first listing of its branch and head", func() (withOutput[string], bool) {
-		answered := slices.ContainsFunc(lookupsOf(groupX), func(lookup groupCancelRequest) bool { return lookup.Status != 0 })
-		return readWith(fmt.Sprintf("X's listings %v", lookupsOf(groupX)), run.outputs()), answered
+	testwait.Until(t, "GitHub's answer to X's first search of its branch and head", func() (withOutput[string], bool) {
+		answered := slices.ContainsFunc(branchListingsOf(groupX), func(lookup groupCancelRequest) bool { return lookup.Status != 0 })
+		return readWith(fmt.Sprintf("X's listings %v", branchListingsOf(groupX)), run.outputs()), answered
 	})
 	run.github.add(groupCancelRun{ID: 21002, Branch: groupX.branch(), Head: groupX.head, Status: "queued", Created: time.Now()})
 	run.awaitEvents(t, "X decided", func(rows map[string]groupCancelEventRow) bool { return rows[eventX.delivery].decided != nil })
@@ -113,15 +106,12 @@ func TestMergeGroupCancelUsesWorkflowRuns(t *testing.T) {
 	if reads := readsOf(21999); len(reads) != 1 {
 		t.Errorf("the forged run 21999 was read %d times, want once: %v", len(reads), reads)
 	}
-	lookups := lookupsOf(groupX)
+	lookups := branchListingsOf(groupX)
 	if len(lookups) != 2 {
 		t.Fatalf("X's branch and head were listed %d times, want twice, at receipt and 15 s on: %v", len(lookups), lookups)
 	}
 	if gap := lookups[1].At.Sub(lookups[0].At); gap < 14*time.Second {
-		t.Errorf("X's second listing came %s after its first, want 15 s with no evidence of the run: %v", gap, lookups)
-	}
-	if completed := completedOf(groupX); len(completed) != 0 {
-		t.Errorf("X listed its completed runs %d times, want none: its asking run came from its own listing: %v", len(completed), completed)
+		t.Errorf("X's second search came %s after its first, want 15 s with no evidence of the run: %v", gap, lookups)
 	}
 	listedForX := statusListings()
 	if len(listedForX) != 10 {
@@ -138,11 +128,8 @@ func TestMergeGroupCancelUsesWorkflowRuns(t *testing.T) {
 	run.publish(t, eventY)
 	run.awaitEvents(t, "Y decided", func(rows map[string]groupCancelEventRow) bool { return rows[eventY.delivery].decided != nil })
 
-	if lookups := lookupsOf(groupY); len(lookups) != 0 {
-		t.Errorf("Y's branch and head were listed %d times with no status, want none: its run's workflow_run envelope named it: %v", len(lookups), lookups)
-	}
-	if completed := completedOf(groupY); len(completed) != 1 {
-		t.Errorf("Y listed the completed runs of its branch and head %d times, want once: %v", len(completed), completed)
+	if listings := branchListingsOf(groupY); len(listings) != 1 || listings[0].Query.Has("status") {
+		t.Errorf("Y's branch and head were listed %v, want once, naming no status: its group's runs", listings)
 	}
 	if reads := readsOf(22002); len(reads) != 1 {
 		t.Errorf("Y's run 22002 was read %d times, want once, by its ID: %v", len(reads), reads)
@@ -162,5 +149,14 @@ func TestMergeGroupCancelUsesWorkflowRuns(t *testing.T) {
 	}
 	if want := map[string]string{eventX.delivery: "listing", eventY.delivery: "hint"}; !maps.Equal(sources, want) {
 		t.Errorf("the asking runs came from %v, want %v", sources, want)
+	}
+	calls := map[string]int{}
+	for _, line := range groupCancelLines(output, "dispatch: merge group cancel request") {
+		if line["call"] == "asking_lookup" || line["call"] == "group_runs" {
+			calls[line["delivery_guid"]+" "+line["call"]]++
+		}
+	}
+	if want := map[string]int{eventX.delivery + " asking_lookup": 2, eventY.delivery + " group_runs": 1}; !maps.Equal(calls, want) {
+		t.Errorf("the branch-and-head listings by event and call are %v, want X's two searches and Y's one listing of its group's runs", calls)
 	}
 }

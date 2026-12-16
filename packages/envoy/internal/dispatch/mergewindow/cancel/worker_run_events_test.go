@@ -13,7 +13,7 @@ import (
 
 // earlierRunLine is the worker's line naming the run of the group's branch and head, created
 // before the hinted one, that it takes as the asking run.
-const earlierRunLine = "dispatch: merge group cancel: an unfinished merge_group run of the group's branch and head created before the hinted one is the asking run"
+const earlierRunLine = "dispatch: merge group cancel: an earlier merge_group run of the group's branch and head is the asking run in place of the hinted one"
 
 // callCount is how many request lines of guid's event name call.
 func (r *rig) callCount(guid, call string) int {
@@ -24,6 +24,16 @@ func (r *rig) callCount(guid, call string) int {
 		}
 	}
 	return calls
+}
+
+// requireGroupRuns fails the row unless guid's event listed its group's runs want times: once for
+// each pass whose asking run came from a hint or a saved run, and never on a pass whose own search
+// listed it.
+func requireGroupRuns(t *testing.T, r *rig, guid string, want int) {
+	t.Helper()
+	if got := r.callCount(guid, "group_runs"); got != want {
+		t.Fatalf("event %s listed its group's runs %d times, want %d", guid, got, want)
+	}
 }
 
 // twoPullRequests is a world of two pull requests' groups for the rows that decide two events of
@@ -85,6 +95,7 @@ var runEventRows = []traceCase{
 		if refused := r.lines(refusedLine, "guid-b"); len(refused) != 1 || refused[0]["run_id"] != float64(2299) {
 			t.Fatalf("refused hints %v, want run 2299's once", refused)
 		}
+		requireGroupRuns(t, r, "guid-b", 0)
 		r.requirePosts()
 		r.requireOutcome(id, "guid-b", cancel.OutcomeHandedOff)
 	}},
@@ -121,6 +132,7 @@ var runEventRows = []traceCase{
 		if refused := db.refused.Load(); refused != 2 {
 			t.Fatalf("the store refused %d statements, want the two passes' hint reads", refused)
 		}
+		requireGroupRuns(t, r, "guid-b", 0)
 	}},
 	{"a-lapsed-pass-keeps-its-refused-hint-and-asking-run", func(t *testing.T, r *rig) {
 		// b's branch and head have two hints: b's own run, and run 2999, which GitHub knows none
@@ -145,6 +157,7 @@ var runEventRows = []traceCase{
 		if reads := r.runReads("next"); !slices.Equal(reads, []int64{a.ID}) {
 			t.Fatalf("the next worker read runs %v, want run %d alone", reads, a.ID)
 		}
+		requireGroupRuns(t, r, "guid-b", 2)
 		r.requirePosts(a.ID)
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
@@ -167,6 +180,8 @@ var runEventRows = []traceCase{
 		if found := r.lines(earlierRunLine, "guid-d"); len(found) != 1 || found[0]["run_id"] != float64(f.ID) {
 			t.Fatalf("d's earlier-run lines are %v, want one naming f", found)
 		}
+		requireGroupRuns(t, r, "guid-b", 1)
+		requireGroupRuns(t, r, "guid-d", 1)
 		r.requirePosts(world.a.ID, world.c.ID)
 		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
 	}},
@@ -185,6 +200,8 @@ var runEventRows = []traceCase{
 			t.Fatalf("runs read by ID %v, want b's hinted run once", reads)
 		}
 		requireNoHintRead(t, r, "guid-b-destroyed")
+		requireGroupRuns(t, r, "guid-b", 1)
+		requireGroupRuns(t, r, "guid-b-destroyed", 0)
 		r.requirePosts(a.ID, b.ID)
 		r.requireOutcome(started, "guid-b", cancel.OutcomeCancelled)
 		r.requireOutcome(destroyed, "guid-b-destroyed", cancel.OutcomeCancelled)
@@ -220,6 +237,8 @@ var runEventRows = []traceCase{
 			t.Fatalf("runs read by ID %v, want b's hinted run once", reads)
 		}
 		requireNoHintRead(t, r, "guid-b-destroyed")
+		requireGroupRuns(t, r, "guid-b", 1)
+		requireGroupRuns(t, r, "guid-b-destroyed", 0)
 		if got := moments(r.gh.of("cancel")); len(got) != 2 || got[0] != 5*time.Second || got[1] < 12*time.Second {
 			t.Fatalf("force-cancels at %v, want a's at the hint, 5s, and b's after the second snapshot, from 12s", got)
 		}

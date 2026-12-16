@@ -80,14 +80,14 @@ func (p *pass) started(ctx context.Context) result {
 	}
 	if source != askingFromListing {
 		// A hinted run, and a run a pass persisted, come with no listing of the group's branch and
-		// head: the unfinished runs hold every unfinished run of that branch and head, so one
-		// listing of its completed runs leaves the group's earliest run, which is the asking run,
-		// out of none of them.
-		done, err := p.listRuns(ctx, "asking_completed", runQuery{event: "merge_group", branch: branch, headSHA: p.ev.HeadSHA, status: "completed"})
+		// head, and the group's earliest run, which is the asking run, can be one the unfinished
+		// runs leave out: completed, or re-run after its status was listed. One listing of the
+		// branch and head that names no status names it whatever its status.
+		group, err := p.listRuns(ctx, "group_runs", runQuery{event: "merge_group", branch: branch, headSHA: p.ev.HeadSHA})
 		if err != nil {
 			return p.failed(err, r)
 		}
-		listed = withRuns(listed, done)
+		listed = withRuns(listed, group)
 	}
 	if !slices.ContainsFunc(listed, func(run mergegroupcancel.Run) bool { return run.ID == asking.ID }) {
 		listed = append(listed, asking)
@@ -96,7 +96,7 @@ func (p *pass) started(ctx context.Context) result {
 		// An earlier pass may have persisted a hinted run before it could finish
 		// the active listing. In both cases use the earliest confirmed run.
 		if earliest, _ := askingRun(listed, branch, p.ev.HeadSHA); earliest.ID != asking.ID {
-			p.log.Warn("dispatch: merge group cancel: an unfinished merge_group run of the group's branch and head created before the hinted one is the asking run",
+			p.log.Warn("dispatch: merge group cancel: an earlier merge_group run of the group's branch and head is the asking run in place of the hinted one",
 				"run_id", earliest.ID, "hinted_run_id", asking.ID)
 			asking = earliest
 			r.asking = &AskingRun{ID: asking.ID, CreatedAt: asking.CreatedAt}

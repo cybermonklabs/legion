@@ -1131,7 +1131,7 @@ With no hint confirmed it lists the runs of the branch and head: at receipt, the
 When the worker discovers a run, it logs the source (`hint` or `listing`) and how many hints it read.
 If it reuses a saved run, it does not count another discovery.
 With it, the pass lists the workflow's unfinished `merge_group` runs and its unfinished `workflow_dispatch` runs on queue branches, one listing for each of the five unfinished statuses, every page of ten runs (`runsPageSize`: a page of a hundred passes the client's 1 MiB answer limit), splitting a creation window whose first page counts more than GitHub's 1,000 results (`resultCap`); reads by ID each run a replacement's title names that the listings leave out; and hands them to `mergegroupcancel.DecideStarted`.
-Where the asking run came from a hint or a saved run, so no listing of this pass named the group's own runs, the pass also lists the completed runs of the branch and head once (`asking_completed`): the unfinished runs hold every unfinished run of that branch and head, and a completed run created before the hinted one is the asking run, which keeps a newer group's run that would otherwise be cancelled.
+Where the asking run came from a hint or a saved run, so no listing of this pass named the group's own runs, the pass also lists the runs of the branch and head once, naming no status (`group_runs`): the group's earliest run is the asking run, and it can be one the unfinished runs leave out, completed or re-run after its status was listed; taking it keeps a newer group's run that would otherwise be cancelled.
 A `destroyed` event of reason `merged` is kept with no request.
 Any other reads the removed branch alone every 5 seconds while it still names the destroyed head, and keeps the runs once 60 seconds from receipt have passed (`refEvery`, `refBound`); the first read whose branch no longer names that head, with the base read right after it, is the first snapshot, and the second, the branch and its base again, follows 10 seconds after it (`snapshotGap`).
 It then lists the destroyed head's runs on the branch, both events and every page, reads the named runs, compares each distinct unfinished head with the base once, and hands them to `mergegroupcancel.DecideRemoval`; a snapshot that read no base decides nothing, and the event is handed off.
@@ -1162,7 +1162,7 @@ The lines:
 | `dispatch delivery: recorded a merge_group run hint for the merge-group cancel` | INFO | `record` (`inserted` or `unchanged`), `events_woken`, `repo`, `workflow`, `head_branch`, `head_sha`, `run_id`, `action`, `delivery_guid` |
 | `dispatch delivery: a merge_group workflow run names no run ID the merge-group cancel can read` | WARN | `repo`, `workflow`, `run_id`, `delivery_guid` |
 | `dispatch delivery: a merge_group run hint was not recorded for the merge-group cancel; the cancel lists the asking run` | WARN | `repo`, `workflow`, `run_id`, `delivery_guid`, `error` |
-| `dispatch: merge group cancel request` | INFO | one a GitHub HTTP attempt: `app_id`, `installation`, `auth` (`app_jwt` or `installation_token`), `call` (`token`, `asking_hint`, `asking_lookup`, `asking_completed`, `run_list`, `run_read`, `branch_ref`, `base_ref`, `compare` or `force_cancel`), `method`, `template`, `answer`, `rate_resource`, `rate_limit`, `rate_remaining`, `rate_used`, `rate_reset`, each `unknown` where the attempt carried none; never a token, query or body |
+| `dispatch: merge group cancel request` | INFO | one a GitHub HTTP attempt: `app_id`, `installation`, `auth` (`app_jwt` or `installation_token`), `call` (`token`, `asking_hint`, `asking_lookup`, `group_runs`, `run_list`, `run_read`, `branch_ref`, `base_ref`, `compare` or `force_cancel`), `method`, `template`, `answer`, `rate_resource`, `rate_limit`, `rate_remaining`, `rate_used`, `rate_reset`, each `unknown` where the attempt carried none; never a token, query or body |
 | `dispatch: merge group cancel token scope` | INFO | once a token: `token_repository`, `permissions`, `expires_at` |
 | `dispatch: merge group cancel decision` | INFO | one a judged run: `run_id`, `run_event`, `run_head_branch`, `run_head_sha`, `run_status`, `run_created_at`, `verdict` (`cancel` or `keep`), `why`, `unknown` |
 | `dispatch: merge group cancel force-cancel` | INFO | `run_id`, `status`, `accepted`, `error` |
@@ -1170,7 +1170,7 @@ The lines:
 | `dispatch: merge group cancel waits` | INFO | the event waits for its next due time, held under the pass's claim for its worker, or, where the process is stopping, released, due at once: `next_due_at`, `why`, `first_snapshot`, `second_snapshot`, `last_read` |
 | `dispatch: merge group cancel: found the asking run` | INFO | `asking_source` (`hint` or `listing`), `run_id`, `run_created_at`, `hints` (the hints the pass read) |
 | `dispatch: merge group cancel: GitHub's read of a hinted run does not confirm it as the group's; the hint is not used` | WARN | `run_id`, `why` |
-| `dispatch: merge group cancel: an unfinished merge_group run of the group's branch and head created before the hinted one is the asking run` | WARN | `run_id`, `hinted_run_id` |
+| `dispatch: merge group cancel: an earlier merge_group run of the group's branch and head is the asking run in place of the hinted one` | WARN | `run_id`, `hinted_run_id` |
 | `dispatch: merge group cancel: the run hints could not be read; the asking run is listed` | WARN | `error` |
 | `dispatch: merge group cancel: took the event over from a pass whose claim and request deadline had passed` | INFO | `previous_owner`, `unknown_attempts` |
 | `dispatch: merge group cancel: the earlier force-cancel's result is unknown; the run is read before it is asked again` | WARN | `run_id`, `attempted_at`, `attempt_owner` |
@@ -1230,7 +1230,7 @@ The boundaries, each one event:
 | An installation without Actions write, handed off | `checks_requested` | 13 | 11 | 0 |
 | An unknown force-cancel recovered: a pass that stopped after its POST, then the pass of another process that took the event over, read the run and asked again | `checks_requested` | 31 | 25 | 0 |
 | A hint GitHub refuses, read once, beside the asking run never listed through three minutes | `checks_requested` | 16 | 14 | 0 |
-| An event whose hinted run a run of its branch and head, created before it, replaces | `checks_requested` | 15 | 15 | 0 |
+| An event whose hinted run a run of its branch and head, created before it, replaces | `checks_requested` | 13 | 13 | 0 |
 
 An expired token, one 55 minutes past its mint (GitHub's hour less the client's 5-minute slack, `tokenExpirySlack`), costs its mint, and the installation lookup too where no mint of the last 10 minutes has refreshed the client's record of the installation: no more than a cold one.
 Each ten unfinished runs of the workflow of one event and status add a page to that listing in every `checks_requested` event, and each read retried adds up to two attempts; the boundaries are separate, and their counts do not add up to a bound.

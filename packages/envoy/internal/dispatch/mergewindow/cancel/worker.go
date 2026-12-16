@@ -106,8 +106,8 @@ var errShutdown = errors.New("the process is stopping")
 //
 // A checks_requested event reuses its saved asking run. Otherwise it verifies a workflow_run hint
 // against GitHub or lists runs by branch and head. It lists the unfinished merge-group runs and the
-// unfinished replacement dispatches on queue branches, beside the completed runs of the group's
-// branch and head where it listed none of its own, and hands them to
+// unfinished replacement dispatches on queue branches, beside every run of the group's branch and
+// head where its own search listed none, and hands them to
 // mergegroupcancel.DecideStarted; a destroyed event reads the removed branch and its base twice,
 // ten seconds apart, once the branch no longer names the destroyed head, lists the runs of that
 // head, compares each unfinished head with the base, and hands them to mergegroupcancel.DecideRemoval.

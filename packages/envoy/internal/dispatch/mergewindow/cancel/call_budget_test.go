@@ -107,7 +107,7 @@ func (r *rig) attempts() []attempt {
 
 // kind is what an attempt asked for, by the names the counts carry: the installation lookup, the
 // grant read and a token's mint, each under the cancel App's JWT; the asking run's listing, the
-// listing of the group's completed runs a hinted pass makes, and the listings of the runs the
+// listing of the group's runs a hinted pass makes, and the listings of the runs the
 // decision judges, each later page apart from the first; a run's read by its ID; the removed
 // branch's and the base's ref reads; a compare; and a force-cancel.
 func (a attempt) kind() string {
@@ -123,8 +123,8 @@ func (a attempt) kind() string {
 		switch a.line["call"] {
 		case "asking_lookup":
 			kind = "asking_list"
-		case "asking_completed":
-			kind = "asking_completed_list"
+		case "group_runs":
+			kind = "group_runs_list"
 		}
 		if a.sent.Query.Get("page") != "1" {
 			kind += "_next_page"

@@ -7,11 +7,12 @@ body: |-
   a pass holds that event. The worker reads each hinted run by its ID and takes it only when
   GitHub's answer names the entry's workflow file, the `merge_group` event, the group's branch and
   head, and a creation time within the listing's window; a hint GitHub refuses is read once for an
-  event. A pass whose asking run came from a hint, or from the run a pass saved, lists the completed
-  runs of the group's branch and head once, so a run created before the hinted one is still the
-  asking run. Without a confirmed hint, it lists as before, through the same three-minute bound. The
+  event. A pass whose asking run came from a hint, or from the run a pass saved, lists the runs of
+  the group's branch and head once, naming no status, so a run created before the hinted one is
+  still the asking run, completed or re-run. Without a confirmed hint, it lists as before, through
+  the same three-minute bound. The
   worker logs `found the asking run` with `asking_source` `hint` or `listing`, and the request lines
-  name the new `asking_hint` and `asking_completed` calls. Migration `20261215061628` adds
+  name the new `asking_hint` and `group_runs` calls. Migration `20261215061628` adds
   `merge_group_cancel_run_hints` and two columns of `merge_group_cancel_events`.
 time: 2026-12-15T06:36:15Z
 custom:

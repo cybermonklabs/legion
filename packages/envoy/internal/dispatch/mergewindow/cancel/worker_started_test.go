@@ -221,6 +221,7 @@ var startedRows = []traceCase{
 		if reads := r.runReads("two"); len(reads) != 0 {
 			t.Fatalf("worker two read runs %v by ID, want none: the asking run and its creation time are known", reads)
 		}
+		requireGroupRuns(t, r, "guid-b", 1)
 		r.requirePosts(a.ID)
 		r.requireVerdicts("guid-b", map[int64]string{a.ID: "cancel", b.ID: "keep", c.ID: "keep"})
 		if why := r.why("guid-b", b.ID); why != "this is the asking run" {
@@ -256,7 +257,8 @@ var startedRows = []traceCase{
 	}},
 	{"asking-from-hint-before-the-event", func(t *testing.T, r *rig) {
 		// The asking run's workflow_run deliveries, each of its actions and a redelivery, reach
-		// Dispatch before the checks_requested: one hint, read once by its ID, and no listing.
+		// Dispatch before the checks_requested: one hint, read once by its ID, no search for the
+		// asking run, and one listing of the group's runs.
 		a, b := r.olderAndAsking(1501, 1502)
 		for i, want := range []bool{true, false, false} {
 			if inserted, woken := r.hint(b.ID, b, t0.Add(time.Duration(i-3)*time.Second)); inserted != want || woken != 0 {
@@ -271,6 +273,7 @@ var startedRows = []traceCase{
 		if reads := r.runReads("a"); !slices.Equal(reads, []int64{b.ID}) {
 			t.Fatalf("runs read by ID %v, want the hinted run %d once", reads, b.ID)
 		}
+		requireGroupRuns(t, r, "guid-b", 1)
 		if _, ok := logtest.LineWhere(r.lines(requestLine, "guid-b"), func(line map[string]any) bool { return line["call"] == "asking_hint" }); !ok {
 			t.Fatalf("no request line of the hinted run's read, call asking_hint:\n%s", r.logs.Lines(requestLine))
 		}
@@ -300,6 +303,7 @@ var startedRows = []traceCase{
 		if got := moments(r.lookups()); !slices.Equal(got, []time.Duration{0}) {
 			t.Fatalf("the asking run was listed at %v, want once, at 0s", got)
 		}
+		requireGroupRuns(t, r, "guid-b", 1)
 		if got := moments(r.gh.of("cancel")); !slices.Equal(got, []time.Duration{5 * time.Second}) {
 			t.Fatalf("force-cancels at %v, want one at the hint, 5s", got)
 		}
@@ -312,7 +316,8 @@ var startedRows = []traceCase{
 	{"hints-of-other-runs-are-refused", func(t *testing.T, r *rig) {
 		// Hints of b's branch and head that name a run GitHub knows none of, and runs GitHub answers
 		// as another branch's, another head's, another event's, another workflow's and one created
-		// before the listing's window, beside b's own: b alone is taken, with no listing.
+		// before the listing's window, beside b's own: b alone is taken, with no search for the asking
+		// run.
 		a, b := r.olderAndAsking(1701, 1702)
 		refusals := map[int64]string{1700: "GitHub knows no such run"}
 		refuse := func(id int64, why string, change func(*fakeRun)) {
@@ -347,6 +352,7 @@ var startedRows = []traceCase{
 		if len(refused) != len(refusals) {
 			t.Fatalf("%d hints refused, want %d: %v", len(refused), len(refusals), refused)
 		}
+		requireGroupRuns(t, r, "guid-b", 1)
 		r.requirePosts(a.ID)
 		r.requireVerdicts("guid-b", map[int64]string{a.ID: "cancel", b.ID: "keep"})
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
@@ -372,6 +378,7 @@ var startedRows = []traceCase{
 		if refused := r.lines(refusedLine, "guid-b"); len(refused) != 1 || refused[0]["run_id"] != float64(other.ID) {
 			t.Fatalf("refused hints %v, want run %d's", refused, other.ID)
 		}
+		requireGroupRuns(t, r, "guid-b", 0)
 		r.requirePosts(a.ID)
 		r.requireVerdicts("guid-b", map[int64]string{a.ID: "cancel", b.ID: "keep", other.ID: "keep"})
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
@@ -401,6 +408,7 @@ var startedRows = []traceCase{
 		if lookups := r.lookups(); len(lookups) != 1 {
 			t.Fatalf("the asking run was listed by %v, want once", lookups)
 		}
+		requireGroupRuns(t, r, "guid-b", 0)
 		r.requirePosts(a.ID)
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 		if found := r.found("guid-b"); found["asking_source"] != "listing" || found["hints"] != float64(0) {
@@ -409,8 +417,8 @@ var startedRows = []traceCase{
 	}},
 	{"an-earlier-run-of-the-group-is-the-asking-run", func(t *testing.T, r *rig) {
 		// GitHub holds two unfinished merge_group runs of b's branch and head, and the hint names the
-		// later one. The listing of the unfinished runs names the earlier, which the listing of the
-		// branch and head would have taken as the asking run, so the later is kept, not cancelled.
+		// later one. The listing of the group's runs names the earlier, which the search for the
+		// asking run would have taken, so the later is kept, not cancelled.
 		a, b := r.olderAndAsking(2001, 2002)
 		later := &fakeRun{ID: 2003, HeadBranch: b.HeadBranch, HeadSHA: b.HeadSHA, Status: "in_progress", CreatedAt: ago(4)}
 		r.gh.add(later)
@@ -420,6 +428,7 @@ var startedRows = []traceCase{
 		if lookups := r.lookups(); len(lookups) != 0 {
 			t.Fatalf("the asking run was listed by %v, want no listing", lookups)
 		}
+		requireGroupRuns(t, r, "guid-b", 1)
 		r.requirePosts(a.ID)
 		r.requireVerdicts("guid-b", map[int64]string{a.ID: "cancel", b.ID: "keep", later.ID: "keep"})
 		if why := r.why("guid-b", b.ID); why != "this is the asking run" {

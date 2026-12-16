@@ -290,15 +290,42 @@ func (r *rig) requireEveryRequestLogged() {
 	}
 }
 
-// lookups is the asking run's reads: the listings of one branch and head with no status.
+// lookups is the searches for the asking run: the listings of one branch and head with no status
+// whose request line names asking_lookup.
 func (r *rig) lookups() []request {
-	var lookups []request
-	for _, req := range r.gh.of("list") {
-		if req.Query.Has("head_sha") && !req.Query.Has("status") && req.Query.Get("event") == "merge_group" {
-			lookups = append(lookups, req)
+	r.t.Helper()
+	return r.branchListings("asking_lookup")
+}
+
+// branchListings is the listings of one branch and head with no status whose request line names
+// call. The search for the asking run and the listing of the group's runs ask GitHub the same
+// query, so the call of each comes from its own request line: the fake records the listings, and
+// the observer logs their lines, in one order, since a worker sends one request at a time. The row
+// fails where the two disagree in number, or where a line names call for a listing of another
+// shape.
+func (r *rig) branchListings(call string) []request {
+	r.t.Helper()
+	var lines []map[string]any
+	for _, line := range r.lines(requestLine, "") {
+		if fmt.Sprint(line["method"], " ", line["template"]) == fakeEndpoints["list"] {
+			lines = append(lines, line)
 		}
 	}
-	return lookups
+	lists := r.gh.of("list")
+	if len(lists) != len(lines) {
+		r.t.Fatalf("the fake recorded %d listings and the request observer %d:\n%s", len(lists), len(lines), r.sentText())
+	}
+	var matched []request
+	for i, req := range lists {
+		if lines[i]["call"] != call {
+			continue
+		}
+		if !req.Query.Has("head_sha") || req.Query.Has("status") || req.Query.Get("event") != "merge_group" {
+			r.t.Fatalf("listing %d's request line names %s, for the listing %s", i+1, call, req)
+		}
+		matched = append(matched, req)
+	}
+	return matched
 }
 
 // moments is the fake moments of reqs, from t0.
