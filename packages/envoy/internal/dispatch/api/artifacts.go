@@ -1360,10 +1360,12 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 
 // getArtifactTextByID answers GET /api/v1/artifacts/{id}/text. A document Dispatch does not hold is
 // 404 ARTIFACT_TEXT_NOT_FOUND here (textNotFound, and the route's NotFoundMessage for an id the
-// prefix layer finds no document for), where every other read of a document by its id answers
-// ARTIFACT_NOT_FOUND: a page of the release before the delete mark deletes every edit its browser
-// saved of a document whose by-id text read answers ARTIFACT_NOT_FOUND, and those edits can be the
-// only copy of what a person typed, so this read never answers that code.
+// prefix layer finds no document for and for a document of a project the caller does not read,
+// which the document check answers as one Dispatch does not hold), where every other read of a
+// document by its id answers ARTIFACT_NOT_FOUND: a page of the release before the delete mark
+// deletes every edit its browser saved of a document whose by-id text read answers
+// ARTIFACT_NOT_FOUND, and those edits can be the only copy of what a person typed, so this read
+// never answers that code.
 func (s *server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactText(w, r, textNotFound)
 }

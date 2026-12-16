@@ -98,12 +98,14 @@ func canonicalizeUUIDPath(r *http.Request, name string) {
 // /artifacts/{id}/blocks/{block_id} — and otherwise among every item of the kind, the same set
 // a whole id is looked for in; the route then applies its own rule to the item resolved, the
 // direct-message guard and the project check included. One match rewrites the value
-// (SetPathValue). A prefix two items or more carry is 409 ID_AMBIGUOUS. One nothing carries is
-// the 404 that route answers for a whole id of its kind that names no item (idRoute.NotFound),
-// so a short id fails where a whole one fails; the one route that answers no 404 for an id it
-// does not hold keeps that answer (idRoute.NoNotFound). Either way the handler never runs, which is
-// where this differs from a whole id on a request that is malformed besides: the whole id would
-// reach the handler and be refused for that other reason first, and the prefix is refused here.
+// (SetPathValue), but for a document of a project the caller does not read: its prefix is answered
+// as one nothing carries, as the document check answers its whole id (withinSeenDocument). A
+// prefix two items or more carry is 409 ID_AMBIGUOUS. One nothing carries is the 404 that route
+// answers for a whole id of its kind that names no item (idRoute.NotFound), so a short id fails
+// where a whole one fails; the one route that answers no 404 for an id it does not hold keeps that
+// answer (idRoute.NoNotFound). Either way the handler never runs, which is where this differs from
+// a whole id on a request that is malformed besides: the whole id would reach the handler and be
+// refused for that other reason first, and the prefix is refused here.
 //
 // Nothing is read for a caller that did not authenticate: every route with an id in its path is
 // an authenticated one, and its refusal is written further in, by the keyed layer for a keyed
@@ -154,8 +156,27 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			if entry.WithinIssue {
 				scope.IssueKey = r.PathValue("key")
 			}
-			if !s.resolvePathValue(w, r, "id", entry.Kind, scope, id, who, viewer, itemNotFound(entry, id)) {
+			notFound := itemNotFound(entry, id)
+			if !s.resolvePathValue(w, r, "id", entry.Kind, scope, id, who, viewer, notFound) {
 				return
+			}
+			// A document of a project the caller does not read (documentsHiddenFrom) is none the
+			// prefix names for that caller: the prefix is answered as one nothing carries, as the
+			// document check answers the whole id (withinSeenDocument), and the path keeps the
+			// prefix as written, so neither the words of the answer nor a header that reads the
+			// path, a /api/v1 answer's Link, tells that caller the document or its whole id.
+			if whole := r.PathValue("id"); entry.Kind == "artifact" && whole != id {
+				hidden, err := s.documentsHiddenFrom(r.Context(), actor, documentProjectsByID, []string{whole})
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if hidden[whole] {
+					r.SetPathValue("id", id)
+					if !notFound.answer(w, r, entry.Kind, id) {
+						return
+					}
+				}
 			}
 		}
 		if blockID != "" {
@@ -224,18 +245,25 @@ func (s *server) resolvePathValue(
 		return false
 	}
 	if whole == "" {
-		if notFound.none {
-			return true
-		}
-		message := notFound.message
-		if message == "" {
-			message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
-		}
-		writeError(w, r, notFound.code, message)
-		return false
+		return notFound.answer(w, r, kind, prefix)
 	}
 	r.SetPathValue(name, whole)
 	return true
+}
+
+// answer writes what a route answers prefix, an id of kind written short that names nothing,
+// and reports whether the request may go on: false once it has written the 404, true where the
+// route answers none (prefixNotFound.none), the value then left as written for the handler.
+func (notFound prefixNotFound) answer(w http.ResponseWriter, r *http.Request, kind, prefix string) bool {
+	if notFound.none {
+		return true
+	}
+	message := notFound.message
+	if message == "" {
+		message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
+	}
+	writeError(w, r, notFound.code, message)
+	return false
 }
 
 // wholeID is the whole id prefix names within scope, among the items who may see, and "" for a

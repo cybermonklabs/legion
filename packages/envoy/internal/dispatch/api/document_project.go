@@ -52,22 +52,25 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 
 // missingDocumentAnswer writes what route answers documents that do not exist, from the caller's
 // own spelling of the path: a document named by its id, the 404 the route gives an id that names
-// none (idRoute.NotFound, else ARTIFACT_NOT_FOUND); a document named by its slug, the refusal of a
-// slug its issue or its project holds no document under (documentReferenceError), but for the
-// pre-mortem conversion, which refuses an issue no row holds in its own words (ConvertPremortem);
-// the documents of an issue or of a project, the 404 of an issue or a project that does not exist,
-// but for the /api/v1 list of an issue's documents, which answers an issue that does not exist an
-// empty list. The answer is chosen from the route's facts at mount, so the closure holds no
-// apiRoute.
+// none (idRoute.NotFound, else ARTIFACT_NOT_FOUND), in the route's own words where it declares
+// them (idRoute.NotFoundMessage); a document named by its slug, the refusal of a slug its issue or
+// its project holds no document under (documentReferenceError), but for the pre-mortem conversion,
+// which refuses an issue no row holds in its own words (ConvertPremortem); the documents of an
+// issue or of a project, the 404 of an issue or a project that does not exist, but for the /api/v1
+// list of an issue's documents, which answers an issue that does not exist an empty list. The
+// answer is chosen from the route's facts at mount, so the closure holds no apiRoute.
 func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.HandlerFunc {
 	var missing func(*http.Request) error
 	switch {
 	case of == projectPathArtifact, of == projectPathMarkedDocument:
-		code := apicode.ArtifactNotFound
+		code, message := apicode.ArtifactNotFound, "artifact not found"
 		if route.IDs != nil && !route.IDs.NotFound.IsZero() {
 			code = route.IDs.NotFound
 		}
-		missing = func(*http.Request) error { return errorf(code, "artifact not found") }
+		if route.IDs != nil && route.IDs.NotFoundMessage != "" {
+			message = route.IDs.NotFoundMessage
+		}
+		missing = func(*http.Request) error { return errorf(code, "%s", message) }
 	case route.Method+" "+route.Pattern == premortemConvertRoute:
 		missing = func(r *http.Request) error {
 			return errorf(apicode.ArtifactNotFound, "no issue %s holds a document %q", r.PathValue("key"), r.PathValue("slug"))
