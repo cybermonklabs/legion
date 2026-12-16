@@ -7684,7 +7684,8 @@ Each item below names a field of the line, then what it holds.
 
   How many requests the request sent to GitHub on its own context, through each of Dispatch's GitHub clients (`accesslog.GitHubTransport`): the App's REST and GraphQL calls, its installation lookups and token mints, the web app's GitHub reads (`/api/github/rest/`), and the account link's code exchange, refresh, `/user` read and revocation.
   A redirect the client follows is two requests, and a revalidation GitHub answers `304` is one; an answer a client serves from its cache, and a request a rate limit holds before it is sent, count none.
-  A cached lookup's shared fetch counts on the line of the request that started it, and on none of those that wait on it.
+  A cached lookup's shared fetch counts on the line of the request that started it, and on none of those that wait on it, while that request still waits on it.
+  The fetch runs on after that request stops waiting, its client gone or its deadline passed, and a request it sends once that request's line is written counts on no line.
   The download of an artifact from the storage GitHub redirects to is no request to GitHub, and counts none.
   `0` when the request sent none; work Dispatch runs on a context of its own adds nothing (`accesslog.Timing` lists it).
 

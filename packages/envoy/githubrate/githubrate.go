@@ -106,8 +106,10 @@ func WithoutCounting(ctx context.Context) context.Context {
 }
 
 // Counted reports whether a request sent on ctx counts as a call to GitHub: false where
-// WithoutCounting marked ctx. Dispatch's access line counts its requests' calls to GitHub by it
-// too (accesslog.GitHubTransport), so the line and these counts agree on what a call to GitHub is.
+// WithoutCounting marked ctx. Dispatch's access line reads it too (accesslog.GitHubTransport), so
+// neither counts a request WithoutCounting marks. The two differ on the rest: a Counter counts no
+// 304 answer and no GET /rate_limit (Transport), which GitHub does not charge, and the access line
+// counts both.
 func Counted(ctx context.Context) bool {
 	skip, _ := ctx.Value(withoutCountKey{}).(bool)
 	return !skip

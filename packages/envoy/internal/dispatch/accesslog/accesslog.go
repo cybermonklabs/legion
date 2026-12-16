@@ -241,9 +241,10 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 // before it is sent, add nothing, and a revalidation GitHub answers 304 adds one. A shared fetch
 // keeps the values of the context of the request that started it (githubapp's ttlCache.get,
 // githubapi's responseCache.read), so its requests count on that request's line alone, and on
-// none of those that wait on it. A request githubrate.WithoutCounting marks is no request to
-// GitHub (githubapp's download of an artifact from the storage GitHub redirects to), and adds
-// nothing.
+// none of those that wait on it, while that request still waits on it: the fetch runs on after
+// that request stops waiting, and a request it sends once that request's line is written counts
+// on no line. A request githubrate.WithoutCounting marks is no request to GitHub (githubapp's
+// download of an artifact from the storage GitHub redirects to), and adds nothing.
 func GitHubTransport(base http.RoundTripper) http.RoundTripper {
 	return gitHubTransport{base: cmp.Or(base, http.DefaultTransport)}
 }
