@@ -591,11 +591,17 @@ func coverageCases() []coverageCase {
 			inbox: true,
 			drive: func(run *coverageRun) {
 				run.deliver(run.marker)
-				run.waitWithin("a request at the stored gateway", 2*time.Minute, func() bool {
+				for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(50 * time.Millisecond) {
 					run.mu.Lock()
-					defer run.mu.Unlock()
-					return len(run.gatewayed) > 0
-				})
+					gatewayed, provided, egress := len(run.gatewayed), len(run.requests), slices.Clone(run.egress)
+					run.mu.Unlock()
+					if gatewayed > 0 {
+						return
+					}
+					if time.Now().After(deadline) {
+						run.t.Fatalf("no request reached the stored gateway within 2 m: the provider received %d, the egress witness read %q; the bridge logged:\n%s", provided, egress, run.log)
+					}
+				}
 			},
 			closed: "no capture",
 		},
