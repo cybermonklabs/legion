@@ -20,7 +20,6 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -49,6 +48,16 @@ func requireSizeBuilds(t *testing.T) (*twoBuilds, *dispatchProcess, *dispatchPro
 	builds := newTwoBuildsOf(t, build)
 	dispatchSlots.reserve(t, 2)
 	return builds, builds.startPrevious(t, nil), builds.startCurrent(t, nil)
+}
+
+// refusalWords is the words of answer's refusal ({"error": ...}), or "" for an answer that holds
+// none.
+func refusalWords(answer httpAnswer) string {
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(answer.body, &refusal)
+	return refusal.Error
 }
 
 // sizeIssue creates an issue through p, as the agent's session, and answers its key.
@@ -315,10 +324,11 @@ func previousPageSetsSize(t *testing.T, builds *twoBuilds, artifactID, want, id 
 //
 // A previous build whose own manifest does not create size yet writes a size only as its code
 // does: one with the bridge this tree carries takes the spelling 1h30m, and one without it, such as
-// a release cut from main after size was declared and before the bridge, refuses it, so it writes
-// no size this tree could read. The row asks that build's markdown round trip (POST
+// a release cut after size was declared and before the bridge, refuses it, so it writes no size
+// this tree could read. The row asks that build's markdown round trip (POST
 // /api/v2/markdown-round-trips) about a plan whose task spells 1h30m, which reads no row of the
-// store, and skips, saying so, where it is refused.
+// store, and skips, saying so, only where it is refused 400 INVALID_MARKDOWN naming attribute
+// "size"; any other answer but 200 fails the row.
 //
 // Negative control: a tree that reads size but cannot create it, and writes it only as its store's
 // manifest allows, with no write in the version-16 build's grammar, takes only the first upload,
@@ -335,22 +345,18 @@ func TestASizeThePreviousBuildWritesReadsAndSavesOnThisBuild(t *testing.T) {
 		case probe.status == http.StatusOK:
 			t.Logf("the %s's manifest (version %d) creates size only from %d, and its round trip takes a size spelled 1h30m, so it writes sizes in the version-16 build's grammar; no refusal of a first size to check",
 				builds.previousName(), previousManifest.Version, creatableSince)
-		case probe.header.Get(contracts.TextRefusalHeader) != "":
+		case probe.status == http.StatusBadRequest && probe.code() == "INVALID_MARKDOWN" && strings.Contains(refusalWords(probe), `attribute "size"`):
 			t.Skipf("the %s's manifest (version %d) creates size only from %d, and its round trip refuses a size spelled 1h30m (%s): it writes no size in the grammar of the build that stored the `m` form, so it has no write of a size for this tree to read",
 				builds.previousName(), previousManifest.Version, creatableSince, probe)
 		default:
-			t.Fatalf("the %s's round trip of a plan whose task spells 1h30m: %s, want 200 or a refusal of the text", builds.previousName(), probe)
+			t.Fatalf("the %s's round trip of a plan whose task spells 1h30m: %s, want 200 or 400 INVALID_MARKDOWN naming attribute \"size\"", builds.previousName(), probe)
 		}
 	}
 	issue := sizeIssue(t, current, "Sizes the previous build writes")
 
 	if creatableSince <= previousManifest.Version {
 		first, _ := sizeUpload(t, previous, issue, "first.md", sizedPlan(map[string]string{"a": "90m"}, "Notes."))
-		var refusal struct {
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(first.body, &refusal)
-		if first.status != http.StatusBadRequest || first.code() != "INVALID_MARKDOWN" || !strings.Contains(refusal.Error, `reads attribute "size" of typed block "plan_task" but cannot write it yet`) {
+		if first.status != http.StatusBadRequest || first.code() != "INVALID_MARKDOWN" || !strings.Contains(refusalWords(first), `reads attribute "size" of typed block "plan_task" but cannot write it yet`) {
 			t.Errorf("the %s's upload of a new document whose task a spells 90m, on the store this tree migrated: %s; want 400 INVALID_MARKDOWN, the first size of a document refused", builds.previousName(), first)
 		} else {
 			t.Logf("leftover: the %s refuses the first size of a new document on the store this tree migrated: %s", builds.previousName(), first)

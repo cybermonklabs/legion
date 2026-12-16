@@ -1,7 +1,7 @@
 // check_states_handoff_test.go holds what a handoff does beside the check states settler
 // (check_states.go) while this release appends no check.state_changed: a test handoff waits for no
-// check state and is never refused for one, as legion-envoy-v37.0.0's is not; and no handoff
-// stores or answers check_states_serial (recordHandoff). The rig is check_states_test.go's. Each
+// check state, as legion-envoy-v37.0.0's waits for none; and no handoff stores or answers
+// check_states_serial (recordHandoff). The rig is check_states_test.go's. Each
 // test's one bound is the test binary's deadline (testwait), but for the test of the drain after
 // the backfill migration, whose bound is the time the client of the release before this one waits
 // on a silent write (v37WriteSilence).
@@ -151,9 +151,8 @@ func handoffsOf(t *testing.T, database *store.Store, issue, phase string) (recor
 // read 0 as "the states settled to none". After the tester's pass settles, a test handoff written
 // through POST /api/v1/issues/ACME-1/handoffs/test and one written through POST
 // /api/v2/issues/ACME-1/handoffs are each recorded, store null, and answer no check_states_serial
-// on their write, on GET /api/v1/handoffs/{id} and GET /api/v2/handoffs/{id}, or in the issue's
-// lists, /api/v1's and /api/v2's with and without bodies. It fails where a test handoff stores the
-// issue's serial, 0 included.
+// on their write; every read leaves a null serial out (TestAHandoffWithNoSerialAnswersNone). It
+// fails where a test handoff stores the issue's serial, 0 included.
 func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
 	t.Parallel()
 	rig := newSettledHandoffRig(t, checkStatesTwoChecks)
@@ -161,29 +160,13 @@ func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
 	if changes := eventsOfCheck(settleOwed(t, rig), "k1", eachHeadH1); len(changes) != 1 || changes[0].state() != "yes" {
 		t.Fatalf("the settle of the tester's pass stored %v, want k1 yes at H1", eventLines(changes))
 	}
-	written := map[string]map[string]json.RawMessage{
+	for route, answer := range map[string]map[string]json.RawMessage{
 		"POST /api/v1/issues/{key}/handoffs/test": wantCreated(t, "the v1 test handoff", postHandoff(t, rig.handler, rig.issue, "test", `{"tested":"H1"}`)),
 		"POST /api/v2/issues/{key}/handoffs": wantCreated(t, "the v2 test handoff", sessionRequest(t, rig.handler, http.MethodPost,
 			"/api/v2/issues/"+rig.issue+"/handoffs", map[string]any{"phase": "test", "actor": sessionActor(), "body": `{"tested":"H1"}`})),
-	}
-	lists := map[string]map[string]map[string]json.RawMessage{}
-	for _, path := range []string{
-		"/api/v1/issues/" + rig.issue + "/handoffs",
-		"/api/v2/issues/" + rig.issue + "/handoffs",
-		"/api/v2/issues/" + rig.issue + "/handoffs?include=body",
 	} {
-		lists[path] = listedHandoffs(t, rig.handler, path)
-	}
-	for route, answer := range written {
-		id := handoffIDOf(t, answer)
-		wantNoStoredSerial(t, rig.database, id)
+		wantNoStoredSerial(t, rig.database, handoffIDOf(t, answer))
 		wantNoSerial(t, route, answer)
-		for _, path := range []string{"/api/v1/handoffs/" + id, "/api/v2/handoffs/" + id} {
-			wantNoSerial(t, "GET "+path, handoffMembers(t, rig.handler, path))
-		}
-		for path, listed := range lists {
-			wantNoSerial(t, "GET "+path+" of the handoff "+route+" wrote", listedHandoff(t, listed, path, id))
-		}
 	}
 }
 
@@ -191,9 +174,10 @@ func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
 // with no serial, and a plan handoff written while a mark of the issue is due and no settler runs
 // answer no check_states_serial on any read of either version: by id, the phase's latest, and the
 // issue's list, /api/v2's with and without bodies. The plan handoff answers 201 and leaves the mark
-// due. Main answers the same for both handoffs, so the test proves no change of this release, and
-// the change's red-at-base list leaves it out: it guards that every read leaves out the null
-// serial every handoff this release writes stores.
+// due. A build whose test handoff waits for its issue's check states and stores their serial
+// answers the same for both handoffs, so the test proves no change of this release, and the
+// change's red-at-base list leaves it out: it guards that every read leaves out the null serial
+// every handoff this release writes stores.
 func TestAHandoffWithNoSerialAnswersNone(t *testing.T) {
 	t.Parallel()
 	rig := newSettledHandoffRig(t, checkStatesTwoChecks)
