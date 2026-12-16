@@ -164,8 +164,8 @@ export class ClaudePlacement {
     rememberBounded(this.#anchoredRows, uuid, AGENT_STREAM_SEEN_ROWS_MAX)
   }
 
-  /** The mod reported the row `uuid` of the conversation, which Claude Code writes after every row
-   *  reported before it. Answers the number the row was reported under. */
+  /** The mod reported the row `uuid` of the conversation, which Claude Code is expected to write
+   *  after every row reported before it. Answers the number the row was reported under. */
   reported(uuid: string): number {
     const known = this.#reportOrder.get(uuid)
     if (known !== undefined) return known

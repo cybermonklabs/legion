@@ -4127,7 +4127,8 @@ test("a reported row the transcript never holds goes out at the publisher's plac
 })
 
 // Two rows in flight at once can be reported in one order and written in the other: the mod
-// reports a plugin's note once its append answers, and a composer prompt only once it is stored.
+// reports another plugin's note as it enters the hook, and a composer prompt only once it is
+// stored.
 // The note, reported first, goes out at the publisher's place when the follower reads the prompt
 // written before it; when the follower then reads the note's own line, the note moves to the place
 // that line takes, so live it ends where a restart's replay and a later process's page draw it.
