@@ -1936,13 +1936,16 @@ test("I — every bundle advice literal is claimed by ADVICE_ENTRIES or explicit
     const file = relative(dist, filename);
     const source = readFileSync(filename, "utf8");
     files.set(file, source);
-    const lines = source.split("\n");
+    // Split only a file that has a match: 30 of the 342 at CodeGraph 1.6.4.
+    let lines: string[] | undefined;
     const coverage = [...claims, ...exclusions].filter((claim) => claim.file === file);
     const unclaimed = new Map<number, Set<string>>();
     for (const { start, text } of literals(source)) {
       for (const { lineNumber, match } of findForbiddenMatches(text)) {
         const number = source.slice(0, start).split("\n").length + lineNumber - 1;
-        if (coverage.some(({ fragment }) => lines[number - 1]?.includes(fragment))) continue;
+        lines ??= source.split("\n");
+        const line = lines[number - 1];
+        if (coverage.some(({ fragment }) => line?.includes(fragment))) continue;
         const matches = unclaimed.get(number) ?? new Set<string>();
         matches.add(match);
         unclaimed.set(number, matches);
