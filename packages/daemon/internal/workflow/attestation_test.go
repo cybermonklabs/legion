@@ -1037,27 +1037,15 @@ func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 			if c.State != record.TaskPassed {
 				t.Fatalf("C was finalized at its merged head on coverage no read of that head found: %+v", c)
 			}
-			var read record.TaskBranch
-			for _, row := range issueOutboxOf(t, f.pool, f.issue.Key, string(record.OutboxKindTaskBranch)) {
-				payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindTaskBranch, Issue: f.issue.Key, Payload: row.payload})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if branch := payload.(record.TaskBranch); branch.ReadAttestations && branch.Task == "c" {
-					read = branch
-				}
-			}
-			if !read.ReadAttestations {
+			read, queued := f.queuedRead("c")
+			if !queued {
 				t.Fatal("no ancestry read of C's merged head was queued")
 			}
 			found := map[string]string{"head:c": "head-c"}
 			if tc.contains {
 				found["a"] = "head-a"
 			}
-			fact := intake.TaskJoined{Issue: f.issue.Key, Generation: 1, Task: "c", Branch: c.BranchOf(f.issue.Key), Needs: c.Needs,
-				Attempt: read.Attempt, Head: "head-c", Inputs: found, SourceHeads: map[string]string{"a": "head-a"},
-				ReadAttestations: true, AttestationPosition: read.AttestationPosition, AttestationEntry: read.AttestationEntry}
-			mustTake(t, "the ancestry read of C", applyFactsRaw(t, f.pool, f.engine)("read-c", fact))
+			f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, found)
 			want := record.TaskPassed
 			if tc.contains {
 				want = record.TaskDone
@@ -1067,6 +1055,61 @@ func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 			}
 		})
 	}
+}
+
+// C's implementer passes C's last step at head-c, C's join head, where C's pull request stands
+// open. The pass records head-c and reads nothing there: C stays passed with a read of head-c
+// queued, and only that read's answer finishes C.
+//
+// The fault it catches is a pass that marks its own head as read (its control: the pass writes
+// head:c = head-c beside the inputs it carries, and C is done at its pass with no read queued).
+func TestAPassFinishesNoTaskBeforeTheReadOfItsHead(t *testing.T) {
+	t.Parallel()
+	// E keeps the issue in the workflow once C is done.
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleImplementer)
+	mustTake(t, "C's implementation", f.complete("c", claim.RoleImplementer, "impl-c", "", "c-implemented"))
+	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+	if c.State != record.TaskPassed || c.PassedHead != "head-c" || c.JoinedHead != "head-c" {
+		t.Fatalf("C after its implementer's pass = %+v, want it passed at head-c and not done", c)
+	}
+	read, queued := f.queuedRead("c")
+	if !queued {
+		t.Fatal("C's pass queued no ancestry read of its head")
+	}
+	f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, map[string]string{"a": "head-a", "head:c": "head-c"})
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskDone {
+		t.Fatalf("C after its read found its input at head-c = %+v, want done", c)
+	}
+}
+
+// queuedRead is the ancestry read the engine queued for task id, and whether it queued one.
+func (f *attestationFixture) queuedRead(id string) (record.TaskBranch, bool) {
+	f.t.Helper()
+	for _, row := range issueOutboxOf(f.t, f.pool, f.issue.Key, string(record.OutboxKindTaskBranch)) {
+		payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindTaskBranch, Issue: f.issue.Key, Payload: row.payload})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		if read := payload.(record.TaskBranch); read.ReadAttestations && read.Task == id {
+			return read, true
+		}
+	}
+	return record.TaskBranch{}, false
+}
+
+// answerRead delivers the answer to read: its task's head holds found of the inputs it compared,
+// whose source heads are sources.
+func (f *attestationFixture) answerRead(read record.TaskBranch, head string, sources, found map[string]string) {
+	f.t.Helper()
+	task := tasksOf(f.t, f.pool, f.engine, f.issue.Key)[read.Task]
+	fact := intake.TaskJoined{Issue: f.issue.Key, Generation: read.Generation, Task: read.Task, Branch: task.BranchOf(f.issue.Key), Needs: task.Needs,
+		Attempt: read.Attempt, Head: head, Inputs: found, SourceHeads: sources,
+		ReadAttestations: true, AttestationPosition: read.AttestationPosition, AttestationEntry: read.AttestationEntry}
+	mustTake(f.t, "the ancestry read of "+read.Task, applyFactsRaw(f.t, f.pool, f.engine)("read-"+read.Task, fact))
 }
 
 // A step of the type implementation before the implementer passes with no commit. The root's

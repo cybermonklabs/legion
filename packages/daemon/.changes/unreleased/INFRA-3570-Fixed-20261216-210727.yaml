@@ -1,9 +1,12 @@
 kind: Fixed
 body: |-
   With task attestations, a task is done only at a head whose own ancestry read found every
-  input. A task's pass carried its join's inputs to its new head unread, so a read that found an
-  input missing kept it, and a pull request merged at that head let the task finish with no read
-  at all. Each read's answer now replaces the carried inputs, and a merged head waits for its read.
+  input. A task's pass carries its join's inputs to the head it passed at, and the finishing check
+  counted them there: a read that found an input missing at that head kept it, and a pull request
+  merged at that head let the task finish with no read of that head. Each read's answer now
+  replaces the carried inputs, and a merged head waits for its read. When the read finds an input
+  missing, a passed implementing task waits instead of finishing, and a task with no
+  implementation step joins its inputs again if the missing input is one its join takes.
 time: 2026-12-16T21:07:27Z
 custom:
   Issue: INFRA-3570

@@ -102,8 +102,9 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 }
 
 // CompletionInputs keeps an implementing task's own work independent of later upstream
-// repairs. Its active steps read the input snapshot that started that work; a task that only
-// attests must instead read the latest passed implementation inputs.
+// repairs. Its active steps read its joined inputs: the snapshot that started that work, until
+// an ancestry read of its passed head replaces them with the inputs that head was found to
+// contain. A task that only attests must instead read the latest passed implementation inputs.
 func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
