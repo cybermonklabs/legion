@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	coreflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -64,11 +63,6 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	}
 	recorded, err := e.store.PullRequestRowByNumber(ctx, tx, pr.Repo, pr.Number)
 	if err != nil {
-		return err
-	}
-	// A write that moves the head away from the head of its task's last head_failed return clears
-	// that return, so a failure at the new head returns the task again (clearLastReturnOnHeadMove).
-	if err := e.clearLastReturnOnHeadMove(ctx, tx, recorded, pr); err != nil {
 		return err
 	}
 	// A conflict notice is of one head (record.PullRequest.ConflictNotice), and a write that moves
@@ -1745,16 +1739,12 @@ func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullReques
 	return intake.Result{}, nil
 }
 
-// mergeQueueReadDone answers the daemon's read of a pull request that left the merge queue with no
-// merge (intake.MergeQueueReadDone), while the issue still merges at that head (MergingAt). Where
-// the task that merges implements nothing and the read answered, it raises the core's
-// head_failed{merge} (mergeFailedAt), and the core decides what goes back: such a task has no step
-// that could fix its head. Otherwise it writes the message that tells the issue's merger its pull
-// request left the merge queue (record.MergeQueueRemoval), and the merger decides (R13); so it does
-// where no read succeeded (Unread), which cannot tell a removal from the merge.
+// mergeQueueReadDone writes the message that tells the issue's merger its pull request left the
+// merge queue (record.MergeQueueRemoval), once the daemon's read of the pull request found no
+// merge (intake.MergeQueueReadDone).
 func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.MergeQueueReadDone) (intake.Result, error) {
 	removal := record.MergeQueueRemoval{Repo: fact.Repo, Number: fact.Number, Head: fact.Head, Unread: fact.Unread}
-	issue, pr, why, err := MergingAt(ctx, e.store, tx, fact.Issue, removal.RepoOf, removal.Number, removal.Head)
+	issue, _, why, err := MergingAt(ctx, e.store, tx, fact.Issue, removal.RepoOf, removal.Number, removal.Head)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
@@ -1763,41 +1753,12 @@ func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.
 			"issue", issue.Key, "pullRequest", fact.Number, "head", fact.Head, "unread", fact.Unread, "why", why)
 		return intake.Result{}, nil
 	}
-	if raised, err := e.mergeFailedAt(ctx, tx, *issue, *pr, fact); err != nil || raised {
-		return intake.Result{}, err
-	}
 	if err := e.enqueue(ctx, tx, issue.Key, removal); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: the merger is owed word that its pull request left the merge queue",
 		"issue", issue.Key, "pullRequest", fact.Number, "head", fact.Head, "unread", fact.Unread)
 	return intake.Result{}, nil
-}
-
-// mergeFailedAt raises the core's head_failed{merge} (design row 1 of INFRA-3570) at fact's head for
-// the task of issue's plan that merges, in place of the merger's message, where that task implements
-// nothing (record.StoredPlan.Implements) and the read of GitHub answered (not Unread). pr is the
-// pull request of the merge, at that head (MergingAt). The key names the pull request and the head,
-// so a removal at one head applies once. It answers whether it raised the event.
-func (e *Engine) mergeFailedAt(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, fact intake.MergeQueueReadDone) (bool, error) {
-	if fact.Unread {
-		return false, nil
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return false, err
-	}
-	task, merges := stored.MergingTask()
-	if !merges || stored.Implements(task) {
-		return false, nil
-	}
-	key := fmt.Sprintf("head_failed:merge:%s#%d:%s", pr.Repo, pr.Number, fact.Head)
-	if err := e.coreEvents.HeadFailed(ctx, tx, issue.Key, key, task, fact.Head, coreflow.HeadFailedMerge, nil, nil); err != nil {
-		return false, err
-	}
-	e.logOnCommit(ctx, "workflow: the merge of a task that implements nothing failed at its head; the core decides what goes back",
-		"issue", issue.Key, "task", task, "pullRequest", fact.Number, "head", fact.Head)
-	return true, nil
 }
 
 // MergingAt reads in tx what the merging rule judges issue key by: the issue, whether its tree

@@ -661,9 +661,9 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // The change starts exactly when no run of the issue is open, and only then (INFRA-3570 R22): every
 // run the record holds open, of any generation (record.Store.OpenRuns), the run of an earlier
 // generation whose task the plan in force no longer holds among them, as the workflow core reads
-// them. No task holds the change: a task that waits on its inputs, or on a declared wait, and a
-// cancelled task have no open run. The fact's settle asks this function again when it ends a run of
-// the issue, in any phase (changeAfterRunEnds), and so does the record of a defect outside verifying
+// them. No task holds the change: a task that waits on its inputs, or on a declared wait, has no
+// open run. The fact's settle asks this function again when it ends a run of the issue, in any
+// phase (changeAfterRunEnds), and so does the record of a defect outside verifying
 // (RecordDefect), so the change starts at the end of the last open run with no other event. An
 // issue out of the workflow starts no change (InWorkflow: a status a person or the controller parks
 // or closes with, or the phase done), as the proved guard's outOfWorkflow reads it.

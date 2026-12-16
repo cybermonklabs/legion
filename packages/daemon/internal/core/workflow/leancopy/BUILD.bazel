@@ -26,7 +26,6 @@ go_test(
         "causal_moot_lean_test.go",
         "codec_lean_test.go",
         "core_fixes_lean_test.go",
-        "head_failed_lean_test.go",
         "lean_test.go",
         "r9_inputs_lean_test.go",
         "rules_lean_test.go",

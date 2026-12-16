@@ -2099,10 +2099,8 @@ type PullRequest struct {
 	// CheckedHead is the head whose CI settlement Failing, Cancelled, CheckRuns, Generation,
 	// Snapshot and Statuses record, empty while none is recorded: the current head, or an earlier
 	// head whose settlement no longer counts, since a settlement stands only for the head it names.
-	// A settlement moves no issue by itself (dispatch://INFRA-714/spec R1): what it names is told to
-	// the roles that work the issue and judged by them (workflow's checks), and a failed check at the
-	// head the record holds raises the workflow core's head_failed, whose rule decides what goes
-	// back (workflow's ciFailedAt, design row 1 of INFRA-3570).
+	// A settlement moves no issue (dispatch://INFRA-714/spec R1): what it names is told to the
+	// roles that work the issue and judged by them (workflow's checks).
 	CheckedHead string
 	// CheckRuns is the latest run observed of each check name, and Failing and Cancelled the
 	// checks that come to failed and to cancelled. All three stand for the checked head alone: a
@@ -4725,15 +4723,6 @@ type Store interface {
 	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, its
 	// step's wait and what its start kept for after that wait.
 	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error
-	// CancelTask commits a cancellation the daemon's task_cancel row made once its archival tag
-	// reached the head (R16, INFRA-3570): the task's disposition and the task cancelled, in tx. It
-	// answers false, writing nothing, for a task that is not running, passed or held.
-	CancelTask(ctx context.Context, tx pgx.Tx, d TaskDisposition) (bool, error)
-	// TaskDisposition is the disposition a cancellation of task committed, nil for none.
-	TaskDisposition(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (*TaskDisposition, error)
-	// CancelWorkID is the work id a cancellation of task holds already: a queued task_cancel row's,
-	// with queued true where that row keeps head, else its disposition's, else "".
-	CancelWorkID(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) (workID string, queued bool, err error)
 	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
 	// failed claim, HoldEscalated or HoldForChildren.
 	HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error

@@ -73,11 +73,6 @@ const (
 	TaskDone    TaskState = "done"
 	TaskStopped TaskState = "stopped"
 	TaskLeft    TaskState = "left"
-	// TaskCancelled is a task the workflow core cancelled (its cancel_task, R16's cancellation):
-	// it ended with no merge and no pass, and its pushed head is kept under an archival tag that
-	// its disposition names (TaskDisposition). Only the commit of that disposition writes it
-	// (Store.CancelTask), once the tag reaches the head on its repository (INFRA-3570).
-	TaskCancelled TaskState = "cancelled"
 )
 
 // RunningOrHeld says whether state is running (TaskRunning) or held (TaskHeld): a held task stands
@@ -1499,8 +1494,7 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers, added-task records, tasks, steps and defined roles. A carried run keeps its places,
-// holds, counts, last head_failed returns, branches, joins and waiting starts. The issue retains its
-// own wait for children.
+// holds, counts, branches, joins and waiting starts. The issue retains its own wait for children.
 // Without carried, tasks wait at no act with cleared runtime state.
 // Runs retain their own start counts, and KeyNames remains the issue's across generations.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
@@ -1529,13 +1523,13 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
-			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs, last_return_head, last_return_failing)
+			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
 			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
-			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs, last_return_head, last_return_failing
+			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}

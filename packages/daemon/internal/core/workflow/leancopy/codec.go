@@ -504,7 +504,6 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Int64(t.ConflictRounds)
 	w.Int64(t.CapTold)
 	w.Bool(t.AgentHeldByChildren)
-	PutHeadReturn(w, t.LastReturn)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -515,7 +514,7 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinedInputs: leancodec.ReadList(r, GetInput), JoinAttempt: r.Int64(), Wait: r.String(), JoinBlocked: r.Bool(),
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r), Rounds: r.Int64(),
-		ConflictRounds: r.Int64(), CapTold: r.Int64(), AgentHeldByChildren: r.Bool(), LastReturn: GetHeadReturn(r)}
+		ConflictRounds: r.Int64(), CapTold: r.Int64(), AgentHeldByChildren: r.Bool()}
 }
 
 func MarkTask(at int64, t workflow.Task) workflow.Task {
@@ -532,21 +531,7 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		PullState: leancodec.MarkString(at+16, t.PullState), PullHead: leancodec.MarkString(at+17, t.PullHead),
 		PullMergeForward: MarkMergeForward(at+18, t.PullMergeForward),
 		Rounds:           leancodec.MarkInt64(at+19, t.Rounds), ConflictRounds: leancodec.MarkInt64(at+20, t.ConflictRounds),
-		CapTold: leancodec.MarkInt64(at+21, t.CapTold), AgentHeldByChildren: leancodec.MarkBool(at+22, t.AgentHeldByChildren),
-		LastReturn: MarkHeadReturn(at+23, t.LastReturn)}
-}
-
-func PutHeadReturn(w *leancodec.Writer, h workflow.HeadReturn) {
-	w.String(h.Head)
-	leancodec.List(w, h.Failing, (*leancodec.Writer).String)
-}
-
-func GetHeadReturn(r *leancodec.Reader) workflow.HeadReturn {
-	return workflow.HeadReturn{Head: r.String(), Failing: leancodec.ReadList(r, (*leancodec.Reader).String)}
-}
-
-func MarkHeadReturn(at int64, h workflow.HeadReturn) workflow.HeadReturn {
-	return workflow.HeadReturn{Head: leancodec.MarkString(at+1, h.Head), Failing: leancodec.MarkList(at+2, h.Failing, leancodec.MarkString)}
+		CapTold: leancodec.MarkInt64(at+21, t.CapTold), AgentHeldByChildren: leancodec.MarkBool(at+22, t.AgentHeldByChildren)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {
@@ -720,20 +705,13 @@ func PutEvent(w *leancodec.Writer, e workflow.Event) {
 	PutOwe(w, e.AgentStart)
 	w.String(e.Starting.Task)
 	w.Int64(e.Starting.Place)
-	w.String(e.HeadFailed.Task)
-	w.String(e.HeadFailed.Head)
-	w.String(e.HeadFailed.Kind)
-	leancodec.List(w, e.HeadFailed.Failing, (*leancodec.Writer).String)
-	leancodec.List(w, e.HeadFailed.Cancelled, (*leancodec.Writer).String)
 }
 
 func GetEvent(r *leancodec.Reader) workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(r.String()), At: core.Time(r.Int64()), Report: GetReport(r),
 		Effect: core.EffectID(r.Int64()), Point: GetWorkPoint(r), PullRequest: GetPullRequestEvent(r),
 		AgentGeneration: r.Int64(), AgentWithdrawal: core.Withdrawal(r.String()), AgentStart: GetOwe(r),
-		Starting: workflow.StartPlace{Task: r.String(), Place: r.Int64()},
-		HeadFailed: workflow.HeadFailed{Task: r.String(), Head: r.String(), Kind: r.String(),
-			Failing: leancodec.ReadList(r, (*leancodec.Reader).String), Cancelled: leancodec.ReadList(r, (*leancodec.Reader).String)}}
+		Starting: workflow.StartPlace{Task: r.String(), Place: r.Int64()}}
 }
 
 func MarkEvent(at int64, e workflow.Event) workflow.Event {
@@ -744,11 +722,7 @@ func MarkEvent(at int64, e workflow.Event) workflow.Event {
 		AgentWithdrawal: core.Withdrawal(leancodec.MarkString(at+8, string(e.AgentWithdrawal))),
 		AgentStart:      MarkOwe(at+9, e.AgentStart),
 		Starting: workflow.StartPlace{Task: leancodec.MarkString(at+11, e.Starting.Task),
-			Place: leancodec.MarkInt64(at+12, e.Starting.Place)},
-		HeadFailed: workflow.HeadFailed{Task: leancodec.MarkString(at+12, e.HeadFailed.Task),
-			Head: leancodec.MarkString(at+13, e.HeadFailed.Head), Kind: leancodec.MarkString(at+14, e.HeadFailed.Kind),
-			Failing:   leancodec.MarkList(at+15, e.HeadFailed.Failing, leancodec.MarkString),
-			Cancelled: leancodec.MarkList(at+16, e.HeadFailed.Cancelled, leancodec.MarkString)}}
+			Place: leancodec.MarkInt64(at+12, e.Starting.Place)}}
 }
 
 func PutWorkPoint(w *leancodec.Writer, p workflow.WorkPoint) {

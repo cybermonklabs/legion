@@ -67,12 +67,8 @@
 //   - Tasks, by ID: each task's Line, its steps in order, place 1 the first; At, the place the task
 //     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
 //     attestation), "held" (held for another cause than its children, its worker's claim failed
-//     for one), "verifying", "done" or "cancelled" (a HeadFailed found no return that could take
-//     its work back, R16's cancellation, which the runner carries out); Pass, the count of its
-//     returns; LastReturn, the Head of its last head_failed return and the
-//     Failing checks that return has carried so far, which the runner clears when the head of the
-//     task's pull request moves; and, from plan_tasks, what attestation reads: Needs, the tasks it
-//     needs; PassedHead,
+//     for one), "verifying" or "done"; Pass, the count of its
+//     returns; and, from plan_tasks, what attestation reads: Needs, the tasks it needs; PassedHead,
 //     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved
 //     it holds; JoinAttempt, the join it waits for; Wait, what its step waits for ("" nothing,
@@ -199,8 +195,8 @@
 //     with a place starting again as the engine compares the record's places (0 where that line
 //     holds none, the retro beside the merge among them), its Role, Claim and Entry (0 where no
 //     start raised one), and RetroOpen, that it is its generation's retro and that retro of no
-//     phase, after the close or beside the merge, is open (record.RunRetro.Open). The runner loads
-//     it for a Settle, a SettleStart and a HeadFailed: Step reads it nowhere else.
+//     phase, after the close or beside the merge, is open (record.RunRetro.Open). The runner may
+//     load it only for a Settle or a SettleStart: Step reads it nowhere else.
 //   - TreeWaits: the tree runs nothing yet for a cause other than its linger (record.TreeRunning
 //     false while Lingers is false): its lifecycle is not open under the workflow, or its root
 //     waits in the line for the promotion that opens it (record.QueuedRoot).
@@ -259,11 +255,6 @@
 //     another head than a held completion's commit is told: true for an opened or a reopen other
 //     than the one the completion route applies for its own read
 //     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head.
-//   - HeadFailed (NewHeadFailed): a check of CI (Kind "ci", the runner's settlement of the checks
-//     at the head the record holds) or the merge (Kind "merge", the merge queue's removal of the
-//     task's entry with no merge) failed at Head, the head of Task's own pull request when the
-//     runner saw it. Failing and Cancelled are the checks that settlement read, which the words of
-//     the start it owes name.
 //
 // # Effects
 //
@@ -280,15 +271,11 @@
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
-//   - record_defect: Defect names a defect of the issue that a failed step, or a HeadFailed, found
-//     where no return can take its work back: the Task and Place of that step and Why, the defect's
-//     text (To record a defect, below, and the HeadFailed rule). The runner records it as a role's
-//     report_defect records one, which starts the issue's next change (R22). A defect OpenDefects
-//     already holds is recorded no second time. It opens, closes and moots nothing.
-//   - cancel_task: Defect names the task a HeadFailed cancelled, its place and the defect's words,
-//     the same Defect as the record_defect before it. The runner cancels the task as R16's
-//     cancellation does: its pushed head kept under an archival tag, with the defect's words as the
-//     reason. It opens, closes and moots nothing, and owes no start.
+//   - record_defect: Defect names a defect of the issue that a failed step found where no return
+//     can take its work back: the Task and Place of that step and Why, the defect's text (To record
+//     a defect, below). The runner records it as a role's report_defect records one, which starts
+//     the issue's next change (R22). A defect OpenDefects already holds is recorded no second time.
+//     It opens, closes and moots nothing.
 //   - notice: Notice tells To of Kind "pull-request-missing", "review-stuck" or "pr-blocked" why. A
 //     review-stuck notice's Summary names the fact that wrote it (the reviewer's completion) and its
 //     Topic the reviewer's role topic, "" for a round stuck on a merge state. Of Kind
@@ -366,8 +353,8 @@
 //     the checks and the close-waits notice). It opens no wait.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then a recorded
-// defect, and the cancel_task that carries it; then what it owes, each owe with its open; then the
-// move's phase-finished notice (a held retro's before its retro-held notice,
+// defect; then what it owes, each owe with its open; then the move's phase-finished notice (a held
+// retro's before its retro-held notice,
 // await_children with its awaiting-children notice in its place, and take_merge after it); then the
 // round's tells (a return that counts a review round posts the cap's message, tells the owner
 // pr-blocked and prompts the agents; a round stuck on a merge state messages the reviewer, then
@@ -602,20 +589,18 @@
 // move on does. So every fail has a place to return to, and no task stops.
 // To record a defect: T implements nothing, its step attests (Attests), and either its run attests
 // no input and r names no step to return to, or each input its failure failed (its evidence of the
-// step's entry and T's join attempt) is on main (done, with its own merge). record_defect names T,
-// T's place and the defect's words (the step, its role and the failure's Summary, and the inputs it
-// failed, each done and merged on its own); then T moves on as a pass would (To move on), with no
-// wait for attestation, and its run ends failed, returning nowhere. record_defect opens, closes and
-// moots nothing. A step that does not attest records no defect: it runs again.
+// step's entry and T's join attempt) is done. record_defect names T, T's place and the defect's
+// words (the step, its role and the failure's Summary, and the done inputs it failed); then T moves
+// on as a pass would (To move on), with no wait for attestation, and its run ends failed, returning
+// nowhere. record_defect opens, closes and moots nothing. A step that does not attest records no
+// defect: it runs again.
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
 // entry failed, the tasks that need that input are told its failed head (tell, marked in Told under
-// "attestation-input-told" so it is told once), and an input that stands passed, or is done with no
-// merge of its own (its work reaches main only through the tasks that read it), and has a step that
-// implements is moved to its last implementing place, running, its Pass raised, a review round
-// counted on it where the return counts one or it was done (To count a review round, ended at the
-// place it left, read on its own pull request), and that place entered moved back, with no
-// phase-finished notice and its owe_task carrying why it failed. An input on main stays as it is. A
-// failure that failed no input returns nothing.
+// "attestation-input-told" so it is told once), and an input that stands passed is moved to its last
+// implementing place, running, its Pass raised, a review round counted on it where the return
+// counts one (To count a review round, ended at the place it left, read on its own pull request),
+// and that place entered moved back, with no phase-finished notice and its owe_task carrying why it
+// failed. A failure that failed no input returns nothing.
 // A move on, a return and a recorded defect each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
@@ -697,47 +682,6 @@
 // where the tree does not linger and PullRequest lets an implementation move, and MovedAt is t; at
 // another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner.
 // Anything else changes nothing more.
-//
-// A HeadFailed event h at time t changes nothing where h.Task is no task of the state, Lingers, h's
-// Head is "" or is not T's PullHead (the failure is stale: T's own pull request has moved since), or
-// T neither runs nor is passed, or stands at no place of its line. Where h's Head is the Head of
-// T's LastReturn, the failure is a settlement repeated at the head T already returned for: it makes
-// no second return, so nothing moves, no round is counted, no task is mooted and no run ends. The
-// checks of h.Failing that LastReturn.Failing does not hold (newly) join it, the union in order;
-// where none is new, nothing changes at all. The newly failing checks reach the work: T where it
-// implements, else each implementation input of T that runs. Where a start of that work is still
-// owed or held on an agent wait, nothing more is emitted, since the runner delivers that start
-// naming LastReturn.Failing; otherwise tell tells the claim of the step it stands at, and its role
-// and task, that more checks fail at h's head, naming the newly failing ones, and the fix under way
-// is not restarted. Otherwise each task Owed still holds for T is mooted as entry superseded, and:
-//   - Where T implements, it goes back as a failed step that names no step does (To return): to the
-//     first step place before T's whose step Implements, else T's own place. T runs there, Pass rises
-//     by one, a review round is counted (To count a review round, ended at the place T left, read on
-//     T's own pull request),
-//     PassedHead and Wait are cleared, LastReturn becomes h's Head and
-//     Failing, and the place is entered moved back, its reason the failure's words ("a CI check
-//     failed at head <Head> of task <T> of <issue>", or "the merge of task <T> of <issue> failed at
-//     head <Head>", then "; failing: <Failing>" and "; cancelled: <Cancelled>", each where that list
-//     holds a check), with no phase-finished notice.
-//   - Where T implements nothing and each task it reads (its implementation inputs, through each
-//     need that implements nothing) is on main (done, with its own merge), record_defect names T,
-//     T's place and the failure's words, then that the work of each task T reads is on main, so no
-//     return takes it back, unless OpenDefects already holds that defect, which records nothing new;
-//     T is cancelled, its Wait, PassedHead, JoinedHead and JoinedInputs cleared; and cancel_task
-//     carries the same Defect. No start of any task is owed.
-//   - Otherwise T is passed, its Wait, JoinedHead and JoinedInputs cleared and its LastReturn h's
-//     Head and Failing, so the settle joins it again once its inputs passed and reruns it from its
-//     first attesting place (To settle the attestations). Each implementation input of T that is
-//     passed, or done with no merge of its own, and has a step that implements returns as an input a
-//     failure failed returns (To return the inputs), a review round counted on it, its owed task
-//     carrying Failed (T, T's place, the input and its PassedHead) and the failure's words as its
-//     reason. An input on main stays as it is.
-//
-// In each of the three, each run of OpenRuns of T, of any entry and generation, ends: end_step names
-// the run (its Task, Place, Role, Claim, Entry and Generation) with Result failed and ReturnedTo the
-// place T returns to for the run at T's place, 0 for every other run and where T implements nothing,
-// and those runs leave OpenRuns. A return to T's own place raises a new entry there, which no
-// end_step of this event names.
 //
 // A Settle at time t settles the issue's own objects, in this order:
 //

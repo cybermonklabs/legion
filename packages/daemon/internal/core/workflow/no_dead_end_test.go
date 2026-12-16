@@ -147,14 +147,9 @@ func unattesting() State {
 	})
 }
 
-// inputsOnMain is attesting with both of task c's inputs on main: each done past its own merge.
-func inputsOnMain() State {
-	return with(attesting(), func(s *State) {
-		for i := range 2 {
-			s.Tasks[i].Line = append(s.Tasks[i].Line, LineStep{Phase: Merging, Role: Merger, Claim: cMerger})
-			s.Tasks[i].At, s.Tasks[i].State = 2, TaskDone
-		}
-	})
+// doneInputs is attesting with both of task c's inputs done.
+func doneInputs() State {
+	return with(attesting(), func(s *State) { s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone })
 }
 
 // reviewingFirst is task a of LEG-7 whose first step is the reviewer's, before its implementer: the
@@ -333,21 +328,21 @@ func noDeadEndSequences() []sequence {
 			}}},
 		},
 		{
-			name:    "an attester's failure that names only tasks on main records a defect of the issue, and the attester goes on rather than reading them again",
-			control: "the input on main is skipped and the attester waits, or is sent back to read the same inputs again; or no defect is recorded; or the task on main is returned",
-			start:   inputsOnMain(),
-			steps: []step{{NewReport(200, failA), with(inputsOnMain(), func(s *State) {
+			name:    "an attester's failure that names only done tasks records a defect of the issue, and the attester goes on rather than reading them again",
+			control: "the done input is skipped and the attester waits, or is sent back to read the same inputs again; or no defect is recorded; or the done task is returned",
+			start:   doneInputs(),
+			steps: []step{{NewReport(200, failA), with(doneInputs(), func(s *State) {
 				s.Applied = []Applied{{Key: "c-fail", Report: failBody}}
 				s.Rows = []Row{cRow(failA, 200)}
 				s.MovedAt = 200
 				s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictFail), evidenceOfC("b", "b1", VerdictPass)}
 				s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = TaskPassed, "c1", "c1", bothInputs
 				s.OpenDefects = []Defect{{Task: "c", Place: 1,
-					Why: "step 1 (tester) of task c of LEG-7 failed a: tests fail. Each of them is done and merged on its own, so no return takes its work back."}}
+					Why: "step 1 (tester) of task c of LEG-7 failed a: tests fail. Each of them is done, so no return takes its work back."}}
 				s.LastEffect = 4
 			}), []Effect{
 				{ID: 1, Kind: EffectRecordDefect, Defect: Defect{Task: "c", Place: 1,
-					Why: "step 1 (tester) of task c of LEG-7 failed a: tests fail. Each of them is done and merged on its own, so no return takes its work back."}},
+					Why: "step 1 (tester) of task c of LEG-7 failed a: tests fail. Each of them is done, so no return takes its work back."}},
 				finished(2, "c", 1, Tester, Testing, "tests fail", VerdictFail),
 				stepEnd(3, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, Record: "rec-c", Commit: "c1"}),
 				{ID: 4, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 1}},

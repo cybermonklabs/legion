@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	coreflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -22,11 +21,9 @@ import (
 )
 
 // checks applies a CI settlement to the pull request and tells the roles that work the issue what
-// it says (tellChecks). A settlement that applies for the head the record holds and names a failed
-// check raises the core's head_failed{ci} for the task whose branch the pull request is on
-// (ciFailedAt), and the core decides what goes back (design row 1 of INFRA-3570). Nothing else of
-// it moves an issue: what a failed check means is the worker's to decide - rerun, wait, or fix -
-// and not the daemon's to read the semantics of (dispatch://INFRA-714/spec R1).
+// it says (tellChecks). It moves nothing: a failed CI check is information the worker holding the
+// phase decides on - rerun, wait, or fix - and not the daemon's to read the semantics of
+// (dispatch://INFRA-714/spec R1).
 //
 // It runs for every settlement fact, after the wake (wakeOnSettlement), and each settlement it
 // does not apply is named by one INFO line once the fact commits, since a pull request whose head
@@ -103,46 +100,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.tellChecks(ctx, tx, pr, told, woken); err != nil {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.ciFailedAt(ctx, tx, *pr)
-}
-
-// ciFailedAt raises the core's head_failed{ci} (design row 1 of INFRA-3570) for pr's task, the task
-// whose branch pr is on, once a settlement applied: where the settlement stands for pr's head
-// (CheckedHead is HeadSHA), names a failed check (Failing), and the plan's task is one a CI failure
-// raises the event for (ciFailureRaises). The event carries the failing and cancelled checks. Its
-// key names the pull request, the head and the failing checks in order, so a settlement that names
-// the same failing checks again applies nothing, and one that names a newly failing check applies
-// once: the core then grows the task's last return and tells its worker, with no second return
-// (headFailed's repeat). The core judges the rest: a head that is no longer the task's own pull
-// request's is stale there, and a task that neither runs nor waits passed moves nothing.
-func (e *Engine) ciFailedAt(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
-	if pr.Task == "" || pr.CheckedHead == "" || pr.CheckedHead != pr.HeadSHA || len(pr.Failing) == 0 {
-		return nil
-	}
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
-		return err
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil || !ciFailureRaises(*stored, pr.Task) {
-		return err
-	}
-	failing := slices.Sorted(slices.Values(pr.Failing))
-	key := fmt.Sprintf("head_failed:ci:%s#%d:%s:%s", pr.Repo, pr.Number, pr.HeadSHA, strings.Join(failing, ","))
-	return e.coreEvents.HeadFailed(ctx, tx, issue.Key, key, pr.Task, pr.HeadSHA, coreflow.HeadFailedCI, pr.Failing, pr.Cancelled)
-}
-
-// ciFailureRaises says whether a failed CI check at the head of task's own pull request raises the
-// core's head_failed{ci}: for every task, as Main ruled (INFRA-3570, 2026-12-15). A task that
-// implements nothing returns its inputs or is cancelled; a task that implements returns to its first
-// implementation step, and the core's start there, carrying the failing checks, is R7a's CI fix run.
-// The rule that the settlement's wake starts no claim the core owes a start for waits for the
-// owner's proof, so the wake is unchanged and starts beside it until then.
-func ciFailureRaises(stored record.StoredPlan, task string) bool {
-	return true
+	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken)
 }
 
 // settlementCandidate is the settlement fact as the apply step reads it, and the one place it is

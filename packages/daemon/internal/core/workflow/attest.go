@@ -686,11 +686,10 @@ func (st *stepping) waitAttestation(ti int) {
 }
 
 // returnAttested returns, for the task at index ti that implements nothing and attests inputs, the
-// work of each input its failure failed that may go back (returnInputs: returnable, with an
-// implementing place) to that input's last implementation step, telling the tasks that need each
-// failed input and counting a review round on a returned input where round says the return counts
-// one or the input was done, and holds the task in its attestation wait until the inputs pass
-// again; false where the task returns as any step does.
+// work of each input its failure failed to that input's last implementation step, telling the tasks
+// that need the input and counting a review round on the input where round says the return counts
+// one, and holds the task in its attestation wait until the inputs pass again; false where the task
+// returns as any step does.
 func (st *stepping) returnAttested(ti int, carried Handoff, round bool) bool {
 	t := st.s.Tasks[ti]
 	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
@@ -708,68 +707,37 @@ func (st *stepping) returnAttested(ti int, carried Handoff, round bool) bool {
 		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
 		st.tellInputHead(id, a.SourceHead, "failed", a.ReadHead)
 	}
-	st.returnInputs(failed, FailedInput{Task: t.ID, Place: t.At, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body},
-		round, carried, "")
-	return true
-}
-
-// onMain says whether t's work is on main: t is done and its line holds its own merge.
-func onMain(t Task) bool {
-	return isDone(t) && merges(t)
-}
-
-// returnable says whether a failure can send t's work back (design row 1 of INFRA-3570): t passed,
-// or it is done with no merge of its own, so its work reaches main only through the tasks that read
-// it.
-func returnable(t Task) bool {
-	return t.State == TaskPassed || isDone(t) && !merges(t)
-}
-
-// returnInput returns input id to place, its last implementing place: it runs there, its Pass
-// raised, a review round counted on it where counts (ended at the place it left, read on its own
-// pull request), and the place is entered moved back with reason and no phase-finished notice, its
-// owed start (owe_task, or await_agent with its wait) carrying why it failed.
-func (st *stepping) returnInput(id string, place int64, why FailedInput, counts bool, carried Handoff, reason string) {
-	ii, _ := taskIndex(st.s.Tasks, id)
-	input := st.s.Tasks[ii]
-	from := input.At
-	input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
-	var tells []Effect
-	if counts {
-		input, tells = countRound(st.s, input, ownPull(input), from)
-	}
-	st.s.Tasks = putTask(st.s.Tasks, ii, input)
-	owed := len(st.effects)
-	st.enter(input, true, carried, reason, Notice{})
-	for i := len(st.effects) - 1; i >= owed; i-- {
-		if (st.effects[i].Kind == EffectOweTask || st.effects[i].Kind == EffectAwaitAgent) && st.effects[i].Owe.Task == id {
-			st.effects[i].Owe.Failed = why
-			if st.effects[i].Kind == EffectAwaitAgent {
-				st.setAgentWaitFailure(st.effects[i].ID, why)
-			}
-			break
-		}
-	}
-	for _, e := range tells {
-		st.emit(e)
-	}
-}
-
-// returnInputs returns each input of ids that a failure can send back (returnable) and that has an
-// implementing place to that place (returnInput), its owed start carrying base with the input's id
-// and passed head, a review round counted on it where round says so or it was done. An input on
-// main, or one still at work, stays where it is.
-func (st *stepping) returnInputs(ids []string, base FailedInput, round bool, carried Handoff, reason string) {
-	for _, id := range ids {
-		input, ok := taskOf(st.s.Tasks, id)
+	for _, id := range failed {
+		ii, _ := taskIndex(st.s.Tasks, id)
+		input := st.s.Tasks[ii]
 		place := lastImplementation(input)
-		if !ok || !returnable(input) || place == 0 {
+		if input.State != TaskPassed || place == 0 {
 			continue
 		}
-		why := base
-		why.Input, why.Head = id, input.PassedHead
-		st.returnInput(id, place, why, round || isDone(input), carried, reason)
+		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
+		from := input.At
+		input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
+		var tells []Effect
+		if round {
+			input, tells = countRound(st.s, input, ownPull(input), from)
+		}
+		st.s.Tasks = putTask(st.s.Tasks, ii, input)
+		owed := len(st.effects)
+		st.enter(input, true, carried, "", Notice{})
+		for i := len(st.effects) - 1; i >= owed; i-- {
+			if (st.effects[i].Kind == EffectOweTask || st.effects[i].Kind == EffectAwaitAgent) && st.effects[i].Owe.Task == id {
+				st.effects[i].Owe.Failed = why
+				if st.effects[i].Kind == EffectAwaitAgent {
+					st.setAgentWaitFailure(st.effects[i].ID, why)
+				}
+				break
+			}
+		}
+		for _, e := range tells {
+			st.emit(e)
+		}
 	}
+	return true
 }
 
 // ownPull is the pull request of t's own branch, which a review round counted on t reads.

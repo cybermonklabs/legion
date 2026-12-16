@@ -170,22 +170,13 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // move past the task's last step is kept for the apply's settle, which starts each task it made
 // ready (queueReady). A move into the wait on open children is the await_children carrier's to
 // stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
-// row, and the step moves it nowhere. Nor is a task the core cancelled written here: its row stands as
-// it stood until the cancel_task carrier's row commits the cancellation with its archival tag
-// (cancelTask, record.Store.CancelTask, R16 of INFRA-3570).
+// row, and the step moves it nowhere.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
 	standing, awaiting := "", false
 	for _, task := range next.Tasks {
 		before, _ := taskIn(was, task.ID)
 		l, ok := lineOf(lines, task.ID)
 		if !ok || !l.planned {
-			continue
-		}
-		// A task the core cancelled keeps its row as it stood, its state, place, heads, join and wait,
-		// until the cancel_task carrier's row has pushed its archival tag, read it back and committed
-		// the cancellation (record.Store.CancelTask, R16 of INFRA-3570): the record holds no
-		// cancellation without its tag.
-		if task.State == workflow.TaskCancelled {
 			continue
 		}
 		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && task.At != before.At {
@@ -258,14 +249,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			}
 			counts.Pass, counts.Rounds, counts.ConflictRounds, counts.CapTold = int(task.Pass), int(task.Rounds), int(task.ConflictRounds), int(task.CapTold)
 			if err := c.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task.ID, counts); err != nil {
-				return "", err
-			}
-		}
-		// The task's last head_failed return (design row 1 of INFRA-3570), which the core records at
-		// a return and grows at a repeat whose checks newly fail.
-		if task.LastReturn.Head != before.LastReturn.Head || !slices.Equal(task.LastReturn.Failing, before.LastReturn.Failing) {
-			if err := record.SetLastReturn(ctx, tx, issue.Key, issue.Generation, task.ID,
-				record.LastReturn{Head: task.LastReturn.Head, Failing: task.LastReturn.Failing}); err != nil {
 				return "", err
 			}
 		}

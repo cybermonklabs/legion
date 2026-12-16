@@ -97,15 +97,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 		s.Tasks = append(s.Tasks, task)
 	}
-	returns, err := record.LastReturnsOf(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return workflow.State{}, err
-	}
-	for i := range s.Tasks {
-		if last, ok := returns[s.Tasks[i].ID]; ok {
-			s.Tasks[i].LastReturn = workflow.HeadReturn{Head: last.Head, Failing: last.Failing}
-		}
-	}
 	running, err := c.store.RunningSteps(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
 	if err != nil {
 		return workflow.State{}, err
@@ -159,8 +150,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventPullRequest:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
-	case workflow.EventHeadFailed:
-		err = c.subjectOf(ctx, tx, *issue, stored, e.HeadFailed.Task, &s)
 	case workflow.EventSettle:
 		if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
 			err = c.subjectOf(ctx, tx, *issue, stored, s.Tasks[i].ID, &s)

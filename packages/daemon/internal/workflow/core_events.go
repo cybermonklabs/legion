@@ -32,12 +32,6 @@ type CoreEvents interface {
 	// the one wait for that agent, and the engine writes no wait of its own.
 	AwaitAgent(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
 		begun record.WaitedStart) error
-	// HeadFailed applies the core's head_failed event under key to issue (design row 1 of
-	// INFRA-3570): a check of kind ("ci" or "merge", coreflow.HeadFailedCI and HeadFailedMerge)
-	// failed at head, the head of task's own pull request when the engine saw it, failing and
-	// cancelled naming the checks the applied settlement holds (R7a). The core refuses a head that is
-	// no longer that pull request's as stale.
-	HeadFailed(ctx context.Context, tx pgx.Tx, issue, key, task, head, kind string, failing, cancelled []string) error
 }
 
 // useOwnCore gives e the door to a workflow core of its own, the one the daemon builds over its

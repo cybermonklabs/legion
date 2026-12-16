@@ -95,8 +95,6 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 		return c.flow.TellCloseHolds(ctx, tx, issue)
 	case workflow.EffectRecordDefect:
 		return c.recordDefect(ctx, tx, subject, f.Defect)
-	case workflow.EffectCancelTask:
-		return c.cancelTask(ctx, tx, subject, f.Defect)
 	}
 	return nil
 }
@@ -118,45 +116,6 @@ func (c Core) recordDefect(ctx context.Context, tx pgx.Tx, subject string, d wor
 		return err
 	}
 	return c.flow.RecordDefect(ctx, tx, on.issue, on.line.task.Task, on.line.taskPlace(d.Place), role, head, d.Why)
-}
-
-// cancelTask queues the task_cancel row that carries out d, the core's cancel_task of a task with no
-// implementation worker to keep its head (R16 and design row 1 of INFRA-3570): the daemon pushes the
-// archival tag of the head of the task's own pull request, reads it back, and only then commits the
-// cancellation (record.TaskCancel), so the record holds no cancellation without its tag. Save leaves
-// the task's row as it stood until that commit (saveTasks). The row names the task's generation, the
-// task, the repository and the head of its own pull request, which is the head the core cancelled at
-// (its PullHead, as Load reads it), and d's text as the reason, with the task's opaque work id: the
-// one a queued row or the task's disposition holds already (record.Store.CancelWorkID), else a new
-// one (record.NewWorkID), so a task keeps one work id however often the core cancels it. Where a row
-// is queued at that head already, it carries the cancellation and nothing more is queued. A task of a
-// run with no plan rows, and one whose own pull request names no head, cannot be cancelled with its
-// tag, and the apply fails naming it.
-func (c Core) cancelTask(ctx context.Context, tx pgx.Tx, subject string, d workflow.Defect) error {
-	on, err := c.owedOn(ctx, tx, subject, d.Task, d.Place)
-	if err != nil {
-		return err
-	}
-	if !on.line.planned {
-		return fmt.Errorf("cancel task %s of %s: a run with no plan rows holds no task to cancel", d.Task, subject)
-	}
-	pr, err := c.store.PullRequestRowOfTask(ctx, tx, on.line.task.ID)
-	if err != nil {
-		return err
-	}
-	if pr == nil || !reviewround.IsHead(pr.HeadSHA) {
-		return fmt.Errorf("cancel task %s of %s: its own pull request names no head to keep under an archival tag", d.Task, subject)
-	}
-	generation := on.line.task.Generation
-	workID, queued, err := c.store.CancelWorkID(ctx, tx, subject, generation, d.Task, pr.HeadSHA)
-	if err != nil || queued {
-		return err
-	}
-	if workID == "" {
-		workID = record.NewWorkID()
-	}
-	return c.flow.Enqueue(ctx, tx, subject, record.TaskCancel{Generation: generation, Task: d.Task, WorkID: workID,
-		Repository: pr.Repo, Head: pr.HeadSHA, Reason: d.Why})
 }
 
 // defectHead is the head a defect found at place of on's task names: the head the completion of
@@ -279,16 +238,8 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 		}
 		s.reason = o.Reason
 		if o.Failed.Input != "" {
-			// A return of the inputs carries the attesting step's report, which makes the
-			// reason. A head_failed's return carries none: its own reason names the failed
-			// task, the head, the kind and the checks, and the place may be the task's merge,
-			// which is no step.
-			if o.Report == (workflow.Handoff{}) {
-				s.reason = fmt.Sprintf("input %s of task %s at %s goes back: %s", o.Failed.Input, o.Failed.Task, o.Failed.Head, o.Reason)
-			} else {
-				s.reason = fmt.Sprintf("task %s step %d failed input %s at %s: %s", o.Failed.Task, reported.place.Position, o.Failed.Input, o.Failed.Head,
-					c.flow.AttestationReport(on.issue, s.handoff))
-			}
+			s.reason = fmt.Sprintf("task %s step %d failed input %s at %s: %s", o.Failed.Task, reported.place.Position, o.Failed.Input, o.Failed.Head,
+				c.flow.AttestationReport(on.issue, s.handoff))
 		}
 	}
 	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
@@ -410,17 +361,10 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // Every other report is a row whose work stands as the core reads it: a completion the record
 // holds, or the reviewer's own approval (ownApproval), on which the core's settle of attestations
 // moves the task on before the reviewer completes, as the engine's settle did (its transition on
-// the reviewer's row). A start that carries no report at all, the empty Handoff, is a return a
-// head_failed made (design row 1 of INFRA-3570): its reason says why, no row is read, and the phase
-// is that of on's place. Any other report the record does not hold is an error.
+// the reviewer's row). A report the record does not hold is an error.
 func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff) (record.PhaseRow, phase.Phase, error) {
 	if acceptanceHandoff(h) {
 		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, nil
-	}
-	if h == (workflow.Handoff{}) {
-		if at := on.line.place(on.place); at != 0 {
-			return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[at-1], nil
-		}
 	}
 	rows, err := c.store.Phases(ctx, tx, on.issue.Key)
 	if err != nil {

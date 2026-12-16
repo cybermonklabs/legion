@@ -42,11 +42,6 @@ const (
 	// TaskHeld is a task held for a cause other than its children (its worker's claim failed, for
 	// one): it stands held, where no role works, so a report of its step is of no phase.
 	TaskHeld TaskState = "held"
-
-	// TaskCancelled is a task a head_failed ended where no return can take its work back (design
-	// row 1 of INFRA-3570, R16's cancellation): not done, not passed and not merged. The runner keeps
-	// its pushed head under an archival tag, with the defect as the reason (cancel_task).
-	TaskCancelled TaskState = "cancelled"
 )
 
 // Pull request states the record holds.
@@ -176,17 +171,6 @@ type Task struct {
 	CapTold        int64
 
 	AgentHeldByChildren bool
-
-	// LastReturn is the task's last head_failed return: its head and the failing checks it has
-	// carried so far. A later head_failed at that head makes no second return.
-	LastReturn HeadReturn
-}
-
-// HeadReturn is the head of a task's last head_failed return and the failing checks that return has
-// carried so far. The runner clears it when the head of the task's pull request moves.
-type HeadReturn struct {
-	Head    string
-	Failing []string
 }
 
 type LineStep struct {
@@ -326,8 +310,6 @@ type Event struct {
 	AgentStart      Owe
 
 	Starting StartPlace
-
-	HeadFailed HeadFailed
 }
 
 // StartPlace is the place of a task a start is about to begin at, on the line of the issue's plan
@@ -412,34 +394,6 @@ func NewSettleStart(at core.Time, task string, place int64) Event {
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place}}
 }
 
-// EventHeadFailed is a check of CI or the merge that failed at the head of a task's own pull
-// request (design row 1 of INFRA-3570): HeadFailed names the task, the head and the kind.
-const EventHeadFailed EventKind = "head_failed"
-
-// The kinds of a head_failed: a CI check failed at the head, or the merge queue removed the
-// task's entry at the head with no merge.
-const (
-	HeadFailedCI    = "ci"
-	HeadFailedMerge = "merge"
-)
-
-// HeadFailed is a failure of Kind (HeadFailedCI or HeadFailedMerge) at Head, the head of Task's own
-// pull request when the runner saw it.
-type HeadFailed struct {
-	Task string
-	Head string
-	Kind string
-	// Failing and Cancelled are the checks the record reads once the settlement applies, so the one
-	// start the core owes carries them (R7a).
-	Failing   []string
-	Cancelled []string
-}
-
-// NewHeadFailed applies failed, a check of CI or the merge that failed at a task's head.
-func NewHeadFailed(at core.Time, failed HeadFailed) Event {
-	return Event{Kind: EventHeadFailed, At: at, HeadFailed: failed}
-}
-
 // NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.
 func NewAgentAvailable(at core.Time, generation int64) Event {
 	return Event{Kind: EventAgentAvailable, At: at, AgentGeneration: generation}
@@ -504,11 +458,6 @@ const EffectTakeMerge EffectKind = "take_merge"
 // report_defect records one, which starts the issue's next change (R22): the failure of a step of a
 // task that implements nothing, where no return can take the work back.
 const EffectRecordDefect EffectKind = "record_defect"
-
-// EffectCancelTask has the runner cancel Defect.Task as R16's cancellation does: its pushed head
-// kept under an archival tag, with Defect.Why as the reason (design row 1 of INFRA-3570). It opens,
-// closes and moots nothing, and owes no start.
-const EffectCancelTask EffectKind = "cancel_task"
 
 // Defect is a defect of the issue a failed step found: the Task and Place of that step, and Why, the
 // defect's text.

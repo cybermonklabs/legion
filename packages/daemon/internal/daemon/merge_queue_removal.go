@@ -45,8 +45,7 @@ import (
 // so the log names the attempt and not a count of reads. Any other answer, or the failed read of
 // the last attempt, applies intake.MergeQueueReadDone, whose transaction writes the merger's
 // message (record.MergeQueueRemoval) while the issue still merges at that head, Unread when no
-// read succeeded; for a merge task that implements nothing, a read that answered raises the
-// workflow core's head_failed{merge} in place of that message (workflow's mergeFailedAt).
+// read succeeded.
 //
 // A read that answered and is no merge first applies what it says about merging the head
 // (applyMergeability, as every read of the pull request does, the base's rules read with it on a

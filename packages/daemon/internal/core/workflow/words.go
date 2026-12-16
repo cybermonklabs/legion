@@ -143,45 +143,8 @@ func noInputDefectWords(issue, task string, place int64, role, summary string) s
 }
 
 // doneInputsDefectWords is the defect a failure of step place (role) of task records where each task
-// it failed is on main, done and merged on its own (defectOf): summary is the failure's.
+// it failed is done (defectOf): summary is the failure's.
 func doneInputsDefectWords(issue, task string, place int64, role, summary string, failed []string) string {
-	return fmt.Sprintf("step %d (%s) of task %s of %s failed %s: %s. Each of them is done and merged on its own, so no return takes its work back.",
+	return fmt.Sprintf("step %d (%s) of task %s of %s failed %s: %s. Each of them is done, so no return takes its work back.",
 		place, role, task, issue, strings.Join(failed, ", "), summary)
-}
-
-// headFailedChecksWords names the failing and cancelled checks of a head_failed, each list only
-// where it holds a check.
-func headFailedChecksWords(failing, cancelled []string) string {
-	var words string
-	if len(failing) > 0 {
-		words += "; failing: " + strings.Join(failing, ", ")
-	}
-	if len(cancelled) > 0 {
-		words += "; cancelled: " + strings.Join(cancelled, ", ")
-	}
-	return words
-}
-
-// headFailedWords is why hf, a head_failed of task, moves its work back (headFailed), naming the
-// failing and cancelled checks (R7a), which the returned start carries as its reason.
-func headFailedWords(issue, task string, hf HeadFailed) string {
-	var words string
-	if hf.Kind == HeadFailedMerge {
-		words = fmt.Sprintf("the merge of task %s of %s failed at head %s", task, issue, hf.Head)
-	} else {
-		words = fmt.Sprintf("a CI check failed at head %s of task %s of %s", hf.Head, task, issue)
-	}
-	return words + headFailedChecksWords(hf.Failing, hf.Cancelled)
-}
-
-// headFailedDefectWords is the defect a head_failed records where every task the failed task reads
-// is on main (headFailed), which its cancel carries as the reason too.
-func headFailedDefectWords(issue, task string, hf HeadFailed) string {
-	return headFailedWords(issue, task, hf) + ", and the work of each task it reads is on main, so no return takes it back."
-}
-
-// headFailedMoreWords is what the worker of a fix already under way is told where a later
-// settlement of the same head of task names checks that newly fail (repeatHeadFailed).
-func headFailedMoreWords(issue, task, head string, newly []string) string {
-	return fmt.Sprintf("more checks fail at head %s of task %s of %s: %s", head, task, issue, strings.Join(newly, ", "))
 }

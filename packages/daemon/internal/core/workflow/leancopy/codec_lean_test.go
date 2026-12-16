@@ -165,8 +165,7 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), Rounds: g.num(), ConflictRounds: g.num(), CapTold: g.num(),
-		AgentHeldByChildren: g.flag(), LastReturn: workflow.HeadReturn{Head: g.text(),
-			Failing: codecList(g, (*codecGen).text)}}
+		AgentHeldByChildren: g.flag()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -223,9 +222,7 @@ func (g *codecGen) agentWaitIdentity() workflow.AgentWaitIdentity {
 func (g *codecGen) event() workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(g.text()), At: core.Time(g.num()), Report: g.report(),
 		Effect: core.EffectID(g.num()), Point: g.workPoint(), PullRequest: g.pullRequestEvent(),
-		AgentGeneration: g.num(), AgentWithdrawal: core.Withdrawal(g.text()),
-		HeadFailed: workflow.HeadFailed{Task: g.text(), Head: g.text(), Kind: g.text(),
-			Failing: codecList(g, (*codecGen).text), Cancelled: codecList(g, (*codecGen).text)}}
+		AgentGeneration: g.num(), AgentWithdrawal: core.Withdrawal(g.text())}
 }
 
 func (g *codecGen) workPoint() workflow.WorkPoint {
