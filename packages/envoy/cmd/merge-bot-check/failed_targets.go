@@ -265,29 +265,30 @@ func executedInputs(executed, tools string) ([]string, error) {
 }
 
 // checkoutFiles is every repository path the paths reach, as mergebot.FailedTarget.Inputs asks
-// (cause.go): each of paths; each symlink a path crosses, with every hop of its chain; the file or
-// directory each ends at; and each file under such a directory, through every link inside it. A
-// link is named by the path git records for it, its directory resolved, so a change git lists
-// reaches it. Every path is relative to workspace, and they are sorted; missing names each path
-// that does not exist or cannot be read.
+// (cause.go): each of paths; each symlink a path crosses, with every hop of its chain and every
+// link a hop's target crosses; the file or directory each ends at; and each file under such a
+// directory, through every link inside it. A link is named by the path git records for it, its
+// directory resolved, so a change git lists reaches it. Every path is relative to workspace, and
+// they are sorted; missing names each path that does not exist or cannot be read.
 func checkoutFiles(workspace string, paths []string) (files, missing []string) {
 	root, err := filepath.EvalSymlinks(workspace)
 	if err != nil {
 		return nil, paths
 	}
-	w := inputWalk{root: root, seen: map[string]bool{}, walked: map[string]bool{}}
+	w := inputWalk{root: root, seen: map[string]bool{}, walked: map[string]bool{}, chained: map[string]bool{}}
 	for _, p := range paths {
 		w.visit(p)
 	}
 	return slices.Sorted(maps.Keys(w.seen)), w.missing
 }
 
-// inputWalk is checkoutFiles' walk: the paths it reached, the real directories it walked, and the
-// paths it could not read.
+// inputWalk is checkoutFiles' walk: the paths it reached, the real directories it walked, the
+// paths whose chain it followed, and the paths it could not read.
 type inputWalk struct {
 	root    string
 	seen    map[string]bool
 	walked  map[string]bool
+	chained map[string]bool
 	missing []string
 }
 
@@ -347,32 +348,39 @@ func (w *inputWalk) visit(p string) {
 }
 
 // chain adds p where it is a link, by its physical path, and each hop of its chain: the path each
-// link's target names, until a path that is no link, one outside the checkout, or 40 hops.
+// link's target names, with the chain of every link among that path's parent directories, until a
+// path that is no link or one outside the checkout. It follows each path's chain once, so a cycle,
+// also one through a parent directory, ends.
 func (w *inputWalk) chain(p string) {
-	for range 40 {
-		full := filepath.Join(w.root, p)
-		info, err := os.Lstat(full)
-		if err != nil || info.Mode()&fs.ModeSymlink == 0 {
-			return
-		}
-		link, ok := w.physical(p)
-		if !ok {
-			return
-		}
-		w.seen[link] = true
-		target, err := os.Readlink(full)
-		if err != nil {
-			return
-		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(w.root, path.Dir(link), target)
-		}
-		next, ok := w.rel(filepath.Clean(target))
-		if !ok {
-			return
-		}
-		w.seen[next] = true
-		p = next
+	if w.chained[p] {
+		return
+	}
+	w.chained[p] = true
+	full := filepath.Join(w.root, p)
+	info, err := os.Lstat(full)
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return
+	}
+	link, ok := w.physical(p)
+	if !ok {
+		return
+	}
+	w.seen[link] = true
+	target, err := os.Readlink(full)
+	if err != nil {
+		return
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(w.root, path.Dir(link), target)
+	}
+	next, ok := w.rel(filepath.Clean(target))
+	if !ok {
+		return
+	}
+	w.seen[next] = true
+	parts := strings.Split(next, "/")
+	for i := range parts {
+		w.chain(strings.Join(parts[:i+1], "/"))
 	}
 }
 

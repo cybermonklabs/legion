@@ -46,6 +46,9 @@ func TestCheckoutFilesFollowsEveryLink(t *testing.T) {
 	link("hop/one.txt", "two.txt")         // the first hop of a chain
 	link("hop/two.txt", "../c/final.txt")  // its second hop
 	link("b/data/inner", "../../e/real")   // a link inside the linked directory
+	write("real/dir/f.txt", "f\n")
+	link("mid", "real/dir")           // an intermediate directory link that a hop's target crosses
+	link("top/l.txt", "../mid/f.txt") // a file link whose target path passes through mid
 	for _, tc := range []struct {
 		input   string
 		reached []string
@@ -53,6 +56,7 @@ func TestCheckoutFilesFollowsEveryLink(t *testing.T) {
 		{"a/data", []string{"a/data", "b/data", "b/data/case.json", "b/data/deep/more.json", "b/data/inner", "e/real/file.txt"}},
 		{"pkg/skills/x/SKILL.md", []string{"pkg/skills/x", "skills/x/SKILL.md"}},
 		{"hop/one.txt", []string{"hop/one.txt", "hop/two.txt", "c/final.txt"}},
+		{"top/l.txt", []string{"top/l.txt", "mid", "real/dir/f.txt"}},
 	} {
 		files, missing := checkoutFiles(ws, []string{tc.input})
 		if len(missing) != 0 {
@@ -80,11 +84,13 @@ func TestCheckoutFilesFollowsEveryLink(t *testing.T) {
 			}
 		}
 	}
-	// A link cycle ends; a dangling link is missing.
+	// A link cycle ends, also one through a hop's parent directory; a dangling link is missing.
 	link("loop/a", "b")
 	link("loop/b", "a")
 	link("dangling/x", "nowhere")
-	if _, missing := checkoutFiles(ws, []string{"loop/a", "dangling/x"}); !slices.Equal(missing, []string{"loop/a", "dangling/x"}) {
-		t.Errorf("missing %q, want the cycle and the dangling link", missing)
+	link("ploop/a", "../pdir/a")
+	link("pdir", "ploop")
+	if _, missing := checkoutFiles(ws, []string{"loop/a", "dangling/x", "ploop/a"}); !slices.Equal(missing, []string{"loop/a", "dangling/x", "ploop/a"}) {
+		t.Errorf("missing %q, want both cycles and the dangling link", missing)
 	}
 }
