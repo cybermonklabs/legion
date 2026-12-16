@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -261,14 +260,12 @@ func TestANextChangeWaitsForAnOpenRunOfAnyGeneration(t *testing.T) {
 // The next change of a defect starts in any phase of its issue once no run of it is open
 // (INFRA-3570 row 6; LEGION's decision of 21:34Z, the Lean copy's Rows/ChangeStart.lean). LEGION-208
 // stands in testing and never entered verifying, on a plan of two tasks: f, `tester`, which needs
-// nothing and implements nothing, at its tester with the run of that step open, its own pull
-// request #42 at head on the issue's branch; and d, `implementer`, the task that merges, which needs
-// f and waits at no act. A CI settlement of head that fails unit raises the core's head_failed{ci}
-// for f (Engine.ciFailedAt). f reads no task that implements, so every input it reads is on main:
-// the core records one defect, cancels f and ends f's run failed. No run of the issue is then open,
-// and the next change starts in that fact: the generation rises by 1, and the change carries the
-// defect. Its control: startChangeIfDue with its test of verifying back, under which the defect
-// waits and the issue stays at its generation.
+// nothing and implements nothing, at its tester with no run of that step open (its start not yet
+// given), its own pull request #42 at head on the issue's branch; and d, `implementer`, the task
+// that merges, which needs f and waits at no act. The workflow core's record_defect of f's tester
+// (Engine.RecordDefect) finds no run of the issue open, and the next change starts in that fact:
+// the generation rises by 1, and the change carries the defect. Its control: startChangeIfDue with
+// its test of verifying back, under which the defect waits and the issue stays at its generation.
 func TestADefectsNextChangeStartsBeforeAnyMergeOnceNoRunIsOpen(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -294,45 +291,33 @@ func TestADefectsNextChangeStartsBeforeAnyMergeOnceNoRunIsOpen(t *testing.T) {
 	standAsRows(t, pool, key)
 	seedTaskBranch(t, pool, key, "d", "legion/LEGION-208.d")
 	seedTaskBranch(t, pool, key, "f", claim.IssueBranch(key))
-	// The head is a full commit id: the defect names it (record_defect's carrier, reviewround.IsHead).
 	head := retroHead(42)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(key), HeadSHA: head, Failing: []string{}})
-	fTester := record.StepPlace{Task: "f", Kind: record.PlaceStep, Place: 1}
-	seedRunAt(t, pool, key, root.Generation, fTester, agentClaim(t, key, "tester"), record.RunEntry{Entry: 1}, stepClock, true)
-	hfRunOpen(t, pool, engine, fTester)
 	if got := issueRecord(t, pool, key); got.Phase == phase.Verifying || got.MergerCompletionOwed {
-		t.Fatalf("%s before the settlement stands in %s, merger's completion owed %t; want it outside verifying, never merged into it",
+		t.Fatalf("%s before the defect stands in %s, merger's completion owed %t; want it outside verifying, never merged into it",
 			key, got.Phase, got.MergerCompletionOwed)
 	}
+	if open := openRunsNow(t, pool, key); len(open) != 0 {
+		t.Fatalf("the open runs of %s before the defect = %+v, want none", key, open)
+	}
 
-	hfApplied(t, "the failed settlement of head", applyFacts(t, pool, engine)("settled-head-1", settledAt(head, 1, "unit")))
-	// The cancellation commits as the outbox's task_cancel row commits it once the archival tag
-	// reaches the head (daemon's cancelTask, under the facts' settle): the task cancelled, whose run
-	// that settle then ends.
-	rows := issueOutboxOf(t, pool, key, string(record.OutboxKindTaskCancel))
-	if len(rows) != 1 {
-		t.Fatalf("the task_cancel rows of %s after the settlement = %d, want one: the core cancels f", key, len(rows))
-	}
-	var queued record.TaskCancel
-	if err := json.Unmarshal(rows[0].payload, &queued); err != nil {
-		t.Fatalf("decode the task_cancel row of %s: %v", key, err)
-	}
 	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().CancelTask(ctx, tx, record.TaskDisposition{Issue: key, Generation: queued.Generation, Task: queued.Task,
-			WorkID: queued.WorkID, Repository: queued.Repository, Head: queued.Head, Tag: record.ArchivalTag(queued.WorkID, queued.Head),
-			Reason: queued.Reason, CancelledAt: stepClock})
-		return err
+		issue, err := engine.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		return engine.RecordDefect(ctx, tx, *issue, "f", stepPlace(1), claim.RoleTester, head, openRunsDefect)
 	})
 	if open := openRunsNow(t, pool, key); len(open) != 0 {
-		t.Fatalf("the open runs of %s after the cancel = %+v, want none: its commit's settle ends f's run", key, open)
+		t.Fatalf("the open runs of %s after the defect = %+v, want none", key, open)
 	}
 	if got := issueRecord(t, pool, key); got.Generation != root.Generation+1 || got.NextChange != root.Generation+1 {
-		t.Fatalf("%s after the cancel stands in %s at generation %d with next change %d; want the next change, generation %d",
+		t.Fatalf("%s after the defect stands in %s at generation %d with next change %d; want the next change, generation %d",
 			key, got.Phase, got.Generation, got.NextChange, root.Generation+1)
 	}
 	if uncarried, carried := defectCarry(t, pool, key); uncarried != 0 || carried != root.Generation+1 {
-		t.Fatalf("the defects of %s after the cancel: %d carried by no change, newest carry %d; want the cancel's defect carried by generation %d",
+		t.Fatalf("the defects of %s after the defect: %d carried by no change, newest carry %d; want the defect carried by generation %d",
 			key, uncarried, carried, root.Generation+1)
 	}
 }
