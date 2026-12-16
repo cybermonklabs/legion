@@ -144,16 +144,24 @@ func TestTwoPodsStartedTogetherElectOneActivePod(t *testing.T) {
 	}
 }
 
-// SIGKILL of the active pod while it has a message in hand, on a port session T whose frame never
-// answers, and a second message to T queued behind it on T's own consumer. The standby takes over:
-// both of T's messages and every message published after the kill reach their sessions within
-// 15 s, each session's in the order they were published, and the standby lists the registered
-// sessions throughout. It catches a take-over that leaves the queued message, and any message the
-// server pushed to the killed pod as it died, to the 60 s ack wait, so those come after the newer
-// ones, and late. What waits behind the frame in hand is T's own consumer's: another session's
-// messages do not queue behind it, and the standby's relay restarts that consumer at its ack
-// floor, which is what brings both messages back at once rather than at the consumer's own 60 s
-// ack wait.
+// SIGKILL of the active pod while it has a message in hand, on a session T that refuses every
+// frame of that pod's relay, and a second message to T queued behind it on T's own consumer. The
+// standby takes over: both of T's messages and every message published after the kill reach their
+// sessions within 15 s, each session's in the order they were published, and the standby lists
+// the registered sessions throughout. It catches a take-over that leaves the queued message, and
+// any message the server pushed to the killed pod as it died, to the 60 s ack wait, so those come
+// after the newer ones, and late. What waits behind the frame in hand is T's own consumer's:
+// another session's messages do not queue behind it, and the standby's relay restarts that
+// consumer at its ack floor, which is what brings both messages back at once rather than at the
+// consumer's own 60 s ack wait.
+//
+// T refuses the killed pod's relay and takes the successor's by which relay sent each frame
+// (refuseRelayOf), not by a switch the row turns once the successor is active: the successor
+// relays T's two messages as soon as it holds the lease, before the row can read that it does,
+// and a switch turned between those two frames has the session refuse the first and take the
+// second, which would read as the take-over's reorder. The row splits the successor's first two
+// frames to T (splitFrames) and does its steps after the take-over between them, every run, so
+// a session-wide switch there fails it at once.
 func TestTwoPodsSIGKILLHandsOverInOrderWithin15s(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound (15 s) of the kill.
 	uri := mpNATS(t)
@@ -167,9 +175,9 @@ func TestTwoPodsSIGKILLHandsOverInOrderWithin15s(t *testing.T) {
 	watch := mpWatchSessions(t, b, blocked, queued, other)
 	publisher := mpConnectPublisher(t, uri)
 
-	// The blocked session answers every frame `nak` until the kill, so the killed pod's relay
+	// The blocked session refuses every frame of the first pod's relay, so the killed pod's relay
 	// took nothing to it and the successor must deliver both, in stream order.
-	serving.fail(blocked)
+	serving.refuseRelayOf(blocked)
 	first := publisher.mustPublish(t, blocked)
 	mpEventually(t, 10*time.Second, a.instance+" to relay "+first.event+" to "+blocked, func() bool {
 		return serving.failures(blocked) >= 1
@@ -178,13 +186,23 @@ func TestTwoPodsSIGKILLHandsOverInOrderWithin15s(t *testing.T) {
 	mpEventually(t, 10*time.Second, a.instance+" to hold the queued message too", func() bool {
 		return publisher.sessionAckPending(blocked) >= 2
 	})
+	mpEventually(t, 10*time.Second, a.instance+" to relay "+behind.event+" to "+blocked+" too", func() bool {
+		return serving.failures(blocked) >= 2
+	})
+	firstAnswered, release := serving.splitFrames(blocked)
+	t.Cleanup(release)
 
 	killed := a.kill(t)
 	// The standby's restart at the ack floor after the kill recreates this consumer.
 	awaitSessionConsumerStored(t, publisher.client.Conn, blocked)
 	stop := publisher.every(100*time.Millisecond, queued, other)
 	mpEventually(t, mpHardBound, b.instance+" to take the lease over", b.active)
-	serving.accept(blocked)     // the successor's frames are taken; the killed pod's never were
+	select {
+	case <-firstAnswered:
+	case <-time.After(mpHardBound):
+		t.Fatalf("%s never answered its first frame from %s", blocked, b.instance)
+	}
+	release()
 	time.Sleep(3 * time.Second) // publish for a while after the kill
 	stop()
 
