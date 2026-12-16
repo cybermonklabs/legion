@@ -160,7 +160,7 @@ def ReportEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop 
 
 /-- A failed attestation can return an input to its last implementation: any task of the input there, where the plan
 attests. It reads no failed attestation, so it is exact only together with the report statement
-`ValidReportAdvancesRule` (`Proofs.lean`), which fixes which inputs a taken report returns. -/
+`ValidReportAdvancesRule` (`Proofs.lean`), which states which inputs a taken report returns. -/
 def InputReturnEntry (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ ∃ input ∈ s.tasks, input.id = task ∧ place = lastImplementation input
 
@@ -223,8 +223,9 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
 only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task
 that implements nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current
 join, rejected work), so it is exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`)
-at a `Settle` and the report statement `ValidReportAdvancesRule` at a taken report, which fix whom the pass
-rejoins there. -/
+at a `Settle` of a state whose task ids are distinct, where it fixes the whole answer, and at a taken report the
+report statement `ValidReportAdvancesRule`, which states a taken report's cases (no theorem fixes a taken report's
+answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does for a `Settle`). -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
   (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
     ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true

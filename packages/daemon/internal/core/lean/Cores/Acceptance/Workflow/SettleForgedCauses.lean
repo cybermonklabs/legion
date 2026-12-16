@@ -216,9 +216,11 @@ theorem refutes_owe_retro_held : ¬ SettlePassesAt owesRetroHeld := by
 
 /-! ## The same three plants at an event of kind `Settle` the copy answers alike
 
-A reader moved the three plants to `settleJunk`, an event of kind `Settle` with a field `NewSettle` leaves at its
-default. The copy answers it as it answers `NewSettle 300` (`SettlePasses.step_settle_kind`: it reads the kind and the
-time, no other field), and the statement, now over every event of its kind, refuses the plants there too. -/
+A reader moved the three plants to `settleJunk`, an event of kind `Settle` with a field set that `NewSettle` leaves
+at its default. The copy answers it as it answers `NewSettle 300` (`SettlePasses.step_settle_kind`: it reads the kind
+and the time, no other field), and the statement, now over every event of its kind, refuses the plants there too. The
+earlier form, read at `NewSettle t` alone, did not: each plant is the copy at every `NewSettle t` (`junk_at_newSettle`),
+so it met that form. -/
 
 def settleJunk : Event := { NewSettle 300 with effect := 1 }
 
@@ -246,10 +248,10 @@ def owesRetroHeldJunk : StepFn :=
 /-- The controls at `settleJunk`: the copy answers it as it answers `NewSettle 300`, keeping the owed run, and each
 plant withdraws that run. -/
 theorem junk_withdraws :
-    step joinState settleJunk = (joinState, []) ∧
+    step joinState settleJunk = (joinState, []) ∧ bOwed ∈ (step joinState settleJunk).1.owed ∧
     bOwed ∉ (joinsRunningJunk joinState settleJunk).1.owed ∧
     (joinsRunningJunk joinState settleJunk).2 = [bMoot, bJoin] ∧
-    step retroState settleJunk = (retroState, []) ∧
+    step retroState settleJunk = (retroState, []) ∧ zRetroOwed ∈ (step retroState settleJunk).1.owed ∧
     zRetroOwed ∉ (owesRetroJunk retroState settleJunk).1.owed ∧
     (owesRetroJunk retroState settleJunk).2 = [zRetroMoot, zRetroOwe, zRetroOpen] ∧
     zRetroOwed ∈ (step heldState settleJunk).1.owed ∧
@@ -257,7 +259,8 @@ theorem junk_withdraws :
     (owesRetroHeldJunk heldState settleJunk).2 =
       (step heldState settleJunk).2 ++ [zRetroMoot, zRetroOwe, zRetroOpen] := by
   have hj := settleJunk_facts.2.2
-  refine ⟨by rw [hj]; exact joinsRunning_withdraws.1, ?_, ?_, by rw [hj]; exact owesRetro_withdraws.1, ?_, ?_,
+  refine ⟨by rw [hj]; exact joinsRunning_withdraws.1, by rw [hj]; decide +kernel, ?_, ?_,
+    by rw [hj]; exact owesRetro_withdraws.1, by rw [hj]; decide +kernel, ?_, ?_,
     by rw [hj]; exact owesRetroHeld_withdraws.2.2.2.1, ?_, ?_⟩
   · unfold joinsRunningJunk; rw [planted, hj]; decide +kernel
   · unfold joinsRunningJunk; rw [planted]; decide +kernel
@@ -271,7 +274,7 @@ theorem refutes_join_running_junk : ¬ SettlePassesAt joinsRunningJunk := by
   have hfix : joinsRunningJunk joinState settleJunk = step joinState settleJunk :=
     settle_fixed h joinState settleJunk rfl (by decide +kernel)
   have he := congrArg Prod.snd hfix
-  rw [junk_withdraws.2.2.1, junk_withdraws.1] at he
+  rw [junk_withdraws.2.2.2.1, junk_withdraws.1] at he
   exact List.cons_ne_nil _ _ he
 
 theorem refutes_owe_retro_junk : ¬ SettlePassesAt owesRetroJunk := by
@@ -279,7 +282,7 @@ theorem refutes_owe_retro_junk : ¬ SettlePassesAt owesRetroJunk := by
   have hfix : owesRetroJunk retroState settleJunk = step retroState settleJunk :=
     settle_fixed h retroState settleJunk rfl (by decide +kernel)
   have he := congrArg Prod.snd hfix
-  rw [junk_withdraws.2.2.2.2.2.1, junk_withdraws.2.2.2.1] at he
+  rw [junk_withdraws.2.2.2.2.2.2.2.1, junk_withdraws.2.2.2.2.1] at he
   exact List.cons_ne_nil _ _ he
 
 theorem refutes_owe_retro_held_junk : ¬ SettlePassesAt owesRetroHeldJunk := by
@@ -287,8 +290,23 @@ theorem refutes_owe_retro_held_junk : ¬ SettlePassesAt owesRetroHeldJunk := by
   have hfix : owesRetroHeldJunk heldState settleJunk = step heldState settleJunk :=
     settle_fixed h heldState settleJunk rfl (by decide +kernel)
   have he := congrArg (fun x => x.2.length) hfix
-  simp only [junk_withdraws.2.2.2.2.2.2.2.2, List.length_append, List.length_cons, List.length_nil] at he
+  simp only [junk_withdraws.2.2.2.2.2.2.2.2.2.2, List.length_append, List.length_cons, List.length_nil] at he
   omega
+
+/-- Each plant is the copy at every `NewSettle t`: the earlier form of the settle statement, read there alone, met
+them, and only the every-event form refuses them. -/
+theorem junk_at_newSettle (s : State) (t : Core.Time) :
+    joinsRunningJunk s (NewSettle t) = step s (NewSettle t) ∧
+    owesRetroJunk s (NewSettle t) = step s (NewSettle t) ∧
+    owesRetroHeldJunk s (NewSettle t) = step s (NewSettle t) := by
+  have hne : ∀ S : State, ¬ (s = S ∧ NewSettle t = settleJunk) := by
+    intro S h
+    have h1 : (NewSettle t).effect = settleJunk.effect := congrArg Event.effect h.2
+    simp only [NewSettle, settleJunk] at h1
+    exact absurd h1 (by decide)
+  exact ⟨by simp only [joinsRunningJunk, plant, hne, ↓reduceIte],
+    by simp only [owesRetroJunk, plant, hne, ↓reduceIte],
+    by simp only [owesRetroHeldJunk, plant, hne, ↓reduceIte]⟩
 
 /-- info: 'AccWf.SettleForgedCauses.planted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms planted
