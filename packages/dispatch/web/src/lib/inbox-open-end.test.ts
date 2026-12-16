@@ -448,6 +448,81 @@ test("a picture, and a box with no words of its own, keep the box rule", () => {
   }
 });
 
+/** A code block in a 600 px column that scrolls its two lines sideways inside its 300 px box,
+ *  their words laid out at `first` and `second`. */
+function scrolledCode(first: DOMRect, second: DOMRect) {
+  const column = drawn(
+    "<section style='overflow-y: auto'><pre style='overflow-x: auto'><span>const first = 1;</span>\n<span>const second = 2;</span></pre></section>"
+  );
+  place(column, new DOMRect(0, 0, 600, 700), { height: 700, width: 600 });
+  const code = column.querySelector("pre") as HTMLElement;
+  place(code, new DOMRect(0, 10, 300, 60), { height: 60, width: 300 });
+  const [one, two] = code.querySelectorAll("span");
+  const restore = layOutWords(
+    new Map([
+      [one?.firstChild as Node, first],
+      [two?.firstChild as Node, second],
+    ])
+  );
+  return { code, restore };
+}
+
+// A holder that clips its own overflow paints none of its words outside its own box, though they
+// lie in the column: a code block scrolled sideways, or a name cut with an ellipsis.
+test("a code block whose every word is scrolled out of its box is not in view", () => {
+  const { code, restore } = scrolledCode(
+    new DOMRect(320, 15, 180, 16),
+    new DOMRect(340, 35, 200, 16)
+  );
+  try {
+    expect(inboxOpenInView(code)).toBe(false);
+  } finally {
+    restore();
+  }
+});
+
+test("a code block scrolled sideways is in view by the words its box still shows", () => {
+  const { code, restore } = scrolledCode(
+    new DOMRect(320, 15, 180, 16),
+    new DOMRect(250, 35, 200, 16)
+  );
+  try {
+    expect(inboxOpenInView(code)).toBe(true);
+  } finally {
+    restore();
+  }
+});
+
+/** A byline's cut name box, 80 px wide at `left`, in a sideways scroller that shows 200 to 600 px,
+ *  its name's words running on from its box to 400 px. */
+function cutName(left: number) {
+  const scroller = drawn(
+    "<div style='overflow-x: auto'><a href='#s'><span data-inbox-open-text style='display: inline-block; overflow-x: hidden; overflow-y: hidden'>A session with a very long name</span></a></div>"
+  );
+  place(scroller, new DOMRect(200, 0, 400, 100), { height: 100, width: 400 });
+  const name = scroller.querySelector("[data-inbox-open-text]") as HTMLElement;
+  place(name, new DOMRect(left, 10, 80, 20), { height: 20, width: 80 });
+  const restore = layOutWords(
+    new Map([[name.firstChild as Node, new DOMRect(left, 12, 400 - left, 16)]])
+  );
+  return { name, restore };
+}
+
+test("a cut name box counts only the words inside its box", () => {
+  const hidden = cutName(100);
+  try {
+    expect(inboxOpenInView(hidden.name)).toBe(false);
+  } finally {
+    hidden.restore();
+  }
+  const shown = cutName(250);
+  try {
+    expect(inboxOpenInView(shown.name)).toBe(true);
+  } finally {
+    shown.restore();
+  }
+});
+
 test("a text holder's words are cut by its table's sideways scroller", () => {
   const scroller = drawn(
     "<div style='overflow-x: auto'><table><tr><td>near</td><td>far</td></tr></table></div>"

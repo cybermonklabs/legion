@@ -94,8 +94,9 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
  * scroller, an `overflow: hidden` box) and by the window, keeps a non-zero area, and nothing hides
  * it. Chromium credits a text holder with its painted words, which stand inside its box by the
  * line's leading, so where `element` holds words of its own (its text and its inline elements'),
- * the area is their rectangles; a picture, a drawing, and a box whose words all sit in boxes inside
- * it count by their box, as does an element whose words the browser lays out in no rectangle.
+ * the area is their rectangles, cut by its own box too where it clips its overflow; a picture, a
+ * drawing, and a box whose words all sit in boxes inside it count by their box, as does an element
+ * whose words the browser lays out in no rectangle.
  * `aria-hidden` hides nothing from paint, only from assistive technology, so it does not count.
  *
  * It refers to nothing outside its own body, so a page script can carry it as source text
@@ -137,6 +138,10 @@ export function inboxOpenInView(element: Element): boolean {
     }
   };
   if (!pictures.includes(element.localName)) ownWords(element);
+  // A holder that clips its own overflow (a code block scrolled sideways, a name cut with an
+  // ellipsis) paints none of its words outside its own box, so its own clip cuts them as an
+  // ancestor's does; a box that counts by itself is that box.
+  const firstClip = painted.length > 0 ? element : element.parentElement;
   if (painted.length === 0) painted.push(bounds);
   let left = 0;
   let top = 0;
@@ -151,7 +156,7 @@ export function inboxOpenInView(element: Element): boolean {
   if (!shows()) return false;
   const root = owner.documentElement;
   const body = owner.body;
-  for (let box = element.parentElement; box !== null; box = box.parentElement) {
+  for (let box = firstClip; box !== null; box = box.parentElement) {
     // The root's and the body's overflow clip the window itself, which the cut above read.
     if (box === root || box === body) break;
     const style = view.getComputedStyle(box);
