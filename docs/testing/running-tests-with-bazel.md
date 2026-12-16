@@ -84,6 +84,7 @@ A `go_test_part` reads build attributes and the user's `env` from `<of>_inner`, 
 When `data` is omitted, a part takes the data of its base go_test; explicit `data` replaces it, with the package's `all_files` and `//:bazel_pins` added.
 Tool activation is per target; each part runs only the tools it names.
 A browser or shell suite can call `with_tools_test` itself; `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does (`bazel/sh/harness.sh`, in a copy of the runfiles' main tree) under the wrapper.
+`with_tools_test` takes `services` as `harness_test` does: the wrapper then runs as the inner test of a `service_test` (`bazel/sh/defs.bzl`'s `service_sh_test`), the tools' variables are that inner test's, and the deadline bounds the servers' startup and cleanup too.
 The tool names are `actionlint`, `bazel`, `bun`, `bun_checkout`, `changie`, `claude`, `codex`, `crane`, `docker_compose_2_12_2`, `go`, `helm`, `jj`, `lean`, `nats_servers`, `omp`, `postgresql`, `postgresql_server`, `pulumi`, `quint`, `shellcheck` and `squawk`.
 Each but `bun`, `bun_checkout`, `go`, `postgresql` and `postgresql_server` (described below) is a repository `MODULE.bazel` fetches and holds to a digest a file of this repository pins (`bazel/ci_tools.bzl`: a row of `.github/ci-tools.yaml`, `.omp-pin` with the worker image's `ARG OMP_SHA256`, or `.claude-code-pin` and `.codex-pin` with the npm integrity), one for each CPU type, which `bazel/tools/BUILD.bazel` picks by the target platform.
 `omp` has an x86_64 build alone: a test that names it is incompatible with arm64 and must also carry the `x86_64` tag, which sends it to an x86_64 leg.
@@ -102,6 +103,7 @@ Five tools are not repositories of `bazel/ci_tools.bzl`:
   It still detects executable-bit changes and setgid changes on regular files.
   A stale or modified developer install is refused, not trusted or overwritten.
   A workflow whose earlier steps read `node_modules` runs the same publisher first: `bazel run //bazel/tools:publish_bun_checkout` publishes the same archive into the checkout the command runs from, and refuses as the wrapper does.
+  The checkout is read-only inside the sandbox, so only a target outside it publishes there; a sandboxed test that runs what a Bun build writes takes that output as a build input instead: `bun_build` (`bazel/bun/defs.bzl`) for a package script, `bun_output` for a command that writes outside the checkout, as `//packages/pi-envoy:release`, `//packages/pi-legion:release` and `//packages/claude-envoy:plugin` do.
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.

@@ -246,13 +246,55 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
             **kwargs
         )
         return
-    given = service_env("harness_test //%s:%s" % (package, name), services, env)
-    data = {native.package_relative_label(label): label for label in [src, runner, "//:bazel_pins"] + service_data(services, data)}.values()
+    service_sh_test(
+        name = name,
+        inner = name + "_inner",
+        label = "harness_test //%s:%s" % (package, name),
+        runner = runner,
+        args = runner_args + args,
+        data = [src] + data,
+        services = services,
+        env = env,
+        deadline = deadline,
+        tags = tags,
+        cacheable = cacheable,
+        **kwargs
+    )
+
+def service_sh_test(name, inner, label, runner, args, data, services, env = {}, inner_env = {}, deadline = None, tags = [], cacheable = False, **kwargs):
+    """The public test `name` of a shell test that starts servers: `inner`, an sh_test of runner,
+    under a rules_itest service_test that starts the servers of `services`, health-checks them and
+    gives the test their URLs, and, with a deadline, a timed_service_test over that service_test
+    (`name`_service) so the deadline bounds startup, the run and cleanup.
+
+    harness_test calls it with //bazel/sh:harness.sh as `name`_inner; bazel/tools/defs.bzl's
+    with_tools_test with //bazel/tools:with-tools.sh as `name`_run, whose tool variables are this
+    call's inner_env, since that is the process that resolves them (bazel/go/defs.bzl's
+    _service_go_test does the same for a Go test's tools, in its own `name`_run).
+
+    Args:
+      name: the public test's name.
+      inner: the name of the sh_test the service_test runs.
+      label: this target, for a refusal's text.
+      runner: the label of the script the service_test runs.
+      args: the runner's arguments.
+      data: every file the run reads, the runner's own excepted.
+      services: the servers it starts (bazel/go/services.bzl).
+      env: the run's environment, which the service_test holds with the servers' URLs.
+      inner_env: the environment of the inner sh_test alone (the declared tools' variables).
+      deadline: the hard outer deadline, in whole seconds; None for none.
+      tags: the target's tags.
+      cacheable: opt out of automatic external tagging for this target only.
+      **kwargs: passed to the inner sh_test; its run attributes also to the public test.
+    """
+    given = service_env(label, services, env)
+    data = {native.package_relative_label(entry): entry for entry in [runner, "//:bazel_pins"] + service_data(services, data)}.values()
     env_inherit = kwargs.pop("env_inherit", [])
     sh_test(
-        name = name + "_inner",
+        name = inner,
         srcs = [runner],
         data = data,
+        env = inner_env,
         tags = ["manual", "ci-service-inner"],
         **kwargs
     )
@@ -263,11 +305,11 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
     service_name = name + "_service" if deadline != None else name
     service_test(
         name = service_name,
-        test = ":" + name + "_inner",
+        test = ":" + inner,
         services = [SERVICES[service].label for service in services],
         env = env | given,
         data = data,
-        args = runner_args + args,
+        args = args,
         env_inherit = env_inherit,
         tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
         **{attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
@@ -277,7 +319,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
             name = name,
             service = ":" + service_name,
             deadline = deadline,
-            args = runner_args + args,
+            args = args,
             data = data,
             tags = public_tags,
             **{attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
