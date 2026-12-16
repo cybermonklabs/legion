@@ -506,6 +506,9 @@ type bridge struct {
 	// rowFoundWaits is each take a restart decided whose own row its read found and no sync had
 	// covered yet, until one does (recordRowsFound).
 	rowFoundWaits []delivery
+	// stoppedTakes is each frame Claude Code took while a stop of its turn was pending, whose row's
+	// recovery record the read after the next result makes (observeTakenRows).
+	stoppedTakes []stoppedTake
 	// claudePID and claudeStart are the Claude Code process the handover records name
 	// (processStart), and captureID the capture whose start the journal holds, "" where none
 	// runs.
@@ -1689,6 +1692,7 @@ func (b *bridge) fromClaude(line []byte) {
 			open = b.input.uuid
 		}
 		b.seal(inputs, open)
+		b.observeTakenRows()
 	}
 }
 
@@ -1966,7 +1970,7 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 // wrote it under (sendNext). Identity survives hook text rewrites. The bridge's own user messages
 // (the daemon's prompt, the seed) are no delivery sent, so their echoes answer none; the echo of
 // the step's input marks it started and taken (nativeStep). A delivery taken while a stop is
-// pending gets the recovery record of its row (observeTakenRow).
+// pending gets the recovery record of its row once the next result is read (takenDuringStop).
 func (b *bridge) echoed(uuid string) {
 	if uuid == "" {
 		return
@@ -1976,7 +1980,7 @@ func (b *bridge) echoed(uuid string) {
 	}
 	for _, ds := range [][]delivery{b.taking, b.unechoed, b.pending, b.undecided} {
 		if i := slices.IndexFunc(ds, func(d delivery) bool { return d.uuid == uuid }); i >= 0 {
-			b.observeTakenRow(ds[i])
+			b.takenDuringStop(ds[i])
 			b.decideTaken(uuid, JournalEvidenceEcho)
 			return
 		}

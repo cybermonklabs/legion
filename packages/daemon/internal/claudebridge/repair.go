@@ -23,22 +23,18 @@ import (
 // finds the frame's row and takes it, and hands nothing over again (recoverTake).
 //
 // The frame's row follows the parent Claude Code gave it, which the bridge read from the transcript
-// once Claude Code took the frame while a stop of its turn was pending (JournalRecoveryRow). The
-// repair writes only where that parent is the last row of its transcript file: so it names no
-// parent that no evidence shows, and never makes its rows the leaf over a row a later Claude Code
-// wrote. It writes nothing while a Claude Code process a hand-over names may still live. It is done
-// once a read of the synced file holds both rows (JournalRecoveryRepaired); a crash before that
-// leaves the next start to finish it, which tells the rows already written by their row ids and
-// their label, and writes only the rest.
+// after Claude Code took the frame while a stop of its turn was pending and its next result came
+// (JournalRecoveryRow). The repair writes only where that parent is the last row of its transcript
+// file: so it names no parent that no evidence shows, and never makes its rows the leaf over a row a
+// later Claude Code wrote. It writes nothing while a Claude Code process a hand-over names may still
+// live. It is done once a read of the synced file holds both rows (JournalRecoveryRepaired); a crash
+// before that leaves the next start to finish it, which tells the rows already written by their row
+// ids and their label, and writes only the rest.
 
 const (
 	// interruptedText is the user row Claude Code writes when a stop ends a turn before a model
 	// answers (testdata/interrupt-at-init.jsonl, line 4).
 	interruptedText = "[Request interrupted by user]"
-	// takenRowReads and takenRowGap bound the wait for a taken frame's own row: Claude Code writes a
-	// turn's user row as the turn starts, before its echo, so only a write still under way delays it.
-	takenRowReads = 20
-	takenRowGap   = 50 * time.Millisecond
 	// takenRowTail is how far back from a transcript file's end that row is looked for: it is among
 	// the turn's first rows, and the turn has run no further than the stop.
 	takenRowTail = 4 << 20
@@ -83,55 +79,58 @@ type repairedRow struct {
 	Legion      repairLabel     `json:"legion"`
 }
 
-// observeTakenRow records, apart from the loop, the parent Claude Code gave the row of d, a frame
-// it took while a stop of its turn is pending (JournalRecoveryRow). Only such a frame can come to
-// decision 3's taken case with its turn's records in the journal: one taken before a stop has
+// stoppedTake is a frame Claude Code took while a stop of its turn was pending (takenDuringStop):
+// its attempt, and the row id of its own transcript row.
+type stoppedTake struct {
+	attempt JournalAttempt
+	row     string
+}
+
+// takenDuringStop keeps d, a frame Claude Code took while a stop of its turn is pending, for the
+// read of its row after Claude Code's next result (observeTakenRows). Only such a frame can come
+// to decision 3's taken case with its turn's records in the journal: one taken before a stop has
 // already reached a model.
-func (b *bridge) observeTakenRow(d delivery) {
-	if b.pendingStop == nil || b.journal == nil || d.id == "" || d.uuid == "" {
+func (b *bridge) takenDuringStop(d delivery) {
+	if b.pendingStop == nil || d.id == "" || d.uuid == "" {
 		return
 	}
 	a := JournalAttempt{ID: d.id, UUID: d.uuid}
-	row := cmp.Or(b.rowUUIDs[a], d.uuid)
-	j, cfg, stop, logger := b.journal, b.cfg, b.stop, b.log
-	go func() {
-		parent, why := awaitTakenRow(cfg, row, stop)
-		if why != "" {
-			logger.Printf("no start can write the stopped turn of attempt %s: %s", a.UUID, why)
-			return
-		}
-		if parent == "" {
-			return
-		}
-		if err := j.Append(JournalRecord{Kind: JournalRecoveryRow, ID: a.ID, UUID: a.UUID, RowUUID: row, Row: parent}); err != nil {
-			logger.Printf("no start can write the stopped turn of attempt %s: its recovery record is not durable: %v", a.UUID, err)
-		}
-	}()
+	b.stoppedTakes = append(b.stoppedTakes, stoppedTake{attempt: a, row: cmp.Or(b.rowUUIDs[a], d.uuid)})
 }
 
-// awaitTakenRow is the parent the transcript's user row of row names, read up to takenRowReads
-// times, takenRowGap apart, or why it gives none. A stop of the bridge gives neither.
-func awaitTakenRow(cfg Config, row string, stop <-chan struct{}) (parent, why string) {
-	wait := time.NewTimer(0)
-	defer wait.Stop()
-	for range takenRowReads {
-		select {
-		case <-stop:
-			return "", ""
-		case <-wait.C:
-		}
-		parent, found, err := cfg.findTakenRow(row)
-		switch {
-		case err != nil:
-			return "", fmt.Sprintf("the transcript cannot be read for its row: %v", err)
-		case found && parent == "":
-			return "", "its row names no parent"
-		case found:
-			return parent, ""
-		}
-		wait.Reset(takenRowGap)
+// observeTakenRows records, apart from the loop, the parent the transcript row of each frame
+// takenDuringStop kept names (JournalRecoveryRow), in a read that starts once a result of Claude
+// Code's is read: as for a frame it answered without an echo (result), the rows of a turn are in
+// the transcript by its result.
+func (b *bridge) observeTakenRows() {
+	if len(b.stoppedTakes) == 0 {
+		return
 	}
-	return "", "the transcript holds no user row " + row + " of its own"
+	takes, j, cfg, logger := b.stoppedTakes, b.journal, b.cfg, b.log
+	b.stoppedTakes = nil
+	if j == nil {
+		return
+	}
+	go func() {
+		for _, take := range takes {
+			why := "its recovery record is not durable"
+			parent, found, err := cfg.findTakenRow(take.row)
+			switch {
+			case err != nil:
+				why = fmt.Sprintf("the transcript cannot be read for its row: %v", err)
+			case !found:
+				why = "the transcript holds no user row " + take.row + " of its own"
+			case parent == "":
+				why = "its row names no parent"
+			default:
+				if err = j.Append(JournalRecord{Kind: JournalRecoveryRow, ID: take.attempt.ID, UUID: take.attempt.UUID, RowUUID: take.row, Row: parent}); err == nil {
+					continue
+				}
+				why += ": " + err.Error()
+			}
+			logger.Printf("no start can write the stopped turn of attempt %s: %s", take.attempt.UUID, why)
+		}
+	}()
 }
 
 var errRowFound = errors.New("the row is found")

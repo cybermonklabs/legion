@@ -133,7 +133,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A frame that Claude Code took and a Stop targeted, whose rows a crash lost before any model answer, output or failed write of its turn was recorded, is repaired at the next start, before Claude Code starts.
   The bridge writes the frame's row and the interrupt row a Stop leaves into the restored transcript, each labelled as Legion's, so the resumed session holds the turn as stopped.
-  The frame's row follows the parent Claude Code gave it, which the bridge reads from the transcript when Claude Code takes the frame while a Stop of its turn is pending, and records in the journal.
+  The frame's row follows the parent Claude Code gave it, which the bridge reads from the transcript once Claude Code has taken the frame while a Stop of its turn is pending and its next result has come, and records in the journal.
   The repair writes only where that parent is still the last row of its transcript file, so it names no parent that no evidence shows and never hides a row written after it.
   No repair writes while a Claude Code process that a hand-over names may still run; Legion recovers only at a start that happens anyway, and never restarts a live agent to repair it.
   A repair is done only once a read of the synced file holds both rows, and a crash before that leaves the next start to finish it, writing each row once.
