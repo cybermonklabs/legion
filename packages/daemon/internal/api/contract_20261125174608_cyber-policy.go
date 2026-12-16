@@ -23,9 +23,9 @@ import "github.com/sjawhar/legion/daemon/internal/supervise"
 // reader of this entry takes it. A reader before this entry parses both with a `z.enum` of
 // the seven words before, and refuses the whole body for an eighth, so a caller whose contract (the
 // one it states, else its pod's lowest) is below it is served `provider_error` in its place
-// (withoutUnadmittedFailureCauses, this entry's value strip): the daemon before this entry failed
-// such a claim as a provider error that cannot clear, and told such a reader so. No key of an
-// answer moves: the answer records of this entry are the contract's before it but for the domains
+// (withoutUnadmittedFailureCauses, this entry's value strip): the word such a reader admits for a
+// claim a provider error failed, which stands in for this entry's own word. No key of an answer
+// moves: the answer records of this entry are the contract's before it but for the domains
 // of the four cause fields, which admit `cyber_policy`, and its request record adds `code` to the
 // turn outcome's.
 const cyberPolicyContract = 20261125174608
@@ -94,10 +94,10 @@ func withoutUnadmittedFailureCauses(issue Issue, restore int) (Issue, bool) {
 }
 
 // failureCauseStandIn is the word an older reader is served for a failure cause it does not admit
-// (withoutUnadmittedFailureCauses): `provider_error` for `cyber_policy`, which only a daemon before
-// this one wrote, failing a claim for OpenAI's cyber-policy refusal as a provider error that
-// cannot clear, and which that reader was told under `provider_error` (this daemon fails nothing
-// for a refusal that carries that class: supervise's classifyProviderError); `launch_refused` for
+// (withoutUnadmittedFailureCauses): `provider_error` for `cyber_policy`, which only this entry's
+// daemon wrote, failing a claim for OpenAI's cyber-policy refusal, and which such a reader takes as
+// the older word for a claim a provider error failed (this daemon fails nothing for a refusal that
+// carries that class: supervise's classifyProviderError); `launch_refused` for
 // `assigned_head_moved` (reviewAssignmentContract), a launch the daemon refused until the budget
 // ran out, which that reader was told it under; and `unrecorded`, the word for a failure whose
 // cause the reader was not told, for any word the table names no stand-in for. All three arrived

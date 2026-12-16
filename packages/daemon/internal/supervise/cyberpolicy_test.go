@@ -85,7 +85,7 @@ func TestACyberPolicyRefusalEndsOnlyItsOperationOnEitherPath(t *testing.T) {
 			h := workingClaim(t)
 			before := h.claim()
 
-			h.errorTurn(StreamPromptResult{Error: "cyber_policy: synthetic refusal text", HTTPStatus: r.status,
+			h.errorTurn(StreamPromptResult{Error: "503 cyber_policy: synthetic refusal text", HTTPStatus: r.status,
 				Provider: "openai", Model: "gpt-5.5", Code: r.code})
 
 			if !h.outlivesTheRefusal(before, r.live) {
