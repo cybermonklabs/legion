@@ -34,7 +34,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -106,27 +105,17 @@ var sizeUnreadSpellings = []string{"90s", "90M"}
 // in order: a change, the removal (""), then a middle value, the least and the most.
 var sizeChanges = []string{"45", "", "120", "1", "10000"}
 
-// sizeRefused is each size every write of the candidate writer must refuse: a duration with a
-// unit, zero, a sign, more than sizeMost and a fraction.
-var sizeRefused = []string{"1h30m", "90m", "0", "-1", "+5", "10001", "1.5", "30s"}
-
-// sizeEditRule is the words of the candidate writer's refusal of an edit giving size (sizeOp). The
-// check of each tree the edit writes reads the value alone, before the bound a write is held to:
-// it refuses a value no document can hold, a JSON string (a duration with a unit, a signed count)
-// or a JSON number that is negative or a fraction, in sizeHeldRule's words. A count a document
-// can hold that a write may not set, 0 or more than sizeMost, is refused in sizeRule's words. The
-// parse of a replacement or a creation reads the written text, and refuses every size of
-// sizeRefused in sizeRule's words.
-func sizeEditRule(size string) string {
-	var number json.Number
-	if json.Unmarshal([]byte(size), &number) != nil {
-		return sizeHeldRule
-	}
-	count, err := number.Float64()
-	if err != nil || count < 0 || count != math.Trunc(count) || count > 1<<53-1 {
-		return sizeHeldRule
-	}
-	return sizeRule
+// sizeRefused is each size every write of the candidate writer must refuse - a duration with a
+// unit, zero, a sign, more than sizeMost and a fraction - with the words of the candidate's edit's
+// refusal of it (sizeOp). The check of each tree the edit writes reads the value alone, before the
+// bound a write is held to: it refuses a value no document can hold, a JSON string (a duration
+// with a unit, a signed count) or a JSON number that is negative or a fraction, in sizeHeldRule's
+// words, and a count a document can hold that a write may not set, 0 or more than sizeMost, in
+// sizeRule's. The parse of a replacement or a creation reads the written text, and refuses every
+// size here in sizeRule's words.
+var sizeRefused = []struct{ size, editRule string }{
+	{"1h30m", sizeHeldRule}, {"90m", sizeHeldRule}, {"0", sizeRule}, {"-1", sizeHeldRule},
+	{"+5", sizeHeldRule}, {"10001", sizeRule}, {"1.5", sizeHeldRule}, {"30s", sizeHeldRule},
 }
 
 // TestPlanTaskSizeLive proves c-size-document's and c-size-plan's parts that a program drives at
@@ -339,10 +328,11 @@ func v16StoresDocument(r *ownerStepsRig, conn *pgx.Conn, issue string, document 
 	r.note("the version-16 build stored %s (%s), %d version(s), its task a opening %q", document.name, document.id, document.versions, sizeOpening(document.tasks[0]))
 }
 
-// ordinaryWritesNewSize is the ordinary build's writes of a new size on issue, each answer
-// recorded. It takes a size as the version-16 build takes one, in an edit giving one to the task of
-// a document that holds none and in the creation of a document that holds one, and writes it as
-// its count followed by one `m`, every read giving the JSON number.
+// ordinaryWritesNewSize is the ordinary build's writes of a new size on the walk's issue: an edit
+// giving the plain count 90 to the task of a document that holds no size, whose answer it records,
+// and the upload of a document whose task holds size="90". Each is taken and writes the size as the
+// version-16 build stores one, its count followed by one `m`, and every read of the version it
+// stored gives the JSON number 90, each read recorded (requireWrittenSizes).
 func ordinaryWritesNewSize(r *ownerStepsRig, conn *pgx.Conn) {
 	r.t.Helper()
 	plain := r.document("ordinary-size.md", sizePlan(""))
@@ -615,7 +605,7 @@ func awaitSizeVersion(r *ownerStepsRig, what, artifact string, version int) {
 // names one, reads with doc-read --blocks (readSizeBlocksWithCLI); it gives task a each size of
 // sizeChanges in turn through the edit route, reading every version through each API read, and
 // then refuses each size of sizeRefused in a replacement of the document's text, in an edit and in
-// the creation of another document, the edit in the words sizeEditRule names and the others in
+// the creation of another document, the edit in the words sizeRefused gives it and the others in
 // sizeRule's, leaving the document, its versions and the issue's documents as they were. It answers
 // the plan's id and the size of each version it stored, in order.
 func candidateWritesSize(r *ownerStepsRig, conn *pgx.Conn, issue, cli string) (string, []string) {
@@ -639,7 +629,8 @@ func candidateWritesSize(r *ownerStepsRig, conn *pgx.Conn, issue, cli string) (s
 		latest = requireSizeDocument(r, conn, plan, len(sizes), size)
 	}
 	count := sizeArtifactCount(t, conn, issue)
-	for index, size := range sizeRefused {
+	for index, refused := range sizeRefused {
+		size := refused.size
 		for _, write := range []struct {
 			name, rule string
 			send       func() (int, []byte)
@@ -647,7 +638,7 @@ func candidateWritesSize(r *ownerStepsRig, conn *pgx.Conn, issue, cli string) (s
 			{"the candidate's replacement holding", sizeRule, func() (int, []byte) {
 				return sizeReplace(r, issue, "size-values.md", latest.Live.Token, sizePlan(size))
 			}},
-			{"the candidate's edit giving", sizeEditRule(size), func() (int, []byte) { return sizeEdit(r, plan, "a", size) }},
+			{"the candidate's edit giving", refused.editRule, func() (int, []byte) { return sizeEdit(r, plan, "a", size) }},
 		} {
 			status, body := write.send()
 			requireRefusedUnchanged(r, conn, fmt.Sprintf("%s size %q", write.name, size), write.rule, plan, latest, status, body)
