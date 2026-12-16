@@ -41,8 +41,11 @@ declares its specs, their import closure and the fixtures they open, so a change
 reaches its group's two targets and no other. A build action computes each group's closure from
 the harness's modules in the tree being built (`:e2e_<id>_closure` over `:e2e_closure_srcs`,
 `packages/dispatch/e2e/import-closure.bzl`), so no checked-in file lists it. A file that is no
-module (an acceptance inventory, a shell script, a helper under `e2e/__tests__/`) is no input of
-any closure. A change to a module runs every group's action again, since a pull request's
+module and that `e2e/browser-reads.bzl` does not list (an acceptance inventory, a shell script, a
+helper under `e2e/__tests__/`) is no input of any closure. A file that `e2e/browser-reads.bzl`
+lists is an input of every group's closure action, except `e2e/shard-weights.json`, which only the
+split groups take; a group whose modules do not read the file writes the same directory and keeps
+its key. A change to a module runs every group's action again, since a pull request's
 selection (bazel-diff) hashes inputs and not outputs; a group whose directory comes out the same
 keeps its key, so its result comes from the cache wherever an earlier run stored one for those
 inputs. The real-stack groups are the lists of
