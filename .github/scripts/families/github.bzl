@@ -107,16 +107,12 @@ def github_targets():
     )
 
     # Job test-arm64: the priority pull request conflict check (a fixture git origin; a stand-in
-    # gh). On a merge group the check runs merge-group-entries.sh for the group's pull requests,
-    # which runs edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh.
+    # gh).
     harness_test(
         name = "priority_conflicts_test",
         src = "priority-conflicts.test.sh",
         data = [
-            "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
             "gh-read.sh",
-            "merge-group-entries.sh",
             "priority-conflicts.sh",
             "test-lib.sh",
             "testdata/gh-read/graphql-not-found-remaining-zero.stderr",

@@ -154,7 +154,7 @@ A main dispatch must supply `migration-base`.
 The clone gate reads `inputs.migration-base` from the event payload as well, so a bypass run compares the pushed change's baseline with the commit before the push.
 Each leg exports the result as `LEGION_BASE_SHA` and points origin/main there for tests that read that ref.
 A group must check all entries from main through its head because the queue can merge preceding entries on that group's passing verdict.
-The priority check and pr-title's payload reader use that same range through .github/scripts/merge-group-entries.sh.
+pr-title's payload reader uses that same range through .github/scripts/merge-group-entries.sh.
 
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
 `.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
@@ -192,8 +192,9 @@ The slow-tag check asks about the whole graph, so it runs in `targets`, which al
 Ordinary lint and harness checks are test targets instead.
 The inventory holds every test file to a target and each `ci-inner` target to its wrapper.
 
-The priority-conflicts step fails `targets` on a new conflict with an approved or queued `priority` pull request.
-It does not fail on a conflict already present between that pull request and main.
+The priority-conflicts step fails `targets` on a pull request that adds a conflict with a `priority` pull request in the merge queue, which the queue lands first.
+It does not fail on a conflict already present between that pull request and main, and it counts no priority pull request that is only approved, since nothing lands that one first.
+A merge group passes it without a read: the queue builds the group on every entry ahead of it, so a queued priority pull request ahead is in the group's tree, and one behind or not queued lands after it.
 The merge-group cancellation step reclaims replaced groups on their first attempt; the separate merge-group-removed workflow handles a group leaving without a replacement.
 Changelog-fragment warnings remain a nonblocking step of `targets`.
 The nonblocking [quality report](ci-job-lint.md#the-quality-report), its native Go-cache restore, Bun install, worktree, harness wait and artifact upload belong to `pr-title`, not selection.

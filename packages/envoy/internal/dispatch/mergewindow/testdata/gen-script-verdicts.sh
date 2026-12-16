@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Writes script_verdicts.json: .github/scripts/priority-conflicts.sh's answer for each method case
-# of origin.sh against each approved or queued priority head, read from the script's own output,
+# of origin.sh against each queued priority head, read from the script's own output,
 # in the shape the lint job's Biome formatter keeps.
 #
 # Run from anywhere, after `bun install`: it formats its output with the Biome that bun.lock pins.
@@ -34,7 +34,7 @@ cases=(m_conflict m_new m_far m_apart m_inside m_moved m_shared m_rename m_samen
 protected=(p11 p12 p14 p15 p16 p17 p18 p19 p40 p41 p50 p60)
 for case in "${cases[@]}"; do
   for p in "${protected[@]}"; do
-    jq -n --arg head "${sha[$p]}" --argjson number "${p#p}" '{data:{repository:{pullRequests:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{number:$number,title:"fixture",headRefOid:$head,reviewDecision:"APPROVED",isInMergeQueue:false}]}}}}' > "$work/page.json"
+    jq -n --arg head "${sha[$p]}" --argjson number "${p#p}" '{data:{repository:{pullRequests:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{number:$number,title:"fixture",headRefOid:$head,isInMergeQueue:true}]}}}}' > "$work/page.json"
     status=0
     env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE PATH="$work/bin:$PATH" \
       SCRIPT_VERDICT_PAGE="$work/page.json" GH_TOKEN=fixture GH_RETRY_SECONDS=0 \

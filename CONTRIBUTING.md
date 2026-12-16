@@ -34,7 +34,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   No ruleset requires that check, and a pull request from a fork gets none.
   [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
 
-- A pull request labelled `priority` merges first: the `priority-conflicts` step of the `targets` job fails on any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue, and its failure fails `targets` and so `ci-ok`.
+- A pull request labelled `priority` goes to the merge queue as soon as it is approved, ahead of any other pull request waiting to enter; the queue merges entries in the order they entered.
+  The `priority-conflicts` step of the `targets` job fails on any other pull request that would conflict with a priority pull request in the merge queue, and its failure fails `targets` and so `ci-ok`.
+  A merge group is not checked: the queue builds it on every entry ahead of it.
   When it names one, wait for that pull request to merge.
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and resolve it.
 

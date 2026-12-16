@@ -7,8 +7,8 @@
 - **`main` takes squash merges through GitHub's merge queue.**
   The pull request's title becomes the commit's subject.
 
-- **A pull request labelled `priority` merges first.**
-  The `targets` step "Check this change against every approved or queued priority pull request" fails a change that would conflict with an approved or queued priority pull request: wait for it to merge.
+- **Put a pull request labelled `priority` in the merge queue as soon as it is approved, ahead of any other pull request waiting to enter; the queue merges entries in the order they entered.**
+  The `targets` step "Check this pull request against every queued priority pull request" fails a pull request that would conflict with a queued priority pull request: wait for it to merge.
   Read that step's log and the `targets` and `ci-ok` results; there is no separate conflict check run.
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict.
 
