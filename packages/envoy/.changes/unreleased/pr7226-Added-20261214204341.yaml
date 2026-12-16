@@ -4,7 +4,7 @@ body: |-
   session has the message cannot be told. Dispatch then keeps the attempt's state, its pending
   receipt and expiry deadline, and its held report, stores the reason as reply_reason and answers
   it, and the accept and recover answers read the attempt answered, so the plugin hands nothing
-  over again. The written and held-report answers, the gone deadline and a later reply, host
+  over again. The write-receipt and held-report answers, the gone deadline and a later reply, host
   refusal or withdrawal treat the attempt as unsettled, as before. A reason on anything but an
   error reply without a command outcome is 400 INVALID_MESSAGE. A migration adds the nullable
   reply_reason column with a not-valid check, rewriting no row. The agent card and the live view
