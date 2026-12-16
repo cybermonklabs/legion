@@ -2412,7 +2412,8 @@ go_test_part(
 
 # The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres: each
 # builds a counted test binary with the declared go and module proxy (spec_form_terms_counted_test.go)
-# in the tree of the module's files (source_tree).
+# in the tree of the module's files (source_tree). Its data replaces api_test's, so it also holds
+# the cipher-refgen api_test's env names (CIPHER_REFGEN).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2421,7 +2422,10 @@ go_test_part(
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
-    data = ["//packages/envoy:tree"],
+    data = [
+        "//packages/envoy:tree",
+        "//packages/envoy/cmd/cipher-refgen",
+    ],
     deadline = 480,
     tags = ["resources:memory:7500"],
     tools = [
