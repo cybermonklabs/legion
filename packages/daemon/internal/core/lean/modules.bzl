@@ -482,6 +482,7 @@ MODULES = {
         "Cores.Workflow.Faults.CloseEarly",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Faults.DeliveredDiscards",
+        "Cores.Workflow.Faults.DoneInputsWait",
         "Cores.Workflow.Faults.FailReturns",
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.L15",
@@ -532,6 +533,8 @@ MODULES = {
         "Cores.Workflow.SettleRules",
         "Cores.Workflow.Step",
         "Cores.Workflow.Types",
+        "Cores.Workflow.Witnesses.DoneInputs",
+        "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.StationaryMove",
@@ -637,6 +640,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.DeliveredDiscards": [
         "Cores.Workflow.C5Answers",
+    ],
+    "Cores.Workflow.Faults.DoneInputsWait": [
+        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.Witnesses.DoneInputs",
     ],
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
@@ -883,6 +890,12 @@ MODULES = {
     ],
     "Cores.Workflow.Types": [
         "Cores.Core",
+    ],
+    "Cores.Workflow.Witnesses.DoneInputs": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Witnesses.MergedForwardReview": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Witnesses.Restated": [
         "Cores.Workflow.ProofsBase",
