@@ -209,7 +209,7 @@ func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissing
 				if caller.name != owner.name {
 					own := rig.answer(caller.documentCaller, route.Method, private.path(route.Pattern)+input.query, input.body, "")
 					answer := rig.answer(caller.documentCaller, route.Method, missing.path(route.Pattern)+input.query, input.body, "")
-					if fault, _ := hiddenAnswerFault(own, answer, notFound, as, as); fault != "" {
+					if fault, _ := hiddenAnswerFault(own, answer, notFound, as, as, false); fault != "" {
 						t.Errorf("%s %s by the document's own path, %s: the private project's document %s", name, input.name, caller.name, fault)
 					}
 				}
