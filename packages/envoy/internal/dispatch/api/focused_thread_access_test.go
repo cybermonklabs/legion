@@ -20,10 +20,11 @@ import (
 // thread's owner does, before and after the owner's project turns private, so opening a thread
 // shows nobody more, or less, than the owner's read would. Where the owner's read refuses, the
 // focused read answers as it answers an id no row holds (answerDifferences), so it tells the reader
-// nothing of whether the thread exists. An agent credential is held to what it reads itself
-// (access.Resolve), as a browser is: a personal token lists no project, so the token of a person
-// outside the private project reads none of its document threads, and a broker token whose list
-// names the private project reads them.
+// nothing of whether the thread exists, and a reader that sees the project gets the thread from
+// both reads. An agent credential is held to what it reads itself (access.Resolve), as a browser
+// is: a personal token lists no project, so a person's token reads none of the private project's
+// document threads, the owner's included, and the owner's broker token reads them only where its
+// list names the project.
 func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -102,22 +103,33 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
 		}, login != unlistedPerson}
 	}
+	ownerToken := mintPersonalToken(t, rig.handler, brokerTestPerson, "the owner's token", nil).Token
 	unlistedToken := mintPersonalToken(t, rig.handler, unlistedPerson, "the unlisted person's token", nil).Token
 	agents := []reader{
-		{"the unlisted person's personal token", func(path string) *httptest.ResponseRecorder {
-			return agentRequest(t, rig.handler, http.MethodGet, path, nil, unlistedToken)
-		}, false},
 		{"a broker token listing the private project", func(path string) *httptest.ResponseRecorder {
 			return rig.send(t, namingToken, http.MethodGet, path, nil)
 		}, true},
+		{"the owner's broker token listing another project", func(path string) *httptest.ResponseRecorder {
+			return rig.send(t, scopedToken, http.MethodGet, path, nil)
+		}, false},
+		{"the owner's personal token", func(path string) *httptest.ResponseRecorder {
+			return agentRequest(t, rig.handler, http.MethodGet, path, nil, ownerToken)
+		}, false},
+		{"the unlisted person's personal token", func(path string) *httptest.ResponseRecorder {
+			return agentRequest(t, rig.handler, http.MethodGet, path, nil, unlistedToken)
+		}, false},
 	}
 	same := func(state string, who reader, pairs []focusedRead) {
 		t.Helper()
+		answered := state == "public" || who.readsPrivate
 		for _, pair := range pairs {
 			owner, focused := who.send(pair.owner), who.send(pair.focused)
 			t.Logf("%s, %s as %s: owner %d, focused %d", state, pair.name, who.name, owner.Code, focused.Code)
 			switch {
-			case pair.hidden && state == "private" && !who.readsPrivate && owner.Code != http.StatusNotFound:
+			case answered && (owner.Code != http.StatusOK || focused.Code != http.StatusOK):
+				t.Errorf("%s, %s as %s: the owner's read answers %d (%s) and the focused read %d (%s), want both 200",
+					state, pair.name, who.name, owner.Code, owner.Body.String(), focused.Code, focused.Body.String())
+			case pair.hidden && !answered && owner.Code != http.StatusNotFound:
 				t.Errorf("%s, %s as %s: the owner's read answers %d, not the 404 of a document the reader cannot see, so this row compares nothing hidden",
 					state, pair.name, who.name, owner.Code)
 			case owner.Code != focused.Code:
