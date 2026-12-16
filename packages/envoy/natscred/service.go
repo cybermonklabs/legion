@@ -215,10 +215,10 @@ func probe(nc *nats.Conn, user, token string) error {
 	if err != nil {
 		return err
 	}
+	conn.Close()
 	if probed := probeConnected.Load(); probed != nil {
 		(*probed)(conn)
 	}
-	conn.Close()
 	return nil
 }
 
