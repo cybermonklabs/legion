@@ -147,3 +147,21 @@ func TestAReadingHidesNoAnswerChargedBeforeIt(t *testing.T) {
 	rig.answer(t, reset, 25, "api")
 	rig.wantPoints(t, "the answers around the reading", map[string]int{"api": 15}, map[string]int{"api": 10})
 }
+
+// A reading that opens the window holds a used count, but none of the Counter's own: its count
+// holds every holder's points, and an answer GitHub charged before it among them. So the first own
+// answer after it still has nothing to rise from, and its points and bound together are its whole
+// used count, never the rise over the reading's.
+func TestTheFirstAnswerAfterAReadingOpensTheWindowIsBounded(t *testing.T) {
+	reset := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	rig := newBoundRig(t, reset.Add(-30*time.Minute))
+	if _, err := rig.counter.Observe("101", GraphQL, Bucket{Used: 7999, Limit: 10000, Reset: reset}); err != nil {
+		t.Fatalf("the reading's GraphQL counter: %v", err)
+	}
+	rig.answer(t, reset, 8001, "api")
+	_, _, points, bound := rig.counter.OwnWithPoints("101")
+	if sum := points["api"] + bound["api"]; sum != 8001 {
+		t.Fatalf("the first answer's points %v and bound %v add up to %d, want its used count 8001", points, bound, sum)
+	}
+	rig.wantPoints(t, "the first answer after the reading", map[string]int{}, map[string]int{"api": 8001})
+}
