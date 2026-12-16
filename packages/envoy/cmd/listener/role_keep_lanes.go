@@ -346,15 +346,19 @@ func (e *keptRoleDrainError) Unwrap() []error {
 // connection (bus.ErrRequestLostWithConnection) lets guard go while the pass waits for the
 // connection, and takes it again once the connection is back (keptRoleGuard.awaitReconnect): the
 // pass then goes on as after any other failure of that call, a read to retry, a walk to wait out,
-// and a walk whose cursor write that wait settled as stored no longer stands. A cursor write of
-// the walk's that the bus refused unsent, its release of its claim or its confirm, is sent again
-// there as soon as the connection is back, before the guard is taken again, so the claim holds the
-// lane no longer than the outage, whoever holds the guard by then; a confirm that then lands no
-// longer stands either, while a walk that released its claim still failed. A wait that ends with
-// the connection still down - ctx ended, the client stopped or its dial of a replacement failed -
-// leaves that write unsent, and the claim then holds the lane until it is older than
-// bus.KeptRoleClaimWindow. A pass that could not take the guard again ends with the loss, and so
-// does the handover (handOverKeptLanes).
+// and a walk whose cursor write that wait settled as stored no longer stands. A lane read or a
+// resolution that sent nothing, the connection reading down when it was made (bus.RequestUnsent),
+// is made again at once instead: the bus reads the connection down when a read of its state does
+// not answer within bus.ConnLockWait, which a loaded machine causes with the connection up, and a
+// resolution that did not answer leaves a role no record names with no wake report from this pass
+// (retry, sweptRoleHandover). A cursor write of the walk's that the bus refused unsent, its release
+// of its claim or its confirm, is sent again there as soon as the connection is back, before the
+// guard is taken again, so the claim holds the lane no longer than the outage, whoever holds the
+// guard by then; a confirm that then lands no longer stands either, while a walk that released its
+// claim still failed. A wait that ends with the connection still down - ctx ended, the client
+// stopped or its dial of a replacement failed - leaves that write unsent, and the claim then holds
+// the lane until it is older than bus.KeptRoleClaimWindow. A pass that could not take the guard
+// again ends with the loss, and so does the handover (handOverKeptLanes).
 //
 // now is the clock a copy's age is measured against, the listener's own (cfg.now, which main.go
 // sets to time.Now) wherever the claim route, a registration, a keep or the sweep starts the
@@ -516,12 +520,25 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	if !head.left {
 		return true
 	}
-	holderCtx, cancelHolder := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHolderBound())
-	resolved, holderErr := roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
-	cancelHolder()
-	if !s.outlasts(ctx, holderErr) {
-		s.readErr, s.read = holderErr, unresolved
-		return true
+	resolve := func() (roles.Resolution, error) {
+		holderCtx, cancelHolder := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHolderBound())
+		defer cancelHolder()
+		return roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
+	}
+	resolved, holderErr := resolve()
+	// A resolution made while the connection read down sent nothing, as a read of the lane above:
+	// once the connection is back it is made again at once. One whose reply the loss took goes on
+	// as any resolution that did not answer.
+	for lostConnection(holderErr) != nil {
+		back := s.guard.awaitReconnect(ctx, *cfg, holderErr)
+		if !s.guard.held {
+			s.readErr, s.read = holderErr, unresolved
+			return true
+		}
+		if !back || !bus.RequestUnsent(holderErr) {
+			break
+		}
+		resolved, holderErr = resolve()
 	}
 	// The walk forwards to a live holder alone, and walks with no holder for every other
 	// resolution, one that did not answer included.
