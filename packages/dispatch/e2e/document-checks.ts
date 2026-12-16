@@ -17,7 +17,7 @@ import {
   type DocumentTransport,
   documentEditor,
   documentTransport,
-  exposeEditorHandles,
+  installEditorHandles,
 } from "./editor";
 import { type DispatchProcess, processPinCookie } from "./harness-processes";
 import { processLogLines } from "./process-control";
@@ -60,7 +60,7 @@ export async function routedPage(
   { holding = false }: { holding?: boolean } = {}
 ): Promise<{ readonly page: Page; readonly transport: DocumentTransport }> {
   const page = await context.newPage();
-  await exposeEditorHandles(page);
+  await installEditorHandles(page);
   const transport = await documentTransport(page, { holding });
   return { page, transport };
 }

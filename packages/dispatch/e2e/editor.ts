@@ -509,18 +509,7 @@ export function openDocumentSockets(page: Page): () => number {
   return () => open;
 }
 
-/** Has `page` keep each editor it builds where this suite reads it: an init script installs the
- *  map before each load, and the page's code (`createEditor`) hands each editor it builds to it,
- *  keyed by the editor's root element. A row reads the page's live editor through
- *  `documentEditor(page)`. A page without the map hands its editors to nothing. Install it before
- *  the page's first navigation. */
-export async function exposeEditorHandles(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    window.__dispatchEditorHandles = new WeakMap();
-  });
-}
-
-/** The editor mounted now on a page `exposeEditorHandles` set up, once there is one: the handle of
+/** The editor mounted now on a page `installEditorHandles` set up, once there is one: the handle of
  *  the page's own editor, whose commands (`retypeBlock`, `blockMenuItems` and the rest) a row runs
  *  with `evaluate`. After a refusal the page mounts another editor, which a row takes by calling
  *  this again: `documentEditor(page)` resolves the editor mounted now. */

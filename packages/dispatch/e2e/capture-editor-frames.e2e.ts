@@ -12,7 +12,7 @@ import {
   connectedDot,
   documentEditor,
   documentTransport,
-  exposeEditorHandles,
+  installEditorHandles,
   mountedEditorHandle,
   paste,
   placeCaret,
@@ -68,7 +68,7 @@ test("the mounted editor's update frames for each typed kind and plain blocks", 
   // The editor's undo history groups steps by the page's clock; each sequence moves it a second
   // on, so an undo takes back that sequence's edit alone.
   await page.clock.install();
-  await exposeEditorHandles(page);
+  await installEditorHandles(page);
   const transport = await documentTransport(page);
   await createProject({ key: "FRAMES", name: "Editor frames" });
   await mkdir(directory, { recursive: true });
