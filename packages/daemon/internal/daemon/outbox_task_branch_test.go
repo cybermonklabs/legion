@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -72,13 +74,23 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 	return rows, steps
 }
 
-// newTaskBranchRig stores taskBranchIssue and its plan of tasks, starts each task in the order of
-// their ids as the start of tasks does (its branch given, record.Store.AssignTaskBranch, then the
-// task moved to running at its first step, whose step waits for its join, record.Store.WaitForJoin,
-// attempt 1), and stands up the executor, which applies the end of each join through the real
-// workflow engine, and the fake GitHub. Any request the fake does not serve fails the test. Each
-// rig is the store as the start of tasks leaves it with a plan of several tasks that register_plan
-// took. Every step gets its own agent through record.NameAgents, so none waits for a shared agent.
+// firstStartKept is what a task's first start keeps on its row while its step waits for the join
+// of its needs (record.Store.KeepWaitedStart): the start out of admitted, the task's first, which
+// names no pull request of its own (workflow's startReady with firstStartPull).
+var firstStartKept = record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true}
+
+// newTaskBranchRig stores taskBranchIssue and its plan of tasks as the opening of the issue's gate
+// leaves it (workflow's startReady, through recordtest.PutPlan): each task that needs no other
+// starts at its first step through the store's one write of a start (record.Store.StartTask),
+// which gives it its branch — the first to start takes the issue's own branch, each later one
+// legion/LEGION-208.<id> — and writes its step's wait for the join of its needs where the task
+// works on a branch of its own, a wait the rig leaves open for the row to end. A task that needs
+// another waits at no act until those needs finish, which begin does. The issue's own branch
+// stands on the fake at the default branch, where the issue's branch row made it at admission.
+//
+// It also stands up the executor, which applies the end of each join through the real workflow
+// engine, and the fake GitHub. Any request the fake does not serve fails the test. Every step gets
+// its own agent through record.NameAgents, so none waits for a shared agent.
 func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	ctx := context.Background()
@@ -94,27 +106,111 @@ func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
 	rows, steps := plannedRows(1, tasks)
 	steps = record.NameAgents(nil, nil, nil, steps)
+	issueBranch := true
+	for i := range rows {
+		if len(rows[i].Needs) > 0 {
+			continue
+		}
+		rows[i].State, rows[i].Place = record.TaskRunning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+		if issueBranch {
+			issueBranch = false
+			continue
+		}
+		rows[i].StepWait, rows[i].WaitedStart = record.StepWaitJoin, firstStartKept
+	}
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.records.PutPlan(ctx, tx, v, rows, steps); err != nil {
-			return err
-		}
-		for _, task := range tasks {
-			if _, err := rig.records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, task.id)); err != nil {
-				return err
-			}
-			if err := rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, task.id), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-				return err
-			}
-			if _, err := rig.records.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.id, time.Now()); err != nil {
-				return err
-			}
-		}
-		return nil
+		return recordtest.PutPlan(ctx, tx, rig.records, v, rows, steps)
 	}); err != nil {
 		t.Fatalf("store the plan of %s: %v", issue.Key, err)
 	}
 	putOutboxIssue(t, rig.pool, rig.records, taskBranchIssue)
+	fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "branch", claim.IssueBranch(issue.Key), "main")
 	return rig
+}
+
+// begin starts task id at its first step, as the daemon starts a task whose needs have finished:
+// each need finishes first, done at the step it stands at, as the end of its last step leaves it
+// (the tasks here hold one step each), and the start is the store's one write of a start
+// (record.Store.StartTask), which gives the task its branch and leaves its step waiting for the
+// join of its needs, with what that start kept (firstStartKept). A task that is already running,
+// one the rig started, is left where it stands.
+func (rig *taskBranchRig) begin(t *testing.T, id string) {
+	t.Helper()
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.beginTask(ctx, tx, id)
+	}); err != nil {
+		t.Fatalf("start task %s of %s once its needs finished: %v", id, taskBranchIssue.Key, err)
+	}
+}
+
+// start starts task id at its first step through the store's one write of a start, for a test
+// whose own writes finished the task's needs, a pass under task attestations among them.
+func (rig *taskBranchRig) start(t *testing.T, id string) {
+	t.Helper()
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.startTask(ctx, tx, id)
+	}); err != nil {
+		t.Fatalf("start task %s of %s: %v", id, taskBranchIssue.Key, err)
+	}
+}
+
+// beginTask finishes each need of task id, starting one that has not started itself, and starts id
+// (begin), in tx.
+func (rig *taskBranchRig) beginTask(ctx context.Context, tx pgx.Tx, id string) error {
+	task, err := rig.storedTask(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	for _, need := range task.Needs {
+		if err := rig.beginTask(ctx, tx, need); err != nil {
+			return err
+		}
+		if err := rig.finishTask(ctx, tx, need); err != nil {
+			return err
+		}
+	}
+	return rig.startTask(ctx, tx, id)
+}
+
+// startTask starts task id at its first step in tx, and leaves a task that is not waiting or
+// stopped where it stands (begin).
+func (rig *taskBranchRig) startTask(ctx context.Context, tx pgx.Tx, id string) error {
+	task, err := rig.storedTask(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if task.State != record.TaskWaiting && task.State != record.TaskStopped {
+		return nil
+	}
+	attempt, err := rig.records.StartTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, time.Now().UTC())
+	if err != nil || attempt == 0 {
+		return err
+	}
+	return rig.records.KeepWaitedStart(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, id, firstStartKept)
+}
+
+// finishTask moves task id done where it stands in tx, as the end of its last step does, and
+// leaves a task that is done or left as it stands.
+func (rig *taskBranchRig) finishTask(ctx context.Context, tx pgx.Tx, id string) error {
+	task, err := rig.storedTask(ctx, tx, id)
+	if err != nil || task.State == record.TaskDone || task.State == record.TaskLeft {
+		return err
+	}
+	return rig.records.MoveTask(ctx, tx, task.ID, task.Place, record.TaskDone)
+}
+
+// storedTask is task id of the plan of taskBranchIssue at its generation, as its row holds it in
+// tx.
+func (rig *taskBranchRig) storedTask(ctx context.Context, tx pgx.Tx, id string) (record.PlanTask, error) {
+	stored, err := rig.records.Plan(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation)
+	if err != nil {
+		return record.PlanTask{}, err
+	}
+	task, ok := stored.TaskOf(id)
+	if !ok {
+		return record.PlanTask{}, fmt.Errorf("the plan of %s holds no task %s", taskBranchIssue.Key, id)
+	}
+	return task, nil
 }
 
 // taskAt is task id of the plan at generation, as its row holds it.
@@ -316,8 +412,11 @@ func (rig *taskBranchRig) refs(t *testing.T) string {
 	return fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "for-each-ref", "--format=%(refname) %(objectname)")
 }
 
-// A task that needs no task starts at the issue's default branch, whether it holds the issue's own
-// branch or one of its own, and joins nothing.
+// A task that needs no task stands at the issue's default branch, and joins nothing: task b, on a
+// branch of its own, waits for a join, and its row makes that branch at the default branch's head;
+// task a, the first to start, works on the issue's own branch, which the issue's branch row made
+// there, so its start waits for no join and its row acts on nothing, leaving the branch where that
+// row made it.
 func TestATaskWithNoNeedsStartsAtTheDefaultBranch(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
@@ -357,7 +456,11 @@ func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 	rows, steps := plannedRows(1, []plannedTask{{id: "a"}, {id: "b"}})
 	for i := range rows {
 		rows[i].Generation = next.Generation
+		rows[i].State, rows[i].Place = record.TaskRunning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	}
+	// Task a takes the issue's own branch again, as the first task of every generation to start
+	// does, so it joins nothing; b, on a branch of its own, waits for its join.
+	rows[1].StepWait, rows[1].WaitedStart = record.StepWaitJoin, firstStartKept
 	for i := range steps {
 		steps[i].Generation = next.Generation
 	}
@@ -368,23 +471,10 @@ func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 		if err := daemontest.WriteIssue(ctx, tx, rig.records, next); err != nil {
 			return err
 		}
-		if err := rig.records.PutPlan(ctx, tx, v, rows, record.NameAgents(nil, nil, nil, steps)); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, rig.records, v, rows, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			return err
 		}
-		for _, id := range []string{"a", "b"} {
-			task := storedTaskID(t, tx, rig.records, next.Key, next.Generation, id)
-			if _, err := rig.records.AssignTaskBranch(ctx, tx, task); err != nil {
-				return err
-			}
-			if err := rig.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-				return err
-			}
-		}
-		if err := daemontest.WriteIssue(ctx, tx, rig.records, next); err != nil {
-			return err
-		}
-		_, err := rig.records.WaitForJoin(ctx, tx, next.Key, next.Generation, "b", time.Now())
-		return err
+		return daemontest.WriteIssue(ctx, tx, rig.records, next)
 	}); err != nil {
 		t.Fatalf("start the next change of %s: %v", next.Key, err)
 	}
@@ -409,6 +499,7 @@ func TestATaskWithOneNeedStartsAtItsHead(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "d", needs: []string{"a"}})
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
+	rig.begin(t, "d")
 
 	rig.run(t, "d")
 
@@ -428,6 +519,7 @@ func TestATaskWithTwoNeedsStartsAtTheirMerge(t *testing.T) {
 	rig := newTaskBranchRig(t, twoNeeds...)
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	rig.begin(t, "d")
 
 	rig.run(t, "d")
 
@@ -447,6 +539,7 @@ func TestAJoinThatConflictsIsRecordedAndTheBranchStandsOnTheFirstNeed(t *testing
 	rig := newTaskBranchRig(t, twoNeeds...)
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"x.txt": "from a\n"}, "a")
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"x.txt": "from c\n"}, "c")
+	rig.begin(t, "d")
 
 	rig.run(t, "d")
 
@@ -470,6 +563,7 @@ func TestTheEndOfAJoinIsAppliedAsAFact(t *testing.T) {
 	rig.runner.handlers = []intake.Handler{handler}
 	rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"x.txt": "from a\n"}, "a")
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"x.txt": "from c\n"}, "c")
+	rig.begin(t, "d")
 	row, err := rig.queue("d")
 	if err != nil {
 		t.Fatalf("queue task d's row: %v", err)
@@ -517,6 +611,7 @@ func TestARowThatRunsAgainMovesNoRef(t *testing.T) {
 	rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
 	rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	rig.begin(t, "d")
 	row, err := rig.queue("d")
 	if err != nil {
 		t.Fatalf("queue task d's row: %v", err)
@@ -576,6 +671,7 @@ func TestARetryJoinsTheHeadsItsRowKept(t *testing.T) {
 			rig := newTaskBranchRig(t, twoNeeds...)
 			a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 			c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+			rig.begin(t, "d")
 			join := rig.branch(t, "d") + ".join"
 			cBranch, needBranch := rig.branch(t, "c"), rig.branch(t, tc.need)
 			var mu sync.Mutex
@@ -661,6 +757,7 @@ func TestAnOlderRowRunAfterANewerRowJoinsTheNeedsAsTheyStand(t *testing.T) {
 			rig := newTaskBranchRig(t, twoNeeds...)
 			rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"x.txt": "from a\n"}, "a")
 			rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+			rig.begin(t, "d")
 			readC := "/repos/acme/widgets/git/ref/heads/" + rig.branch(t, "c")
 			var mu sync.Mutex
 			var queuedInRead int64
@@ -727,6 +824,7 @@ func TestAHeadThatIsNoCommitIDIsNeitherKeptNorSent(t *testing.T) {
 	rig := newTaskBranchRig(t, twoNeeds...)
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	rig.begin(t, "d")
 	cBranch := rig.branch(t, "c")
 	readC := "/repos/acme/widgets/git/ref/heads/" + cBranch
 	var mu sync.Mutex
@@ -789,6 +887,7 @@ func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 	rig := newTaskBranchRig(t, twoNeeds...)
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	rig.begin(t, "d")
 	fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+rig.branch(t, "d"), a)
 
 	rig.run(t, "d")
