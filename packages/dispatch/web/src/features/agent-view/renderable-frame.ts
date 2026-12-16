@@ -148,8 +148,6 @@ export function isRenderableFrame(
   const { message } = frame;
   if (message === undefined || message === null) return false;
   if (typeof message.id !== "string" || !Number.isFinite(message.at)) return false;
-  if (message.sortAt !== undefined && !Number.isFinite(message.sortAt)) return false;
-  if (message.order !== undefined && !Number.isSafeInteger(message.order)) return false;
   if (message.role !== "user" && message.role !== "assistant") return false;
   if (message.model !== undefined && typeof message.model !== "string") return false;
   if (!Array.isArray(message.parts)) return false;

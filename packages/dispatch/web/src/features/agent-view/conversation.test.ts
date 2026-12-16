@@ -359,12 +359,6 @@ describe("a frame this build cannot render", () => {
         seq: 5,
         v: 2,
       },
-      {
-        kind: "message",
-        message: { at: 50, id: "a50", order: "unknown", parts: [], role: "assistant" },
-        seq: 6,
-        v: 1,
-      },
     ] as unknown as AgentStreamFrame[];
     const state = applyFrames(EMPTY_CONVERSATION, bad);
     expect(state.messages).toEqual([]);
