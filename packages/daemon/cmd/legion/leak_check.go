@@ -24,7 +24,7 @@ import (
 const (
 	leakCheckPrePushUsage     = "usage: legion leak-check pre-push <remote> <url>  (git's pre-push hook runs it, never a person: git's update lines on standard input, the repository as the working directory)"
 	leakCheckTextUsage        = "usage: legion leak-check text <kind>  (the text on standard input, <kind> what a refusal calls the write)"
-	leakCheckCredentialsUsage = "usage: legion leak-check credentials <kind>  (the text on standard input, <kind> what a refusal calls the write; gitleaks' default rule set without its global allowlists, a rule for Dispatch's agent token and a rule for a secret assigned to an upper-case name that ends in PASSWORD, PASSWD, PWD, SECRET, TOKEN or API_KEY, with the allowlists of a Dispatch document token, a personal token's id (\"token_id\":\"<uuid>\") and an SSH key's fingerprint (key SHA256:<43 base64>); a refusal ends with the line `rules: <id>,<id>`)"
+	leakCheckCredentialsUsage = "usage: legion leak-check credentials <kind>  (the text on standard input, <kind> what a refusal calls the write; gitleaks' default rule set without its global allowlists and a rule for Dispatch's agent token, with the allowlists of a Dispatch document token, a personal token's id (\"token_id\":\"<uuid>\") and an SSH key's fingerprint (key SHA256:<43 base64>); a refusal ends with the line `rules: <id>,<id>`; a short or low-entropy password, or one that holds a common word such as admin, is not refused, since gitleaks' generic-api-key skips it by its entropy bound and its stopwords)"
 )
 
 // leakCheckStdin is where the command reads the write it checks — git's update lines for a
@@ -48,9 +48,9 @@ var prepushCheckPath = "/opt/legion/githooks/prepush-check"
 // and the guard reads no such push; for a push the guard cleared to a destination the
 // deployment's trusted list holds, it then runs the push step (runLeakCheckPrePush).
 // The third, credentials, is no write to a public place: it scans a text that may stay inside
-// the company but must hold no secret with gitleaks' default rule set, a rule for Dispatch's
-// agent token and a rule for a named secret assignment, with the allowlists of a Dispatch
-// document token, a personal token's id and an SSH key's fingerprint (runLeakCheckCredentials).
+// the company but must hold no secret with gitleaks' default rule set and a rule for Dispatch's
+// agent token, with the allowlists of a Dispatch document token, a personal token's id and an
+// SSH key's fingerprint (runLeakCheckCredentials).
 func newLeakCheckCommand(stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{
 		Use:    "leak-check",
@@ -59,7 +59,7 @@ func newLeakCheckCommand(stderr io.Writer) *cobra.Command {
 	},
 		leakCheckCommand("pre-push <remote> <url>", 2, leakCheckPrePushUsage, "check a push before git makes it, and clear with no check one that can only write to a path on this machine", runLeakCheckPrePush, stderr),
 		leakCheckCommand("text <kind>", 1, leakCheckTextUsage, "check a text about to be published", runLeakCheckText, stderr),
-		leakCheckCommand("credentials <kind>", 1, leakCheckCredentialsUsage, "check a text for credentials and private keys alone, by gitleaks' default rules, a rule for Dispatch's agent token and a rule for a named secret assignment", runLeakCheckCredentials, stderr),
+		leakCheckCommand("credentials <kind>", 1, leakCheckCredentialsUsage, "check a text for credentials and private keys alone, by gitleaks' default rules and a rule for Dispatch's agent token", runLeakCheckCredentials, stderr),
 	)
 }
 
@@ -326,11 +326,10 @@ func runLeakCheckText(ctx context.Context, args []string, stderr io.Writer) int 
 
 // runLeakCheckCredentials is the credentials half: the whole of standard input is the text, and
 // kind is what a refusal calls it ("rebuilt case"). It runs gitleaks' own default rule set without
-// its global allowlists, a rule for Dispatch's agent token, `dsp_` and 43 URL-safe base64
-// characters, and a rule for a value assigned to an upper-case name that ends in PASSWORD, PASSWD,
-// PWD, SECRET, TOKEN or API_KEY, with the allowlists of a Dispatch document token, a personal
-// token's id in a Dispatch act (`"token_id":"<uuid>"`) and an SSH key's fingerprint after the word
-// key (`key SHA256:<43 base64>`), and nothing else (leakguard.CheckCredentials): no shared
+// its global allowlists and a rule for Dispatch's agent token, `dsp_` and 43 URL-safe base64
+// characters, with the allowlists of a Dispatch document token, a personal token's id in a
+// Dispatch act (`"token_id":"<uuid>"`) and an SSH key's fingerprint after the word key
+// (`key SHA256:<43 base64>`), and nothing else (leakguard.CheckCredentials): no shared
 // check, no private-name rule file, no visibility read, so a customer's name, a private name or
 // private code passes it, and a credential or a private key does not. Its caller is the rebuild
 // tool's stage (packages/pi-legion/scripts/skill-scenarios/rebuild.ts), for a planning case that

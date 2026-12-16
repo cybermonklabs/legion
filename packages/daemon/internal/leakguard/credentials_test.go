@@ -708,17 +708,15 @@ func hashRun(seed string) string {
 // The credential rules refuse a secret that starts with true, holds false or ends with null.
 // gitleaks' global allowlist passes each, since its regex `(?i)^true|false|null$` binds its
 // alternation looser than its anchors, and each row checks that gitleaks' default rules as the
-// release writes them pass it, so the row reaches that allowlist, which holds for every rule. Each
-// row names the rule that refuses it: generic-api-key or curl-auth-user, or
-// named-secret-assignment where the name is an upper-case one that rule reads, since gitleaks drops
-// a generic-api-key finding whose secret another rule's finding on its line holds. Plain
-// configuration passes: a flag set to true, false or null, and a placeholder where a secret goes.
+// release writes them pass it, so the row reaches that allowlist. Plain configuration passes, as
+// it does with that allowlist: a flag set to true, false or null, a variable reference, a template
+// and a placeholder where a secret goes.
 func TestTheCredentialRulesRefuseASecretThatStartsWithTrueHoldsFalseOrEndsWithNull(t *testing.T) {
 	holdsFalse := hashRun("holds false")[:8] + "false" + hashRun("holds false")[8:]
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range []struct{ name, line, rule string }{
-		{"a PGPASSWORD that starts with true", "PGPASS" + "WORD=True" + hashRun("starts with true") + " psql -h db.example", "named-secret-assignment"},
-		{"a token that starts with true", "export API_TO" + "KEN=true" + hashRun("a token that starts with true"), "named-secret-assignment"},
+		{"a PGPASSWORD that starts with true", "PGPASS" + "WORD=True" + hashRun("starts with true") + " psql -h db.example", "generic-api-key"},
+		{"a token that starts with true", "export API_TO" + "KEN=true" + hashRun("a token that starts with true"), "generic-api-key"},
 		{"a --password= flag that holds false", "mysqladmin --pass" + "word=" + holdsFalse + " status", "generic-api-key"},
 		{"a curl -u password that holds false", "curl -u deploy:" + holdsFalse + " https://api.example/v1", "curl-auth-user"},
 		{"an api_key that ends with null", "api" + "_key: " + hashRun("ends with null") + "null", "generic-api-key"},
@@ -755,6 +753,12 @@ func TestTheCredentialRulesRefuseASecretThatStartsWithTrueHoldsFalseOrEndsWithNu
 		"curl -u" + ` "$DEPLOY_USER:$DEPLOY_TOKEN" https://api.example/v1`,
 		"password: ${{ secrets.DB_PASSWORD }}",
 		"api_key: {{ .Values.apiKey }}",
+		"PASS" + "WORD=$PGPASSWORD",
+		"PGPASS" + "WORD=${DB_PASSWORD}",
+		"GITHUB_TO" + "KEN: ${{ secrets.GITHUB_TOKEN }}",
+		"DB_PASS" + "WORD={{.Values.db.password}}",
+		"API_" + "KEY=xxxxxxxxxxxxxxxx",
+		"OPENAI_API" + "_KEY=<your-api-key>",
 	} {
 		if err := CheckCredentials(bound(t), "the rebuilt case", line+"\n"); err != nil {
 			t.Errorf("CheckCredentials of %q = %v, want it cleared", line, err)
@@ -807,61 +811,5 @@ func TestTheCredentialRulesFailWhereTheReleaseHoldsNoCurlPlaceholderAllowlist(t 
 	}
 	if err := anchorCurlPlaceholderPassword(defaultRulesAlone(t).detector.Config.Rules); err != nil {
 		t.Errorf("anchoring the linked release's curl-auth-user = %v, want it anchored", err)
-	}
-}
-
-// gitleaks' rule generic-api-key skips a secret that holds any of its stopwords, some 1,450 common
-// words such as admin, agent and access, so gitleaks' default rules alone pass a password such as
-// `PGPASSWORD=Admin<16 characters>`. The rule named-secret-assignment refuses a value of 8 or more
-// characters assigned to an upper-case name that ends in PASSWORD, PASSWD, PWD, SECRET, TOKEN or
-// API_KEY, stopword or not, and reports the line the name stands on, the rebuild scan's split
-// lines of a JSON member among them (credential-scans.ts scanString). A variable reference, a
-// placeholder, a template, a call, the shell's working directory and a flag pass.
-func TestTheCredentialRulesRefuseANamedSecretThatHoldsAStopword(t *testing.T) {
-	defaults, rules := defaultRulesAlone(t), credentialRules(t)
-	for _, tc := range []struct{ name, line string }{
-		{"a PGPASSWORD", "PGPASS" + "WORD=Admin" + hashRun("a PGPASSWORD with a stopword") + " psql -h db.example"},
-		{"a quoted YAML value", "DB_PASS" + "WORD: \"Agent" + hashRun("a YAML password with a stopword") + "\""},
-		{"an exported token", "export GITHUB_TO" + "KEN=Access" + hashRun("a token with a stopword")},
-		{"an API key in single quotes", "OPENAI_API" + "_KEY='Account" + hashRun("an API key with a stopword") + "'"},
-		{"a JSON secret", `{"AWS_SECR` + `ET": "Admin` + hashRun("a JSON secret with a stopword") + `"}`},
-		{"a Go short assignment", "APP_PASS" + "WD := \"Admin" + hashRun("a Go password with a stopword") + "\""},
-		{"the scan's split lines of a JSON member", "AWS_SECR" + "ET\n:\nAdmin" + hashRun("a split secret with a stopword")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			text := "a first line of no interest\n" + tc.line + "\n"
-			alone, err := defaults.Credentials(bound(t), text)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(alone) != 0 {
-				t.Fatalf("gitleaks' default rules alone found %v, want none: the row's value holds no stopword they skip", alone)
-			}
-			found, err := rules.Credentials(bound(t), text)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if want := []CredentialFinding{{Rule: "named-secret-assignment", Line: 2}}; !slices.Equal(found, want) {
-				t.Errorf("the credentials form found %v, want %v", found, want)
-			}
-		})
-	}
-	for _, line := range []string{
-		"PASS" + "WORD=$PGPASSWORD",
-		"PGPASS" + "WORD=${DB_PASSWORD}",
-		"pass" + "word=changeme",
-		"PASS" + "WORD=changeme",
-		"API_" + "KEY=xxxxxxxxxxxxxxxx",
-		"enabled=true",
-		"GITHUB_TO" + "KEN: ${{ secrets.GITHUB_TOKEN }}",
-		"DB_PASS" + "WORD={{.Values.db.password}}",
-		"OPENAI_API" + "_KEY=<your-api-key>",
-		"TO" + `KEN = os.getenv("TOKEN")`,
-		"PWD=/home/user/src/project",
-		"OLDPWD=/home/user/src",
-	} {
-		if err := CheckCredentials(bound(t), "the rebuilt case", line+"\n"); err != nil {
-			t.Errorf("CheckCredentials of %q = %v, want it cleared", line, err)
-		}
 	}
 }

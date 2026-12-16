@@ -1,15 +1,14 @@
 kind: Fixed
 body: |-
-  `legion leak-check credentials` refuses three kinds of credential that gitleaks' default rules
+  `legion leak-check credentials` refuses two kinds of credential that gitleaks' default rules
   let through. It runs them without gitleaks' global allowlists, whose regex
   `(?i)^true|false|null$` passed a password or token that starts with `true`, contains `false`
   or ends with `null`. The `curl-auth-user` rule's placeholder allowlist is anchored, so it no
   longer passes a `curl -u` password that only starts with `x`, `test`, `token`, `pass`, `pwd`,
-  `changeit` or `changeme`. A new rule, `named-secret-assignment`, refuses a value of 8 or more
-  characters assigned to an upper-case name that ends in `PASSWORD`, `PASSWD`, `PWD`, `SECRET`,
-  `TOKEN` or `API_KEY`, such as `PGPASSWORD=Admin…`, which `generic-api-key` skips when the value
-  holds one of its stopwords. A variable reference (`$PGPASSWORD`), a template, a placeholder
-  (`changeme`) and the shell's `PWD` still pass.
+  `changeit` or `changeme`. A variable reference, a template and a placeholder still pass. A
+  short or low-entropy password, or one that holds a common word such as `admin`, is still not
+  refused: gitleaks' `generic-api-key` skips it by its length and entropy bounds and its
+  stopwords.
 time: 2026-12-16T11:55:42Z
 custom:
   Issue: pr9877
