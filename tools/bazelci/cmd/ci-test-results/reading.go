@@ -34,6 +34,9 @@ var ciReadingV18 []byte
 //go:embed pinned/ci-reading-v23.py
 var ciReadingV23 []byte
 
+//go:embed pinned/ci-reading-v26.py
+var ciReadingV26 []byte
+
 //go:embed reading-clock.py
 var readingClock []byte
 
@@ -45,14 +48,21 @@ var readingClock []byte
 var readingPins = map[string]readerPin{
 	"ci-reading-v18": {Profile: "ci-reading-v18", Version: "18", Filename: "ci-reading.py", SHA256: "61d01c60ac2436ebbc1ffe73a3465ceb5fc60ea32522b563529a8929d054ae3b", Source: "ci-reading.py@18, its citations as markers and its keys as ACME-<n>"},
 	"ci-reading-v23": {Profile: "ci-reading-v23", Version: "23", Filename: "ci-reading.py", SHA256: "296131373b7e83ca2ef18e95bf4635049b99bc2ad26b09f253f778e42ea4c2d6", Source: "ci-reading.py@23, its citations as markers and its keys as ACME-<n>"},
+	"ci-reading-v26": {Profile: "ci-reading-v26", Version: "26", Filename: "ci-reading.py", SHA256: "f382a56406161536f5af2e856bb740afbb702fd36cd25da970fdd48c2c2bb3f3", Source: "ci-reading.py@26, its citations as markers and its keys as ACME-<n>"},
 }
 
 var readingOriginals = map[string]string{
 	"ci-reading-v18": "d44a0e8e17d4aa443c112013744253fd5d1236f73be04951705db959010262d5",
 	"ci-reading-v23": "172515a541f9d06235275bf624fd7989c357b8fcdd21f716e781f01e1fb0577d",
+	"ci-reading-v26": "1a028c591a071d98bb90bb28abe6dbb6e46798522c500f6dadb3f01091856a49",
 }
 
-var readingSources = map[string][]byte{"ci-reading-v18": ciReadingV18, "ci-reading-v23": ciReadingV23}
+var readingSources = map[string][]byte{"ci-reading-v18": ciReadingV18, "ci-reading-v23": ciReadingV23, "ci-reading-v26": ciReadingV26}
+
+// trainLineProfiles are the readings that take reduced train lines. Version 26's train_lines reads
+// each comment as version 23's does (it changes only how its own Dispatch read takes a call slot),
+// so the one file the private adapter writes serves both.
+var trainLineProfiles = []string{"ci-reading-v23", "ci-reading-v26"}
 
 func isReadingProfile(profile string) bool {
 	_, ok := readingPins[profile]
@@ -60,7 +70,7 @@ func isReadingProfile(profile string) bool {
 }
 
 // readingInput is a reading's window, in one of the two merge-relative forms the consumers'
-// checks name, and for version 23 the reduced train lines the private adapter wrote.
+// checks name, and for versions 23 and 26 the reduced train lines the private adapter wrote.
 type readingInput struct {
 	End        string     `json:"end,omitempty"`
 	Days       int        `json:"days,omitempty"`
@@ -111,8 +121,8 @@ func (m *proofManifest) validateReading() error {
 		return fmt.Errorf("reading start must be UTC seconds (2026-12-04T05:00:00Z) and merges at least 1")
 	}
 	if t := w.TrainLines; t != nil {
-		if m.Profile != "ci-reading-v23" {
-			return fmt.Errorf("only ci-reading-v23 reads train lines")
+		if !slices.Contains(trainLineProfiles, m.Profile) {
+			return fmt.Errorf("only %s read train lines", strings.Join(trainLineProfiles, " and "))
 		}
 		if !validMember(t.Path) || !digestPattern.MatchString(t.SHA256) || t.Bytes < 1 {
 			return fmt.Errorf("train_lines needs a repository path, its sha256 and its positive length")
@@ -136,7 +146,7 @@ func trainCommentsPath(source []byte) (string, error) {
 
 // trainLine is one line of the reduced train file: the only forms the private adapter writes. A
 // READY or STACKED line without a SHA stands for a comment that names a pull request but no full
-// head SHA, which version 23 counts as such.
+// head SHA, which versions 23 and 26 count as such.
 var trainLine = regexp.MustCompile(`^(?:(READY|STACKED) #([1-9][0-9]*)(?: ([0-9a-f]{40}))?|(WITHDRAW) #([1-9][0-9]*)) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$`)
 
 // publicLeak finds what no public file of a reading may hold: an issue key, a Dispatch link, a
@@ -177,8 +187,8 @@ func scanTrainLines(content []byte) error {
 	return nil
 }
 
-// trainCache is the reduced file in the form version 23 keeps its Dispatch read in: a list of
-// comments, each with its first line and its creation time.
+// trainCache is the reduced file in the form versions 23 and 26 keep their Dispatch read in: a list
+// of comments, each with its first line and its creation time.
 func trainCache(content []byte) ([]byte, error) {
 	if err := scanTrainLines(content); err != nil {
 		return nil, err
@@ -235,8 +245,8 @@ func acmeKeys(original []byte, projects []string) ([]byte, map[string]string, er
 // citation is a Dispatch citation in a reader's source: dispatch:// with an issue key, or with the
 // reader's own {TRAIN_ISSUE} in an f-string, and the rest of its path. A comment id carried on in
 // the next adjacent string literal (`.../comment/"` then `"<id>...`) belongs to it. The bare
-// scheme that version 23's ctl_fixed checks and ctl_terms_ref's pattern matches, and the help
-// text's placeholders, name no Dispatch item, so they do not match and stay as they are.
+// scheme that ctl_fixed checks and ctl_terms_ref's pattern matches in versions 23 and 26, and the
+// help text's placeholders, name no Dispatch item, so they do not match and stay as they are.
 var citation = regexp.MustCompile(`dispatch://(?:[A-Z][A-Z0-9]*-[0-9]+|\{TRAIN_ISSUE\})(?:/[A-Za-z0-9_-]+)*(?:@v?[0-9]+)?(?:/("\s*")([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?`)
 
 // citationMarker is the neutral text a copy prints where its Dispatch version cites an item.
@@ -552,8 +562,8 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 			return 1, err
 		}
 	}
-	// The train data a version 23 run reads from its Dispatch cache: the reduced lines bound in the
-	// manifest, or in the pod the train issue's full Dispatch read, taken outside the recording.
+	// The train data a version 23 or 26 run reads from its Dispatch cache: the reduced lines bound in
+	// the manifest, or in the pod the train issue's full Dispatch read, taken outside the recording.
 	var seed []byte
 	if trainLines != nil {
 		if seed, err = trainCache(trainLines); err != nil {

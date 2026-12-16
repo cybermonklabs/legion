@@ -17,7 +17,8 @@ import (
 )
 
 // The private adapter runs in the issue pod, never in Actions. train-lines reduces the train's
-// Dispatch comments to the public file a version 23 reading reads; reading-report turns a public
+// Dispatch comments to the public file a version 23 or 26 reading reads, by version 23's own
+// train_lines, which reads each comment as version 26's does; reading-report turns a public
 // reading summary into the full report, its markers and ACME keys mapped back, with the
 // consumer's concurrent CI changes, and posts it to the consumer's issue when asked.
 

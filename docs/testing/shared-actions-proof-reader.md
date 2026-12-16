@@ -17,9 +17,10 @@ A prepared workflow is not an executed proof: standing use requires its merge in
 | `runs-recorded-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: the pull request's current head and merge base, and each bound run's claimed commit, event, route, selection, inputs, counted jobs' checked-out trees and executed reports. |
 | `ci-reading-v18` | `ci-reading.py` version 18, its Dispatch citations written as markers and its issue keys as `ACME-<n>`, embedded here | Implemented for one merge-relative window, as below. |
 | `ci-reading-v23` | `ci-reading.py` version 23, its Dispatch citations written as markers and its issue keys as `ACME-<n>`, embedded here | Implemented for one merge-relative window, with the train lines the private adapter reduces, as below. |
+| `ci-reading-v26` | `ci-reading.py` version 26, its Dispatch citations written as markers and its issue keys as `ACME-<n>`, embedded here | Implemented for one merge-relative window, with the same train lines as version 23, as below; unlike version 23, it takes a merge-train group run's verdict job, `ci-ok (dispatch)`, as that run's `ci-ok`. |
 
 Run `ci-test-results profiles` to print the implemented profiles and exact reader hashes.
-The executable embeds only the public kept and race sources unchanged, and the two readings changed only in their Dispatch citations and issue keys, not a second implementation of their algorithms.
+The executable embeds only the public kept and race sources unchanged, and the readings changed only in their Dispatch citations and issue keys, not a second implementation of their algorithms.
 No earlier reader computes the same-suite or run-provenance checks, so those two profiles are this command's own code.
 
 | Asset | SHA256 |
@@ -29,6 +30,7 @@ No earlier reader computes the same-suite or run-provenance checks, so those two
 | `go_legs_groups.py` | `c84060a4658139cf49ccefb53c9da2e6f87acab82ea5062ec722c5d1915dcbb3` |
 | `ci-reading.py` v18 copy | `61d01c60ac2436ebbc1ffe73a3465ceb5fc60ea32522b563529a8929d054ae3b`, from version 18 at `d44a0e8e17d4aa443c112013744253fd5d1236f73be04951705db959010262d5` |
 | `ci-reading.py` v23 copy | `296131373b7e83ca2ef18e95bf4635049b99bc2ad26b09f253f778e42ea4c2d6`, from version 23 at `172515a541f9d06235275bf624fd7989c357b8fcdd21f716e781f01e1fb0577d` |
+| `ci-reading.py` v26 copy | `f382a56406161536f5af2e856bb740afbb702fd36cd25da970fdd48c2c2bb3f3`, from version 26 at `1a028c591a071d98bb90bb28abe6dbb6e46798522c500f6dadb3f01091856a49` |
 
 This workflow reads only public GitHub inputs of this repository with its own job token, `actions: read` and `contents: read`.
 It reaches no Dispatch, broker or private network, and its permissions carry no `id-token`.
@@ -41,11 +43,11 @@ The available public Bun reader candidate supports legacy reports, Bazel `test.x
 This command does not claim that the consumer's reviewed-pin criterion is satisfied.
 
 The merge-queue window readings run here only as described in "Window readings" below: a public reading in Actions that reads no Dispatch, and a private adapter in the issue pod that adds what only Dispatch holds.
-Version 25 is not bound, and no other reader or captured count substitutes for a version that is not.
+Versions 24 and 25 are not bound, and no other reader or captured count substitutes for a version that is not.
 
 ### Window readings
 
-Use `profile: "ci-reading-v18"` or `"ci-reading-v23"`, `options: {}`, a `binding` with only `consumer` and `population`, and `reading`.
+Use `profile: "ci-reading-v18"`, `"ci-reading-v23"` or `"ci-reading-v26"`, `options: {}`, a `binding` with only `consumer` and `population`, and `reading`.
 `reading` holds exactly one merge-relative window: `end` and `days`, or `start` and `merges`, each time in UTC seconds.
 The provider runs the embedded copy of that version once over the window, with those window arguments and every other option at the reader's default, under the job's own token.
 Its core-budget floor is a third of the job token's hourly limit, read from `rate_limit` at the start, plus 5: the reader checks the budget it last saw against its floor before it takes one of its 4 call slots, so up to 4 calls in flight and the one it is about to make may be charged after that check, and what is left never drops below a third for the rest of CI.
@@ -62,7 +64,7 @@ A reading that stops below its floor (exit 3) or at its 340 minutes fails and pu
 No cache, raw API answer or job log leaves the runner: the reading's cache holds whole run lists, whose branch names carry this deployment's issue keys, and whole job logs, so it stays in the runner's temporary directory.
 The uploaded directory holds only the manifest, `invocation.json`, `reading.json`, `report.txt`, `reader.stderr`, `diagnostic.log` and, when bound, `train-lines.txt`.
 Each embedded copy is the Dispatch version of `ci-reading.py` with one mechanical transform in two parts, so the repository holds no key of this deployment's projects and no Dispatch link reaches public Actions.
-First, each Dispatch citation, `dispatch://` followed by an issue key or by version 23's `{TRAIN_ISSUE}` with the rest of its path, becomes a neutral marker `[citation <n>]`, numbered in source order.
+First, each Dispatch citation, `dispatch://` followed by an issue key or by the `{TRAIN_ISSUE}` of versions 23 and 26 with the rest of its path, becomes a neutral marker `[citation <n>]`, numbered in source order.
 A comment id carried on in the next adjacent string literal belongs to its citation and leaves with it; the literals' break stays.
 Then each issue key of this deployment's projects reads `ACME-<n>`.
 Nothing else changes, and version 18 holds no other `dispatch://` text.
@@ -77,9 +79,11 @@ Version 23 keeps these texts, which name no Dispatch item:
 - lines 2456 and 2458: `ctl_terms_ref`'s docstring and the pattern that parses `--background-terms-ref`.
 
 Lines 2451 and 2458 are code of the background-caller mode, which a window reading never runs, and a marker there would change that mode; the placeholders print only in `--help`, in an argument error or in that mode.
+Version 26 keeps the same texts, at lines 73, 3628 and 3652 (the syntax of `--background-terms-ref`), lines 100, 103 and 132 (the placeholder), line 2519 (`ctl_fixed`) and lines 2524 and 2526 (`ctl_terms_ref`).
 
 `report.txt` is the copy's own report.
 `reading.json` keeps it with the exit status and the state (`complete`, `stopped` at exit 3 or at the limit, `pending` at exit 4, else `failed`), the window the report's first line names, the reading's run time in seconds, and the pull requests merged into `main` in that window.
+Version 26 refuses a window whose end has not passed yet with exit 2, before it reads the window's runs, so that reading is `failed`; a merge-counted window first reads the merges into `main` that find its end.
 
 The summary holds only numbers, text the copy's own source spells, the reduced train lines, and names read from GitHub's public API for this public repository, so its scan looks for what would be new in public.
 Before anything is kept, it refuses the reading when a printed line holds any `dispatch://` text, with no exception, so even a placeholder that printed would publish nothing.
@@ -87,11 +91,12 @@ It also refuses an issue key or a session id that the copy's source does not spe
 It then runs `check-private-names.sh` in its public-only mode over the summary's lines, and refuses the reading if the script refuses them.
 It refuses no hostname as such: the reports print test and workflow file names such as `code-pass.json`, `workflow-expressions.test.sh` and a job's `matrix.model.id`, which any hostname rule, even one bound to IANA's top-level domains, takes for hosts; the script's own host rules cover private and Tailscale hosts.
 
-Version 23 reads the merge train's lines from the train issue's Dispatch comments.
+Versions 23 and 26 read the merge train's lines from the train issue's Dispatch comments.
 The public run reads no Dispatch: a manifest may bind `reading.train_lines`, a file of this repository at the manifest's commit, with its `path`, `sha256` and `bytes`, which the private adapter wrote.
 It holds only lines of exactly `READY #<n> <sha> <time>`, `STACKED #<n> <sha> <time>`, `READY #<n> <time>`, `STACKED #<n> <time>` and `WITHDRAW #<n> <time>`.
-A READY or STACKED line without a SHA stands for a comment that names a pull request but no full head SHA, which version 23 counts as such.
+A READY or STACKED line without a SHA stands for a comment that names a pull request but no full head SHA, which versions 23 and 26 count as such.
 The private adapter mirrors none of version 23's train patterns: it reads each comment with the pinned version 23 copy's own `train_lines`, run in the pod with the pod's Python over one comment at a time from the copy's hash-checked bytes, so v23's Unicode classes, its `strip()` and its integer conversion decide what each comment is.
+Version 26's `train_lines` reads each comment as version 23's does (it changes only how its own Dispatch read takes a call slot), and the provider's tests hold the two copies to the same read of every reviewed case, so the one file serves a reading of either version.
 It then writes the public line that stands for that result, with v23's pull request number in ASCII digits and v23's time.
 A train comment that no public line can stand for refuses the whole file, and the refusal names each such comment with its link, so the window publishes nothing.
 That is a comment that begins READY, STACKED or WITHDRAW and names no pull request, which v23 counts on its report's line 10 over every comment of the train issue; one whose pull request or time no public form can write, such as pull request 0 or a comment with no creation time; and one v23 cannot read at all.
@@ -100,15 +105,20 @@ It seeds the copy's Dispatch cache with the file at the path that the copy's `TR
 
 In the issue pod:
 
-- `record` runs the Dispatch version itself, the capture `original` with the exact bytes `dispatch doc-read` gives, live over the manifest's window.
+- `record` runs the Dispatch version itself, the capture `original` with the version's exact bytes (what `dispatch doc-read` prints after its three header lines, whose second names their sha256), live over the manifest's window.
   It first requires the recorded hash of that version, and that both parts of the transform, with this deployment's projects from the capture `projects` (`dispatch api --path /api/v1/projects`), give the embedded copy byte for byte.
-  It reads no Dispatch itself: for version 23 without train lines, the capture `train-comments`, the train issue's full Dispatch read, is seeded where the Dispatch version keeps that read.
+  It reads no Dispatch itself: for version 23 or 26 without train lines, the capture `train-comments`, the train issue's full Dispatch read, is seeded where the Dispatch version keeps that read.
   It records every gh call under a frozen clock into `--session`, gzipped, and writes `keys.json`, each marker with the citation it stands for and each `ACME-<n>` with its key.
   With `--cache-dir` it keeps the cache there: a recording that stops resumes into the same cache and session, with the clock it froze first.
   A call that the session REST budget of a pod made by an earlier release refused is not recorded, and neither is a call that a reading's stop interrupted: the stop marks the recording stopped, which each call checks before it is kept, then ends the whole process group of the reader, or of the merge listing's call after it, before the command returns, so a resumed recording asks each such call again.
 
 - `diagnose` replays that session with the embedded copy.
   Given `original` and `keys` as captures too, it also replays the Dispatch version and requires the same exit and the same report once the copy's markers and keys are mapped back; `reading.json` names the result as `differential`.
+
+- `CI_READING_ORIGINALS=<dir> go test -count=1 -run TestReadingOriginalsGiveTheirEmbeddedCopies ./tools/bazelci/cmd/ci-test-results` runs the transform check that `record` runs first, with no reading, for a new pin or a changed projects list.
+  `-count=1` matters: Go's test cache does not see a change to files outside the module, so without it a rerun can pass from the cache.
+  `<dir>` holds `projects.json`, the answer of `dispatch api --path /api/v1/projects`, and, as `<profile>.py`, each pinned reading's Dispatch version with its exact bytes, as `record` takes them.
+  Each must give its embedded copy, and must not with no projects, so the check can fail; a pinned reading with no file in `<dir>` fails the test.
 
 - `train-lines --issue <key> --comments <file> --output <file>` reduces the train's comments, as `dispatch api` gives them, to the public file, as above, or writes nothing and names each comment that refuses it.
 
@@ -177,7 +187,7 @@ Top-level fields:
 
 - `repository`: `cybermonklabs/legion`.
 
-- `profile`: `kept-go-v9`, `race-api-976`, `same-suite-v1`, `runs-recorded-v1`, `ci-reading-v18` or `ci-reading-v23`; any other profile is refused.
+- `profile`: `kept-go-v9`, `race-api-976`, `same-suite-v1`, `runs-recorded-v1`, `ci-reading-v18`, `ci-reading-v23` or `ci-reading-v26`; any other profile is refused.
 
 - `base_sha`, `head_sha`: actual comparison commits.
   Kept and same-suite require both; runs-recorded requires two distinct commits; race requires only `head_sha`.
@@ -193,7 +203,7 @@ Top-level fields:
 
 - `race`: required for `race-api-976`; contains `test_list`, `parallel_test` and `pass_log`.
 
-- `reading`: required for `ci-reading-v18` and `ci-reading-v23` and refused elsewhere; the window and optional bound train file described above.
+- `reading`: required for `ci-reading-v18`, `ci-reading-v23` and `ci-reading-v26` and refused elsewhere; the window and optional bound train file described above, which only versions 23 and 26 take.
 
 - `moves`: required for `same-suite-v1` and refused elsewhere; each is `{"test", "from", "to"}`, described below.
 
@@ -553,6 +563,6 @@ It must name exactly those sources.
 The output directory must not already exist and must be separate from all captures.
 `--source-repository` names a local Git directory that holds the commits a profile reads; it is needed only where one does, and `proof` refuses it.
 `diagnose` makes no network calls, and Git runs with `GIT_NO_LAZY_FETCH=1`, so a missing object fails rather than fetches; it cannot use live source or independence arguments, and labels its result `diagnostic-only`.
-All six profiles run in this mode; the window profiles take the recording captures described in "Window readings".
+All seven profiles run in this mode; the window profiles take the recording captures described in "Window readings".
 It verifies source bytes and reader logic, not API provenance, the production token path, standing reader placement or consumer acceptance.
 Do not make fake-token or API-echo runs stand in for either route.

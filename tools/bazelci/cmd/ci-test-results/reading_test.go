@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,26 +54,26 @@ func needPython(t *testing.T) {
 	}
 }
 
-// v23TrainLines is the oracle: the pinned version 23 copy's own train_lines over a whole comment
-// list, served as its cached Dispatch read, so it makes no call. Its JSON answer holds lines,
-// no_pr, no_head and error, or raised, the exception v23 raised, when it cannot read the list.
-func v23TrainLines(t *testing.T, comments []byte) string {
+// readerTrainLines is the oracle: a pinned reading's own train_lines over a whole comment list,
+// served as its cached Dispatch read, so it makes no call. Its JSON answer holds lines, no_pr,
+// no_head and error, or raised, the exception the copy raised, when it cannot read the list.
+func readerTrainLines(t *testing.T, profile string, comments []byte) string {
 	t.Helper()
 	copied := filepath.Join(t.TempDir(), "ci-reading.py")
-	if err := os.WriteFile(copied, readingSources["ci-reading-v23"], 0o600); err != nil {
+	if err := os.WriteFile(copied, readingSources[profile], 0o600); err != nil {
 		t.Fatal(err)
 	}
 	const oracle = `import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("ci_reading_v23", sys.argv[1])
-v23 = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(v23)
+spec = importlib.util.spec_from_file_location("ci_reading", sys.argv[1])
+reading = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reading)
 class Cached:
     def __init__(self, comments): self.comments = comments
     def _file(self, key): return None
     def _load(self, path): return self.comments
     def stamp(self, *args): pass
 try:
-    got = v23.train_lines(Cached(json.load(sys.stdin)))
+    got = reading.train_lines(Cached(json.load(sys.stdin)))
 except Exception as e:
     got = {"raised": f"{type(e).__name__}: {e}"}
 print(json.dumps(got))
@@ -81,12 +82,18 @@ print(json.dumps(got))
 	cmd.Stdin = bytes.NewReader(comments)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("version 23's train_lines: %v: %s", err, out)
+		t.Fatalf("%s's train_lines: %v: %s", profile, err, out)
 	}
 	return strings.TrimSpace(string(out))
 }
 
-func TestReduceTrainCommentsWritesWhatV23Reads(t *testing.T) {
+// v23TrainLines is the oracle of version 23, whose train_lines the private adapter runs.
+func v23TrainLines(t *testing.T, comments []byte) string {
+	t.Helper()
+	return readerTrainLines(t, "ci-reading-v23", comments)
+}
+
+func TestReduceTrainCommentsWritesWhatEachTrainReadingReads(t *testing.T) {
 	t.Parallel()
 	needPython(t)
 	comments := []map[string]string{
@@ -122,12 +129,20 @@ func TestReduceTrainCommentsWritesWhatV23Reads(t *testing.T) {
 	if err := json.Unmarshal(cache, &read); err != nil || len(read) != 6 || read[0].Body != "READY #7806 "+trainHead || read[0].CreatedAt != "2026-12-08T15:08:03Z" || read[4].Body != "READY #7808" {
 		t.Errorf("the cache version 23 reads is %s (%v)", cache, err)
 	}
-	if got, want := v23TrainLines(t, cache), v23TrainLines(t, raw); got != want {
-		t.Errorf("version 23 over the reduced file reads %s, over the comments %s", got, want)
+	// Each reading that takes train lines reads the comments as version 23 does, and the reduced
+	// file as it reads the comments.
+	for _, profile := range trainLineProfiles {
+		want := readerTrainLines(t, profile, raw)
+		if v23 := v23TrainLines(t, raw); want != v23 {
+			t.Errorf("%s over the comments reads %s, version 23 %s", profile, want, v23)
+		}
+		if got := readerTrainLines(t, profile, cache); got != want {
+			t.Errorf("%s over the reduced file reads %s, over the comments %s", profile, got, want)
+		}
 	}
 }
 
-func TestReduceTrainCommentsMatchesV23OnTheReviewersCases(t *testing.T) {
+func TestReduceTrainCommentsMatchesEachTrainReadingOnTheReviewersCases(t *testing.T) {
 	t.Parallel()
 	needPython(t)
 	// The nine cases of the review at f17b6d96: an ASCII control, then Unicode separators,
@@ -152,6 +167,11 @@ func TestReduceTrainCommentsMatchesV23OnTheReviewersCases(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := v23TrainLines(t, raw)
+		for _, profile := range trainLineProfiles {
+			if got := readerTrainLines(t, profile, raw); got != want {
+				t.Errorf("%s: %s over the comments reads %s, version 23 %s", c.name, profile, got, want)
+			}
+		}
 		var counts struct {
 			NoPR int `json:"no_pr"`
 		}
@@ -173,8 +193,10 @@ func TestReduceTrainCommentsMatchesV23OnTheReviewersCases(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v23TrainLines(t, cache); got != want {
-			t.Errorf("%s: version 23 over the reduced file %q reads %s, over the comments %s", c.name, content, got, want)
+		for _, profile := range trainLineProfiles {
+			if got := readerTrainLines(t, profile, cache); got != want {
+				t.Errorf("%s: %s over the reduced file %q reads %s, over the comments %s", c.name, profile, content, got, want)
+			}
 		}
 	}
 }
@@ -272,6 +294,12 @@ func TestReduceTrainCommentsRefusesWhatNoPublicLineCarries(t *testing.T) {
 				if form := approvedForm(t, line); form != "READY #1 "+trainHead+" 2026-12-08T15:08:03Z" && trainLine.MatchString(form) {
 					t.Errorf("%s: version 23 reads the candidate as %q, which an approved public form carries", c.name, form)
 				}
+			}
+		}
+		// Each reading that takes train lines reads these comments as version 23 does.
+		for _, profile := range trainLineProfiles {
+			if read, v23 := readerTrainLines(t, profile, raw), v23TrainLines(t, raw); read != v23 {
+				t.Errorf("%s: %s reads %s, version 23 %s", c.name, profile, read, v23)
 			}
 		}
 		// The adapter refuses the whole file and names the candidate.
@@ -374,12 +402,64 @@ func TestAcmeKeysChangesOnlyTheProjectsStandaloneKeys(t *testing.T) {
 			t.Errorf("%s: the copy is accepted as its own original", profile)
 		}
 	}
-	if path, err := trainCommentsPath(readingSources["ci-reading-v23"]); err != nil || path != "/api/v1/issues/ACME-8297/comments" {
-		t.Errorf("version 23's train path is %q (%v)", path, err)
+	for _, profile := range trainLineProfiles {
+		if path, err := trainCommentsPath(readingSources[profile]); err != nil || path != "/api/v1/issues/ACME-8297/comments" {
+			t.Errorf("%s's train path is %q (%v)", profile, path, err)
+		}
 	}
 	if _, err := trainCommentsPath(readingSources["ci-reading-v18"]); err == nil {
 		t.Error("version 18 names a train issue")
 	}
+}
+
+func TestReadingPinsHashTheirEmbeddedCopies(t *testing.T) {
+	t.Parallel()
+	for profile, pin := range readingPins {
+		if err := validateReader(pin, readingSources[profile]); err != nil {
+			t.Error(err)
+		}
+		if !digestPattern.MatchString(readingOriginals[profile]) {
+			t.Errorf("%s names no sha256 of the Dispatch version its copy came from", profile)
+		}
+		if !slices.Contains(supportedProfiles, profile) {
+			t.Errorf("%s is pinned but no manifest may name it", profile)
+		}
+	}
+}
+
+// TestReadingOriginalsGiveTheirEmbeddedCopies runs the recording's own check, originalKeys, on each
+// copy's Dispatch version, which this public repository does not hold. CI_READING_ORIGINALS names
+// a private directory holding projects.json, the answer of `dispatch api --path /api/v1/projects`,
+// and <profile>.py for every pinned reading: the version's bytes, which `dispatch doc-read` prints
+// after its three header lines. A missing one fails, so no pin goes unchecked. With no projects the
+// transform leaves the version's keys, so the check must refuse it: it can fail. Go does not see a
+// change to files outside the module, so run it with -count=1.
+func TestReadingOriginalsGiveTheirEmbeddedCopies(t *testing.T) {
+	t.Parallel()
+	dir := os.Getenv("CI_READING_ORIGINALS")
+	if dir == "" {
+		t.Skip("CI_READING_ORIGINALS names no directory of Dispatch versions; run this where Dispatch is read")
+	}
+	projects, err := readProjects(filepath.Join(dir, "projects.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checked []string
+	for _, profile := range slices.Sorted(maps.Keys(readingPins)) {
+		original, err := os.ReadFile(filepath.Join(dir, profile+".py"))
+		if err != nil {
+			t.Errorf("%s: its Dispatch version is not checked: %v", profile, err)
+			continue
+		}
+		checked = append(checked, profile)
+		if _, err := originalKeys(profile, original, projects); err != nil {
+			t.Errorf("%s: %v", profile, err)
+		}
+		if _, err := originalKeys(profile, original, nil); err == nil {
+			t.Errorf("%s: its Dispatch version is accepted with no projects, so the check cannot fail", profile)
+		}
+	}
+	t.Logf("checked %v against %d projects", checked, len(projects))
 }
 
 func TestSummaryScanRefusesWhatWouldBeNewInPublic(t *testing.T) {
@@ -453,6 +533,7 @@ func TestValidateReadingTakesOneMergeRelativeWindow(t *testing.T) {
 		{"end and days", manifest("ci-reading-v18", readingInput{End: "2026-12-04T05:00:00Z", Days: 7}), false},
 		{"start and merges", manifest("ci-reading-v18", readingInput{Start: "2026-12-04T05:00:00Z", Merges: 100}), false},
 		{"version 23 with train lines", manifest("ci-reading-v23", readingInput{Start: "2026-12-08T15:08:03Z", Merges: 100, TrainLines: lines}), false},
+		{"version 26 with train lines", manifest("ci-reading-v26", readingInput{Start: "2026-12-08T15:08:03Z", Merges: 100, TrainLines: lines}), false},
 		{"both forms", manifest("ci-reading-v18", readingInput{End: "2026-12-04T05:00:00Z", Days: 7, Merges: 100}), true},
 		{"no window", manifest("ci-reading-v18", readingInput{}), true},
 		{"a time with fractions", manifest("ci-reading-v18", readingInput{End: "2026-12-04T05:00:00.5Z", Days: 7}), true},
@@ -676,6 +757,8 @@ func TestReadingOptionsRefuseWhatTheProfileDoesNotTake(t *testing.T) {
 		{"proof", "same-suite-v1", reading, "no other profile takes it"},
 		{"proof", "runs-recorded-v1", reading, "no other profile takes it"},
 		{"proof", "ci-reading-v23", readingOptions{}, "needs --reading-limit"},
+		{"proof", "ci-reading-v26", readingOptions{}, "needs --reading-limit"},
+		{"proof", "ci-reading-v26", reading, ""},
 		{"proof", "ci-reading-v18", reading, ""},
 		{"proof", "kept-go-v9", readingOptions{}, ""},
 		{"proof", "race-api-976", readingOptions{}, ""},

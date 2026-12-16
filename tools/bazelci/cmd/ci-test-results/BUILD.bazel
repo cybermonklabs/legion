@@ -19,6 +19,7 @@ go_library(
     embedsrcs = [
         "pinned/ci-reading-v18.py",
         "pinned/ci-reading-v23.py",
+        "pinned/ci-reading-v26.py",
         "pinned/go_legs.py",
         "pinned/go_legs_groups.py",
         "pinned/kept-v9.py",
