@@ -498,6 +498,11 @@ go_test(
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
+        # The source scans and corpora its tests read from the tree: block_index_fence_test.go
+        # walks this package's parent and ../../../cmd, and the corpus tests read ../pmdoc/testdata.
+        "//packages/envoy:tree",  # keep
+        "//packages/envoy/cmd:tree",  # keep
+        "//packages/envoy/internal/dispatch:tree",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
