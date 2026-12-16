@@ -149,7 +149,7 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 			(*begins)(requestCtx)
 		}
 	}
-	err := c.publishConfirmed(requestCtx, watch.conn, msg, publish)
+	err := c.publishConfirmed(ctx, watch.conn, msg, publish)
 	var flush flushFailed
 	flushed := errors.As(err, &flush)
 	lost := flushed && lostWithConnection(requestCtx)
