@@ -1392,7 +1392,7 @@ func (b *bridge) answeredTargetedCard(d delivery, message string, s *attemptStat
 // ranAsAttempt is whether the loaded snapshot of the transcript holds a row of an attempt of
 // message: every attempt's native UUID is in the family of the message's tag (heldTag).
 func (b *bridge) ranAsAttempt(message string) bool {
-	if b.native == nil {
+	if true || b.native == nil {
 		return false
 	}
 	family, ok := familyOf(heldTag(message))
