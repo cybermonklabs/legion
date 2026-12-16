@@ -467,6 +467,23 @@ ARG PLAYWRIGHT_FFMPEG_SHA256=ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be8
 # ghcr.io/cybermonklabs/legion/ci, the copy of oven/bun:1.4.4-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun
 
+# proxy-replay (tools/proxyreplay/cmd/proxy-replay), for every install that replays a recorded
+# proxy: the go-modules, gopls and go-licenses downloads, the plugin-deps stage's three bun
+# installs, the toolchain stage's npm ci, webkit-check's Playwright install and the runtime stage's
+# Corepack commands. It checks every body of the record against its row, serves only its recorded
+# paths on 127.0.0.1 to the one command it runs, and exits 1, naming each path, when that command
+# asked for any other path. The command and its library import the standard library alone, so the
+# build reads tools/go.mod and those sources, and no module, with no network and no workspace. It
+# is defined here, before every stage that mounts it, since BuildKit refuses a mount from a stage
+# defined after the command.
+# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS proxy-replay
+WORKDIR /src/tools
+COPY tools/go.mod ./
+COPY tools/proxyreplay/*.go proxyreplay/
+COPY tools/proxyreplay/cmd/proxy-replay proxyreplay/cmd/proxy-replay
+RUN --network=none CGO_ENABLED=0 GOWORK=off go build -trimpath -o /out/ ./proxyreplay/cmd/proxy-replay
+
 # ------------------------------------------------------------------------------------------------
 # plugin-deps: the workspace install, the playwright-core packages/dispatch locks, the Oh My Pi
 # plugins' frozen install and the CodeGraph CLI's frozen install: everything of the plugins' build
@@ -895,20 +912,6 @@ RUN --network=none set -eu; \
     [ "$pinned" = "v${GOPLS_VERSION}" ] || { echo "gopls: packages/daemon/docker/gopls/go.mod requires golang.org/x/tools/gopls $pinned, and ARG GOPLS_VERSION pins v${GOPLS_VERSION}" >&2; exit 1; }; \
     mkdir -p /out; \
     CGO_ENABLED=0 go build -o /out/gopls golang.org/x/tools/gopls
-
-# proxy-replay (tools/proxyreplay/cmd/proxy-replay), for every install that replays a recorded
-# proxy: the go-modules, gopls and go-licenses downloads, the plugin-deps stage's three bun
-# installs, the toolchain stage's npm ci, webkit-check's Playwright install and the runtime stage's
-# Corepack commands. It checks every body of the record against its row, serves only its recorded
-# paths on 127.0.0.1 to the one command it runs, and exits 1, naming each path, when that command
-# asked for any other path. The command and its library import the standard library alone, so the
-# build reads tools/go.mod and those sources, and no module, with no network and no workspace.
-FROM go-base AS proxy-replay
-WORKDIR /src/tools
-COPY tools/go.mod ./
-COPY tools/proxyreplay/*.go proxyreplay/
-COPY tools/proxyreplay/cmd/proxy-replay proxyreplay/cmd/proxy-replay
-RUN --network=none CGO_ENABLED=0 GOWORK=off go build -trimpath -o /out/ ./proxyreplay/cmd/proxy-replay
 
 # ------------------------------------------------------------------------------------------------
 # go-modules: the module files and their download, in a stage that copies no source, so a commit
