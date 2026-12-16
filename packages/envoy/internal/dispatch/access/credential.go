@@ -18,8 +18,7 @@ type Credential struct {
 
 // CredentialCovers is the one statement of what a credential's list decides (R3): whether cred's
 // list lets it reach project, which is private or not, before its person's own limit, which Sees
-// adds. api's withinProjectScope adds that limit by its caller's own projects (Resolve) for a
-// private project the list covers, so a write's project check holds a credential to what it reads.
+// adds.
 //
 // A full member's credential, and a credential that names no person, are covered for every
 // project that is not private, whatever they list, and for a private project only when they list

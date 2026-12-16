@@ -188,11 +188,8 @@ var errViewerCallerMismatch = errors.New("api: the caller's projects were read o
 
 // withRequestViewer is ctx carrying the projects caller reads now (viewerOf), read the first time
 // a read on ctx, or on a context made from it, asks for them (requestViewer) and kept for every
-// later read: so a request that needs them in more than one place - the short id the prefix layer
-// resolves (refs.Viewer.Projects), the project check of a write to a private project
-// (withinProjectScope), the document check (readsDocumentProjectOf), and the documents and the
-// short ids a handler's query names (hiddenDocumentRefs, wholeReferences) - reads them once, and
-// never where nothing asks. caller is the request's own credential as optionalActor resolves it; a
+// later read: so a request that needs them in more than one place reads them once, and never where
+// nothing asks. caller is the request's own credential as optionalActor resolves it; a
 // request has one caller (resolvedCallerKey), so a ctx that already carries the projects of a
 // caller access.Resolve reads alike (resolvesAlike) is answered as it stands, and one that carries
 // another caller's is answered a context whose every read of the caller's projects fails

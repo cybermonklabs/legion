@@ -52,8 +52,8 @@ func holdsSegments(pattern, part string) bool {
 // of a private project's issue by its key; and a test hook's live room, which its handler reads in
 // this process's memory and not as a stored document. The layers outside keep to the rule too: a
 // short id names no item of a project the caller does not read (resolveIDPrefixes), and a
-// project-scoped write of a hidden document is refused as one that resolves to nothing
-// (projectScopeCovers).
+// project-scoped write that names a hidden document by its id is refused as one that resolves to
+// nothing (projectScopeCovers).
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentPathOf(route)
 	resolve, named := s.resolverOf(of)

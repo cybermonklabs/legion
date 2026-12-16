@@ -340,6 +340,14 @@ type documentCaller struct {
 	// refuses is the refusal each route it names ("<method> <pattern>") answers this credential
 	// before the route reads any document, whatever document its path names.
 	refuses map[string]apicode.Code
+	// writesByIDAlone is whether a write of this credential answers a document hidden from it as a
+	// missing one only where the write's path names the document by its id (readsDocumentByID):
+	// the token whose list names the private project, which the project check holds to its
+	// person on such a write alone (projectScopeCovers). On a write that names the document by
+	// its issue's or its project's key its list alone decides, so a missing key is refused by
+	// the project check where the hidden one reaches the document check, R-33's gap left to row
+	// security.
+	writesByIDAlone bool
 }
 
 // deniedCallers are the credentials of the person the private project's access list does not name
@@ -361,14 +369,17 @@ func (rig *privateDocumentRig) deniedCallers(t *testing.T) []documentCaller {
 // the deployment's shared session token, its body naming a session as the writer and naming no
 // writer at all; and the unlisted person's person-scoped broker token, its session parameter naming
 // a session other than the one it proved, and its body's actor naming one. The project check
-// refuses both named tokens a project's write of the private project's document as a target that
-// resolves to nothing, 403 PROJECT_SCOPE (withinProjectScope), and the removal's scope gate
-// refuses them the removal before it (refuses). The others reach the removal's or the restore's
-// handler and are refused there before the handler reads a document (refuses): a credential
-// without the person scope by the removal's scope gate, 403 OAUTH_SCOPE_REQUIRED; the shared token
-// naming no writer by the restore's read of its writer (correctionActor), 400 ACTOR_KIND; and the
-// person-scoped token by the removal's read of its person (actingPerson) and the restore's read of
-// its writer, 403 ACTOR_SESSION_MISMATCH.
+// refuses the token that names another project each project-scoped write of the private project's
+// document, and the token that names the private project each write naming that document by its
+// id, as a target that resolves to nothing, 403 PROJECT_SCOPE (withinProjectScope); the document
+// check answers that token's write naming the document by its issue's or its project's key as a
+// write to a missing document. The removal's scope gate refuses both named tokens the removal
+// before either check (refuses). The others reach the removal's or the restore's handler and are
+// refused there before the handler reads a document (refuses): a credential without the person
+// scope by the removal's scope gate, 403 OAUTH_SCOPE_REQUIRED; the shared token naming no writer by
+// the restore's read of its writer (correctionActor), 400 ACTOR_KIND; and the person-scoped token
+// by the removal's read of its person (actingPerson) and the restore's read of its writer, 403
+// ACTOR_SESSION_MISMATCH.
 func (rig *privateDocumentRig) credentialCallers(t *testing.T) []documentCaller {
 	t.Helper()
 	const personScoped = "the unlisted person's person-scoped token"
@@ -392,7 +403,7 @@ func (rig *privateDocumentRig) credentialCallers(t *testing.T) []documentCaller 
 	return []documentCaller{
 		{name: "by an agent's broker token that names another project", present: broker(scopedToken), refuses: refusing(apicode.OAuthScopeRequired, removals...)},
 		{name: "by the unlisted person's broker token that names the private project", present: broker(rig.namingTokenOf(unlistedPerson)),
-			refuses: refusing(apicode.OAuthScopeRequired, removals...)},
+			refuses: refusing(apicode.OAuthScopeRequired, removals...), writesByIDAlone: true},
 		{name: "by the deployment's shared session token naming its session", present: shared,
 			body: `{"actor":{"kind":"session","id":"abcdef0123456789"}}`, refuses: refusing(apicode.OAuthScopeRequired, removals...)},
 		{name: "by the deployment's shared session token naming no writer", present: shared, refuses: namingNoWriter},
@@ -584,7 +595,9 @@ var documentIDSpellings = []struct {
 // Every other write is sent with an
 // Idempotency-Key, and the hidden write is sent again under its key: the keyed layer stores the
 // refusal, so the replay is the same answer. A route whose path names the document by its id is
-// written with the id in each of documentIDSpellings.
+// written with the id in each of documentIDSpellings. A caller whose writes answer a hidden
+// document as a missing one by its id alone (documentCaller.writesByIDAlone) is sent those routes
+// alone.
 func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -592,7 +605,7 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	compared, residuals := 0, 0
 	for sent, caller := range callers {
 		for index, route := range (&server{}).routes() {
-			if route.Method == http.MethodGet || !namesADocument(route) {
+			if route.Method == http.MethodGet || !namesADocument(route) || caller.writesByIDAlone && !readsDocumentByID(route, documentPathOf(route)) {
 				continue
 			}
 			name := route.Method + " " + route.Pattern
