@@ -297,6 +297,57 @@ func TestRestoreSavedLeavesACopyWithNoSavedRef(t *testing.T) {
 	}
 }
 
+// A save the release before made named the shared copies of the issue's own branch, <key>, and of a
+// task's, <key>.<part>, which no session's copy is named now. Each is restored into the first
+// session copy of its branch that is restored, and its branch is deleted, so a later session's copy
+// of the same branch takes nothing.
+func TestRestoreSavedPutsASaveOfTheReleaseBeforeIntoTheFirstSessionCopyOfItsBranch(t *testing.T) {
+	t.Parallel()
+	f := newSavedFixture(t)
+	a := f.pod("pod-a")
+	shared := filepath.Join(filepath.Dir(a.ws), "widgets-42.b")
+	f.run.Run(a.clone, f.jj, "workspace", "add", "-R", a.clone, "--name", filepath.Base(shared), "-r", savedTask, shared)
+	writeFileIn(t, a.ws, "issue.txt")
+	writeFileIn(t, shared, "task.txt")
+	saved, err := a.save()
+	if err != nil {
+		t.Fatalf("SaveWork: %v", err)
+	}
+	commits := map[string]string{}
+	for _, copy := range saved {
+		commits[strings.TrimPrefix(copy.Ref, SavedRef(savedIssue, ""))] = copy.Commit
+	}
+	if commits["widgets-42"] == "" || commits["widgets-42.b"] == "" {
+		t.Fatalf("the release-before save pushed %+v, want the shared copies widgets-42 and widgets-42.b: the fixture's premise", saved)
+	}
+
+	b := f.pod("pod-b")
+	own, err := CopyDir(b.ws, "", "implementer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.run.Run(b.clone, f.jj, "workspace", "add", "-R", b.clone, "--name", filepath.Base(own), "-r", "legion/"+savedIssue, own)
+	for _, c := range []struct{ dir, legacy string }{{own, "widgets-42"}, {b.task, "widgets-42.b"}} {
+		if restored, err := b.restore(c.dir); err != nil || !restored {
+			t.Fatalf("RestoreSaved of the session copy %s = %v, %v; want the save of %s put back", c.dir, restored, err, c.legacy)
+		}
+		if got := strings.TrimSpace(b.read(c.dir, "@")); got != commits[c.legacy] {
+			t.Fatalf("the session copy %s stands on %s, want the saved commit %s of %s", c.dir, got, commits[c.legacy], c.legacy)
+		}
+	}
+	if got := f.remoteRefs(); got != "" {
+		t.Fatalf("the remote still holds saved refs %q after the restore", got)
+	}
+	later, err := CopyDir(b.ws, "", "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.run.Run(b.clone, f.jj, "workspace", "add", "-R", b.clone, "--name", filepath.Base(later), "-r", "legion/"+savedIssue, later)
+	if restored, err := b.restore(later); err != nil || restored {
+		t.Fatalf("RestoreSaved of a later session's copy %s = %v, %v; want nothing left to restore", later, restored, err)
+	}
+}
+
 // A copy that already holds work of its own is not moved onto the saved work: the restore refuses,
 // naming the ref, and the ref stays on origin for a person to take.
 func TestRestoreSavedRefusesACopyThatHoldsWorkOfItsOwn(t *testing.T) {

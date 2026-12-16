@@ -35,6 +35,17 @@ func SavedRef(issue, copy string) string {
 	return SavedRefPrefix + issue + "/" + copy
 }
 
+// preSessionCopyName is the name the release before gave the shared copy of the branch a session's
+// copy named name works, <key> or <key>.<part>, and whether name is a session's copy: the name less
+// its last agentCopyMarker and agent (copyLocation).
+func preSessionCopyName(name string) (string, bool) {
+	cut := strings.LastIndex(name, agentCopyMarker)
+	if cut <= 0 || cut+len(agentCopyMarker) == len(name) {
+		return "", false
+	}
+	return name[:cut], true
+}
+
 // SaveWork pushes, for each working copy of issue in the clone of dir (the issue's own working
 // copy) that holds work origin does not hold, its working-copy commit to SavedRef on origin, with
 // the git credential of the environment run runs in. A copy that holds nothing saves nothing. It
@@ -169,6 +180,9 @@ func savedRefs(run func(dir string, args ...string) (string, error), git, dir, g
 // RestoreSaved puts the working copy dir of issue back on the work a save pushed for it
 // (SavedRef), fetched from origin with the git credential of the environment run runs in, and
 // deletes that branch once the copy stands on it. It answers whether the copy had saved work. A
+// session's copy with no save of its own name takes the save the release before made of its
+// branch's shared copy, <key> or <key>.<part> (preSessionCopyName), so such a save goes into the
+// first session copy of its branch to be restored, and, its branch deleted, into no later one. A
 // copy that already stands on its saved work, edited since or not (savedWorkBack), only has the
 // branch deleted. A copy that holds other work of its own is refused naming the branch, which
 // stays on origin. The branch is fetched, tracked
@@ -180,21 +194,33 @@ func RestoreSaved(run func(dir string, args ...string) (string, error), jj, git,
 	if name != key && !strings.HasPrefix(name, key+".") {
 		return false, fmt.Errorf("the working copy %s is not one of the issue %s's", dir, issue)
 	}
-	ref := SavedRef(issue, name)
 	gitDir, err := run(dir, jj, "git", "root", "-R", dir)
 	if err != nil {
 		return false, err
 	}
-	listed, err := run(dir, git, "--git-dir="+gitDir, "ls-remote", "origin", ref)
+	saved := func(name string) (string, string, error) {
+		ref := SavedRef(issue, name)
+		listed, err := run(dir, git, "--git-dir="+gitDir, "ls-remote", "origin", ref)
+		if err != nil {
+			return "", "", err
+		}
+		commit, _, _ := strings.Cut(listed, "\t")
+		if commit != "" && !commitID.MatchString(commit) {
+			return "", "", fmt.Errorf("origin answered %q for %s, not a commit id", listed, ref)
+		}
+		return ref, commit, nil
+	}
+	ref, commit, err := saved(name)
 	if err != nil {
 		return false, err
 	}
-	commit, _, _ := strings.Cut(listed, "\t")
+	if shared, ok := preSessionCopyName(name); commit == "" && ok {
+		if ref, commit, err = saved(shared); err != nil {
+			return false, err
+		}
+	}
 	if commit == "" {
 		return false, nil
-	}
-	if !commitID.MatchString(commit) {
-		return false, fmt.Errorf("origin answered %q for %s, not a commit id", listed, ref)
 	}
 	if _, err := run(dir, jj, "log", "-R", dir, "-r", "@", "--no-graph", "-T", "commit_id"); err != nil {
 		return false, err

@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -54,24 +54,28 @@ func (pod *taskPod) savedAndLost(t *testing.T) (task string, saved shimwire.Work
 	return task, saved
 }
 
-// A launch that cannot put the issue's own working copy back on its saved work ends before its
-// agent starts, so the daemon reads a failed launch and the role never works on a copy without its
-// work. The saved branch stays on origin.
-func TestARestoringLaunchThatCannotPutTheIssuesCopyBackFails(t *testing.T) {
+// A launch restores no save into the issue's own workspace, which holds no file and in which no
+// session works: the save of the issue's shared copy, as the release before made it, goes into the
+// launching session's own copy of the issue's branch, and its branch is deleted.
+func TestARestoringLaunchPutsTheIssuesSharedSaveIntoTheSessionsOwnCopy(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	pod.savedAndLost(t)
-	if err := os.WriteFile(filepath.Join(pod.issue, "other.txt"), []byte("other\n"), 0o644); err != nil {
+	own, err := workspace.CopyDir(pod.issue, "legion/INFRA-1", claim.Agent(pod.user))
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	sh, _ := pod.launch(t, nil, shimwire.RestoreSavedWorkEnv+"=1")
-	testwait.Until(t, "the shim to end", func() (string, bool) { return "log: " + sh.log.String(), sh.exited() })
-	if sh.code != 1 || sh.failure == nil || !strings.Contains(sh.failure.Error(), "legion-saved/INFRA-1/infra-1") {
-		t.Fatalf("the launch ended %d, %v; want 1 with the restore's failure naming the saved branch", sh.code, sh.failure)
+	_, daemon := pod.launch(t, nil, shimwire.RestoreSavedWorkEnv+"=1")
+	daemon.accept(t).open(t)
+	if _, err := os.Stat(filepath.Join(own, "committed.txt")); err != nil {
+		t.Fatalf("the session's own copy %s of the issue's branch lacks the shared copy's saved commit: %v", own, err)
 	}
-	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1 ") {
-		t.Fatalf("the remote's saved refs after the failed launch are %q, want the issue's copy's kept", refs)
+	if _, err := os.Stat(filepath.Join(pod.issue, "committed.txt")); err == nil {
+		t.Fatalf("the launch restored the shared copy's save into the issue's own workspace %s", pod.issue)
+	}
+	if refs := pod.savedRefs(t); strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1 ") {
+		t.Fatalf("the remote's saved refs after the launch are %q, want the shared copy's deleted", refs)
 	}
 }
 
@@ -110,25 +114,28 @@ func TestARestoringLaunchRestoresOnceWhateverItsReconnects(t *testing.T) {
 	}
 }
 
-// The task copies a launch makes again share the launch's restore budget, so a large repository
-// cannot hold the agent past its registration deadline: a copy the budget does not reach is made
-// and put back by its task's `legion working-copy`, and its saved branch waits on origin for it.
-// The issue's own copy is put back all the same.
-func TestARestoringLaunchLeavesATaskCopyPastItsBudgetToItsWorkingCopyCommand(t *testing.T) {
+// The copies a launch makes again share the launch's restore budget, so a large repository cannot
+// hold the agent past its registration deadline: a copy the budget does not reach is made and put
+// back by its task's `legion working-copy`, and its saved branch waits on origin for it. The
+// issue's own workspace is restored into by nothing.
+func TestARestoringLaunchLeavesACopyPastItsBudgetToItsWorkingCopyCommand(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	task, _ := pod.savedAndLost(t)
 	_, daemon := pod.launch(t, func(cfg *shim.Config) { cfg.RestoreBudget = time.Nanosecond }, shimwire.RestoreSavedWorkEnv+"=1")
 	daemon.accept(t).open(t)
 
-	if _, err := os.Stat(filepath.Join(pod.issue, "committed.txt")); err != nil {
-		t.Fatalf("the issue's copy at launch lacks its saved commit: %v", err)
+	if _, err := os.Stat(filepath.Join(pod.issue, "committed.txt")); err == nil {
+		t.Fatal("the launch restored a save into the issue's own workspace")
 	}
 	if _, err := os.Stat(filepath.Join(task, "task.txt")); err == nil {
 		t.Fatal("the task's copy was made again past the launch's restore budget")
 	}
-	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1.d.agent.tester ") {
-		t.Fatalf("the remote's saved refs are %q, want the task copy's kept for its `legion working-copy`", refs)
+	refs := pod.savedRefs(t)
+	for _, ref := range []string{"refs/heads/legion-saved/INFRA-1/infra-1 ", "refs/heads/legion-saved/INFRA-1/infra-1.d.agent.tester "} {
+		if !strings.Contains(refs, ref) {
+			t.Fatalf("the remote's saved refs are %q, want %s kept for its `legion working-copy`", refs, strings.TrimSpace(ref))
+		}
 	}
 }
 
@@ -202,9 +209,10 @@ func TestAWorkspaceSaveFramePushesEachWorkingCopysUnsavedWork(t *testing.T) {
 	}
 }
 
-// A launch that asks for the restore puts each working copy back on its saved work before its
-// agent starts: a role that resumes mid-task must not work on a copy without its work. A task's
-// copy is made again on its task's branch, then put back.
+// A launch that asks for the restore puts each working copy of its session back on its saved work
+// before its agent starts: a role that resumes mid-task must not work on a copy without its work.
+// The session's copy of a task's branch is made again on that branch, then put back, and the save
+// of the issue's shared copy goes into the session's own copy of the issue's branch.
 func TestARestoringLaunchPutsEachCopyBackBeforeItsAgentStarts(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
@@ -214,9 +222,13 @@ func TestARestoringLaunchPutsEachCopyBackBeforeItsAgentStarts(t *testing.T) {
 		t.Fatalf("the save answered %#v", got)
 	}
 	pod.freshCopies(t, task)
+	own, err := workspace.CopyDir(pod.issue, "legion/INFRA-1", claim.Agent(pod.user))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	pod.shimWith(t, shimwire.RestoreSavedWorkEnv+"=1")
-	for _, file := range []string{filepath.Join(pod.issue, "committed.txt"), filepath.Join(pod.issue, "edit.txt"), filepath.Join(task, "task.txt")} {
+	for _, file := range []string{filepath.Join(own, "committed.txt"), filepath.Join(own, "edit.txt"), filepath.Join(task, "task.txt")} {
 		if _, err := os.Stat(file); err != nil {
 			t.Fatalf("the working copies at launch lack %s: %v", file, err)
 		}

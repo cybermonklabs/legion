@@ -81,15 +81,16 @@ const DefaultRestoreBudget = 3 * time.Minute
 // restoreAtLaunch puts the working copies of this launch's agent session back on their saved work
 // before the shim says hello and starts the agent: a role that resumes mid-task must not work on a
 // copy without its work. It runs once for the launch, whatever the stream's reconnects, and while
-// the daemon still counts the launch as provisioning. The issue's own workspace comes back within
-// the launch's restore bounds, or the launch ends with the restore's failure, which the daemon
-// reads as a failed launch; its saved branch stays on origin, and no save pushes over it
-// (workspace.SaveWork). Each copy of the session's own (workspace.AgentEnv) that a save names is
-// then made again on its branch (workspace.ProvisionTask, as `legion working-copy` makes it) and
-// put back, within Config.RestoreBudget, since a checkout's time follows the repository's size. A
-// copy the budget does not reach, or whose restore fails, is put back by the role's own `legion
-// working-copy` of that branch, which a role runs before it changes a file there. Another
-// session's copies wait for that session's launch.
+// the daemon still counts the launch as provisioning. The issue's own workspace, which holds no
+// file and in which no session works, is restored into by nothing. Each saved copy of the session's
+// own (workspace.AgentEnv), and each save the release before made of a branch's shared copy,
+// <key> or <key>.<part>, is restored into the session's own copy of its branch, made again on that
+// branch (workspace.ProvisionTask, as `legion working-copy` makes it), within
+// Config.RestoreBudget, since a checkout's time follows the repository's size: a shared copy's
+// save goes into the first session copy of its branch to be restored, and its branch is then
+// deleted (workspace.RestoreSaved). A copy the budget does not reach, or whose restore fails, is
+// put back by the role's own `legion working-copy` of that branch, which a role runs before it
+// changes a file there. Another session's copies wait for that session's launch.
 func (s *shim) restoreAtLaunch() error {
 	if shimwire.EnvValue(s.cfg.Env, shimwire.RestoreSavedWorkEnv) != "1" || shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE") == "" {
 		return nil
@@ -97,6 +98,10 @@ func (s *shim) restoreAtLaunch() error {
 	issue := shimwire.EnvValue(s.cfg.Env, "LEGION_ISSUE")
 	if issue == "" {
 		return errors.New("worker-shim: LEGION_ISSUE is not set, so the saved work of this launch cannot be named")
+	}
+	agent := shimwire.EnvValue(s.cfg.Env, workspace.AgentEnv)
+	if agent == "" {
+		return nil
 	}
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -108,21 +113,17 @@ func (s *shim) restoreAtLaunch() error {
 		return err
 	}
 	defer done()
-	if err := s.restoreCopy(opened, git, issue, opened.dir); err != nil {
-		return err
-	}
 	runIn := func(at string, args ...string) (string, error) { return opened.runIn(at, nil, args...) }
 	copies, err := workspace.SavedCopies(runIn, opened.jj, git, opened.dir, issue)
 	if err != nil {
 		s.log.Printf("[worker-shim] list the saved working copies of %s: %v; each task's `legion working-copy` restores its own", issue, err)
 		return nil
 	}
-	agent := shimwire.EnvValue(s.cfg.Env, workspace.AgentEnv)
 	tasks, cancel := context.WithTimeout(opened.ctx, budget)
 	defer cancel()
 	for _, copy := range copies {
 		name, own := strings.CutSuffix(copy, ".agent."+agent)
-		if agent == "" || !own {
+		if !own && strings.Contains(copy, ".agent.") {
 			continue
 		}
 		branch := claim.IssueBranch(issue)
