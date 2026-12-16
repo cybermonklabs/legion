@@ -55,6 +55,10 @@ description: >-
   credentials to the job's environment; R2 takes its key from the inputs. It then starts
   bazel-remote, which Bazel reads and writes on 127.0.0.1:9092 and which reads and writes the
   bucket straight over HTTPS, keeping CAS blobs zstd-compressed in R2 and uncompressed in S3.
+  bazel-remote also serves the Remote Asset API, which only the image leg's remote downloader
+  calls (.github/scripts/ci-leg.sh prepare writes it into that leg's runtime.bazelrc; this action
+  writes no downloader into ~/.bazelrc), to fetch the worker image's context blobs by sha256
+  (.github/ci-notes/ci-caches.md#the-remote-downloader).
   Bazel uploads what each action it runs makes; bazel-remote queues it and sends it to the bucket
   in the background. Bazel keeps up to 64 actions in flight, so it can look up many cached results
   and prefetch inputs for waiting actions at once, outside the local CPU budget. Each blob read

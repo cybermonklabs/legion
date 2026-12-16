@@ -252,6 +252,11 @@ jobs:
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
+      # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
+      - name: Check that this job fetched no image context repository
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: bazel/image-contexts-unfetched.sh
 
   # The pull request's text, then its quality report. The text check keeps its own admission: no
   # draft or schedule. The report runs on every pull request, a draft too, after the text check

@@ -42,12 +42,28 @@ harness_test(
 
 # Job test-arm64: bazel/cache-fill.sh's platforms and repository verbs over a fixture ci.yaml and a
 # stand-in Bazel that answers the class query, holding one shared repository cache per OS and
-# architecture, each filled over its own class population.
+# architecture, each filled over its own class population with the image-inputs targets left out,
+# and the fill failed, keeping nothing, where the output base holds a context repository (the real
+# image-contexts-unfetched.sh).
 harness_test(
     name = "cache_fill_test",
     src = "cache-fill.test.sh",
     data = [
         "cache-fill.sh",
+        "image-contexts-unfetched.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# Job test-arm64: image-contexts-unfetched.sh over a scratch output base and a stand-in Bazel: an
+# output base that holds a context repository of the worker image, as a directory or a symbolic
+# link, fails naming it; one with no repository, or none at all, is UNKNOWN and fails; a failing
+# bazel info fails by name; ordinary repositories, worker_pool among them, pass.
+harness_test(
+    name = "image_contexts_unfetched_test",
+    src = "image-contexts-unfetched.test.sh",
+    data = [
+        "image-contexts-unfetched.sh",
         "//.github/scripts:test-lib.sh",
     ],
 )

@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Harness for .github/scripts/graph-checks.sh over a scratch checkout whose four checked programs
+# Harness for .github/scripts/graph-checks.sh over a scratch checkout whose five checked programs
 # are stand-ins: each records that it ran and its arguments, and exits with the status its case
 # gives it (a file named for it in the case's directory). A stand-in that exits 124 stands for a
 # check that `timeout` stopped at its ceiling, since that is the status timeout gives. A stand-in
 # Bazel answers `bazel run //tools/bazelci/cmd/ci-executed` with an ExecutedByCI JSON. Cases:
-#   all pass          exits 0, runs the three checks in order with their ceilings, and hands the
+#   all pass          exits 0, runs the four checks in order with their ceilings, and hands the
 #                     graph-input checker the --execution file;
 #   one fails         a failed inventory fails the command, naming it, and the other checks run;
 #   past a ceiling    an image check stopped at its ceiling fails as incomplete, naming the bound;
 #   audit fails       a failed graph-input checker fails the audit, and the Go name lists do not run
 #                     after it in the same ceiling;
+#   the reading fails a failed context-repository reading fails the command, naming it, after the
+#                     other three checks ran;
 #   no execution      with no --execution, the command asks Bazel for ExecutedByCI over the checkout
 #                     and hands the checker what it printed;
 #   usage             an unknown argument exits 2 and runs no check.
@@ -41,6 +43,7 @@ SH
 }
 stand_in .github/scripts/check-image-trigger-paths.sh
 stand_in bazel/test-inventory.sh
+stand_in bazel/image-contexts-unfetched.sh
 # The two Python programs run as `python3 <path>`, so the stand-ins are Python that exec a stand-in shell.
 for program in graph_inputs.py go_name_lists.py; do
   stand_in ".github/scripts/$program.sh"
@@ -70,18 +73,18 @@ echo '{}' > "$work/execution.json"
 echo "all pass"
 run pass --execution "$work/execution.json"
 check "it exits 0" "$(is "$(cat "$work/pass.status")" 0)"
-check "it runs the image check, the inventory, then the audit's two programs" \
-  "$(is "$(cut -d' ' -f1 "$work/pass/ran" | paste -sd ' ' -)" "check-image-trigger-paths.sh test-inventory.sh graph_inputs.py.sh go_name_lists.py.sh")"
+check "it runs the image check, the inventory, the audit's two programs, then the reading" \
+  "$(is "$(cut -d' ' -f1 "$work/pass/ran" | paste -sd ' ' -)" "check-image-trigger-paths.sh test-inventory.sh graph_inputs.py.sh go_name_lists.py.sh image-contexts-unfetched.sh")"
 check "it hands the checker the --execution file" "$(is "$(grep '^graph_inputs.py.sh' "$work/pass/ran")" "graph_inputs.py.sh --execution $work/execution.json")"
 check "it prints each check's ceiling" \
-  "$(is "$(grep -o 'ceiling [0-9]* s' "$work/pass.out" | paste -sd ' ' -)" "ceiling 600 s ceiling 360 s ceiling 600 s")"
+  "$(is "$(grep -o 'ceiling [0-9]* s' "$work/pass.out" | paste -sd ' ' -)" "ceiling 600 s ceiling 360 s ceiling 600 s ceiling 60 s")"
 
 echo "one fails"
 echo 1 > "$(case_dir inventory)/test-inventory.sh"
 run inventory --execution "$work/execution.json"
 check "it exits 1" "$(is "$(cat "$work/inventory.status")" 1)"
 check "it names the failed check" "$(contains "$(cat "$work/inventory.out")" '^::error::the test inventory failed (exit 1)')"
-check "the other checks still run" "$(is "$(wc -l < "$work/inventory/ran")" 4)"
+check "the other checks still run" "$(is "$(wc -l < "$work/inventory/ran")" 5)"
 
 echo "past a ceiling"
 echo 124 > "$(case_dir ceiling)/check-image-trigger-paths.sh"
@@ -97,6 +100,14 @@ check "it exits 1" "$(is "$(cat "$work/audit.status")" 1)"
 check "it names the audit" "$(contains "$(cat "$work/audit.out")" '^::error::the graph-input audit failed')"
 check "the Go name lists do not run after it" "$(is "$(grep -c '^go_name_lists' "$work/audit/ran" || true)" 0)"
 
+echo "the reading fails"
+echo 1 > "$(case_dir reading)/image-contexts-unfetched.sh"
+run reading --execution "$work/execution.json"
+check "it exits 1" "$(is "$(cat "$work/reading.status")" 1)"
+check "it names the reading" "$(contains "$(cat "$work/reading.out")" '^::error::the context-repository reading failed (exit 1)')"
+check "the other three checks ran before it" \
+  "$(is "$(cut -d' ' -f1 "$work/reading/ran" | paste -sd ' ' -)" "check-image-trigger-paths.sh test-inventory.sh graph_inputs.py.sh go_name_lists.py.sh image-contexts-unfetched.sh")"
+
 echo "no execution"
 run noexec
 check "it exits 0" "$(is "$(cat "$work/noexec.status")" 0)"
@@ -110,4 +121,4 @@ run usage --bogus
 check "it exits 2" "$(is "$(cat "$work/usage.status")" 2)"
 check "it runs no check" "$(is "$(wc -l < "$work/usage/ran")" 0)"
 
-summary "graph-checks.sh runs the image check, the inventory and the graph-input audit, each under its ceiling, and fails when any fails or runs past its bound"
+summary "graph-checks.sh runs the image check, the inventory, the graph-input audit and the context-repository reading, each under its ceiling, and fails when any fails or runs past its bound"

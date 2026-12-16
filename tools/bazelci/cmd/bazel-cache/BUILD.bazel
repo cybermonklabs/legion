@@ -12,6 +12,7 @@ go_test(
         "playwright_test.go",
         "ran_diff_test.go",
         "ran_test.go",
+        "spawns_test.go",
         "verdict_test.go",
     ],
     data = [
@@ -41,6 +42,7 @@ go_library(
         "playwright.go",
         "ran.go",
         "ran_diff.go",
+        "spawns.go",
         "verdict.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-cache",

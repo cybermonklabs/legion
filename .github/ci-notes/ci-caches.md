@@ -1076,6 +1076,30 @@ Like the warning, the lines hold counts alone.
 The remote cache is the one store of the builds and test results a job reuses: setup-bazel sets no Bazel disk cache, so no job saves them in the Actions cache.
 A hit the BEP marks `cachedRemotely` came from bazel-remote, which answers from its own directory before the bucket, so it is not by itself evidence that S3 served the action.
 The `test-results.jsonl` execution classes distinguish execution from reuse; they do not measure S3 hits.
+A test result served from the cache does not say whether its leg built the worker image's archive: a leg whose part holds an `oci-archive` test writes the ordinary run's compact execution log, and the evidence step keeps `bazel-cache spawns --mnemonic OciArchive`'s reading of it, served, ran or failed for each archive spawn, in `leg/ordinary/oci-archives.txt`, with the runner's disk after the run in `leg/ordinary/disk.txt`.
+
+### The remote downloader
+
+The worker image's build reads 48 context repositories (`packages/daemon/docker/contexts.bzl`): its five base images by digest and every download its Dockerfile used to make, each prepared by a repository rule of `bazel/oci/inputs.bzl` that checks its sha256.
+To make the image's action key on a cache hit, Bazel must hold every input's digest, so the leg fetches every one of them, gigabytes in all.
+The shared repository cache holds none of them: every job restores that entry, and gigabytes there would slow each x86_64 job and press on the Actions limit ([The cache footprint on main and the storage limit](#the-cache-footprint-on-main-and-the-storage-limit)), so `bazel/cache-fill.sh` analyses no target tagged `image-inputs` and fails a fill whose output base holds a context repository.
+
+So the context bytes reach the one leg that reads them through the remote cache:
+
+- `remote-cache.sh start` runs bazel-remote with `--experimental_remote_asset_api` in every job.
+  That only adds a service, the Remote Asset API; `~/.bazelrc` names no downloader, so no other job's fetches change.
+- `.github/scripts/ci-leg.sh prepare`, in a leg whose part holds an `image-inputs` test, writes `runtime.bazelrc.d/remote-downloader.bazelrc`, which the service step adds to the frozen `runtime.bazelrc`: `test:ci --experimental_remote_downloader=<the last common --remote_cache= of ~/.bazelrc>` and `test:ci --experimental_remote_downloader_propagate_credentials=true`.
+- bazel-remote serves a blob it holds by its sha256, from its directory or the bucket; a blob it lacks it fetches from the rule's URLs itself, and Bazel checks the bytes against the sha256 as it writes them.
+  It looks a blob up only by a `sha256-` integrity, so every download of a context's bytes passes `sha256`; the one download with no checksum is `oci_layout_pull`'s anonymous token request, which bazel-remote fetches from ghcr.io each time and only when a base blob is in no cache.
+- The credentials line is there because `oci_layout_pull` sends ghcr.io's bearer token as a Bazel credential, which Bazel 8.9.0 forwards to the downloader only under that option; bazel-remote sets it on that one URL.
+- There is no `--experimental_remote_downloader_local_fallback`: a blob the cache cannot serve fails the leg, naming it, with no second path.
+
+The downloader serves a blob by its sha256 alone, so it cannot see a lock row whose URL moved while its sha256 stayed.
+So, before it writes the downloader file, `prepare` builds `//packages/daemon:worker_image_contexts_json`, reads each context repository's `lock` attribute with one `bazel mod show_repo` (which fetches nothing), and runs `git diff --quiet "$LEGION_BASE_SHA" HEAD -- <lock>` for each.
+For each lock that differs (exit 1) it runs `bazel fetch --force --repository_cache=<an empty directory> --repo=@<repo>`, with no downloader, so each row is fetched from its own URLs and held to its sha256 there; an exit other than 0 or 1 fails the leg by name.
+It fetches every context and base repository that way with the no-base fact, which has no base to compare with, and when the change edits a `.bzl` file under `bazel/oci/`, where the rules' URL logic lives: such a change can move every URL while every lock stays the same.
+That reads the network only when a lock or a rule changes: a genuine lock change, with a new sha256, already sends bazel-remote to the upstream URLs.
+On the full route (the daily run and a dispatch of main) the leg writes no downloader file and fetches every context and base repository from upstream into an empty repository cache before any test, so a URL that stopped serving its bytes fails within a day, naming the repository and the URL.
 
 ### How many actions Bazel runs at once
 

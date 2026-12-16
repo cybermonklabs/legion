@@ -8,10 +8,13 @@
 //   - verdict reads one native BEP file and an explicit requested-label file, retaining confirmed
 //     check failures even when later evidence is incomplete (verdict.go);
 //   - daily compares two distinct invocations' JSON-lines BEP files against an explicit target
-//     list, rejects reuse in the second invocation, and keeps each target's evidence pair (daily.go).
+//     list, rejects reuse in the second invocation, and keeps each target's evidence pair (daily.go);
+//   - spawns reads one invocation's compact execution log and prints, for each spawn of one
+//     mnemonic, whether it was served, ran or failed, with its runner (spawns.go).
 //
 // Exit codes: 0 done, 1 a failure (for ran --compare or ran --diff, a difference; for daily, a
-// difference, replayed invocation, reused fresh result or incomplete evidence), 2 a usage error. verdict reports
+// difference, replayed invocation, reused fresh result or incomplete evidence; for spawns, no spawn
+// of the mnemonic), 2 a usage error. verdict reports
 // PASS, FAIL and INCOMPLETE in JSON and exits 0 for each. Only verdict --follow exits 3 for a
 // confirmed native failure whose marker write failed; other CLI errors are never check verdicts.
 package main
@@ -88,6 +91,6 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newRan(stdout), newVerdict(stdout), newDaily(stdout))
+	root.AddCommand(newRan(stdout), newVerdict(stdout), newDaily(stdout), newSpawns(stdout))
 	return root
 }

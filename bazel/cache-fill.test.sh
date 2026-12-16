@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Harness for bazel/cache-fill.sh: the platforms and repository verbs over a fixture ci.yaml (with
-# a called workflow) and a stand-in Bazel, which logs each call and answers the class query from
-# the classes its expression names. Verifies that the fill emits one shared repository cache per
-# OS and architecture, read from the jobs that restore it through setup-bazel, and that each
-# platform's fill analyses //... and then its own class population, one case per class.
+# a called workflow) and a stand-in Bazel, which logs each call, answers the class query from
+# the classes its expression names, and answers `info output_base` with a scratch output base (its
+# external/ holding one ordinary repository, or the case's). Verifies that the fill emits one shared
+# repository cache per OS and architecture, read from the jobs that restore it through setup-bazel,
+# that each platform's fill analyses //... and then its own class population, one case per class,
+# each analysis leaving out the targets tagged image-inputs, and that an output base holding a
+# context repository of the worker image fails the fill (bazel/image-contexts-unfetched.sh, the
+# real script), which then keeps nothing.
 #
 # Run from anywhere: bash bazel/cache-fill.test.sh
 set -euo pipefail
@@ -37,8 +41,9 @@ jobs:
     steps:
       - uses: ./.github/actions/setup-bazel
 YAML
-  cp "$script_dir/cache-fill.sh" "$root/bazel/cache-fill.sh"
-  chmod +x "$root/bazel/cache-fill.sh"
+  cp "$script_dir/cache-fill.sh" "$script_dir/image-contexts-unfetched.sh" "$root/bazel/"
+  chmod +x "$root/bazel/cache-fill.sh" "$root/bazel/image-contexts-unfetched.sh"
+  mkdir -p "$root/output-base/external/rules_go+"
   cat > "$root/stub-bazel" <<SH
 #!/usr/bin/env bash
 set -euo pipefail
@@ -57,6 +62,10 @@ set -euo pipefail
 } >> "\$STUB_LOG"
 if [ "\$1" = mod ]; then
   [ "\${STUB_MOD_FAIL:-0}" = 1 ] && exit 37
+  exit 0
+fi
+if [ "\$1" = info ]; then
+  printf '%s\n' "\${STUB_OUTPUT_BASE:-$root/output-base}"
   exit 0
 fi
 if [ "\$1" = query ]; then
@@ -142,7 +151,7 @@ repository_case() {
 
 echo "case: repository on ARM64 analyses //... and the arm64 class population"
 repository_case arm Linux ARM64
-check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild //\.\.\.$')"
+check "analyses //... with --nobuild, leaving out the image-inputs targets" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild --build_tag_filters=-image-inputs //\.\.\.$')"
 check "fetches the module graph bazel-diff reads, since targets runs here" "$(contains "$calls" '^ARGS: mod graph --output=json$')"
 check "queries tests(//...) less the ci-inner tests" \
   "$(contains "$calls" 'let t = tests(//\.\.\.) except attr(tags, "\\bci-inner\\b", //\.\.\.) in ')"
@@ -150,13 +159,18 @@ check "queries the arm64 class" "$(is "$(grep -cF "$ARM64_PART" <<<"$calls")" 1)
 check "queries no x86_64 class" "$(is "$(grep -cF "$X86_PART" <<<"$calls" || true)" 0)"
 check "analyses the arm64 population with --nobuild" "$(contains "$calls" '^PATTERNS: //a:arm_test$')"
 check "builds nothing" "$(is "$(grep '^ARGS: build' <<<"$calls" | grep -vc -- '--nobuild' || true)" 0)"
+check "each analysis leaves out the targets tagged image-inputs" \
+  "$(is "$(grep -c '^ARGS: build ' <<<"$calls") $(grep -c '^ARGS: build --config=ci --keep_going --nobuild --build_tag_filters=-image-inputs ' <<<"$calls")" "2 2")"
+check "reads the output base after the analyses, before it prunes" \
+  "$(is "$(grep '^ARGS:' <<<"$calls" | tail -n 1)" "ARGS: info output_base")"
+check "says the output base holds no context repository" "$(contains "$out" '^image contexts unfetched: 1 repositories in ')"
 check "prunes stale repository cache entry" "$(is "$(test -e "$repo_cache/content_addressable/sha256/stale111" && echo yes || echo no)" no)"
 check "keeps repository cache entry touched by the fill" "$(is "$(test -e "$repo_cache/content_addressable/sha256/fresh222/file" && echo yes || echo no)" yes)"
 check "writes step summary" "$(contains "$(cat "$summary_file")" 'cache-fill: repository on Linux/ARM64:')"
 
 echo "case: repository on X64 analyses the x86_64 and the browser class populations"
 repository_case x64 Linux X64
-check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild //\.\.\.$')"
+check "analyses //... with --nobuild, leaving out the image-inputs targets" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild --build_tag_filters=-image-inputs //\.\.\.$')"
 check "fetches no module graph, since targets, which runs bazel-diff, does not run here" \
   "$(is "$(contains "$calls" '^ARGS: mod graph')" false)"
 check "queries the browser class" "$(contains "$calls" " in attr(tags, \"\\\\bbrowser\\\\b\", \$t) + ")"
@@ -164,6 +178,8 @@ check "queries the x86_64 class" "$(is "$(grep -cF "$X86_PART" <<<"$calls")" 1)"
 check "queries no arm64 class" "$(is "$(grep -cF "$ARM64_PART" <<<"$calls" || true)" 0)"
 check "analyses the browser and x86_64 populations with --nobuild" \
   "$(contains "$calls" '^PATTERNS: //b:e2e_test //x:x86_test$')"
+check "each analysis leaves out the targets tagged image-inputs" \
+  "$(is "$(grep -c '^ARGS: build ' <<<"$calls") $(grep -c '^ARGS: build --config=ci --keep_going --nobuild --build_tag_filters=-image-inputs ' <<<"$calls")" "2 2")"
 check "writes step summary" "$(contains "$(cat "$summary_file")" 'cache-fill: repository on Linux/X64:')"
 
 echo "case: repository on a platform whose jobs run no test job fills //... alone"
@@ -172,9 +188,29 @@ root=$(make_fixture targets-only '  targets:
     steps:
       - uses: ./.github/actions/setup-bazel')
 repository_case targets-only Linux ARM64
-check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild //\.\.\.$')"
+check "analyses //... with --nobuild, leaving out the image-inputs targets" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild --build_tag_filters=-image-inputs //\.\.\.$')"
 check "runs no class query" "$(is "$(contains "$calls" '^ARGS: query')" false)"
-check "makes two Bazel calls, the analysis and the module graph" "$(is "$(grep -c '^ARGS:' <<<"$calls")" 2)"
+check "makes three Bazel calls: the analysis, the module graph and the reading's bazel info" "$(is "$(grep -c '^ARGS:' <<<"$calls")" 3)"
+
+echo "case: an output base that holds a context repository fails the fill, which keeps nothing"
+root=$(make_fixture fetched "$FIXTURE_JOBS")
+fetched_base="$work/fetched-output-base"
+mkdir -p "$fetched_base/external/rules_go+" "$fetched_base/external/+_repo_rules+worker_fetch_mise"
+repo_cache="$work/repo-cache-fetched"
+mkdir -p "$repo_cache/content_addressable/sha256/stale111"
+touch -t 202001010000 "$repo_cache/content_addressable/sha256/stale111/file"
+summary_file="$work/repo-summary-fetched.txt"
+: > "$summary_file"
+status=0
+err=$(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$work/fetched.log" STUB_OUTPUT_BASE="$fetched_base" \
+  REPOSITORY_CACHE="$repo_cache" GITHUB_STEP_SUMMARY="$summary_file" \
+  bazel/cache-fill.sh repository Linux X64 2>&1) || status=$?
+check "exits 1" "$(is "$status" 1)"
+check "names the context repository" \
+  "$(contains "$err" "^::error::$fetched_base/external/+_repo_rules+worker_fetch_mise: a context repository was fetched in this output base")"
+check "says the fill saves nothing" "$(contains "$err" 'bazel/image-contexts-unfetched.sh failed (above), so this fill saves nothing')"
+check "prunes nothing" "$(is "$(test -e "$repo_cache/content_addressable/sha256/stale111/file" && echo kept || echo pruned)" kept)"
+check "writes no summary line" "$(is "$(wc -c < "$summary_file" | tr -d ' ')" 0)"
 
 echo "case: repository fails on a platform with no jobs, when Bazel fails, and when the query fails"
 root=$(make_fixture failures "$FIXTURE_JOBS")

@@ -103,15 +103,30 @@
 #             as it exports leg/images, so the ordinary and daily runs pass the directory to the
 #             tests that inherit it and to no other; where a target of the part, or the inner test
 #             of a wrapper it holds, links the daemon API's contract order (x_defs
-#             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), or the part holds
-#             //packages/daemon:worker_image, whose wrapper sets the build's
-#             LEGION_CONTRACT_ORDER, the whole history of HEAD without its files, fetched once and
-#             failing the leg by name when the fetch fails, which scripts/daemon-contract-order.sh
-#             reads (origin/main stays the change base);
-#             and, for the targets that link the order, the stamp daemon-go's merge-order unit gave
+#             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), the whole history of HEAD
+#             without its files, fetched once and failing the leg by name when the fetch fails,
+#             which scripts/daemon-contract-order.sh reads (origin/main stays the change base);
+#             and, for those targets, the stamp daemon-go's merge-order unit gave
 #             its run: runtime.bazelrc.d/stamp.bazelrc, two lines, `test:ci --stamp=true` and
 #             `test:ci --workspace_status_command=bazel/go/contract-order-status.sh`, which the
 #             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp;
+#             leg/image-inputs and leg/oci-archive-tests, the part's tests tagged image-inputs
+#             (they read the worker image's context repositories) and oci-archive (they build an
+#             OCI archive), one label a line, each from a bazel query of the part's tags;
+#             where leg/image-inputs names a test, the context repositories' source
+#             (.github/ci-notes/ci-caches.md#the-remote-downloader): it builds
+#             //packages/daemon:worker_image_contexts_json, the labels of the image's bases and
+#             contexts; on the full route it fetches every one of them from its upstream URLs
+#             (`bazel fetch --force` into an empty repository cache) and writes no downloader; on
+#             every other route it fetches the same way each context repository whose lock file
+#             (its rule's lock attribute, read with `bazel mod show_repo`) differs between
+#             LEGION_BASE_SHA and HEAD, or every context and base repository with the no-base fact
+#             or when the change edits a .bzl file under bazel/oci/, and only then writes
+#             runtime.bazelrc.d/remote-downloader.bazelrc, two lines, `test:ci
+#             --experimental_remote_downloader=<the last common --remote_cache= of ~/.bazelrc>` and
+#             `test:ci --experimental_remote_downloader_propagate_credentials=true`, which the
+#             service step adds to runtime.bazelrc. A failed fetch, a git diff that exits neither 0
+#             nor 1, and a ~/.bazelrc with no remote cache each fail the leg by name;
 #             leg/go-tests, the part's Go tests, one label a line (go_tests: each go_test, and
 #             each wrapper whose data holds a ci-inner go_test), whose executed results the
 #             evidence step converts to test2json events; and, in a test-x86_64 or test-browser
@@ -148,7 +163,9 @@
 #             named-job dispatch). A lost remote-cache input is recovered inside that one command
 #             (.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
 #             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
-#             truncates the BEP file and would erase a test that failed before it. It records
+#             truncates the BEP file and would erase a test that failed before it. Where
+#             leg/oci-archive-tests names a test, it also writes the run's compact execution log,
+#             leg/ordinary/execution-log.binpb.zst, which the evidence step reads. It records
 #             Bazel's exit status in leg/ordinary/status and itself succeeds: the verdict judges
 #             the run. Before Bazel starts, `leg-evidence.sh ledger` writes the run's pre-execution
 #             Go ledger, which .github/scripts/go_cpu_record.py (bazel_cache_evidence) reads, under
@@ -162,8 +179,14 @@
 #             go-targets.txt, the labels of leg/go-tests that the BEP configured, executed or
 #             reused: each go_test, and each wrapper whose data holds a ci-inner go_test, as a Go
 #             service_test does, never a shell service_test. A run that started no bazel test (a
-#             validated empty part) has no ledger, and gets none. It validates no manifest, and
-#             exits with leg-evidence.sh's status.
+#             validated empty part) has no ledger, and gets none. For the ordinary run of a leg
+#             whose leg/oci-archive-tests names a test, it then keeps Bazel's own record of each
+#             image archive: `bazel-cache spawns --mnemonic OciArchive` over leg/ordinary, which
+#             prints whether each OciArchive spawn was served, ran or failed, into
+#             leg/ordinary/oci-archives.txt and the log, and `df -B1 / $RUNNER_TEMP` into
+#             leg/ordinary/disk.txt. A reading that names no OciArchive spawn, or fails, is a
+#             warning that says UNKNOWN, never a failure: the verdict judges the tests. It validates
+#             no manifest, and exits with leg-evidence.sh's status.
 #   daily     The scheduled main run's pair, after the ordinary evidence. It refuses to start when
 #             runtime.bazelrc's SHA-256 is not the one the service step recorded. With an empty daily
 #             set it writes leg/daily/empty, naming the leg and its part, and runs nothing (the
@@ -475,27 +498,188 @@ cmd_prepare() {
   # The targets that read HEAD's whole history through scripts/daemon-contract-order.sh: those
   # that link the daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test
   # of the part or the inner test a wrapper holds in its data, whose stamp's status command runs
-  # it; and the worker image's target, whose wrapper runs it for the build's LEGION_CONTRACT_ORDER
-  # (packages/daemon/worker-image.sh). One fetch serves them all, before any test runs.
-  local stamped readers
+  # it. One fetch serves them all, before any test runs.
+  local stamped
   stamped=$(query_part "the part's targets that link the contract order" \
     "attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps($(part_set), 1))")
-  readers=$stamped
-  if holds //packages/daemon:worker_image; then
-    readers=$(printf '%s\n' "$stamped" //packages/daemon:worker_image | sed '/^$/d')
-  fi
-  if [ -n "$readers" ]; then
-    fetch_history "$readers"
-  fi
   if [ -n "$stamped" ]; then
+    fetch_history "$stamped"
     stamp_leg "$stamped"
   fi
-  # The part's Go tests, whose executed results the evidence step converts to test2json events.
   mkdir -p "$legdir"
+  # The part's tests that read the worker image's context repositories, and those that build an
+  # OCI archive (bazel/oci/defs.bzl tags both): the first decide where the leg's context bytes
+  # come from (image_contexts), and the ordinary run writes its execution log for the second,
+  # which the evidence step reads.
+  query_part "the part's tests tagged image-inputs" "attr(tags, \"\\bimage-inputs\\b\", $(part_set))" > "$legdir/image-inputs"
+  query_part "the part's tests tagged oci-archive" "attr(tags, \"\\boci-archive\\b\", $(part_set))" > "$legdir/oci-archive-tests"
+  if [ -s "$legdir/image-inputs" ]; then
+    image_contexts
+  fi
+  # The part's Go tests, whose executed results the evidence step converts to test2json events.
   go_tests > "$legdir/go-tests"
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$manifest" "$job" "$leg" ;;
   esac
+}
+
+# image_contexts: where the context repositories of the worker image come from in a leg whose
+# part holds an image-inputs test (the header's prepare). On the full route, every one from its
+# upstream URLs, and no remote downloader; on every other route, from upstream each one whose
+# repository rule may name other bytes than the cache holds under its sha256 (changed_lock_repos),
+# then every blob through the remote cache's downloader.
+# why: .github/ci-notes/ci-caches.md#the-remote-downloader
+image_contexts() {
+  local json route
+  json=$(contexts_json)
+  route=$(field route)
+  if [ "$route" = full ]; then
+    context_repos "$json" bases contexts
+    upstream_contexts "the full route" "${named_repos[@]}"
+    echo "ci-leg: $job leg $leg: the full route writes no remote downloader: the ordinary run reads the repositories it fetched from upstream"
+    return 0
+  fi
+  changed_lock_repos "$json"
+  if [ "${#changed_repos[@]}" -gt 0 ]; then
+    upstream_contexts "$changed_reason" "${changed_repos[@]}"
+  fi
+  remote_downloader
+}
+
+# contexts_json: builds //packages/daemon:worker_image_contexts_json, the worker image's two
+# tables, {"bases": {<FROM reference>: <label>}, "contexts": {<name>: <label>}}, and prints its
+# path, read as ci-leg.sh reads a built tool's (browser_identities). A failed build, or a JSON of
+# another shape, fails the leg by name.
+contexts_json() {
+  local target=//packages/daemon:worker_image_contexts_json root files
+  bazel build --config=ci "$target" >&2 ||
+    fail "building $target failed, so this image leg cannot say which context repositories it reads"
+  root=$(bazel info --config=ci execution_root) || fail "reading the execution root for $target failed"
+  files=$(bazel cquery --config=ci --output=files "$target") || fail "reading the output of $target failed"
+  jq -e '(.bases | type) == "object" and (.contexts | type) == "object" and (.contexts | length) > 0' "$root/$files" > /dev/null 2>&1 ||
+    fail "$target wrote $root/$files, which is not {\"bases\": {...}, \"contexts\": {...}} with at least one context, so this image leg cannot say which context repositories it reads"
+  printf '%s\n' "$root/$files"
+}
+
+# context_repos <json> <table>...: sets named_repos to the repository (@<name>) of each label of
+# the tables, in the JSON's order; a label of another shape fails the leg by name. It sets an
+# array, not printed lines, so that its failure fails the leg rather than a subshell.
+context_repos() {
+  local json=$1 table label labels
+  shift
+  named_repos=()
+  for table in "$@"; do
+    labels=$(jq -r --arg table "$table" '.[$table][]' "$json") || fail "reading the $table of $json failed"
+    while IFS= read -r label; do
+      [ -n "$label" ] || continue
+      [[ $label =~ ^(@[A-Za-z0-9_.+~-]+)//[^[:space:]]*$ ]] ||
+        fail "$json: the $table label \"$label\" names no external repository (@<name>//...)"
+      named_repos+=("${BASH_REMATCH[1]}")
+    done <<<"$labels"
+  done
+}
+
+# changed_lock_repos <json>: sets changed_repos to the context repositories this leg fetches from
+# upstream before it writes the downloader, and changed_reason to why, and prints each with its
+# reason. The downloader serves a blob by its sha256 alone, so it cannot see a lock row whose URL
+# moved while its sha256 stayed: each context repository whose lock attribute (read with one
+# `bazel mod show_repo`, which fetches nothing) names a file `git diff --quiet "$LEGION_BASE_SHA"
+# HEAD --` reports changed (exit 1; 0 is unchanged, and any other exit fails the leg, never a
+# skip). Every context and base repository with the no-base fact, which has no base to compare
+# with, and when the change edits a .bzl file under bazel/oci/ (inputs.bzl and what it may load:
+# a change to the rules' URL logic can change every URL while every lock stays the same).
+changed_lock_repos() {
+  local json=$1 status
+  changed_repos=()
+  changed_reason=
+  if [ -z "${LEGION_BASE_SHA:-}" ]; then
+    context_repos "$json" bases contexts
+    changed_repos=("${named_repos[@]}")
+    changed_reason="the no-base fact (CI_COMPARISON_KIND=none), which compares no lock"
+  else
+    status=0
+    git diff --quiet "$LEGION_BASE_SHA" HEAD -- 'bazel/oci/*.bzl' || status=$?
+    case "$status" in
+      0) ;;
+      1)
+        context_repos "$json" bases contexts
+        changed_repos=("${named_repos[@]}")
+        changed_reason="the repository rules this change edits: bazel/oci/*.bzl"
+        ;;
+      *) fail "git diff of bazel/oci/*.bzl against LEGION_BASE_SHA exited $status" ;;
+    esac
+  fi
+  if [ "${#changed_repos[@]}" -gt 0 ]; then
+    echo "ci-leg: $job leg $leg: every context and base repository is fetched from upstream, for $changed_reason:"
+    printf '  %s\n' "${changed_repos[@]}"
+    return 0
+  fi
+  local repos=() shown repo lock path paths=()
+  context_repos "$json" contexts
+  repos=("${named_repos[@]}")
+  shown=$(bazel mod show_repo "${repos[@]}") || fail "bazel mod show_repo of the context repositories failed, so this image leg cannot read their locks"
+  echo "ci-leg: $job leg $leg: the context repositories whose lock this change edits (git diff against LEGION_BASE_SHA $LEGION_BASE_SHA):"
+  for repo in "${repos[@]}"; do
+    # Bazel prints a section `## <repo>:` for each repository, and a label attribute of the main
+    # repository as "//<package>:<name>" (or "@@//...").
+    lock=$(awk -v header="## $repo:" '
+      /^## / { in_repo = ($0 == header) }
+      in_repo && /^  lock = "/ { sub(/^  lock = "/, ""); sub(/",?$/, ""); print }
+    ' <<<"$shown")
+    [[ $lock =~ ^(@@?)?//([^:]*):([^[:space:]]+)$ ]] ||
+      fail "bazel mod show_repo names no lock of the main repository for $repo (\"$lock\"), so this image leg cannot say whether its lock changed"
+    path=${BASH_REMATCH[2]:+${BASH_REMATCH[2]}/}${BASH_REMATCH[3]}
+    status=0
+    git diff --quiet "$LEGION_BASE_SHA" HEAD -- "$path" || status=$?
+    case "$status" in
+      0) ;;
+      1)
+        changed_repos+=("$repo")
+        paths+=("$path")
+        echo "  $repo $path"
+        ;;
+      *) fail "git diff of $path against LEGION_BASE_SHA exited $status" ;;
+    esac
+  done
+  if [ "${#changed_repos[@]}" -eq 0 ]; then
+    echo "  none: no lock of the ${#repos[@]} context repositories changed"
+  else
+    changed_reason="the context locks this change edits: $(printf '%s\n' "${paths[@]}" | sort -u | paste -sd ' ' -)"
+  fi
+}
+
+# upstream_contexts <reason> <repo>...: fetches the repositories from their upstream URLs into an
+# empty repository cache, with no remote downloader (prepare writes it after this), so each blob
+# comes from the URLs its rule names and is held to its sha256 there. A failure fails the leg.
+upstream_contexts() {
+  local reason=$1 cache repo args=()
+  shift
+  cache=$(mktemp -d "$RUNNER_TEMP/upstream-repository-cache.XXXX")
+  for repo in "$@"; do
+    args+=("--repo=$repo")
+  done
+  bazel fetch --force --repository_cache="$cache" "${args[@]}" ||
+    fail "the upstream fetch of $reason failed: $*; a context's URL no longer serves the bytes its lock names (Bazel's error above)"
+  echo "ci-leg: $job leg $leg: fetched $# context repositories from their upstream URLs into an empty repository cache, with no remote downloader ($reason)"
+}
+
+# remote_downloader: writes runtime.bazelrc.d/remote-downloader.bazelrc, which the service step
+# adds to the frozen runtime.bazelrc, so the leg's test runs fetch each context blob through the
+# job's remote cache, which serves it by its sha256 from the bucket or fetches it from the URLs
+# itself: the cache is the last `common --remote_cache=` of ~/.bazelrc (setup-bazel's
+# remote-cache.sh start). Bazel forwards the credentials a rule gives a download (ghcr.io's token
+# for a base image's blob) only with propagate_credentials. There is no local fallback: a blob the
+# cache cannot serve fails the leg, naming it.
+remote_downloader() {
+  local cache=
+  if [ -f "$HOME/.bazelrc" ]; then
+    cache=$(sed -n 's/^common --remote_cache=//p' "$HOME/.bazelrc" | tail -n 1)
+  fi
+  [ -n "$cache" ] || fail "the image leg reads its contexts through the remote cache's downloader, and ~/.bazelrc names no remote cache"
+  mkdir -p "$rc_lines"
+  printf '%s\n' "test:ci --experimental_remote_downloader=$cache" \
+    "test:ci --experimental_remote_downloader_propagate_credentials=true" > "$rc_lines/remote-downloader.bazelrc"
+  echo "ci-leg: $job leg $leg: the leg's test runs fetch each context blob through the remote cache's downloader, $cache ($rc_lines/remote-downloader.bazelrc)"
 }
 
 # holds <label>: true when the part holds the label.
@@ -553,8 +737,8 @@ go_tests() {
 # fetch_history <targets, one a line>: the whole history of HEAD, without its files, for the
 # targets that read it through scripts/daemon-contract-order.sh, which refuses a shallow clone and
 # reads main's first-parent line from origin/main. The fetch is the one daemon-go's merge-order unit
-# and the worker image's build job ran; HEAD's history holds the change base, and origin/main stays
-# the base validate pointed it at. A checkout that is not shallow fetches nothing.
+# ran; HEAD's history holds the change base, and origin/main stays the base validate pointed it at.
+# A checkout that is not shallow fetches nothing.
 fetch_history() {
   local readers=$1
   echo "ci-leg: $job leg $leg: the checkout holds HEAD's whole history for scripts/daemon-contract-order.sh, for:"
@@ -816,11 +1000,35 @@ go_ledger() {
 }
 
 # cmd_evidence <run>: leg-evidence.sh, which keeps the run's evidence and the rest of its Go
-# ledger, and its status.
+# ledger, then, for the ordinary run of a leg whose part holds an oci-archive test, Bazel's own
+# record of each image archive (oci_archive_evidence); it exits with leg-evidence.sh's status.
 cmd_evidence() {
   local status=0
   bash "$script_dir/leg-evidence.sh" "$job" "$leg" "$1" || status=$?
+  if [ "$1" = ordinary ] && [ -s "$legdir/oci-archive-tests" ]; then
+    oci_archive_evidence
+  fi
   exit "$status"
+}
+
+# oci_archive_evidence: whether the ordinary run built each image archive or a cache served it,
+# read from the run's compact execution log by `bazel-cache spawns`, into
+# leg/ordinary/oci-archives.txt and the log, and the runner's disk after the run into
+# leg/ordinary/disk.txt. A served test result does not say whether its archive was built, and this
+# record does. A reading that fails, as it does over a log with no OciArchive spawn, is UNKNOWN: a
+# warning, never a failure of the leg, whose verdict judges its tests.
+oci_archive_evidence() {
+  local dir=$legdir/ordinary status=0
+  mkdir -p "$dir"
+  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- spawns --mnemonic OciArchive "$dir" \
+    > "$dir/oci-archives.txt" || status=$?
+  echo "ci-leg: $job leg $leg: the ordinary run's OciArchive spawns (bazel-cache spawns, $dir/oci-archives.txt):"
+  sed 's/^/  /' "$dir/oci-archives.txt"
+  if [ "$status" -ne 0 ]; then
+    echo "::warning::ci-leg: $job leg $leg: UNKNOWN whether the image archive was built or served: bazel-cache spawns exited $status ($dir/oci-archives.txt)" >&2
+  fi
+  df -B1 / "$RUNNER_TEMP" > "$dir/disk.txt" ||
+    echo "::warning::ci-leg: $job leg $leg: df of / and $RUNNER_TEMP failed, so $dir/disk.txt holds no reading" >&2
 }
 
 cmd_ordinary() {
@@ -831,6 +1039,12 @@ cmd_ordinary() {
     '' | false) ;;
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
+  # A leg whose part holds an oci-archive test keeps the run's compact execution log, Bazel's own
+  # record of each spawn, which the evidence step reads (oci_archive_evidence).
+  local log=()
+  if [ -s "$legdir/oci-archive-tests" ]; then
+    log=(--execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst")
+  fi
   mkdir -p "$legdir/ordinary"
   go_ledger ordinary "$part"
   # A line of the machine as the run starts and every 15 s while it lasts, in this step's own log,
@@ -845,7 +1059,7 @@ cmd_ordinary() {
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
   bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
-    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?
+    --nozip_undeclared_test_outputs "${log[@]}" --target_pattern_file="$part" || status=$?
   kill "$watch" 2> /dev/null || true
   wait "$watch" 2> /dev/null || true
   printf '%s\n' "$status" > "$legdir/ordinary/status"

@@ -37,6 +37,8 @@
 #                         and count as excluded; a file beside them that no pattern matches fails,
 #                         naming it;
 #   query fails           a failed query of the wrappers fails the check;
+#   image-inputs left out the wrappers' query and the remedy query of a Bun test file in no target
+#                         each leave the targets tagged image-inputs out of their universe;
 #   lock input missing    a Bun test target that installs without bun.lock fails, naming both;
 #   no Bun test target    a graph with no Bun test target fails, saying so;
 #   graph query fails     a failed query of the lock checks fails the check, naming it;
@@ -84,12 +86,13 @@ make_tree "$tree"
 # The stand-in Bazel: `query --output=label <expression>` prints $STUB_DIR/held, but for the query
 # of the Go test files the srcs of each go_test of $STUB_DIR/rules.jsonl, a manual one too; it keeps
 # each such expression in $STUB_DIR/label-queries. `query --output=streamed_jsonproto ...
-# <expression>` prints $STUB_DIR/rules.jsonl, or fails when $STUB_DIR/query-fails exists, as a
-# query Bazel cannot answer does. A query in a --query_file, the graph checks', is kept in
-# $STUB_DIR/queries and fails where $STUB_DIR/graph-fails exists; else the query of the Bun test
-# targets prints $STUB_DIR/bun, and a query of the targets that miss labels prints, of the
-# `<label> <target>` lines of $STUB_DIR/missing, the target of each line whose label it names
-# (only the last label, for a query of one file).
+# <expression>` keeps the expression in $STUB_DIR/proto-queries and prints $STUB_DIR/rules.jsonl,
+# or fails when $STUB_DIR/query-fails exists, as a query Bazel cannot answer does. A query in a
+# --query_file, the graph checks', is kept in $STUB_DIR/queries and fails where
+# $STUB_DIR/graph-fails exists; else the query of the Bun test targets prints $STUB_DIR/bun, and a
+# query of the targets that miss labels prints, of the `<label> <target>` lines of
+# $STUB_DIR/missing, the target of each line whose label it names (only the last label, for a
+# query of one file).
 cat > "$work/bazel" <<'SH'
 #!/usr/bin/env bash
 expression=""
@@ -121,6 +124,7 @@ if [ -n "$expression" ]; then
 fi
 case " $* " in
   *" --output=streamed_jsonproto "*)
+    printf '%s\n' "${@: -1}" >> "$STUB_DIR/proto-queries"
     if [ -e "$STUB_DIR/query-fails" ]; then
       echo "ERROR: no such package 'broken'" >&2
       exit 7
@@ -220,6 +224,8 @@ check "the test-file check still passes" "$(contains "$(cat "$work/good.out")" "
 check "the graph checks pass" "$(contains "$(cat "$work/good.out")" "every Bun test target that installs holds the lock inputs")"
 check "the lock inputs asked of the targets that install hold the tarball and the patch" \
   "$(is "$(grep -F 'except attr(tags, "bun-no-install", tests(//...)) in $u except' "$work/good/queries" | grep -F '"//:vendor/sdk.tgz"' | grep -F '"//:patches/one.patch"' | grep -F '"//:web/package.json"' | grep -cF '"//:bun.lock"')" 1)"
+check "the wrappers' query leaves the tests tagged image-inputs out of its universe" \
+  "$(is "$(grep -c '^let t = tests(//\.\.\.) except attr(tags, "\\bimage-inputs\\b", tests(//\.\.\.)) in let inners = ' "$work/good/proto-queries")" 1)"
 
 echo "timed service chain"
 {
@@ -461,6 +467,22 @@ check "it fails" "$(is "$(cat "$work/query.status")" 1)"
 check "it says the query of the wrappers failed, with Bazel's error" \
   "$(contains "$(cat "$work/query.out")" "cannot say how the wrappers hold their inner tests")"
 check "Bazel's error is shown" "$(contains "$(cat "$work/query.out")" "no such package 'broken'")"
+
+echo "remedy query"
+# A Bun test file in no target beside one a target holds: the remedy names the test targets that
+# hold the held file, through a query whose universe leaves the image-inputs targets out.
+make_tree "$work/tree-remedy"
+printf 'test("a", () => {});\n' > "$work/tree-remedy/pkg/a.test.ts"
+printf 'test("b", () => {});\n' > "$work/tree-remedy/pkg/b.test.ts"
+git -C "$work/tree-remedy" add -A
+pair > "$(case_dir remedy)/rules.jsonl"
+printf '%s\n' //pkg:a.test.sh //pkg:a.test.ts > "$work/remedy/held"
+run remedy "$work/tree-remedy"
+check "it fails" "$(is "$(cat "$work/remedy.status")" 1)"
+check "the remedy query leaves the targets tagged image-inputs out of its universe" \
+  "$(is "$(grep -cxF 'tests(rdeps(//... except attr(tags, "\bimage-inputs\b", //...), //pkg:a.test.ts, 1))' "$work/remedy/label-queries")" 1)"
+check "it names the file and the remedy" \
+  "$(contains "$(cat "$work/remedy.out")" "::error file=pkg/b.test.ts::pkg/b.test.ts is in no Bazel test target: add it to //pkg:a.test.sh //pkg:a.test.ts, the test targets that hold pkg/a.test.ts")"
 
 echo "lock input missing"
 pair > "$(case_dir lock)/rules.jsonl"

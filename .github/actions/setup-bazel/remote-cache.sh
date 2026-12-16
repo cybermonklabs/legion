@@ -192,7 +192,9 @@ start() {
   # and queues it for the bucket; 16 uploaders send the queue in the background. Its check of an
   # action result's outputs stays on (its default; no --disable_grpc_ac_deps_check): it serves a
   # result only when every output blob the result names is in its --dir or the bucket, and answers
-  # any other lookup as a miss.
+  # any other lookup as a miss. The Remote Asset API is on (--experimental_remote_asset_api), which
+  # only adds a service: the image leg's remote downloader asks it for each context blob by sha256,
+  # and no other job names a downloader (.github/ci-notes/ci-caches.md#the-remote-downloader).
   # Never print its log: its lines name the bucket.
   BAZEL_REMOTE_S3_ACCESS_KEY_ID="$key" \
     BAZEL_REMOTE_S3_SECRET_ACCESS_KEY="$secret" \
@@ -200,6 +202,7 @@ start() {
     nohup "$binary" \
       --dir="$RUNNER_TEMP/bazel-remote" --max_size=20 --storage_mode="$storage" \
       --grpc_address="$grpc" --http_address="$http" --num_uploaders=16 \
+      --experimental_remote_asset_api \
       --s3.auth_method=access_key --s3.region="$region" \
       --s3.bucket="$bucket" --s3.endpoint="$endpoint" --s3.prefix="$prefix" \
       </dev/null >"$log" 2>&1 &
