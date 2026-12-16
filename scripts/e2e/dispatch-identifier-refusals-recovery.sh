@@ -392,7 +392,16 @@ if len(postgres) < 3 or postgres[0] != 'postgres' or postgres[1::2] != ['-c'] * 
 labels = pairs(json.loads(e['LABELS_JSON']), '--label')
 annotations = pairs(json.loads(e['ANNOTATIONS_JSON']), '--annotation')
 labels.update({'idref.recovery/role': e['RECOVERY_ROLE'], 'idref.recovery/run': e['RUN_ID']})
+labels.setdefault('theorem.dev/kind', 'dispatch-identifier-recovery')
+session = e.get('OMP_SESSION_ID') or e.get('DISPATCH_SESSION_ID')
+if session:
+    labels.setdefault('theorem.dev/omp-session', session)
 annotations.update({'idref.recovery/recovery-commit': e['RECOVERY_COMMIT'], 'idref.recovery/head-commit': e['HEAD_COMMIT']})
+annotations.setdefault('size.theorem.dev/source', 'measured')
+annotations.setdefault('size.theorem.dev/held', 'memory: pod 8Gi against 3.26 GiB measured; under gVisor memory goes below the last limit (13Gi) only after a whole run at the lower limit with no OOM kill, and the harness compiles the e2e test binary from an empty Go cache (5.72 GiB peak in the same compile)')
+annotations.setdefault('size.theorem.dev/harness', '{"runs":4,"window":"2026-12-15","cpu_mean_max":3.77,"cpu_peak_max":7.42,"mem_peak_max_gib":2.52,"tool":"Cloud Monitoring per container"}')
+annotations.setdefault('size.theorem.dev/postgres', '{"runs":4,"window":"2026-12-15","cpu_mean_max":0.12,"cpu_peak_max":0.35,"mem_peak_max_gib":0.64,"tool":"Cloud Monitoring per container"}')
+annotations.setdefault('size.theorem.dev/recovery-dispatch', '{"runs":4,"window":"2026-12-15","cpu_mean_max":0.02,"cpu_peak_max":0.13,"mem_peak_max_gib":0.25,"tool":"Cloud Monitoring per container"}')
 security = {'allowPrivilegeEscalation': False, 'capabilities': {'drop': ['ALL']}, 'seccompProfile': {'type': 'RuntimeDefault'}}
 def resources(cpu, cpu_limit, memory, disk):
     return {'requests': {'cpu': cpu, 'memory': memory, 'ephemeral-storage': disk},
@@ -465,7 +474,7 @@ pod = {
     'runtimeClassName': 'gvisor', 'activeDeadlineSeconds': int(e['DEADLINE']), 'terminationGracePeriodSeconds': 30,
     'nodeSelector': pairs(e['NODE_SELECTOR'].split(','), '--node-selector pair'),
     'volumes': [
-        {'name': 'work', 'emptyDir': {'sizeLimit': '16Gi'}},
+        {'name': 'work', 'emptyDir': {'sizeLimit': '8Gi'}},
         {'name': 'toolchain', 'emptyDir': {'sizeLimit': '2Gi'}},
         {'name': 'pgdata', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '2Gi'}},
         {'name': 'pgshm', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '1Gi'}},
@@ -479,17 +488,17 @@ pod = {
          'args': postgres,
          'env': [{'name': 'POSTGRES_PASSWORD', 'value': 'ci'}, {'name': 'POSTGRES_INITDB_ARGS', 'value': '--auth-host=scram-sha-256'}],
          'volumeMounts': [mount('pgdata', '/var/lib/postgresql'), mount('pgshm', '/dev/shm')],
-         'resources': resources('1', '2', '3Gi', '1Gi')},
+         'resources': resources('500m', '2', '1536Mi', '1Gi')},
         {'name': 'recovery-dispatch', 'image': e['RECOVERY_IMAGE'], 'restartPolicy': 'Always', 'securityContext': security,
          'command': ['/bin/sh', '-c', recovery_script], 'volumeMounts': [mount('coord', '/coord')],
-         'resources': resources('1', '2', '2Gi', '1Gi')},
+         'resources': resources('250m', '2', '512Mi', '1Gi')},
     ],
     'containers': [
         {'name': 'harness', 'image': e['HARNESS_IMAGE'],
          'securityContext': dict(security, runAsNonRoot=True, runAsUser=1000, runAsGroup=1000),
          'env': [{'name': k, 'value': v} for k, v in env.items()],
          'volumeMounts': [mount('work', '/work'), mount('toolchain', '/toolchain'), mount('coord', '/coord')],
-         'command': ['/bin/bash', '-c', e['HARNESS_COMMAND']], 'resources': resources('4', '6', '8Gi', '20Gi')},
+         'command': ['/bin/bash', '-c', e['HARNESS_COMMAND']], 'resources': resources('4', '6', '6Gi', '8Gi')},
     ],
 }
 job = {
