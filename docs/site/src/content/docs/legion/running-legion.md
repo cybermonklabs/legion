@@ -1245,19 +1245,6 @@ What each part is for:
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
-- **`issue_reconcile_interval_seconds`** (300) is the period of the daemon's issue reconcile: it
-  reads its project's Dispatch listing and applies each issue's status, `legion` label or parent
-  that the listing shows otherwise than the daemon's record, down the path the event of that move
-  takes, so a move whose event the daemon lost (the intake gave it up, a durable consumer made
-  fresh skipped it, or the stream dropped it at 72 hours) does within one period what its event
-  would have done: a person's `backlog` or `done` stops the issue, and a removal of the label takes
-  a root waiting in the line out of it. Before, such a move stood until that issue's next edit or
-  the next restart. A give-up of a Dispatch event starts the reconcile at once, so the period
-  bounds only the losses that leave no give-up. Each pass is one listing of the whole project, the
-  read the boot makes, and reads an issue's event log only where its record differs; it writes
-  nothing to Dispatch. Each field it repairs is logged at `WARN` as `workflow: the issue reconcile
-  repaired the daemon's copy of an issue from Dispatch's listing`, naming the issue, the field, both
-  values and `repairs_total`, the count since the daemon started.
 - **`worker_wakes_per_minute`** (8) and **`worker_wake_burst`** (1) pace the wakes the daemon
   causes: the role processes it starts, and the tasks and notices it queues to wake a session that
   already runs. Each wake has its session read its whole context again, which the provider charges

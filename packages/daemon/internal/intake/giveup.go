@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -514,17 +516,46 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 
 // wakeOnGiveUps registers, on the transaction of ctx in which given were given up, the commit
 // hooks that wake the outbox lane of the project's controller notices once, where any of them was
-// counted in one (ConsumerSpec.WakeOutbox), and that tell the daemon's issue reconcile once, where
-// any of them was a message of the Dispatch consumer (ConsumerSpec.DispatchGivenUp): the event
-// given up may have moved an issue's status, label or parent, which no other event then carries.
+// counted in one (ConsumerSpec.WakeOutbox), and that tell the daemon's issue reconcile the key of
+// each issue a message of the Dispatch consumer among them was about, once each
+// (ConsumerSpec.DispatchGivenUp): the event given up may have moved that issue's status, label or
+// parent, which no other event then carries.
 func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.IntakeFailure) {
 	if spec.WakeOutbox != nil && slices.ContainsFunc(given, func(failure record.IntakeFailure) bool { return failure.NoticeID != 0 }) {
 		store.OnCommit(ctx, func() { spec.WakeOutbox(spec.Project, record.OutboxKindControllerNotice) })
 	}
-	dispatch := dispatchConsumerName(spec.Project)
-	if spec.DispatchGivenUp != nil && slices.ContainsFunc(given, func(failure record.IntakeFailure) bool { return failure.Consumer == dispatch }) {
-		store.OnCommit(ctx, spec.DispatchGivenUp)
+	if spec.DispatchGivenUp == nil {
+		return
 	}
+	dispatch := dispatchConsumerName(spec.Project)
+	var issues []string
+	for _, failure := range given {
+		if issue, ok := issueOfSubject(failure.Subject); ok && failure.Consumer == dispatch && !slices.Contains(issues, issue) {
+			issues = append(issues, issue)
+		}
+	}
+	if len(issues) != 0 {
+		store.OnCommit(ctx, func() {
+			for _, issue := range issues {
+				spec.DispatchGivenUp(issue)
+			}
+		})
+	}
+}
+
+// issueTopicPrefix is what the subject of every Dispatch event of an issue begins with, the issue's
+// key and the event's type following it (dispatchConsumerConfig's filter).
+const issueTopicPrefix = "notifications.dispatch.issue."
+
+// issueOfSubject is the key of the issue a Dispatch issue event's subject names, and whether it names
+// one: an issue key holds no dot, so it runs from the prefix to the next one.
+func issueOfSubject(subject string) (string, bool) {
+	rest, found := strings.CutPrefix(subject, issueTopicPrefix)
+	if !found {
+		return "", false
+	}
+	issue, _, _ := strings.Cut(rest, ".")
+	return issue, claim.IsIssueKey(issue)
 }
 
 // logGiveUp writes giveUpLine for given, at error, with the record as it keeps it, its subject as

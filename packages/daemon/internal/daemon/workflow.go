@@ -318,15 +318,17 @@ type workflowRuntime struct {
 	// (retryListedWritesOnce).
 	listedWritesMu   sync.Mutex
 	listedWritesOwed map[string]listedWriteOwed
-	// issueReconcileEvery is the period of the issue reconcile, the refresher's ninth job
-	// (reconcileIssues: config.Config.IssueReconcileInterval), and issueReconcileWake its wake, one
-	// request held at most (wake), which the intake's give-up of a Dispatch event asks at once
-	// (intake.ConsumerSpec.DispatchGivenUp). issueRepairs counts every difference between a record
-	// and Dispatch's listing the reconcile has repaired since the daemon started, which each repair's
-	// line carries.
-	issueReconcileEvery time.Duration
-	issueReconcileWake  chan struct{}
-	issueRepairs        atomic.Uint64
+	// issueReconcileWake is the issue reconcile's wake, the refresher's ninth job (reconcileOwed),
+	// one request held at most (wake), and issueReconcileOwed what its next pass owes, under
+	// issueReconcileMu: the issues whose Dispatch event the intake gave up
+	// (intake.ConsumerSpec.DispatchGivenUp), and whether every issue of the project is owed a read
+	// because the Dispatch consumer was created past a gap (intake.ConsumerSpec.DispatchGap).
+	// issueRepairs counts every field of a record the reconcile has repaired since the daemon
+	// started, which each repair's line carries.
+	issueReconcileWake chan struct{}
+	issueReconcileMu   sync.Mutex
+	issueReconcileOwed issueReconcileOwed
+	issueRepairs       atomic.Uint64
 	// rereadWake, recoverWake, heardWake, heldWake, liveWake and followWake are the refresher's
 	// wakes, one request held at most each (wake): a bad answer kept outside the refresher (its
 	// second job's clock), a repository left unread or answered again (its third,
@@ -592,8 +594,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
-		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
-		issueReconcileEvery: cfg.IssueReconcileInterval, issueReconcileWake: make(chan struct{}, 1),
+		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
 		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
@@ -778,6 +779,10 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 // one still in it, so a replayed event that predates the move it fell out on cannot be admitted
 // before the move's own event ever arrives.
 func (w *workflowRuntime) reconcile(ctx context.Context) error {
+	// The listing is read after the consumers were opened, so it holds every move a Dispatch
+	// consumer created past a gap at their open may have missed: the read of every issue that gap
+	// owes the issue reconcile (wakeIssueRelist) is this one.
+	w.relistCovered()
 	issues, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	if err != nil {
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)

@@ -72,8 +72,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	servesNone := len(w.repositories.liveNames()) == 0
 	// The give-up bound takes intake's production values (ConsumerSpec's defaults), and a give-up's
 	// notice wakes its outbox lane through the records' own lane wake once it commits, while a
-	// give-up of a Dispatch event wakes the issue reconcile (wakeIssueReconcile), which reads
-	// Dispatch's listing at once in place of the event.
+	// give-up of a Dispatch event wakes the issue reconcile to read that event's issue from Dispatch
+	// at once (wakeIssueReconcile), and the Dispatch consumer created past a gap wakes it to read
+	// every issue of the project (wakeIssueRelist).
 	// The GitHub consumer sends each failed watched run to the alert route, including cancellations
 	// with no newer replacement (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced).
 	spec := intake.ConsumerSpec{
@@ -83,7 +84,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		NakDelay: time.Second, Logger: w.log, Now: w.clockNow, KeptSweepTicks: w.keptSweepTicks,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
-		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile,
+		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
 		RankWatch: w.admission.RankWatch,
 	}
 	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies

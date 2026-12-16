@@ -30,7 +30,7 @@ import (
 // The board of the issue reconcile's tests (reconcileIssues): reconcileRunning is a root at work in
 // implementing, its tree open and the project's one admission slot its own, and reconcileWaiting a
 // labelled todo root waiting in the line behind it. Both records stand at Dispatch sequence 1, as
-// the stand-in Dispatch lists them, until a test moves one.
+// the stand-in Dispatch shows them, until a test moves one.
 const reconcileRunning, reconcileWaiting = "CAPTURE-960", "CAPTURE-961"
 
 // aPerson and aSession are the authors of the stand-in Dispatch's moves: a Dispatch user, and a
@@ -40,18 +40,20 @@ var (
 	aSession = dispatch.Actor{Kind: "session", ID: "ses_worker"}
 )
 
-// droppingDispatch is the stand-in Dispatch of the reconcile's tests: the project's listing and
-// each issue's event log (eventLogDispatch), which moveBy changes as Dispatch does, appending the
-// move's event to the issue's log and listing the issue at that event's sequence. A test then hands
-// the daemon that event down the path every Dispatch event takes (issueReconcileRig.deliver), or
-// drops it, as the intake's give-up, a durable consumer made fresh or the stream's 72-hour age
-// drops one. Every read is under mu, since the refresher reads it on a goroutine of its own;
-// listings counts the listings it served. logDelay is how long each read of a log takes, and
-// onLog, where set, runs once at the first read of a log, after the read and outside mu.
+// droppingDispatch is the stand-in Dispatch of the reconcile's tests: the project's issues as its
+// listing and its rows show them, and each issue's event log (eventLogDispatch), which moveBy
+// changes as Dispatch does, appending the move's event to the issue's log and showing the issue at
+// that event's sequence. A test then hands the daemon that event down the path every Dispatch event
+// takes (issueReconcileRig.deliver), or drops it, as the intake's give-up or a consumer created past
+// a gap drops one. Every read is under mu, since the refresher reads it on a goroutine of its own;
+// listings counts the listings it served and rowReads each issue's row reads. logDelay is how long
+// each read of a log takes, and onLog, where set, runs once at the first read of a log, after the
+// read and outside mu.
 type droppingDispatch struct {
 	eventLogDispatch
 	mu       sync.Mutex
 	listings int
+	rowReads map[string]int
 	logDelay time.Duration
 	onLog    func(key string)
 }
@@ -61,6 +63,23 @@ func (d *droppingDispatch) ListIssues(context.Context, string, []string) ([]disp
 	defer d.mu.Unlock()
 	d.listings++
 	return slices.Clone(d.listed), nil
+}
+
+// IssueRow answers key's row as the listing shows the issue.
+func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.rowReads == nil {
+		d.rowReads = map[string]int{}
+	}
+	d.rowReads[key]++
+	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+	if at < 0 {
+		return dispatch.Issue{}, &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: "no issue " + key}
+	}
+	summary := d.listed[at]
+	return dispatch.Issue{Key: summary.Key, Project: "CAPTURE", Title: summary.Title, Status: summary.Status, Parent: summary.Parent, Rank: summary.Rank,
+		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo}, nil
 }
 
 // EventsAfter answers the events of key's log after after, as Dispatch's events route does.
@@ -105,11 +124,12 @@ func (d *droppingDispatch) DeliveryRank(_ context.Context, project string, retur
 	return rankFromListing(project, returned, starting, holding, waiting, d.listed), nil
 }
 
-// reads is how many listings the stand-in served and each issue's reads of its event log.
-func (d *droppingDispatch) reads() (int, map[string]int) {
+// reads is how many listings the stand-in served, each issue's row reads and each issue's reads of
+// its event log.
+func (d *droppingDispatch) reads() (int, map[string]int, map[string]int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.listings, maps.Clone(d.logReads)
+	return d.listings, maps.Clone(d.rowReads), maps.Clone(d.logReads)
 }
 
 // move is a person's edit of key (moveBy).
@@ -119,7 +139,7 @@ func (d *droppingDispatch) move(t *testing.T, key, changed string, change func(*
 }
 
 // moveBy is by's edit of key in Dispatch, naming changed as the field it changed: change edits the
-// issue's summary, which Dispatch then lists at the issue's next sequence, and the issue's log gains
+// issue's summary, which Dispatch then shows at the issue's next sequence, and the issue's log gains
 // the edit's issue.updated event there. It answers that event as the Dispatch consumer decodes it,
 // for the test to deliver or to drop.
 func (d *droppingDispatch) moveBy(t *testing.T, key, changed string, by dispatch.Actor, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
@@ -128,7 +148,7 @@ func (d *droppingDispatch) moveBy(t *testing.T, key, changed string, by dispatch
 	defer d.mu.Unlock()
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
 	if at < 0 {
-		t.Fatalf("the stand-in Dispatch lists no %s", key)
+		t.Fatalf("the stand-in Dispatch shows no %s", key)
 	}
 	summary := d.listed[at]
 	change(&summary)
@@ -170,18 +190,14 @@ func (d *droppingDispatch) assertNoWrite(t *testing.T) {
 	}
 }
 
-// issueReconcileRig is a daemon over the board and its stand-in Dispatch, logging JSON to logs,
-// whose refresher (refreshRepositories) runs the reconcile every every; asked is each wait the
-// refresher asked of its clock (recheckAfter).
+// issueReconcileRig is a daemon over the board and its stand-in Dispatch, logging JSON to logs.
 type issueReconcileRig struct {
 	w      *workflowRuntime
 	client *droppingDispatch
 	logs   *syncBuffer
-	mu     sync.Mutex
-	asked  []time.Duration
 }
 
-func newIssueReconcileRig(t *testing.T, every time.Duration) *issueReconcileRig {
+func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	consumers := bootClaimConsumers(t, pool)
@@ -214,21 +230,14 @@ func newIssueReconcileRig(t *testing.T, every time.Duration) *issueReconcileRig 
 	return &issueReconcileRig{client: client, logs: logs, w: &workflowRuntime{
 		pool: pool, records: records, admission: admission, engine: engine, handlers: []intake.Handler{engine, admission},
 		repositories: repos, defaultBranches: branches, dispatch: client, dispatchProject: "CAPTURE", bootID: "reconcile-boot",
-		log: logger, consumers: consumers, installs: &installations{},
-		issueReconcileEvery: every, issueReconcileWake: make(chan struct{}, 1),
+		log: logger, consumers: consumers, installs: &installations{}, issueReconcileWake: make(chan struct{}, 1),
 	}}
 }
 
-// refresh runs the refresher over the rig's daemon, each wait it asks seen through its clock,
-// until the stop it answers, which waits for the refresher to end; the test's end stops it too.
+// refresh runs the refresher over the rig's daemon until the stop it answers, which waits for the
+// refresher to end; the test's end stops it too.
 func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
 	t.Helper()
-	r.w.recheckAfter = func(d time.Duration) <-chan time.Time {
-		r.mu.Lock()
-		r.asked = append(r.asked, d)
-		r.mu.Unlock()
-		return time.After(d)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -241,13 +250,6 @@ func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
 	})
 	t.Cleanup(stop)
 	return stop
-}
-
-// waits is each wait the refresher asked of its clock.
-func (r *issueReconcileRig) waits() []time.Duration {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.asked)
 }
 
 // deliver applies event down the path every Dispatch event takes (intake.ApplyFact over the
@@ -274,17 +276,19 @@ func (r *issueReconcileRig) repaired(t *testing.T, key, field string) bool {
 	return slices.ContainsFunc(r.repairsLogged(t), func(line map[string]any) bool { return line["issue"] == key && line["field"] == field })
 }
 
-// assertRepaired holds the rig to repairs of key alone, each logged with the count it brought the
-// total to and counted, one of them of field from recorded to now.
-func (r *issueReconcileRig) assertRepaired(t *testing.T, key, field, recorded, now string) {
+// assertRepaired holds the rig to repairs of keys alone, each logged with the count it brought the
+// total to and counted, one of them of key's field from recorded to now.
+func (r *issueReconcileRig) assertRepaired(t *testing.T, key, field, recorded, now string, keys ...string) {
 	t.Helper()
+	keys = append(keys, key)
 	lines := r.repairsLogged(t)
 	found := false
 	for i, line := range lines {
-		if line["issue"] != key || line["repairs_total"] != float64(i+1) {
-			t.Fatalf("repair line %d = %v, want one of %s counting %d:\n%s", i, line, key, i+1, r.logs.String())
+		issue, _ := line["issue"].(string)
+		if !slices.Contains(keys, issue) || line["repairs_total"] != float64(i+1) {
+			t.Fatalf("repair line %d = %v, want one of %v counting %d:\n%s", i, line, keys, i+1, r.logs.String())
 		}
-		found = found || line["field"] == field && line["recorded"] == recorded && line["now"] == now
+		found = found || issue == key && line["field"] == field && line["recorded"] == recorded && line["now"] == now
 	}
 	if !found {
 		t.Fatalf("the repair lines = %v, want one of %s's %s from %q to %q:\n%s", lines, key, field, recorded, now, r.logs.String())
@@ -332,7 +336,7 @@ func eventPath(t *testing.T, name, key string, path func(t *testing.T, rig *issu
 	t.Helper()
 	var view reconcileView
 	if !t.Run(name, func(t *testing.T) {
-		rig := newIssueReconcileRig(t, time.Hour)
+		rig := newIssueReconcileRig(t)
 		path(t, rig)
 		view = viewOf(t, rig.w.pool, key)
 	}) {
@@ -341,14 +345,12 @@ func eventPath(t *testing.T, name, key string, path func(t *testing.T, rig *issu
 	return view
 }
 
-// A person's backlog of a running root whose event the stand-in Dispatch drops stops the root at
-// the reconcile's next pass, which the refresher arms one interval (the bound) after it starts: the
-// root leaves the workflow and gives back its slot, exactly as the delivered event leaves it, and
-// the repair is logged naming the issue and the field, and counted. Without the reconcile the root
-// works on in the daemon's record until its next edit or the next boot.
-func TestALostBacklogMoveStopsTheIssueWithinTheReconcileBound(t *testing.T) {
+// A person's backlog of a running root whose event the intake gave up stops the root at once: the
+// give-up's wake has the refresher read that issue alone from Dispatch, and the root leaves the
+// workflow and gives back its slot, exactly as the delivered event leaves it, the repair logged
+// naming the issue and the field, and counted. The other issue is not read, nor is the listing.
+func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T) {
 	t.Parallel()
-	const every = 50 * time.Millisecond
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
 
 	want := eventPath(t, "the delivered backlog", reconcileRunning, func(t *testing.T, delivered *issueReconcileRig) {
@@ -358,31 +360,29 @@ func TestALostBacklogMoveStopsTheIssueWithinTheReconcileBound(t *testing.T) {
 		t.Fatalf("the delivered backlog leaves %s at %+v, want it out of implementing with Dispatch's backlog and no slot", reconcileRunning, want)
 	}
 
-	rig := newIssueReconcileRig(t, every)
+	rig := newIssueReconcileRig(t)
 	rig.client.move(t, reconcileRunning, "status", backlog)
-	if got := viewOf(t, rig.w.pool, reconcileRunning); got.Phase != phase.Implementing || !got.Slot {
-		t.Fatalf("%s before the reconcile = %+v, want it still at work in implementing with its slot: the event was dropped", reconcileRunning, got)
-	}
 	stop := rig.refresh(t)
+	rig.w.wakeIssueReconcile(reconcileRunning)
 	testwait.Eventually(t, "the reconcile's repair of "+reconcileRunning, func() bool { return rig.repaired(t, reconcileRunning, "status") })
 	stop()
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
 		t.Fatalf("%s after the reconcile = %+v, want it as the delivered event leaves it, %+v", reconcileRunning, got, want)
 	}
-	if waits := rig.waits(); len(waits) == 0 || waits[0] > every {
-		t.Fatalf("the refresher asked its clock for %v, want its first wait at most the reconcile's interval %s: the pass runs at most one interval after the refresher starts", waits, every)
+	if listings, rows, _ := rig.client.reads(); listings != 0 || !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
+		t.Fatalf("the give-up's pass read %d listings and the rows %v, want no listing and %s's row once", listings, rows, reconcileRunning)
 	}
 	rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
 	rig.client.assertNoWrite(t)
 }
 
-// A person's removal of the legion label from a root waiting in the line, whose event the stand-in
-// Dispatch drops, stops the root at the reconcile's next pass: its record loses the label as the
-// delivered event leaves it, so the slot the running root then frees does not start it. The
-// control, with the label in place, starts it there, so the check can fail.
-func TestALostLabelRemovalStopsTheWaitingRoot(t *testing.T) {
+// A person's removal of the legion label from a root waiting in the line, whose event the Dispatch
+// consumer created past a gap never delivered, stops the root once the gap's wake has the refresher
+// read every issue: its record loses the label as the delivered event leaves it, so the slot the
+// running root then frees does not start it. The control, with the label in place, starts it there,
+// so the check can fail.
+func TestALostLabelRemovalStopsTheWaitingRootOnTheConsumerGapsRead(t *testing.T) {
 	t.Parallel()
-	const every = 50 * time.Millisecond
 	unlabel := func(summary *dispatch.IssueSummary) { summary.HandedOver = false }
 	done := func(summary *dispatch.IssueSummary) { summary.Status = record.DoneStatus }
 
@@ -399,13 +399,17 @@ func TestALostLabelRemovalStopsTheWaitingRoot(t *testing.T) {
 		t.Fatalf("the delivered label removal leaves %s at %+v, want it without the label at sequence 2", reconcileWaiting, want)
 	}
 
-	rig := newIssueReconcileRig(t, every)
+	rig := newIssueReconcileRig(t)
 	rig.client.move(t, reconcileWaiting, "labels", unlabel)
 	stop := rig.refresh(t)
+	rig.w.wakeIssueRelist()
 	testwait.Eventually(t, "the reconcile's repair of "+reconcileWaiting, func() bool { return rig.repaired(t, reconcileWaiting, "label") })
 	stop()
 	if got := viewOf(t, rig.w.pool, reconcileWaiting); got != want {
 		t.Fatalf("%s after the reconcile = %+v, want it as the delivered event leaves it, %+v", reconcileWaiting, got, want)
+	}
+	if listings, _, _ := rig.client.reads(); listings != 1 {
+		t.Fatalf("the gap's pass read %d listings, want one", listings)
 	}
 	rig.assertRepaired(t, reconcileWaiting, "label", "true", "false")
 
@@ -416,12 +420,11 @@ func TestALostLabelRemovalStopsTheWaitingRoot(t *testing.T) {
 	rig.client.assertNoWrite(t)
 }
 
-// A person's done of a running root whose event the stand-in Dispatch drops closes the root in the
-// daemon's record at the reconcile's next pass: done, out of the workflow, its slot given back, as
-// the delivered event leaves it, the repair logged and counted.
+// A person's done of a running root whose event the intake gave up closes the root in the daemon's
+// record at once: done, out of the workflow, its slot given back, as the delivered event leaves it,
+// the repair logged and counted.
 func TestALostDoneClosesTheIssueInTheDaemonsRecord(t *testing.T) {
 	t.Parallel()
-	const every = 50 * time.Millisecond
 	done := func(summary *dispatch.IssueSummary) { summary.Status = record.DoneStatus }
 
 	want := eventPath(t, "the delivered done", reconcileRunning, func(t *testing.T, delivered *issueReconcileRig) {
@@ -431,9 +434,10 @@ func TestALostDoneClosesTheIssueInTheDaemonsRecord(t *testing.T) {
 		t.Fatalf("the delivered done leaves %s at %+v, want it done, with Dispatch's done and no slot", reconcileRunning, want)
 	}
 
-	rig := newIssueReconcileRig(t, every)
+	rig := newIssueReconcileRig(t)
 	rig.client.move(t, reconcileRunning, "status", done)
 	stop := rig.refresh(t)
+	rig.w.wakeIssueReconcile(reconcileRunning)
 	testwait.Eventually(t, "the reconcile's repair of "+reconcileRunning, func() bool { return rig.repaired(t, reconcileRunning, "status") })
 	stop()
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
@@ -443,54 +447,73 @@ func TestALostDoneClosesTheIssueInTheDaemonsRecord(t *testing.T) {
 	rig.client.assertNoWrite(t)
 }
 
-// A reconcile whose listing shows each recorded issue as its record holds it applies nothing: two
-// passes read the listing, and neither reads an event log, writes a record or an outbox row, or
-// logs or counts a repair.
+// A read of every issue whose listing shows each record as it stands applies nothing: it reads the
+// listing once, and reads no event log, writes no record and no outbox row, and logs and counts no
+// repair.
 func TestAReconcileWithNothingChangedAppliesNothing(t *testing.T) {
 	t.Parallel()
-	rig := newIssueReconcileRig(t, 20*time.Millisecond)
+	rig := newIssueReconcileRig(t)
 	before := map[string]*record.Issue{reconcileRunning: readIssue(t, rig.w.pool, reconcileRunning), reconcileWaiting: readIssue(t, rig.w.pool, reconcileWaiting)}
 	rows := outboxRows(t, rig.w.pool)
-	stop := rig.refresh(t)
-	testwait.Eventually(t, "two passes of the reconcile", func() bool {
-		listings, _ := rig.client.reads()
-		return listings >= 2
-	})
-	stop()
+
+	if left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil); left.all || len(left.issues) != 0 {
+		t.Fatalf("the pass left %+v owed, want nothing", left)
+	}
+
+	if listings, _, logReads := rig.client.reads(); listings != 1 || len(logReads) != 0 {
+		t.Fatalf("the pass read %d listings and the event logs %v, want the listing once and no log", listings, logReads)
+	}
 	for key, was := range before {
 		if now := readIssue(t, rig.w.pool, key); !reflect.DeepEqual(now, was) {
-			t.Fatalf("%s after two passes = %+v, want it as it stood, %+v", key, now, was)
+			t.Fatalf("%s after the pass = %+v, want it as it stood, %+v", key, now, was)
 		}
 	}
-	if _, logReads := rig.client.reads(); len(logReads) != 0 {
-		t.Fatalf("the passes read the event logs %v, want none", logReads)
-	}
 	if now := outboxRows(t, rig.w.pool); now != rows {
-		t.Fatalf("the passes left %d outbox rows, want the %d before them", now, rows)
+		t.Fatalf("the pass left %d outbox rows, want the %d before it", now, rows)
 	}
 	if lines := rig.repairsLogged(t); len(lines) != 0 || rig.w.issueRepairs.Load() != 0 {
-		t.Fatalf("the passes logged repairs %v and counted %d, want none", lines, rig.w.issueRepairs.Load())
+		t.Fatalf("the pass logged repairs %v and counted %d, want none", lines, rig.w.issueRepairs.Load())
 	}
 	rig.client.assertNoWrite(t)
 }
 
-// The intake's give-up of a Dispatch event wakes the reconcile at once (wakeIssueReconcile), so a
-// move whose event it gave up is applied without waiting out the interval: here an hour.
-func TestAGiveUpWakesTheIssueReconcileAtOnce(t *testing.T) {
+// A give-up's wake reads only the issue whose event was given up: with both issues' moves dropped,
+// the wake for the running root repairs it and leaves the waiting root's record as it stood, and
+// the gap's wake, which owes every issue, repairs the waiting root with one listing. The boot's own
+// listing covers a gap its consumers' open found: after it, nothing is owed.
+func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	t.Parallel()
-	rig := newIssueReconcileRig(t, time.Hour)
+	rig := newIssueReconcileRig(t)
 	rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+	rig.client.move(t, reconcileWaiting, "labels", func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
 	stop := rig.refresh(t)
-	rig.w.wakeIssueReconcile()
-	testwait.Eventually(t, "the woken reconcile's repair of "+reconcileRunning, func() bool { return rig.repaired(t, reconcileRunning, "status") })
+
+	rig.w.wakeIssueReconcile(reconcileRunning)
+	testwait.Eventually(t, "the give-up's repair of "+reconcileRunning, func() bool { return rig.repaired(t, reconcileRunning, "status") })
+	if got := viewOf(t, rig.w.pool, reconcileWaiting); !got.HandedOver || got.LastDispatchSeq != 1 {
+		t.Fatalf("%s after the give-up of %s's event = %+v, want it as it stood: the give-up owes its issue alone", reconcileWaiting, reconcileRunning, got)
+	}
+
+	rig.w.wakeIssueRelist()
+	testwait.Eventually(t, "the gap's repair of "+reconcileWaiting, func() bool { return rig.repaired(t, reconcileWaiting, "label") })
 	stop()
-	rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
+	if listings, rows, _ := rig.client.reads(); listings != 1 || !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
+		t.Fatalf("the passes read %d listings and the rows %v, want one listing, the gap's, and %s's row once, the give-up's", listings, rows, reconcileRunning)
+	}
+
+	rig.w.wakeIssueRelist()
+	if err := rig.w.reconcile(t.Context()); err != nil {
+		t.Fatalf("the boot's listing: %v", err)
+	}
+	if rig.w.owesIssueReconcile() {
+		t.Fatal("the reconcile owes a read after the boot's own listing, want none: that listing covers the gap")
+	}
 }
 
-// A person's todo on a running root, whose event the stand-in Dispatch drops, is recorded once by
-// the listing, the boot's and the reconcile's alike: the record takes Dispatch's todo and its
-// sequence and keeps its running status, phase and slot, so the next passes find it level with the
-// listing and read the issue's log no more.
+// A person's todo on a running root, whose event the daemon lost, is recorded once by the listing,
+// the boot's and the reconcile's alike: the record takes Dispatch's todo and its sequence and keeps
+// its running status, phase and slot, so a later read finds it level and reads the issue's log no
+// more.
 func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 	t.Parallel()
 	todo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }
@@ -501,19 +524,19 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 		}
 	}
 	t.Run("the reconcile", func(t *testing.T) {
-		rig := newIssueReconcileRig(t, time.Hour)
+		rig := newIssueReconcileRig(t)
 		rig.client.move(t, reconcileRunning, "status", todo)
 		for range 3 {
-			rig.w.reconcileIssues(t.Context(), issueReconcileOnInterval)
+			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 		}
 		kept(t, viewOf(t, rig.w.pool, reconcileRunning))
-		if _, logReads := rig.client.reads(); logReads[reconcileRunning] != 1 {
-			t.Fatalf("three passes read %s's log %d times, want once: the first records what the listing shows", reconcileRunning, logReads[reconcileRunning])
+		if _, _, logReads := rig.client.reads(); logReads[reconcileRunning] != 1 {
+			t.Fatalf("three passes read %s's log %d times, want once: the first records what Dispatch shows", reconcileRunning, logReads[reconcileRunning])
 		}
 		rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "todo")
 	})
 	t.Run("the boot", func(t *testing.T) {
-		rig := newIssueReconcileRig(t, time.Hour)
+		rig := newIssueReconcileRig(t)
 		rig.client.move(t, reconcileRunning, "status", todo)
 		if err := rig.w.reconcile(t.Context()); err != nil {
 			t.Fatalf("the boot's listing: %v", err)
@@ -535,7 +558,7 @@ func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	closed.DispatchStatus, closed.LastDispatchSeq = "testing", 2
 	putOutboxIssue(t, w.pool, w.records, closed)
 
-	w.reconcileIssues(t.Context(), issueReconcileOnInterval)
+	w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
 
 	got := readIssue(t, w.pool, writeChild)
 	if got == nil || got.Phase != phase.Done || got.Status != "testing" || got.DispatchStatus != "testing" || got.LastDispatchSeq != 4 {
@@ -546,9 +569,9 @@ func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	}
 }
 
-// A session's backlog of a running root, whose event the stand-in Dispatch drops, is set back by
-// the reconcile as its delivered event is (workflow's sessionStatusWrite): the root keeps working,
-// where a person's backlog would stop it.
+// A session's backlog of a running root, whose event the daemon lost, is set back by the reconcile
+// as its delivered event is (workflow's sessionStatusWrite): the root keeps working, where a
+// person's backlog would stop it.
 func TestALostSessionBacklogIsSetBackAsItsEventIs(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
@@ -559,26 +582,26 @@ func TestALostSessionBacklogIsSetBackAsItsEventIs(t *testing.T) {
 		t.Fatalf("the delivered session's backlog leaves %s at %+v, want it set back, at work in implementing with its slot", reconcileRunning, want)
 	}
 
-	rig := newIssueReconcileRig(t, time.Hour)
+	rig := newIssueReconcileRig(t)
 	rig.client.moveBy(t, reconcileRunning, "status", aSession, backlog)
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnInterval)
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
 		t.Fatalf("%s after the reconcile = %+v, want it as the delivered event leaves it, %+v", reconcileRunning, got, want)
 	}
 }
 
-// The reconcile's attempt bound bounds its listing alone: a pass whose reads of the stale issues'
-// logs take longer than that bound together still reads each and commits its repair.
+// The attempt bound bounds each read of what Dispatch shows alone: a pass whose reads of the stale
+// issues' logs take longer than that bound together still reads each and commits its repair.
 func TestASlowLogReadDoesNotStarveTheReconcile(t *testing.T) {
 	t.Parallel()
-	rig := newIssueReconcileRig(t, time.Hour)
+	rig := newIssueReconcileRig(t)
 	bounds := productionAppCalls()
 	bounds.attempt = 50 * time.Millisecond
 	rig.w.appCalls = &bounds
 	rig.client.logDelay = 3 * bounds.attempt
 	rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
 
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnInterval)
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
 
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "backlog" || got.Slot {
 		t.Fatalf("%s after a pass whose log read outlasted the attempt bound = %+v, want Dispatch's backlog applied", reconcileRunning, got)
@@ -591,7 +614,7 @@ func TestASlowLogReadDoesNotStarveTheReconcile(t *testing.T) {
 // listing's transaction changes nothing of it, and no repair is logged or counted.
 func TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord(t *testing.T) {
 	t.Parallel()
-	rig := newIssueReconcileRig(t, time.Hour)
+	rig := newIssueReconcileRig(t)
 	event := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
 	rig.client.onLog = func(key string) {
 		if key == reconcileRunning {
@@ -599,7 +622,7 @@ func TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord(t *testing.T) {
 		}
 	}
 
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnInterval)
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "backlog" {
 		t.Fatalf("%s after the event and the pass = %+v, want the event's backlog", reconcileRunning, got)

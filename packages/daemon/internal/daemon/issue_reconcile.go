@@ -17,38 +17,112 @@ import (
 )
 
 // The causes of an issue reconcile's pass (reconcileIssues), which each of its lines names: the
-// refresher's interval (issueReconcileEvery), and the intake's give-up of a Dispatch event
-// (wakeIssueReconcile).
+// intake's give-up of a Dispatch event (wakeIssueReconcile), and the Dispatch consumer created past
+// a gap (wakeIssueRelist).
 const (
-	issueReconcileOnInterval = "interval"
-	issueReconcileOnGiveUp   = "give-up"
+	issueReconcileOnGiveUp = "give-up"
+	issueReconcileOnGap    = "consumer gap"
 )
 
 // issueRepairedLine is the Warn line the issue reconcile writes for each field of a record its
 // listing's transaction changed: each one is a move whose event the daemon never applied.
-const issueRepairedLine = "workflow: the issue reconcile repaired the daemon's copy of an issue from Dispatch's listing"
+const issueRepairedLine = "workflow: the issue reconcile repaired the daemon's copy of an issue from Dispatch"
 
-// issueLeftLine is the Info line the issue reconcile writes for a record it found behind Dispatch's
-// listing and whose record its transaction changed nothing of: admission held the summary for the
-// Dispatch consumer to reach the stream (admit's Recover), the listing left the issue out of its
-// decision (reconcileListing), the move's own path keeps the record where it stands, or a newer fact
-// had already moved the record past the listing. The next pass reads it again while it stays behind.
-const issueLeftLine = "workflow: the issue reconcile changed nothing of a record behind Dispatch's listing; its next pass reads it again"
+// issueLeftLine is the Info line the issue reconcile writes for a record it found behind Dispatch
+// and whose record its transaction changed nothing of: admission held the summary for the Dispatch
+// consumer to reach the stream (admit's Recover), the listing left the issue out of its decision
+// (reconcileListing), the move's own path keeps the record where it stands, or a newer fact had
+// already moved the record past what the reconcile read.
+const issueLeftLine = "workflow: the issue reconcile changed nothing of a record behind what Dispatch showed it"
 
-// wakeIssueReconcile asks the refresher for one pass of the issue reconcile at once: the intake's
-// give-up of a Dispatch event (intake.ConsumerSpec.DispatchGivenUp), whose move nothing else would
-// tell the daemon.
-func (w *workflowRuntime) wakeIssueReconcile() { wake(w.issueReconcileWake) }
+// issueReconcileOwed is what the issue reconcile's next pass owes (reconcileOwed): the issues whose
+// Dispatch event the intake gave up, by key, and whether every issue of the project is owed a read.
+type issueReconcileOwed struct {
+	issues map[string]bool
+	all    bool
+}
+
+// wakeIssueReconcile owes the issue reconcile a read of issue and asks the refresher for its pass
+// at once: the intake gave up a Dispatch event of issue (intake.ConsumerSpec.DispatchGivenUp),
+// whose move no other event would tell the daemon.
+func (w *workflowRuntime) wakeIssueReconcile(issue string) {
+	w.issueReconcileMu.Lock()
+	if w.issueReconcileOwed.issues == nil {
+		w.issueReconcileOwed.issues = map[string]bool{}
+	}
+	w.issueReconcileOwed.issues[issue] = true
+	w.issueReconcileMu.Unlock()
+	wake(w.issueReconcileWake)
+}
+
+// wakeIssueRelist owes the issue reconcile a read of every issue of the project and asks the
+// refresher for its pass at once: the Dispatch consumer was created where the stream may have
+// passed events it never delivered (intake.ConsumerSpec.DispatchGap), of issues nobody can name.
+func (w *workflowRuntime) wakeIssueRelist() {
+	w.issueReconcileMu.Lock()
+	w.issueReconcileOwed.all = true
+	w.issueReconcileMu.Unlock()
+	wake(w.issueReconcileWake)
+}
+
+// relistCovered says the read of every issue the reconcile owes is made elsewhere: the boot's own
+// listing (reconcile), read after the consumers were opened, holds every move a consumer created past
+// a gap at that open may have missed.
+func (w *workflowRuntime) relistCovered() {
+	w.issueReconcileMu.Lock()
+	defer w.issueReconcileMu.Unlock()
+	w.issueReconcileOwed.all = false
+}
+
+// owesIssueReconcile says whether the issue reconcile owes any read: the cause of the refresher's
+// ninth job (refreshRepositories), which runs again on the refresher's retry while a pass leaves a
+// read owed.
+func (w *workflowRuntime) owesIssueReconcile() bool {
+	w.issueReconcileMu.Lock()
+	defer w.issueReconcileMu.Unlock()
+	return w.issueReconcileOwed.all || len(w.issueReconcileOwed.issues) != 0
+}
+
+// reconcileOwed is the refresher's ninth job: one pass of the issue reconcile over what it owes,
+// taken whole under issueReconcileMu, so what is owed after is owed to the next pass. A read of
+// every issue covers each owed issue too. A read the pass could not make is owed again.
+func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
+	w.issueReconcileMu.Lock()
+	owed := w.issueReconcileOwed
+	w.issueReconcileOwed = issueReconcileOwed{}
+	w.issueReconcileMu.Unlock()
+	var left issueReconcileOwed
+	switch {
+	case owed.all:
+		left = w.reconcileIssues(ctx, issueReconcileOnGap, nil)
+	case len(owed.issues) != 0:
+		left = w.reconcileIssues(ctx, issueReconcileOnGiveUp, slices.Sorted(maps.Keys(owed.issues)))
+	default:
+		return
+	}
+	if !left.all && len(left.issues) == 0 {
+		return
+	}
+	w.issueReconcileMu.Lock()
+	defer w.issueReconcileMu.Unlock()
+	w.issueReconcileOwed.all = w.issueReconcileOwed.all || left.all
+	for issue := range left.issues {
+		if w.issueReconcileOwed.issues == nil {
+			w.issueReconcileOwed.issues = map[string]bool{}
+		}
+		w.issueReconcileOwed.issues[issue] = true
+	}
+}
 
 // issueStale says whether recorded, the daemon's copy of an issue, may hold less than summary,
-// Dispatch's listing of it, shows: the listing has run past the record (record.Issue.Behind), and
+// Dispatch's reading of it, shows: the reading has run past the record (record.Issue.Behind), and
 // either it shows another status than the one the record last saw Dispatch show (DispatchStatus),
 // another legion label (HandedOver) or another parent, compared as the store keeps one
 // (storetext.Text), or the record's own status differs from that Dispatch status. The last is a
 // record whose status a move can change with no difference in the three: a closed issue a person
 // moved away and back while the daemon lost both events shows the same status at both ends, and
 // only the issue's log, which the listing's preparation reads (listedWrite), proves the move. A
-// listing at or below the record's sequence is never stale: the record has applied all it shows. A
+// reading at or below the record's sequence is never stale: the record has applied all it shows. A
 // title, a rank or a priority makes no record stale: none of them starts or stops work.
 func issueStale(recorded record.Issue, summary dispatch.IssueSummary) bool {
 	if !recorded.Behind(summary.LastSeq) {
@@ -88,58 +162,100 @@ func issueChanges(before, after *record.Issue) []issueChange {
 	return changed
 }
 
-// reconcileIssues is one pass of the issue reconcile, the refresher's ninth job: the controller
-// pattern's resync of the daemon's copy of each issue (its record's Dispatch status, label and
-// parent) from Dispatch, the one source of all three. The copy moves only on Dispatch's events, the
-// boot's listing and the daemon's own writes, so an event the daemon loses (the intake gives it up,
-// a durable consumer made fresh skips it, the stream drops it at 72 hours) would leave the record
-// wrong until the issue's next edit or the next boot, and every decision on it meanwhile — stop,
-// start, re-admit — would be made on the stale copy.
+// summaryOf is issue, Dispatch's row of one issue (dispatch.Client.IssueRow), as the listing would
+// show it, for the listing's path to apply.
+func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
+	return dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
+		HandedOver: issue.HandedOver, Priority: issue.Priority, Resolved: issue.Resolved, Labels: issue.Labels,
+		PrimaryArtifactID: issue.PrimaryArtifactID, LastSeq: issue.LastSeq, RankRevision: issue.RankRevision, ResolvedRepo: issue.ResolvedRepo,
+		BlockedBy: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread}
+}
+
+// reconcileIssues is one pass of the issue reconcile: it repairs the daemon's copy of issues (each
+// record's Dispatch status, label and parent) from Dispatch, the one source of all three, where the
+// intake knows it lost an event. The copy moves only on Dispatch's events, the boot's listing and
+// the daemon's own writes, so a lost event left the record wrong until the issue's next edit or the
+// next boot, and every decision on it meanwhile — stop, start, re-admit — was made on the stale
+// copy. Each loss is repaired where the intake detects it, and nowhere else: keys names the issues
+// whose Dispatch event the intake gave up, each read singly (dispatch.Client.IssueRow), and no keys
+// asks for every issue of the project, read in the boot's own listing (dispatch.Client.ListIssues),
+// since the Dispatch consumer created past a gap may have missed events of any issue. No clock runs
+// it: a stale record found with no such cause would name a loss the intake does not yet detect,
+// which is to be fixed where it happens.
 //
-// A pass reads the project's listing, the read the boot's reconcile makes (dispatch.Client.ListIssues,
-// bounded by the attempt bound), and keeps each recorded issue the listing shows the record stale
-// against (issueStale). A pass that keeps none ends there: no event log is read, no transaction is
-// opened, nothing is written. Otherwise the whole listing is applied as a recovery's listing is
-// (applyListing, boot false), scoped to the issues still stale once the catch-up of their own
-// writes has applied: through admission's reconcile (admit's Recover), which runs a status move
-// through the engine's own transition table as the move's event would, the move's author read from
-// the issue's event log (listedWrite), and records a label or parent as that event's observation.
-// That is the path the boot's listing takes, so the reconcile adds no second writer and no second
-// decision: a lost backlog stops the issue, a lost done closes it in the record, a lost label
-// removal takes a waiting root out of the line, and a session's lost status is set back, each as
-// the delivered event would, and the reconcile writes nothing to Dispatch. Its result is the record
-// a rebuild from Dispatch's state gives, which the tree model proves is rule 2's running set
-// (core/lean/Cores/Tree/Proofs.lean, engine_from_scratch, on infra-6532/tree-model).
+// Each record the reading shows stale (issueStale) is applied as a recovery's listing is
+// (applyListing, boot false), scoped to the issues still stale once the catch-up of their own writes
+// has applied: through admission's reconcile (admit's Recover), which runs a status move through
+// the engine's own transition table as the move's event would, the move's author read from the
+// issue's event log (listedWrite), and records a label or parent as that event's observation. That
+// is the path the boot's listing takes, so the reconcile adds no second writer and no second
+// decision: a lost backlog stops the issue, a lost done closes it in the record, a lost label removal
+// takes a waiting root out of the line, and a session's lost status is set back, each as the
+// delivered event would, and the reconcile writes nothing to Dispatch. A pass with no stale record
+// opens no transaction and reads no event log.
 //
-// Only the listing shares the attempt bound. The reads of the issues' event logs and the
-// transaction run under ctx, the refresher's, as the boot's listing runs under the boot's: each
-// Dispatch read is bounded by the client's own request bound (dispatch.HTTPClient), so a pass with
-// many stale issues reads each in its turn and commits, rather than spending one shared bound
-// before its transaction starts and committing nothing at every pass.
+// Only the reads of what Dispatch shows take the attempt bound, each its own. The reads of the
+// issues' event logs and the transaction run under ctx, the refresher's, as the boot's listing runs
+// under the boot's: each Dispatch read is bounded by the client's own request bound
+// (dispatch.HTTPClient), so a pass with many stale issues reads each in its turn and commits.
 //
 // The repairs are what the listing's transaction changed (listingWatch, issueChanges), never what a
 // fact applied before or after it: each field changed is logged at Warn (issueRepairedLine), naming
 // the issue, the field and both values, and counted (issueRepairs), the count riding on the line. A
 // stale record the transaction changed nothing of is logged at Info (issueLeftLine): a summary
-// admission holds for the consumer is applied at its release, which counts no repair. A listing,
-// a read or an apply that fails is logged, and the next pass, on the interval or the next give-up,
-// reads again. cause names what started the pass.
-func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string) {
-	listing, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	issues, err := w.dispatch.ListIssues(listing, w.dispatchProject, nil)
-	cancel()
-	if err != nil {
-		if ctx.Err() == nil {
-			w.log.Warn("workflow: the issue reconcile could not read Dispatch's listing; its next pass reads it again", "cause", cause, "error", err)
+// admission holds for the consumer is applied at its release, which counts no repair. It answers
+// what the pass could not read or apply, for the refresher to owe again: every issue, where the
+// listing or the apply failed, and each issue whose own read failed. cause names what started it.
+func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, keys []string) issueReconcileOwed {
+	var issues []dispatch.IssueSummary
+	var left issueReconcileOwed
+	if keys == nil {
+		listing, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+		listed, err := w.dispatch.ListIssues(listing, w.dispatchProject, nil)
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				w.log.Warn("workflow: the issue reconcile could not read Dispatch's listing; it reads it again", "cause", cause, "error", err)
+			}
+			return issueReconcileOwed{all: true}
 		}
-		return
+		issues = listed
+	}
+	for _, key := range keys {
+		read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+		issue, err := w.dispatch.IssueRow(read, key)
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				w.log.Warn("workflow: the issue reconcile could not read an issue from Dispatch; it reads it again", "cause", cause, "issue", key, "error", err)
+			}
+			if left.issues == nil {
+				left.issues = map[string]bool{}
+			}
+			left.issues[key] = true
+			continue
+		}
+		issues = append(issues, summaryOf(issue))
+	}
+	failed := func() issueReconcileOwed {
+		if keys == nil {
+			return issueReconcileOwed{all: true}
+		}
+		owed := issueReconcileOwed{issues: maps.Clone(left.issues)}
+		if owed.issues == nil {
+			owed.issues = map[string]bool{}
+		}
+		for _, summary := range issues {
+			owed.issues[summary.Key] = true
+		}
+		return owed
 	}
 	records, err := w.issueRecords(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			w.log.Warn("workflow: the issue reconcile could not read the records; its next pass reads them again", "cause", cause, "error", err)
+			w.log.Warn("workflow: the issue reconcile could not read the records; it reads them again", "cause", cause, "error", err)
 		}
-		return
+		return failed()
 	}
 	stale := map[string]dispatch.IssueSummary{}
 	for _, summary := range issues {
@@ -148,10 +264,10 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string) {
 		}
 	}
 	if len(stale) == 0 {
-		w.log.Debug("workflow: the issue reconcile found every record level with Dispatch's listing", "cause", cause, "listed", len(issues))
-		return
+		w.log.Debug("workflow: the issue reconcile found every record it read level with Dispatch", "cause", cause, "read", len(issues))
+		return left
 	}
-	keys := slices.Sorted(maps.Keys(stale))
+	stales := slices.Sorted(maps.Keys(stale))
 	var watch listingWatch
 	if _, _, err := w.applyListing(ctx, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 		_, kept := stale[summary.Key]
@@ -159,11 +275,11 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string) {
 		return kept && recorded != nil && issueStale(*recorded, summary)
 	}, false, &watch); err != nil {
 		if ctx.Err() == nil {
-			w.log.Warn("workflow: the issue reconcile's apply did not commit; its next pass reads the listing again", "cause", cause, "issues", keys, "error", err)
+			w.log.Warn("workflow: the issue reconcile's apply did not commit; it reads Dispatch again", "cause", cause, "issues", stales, "error", err)
 		}
-		return
+		return failed()
 	}
-	for _, key := range keys {
+	for _, key := range stales {
 		summary := stale[key]
 		changed := issueChanges(watch.before[key], watch.after[key])
 		if len(changed) == 0 {
@@ -175,6 +291,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string) {
 				"dispatch", summary.Status, "sequence", summary.LastSeq, "cause", cause, "repairs_total", w.issueRepairs.Add(1))
 		}
 	}
+	return left
 }
 
 // issueRecords is every record, by key, read in one read-only transaction.
