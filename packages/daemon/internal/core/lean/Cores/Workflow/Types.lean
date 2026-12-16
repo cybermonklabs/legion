@@ -206,6 +206,15 @@ structure LineStep where
   claimAgent : String := ""
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.HeadReturn` (design row 1 of INFRA-3570; LEGION, 00:01Z): the head of the task's last
+`head_failed` return and the failing checks that return has carried so far. The runner clears it when the
+task's pull request's head moves; the core reads it only at a `head_failed` whose head is the task's own
+(its stale guard), so a moved head never matches it either way. -/
+structure HeadReturn where
+  head : String := ""
+  failing : List String := []
+  deriving DecidableEq, Repr, Inhabited
+
 structure Task where
   id : String
   line : List LineStep
@@ -232,6 +241,9 @@ structure Task where
   /-- The runs again of the step at `«at»` in a row (design row 4 of INFRA-3570); 0 once the task leaves
   that place. -/
   reruns : Int64 := 0
+  /-- The task's last `head_failed` return (LEGION, 00:01Z): a later `head_failed` at that head makes no
+  second return and counts no round. -/
+  lastReturn : HeadReturn := {}
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

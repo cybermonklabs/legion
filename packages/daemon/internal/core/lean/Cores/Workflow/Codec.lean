@@ -210,13 +210,22 @@ instance : Wire LineStep where
     pure (⟨phase, role, claim, implements, attests, type, owner, agent, claimAgent⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire HeadReturn where
+  put x rest := Wire.put x.head <| Wire.put x.failing rest
+  get bs := do
+    let (head, bs) ← Wire.get (α := String) bs
+    let (failing, bs) ← Wire.get (α := List String) bs
+    pure (⟨head, failing⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.line <| Wire.put x.at <| Wire.put x.state <|
     Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
     Wire.put x.needs <| Wire.put x.passedHead <| Wire.put x.joinedHead <| Wire.put x.joinedInputs <|
     Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.joinUnqueued <|
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.rounds <|
-    Wire.put x.conflictRounds <| Wire.put x.capTold <| Wire.put x.agentHeldByChildren <| Wire.put x.reruns rest
+    Wire.put x.conflictRounds <| Wire.put x.capTold <| Wire.put x.agentHeldByChildren <| Wire.put x.reruns <|
+    Wire.put x.lastReturn rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -241,9 +250,10 @@ instance : Wire Task where
     let (capTold, bs) ← Wire.get (α := Int64) bs
     let (agentHeldByChildren, bs) ← Wire.get (α := Bool) bs
     let (reruns, bs) ← Wire.get (α := Int64) bs
+    let (lastReturn, bs) ← Wire.get (α := HeadReturn) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
-      rounds, conflictRounds, capTold, agentHeldByChildren, reruns⟩, bs)
+      rounds, conflictRounds, capTold, agentHeldByChildren, reruns, lastReturn⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Run where
@@ -931,6 +941,9 @@ instance : Mark LineStep where
     Mark.mark (p + 4) x.implements, Mark.mark (p + 5) x.attests, Mark.mark (p + 6) x.type,
     Mark.mark (p + 7) x.owner, Mark.mark (p + 8) x.agent, Mark.mark (p + 9) x.claimAgent⟩
 
+instance : Mark HeadReturn where
+  mark p x := ⟨Mark.mark (p + 1) x.head, Mark.mark (p + 2) x.failing⟩
+
 instance : Mark Task where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.line, Mark.mark (p + 3) x.at,
     Mark.mark (p + 4) x.state, Mark.mark (p + 5) x.pass,
@@ -940,7 +953,7 @@ instance : Mark Task where
     Mark.mark (p + 14) x.joinBlocked, Mark.mark (p + 15) x.joinUnqueued, Mark.mark (p + 16) x.pullState,
     Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.rounds,
     Mark.mark (p + 20) x.conflictRounds, Mark.mark (p + 21) x.capTold, Mark.mark (p + 22) x.agentHeldByChildren,
-    Mark.mark (p + 23) x.reruns⟩
+    Mark.mark (p + 23) x.reruns, Mark.mark (p + 24) x.lastReturn⟩
 
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,
