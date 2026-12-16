@@ -381,7 +381,7 @@ for (const end of ["live", "gone"] as const) {
     const unaccepted = codedReply({
       accepted_as: null,
       accepted_at: null,
-      write_receipt: null,
+      write_receipt: undefined,
       held_reason: null,
       held_at: null,
     });

@@ -388,7 +388,7 @@ for (const when of ["live", "left", "unlisted"] as const) {
       await openSend(when, NOT_YET_KNOWN, {
         accepted_as: null,
         accepted_at: null,
-        write_receipt: null,
+        write_receipt: undefined,
         held_at: null,
         reply_reason: "transcript_unread",
       });
