@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -39,7 +40,7 @@ func TestATaskProgressPauseIsHeldOnlyOnceTheCurrentRoundHasEnded(t *testing.T) {
 			bounds.transaction, bounds.idle = testwait.UntilGiveUp(t), 0
 			service.taskProgressTest = &taskProgressTest{
 				bounds:    &bounds,
-				inPublish: func(_ context.Context, pid uint32) { publish.park(pid) },
+				inPublish: func(_ context.Context, tx pgx.Tx) { publish.park(tx.Conn().PgConn().PID()) },
 			}
 			var key string
 			if round.name == "boot" {

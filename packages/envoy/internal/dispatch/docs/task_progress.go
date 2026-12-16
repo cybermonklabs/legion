@@ -458,7 +458,7 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 		if err != nil {
 			return fmt.Errorf("lock drifted issues: %w", err)
 		}
-		s.taskProgressTest.publish(ctx, tx.Conn().PgConn().PID())
+		s.taskProgressTest.publish(ctx, tx)
 		if len(taken) > 0 {
 			held := make(map[string]bool, len(taken))
 			for _, owner := range taken {
@@ -606,14 +606,14 @@ func (s *Service) runTaskProgressTransaction(
 // taskProgressRoundRetryFirst as the wait before a round's first retry, and bounds, when set,
 // replaces taskProgressLimits. inCount runs in a batch's count phase, once its snapshot has
 // committed and before it counts, with no transaction and no owner lock of the batch open, and
-// inPublish in its publish transaction, on that transaction's backend, between the owner locks
-// and the write: a test parks the batch in either. afterTransaction is told of each transaction a
-// batch opened once it has ended.
+// inPublish in its publish transaction, which it is given, between the owner locks and the
+// write: a test parks the batch in either. afterTransaction is told of each transaction a batch
+// opened once it has ended.
 type taskProgressTest struct {
 	firstRetry       time.Duration
 	bounds           *taskProgressBounds
 	inCount          func(ctx context.Context, keys []string)
-	inPublish        func(ctx context.Context, pid uint32)
+	inPublish        func(ctx context.Context, tx pgx.Tx)
 	afterTransaction func(taskProgressTransaction)
 }
 
@@ -642,9 +642,9 @@ func (t *taskProgressTest) count(ctx context.Context, keys []string) {
 	}
 }
 
-func (t *taskProgressTest) publish(ctx context.Context, pid uint32) {
+func (t *taskProgressTest) publish(ctx context.Context, tx pgx.Tx) {
 	if t != nil && t.inPublish != nil {
-		t.inPublish(ctx, pid)
+		t.inPublish(ctx, tx)
 	}
 }
 
