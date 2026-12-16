@@ -322,6 +322,7 @@ func TestANonterminalFailedReconnectClosesNoSocket(t *testing.T) {
 // own deadline. Not parallel: the socket seams are process-global (sever.go); the row filters them
 // to the sockets of its own relay, and no other row runs while it does.
 func TestARequestTakenIntoAClosedSocketsBufferEndsAtItsRetirement(t *testing.T) {
+	// Not parallel: socketWriteShort and socketReadFails are process-global (sever.go).
 	const stream = "EPOCH_RETIREMENT"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+stream)
 	relayed, err := url.Parse(relay.URL())

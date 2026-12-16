@@ -61,6 +61,7 @@ func epochDialerOf(t *testing.T, conn *nats.Conn) *severableDialer {
 // report does not return within heldMargin. Not parallel: the capture's bound is a span on the
 // wall clock, which a row in parallel can stretch.
 func TestACaptureNeedsNoDrainAndNoNatsLock(t *testing.T) {
+	// Not parallel: the capture's bound is heldMargin on the wall clock, which a row beside it can stretch.
 	client, hold := proxiedClient(t, WithName(t.Name()), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	drainTook := make(chan struct{}, 1)
@@ -152,6 +153,7 @@ func TestACaptureNeedsNoDrainAndNoNatsLock(t *testing.T) {
 // seam is process-global (sever.go); the row filters it to its own dialer, and no other row runs
 // while it does.
 func TestANonterminalFailedReconnectMovesNoEpoch(t *testing.T) {
+	// Not parallel: socketWriteShort is process-global (sever.go); the row filters it to its own dialer.
 	client, hold := proxiedClient(t, answered(t, WithName(t.Name()), WithReconnectWait(shortReconnectWait))...)
 	conn := client.Connection()
 	dialer := epochDialerOf(t, conn)
@@ -232,6 +234,7 @@ func TestANonterminalFailedReconnectMovesNoEpoch(t *testing.T) {
 // Not parallel: the socket seams are process-global (sever.go); each sub-row filters them to its
 // own dialer, and no other row runs while it does.
 func TestEachCloseOfOneSocketMovesTheEpochOnce(t *testing.T) {
+	// Not parallel: socketWriteShort and socketReadFails are process-global (sever.go).
 	// partWritten connects a client, makes one write of its established socket short and holds
 	// the read loop's failed read of that socket, and returns the client's connection, the socket,
 	// the epoch captured before the short write, the one captured after its close, the func that
@@ -431,6 +434,7 @@ func TestEachCloseOfOneSocketMovesTheEpochOnce(t *testing.T) {
 // shares one dialer across a connect's tries and answers the epoch the dialer was made with) is
 // closed by the failed try's close, and fails both.
 func TestAnInitialConnectFailureMovesNoLoadedEpoch(t *testing.T) {
+	t.Parallel()
 	t.Run("foreground: each failed try dials through a dialer of its own", func(t *testing.T) {
 		t.Parallel()
 		start := time.Now()

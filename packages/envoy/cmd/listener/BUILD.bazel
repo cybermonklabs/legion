@@ -630,6 +630,7 @@ go_test(
         "testmain_test.go",
         "thermo_ops_test.go",
         "topology_bucket_test.go",
+        "transport_compose_test.go",
         "unclaimed_role_keep_test.go",
         "unplaceable_delivery_acceptance_test.go",
         "unread_record_handoff_test.go",
