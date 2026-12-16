@@ -885,7 +885,8 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
       });
       await page.reload();
       await (await inboxRead).finished();
-      const opened = listed && access[readerKind === "issue-comment" ? 0 : 1].status === 200;
+      const ownerListAnswered = access[readerKind === "issue-comment" ? 0 : 1].status === 200;
+      const opened = listed && ownerListAnswered;
       const key = `reader/${readerKind}/bob/access`;
       if (opened) {
         records.push(...setupRecords(key, await openThreadStages(page, seed, thread)));
@@ -916,19 +917,72 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
             : [];
         return [...own, ...Object.values(row).flatMap(excerpts)];
       };
+      const response = (path: (typeof access)[number]) => ({
+        route: normalizedJson(path.path, seed.aliases),
+        status: path.status,
+        code: typeof path.body?.code === "string" ? path.body.code : null,
+        seeded: seeded(path.body),
+      });
+      // The thread's own read (path 2) is held to the base only while the reader's owner list for
+      // the thread answers. Where that list refuses, the candidate answers the read as it answers
+      // an unknown comment id, which the base does not, so in both builds the read leaves the
+      // compared evidence and the owner list's own refusal stays compared; the read's answer is
+      // kept beside the record, uncompared, for the cause record.
+      const focusedPath = info.outputPath("owner-access-focused.json");
+      await writeFile(
+        focusedPath,
+        JSON.stringify(
+          { ...response(access[2]), focusedExcerpts: excerpts(access[2].body), ownerListAnswered },
+          null,
+          2
+        )
+      );
+      await info.attach("owner-access-focused", {
+        path: focusedPath,
+        contentType: "application/json",
+      });
+      if (PARITY_BUILD === "candidate" && !ownerListAnswered) {
+        const missing = randomUUID();
+        const answerOf = async (id: string) => {
+          const read = await context.request.get(`/api/v1/comments/${id}`);
+          // An answer names its target by the id it was asked for, and the server stamps each
+          // answer with the time it is sent, so both are read past as the API's own test does.
+          const named = (text: string) =>
+            text.replaceAll(id, "{comment}").replace(/"as_of":"[^"]*"/g, "");
+          const text = await read.text();
+          return {
+            body: named(text),
+            headers: Object.fromEntries(
+              Object.entries(read.headers())
+                .filter(([name]) => name !== "date")
+                .map(([name, value]) => [name, named(value)])
+            ),
+            seeded: seeded(text),
+            status: read.status(),
+          };
+        };
+        const hidden = await answerOf(thread.id);
+        const unknown = await answerOf(missing);
+        expect(
+          { body: hidden.body, headers: hidden.headers, status: hidden.status },
+          "the thread's own read for a reader whose owner list refuses, against an unknown comment id's answer"
+        ).toEqual({ body: unknown.body, headers: unknown.headers, status: unknown.status });
+        expect(hidden.seeded, "seeded objects the thread's own read hands that reader").toEqual([]);
+      }
       records.push({
         ...(opened && threadDrawn ? placedRecord(key, await placedThreadSurface(page)) : { key }),
-        evidence: {
-          responses: access.map(({ path, status, body }) => ({
-            route: normalizedJson(path, seed.aliases),
-            status,
-            code: typeof body?.code === "string" ? body.code : null,
-            seeded: seeded(body),
-          })),
-          listed,
-          focusedExcerpts: excerpts(access[2].body),
-          threadDrawn,
-        },
+        evidence: ownerListAnswered
+          ? {
+              responses: access.map(response),
+              listed,
+              focusedExcerpts: excerpts(access[2].body),
+              threadDrawn,
+            }
+          : {
+              responses: access.filter((_, at) => at !== 2).map(response),
+              listed,
+              threadDrawn,
+            },
       });
       expectNoCandidateFailures(records);
     } finally {
