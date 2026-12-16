@@ -38,13 +38,15 @@ That exclusion does not remove the ask-card rows that the full browser suite its
 The parallel projects' rows run as spec groups. Each group is one Bazel test target of each lane,
 `e2e_full_shard_<n>` and `e2e_pull_request_shard_<n>` (packages/dispatch/BUILD.bazel), that
 declares its specs, their import closure and the fixtures they open, so a change to one spec
-reaches its group's two targets and no other. The real-stack groups are the lists of
+reaches its group's two targets and no other. A build action computes each group's closure from
+the tree being built (`:e2e_<id>_closure`, `packages/dispatch/e2e/import-closure.bzl`), so no
+checked-in file lists it: a change to a module a group does not import runs that group's action
+again, which writes the same directory, so the group's key and its cached result stay as they
+were. The real-stack groups are the lists of
 `packages/dispatch/browser-groups.bzl`, packed by each spec's measured full-lane time so each group
 runs about six minutes of tests; a spec those lists do not name joins the group its path hashes
-to, so a pull request that adds a spec changes one group and edits no list of them. Until the
-import manifest (`e2e/browser-imports.bzl`) is generated again, that group takes the whole
-harness as its inputs, and the manifest's drift test fails. The files no group holds are
-`e2e/browser-step-specs.bzl`'s, which the step targets run; `e2e/__tests__/pull-request-lane.test.ts`
+to, so a pull request that adds a spec changes one group and edits no list of them. The files no
+group holds are `e2e/browser-step-specs.bzl`'s, which the step targets run; `e2e/__tests__/pull-request-lane.test.ts`
 holds the groups' union to the files each lane's projects select. The stub specs, the
 layout rows among them, are one group, which serves the web build and starts no server; a
 real-stack group starts its own file store, database and servers. The concurrent-edit witness,
