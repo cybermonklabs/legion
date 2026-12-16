@@ -974,8 +974,8 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
-# The access-case ledger (access_cases_test.go), which reads the 13 access cases of
-# dispatch://INFRA-6168 against testdata/access_cases.tsv. It runs in api_access_cases_test, a
+# The access-case ledger (access_cases_test.go), which reads the 13 access cases of row security
+# against testdata/access_cases.tsv. It runs in api_access_cases_test, a
 # part with no slow tag, so a pull request's CI runs it wherever a change reaches this package:
 # api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
 ACCESS_CASES = ["TestTheAccessCasesReadAsTheLedgerSays"]
@@ -1337,8 +1337,7 @@ go_test_part(
 
 # The access-case ledger (ACCESS_CASES) alone, on the package's Postgres service and with no slow
 # tag, so a pull request's CI runs it wherever a change reaches this package: it is the
-# instrument each policy slice of dispatch://INFRA-6168 is held to, and a slice whose diff does
-# not reach this package still moves what it reads.
+# instrument each row-security policy slice is held to.
 # keep
 go_test_part(
     name = "api_access_cases_test",

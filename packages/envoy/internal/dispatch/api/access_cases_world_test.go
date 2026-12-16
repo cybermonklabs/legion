@@ -1,10 +1,9 @@
 // access_cases_world_test.go builds the world TestTheAccessCasesReadAsTheLedgerSays measures the
-// access cases of dispatch://INFRA-6168/artifact/access-cases-for-6138-md on: main's
-// newPrivateDocumentRig (alice owns PRIV, carol is on its access list, bob is a full member it
-// does not name, BRK is public), extended with the seeds, and none of the fixes, of the
-// access-cases branch's rigs at cybermonklabs/legion d35f7def, and with the two projects case 12's
-// finding names. Nothing here holds a row to a project: each slice of INFRA-6168 does that, and
-// this world is what its ledger row is measured on before and after it.
+// access cases on: newPrivateDocumentRig (alice owns PRIV, carol is on its access list, bob is a
+// full member it does not name, BRK is public), extended with the seeds of the private-project
+// rigs that first showed each case, and with the two projects of case 12. Nothing here holds a
+// row to a project: each slice of the row-security work does that, and this world is what its
+// ledger row is measured on before and after it.
 package api
 
 import (
@@ -49,9 +48,8 @@ const (
 	// accessCaseReadToken the token itself: a full member's token that names no project.
 	accessCaseReadSession = "ses_accesscasesread"
 	accessCaseReadToken   = "a-read-only-token-of-a-full-member"
-	// accessCasePublicX and accessCasePrivateX are case 12's two projects, as the finding names
-	// them (dispatch://INFRA-7328/comment/df990c65-f1f2-48b2-9ab7-41f4d9495816): three issues
-	// each, PRIVX private and alice its owner, bob a full member its list does not name.
+	// accessCasePublicX and accessCasePrivateX are case 12's two projects: three issues each,
+	// PRIVX private and alice its owner, bob a full member its list does not name.
 	accessCasePublicX  = "PUBX"
 	accessCasePrivateX = "PRIVX"
 	// accessCasePrivateLens is the lens the world writes on the private project's issue, and
@@ -335,6 +333,15 @@ func (world *accessCaseWorld) seedListAsks(t *testing.T) {
 		answered := dispatchRequest(t, world.handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
 			map[string]any{"text": "The way is kept."}, brokerTestPerson)
 		requireTaken(t, "answer the list ask "+ask, answered, http.StatusOK)
+		// A session's answers are the ask.answered events whose published_destinations hold its
+		// topic, which the outbox records as it publishes the answer to the asking session. This
+		// server runs no outbox, so the answer is marked delivered as the outbox marks it.
+		if tag, err := world.database.Pool.Exec(context.Background(), `
+			update events set published_destinations = array[$2::text], published_at = now()
+			where type = 'ask.answered' and payload->>'id' = $1
+		`, ask, contracts.LegacyAgentSubject(brokerTestSession)); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("mark the answer of %s delivered to %s: %s, %v", ask, brokerTestSession, tag, err)
+		}
 	}
 	askedOf := func(issue, of string) string {
 		t.Helper()
