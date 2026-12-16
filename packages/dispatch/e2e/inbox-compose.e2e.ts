@@ -41,8 +41,7 @@ import { asUser } from "./users";
  * recipient's state before Send and each one's outcome after it, and the focus rules of the
  * dialog's own hand-off for its held Send and its Done.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * session.
+ * Everything here is made up.
  */
 
 /** The margin an absence - a request the page must not make - is read after. */

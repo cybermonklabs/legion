@@ -37,9 +37,9 @@
 # pods nor their logs. A Job holds no checkout, so the shell each container runs is written into
 # the manifest here.
 #
-# Inputs. Every value private to a deployment is an input and never a literal here: this
-# repository is public, and its deployment's namespace, compute class, bucket and the labels and
-# annotations its admission requires are in that deployment's own declaration.
+# Inputs. Every value of a deployment is an input and never a literal here: its namespace, compute
+# class, bucket and the labels and annotations its admission requires are in that deployment's own
+# declaration.
 #
 #   --image <ref>@sha256:<64 hex>   required: the worker image, by digest, never by tag: its go
 #                                   builds the harness and each --build, its git and jj build the
@@ -160,7 +160,7 @@ usage: scripts/e2e/review-clone-refs-job.sh --image <ref>@sha256:<64 hex> --harn
   --dry-run        render and validate the manifest, print it, create nothing, and exit.
 
 The values of --namespace, --node-selector, --out and of the labels and annotations are the
-deployment's own; this public repository carries none of them.
+deployment's own.
 The harness commit does not classify a candidate. Name at least one clone-era fixed candidate
 with --fixed and one clone-era negative control. Shared-workspace binaries are not candidates
 for these legacy clone assertions. Use shared-review-kind.sh and review-head-relaunch.sh for them.
@@ -566,7 +566,7 @@ echo "selector:"
 printf '%s' "$selector_yaml"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/review-clone-refs-job.XXXXXX")
-# Outside the checkout on purpose: a workspace is a jj working copy of this public repository, so
+# Outside the checkout on purpose: a workspace is a jj working copy of this repository, so
 # a manifest written there would be snapshotted into the role's own commit.
 
 if [ "$dry_run" -eq 1 ]; then

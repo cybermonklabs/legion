@@ -22,8 +22,7 @@
  * question as one line. No row carries `@phone`: the `iphone` project's 390 px never draws the
  * column.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  *
  * @stack real the server reads each stored question, option, answer, earlier wording and resolution
  * reason into the tree the card draws, resolves each reference's title and the live session's name,

@@ -34,8 +34,7 @@ import { asUser } from "./users";
  * R3). An ask's own thread in the Inbox is in `threads-order.stub.e2e.ts`, and the three threads
  * both files are read over are in `threads-order.ts`.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 test("a document block's thread folds and places its box by the chosen order", async ({

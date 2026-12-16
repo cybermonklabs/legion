@@ -29,6 +29,9 @@ expansion, so a header built from a token file appears in the log with the token
   the result lines you need, excluding any line with the credential.
 - If a token reached your transcript anyway, delete the file that holds it and tell the architect
   the exact file and role, so the operator can rotate it.
+- A comment that carries a credential is deleted, not edited: an edit keeps the old text in the
+  comment's history, which anyone who can read the repository can open. Then the credential is
+  rotated.
 
 ## Evidence
 

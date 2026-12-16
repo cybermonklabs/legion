@@ -14,8 +14,7 @@ import { asUser } from "./users";
  * is not a stubbed row above it. The rest - the old Replies address and the Type filter over
  * the one list - is in `inbox-threads.stub.e2e.ts`.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 // It is no stubbed row: it opens the Inbox and then navigates to another page while the shell's

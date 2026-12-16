@@ -25,7 +25,7 @@ import (
 
 // refsSampleJSON is the measured shape of production's references answers on 2026-10-27: an array
 // of 160 arrays, one per sampled issue in key order, holding the version count of every member of
-// that issue's answer. It names no issue and no host, and nothing else of the sample is used.
+// that issue's answer. Nothing else of the sample is used.
 //
 //go:embed refs-sample-2026-10-27.json
 var refsSampleJSON []byte

@@ -38,6 +38,9 @@
 #   IOC_CLONES      the clone root: the three clones at the commits sources.json pins, and
 #                   deployment, the deployment repository, which rows read with git,
 #                   fetched blobless at the commits its private_repositories entry pins
+#   IOC_DEPLOYMENT_REPO  the deployment repository as <owner>/<name>, from the url of its
+#                   private_repositories entry (ioc_env_deployment_repo), which the rows that
+#                   read it name it by
 #   IOC_EVID        the absolute path of the committed evidence/ directory
 #   IOC_DESIGN      the design under check, dispatch://INFRA-3134/artifact/ioc-design-2026-11-12-md
 #   IOC_COMMENT     the reconciliation under check, dispatch://INFRA-3134/comment/326a044a-…
@@ -129,44 +132,14 @@
 #
 # It needs uv, git, jq, curl, python3 and dispatch, and it needs the three clones and the
 # deployment repository's, which it clones at the commits sources.json pins when they are
-# missing or not whole. It reads which repository that is from IOC_DEPLOYMENT_REPO alone,
-# written <owner>/<name>, since this tree is public and names it nowhere, and refuses by
-# that name when it is not set; a refusal it prints, and a line of git's it passes on from
-# that repository's fetch, names that variable and never its value (ioc_env_hidden). It
-# reads GitHub through git and the REST API and never
+# missing or not whole. It reads GitHub through git and the REST API and never
 # through gh, which in a Legion pod is scoped to this project's owners alone. It refuses,
 # with a line naming what it could not prepare and a non-zero status, rather than leaving a
 # variable pointing at something that is not there.
 
-# ioc_env_hidden <text>; prints <text> with the deployment repository's name, the value of
-# IOC_DEPLOYMENT_REPO, written as the literal $IOC_DEPLOYMENT_REPO wherever it stands, in
-# whatever case, since GitHub reads a name without case, so its address reads
-# https://github.com/$IOC_DEPLOYMENT_REPO: the one rule by which a line that can carry the
-# name, a refusal here or a stop of check.sh, a line of git's or curl's they quote among
-# them, names the input and never its value. A value with no / names no repository, and
-# the text is printed as it stands. It runs by bash alone.
-ioc_env_hidden() {
-    local text="$1" value="${IOC_DEPLOYMENT_REPO:-}" nocase=0
-    if [[ "$value" == ?*/?* ]]; then
-        shopt -q nocasematch && nocase=1
-        shopt -s nocasematch
-        text="${text//"$value"/'$IOC_DEPLOYMENT_REPO'}"
-        [ "$nocase" = 1 ] || shopt -u nocasematch
-    fi
-    printf '%s' "$text"
-}
-
 ioc_env_refuse() {
-    printf 'env.sh cannot prepare %s: %s\n' "$(ioc_env_hidden "$1")" "$(ioc_env_hidden "$2")" >&2
+    printf 'env.sh cannot prepare %s: %s\n' "$1" "$2" >&2
     return 1
-}
-
-ioc_env_hidden_run() {
-    local said status
-    said="$("$@" 2>&1)"
-    status=$?
-    [ -z "$said" ] || printf '%s\n' "$(ioc_env_hidden "$said")" >&2
-    return "$status"
 }
 
 ioc_env_need() {
@@ -225,28 +198,21 @@ ioc_env_clone() {
 ioc_env_git() { GIT_TERMINAL_PROMPT=0 GIT_ASKPASS='' git "$@"; }
 
 # The deployment repository, the private repository rows read with git, as a fourth clone
-# under IOC_CLONES, by its entry of sources.json's private_repositories. The entry names no
-# url: its repository_from names the variable that holds the repository as <owner>/<name>,
-# IOC_DEPLOYMENT_REPO, the url is https://github.com/<owner>/<name>, and a variable that is
-# not set is refused by its name. It is fetched
-# blobless (--filter=blob:none), with no checkout, at exactly the commits the entry pins;
-# then the blobs of the paths the entry names, at each of those commits, are fetched by
+# under IOC_CLONES, by its entry of sources.json's private_repositories, from its url. It is
+# fetched blobless (--filter=blob:none), with no checkout, at exactly the commits the entry
+# pins; then the blobs of the paths the entry names, at each of those commits, are fetched by
 # their ids in one request, so each row reads every file it reads from the clone and none
 # fetches a blob of its own. The clone is reused only when its stamp, .git/ioc-complete,
 # written last, names those commits and paths; any other, one a fetch that was killed
 # part-way left among them, is removed and fetched again.
 ioc_env_clone_private() {
-    local name="$1" entry from repository url commits paths dir stamp want commit
+    local name="$1" entry url commits paths dir stamp want commit
     entry="$(jq -c --arg n "$name" '.private_repositories[]? | select(.name==$n)' "$IOC_ENV_HERE/sources.json")"
-    from="$(printf '%s' "$entry" | jq -r '.repository_from // empty')"
+    url="$(printf '%s' "$entry" | jq -r '.url // empty')"
     commits="$(printf '%s' "$entry" | jq -r '.commits[]?')"
     paths="$(printf '%s' "$entry" | jq -r '.paths[]?')"
-    [[ "$from" =~ ^[A-Z_][A-Z0-9_]*$ ]] && [ -n "$commits" ] && [ -n "$paths" ] ||
-        ioc_env_refuse "the clone $name" "sources.json pins no such private repository, with the variable that names it, its commits and its paths" || return 1
-    repository="${!from:-}"
-    [ -n "$repository" ] ||
-        ioc_env_refuse "the clone $name" "the variable $from, which names its repository as <owner>/<name>, is not set" || return 1
-    url="https://github.com/$repository"
+    [ -n "$url" ] && [ -n "$commits" ] && [ -n "$paths" ] ||
+        ioc_env_refuse "the clone $name" "sources.json pins no such private repository, with its url, its commits and its paths" || return 1
     dir="$IOC_CLONES/$name"
     stamp="$dir/.git/ioc-complete"
     want="$(printf '%s\n' "$commits" "$paths")"
@@ -254,10 +220,10 @@ ioc_env_clone_private() {
     rm -rf "$dir" && mkdir -p "$dir" && git -C "$dir" init --quiet >&2 ||
         ioc_env_refuse "the clone $name" "git init of $dir failed" || return 1
     git -C "$dir" remote add origin "$url" ||
-        ioc_env_refuse "the clone $name" "git remote add of https://github.com/\$$from failed" || return 1
+        ioc_env_refuse "the clone $name" "git remote add of $url failed" || return 1
     # shellcheck disable=SC2086
-    ioc_env_hidden_run ioc_env_git -C "$dir" fetch --quiet --filter=blob:none --no-tags origin $commits ||
-        ioc_env_refuse "the clone $name" "git fetch of the commits sources.json pins from https://github.com/\$$from failed, so git cannot read it here" || return 1
+    ioc_env_git -C "$dir" fetch --quiet --filter=blob:none --no-tags origin $commits >&2 ||
+        ioc_env_refuse "the clone $name" "git fetch of the commits sources.json pins from $url failed, so git cannot read it here" || return 1
     : >"$dir/.git/ioc-blobs"
     for commit in $commits; do
         # shellcheck disable=SC2086
@@ -265,19 +231,31 @@ ioc_env_clone_private() {
             ioc_env_refuse "the clone $name" "it holds no tree of $commit" || return 1
     done
     # shellcheck disable=SC2086
-    awk '$2 == "blob" { print $3 }' "$dir/.git/ioc-blobs" | sort -u | ioc_env_hidden_run ioc_env_git -C "$dir" \
-        -c fetch.negotiationAlgorithm=noop fetch --quiet --no-tags --no-write-fetch-head --filter=blob:none --stdin origin ||
-        ioc_env_refuse "the clone $name" "git fetch of the files under $(printf '%s, ' $paths)at the pinned commits, from https://github.com/\$$from, failed" || return 1
+    awk '$2 == "blob" { print $3 }' "$dir/.git/ioc-blobs" | sort -u | ioc_env_git -C "$dir" \
+        -c fetch.negotiationAlgorithm=noop fetch --quiet --no-tags --no-write-fetch-head --filter=blob:none --stdin origin >&2 ||
+        ioc_env_refuse "the clone $name" "git fetch of the files under $(printf '%s, ' $paths)at the pinned commits, from $url, failed" || return 1
     printf '%s\n' "$want" >"$stamp" ||
         ioc_env_refuse "the clone $name" "its stamp $stamp could not be written"
+}
+
+# ioc_env_deployment_repo <sources.json>; prints the deployment repository as <owner>/<name>,
+# the path of the url of the entry deployment of <sources.json>'s private_repositories, which
+# env.sh and check.sh --replay export as IOC_DEPLOYMENT_REPO, the name the rows that read it,
+# the header file of its token and check.sh's read of it use. It prints nothing and returns
+# 1 when the file names no such url on github.com.
+ioc_env_deployment_repo() {
+    local url
+    url="$(jq -r '.private_repositories[]? | select(.name == "deployment") | .url // empty' "$1" 2>/dev/null)"
+    [[ "$url" =~ ^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$ ]] || return 1
+    printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
 # The GitHub repositories whose REST API a recorded curl reads, one per line as
 # <variable>|<owner>/<repo>: the variable names the header file of that repository's token,
 # which the row sends with curl -H @"$<variable>", and env.sh's read of the review corpus
 # sends the first. One file per repository, since a Legion pod's helper gives a token per
-# repository. The second is the deployment repository, which this tree names nowhere: its
-# line reads it from IOC_DEPLOYMENT_REPO.
+# repository. The second is the deployment repository, IOC_DEPLOYMENT_REPO
+# (ioc_env_deployment_repo).
 ioc_env_github_table() {
     cat <<TABLE
 IOC_GITHUB_AUTH_LEGION|cybermonklabs/legion
@@ -994,10 +972,11 @@ ioc_env_main() {
     ioc_env_need uv git jq curl python3 dispatch || return 1
     mkdir -p "$IOC_CACHE" || ioc_env_refuse "the cache" "mkdir $IOC_CACHE failed" || return 1
     [ -d "$IOC_EVID" ] || ioc_env_refuse "IOC_EVID" "$IOC_EVID is not a directory" || return 1
-    # The deployment repository is named by IOC_DEPLOYMENT_REPO alone: the header file of
-    # its token and its clone read it, so a run without it builds nothing.
-    [ -n "${IOC_DEPLOYMENT_REPO:-}" ] ||
-        ioc_env_refuse "IOC_DEPLOYMENT_REPO" "it is not set: export IOC_DEPLOYMENT_REPO=<owner>/<name>, the repository the deployment applies from" || return 1
+    # The rows that read the deployment repository and the header file of its token name it
+    # by IOC_DEPLOYMENT_REPO.
+    IOC_DEPLOYMENT_REPO="$(ioc_env_deployment_repo "$IOC_ENV_HERE/sources.json")" ||
+        ioc_env_refuse "IOC_DEPLOYMENT_REPO" "sources.json's private_repositories entry deployment names no url https://github.com/<owner>/<name>" || return 1
+    export IOC_DEPLOYMENT_REPO
     # check.sh --replay writes the GitHub header files under its run's scratch before it
     # sources env.sh; run on its own, env.sh writes them under IOC_ENV_SCRATCH, its own.
     [ -z "${IOC_ENV_SCRATCH:-}" ] || ioc_env_github_auth || return 1
@@ -1028,7 +1007,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
         { ioc_env_refuse "the GitHub header files" "no scratch directory could be made under ${TMPDIR:-/tmp}"; exit 1; }
     trap 'rm -rf "$IOC_ENV_SCRATCH"' EXIT
     ioc_env_main || exit 1
-    for ioc_env_name in IOC_CACHE IOC_CLONES IOC_EVID IOC_DESIGN IOC_COMMENT IOC_VENV IOC_PY \
+    for ioc_env_name in IOC_CACHE IOC_CLONES IOC_DEPLOYMENT_REPO IOC_EVID IOC_DESIGN IOC_COMMENT IOC_VENV IOC_PY \
         IOC_MODEL_DIR IOC_MASLAB_VENV IOC_MASLAB_WHEEL_VENV IOC_MASLAB_PY IOC_MASLAB_CTL IOC_MASLAB_WHEEL_CTL IOC_TC_PY IOC_SCOPE_SHAPES IOC_SCOPE_MAS_SHAPES \
         IOC_TC_WORK IOC_CONCORD_WHEEL IOC_REVIEWS IOC_OUR_TREE IOC_TM_OVERLAY ACCORD_SRC \
         $(ioc_env_cache_table | cut -d'|' -f1); do

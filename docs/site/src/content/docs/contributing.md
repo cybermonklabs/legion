@@ -102,8 +102,7 @@ are not committed; videos are committed with their sources. Only their output go
 `docs/site/public/media/`, which the site publishes as it is. A file at `public/media/<path>` is
 published at `/legion/media/<path>`, so a page embeds a screenshot as
 `![The Inbox](/legion/media/<path>.png)`.
-Media shows example data only: this repository is public, so no real hostname, account, token or
-private URL appears in a page, image or video.
+No page, image or video shows a credential, a customer's name or private code.
 
 The secrets broker's media is made differently. It needs a rig of its own (a broker, its client
 and an example agent machine) that the shared harness does not boot and CI does not run, so its

@@ -11,7 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the record refuses it before it writes, and otherwise " +
 			"answered 200 line, " +
 			"the pull-request body line the record would answer, with nothing recorded and no event appended. " +
-			resultLineMarksText + " A closed issue, " +
+			resultLineText + " A closed issue, " +
 			"a screenshot and a check reworded while the record writes are refused by the record alone. " +
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  s.dryRunIssueResultV2,

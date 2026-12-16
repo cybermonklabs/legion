@@ -8,7 +8,6 @@ placeholder (`agent-secrets result-grant`). Two files are refusals a settings re
 
 ## How each file was sanitized
 
-The repository is public, so no file names a host, project, account or key of a deployment.
 Every member name and every JSON type is kept; only these values are replaced:
 
 - Each placeholder becomes a marker, `${PLACEHOLDER_1}`, `${PLACEHOLDER_2}` and so on, numbered

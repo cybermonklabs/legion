@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	gh "github.com/sjawhar/legion/tools/bazelci/github"
 )
 
 // The fixtures under testdata/event-fields are event-fields.json artifacts that real runs of
@@ -15,9 +17,8 @@ import (
 //   - current-pull-request-48944246441.json: pull-request run 48944246441 of #8908, at main's
 //     ci.yaml after #8936 (blob 1a34dcbe), which records GitHub's whole pull_request object with
 //     its label objects. It is reduced with
-//     `jq '{event_name, ref, sha, selects_as_pull_request, pull_request: (.pull_request | {number, draft, labels}), merge_group, inputs}'`,
-//     because the pull request's title and body name this deployment's issue keys, which the
-//     repository may not hold; each label object is kept whole.
+//     `jq '{event_name, ref, sha, selects_as_pull_request, pull_request: (.pull_request | {number, draft, labels}), merge_group, inputs}'`;
+//     each label object is kept whole.
 //   - legacy-pull-request-48861162274.json: pull-request run 48861162274 of #8908 before #8936,
 //     whose producer recorded the label names alone.
 //   - legacy-selected-dispatch-48952913656.json: dispatch run 48952913656 of a branch whose
@@ -186,5 +187,34 @@ func TestSelectionProblemsRefuseAFullPopulationDispatch(t *testing.T) {
 		if problems := run(&c.sel, "base"); !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "matches no selection ci.yaml records") }) {
 			t.Errorf("%s: problems %q, want one refusing its shape", c.name, problems)
 		}
+	}
+}
+
+func TestRecordedSelectionKeepsItsRef(t *testing.T) {
+	t.Parallel()
+	raw, err := json.Marshal(readFixture(t, "legacy-selected-dispatch-48952913656.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept struct {
+		Ref string `json:"ref"`
+	}
+	if err := json.Unmarshal(raw, &kept); err != nil || kept.Ref != "refs/heads/tmp/infra8803-head-d058335c" {
+		t.Errorf("the retained selection %s keeps ref %q (%v), want the run's branch", raw, kept.Ref, err)
+	}
+}
+
+func TestRunObservationKeepsBranchAndTitle(t *testing.T) {
+	t.Parallel()
+	raw, err := json.Marshal(observeRun(&gh.Run{ID: 7, HeadBranch: "legion/INFRA-4192", DisplayTitle: "fix(ci): read the train (INFRA-4192)"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept struct {
+		HeadBranch   string `json:"head_branch"`
+		DisplayTitle string `json:"display_title"`
+	}
+	if err := json.Unmarshal(raw, &kept); err != nil || kept.HeadBranch != "legion/INFRA-4192" || kept.DisplayTitle != "fix(ci): read the train (INFRA-4192)" {
+		t.Errorf("the retained run %s keeps branch %q and title %q (%v)", raw, kept.HeadBranch, kept.DisplayTitle, err)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/redact/credentials"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
@@ -603,9 +604,14 @@ const unsettledText = "unsettled is true when the markdown answered equals no st
 	"document holds edits no version holds yet, or its newest version was rendered by an older build; version is " +
 	"then the newest version, not the version of this text"
 
-// resultLineMarksText is what the result record and its dry run, under /api/v1 and /api/v2, say of
-// the `…` marks of the line they answer (lineWords).
-const resultLineMarksText = "The line marks each run of consecutive dropped words with one … in its place."
+// resultLineText is what the result record and its dry run, under /api/v1 and /api/v2, say of the
+// reading the line they answer carries (lineText).
+var resultLineText = fmt.Sprintf("The line carries the reading's words as written, joined by single spaces, "+
+	"but for each word that holds part of a credential the detector finds: gitleaks' default rules and the "+
+	"rules Dispatch adds to them (internal/redact/credentials/credentials.toml). It marks each run of such "+
+	"words with one … in its place. It reads the first %d bytes of the reading, leaving out the word that "+
+	"limit runs through, and cuts what is left at a word boundary to %d runes with … at the cut.",
+	credentials.ScanBytes, checkResultReadingRunes)
 
 // goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. It names no
 // count of the tool specs: the description is committed in the OpenAPI documents, where a count

@@ -18,8 +18,7 @@ import { expect, test } from "./test";
  * <author>`, never as the comment's own first characters, which read as a cut quote; the
  * comment's opening words are its peek's, the hover card over the citation.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 /** The cited comment's words, none of which its citation holds. */

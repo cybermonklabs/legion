@@ -43,8 +43,7 @@ import { asUser } from "./users";
  *
  * Shift-click and the keyboard must use the same order: the rows as drawn, not the seed order.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 /** The route one press of Dismiss or of Move to Inbox posts to. */

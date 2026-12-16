@@ -19,7 +19,7 @@ import (
 //	curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues/<KEY>/events?after=21&limit=6"
 //	curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues/<KEY>/events?after=40&limit=1"
 //
-// This repository is public, so each answer went through the filter below before it was kept,
+// Each answer went through the filter below before it was kept,
 // and then through `bunx biome format --write`. The filter keeps each event's envelope and its
 // actor's kind and id as Dispatch served them. It removes the text a person or an agent wrote
 // (titles, bodies, document diffs and summaries), the names of people and of repositories, and
@@ -31,7 +31,7 @@ import (
 //	    "claim", "created_at", "updated_at", "id", "issue_key", "artifact_id", "name"))))'
 //
 // The captures came from a real Dispatch, and their project key was then replaced with the
-// neutral ACME in every string, as AGENTS.md asks, so each issue keeps its number and every other
+// neutral ACME in every string, so each issue keeps its number and every other
 // byte of each event is as the filter left it.
 const dispatchEventsDir = "testdata/dispatch-events"
 

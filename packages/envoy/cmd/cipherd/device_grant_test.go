@@ -40,7 +40,7 @@ const (
 	devicePerson = "ada@example.com"
 	// listenerVMAccount is the Google service account BROKER_API_ACCOUNTS names as the caller
 	// listener in the Google row below — the Envoy listener on a VM — and strangerVMAccount one
-	// the setting does not name. No real account appears: this repository is public.
+	// the setting does not name.
 	listenerVMAccount = "example-listener@example-project.iam.gserviceaccount.com"
 	strangerVMAccount = "example-nobody@example-project.iam.gserviceaccount.com"
 )

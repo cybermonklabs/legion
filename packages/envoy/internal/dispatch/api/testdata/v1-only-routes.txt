@@ -149,7 +149,7 @@ GET /api/v1/issues/{key}/proposed # #4193, list the proposed nodes under an issu
 GET /api/v1/issues/{key}/references
 GET /api/v1/issues/{key}/results
 POST /api/v1/issues/{key}/results
-POST /api/v1/issues/{key}/results/dry-run # #4517, the pull-request body line a result prints keeps only plain words, with no issue key or private host
+POST /api/v1/issues/{key}/results/dry-run # #4517, a result's dry run answers the pull-request body line the record would print
 POST /api/v1/issues/{key}/risks # #4193, record a risk under an issue (post-freeze, awaiting /api/v2)
 GET /api/v1/issues/{key}/role-holders # #4228, merged after c8a44f97
 PUT /api/v1/issues/{key}/role-holders # #4228, merged after c8a44f97

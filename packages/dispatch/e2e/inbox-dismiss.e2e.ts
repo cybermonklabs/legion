@@ -58,8 +58,7 @@ import { asUser } from "./users";
  * so the server writes no mark over a write the page never drew; a **Move to Inbox** carries
  * none, which is what the route takes a restore as.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 /** The route one press of **Dismiss** or of **Move to Inbox** posts to. */

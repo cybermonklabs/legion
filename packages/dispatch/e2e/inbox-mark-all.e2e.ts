@@ -32,8 +32,7 @@ import { asUser } from "./users";
  * how every row is drawn and takes none of them away (`e2e/inbox-dismiss.e2e.ts` is the Dismiss
  * that does).
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 /** How many Reply threads and how many Agent threads one click has to carry. */

@@ -40,8 +40,9 @@
 // `[[--scope]]` table whose `--when.repositories` names the jj repository of
 // the pane's own workspace, the clone's `.jj/repo`, and the unscoped
 // `[templates]` table keeps the pair alone: a commit the pane's shell makes in
-// any other jj repository carries the pair and no issue key, so a clone of a
-// public repository never carries this deployment's issue key.
+// any other jj repository carries the pair and no issue key, since the daemon
+// checked only the repository the pane's launch works against the project's
+// `commit_issue_trailer_repos`, the repositories whose commits carry the key.
 //
 // The scope names the repository, not the workspace, because every working
 // copy of an issue is a jj workspace of one clone: the issue's own, which

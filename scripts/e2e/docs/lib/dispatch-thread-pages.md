@@ -9,7 +9,7 @@ bun scripts/e2e/lib/dispatch-thread-pages.ts --url https://<dispatch host> \
   --time-comments <issue key> --time-messages <issue key> --time-asks <issue key> [--session <id>]
 ```
 
-The probe names no issue of its own: every key comes from a flag, since this repository is public.
+The probe names no issue of its own: every key comes from a flag.
 Every flag but `--session` is required, `--walk` and `--weigh` may each be given more than once, and every other flag is given once.
 It runs four steps in this order and stops at the first that fails.
 

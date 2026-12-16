@@ -69,8 +69,7 @@ import { asUser } from "./users";
  * start of it after the reader was left far down the same document - so a column that is
  * never written fails them.
  *
- * Everything seeded here is made up: this repository is public, so nothing names a real person,
- * host or project. The seed and the readings are in `inbox-pane-scroll.ts`.
+ * Everything seeded here is made up. The seed and the readings are in `inbox-pane-scroll.ts`.
  */
 
 test.beforeEach(async () => {

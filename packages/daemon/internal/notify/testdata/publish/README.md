@@ -48,7 +48,7 @@ A fixture holds:
 | `listener` | the commit of the listener that answered |
 | `base` | the commit the capture program was built at, whose `Publish` sent the request: the commit of the checkout `capture.sh` runs from (`git rev-parse HEAD`) |
 | `command` | the `capture.sh` command that made the fixture: the listener's commit in full, and the answer ids it was given |
-| `run` | the run that made it: the value of `CAPTURE_RUN`, a placeholder that names no host and no private name |
+| `run` | the run that made it: the value of `CAPTURE_RUN`, a placeholder |
 | `request.method`, `request.path` | `POST`, `/v1/messages/publish` |
 | `request.headers` | the request's headers as `Publish` set them, with the `Host` it was sent with; `Authorization` keeps its scheme alone (`Bearer <redacted>`) |
 | `request.body` | the JSON body, indented as the fixture is: compacted (`json.Compact`), it is the bytes `request.body_sha256` names |
@@ -169,7 +169,7 @@ main server's carries a login, and builds no other `fixturebuckets` for that com
 Its environment:
 
 - `CAPTURE_RUN` (required): what each fixture's `run` holds, a placeholder for the run that made
-  it, such as `job/<capture-job>`, which names no host and no private name.
+  it, such as `job/<capture-job>`.
 - `CAPTURE_OUT`: where the fixtures go, `fixtures/` in `CAPTURE_WORK` when unset. Keep it outside
   `packages/daemon`, since a fixture written there is a change the next run refuses, and copy the
   fixtures into this directory after the run, as above.

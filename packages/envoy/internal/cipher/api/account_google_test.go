@@ -23,7 +23,7 @@ import (
 const (
 	// listenerGoogleAccount is the Google service account BROKER_API_ACCOUNTS names as the
 	// caller "listener"; strangerGoogleAccount is one of the same fleet's shape that it does
-	// not name. No real account appears: this repository is public.
+	// not name.
 	listenerGoogleAccount = "example-listener@example-project.iam.gserviceaccount.com"
 	strangerGoogleAccount = "example-stranger@example-project.iam.gserviceaccount.com"
 	// machineAudience is BROKER_GOOGLE_OIDC_AUDIENCE here: the audience every machine of the

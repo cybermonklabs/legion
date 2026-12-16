@@ -33,9 +33,10 @@
 # each before any kubectl call creates anything and leaving no scratch directory,
 # and refuses with exit 2 while the lock exists,
 # naming the holder and the heartbeat's age, and past 15 min calling it stale and naming the down
-# command; down refuses another run's lock; replay-prepare refuses a manifest whose seed is null and
+# command; down refuses another run's lock; replay-prepare refuses a manifest whose seed is null,
 # a seed check that failed (check.passed false, version_size_mismatches or
-# anchors_outside_logged_block not 0), each before any kubectl call; (c) up, seed, step,
+# anchors_outside_logged_block not 0) and a seeded manifest that names no issue, each before any
+# kubectl call; (c) up, seed, step,
 # replay-prepare, replay, db-size, collect, status, down and all run through to the end, and every
 # kubectl call any of them makes, the background heartbeat and sampler included, carries
 # `-n <namespace>`; every render of postgres.yaml that up and db-size apply passes the Postgres
@@ -1489,8 +1490,6 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
-# The manifest names no issue: the operator does, and replay-prepare refuses without it.
-export LOADTEST_REPLAY_ISSUE=INFRA-639
 echo fake-token >"$fake/token"
 # The seed's counts query, as common.sh holds it: the fake kubectl answers every count only for
 # exactly this query, so a cluster.sh seed that asks for less is seen.
@@ -1553,7 +1552,7 @@ write_manifest() {
     --argjson s0 "$(part_entry fake-seed.dump.part00 fake-seed-dump-part00)" \
     --arg tar "$(cat "$fake/parts/fake-replay-tar-zst-part00" "$fake/parts/fake-replay-tar-zst-part01" | sha256sum | cut -d' ' -f1)" \
     --arg dump "$(sha256sum <"$fake/parts/fake-seed-dump-part00" | cut -d' ' -f1)" --argjson check "$check" \
-    '{schema: 1, project: "FAKE", window: {from: "2026-10-26T22:55:00Z", to: "2026-10-26T23:34:00Z"},
+    '{schema: 1, project: "FAKE", issue: "INFRA-639", window: {from: "2026-10-26T22:55:00Z", to: "2026-10-26T23:34:00Z"},
       bundle: {tar_zst_sha256: $tar, parts: [$b0, $b1]},
       seed: {dump_sha256: $dump, migration: 121, check: $check, parts: [$s0]}}' >"$1"
 }
@@ -2047,18 +2046,16 @@ for c in "null|seed is null): INFRA-639's seed is not uploaded yet" "unpassed|th
 done
 pass "replay-prepare refuses a null seed and a seed check that failed any of its three conditions, before any kubectl call"
 
-# The manifest names no issue, so the operator's LOADTEST_REPLAY_ISSUE must: without it
-# replay-prepare refuses before any kubectl call, as stack.sh replay-get does.
+# A seeded manifest's parts are file artifacts of the issue it names: one that names no issue is
+# refused before any kubectl call, as stack.sh replay-get refuses it.
 reset_fake
-(
-  unset LOADTEST_REPLAY_ISSUE
-  run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
-  ((RC != 0)) || fail "replay-prepare accepted an unset LOADTEST_REPLAY_ISSUE"
-  grep -qF 'LOADTEST_REPLAY_ISSUE is not set' "$tmp/out" ||
-    fail "replay-prepare's refusal does not name LOADTEST_REPLAY_ISSUE: $(cat "$tmp/out")"
-  [ ! -s "$fake/kubectl.log" ] || fail "replay-prepare called kubectl before refusing an unset LOADTEST_REPLAY_ISSUE: $(cat "$fake/kubectl.log")"
-) || exit 1
-pass "replay-prepare refuses an unset LOADTEST_REPLAY_ISSUE, which the manifest does not name, before any kubectl call"
+jq 'del(.issue)' "$seeded" >"$fake/replay-no-issue.json"
+run_cluster replay-prepare --namespace "$ns" --manifest "$fake/replay-no-issue.json"
+((RC != 0)) || fail "replay-prepare accepted a manifest that names no issue"
+grep -qF 'replay-no-issue.json names no issue its parts are file artifacts of' "$tmp/out" ||
+  fail "replay-prepare's refusal does not say the manifest names no issue: $(cat "$tmp/out")"
+[ ! -s "$fake/kubectl.log" ] || fail "replay-prepare called kubectl before refusing a manifest that names no issue: $(cat "$fake/kubectl.log")"
+pass "replay-prepare refuses a seeded manifest that names no issue, before any kubectl call"
 
 reset_fake
 # Own the clock: up reads the heartbeat's age by now(), here the fake clock at clock_start, and the

@@ -38,8 +38,7 @@ import { asUser } from "./users";
  * follow the same type, in the Inbox and in the Dismissed view, and Mark all read under a Type
  * filter marks only the threads of the types it shows.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 const PROBE = { intervals: [50, 100, 200, 500] };

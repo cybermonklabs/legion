@@ -16,8 +16,7 @@
 #
 # Nothing that names a deployment is defaulted: the model endpoint, its key file, the model ids and
 # the PostgreSQL are the operator's to name, and an unset one is refused by name before the run
-# starts anything. This repository is public, so no endpoint, host, tailnet, account or private
-# repository name is written here.
+# starts anything.
 #
 # ---- inputs ---------------------------------------------------------------------------------------
 # - LEGION_E2E_MODEL_BASE_URL (required for every check that needs a model turn; an http:// or

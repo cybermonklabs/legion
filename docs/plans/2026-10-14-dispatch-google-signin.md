@@ -131,9 +131,7 @@ directory.
   lines are unchanged (`router_test.go:266-290`).
 - **D7. Refresh errors.** Membership already ends sessions on any refresh error; this plan keeps
   that and says in the docs that an outage at the issuer signs people out as their hour lapses.
-- **D8. Public text.** No Workspace domain, client id, secret, email or person's name goes in a
-  commit, the PR body or a comment; write `example.com`, and name the client's creator by role (the
-  organization's Workspace admin).
+- **D8. Public text.** No secret goes in a commit, the PR body or a comment.
 
 ## Tasks
 
@@ -202,7 +200,7 @@ and `packages/dispatch/e2e/run-server.sh:89` if its settings need the new name.
 - [x] Document the two sign-in modes, the Google client to create (a web client, the redirect URI
   `<origin>/auth/callback`, whose host must be https and end in a public suffix, or loopback http
   for local use), the domain setting, D2's `sub` rule and its group-mode residual, and D7's outage
-  behaviour. Placeholders only (`example.com`).
+  behaviour.
 - [x] Build the docs site, which generates the configuration reference.
 
 ### Task 5: live proof

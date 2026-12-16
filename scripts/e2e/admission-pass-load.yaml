@@ -15,7 +15,7 @@
 # the Job ends.
 # Fill the ${…} variables, and only those, so the script's own variables are left for the shell.
 # LABEL_DOMAIN is the build farm's label domain and BUCKET its input and output bucket, the
-# deployment's own; this public file names neither, so the render refuses when one is unset, as it
+# deployment's own; the render refuses when one is unset, as it
 # refuses any variable unset. PATCH_GENERATION and PATCH_SHA256 are `none` for a run with no patch;
 # TURN_PATCH_ARMS names the arms the temporary turn patch of the checkout
 # (scripts/e2e/admission-pass-load-turn-holder.patch) is applied to: `base head`, `head` or `none`,

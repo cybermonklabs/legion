@@ -11,8 +11,7 @@ import { asUser } from "./users";
  * the page watches. What the **View** menu and the **Filter** bar draw over a fixed list is in
  * `inbox-view.stub.e2e.ts`, and the rows they are read over are in `inbox-view.ts`.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 // ---------------------------------------------------------------------------

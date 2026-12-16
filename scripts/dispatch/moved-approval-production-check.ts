@@ -32,7 +32,7 @@ import {
  * validated build commit. A value the server answers that is none of its own is printed as
  * `other`. It never prints a URL, the token, a response body, an exception's text, an issue
  * title, the output of the `dispatch` command it runs, or anything of an issue it did not itself
- * create, since this repository is public and those carry private hosts and names. */
+ * create. */
 
 const PROJECT_KEY = /^[A-Z][A-Z0-9]*$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

@@ -83,8 +83,8 @@
 # exit 2, as every unmet input of this driver is. The production reading
 # takes two more required inputs: PRODUCTION_PROJECT, the Google Cloud project whose Cloud
 # Monitoring holds the series, and PRODUCTION_DATABASE_ID, the Cloud SQL instance the series is
-# read for, which the negative control points at an instance no project carries. This repository
-# is public and no file of it names the deployment, so a run that leaves either unset is exit 2.
+# read for, which the negative control points at an instance no project carries. A run that leaves
+# either unset is exit 2.
 # One optional input belongs to that reading: PRODUCTION_WINDOW_DAYS, the days of its window, 21
 # unset and refused below 14.
 #
@@ -152,8 +152,7 @@ readonly defer_source="$script_dir/../../../envoy/internal/dispatch/docs/referen
 readonly loop_source="$script_dir/../../../envoy/internal/dispatch/docs/block_index.go"
 readonly lease_source="$script_dir/../../../envoy/internal/dispatch/duty/exclusive.go"
 # The Google Cloud project and the Cloud SQL instance production's Dispatch runs on, both required
-# above because this repository is public and names neither, and the metric its disk use is
-# published under.
+# above, and the metric its disk use is published under.
 # shellcheck disable=SC2153 # PRODUCTION_PROJECT is the caller's input, checked by name above
 readonly production_project="$PRODUCTION_PROJECT"
 readonly production_metric=cloudsql.googleapis.com/database/disk/bytes_used

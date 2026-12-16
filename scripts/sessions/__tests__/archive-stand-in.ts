@@ -7,7 +7,7 @@ import type { Server } from "bun";
  * The session archive as message-wait.test.ts hands it to the script: a directory laid out as the
  * archive job's copy to a directory lays it out, the Cloud Storage JSON API and the metadata
  * server over the same objects, and a proxy that must never be dialled. Every name here is made
- * up, since this repository is public.
+ * up.
  */
 
 const sha256 = (bytes: Uint8Array): string =>

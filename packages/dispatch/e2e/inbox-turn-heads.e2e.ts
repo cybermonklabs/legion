@@ -23,8 +23,7 @@ import { expect, type Locator, test } from "./test";
  * with another issue's key, so the key beside it is the one the reader goes by. Only the Inbox
  * says it: an ask's reply on the issue page keeps the head it had.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 /** The head of the message in `messages` that says `body`: its one line naming who wrote it, what

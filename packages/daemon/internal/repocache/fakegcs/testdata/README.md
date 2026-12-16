@@ -10,7 +10,7 @@ Each file is the answer to one `curl` request, the request its section below nam
 No command wrote to the bucket.
 A script then replaced each bucket name, object name, id, generation, size, checksum, page token and timestamp with a placeholder.
 It also removed the links (`selfLink`, `mediaLink`) and other fields that the double does not use.
-No raw answer is kept, and no file names the deployment's bucket or project.
+No raw answer is kept.
 
 ## The files
 

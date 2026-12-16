@@ -4,8 +4,7 @@
  *  Shared by `inbox-view.e2e.ts`, by the rows of that family which run against a recording
  *  (`inbox-view.stub.e2e.ts`), and by `inbox-threads.stub.e2e.ts`, which reads the same bar.
  *
- *  Everything here is made up: this repository is public, so nothing names a real person, host
- *  or project.
+ *  Everything here is made up.
  */
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { InboxRow, IssuePriority } from "../web/src/api/types";

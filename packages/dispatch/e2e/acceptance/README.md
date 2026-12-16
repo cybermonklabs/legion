@@ -251,8 +251,8 @@ timed beside a request that indexes the same document itself, a reading that gat
 takes the first three inputs, `DATABASE_URL`, the built `envoy-dispatch` on `PATH`, and two
 required inputs of the production reading: `PRODUCTION_PROJECT`, the Google Cloud project whose
 Cloud Monitoring holds production's disk use, and `PRODUCTION_DATABASE_ID`, the Cloud SQL instance
-whose disk use it reads, through this pod's own Google identity. This repository is public and
-names neither, so the driver refuses to start without them (exit 2). `PRODUCTION_WINDOW_DAYS` is
+whose disk use it reads, through this pod's own Google identity. The driver refuses to start
+without them (exit 2). `PRODUCTION_WINDOW_DAYS` is
 optional (21 unset, refused below 14). It writes a corpus under an issue of its own and removes
 it on exit, since a corpus left behind is read by the next run as growth:
 
@@ -301,7 +301,7 @@ That line names no value: the next look takes the inputs this one took.
 Its inputs are `DISPATCH_URL`, the deployed Dispatch; the bearer, in `DISPATCH_TOKEN` or
 `DISPATCH_TOKEN_FILE`; `MERGE_SHA`, the merge commit's 40 hex digits; and `LOGGING_PROJECT`, the
 Google Cloud project that holds the deployment's container logs.
-This public repository names no such project, so the driver refuses to start without it (exit 2).
+The driver refuses to start without it (exit 2).
 Each time it takes or prints is UTC to the second, `YYYY-MM-DDTHH:MM:SSZ`.
 A later look also takes the values the line of an earlier one names: `FLEET_SINCE` and
 `FLEET_COMMIT`, the time the three hours started and the commit they count for, which the look
@@ -470,7 +470,7 @@ That line names no value: the next look takes the inputs this one took.
 Its inputs are `DISPATCH_URL`, the deployed Dispatch; the bearer the probe reads the summary with,
 in `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE`; `MERGE_SHA`, the merge commit's 40 hex digits; and
 `LOGGING_PROJECT`, the Google Cloud project that holds the deployment's container logs.
-This public repository names no such project, so the driver refuses to start without it (exit 2).
+The driver refuses to start without it (exit 2).
 Each time it takes or prints is UTC to the second, `YYYY-MM-DDTHH:MM:SSZ`.
 A later look also takes the values the line of an earlier one names: `FLEET_SINCE`, the start of
 the three hours, and `FLEET_COMMIT`, the commit they count for, which the look counts from where

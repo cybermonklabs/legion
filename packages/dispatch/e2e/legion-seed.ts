@@ -3,7 +3,7 @@
 // project's daemon is named, listed and removed. These are the rows that section reads: a project
 // to name a daemon for, and the `legion_settings` row a naming leaves.
 //
-// acme/widgets-shaped placeholders throughout (AGENTS.md: "This repository is public").
+// acme/widgets-shaped placeholders throughout.
 import { sql } from "./psql";
 
 const SEED_ACTOR = `'{"kind":"user","id":"alice"}'`;

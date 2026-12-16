@@ -105,8 +105,7 @@
 #
 # The replay's inputs (README.md, The replay): stack.sh replay-get and cluster.sh replay-prepare
 # both download and verify the manifest's parts with replay_fetch_parts and replay_get_bundle
-# below. The manifest names no issue; LOADTEST_REPLAY_ISSUE names the one the parts are file
-# artifacts of, and nothing is read or downloaded without it.
+# below, from the issue the manifest's `issue` names (replay_issue).
 
 die() {
   printf '%s: %s\n' "${0##*/}" "$*" >&2
@@ -1330,24 +1329,31 @@ replay_fetch_part() {
   note "part $file: $(stat -c %s -- "$dst") bytes, sha256 matches"
 }
 
+# replay_issue MANIFEST: sets REPLAY_ISSUE to the issue the manifest's parts are file artifacts
+# of, its `issue`, and refuses a manifest whose `issue` is no issue key, since the key is a path
+# segment of each part's download address.
+replay_issue() {
+  REPLAY_ISSUE=$(jq -r '.issue // empty' "$1")
+  [[ $REPLAY_ISSUE =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] ||
+    die "$1 names no issue its parts are file artifacts of: its \"issue\" is '$REPLAY_ISSUE', not an issue key"
+}
+
 # replay_fetch_parts MANIFEST WHICH PARTS_DIR FROM_DIR: every part of the manifest's WHICH (bundle
 # or seed) at PARTS_DIR/<file> (replay_fetch_part), then the joined parts' sha256 against WHICH's
 # tar_zst_sha256 (bundle) or dump_sha256 (seed). The parts' paths, in order, go into REPLAY_PARTS.
-# The parts are file artifacts of the issue LOADTEST_REPLAY_ISSUE names, which is required.
+# The parts are file artifacts of the issue the manifest names (replay_issue).
 replay_fetch_parts() {
-  local manifest=$1 which=$2 parts_dir=$3 from_dir=$4 key issue entry want got
+  local manifest=$1 which=$2 parts_dir=$3 from_dir=$4 key entry want got
   case $which in
     bundle) key=tar_zst_sha256 ;;
     seed) key=dump_sha256 ;;
     *) die "replay_fetch_parts: no part list $which" ;;
   esac
-  [ -n "${LOADTEST_REPLAY_ISSUE:-}" ] ||
-    die "LOADTEST_REPLAY_ISSUE is not set: set it to the issue the replay's parts are file artifacts of (the manifest names none)"
-  issue=$LOADTEST_REPLAY_ISSUE
+  replay_issue "$manifest"
   mkdir -p -- "$parts_dir"
   REPLAY_PARTS=()
   while IFS= read -r entry; do
-    replay_fetch_part "$entry" "$issue" "$from_dir" "$parts_dir"
+    replay_fetch_part "$entry" "$REPLAY_ISSUE" "$from_dir" "$parts_dir"
     REPLAY_PARTS+=("$parts_dir/$(jq -r .file <<<"$entry")")
   done < <(jq -c --arg w "$which" '.[$w].parts[]' "$manifest")
   ((${#REPLAY_PARTS[@]} > 0)) || die "$manifest lists no $which parts"

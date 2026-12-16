@@ -35,8 +35,7 @@ import type { TextSource } from "./text-references";
  * whose words its author wrote, a `#id`, which names an ask by no address of it, and every other
  * kind of reference read by their own rules.
  *
- * Everything here is made up: this repository is public, so nothing names a real person or
- * project.
+ * Everything here is made up.
  */
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in

@@ -20,8 +20,7 @@ import { asUser } from "./users";
  * scrolls such a reply through the pane for as long as they like never clears its row, which is
  * the complaint this issue exists to answer.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 /** A reply far taller than the reading pane at any window height the suite runs at. */

@@ -28,7 +28,4 @@
 - **A live proof of a launch, a pod or the daemon's run** is a script of `scripts/e2e/`.
   Some of these scripts run only on a hosted runner.
 
-- **This repository is public.**
-  No spec or plan names the private infrastructure that Legion deploys into: use placeholders.
-
 - **A base merge across a structural move** uses `legion-carry` (`tools/moves/`).

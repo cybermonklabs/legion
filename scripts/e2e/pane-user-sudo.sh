@@ -67,7 +67,7 @@
 #
 #   docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-sudo.sh
 #
-# It takes no secret and names no cluster, namespace, bucket or other private infrastructure, and
+# It takes no secret, and
 # it reaches Debian's package archive, the Go module proxy and the GitHub Container Registry copy
 # of the pinned jj (.github/ci-tools.yaml), and nothing else.
 # PANE_USER_SUDO_EVIDENCE_DIR (a fresh directory under /tmp by default, kept and printed) keeps

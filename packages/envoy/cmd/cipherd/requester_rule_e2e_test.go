@@ -51,8 +51,7 @@ import (
 const (
 	// The three people of this run, each at the Workspace domain the broker signs people in from
 	// (ciphertest.SignInDomain). They are named rather than spelled at each assertion so a
-	// failure reads "aditya@example.com was refused", and they are example.com addresses because
-	// this repository is public.
+	// failure reads "aditya@example.com was refused".
 	jason  = "jason@example.com"
 	aditya = "aditya@example.com"
 	sami   = "sami@example.com"

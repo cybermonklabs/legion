@@ -58,21 +58,22 @@
 #                           gzip:9 and the zstd levels this pg_dump accepts), split it into 24 MiB
 #                           parts linux-replay-seed-0114.dump.partNN under DIR of --out (default
 #                           $LOADTEST_ROOT/replay-seed) and write seed.meta.json there.
-#   stack.sh replay-manifest --bundle-pack FILE --bundle DIR [--seed-dir DIR] [--part-version N] > MANIFEST
+#   stack.sh replay-manifest --issue KEY --bundle-pack FILE --bundle DIR [--seed-dir DIR] [--part-version N] > MANIFEST
 #                           a replay manifest (schema 1, replay-2026-10-26.json) from replay-pack's
 #                           JSON, the bundle's bundle.meta.json and replay-seed's seed.meta.json
-#                           (without --seed-dir, "seed": null); every part's version is N (default
-#                           1). No lock, no stack.
+#                           (without --seed-dir, "seed": null), naming KEY as the issue its parts
+#                           are file artifacts of; every part's version is N (default 1). No lock,
+#                           no stack.
 #   stack.sh replay-get [--manifest FILE] [--from-dir DIR]
 #                           the manifest's parts (default replay-2026-10-26.json) under
 #                           $LOADTEST_ROOT/replay/parts, each kept when its sha256 matches, else
-#                           copied from DIR or downloaded from DISPATCH_URL with DISPATCH_TOKEN_FILE's
-#                           token, and refused on a sha256 mismatch; the bundle unpacked into
-#                           replay/bundle and verified file by file; the seed dump restored once into
-#                           the template dispatch_replay_seed (replay/seed-restored.json). The
-#                           manifest names no issue: LOADTEST_REPLAY_ISSUE names the issue the parts
-#                           are file artifacts of and is required, even with --from-dir. Needs
-#                           Postgres running when the manifest names a seed.
+#                           copied from DIR or downloaded from the issue the manifest names, at
+#                           DISPATCH_URL with DISPATCH_TOKEN_FILE's token, and refused on a sha256
+#                           mismatch; the bundle unpacked into replay/bundle and verified file by
+#                           file; the seed dump restored once into the template dispatch_replay_seed
+#                           (replay/seed-restored.json). A manifest that names no issue is refused
+#                           before anything is read, even with --from-dir. Needs Postgres running
+#                           when the manifest names a seed.
 #   stack.sh replay-prepare this build's replay template dispatch_replay_<key> (key: the first 16 hex
 #                           of bin/envoy-dispatch.json's dispatch_binary_sha256): from
 #                           dispatch_replay_seed, migrated by this build's Dispatch, its block-index
@@ -114,7 +115,6 @@
 # (envoy_proxy) in front of the listener;
 # LOADTEST_DISPATCH_COMMIT (setup, above); LOADTEST_GOMAXPROCS, Dispatch's GOMAXPROCS (default: the
 # number of CPUs in LOADTEST_SERVER_CPUS when it is set, else nproc; common.sh gomaxprocs);
-# LOADTEST_REPLAY_ISSUE, the issue the replay's parts are file artifacts of (replay-get, above);
 # LOADTEST_SERVER_CPUS and LOADTEST_GENERATOR_CPUS, two CPU lists (common.sh, CPU pinning), empty
 # by default: every stack process starts under `taskset -c LOADTEST_SERVER_CPUS` (spawn), which
 # refuses a list other than the one the processes still running started on, and every loadgen

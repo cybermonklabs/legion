@@ -19,8 +19,8 @@
 # Asserts that: (a) a second run-step.sh is refused while a run-step.sh holds the root; (b) a
 # run-series.sh is refused while a run-step.sh holds it; (c) a run-step.sh is refused while a
 # run-series.sh holds it; (d) once the first run has exited, a new run on the root is not refused;
-# (e) a --replay step refuses --events, a --dispatch-commit that names no commit, and a missing
-# LOADTEST_REPLAY_ISSUE, before its build; (f) a step and a series refuse two CPU lists that
+# (e) a --replay step refuses --events, a --dispatch-commit that names no commit and a manifest
+# that names no issue, before its build; (f) a step and a series refuse two CPU lists that
 # overlap, and a step a CPU list taskset refuses, before their build; (g) a step, a --replay step
 # and a series refuse a LOADTEST_GOMAXPROCS (--gomaxprocs) other than the server list's CPU count,
 # naming both numbers, before their build; (h) a step whose loadgen run refused it before its
@@ -54,7 +54,9 @@
 # postgres, (t) `stack.sh stop postgres` on a root whose pidfile names another root's postgres
 # (the recorded executable, with another -D) exits 0 and leaves that process running; (u) `stack.sh
 # stop` on a root whose pidfile names its own postgres (the recorded executable, with -D the root's
-# pg/data) exits 0, and that process is gone.
+# pg/data) exits 0, and that process is gone; and (v) `stack.sh replay-manifest --issue KEY` writes
+# KEY as the manifest's issue and keeps the seed check's *_list fields, while without --issue it is
+# refused, naming --issue, and prints no manifest.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -258,8 +260,10 @@ expect_refused_before_build "a --replay step with --events" "--events is not a r
   bash "$run_step" replay-step --replay --events 1
 expect_refused_before_build "a --replay step with --dispatch-commit deadbeef" "--dispatch-commit 'deadbeef' names no commit" \
   bash "$run_step" replay-step --replay --dispatch-commit deadbeef
-expect_refused_before_build "a --replay step without LOADTEST_REPLAY_ISSUE" "LOADTEST_REPLAY_ISSUE is required" \
-  env -u LOADTEST_REPLAY_ISSUE bash "$run_step" replay-step --replay
+jq 'del(.issue)' "${here}/replay-2026-10-26.json" >"${temporary_dir}/no-issue.json"
+expect_refused_before_build "a --replay step whose manifest names no issue" \
+  "${temporary_dir}/no-issue.json names no issue its parts are file artifacts of" \
+  bash "$run_step" replay-step --replay --manifest "${temporary_dir}/no-issue.json"
 expect_refused_before_build "a step with overlapping CPU lists" "LOADTEST_SERVER_CPUS='0' and LOADTEST_GENERATOR_CPUS='0' overlap on CPU 0" \
   env LOADTEST_SERVER_CPUS=0 LOADTEST_GENERATOR_CPUS=0 bash "$run_step" cpu-step "${step_args[@]}"
 expect_refused_before_build "a step with a CPU list taskset refuses" "LOADTEST_GENERATOR_CPUS='4095' is a CPU list taskset refuses" \
@@ -271,7 +275,7 @@ expect_refused_before_build "a step whose LOADTEST_GOMAXPROCS is not the server 
   env LOADTEST_SERVER_CPUS=0 LOADTEST_GOMAXPROCS=2 bash "$run_step" cpu-step "${step_args[@]}"
 expect_refused_before_build "a --replay step whose --gomaxprocs is not the server list's CPU count" \
   "LOADTEST_GOMAXPROCS=2 (run-step.sh --gomaxprocs) differs from LOADTEST_SERVER_CPUS='0', 1 CPU" \
-  env LOADTEST_SERVER_CPUS=0 LOADTEST_REPLAY_ISSUE=INFRA-1 bash "$run_step" replay-step --replay --gomaxprocs 2
+  env LOADTEST_SERVER_CPUS=0 bash "$run_step" replay-step --replay --gomaxprocs 2
 expect_refused_before_build "a series whose LOADTEST_GOMAXPROCS is not the server list's CPU count" \
   "LOADTEST_GOMAXPROCS=2 (run-step.sh --gomaxprocs) differs from LOADTEST_SERVER_CPUS='0', 1 CPU" \
   env LOADTEST_SERVER_CPUS=0 LOADTEST_GOMAXPROCS=2 bash "$run_series"
@@ -305,8 +309,9 @@ expect_record "a step refused at a flag check before its --out" "${temporary_dir
 
 # A step that loadgen run refused before its window, its meta.json recording a GOMAXPROCS other
 # than the server list's CPU count, closes on that refusal, naming both numbers, and not on the
-# generic failure. The stack is faked: run-step.sh and common.sh are copied beside a stack.sh
-# whose every command succeeds but `loadgen run`, which writes that meta.json and exits 1. The fake
+# generic failure. The stack is faked: run-step.sh, common.sh and the default replay manifest, which
+# a --replay step reads its issue from, are copied beside a stack.sh whose every command succeeds
+# but `loadgen run`, which writes that meta.json and exits 1. The fake
 # does what the steps after this one need under three variables: LOADTEST_TEST_SETUP=refuse refuses
 # the setup 1.5 s in, as stack.sh refuses a port that another process holds, and
 # LOADTEST_TEST_LOADGEN=early ends `loadgen run` before it writes meta.json, as a failed dashboard
@@ -319,7 +324,7 @@ expect_record "a step refused at a flag check before its --out" "${temporary_dir
 readonly relay_dir="${temporary_dir}/relay"
 readonly relay_root="${temporary_dir}/root-d"
 mkdir -p "$relay_dir" "${relay_root}/replay" "${relay_root}/logs"
-cp "$run_step" "${here}/common.sh" "$relay_dir/"
+cp "$run_step" "${here}/common.sh" "${here}/replay-2026-10-26.json" "$relay_dir/"
 cat >"${relay_dir}/stack.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -379,7 +384,7 @@ chmod +x "${relay_dir}/stack.sh"
 : >"${relay_root}/logs/nats.out"
 rc=0
 env -u LOADTEST_SERVER_CPUS -u LOADTEST_GENERATOR_CPUS -u LOADTEST_GOMAXPROCS -u LOADTEST_MAX_BUSY_BEFORE -u LOADTEST_QUIET_WAIT \
-  LOADTEST_ROOT="$relay_root" LOADTEST_REPLAY_ISSUE=INFRA-1 bash "${relay_dir}/run-step.sh" relay-step --replay \
+  LOADTEST_ROOT="$relay_root" bash "${relay_dir}/run-step.sh" relay-step --replay \
   >"${temporary_dir}/relay-output" 2>&1 || rc=$?
 last=$(tail -n 1 "${temporary_dir}/relay-output")
 if ((rc == 0)) || grep -q 'failed: loadgen run exited' "${temporary_dir}/relay-output" ||
@@ -392,7 +397,7 @@ printf 'PASS: a step refused for a GOMAXPROCS other than the server list'"'"'s C
 
 # The environment of a step on the faked stack.
 relay_env=(env -u LOADTEST_SERVER_CPUS -u LOADTEST_GENERATOR_CPUS -u LOADTEST_GOMAXPROCS -u LOADTEST_MAX_BUSY_BEFORE
-  -u LOADTEST_QUIET_WAIT LOADTEST_ROOT="$relay_root" LOADTEST_REPLAY_ISSUE=INFRA-1)
+  -u LOADTEST_QUIET_WAIT LOADTEST_ROOT="$relay_root")
 
 # A step whose loadgen run ends before its window, writing no meta.json: its record holds the
 # refusal run-step.sh dies with and loadgen run's own line. Then the record of the step above,
@@ -758,3 +763,33 @@ if ((rc != 0)); then
   exit 1
 fi
 printf 'PASS: stop stops this root'"'"'s own postgres\n'
+
+# (v) stack.sh replay-manifest names the issue its parts are file artifacts of from --issue alone.
+manifest_dir="${temporary_dir}/replay-manifest"
+mkdir -p "${manifest_dir}/bundle" "${manifest_dir}/seed"
+jq -n '{tar_zst_sha256: "aa", bytes: 3, parts: [{file: "bundle.tar.zst.00", bytes: 3, sha256: "bb"}]}' >"${manifest_dir}/pack.json"
+jq -n '{project: "FAKE", at: "2026-10-26T22:55:00Z", until: "2026-10-26T23:34:00Z", fetched_at: "2026-10-27T00:00:00Z", counts: {}}' \
+  >"${manifest_dir}/bundle/bundle.meta.json"
+jq -n '{dump: {sha256: "cc", bytes: 5}, compression: {chosen: "zstd"}, migration: 114, dispatch_commit: "c", dispatch_tree: "t",
+  patch: "p", patch_sha256: "dd", go_version: "go", postgres_version: "18", seed_seconds: 1, keys_file: null, counts: {},
+  check: {passed: true, open_list: ["FAKE-1"]}, parts: [{file: "seed.dump.00", bytes: 5, sha256: "ee"}]}' \
+  >"${manifest_dir}/seed/seed.meta.json"
+manifest_stack=(env LOADTEST_ROOT="${manifest_dir}/root" bash "$here/stack.sh" replay-manifest
+  --bundle-pack "${manifest_dir}/pack.json" --bundle "${manifest_dir}/bundle" --seed-dir "${manifest_dir}/seed")
+rc=0
+"${manifest_stack[@]}" --issue FAKE-7 >"${manifest_dir}/with-issue.json" 2>"${manifest_dir}/with-issue.err" || rc=$?
+if ((rc != 0)) || ! jq -e '.issue == "FAKE-7" and .seed.check.open_list == ["FAKE-1"]' "${manifest_dir}/with-issue.json" >/dev/null; then
+  cat "${manifest_dir}/with-issue.json" "${manifest_dir}/with-issue.err" >&2
+  printf 'FAIL: stack.sh replay-manifest --issue FAKE-7 (exit %d) did not write FAKE-7 as the issue and keep the seed check'"'"'s open_list\n' "$rc" >&2
+  exit 1
+fi
+printf 'PASS: stack.sh replay-manifest --issue writes the issue and keeps the seed check'"'"'s *_list fields\n'
+rc=0
+"${manifest_stack[@]}" >"${manifest_dir}/no-issue.json" 2>"${manifest_dir}/no-issue.err" || rc=$?
+if ((rc == 0)) || [[ -s "${manifest_dir}/no-issue.json" ]] ||
+  ! grep -qF -- "--issue must be the issue key the parts are file artifacts of, not ''" "${manifest_dir}/no-issue.err"; then
+  cat "${manifest_dir}/no-issue.json" "${manifest_dir}/no-issue.err" >&2
+  printf 'FAIL: stack.sh replay-manifest without --issue (exit %d) was not refused naming --issue, or printed a manifest\n' "$rc" >&2
+  exit 1
+fi
+printf 'PASS: stack.sh replay-manifest without --issue is refused and prints no manifest\n'

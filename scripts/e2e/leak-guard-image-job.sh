@@ -250,8 +250,7 @@ usage: scripts/e2e/leak-guard-image-job.sh --image <ref>@sha256:<64 hex>
                   without it proves only the head: it says nothing about whether local-path would
                   have gone otherwise without the change.
   --node-selector the deployment's compute class, which the namespace's admission requires. Read
-                  it from the deployment's own declaration; this public repository carries no
-                  value of it. LEAK_GUARD_NODE_SELECTOR sets it too.
+                  it from the deployment's own declaration. LEAK_GUARD_NODE_SELECTOR sets it too.
   --namespace     the namespace to run in; the default is the one the pod's credential names.
   --prefix        the Job's metadata.generateName, ending in a hyphen.
   --dry-run       render the manifest, validate it with kubectl, create nothing, and exit.

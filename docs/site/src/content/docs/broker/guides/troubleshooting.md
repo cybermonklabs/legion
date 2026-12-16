@@ -17,7 +17,7 @@ both. A broker from before the answer id sends none, and the message then ends a
 Every message about a secret also names where `agent-secrets` looked - `the broker
 AGENT_SECRETS_URL names (<store kind>)`, or `the broker AGENT_SECRETS_URL names` alone where the
 broker did not say what its store is - so a message of this CLI's is never read as another
-secrets CLI's about the same name. It names no host, account or project; a message about a broker
+secrets CLI's about the same name. It names the store by its kind alone; a message about a broker
 that was never reached names the address it tried when that address is a plain http(s) URL, and
 says `(not printed: the value carries a credential or is not a plain http(s) URL)` instead when
 it carries a user name, password, query, fragment or `%` escape, with the failure named by its

@@ -30,8 +30,7 @@ change a contract change:
   says. It needs three parts:
   - `rg -n '<NAME>'` across `packages scripts deploy docs/site skills AGENTS.md .github`, with
     every hit and its disposition;
-  - the deployment repository's pod-env configuration and its test fixtures, named only as "the
-    deployment repository";
+  - the deployment repository's pod-env configuration and its test fixtures;
   - a rollout line: the refusal is immediate, and it applies to every pinned digest.
 - **Hand-built copies:** sweep every recipe that rebuilds the image environment by hand, such as an
   `env -i PATH=… HOME=… OMP_PROFILE=…` chroot line. Grep for a value that only the image's list

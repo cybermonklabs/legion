@@ -38,8 +38,7 @@ import { asUser } from "./users";
  * opened at its section with the thread under its own block, the fold and the reply box of a
  * long thread, the three thread shapes drawn alike, and a reply sent from the pane.
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 /** Selects a row the way the pointer does: the click lands on the row's own time. */

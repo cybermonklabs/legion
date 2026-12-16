@@ -12,8 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 )
 
-// exampleVMServiceAccount is a placeholder Google service account; this repository is public, so
-// no real account, project or instance name appears in a test.
+// exampleVMServiceAccount is a placeholder Google service account.
 const exampleVMServiceAccount = "example-fleet@example-project.iam.gserviceaccount.com"
 
 // getenv reads e, as the broker's own environment reads a variable it was not given: "".

@@ -22,7 +22,7 @@ import (
 //	curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues?project=<P>&all=true"
 //	curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues/<KEY>"
 //
-// This repository is public, so each answer went through a filter before it was kept: the
+// Each answer went through a filter before it was kept: the
 // listing's through the first below, which keeps the issue's one row, and the detail's through the
 // second. Both keep the issue's key, project, number, parent, status, rank, own priority, labels,
 // sequence, repository, blockers and claim, with the two fields Dispatch's resolved-priority
@@ -36,7 +36,7 @@ import (
 //	  "priority", "resolved_priority", "priority_from", "labels", "last_seq", "resolved_repo",
 //	  "blocked_by", "claim")))'
 //
-// Then, in every string, the project's key became the neutral ACME, as AGENTS.md asks, so each
+// Then, in every string, the project's key became the neutral ACME, so each
 // issue keeps its number, and the repository the issue resolves to became acme/widgets; every
 // other value is as the filter left it, and the files were then formatted with
 // `bunx biome format --write`. patch-acme-1549.json is no capture: it is detail-acme-1549.json with

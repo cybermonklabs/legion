@@ -32,8 +32,8 @@ import (
 //
 // Each event became the string payload of the Envoy envelope testdata/dispatch/issue-updated.json
 // shows: the topic notifications.dispatch.issue.<KEY>.issue.updated, the payload summary
-// `<KEY> issue updated`, and event_id and dedupe_key dispatch-<id>. This repository is public, so
-// the filter drops the event actor's origin and owner and the issue's assignee, which held an email
+// `<KEY> issue updated`, and event_id and dedupe_key dispatch-<id>.
+// The filter drops the event actor's origin and owner and the issue's assignee, which held an email
 // address, a machine name, a home path and text that names a person, and then each envelope went
 // through this rewrite, the event inside it as JSON and the envelope around it:
 //
@@ -49,7 +49,7 @@ import (
 // link, and <ACTOR> and <CREATOR> the ids of the sessions that wrote the events and created the
 // issue. So the rewrite drops every origin object left (the creator's, which named its session's
 // machine, its working directory and its title); in every string the project's key became the
-// neutral ACME, as AGENTS.md asks, so the issue keeps its number, and the two repositories became
+// neutral ACME, so the issue keeps its number, and the two repositories became
 // acme/widgets and acme/deploy; and the two session ids became neutral ids, since each named a
 // session of the deployment that may still be live. Every other byte of the event is as the filter
 // left it. The decoder reads none of what the filter and the rewrite dropped; it reads the actor's

@@ -42,9 +42,9 @@
 # .github/scripts/ci-tools.sh, as .github/actions/setup-bun reads them. Each file pins a version
 # and its digest together.
 #
-# Inputs. Every value private to a deployment is an input and never a literal here: this
-# repository is public, and its deployment's namespace, compute class, storage class, bucket and
-# the labels and annotations its admission requires are in that deployment's own declaration.
+# Inputs. Every value of a deployment is an input and never a literal here: its namespace, compute
+# class, storage class, bucket and the labels and annotations its admission requires are in that
+# deployment's own declaration.
 #
 #   --image <ref>@sha256:<64 hex>   required: the browser CI image, by digest, never by tag
 #                                   (docs/kubernetes.md, "Pin by digest, never by tag"): the one
@@ -190,7 +190,7 @@ usage: scripts/e2e/dispatch-spec-job.sh --image <ref>@sha256:<64 hex>
   --dry-run        render and validate the manifest, print it, create nothing, and exit.
 
 The values of --namespace, --node-selector, --storage-class, --out and of the labels and
-annotations are the deployment's own; this public repository carries none of them.
+annotations are the deployment's own.
 
 exit statuses: 0 Playwright exited 0 and every row passed; otherwise Playwright's own status, or 1
 where it exited 0 with a row that did not pass; 2 the harness could not run, or the report holds
@@ -681,7 +681,7 @@ if [ "$dry_run" -eq 0 ]; then
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-spec-job.XXXXXX")
-# Outside the checkout on purpose: a workspace is a jj working copy of this public repository, so
+# Outside the checkout on purpose: a workspace is a jj working copy of this repository, so
 # a manifest written there would be snapshotted into the role's own commit.
 
 if [ "$dry_run" -eq 1 ]; then

@@ -41,8 +41,7 @@ const maxResponseBytes = 64 << 10
 
 var errResponseTooLarge = errors.New("the endpoint's answer is longer than 64 KiB")
 
-// Config is one sign-in's settings, each a flag of the operator's apiKey command, so this public
-// repository names no pool, client or user.
+// Config is one sign-in's settings, each a flag of the operator's apiKey command.
 type Config struct {
 	Region                  string
 	ClientID                string

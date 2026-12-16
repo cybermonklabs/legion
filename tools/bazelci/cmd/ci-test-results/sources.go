@@ -24,13 +24,15 @@ type fileIdentity struct {
 	Bytes  int64  `json:"bytes"`
 }
 
-// Public observations retain execution identities, not branch names, commit titles or
-// runner labels: those free-text fields can contain private deployment identifiers.
+// runObservation is a run attempt as GitHub reports it: its execution identity, with its branch
+// and title.
 type runObservation struct {
 	ID           int64     `json:"id"`
 	RunAttempt   int       `json:"run_attempt"`
 	Path         string    `json:"path"`
 	Event        string    `json:"event"`
+	HeadBranch   string    `json:"head_branch"`
+	DisplayTitle string    `json:"display_title"`
 	CreatedAt    time.Time `json:"created_at"`
 	HeadSHA      string    `json:"head_sha"`
 	Status       string    `json:"status"`
@@ -39,7 +41,7 @@ type runObservation struct {
 }
 
 func observeRun(r *gh.Run) runObservation {
-	return runObservation{r.ID, r.RunAttempt, r.Path, r.Event, r.CreatedAt, r.HeadSHA, r.Status, r.Conclusion, r.Repository.ID}
+	return runObservation{r.ID, r.RunAttempt, r.Path, r.Event, r.HeadBranch, r.DisplayTitle, r.CreatedAt, r.HeadSHA, r.Status, r.Conclusion, r.Repository.ID}
 }
 
 func observeJob(j *gh.Job) jobObservation {

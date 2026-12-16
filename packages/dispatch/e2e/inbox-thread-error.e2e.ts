@@ -29,8 +29,7 @@ import { expect, type Page, test } from "./test";
  *
  *     bun run e2e -- e2e/inbox-thread-error.e2e.ts --project=chromium
  *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
+ * Everything here is made up.
  */
 
 /** What the list says where the thread read was refused (`THREADS_REFUSED_TEXT`, Inbox.tsx). */

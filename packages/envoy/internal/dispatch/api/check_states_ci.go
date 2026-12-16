@@ -116,10 +116,6 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	if len(proved) == 0 {
 		return nil, ciExpiry{}, nil
 	}
-	// The settler publishes no pull-request body line, so the `ci` lines are written with no
-	// words kept (lineWords{} keeps no word that holds punctuation), and the database is not read
-	// for them.
-	words := lineWords{}
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	numbers := make([]string, 0, len(head.pullRequests))
 	for index, pr := range head.pullRequests {
@@ -136,7 +132,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		answers := make(map[string]checkStateCI, len(proved))
 		for _, p := range proved {
 			answers[p.check.BlockID] = checkStateCI{ci: ciUnconcluded(p.check, p.name, &at, model.CIStateUnread, ciCaseReadFailed,
-				text.HeadRunes(detail, ciUnreadDetailRunes), words)}
+				text.HeadRunes(detail, ciUnreadDetailRunes))}
 		}
 		return answers
 	}
@@ -189,7 +185,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 				run.completedAt, _ = time.Parse(time.RFC3339, check.ObservedAt)
 			}
 		}
-		ci, result := ciAnswerOf(p.check, p.name, at, run, false, words)
+		ci, result := ciAnswerOf(p.check, p.name, at, run, false)
 		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
 			// A conclusion the event's cases do not list fails, as the results route reads it,
 			// and the event, whose cases are a closed list, names it failure.

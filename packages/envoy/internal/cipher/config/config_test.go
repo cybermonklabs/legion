@@ -1425,8 +1425,7 @@ func TestLoadReadsTheRegisteredServices(t *testing.T) {
 	}
 }
 
-// exampleVMServiceAccount is a placeholder Google service account; this repository is public, so
-// no real account, project or instance name appears in a test.
+// exampleVMServiceAccount is a placeholder Google service account.
 const exampleVMServiceAccount = "example-fleet@example-project.iam.gserviceaccount.com"
 
 // validVMEnv is validEnv with one VM service fully configured: the Google audience, the service's
@@ -2739,7 +2738,7 @@ func withExchange() map[string]string {
 }
 
 // exampleListenerAccount is the placeholder Google service account a listed caller on a VM runs
-// as, as BROKER_API_ACCOUNTS names it; this repository is public, so no real account appears.
+// as, as BROKER_API_ACCOUNTS names it.
 const exampleListenerAccount = "example-listener@example-project.iam.gserviceaccount.com"
 
 // TestLoadReadsTheAPIAccounts pins BROKER_API_ACCOUNTS: whitespace-separated <caller>=<account>
@@ -3454,8 +3453,7 @@ func TestLoadReadsTheAccessTokenLifetime(t *testing.T) {
 	}
 }
 
-// The identities the job settings' tests list. This repository is public, so each is a
-// placeholder.
+// The identities the job settings' tests list, each a placeholder.
 const (
 	// jobAccount is a pod's account that BROKER_EXCHANGE_JOB_ACCOUNTS lists.
 	jobAccount = "system:serviceaccount:example-ns:example-job"

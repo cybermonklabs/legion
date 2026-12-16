@@ -3,8 +3,7 @@
  *  Shared by `ask-card-rewrite.e2e.ts`, `ask-card-define.e2e.ts`, `ask-card-menu.e2e.ts`,
  *  `ask-card-quote.e2e.ts` and `ask-card-badge.e2e.ts`.
  *
- *  Everything here is made up: this repository is public, so nothing names a real person, host or
- *  project. The question is the shape of a Legion finding: a short first line
+ *  Everything here is made up. The question is the shape of a Legion finding: a short first line
  *  the controller finds the finding by, the question, a link, a `Ref:` line and a picture line,
  *  each of which a rewrite keeps.
  */

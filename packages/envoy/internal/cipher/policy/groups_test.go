@@ -13,8 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// The groups and people of the group tests: example.com names alone, since the repository is
-// public.
+// The groups and people of the group tests: example.com names alone.
 const (
 	approversGroup = "approvers@example.com"
 	approversOwner = record.GroupPrefix + approversGroup

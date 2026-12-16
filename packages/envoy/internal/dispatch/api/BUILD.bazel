@@ -891,6 +891,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/redact/credentials",
         "//packages/envoy/internal/routing",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
@@ -906,7 +907,6 @@ go_library(
         "@org_golang_x_sync//singleflight",
         "@org_golang_x_text//language",
         "@org_golang_x_text//message",
-        "@org_golang_x_text//unicode/norm",
     ],
 )
 
@@ -2189,6 +2189,8 @@ go_test(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/redact/credentials",
+        "//packages/envoy/internal/redact/credentials/credentialstest",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/session",

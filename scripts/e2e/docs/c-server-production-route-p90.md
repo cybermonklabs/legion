@@ -16,7 +16,7 @@ a full UTC day is the check's unit.
 A run without exactly these two arguments is refused before it reads anything:
 the script prints `usage: LOGGING_PROJECT=<project of the container logs> python3 c-server-production-route-p90.py START END` on stderr and exits 2.
 `LOGGING_PROJECT` names the Google Cloud project that holds the deployment's container logs.
-This public repository names no such project, so the script refuses an unset or empty `LOGGING_PROJECT` before it reads anything:
+The script refuses an unset or empty `LOGGING_PROJECT` before it reads anything:
 it prints `required environment variable LOGGING_PROJECT is unset or empty` on stderr and exits 2.
 
 For each route the script runs one `gcloud logging read` of the containers of the `dispatch` namespace in the window, for the log lines that hold `method=<method> route=<route> `, with `--limit=200000` and `--format=value(textPayload)`, so `gcloud` prints one log line for each entry.

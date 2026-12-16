@@ -18,8 +18,8 @@ import (
 
 // The private adapter runs in the issue pod, never in Actions. train-lines reduces the train's
 // Dispatch comments to the public file a version 23 reading reads; reading-report turns a public
-// reading summary into the full report, its markers and ACME keys mapped back, with the
-// consumer's concurrent CI changes, and posts it to the consumer's issue when asked.
+// reading summary into the full report, with the consumer's concurrent CI changes, and posts it to
+// the consumer's issue when asked.
 
 //go:embed train-classify.py
 var trainClassify []byte
@@ -171,10 +171,9 @@ func trainLinesCommand(ctx context.Context, args []string) (int, error) {
 // concurrentChange is one line of the consumer's list: `#<pull request> <issue key>`.
 var concurrentChange = regexp.MustCompile(`^#([1-9][0-9]*) ([A-Z][A-Z0-9]*-[1-9][0-9]*)$`)
 
-// readingReport is the full private report of a public reading summary: the copy's printed lines
-// with its markers and ACME keys mapped back, then the consumer's concurrent CI changes, each
-// checked to have merged into main inside the window.
-func readingReport(summary readingSummary, concurrent []byte, back map[string]string) ([]string, error) {
+// readingReport is the full report of a public reading summary: the copy's printed lines, then the
+// consumer's concurrent CI changes, each checked to have merged into main inside the window.
+func readingReport(summary readingSummary, concurrent []byte) ([]string, error) {
 	pin, ok := readingPins[summary.Profile]
 	if !ok || pin != summary.Reader {
 		return nil, fmt.Errorf("the summary's reader is not one this provider pins")
@@ -183,13 +182,11 @@ func readingReport(summary readingSummary, concurrent []byte, back map[string]st
 	if label := qualificationLabel(summary); label != "" {
 		lines = append(lines, label, "")
 	}
-	for _, l := range summary.Report {
-		lines = append(lines, mapKeysBack(l, back))
-	}
+	lines = append(lines, summary.Report...)
 	if summary.State != "complete" {
 		lines = append(lines, "", fmt.Sprintf("The reading is %s (exit %d):", summary.State, summary.ExitCode), "")
 		for _, l := range summary.Stderr {
-			lines = append(lines, "    "+mapKeysBack(l, back))
+			lines = append(lines, "    "+l)
 		}
 		if len(strings.TrimSpace(string(concurrent))) > 0 {
 			return nil, fmt.Errorf("the reading is %s, so it has no window to check concurrent CI changes against", summary.State)
@@ -231,15 +228,9 @@ func readingReport(summary readingSummary, concurrent []byte, back map[string]st
 func qualificationLabel(s readingSummary) string {
 	switch {
 	case s.Recording != nil:
-		label := fmt.Sprintf("Pod qualification: a replay of the recorded gh session sha256 %s (%d bytes) under the frozen clock %s", s.Recording.SHA256, s.Recording.Bytes, s.Clock)
-		if s.Differential != "" {
-			label += ", differential against the Dispatch version: " + s.Differential
-		} else {
-			label += ", with no differential against the Dispatch version"
-		}
-		return label + ". It is no Actions proof and no consumer reading."
+		return fmt.Sprintf("Pod qualification: a replay of the recorded gh session sha256 %s (%d bytes) under the frozen clock %s. It is no Actions proof and no consumer reading.", s.Recording.SHA256, s.Recording.Bytes, s.Clock)
 	case s.Clock != "":
-		return fmt.Sprintf("Pod qualification: a live recording of the Dispatch version under the frozen clock %s. It is no Actions proof and no consumer reading.", s.Clock)
+		return fmt.Sprintf("Pod qualification: a live recording under the frozen clock %s. It is no Actions proof and no consumer reading.", s.Clock)
 	}
 	return ""
 }
@@ -247,15 +238,14 @@ func qualificationLabel(s readingSummary) string {
 func readingReportCommand(ctx context.Context, args []string) (int, error) {
 	flags := flag.NewFlagSet("reading-report", flag.ContinueOnError)
 	summaryPath := flags.String("summary", "", "the public reading.json of the reading")
-	keysPath := flags.String("keys", "", "the keys.json a recording of the reader wrote: each citation marker and ACME key, and what it stands for")
 	concurrentPath := flags.String("concurrent", "", "the consumer's concurrent CI changes, one `#<pull request> <issue key>` a line")
-	output := flags.String("output", "", "new file for the full private report")
+	output := flags.String("output", "", "new file for the full report")
 	post := flags.String("post-issue", "", "the consumer's issue key: post the report there as a comment")
 	if err := flags.Parse(args); err != nil {
 		return 2, err
 	}
-	if flags.NArg() != 0 || *summaryPath == "" || *keysPath == "" || *concurrentPath == "" || *output == "" {
-		return 2, fmt.Errorf("reading-report needs --summary, --keys, --concurrent and --output")
+	if flags.NArg() != 0 || *summaryPath == "" || *concurrentPath == "" || *output == "" {
+		return 2, fmt.Errorf("reading-report needs --summary, --concurrent and --output")
 	}
 	raw, err := os.ReadFile(*summaryPath)
 	if err != nil {
@@ -265,15 +255,11 @@ func readingReportCommand(ctx context.Context, args []string) (int, error) {
 	if err := decodeStrict(raw, &summary); err != nil {
 		return 1, fmt.Errorf("summary: %w", err)
 	}
-	back, err := readKeys(*keysPath)
-	if err != nil {
-		return 1, err
-	}
 	concurrent, err := os.ReadFile(*concurrentPath)
 	if err != nil {
 		return 1, err
 	}
-	lines, err := readingReport(summary, concurrent, back)
+	lines, err := readingReport(summary, concurrent)
 	if err != nil {
 		return 1, err
 	}

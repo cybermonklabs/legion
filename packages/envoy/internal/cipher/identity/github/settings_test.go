@@ -73,7 +73,7 @@ func TestLoadReadsTheExchangeWorkflows(t *testing.T) {
 }
 
 // jobWorkflow is the identity, <repository>=<workflow path>=<ref>, of the workflow
-// BROKER_EXCHANGE_JOB_WORKFLOWS lists; this repository is public, so it is a placeholder.
+// BROKER_EXCHANGE_JOB_WORKFLOWS lists, a placeholder.
 const jobWorkflow = "example-org/example-repo=.github/workflows/sweep.yaml=refs/heads/main"
 
 // jobList is the job list exchange.ParseJobProjects reads from text.

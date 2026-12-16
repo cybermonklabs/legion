@@ -7,7 +7,7 @@
 //     --issue <scratch KEY> --walk <KEY>... --weigh <KEY>... --time-comments <KEY>
 //     --time-messages <KEY> --time-asks <KEY> [--session <id>]
 //
-// It names no issue of its own: every key comes from a flag, since this repository is public. It
+// It names no issue of its own: every key comes from a flag. It
 // prints one JSON line per read it judges, then {"ok":true} and exits 0; a step that fails prints
 // {"ok":false,"step":"<step>","read":"<method and path>","why":"<why>"} and exits 1, and a usage
 // error exits 2. --issue names a scratch issue: the check leaves a comment and a message there,

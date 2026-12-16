@@ -48,7 +48,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"project's proven-sessions setting where the credential does not prove the session, else that the session " +
 			"is not among the role holders the Legion daemon last published) and when a second record helps; " +
 			"role_not_taken is the named role where it is not the role stored. " +
-			resultLineMarksText + " 404 ISSUE_NOT_FOUND.",
+			resultLineText + " 404 ISSUE_NOT_FOUND.",
 		Handler:  s.recordIssueResultV2,
 		Resource: "results", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: checkResultInput{}},

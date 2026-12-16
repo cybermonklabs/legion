@@ -23,8 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// exampleVMAccount is the one VM service account these rows bind, a placeholder: no real account,
-// project or instance name appears in a test.
+// exampleVMAccount is the one VM service account these rows bind, a placeholder.
 const exampleVMAccount = "example-fleet@example-project.iam.gserviceaccount.com"
 
 // vmConfig loads the broker's configuration with cluster as its one cluster issuer, a bare URL,

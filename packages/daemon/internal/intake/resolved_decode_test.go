@@ -23,7 +23,7 @@ import (
 //
 //	curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues/<KEY>/events?after=0&limit=4"
 //
-// This repository is public, so the answer went through the filter of status_change_test.go's
+// The answer went through the filter of status_change_test.go's
 // header before it was kept, with `resolved_priority` and `priority_from` added to the keys it
 // keeps of each payload (it keeps `changed` already), which this release does not send, and with
 // each actor cut to its kind and id: these events' actors also name the email of the session's
@@ -34,7 +34,7 @@ import (
 //	  "blocked_by", "rank", "priority", "claim", "created_at", "updated_at", "id", "issue_key",
 //	  "artifact_id", "name", "resolved_priority", "priority_from"))))'
 //
-// Then, in every string, the project's key became the neutral ACME, as AGENTS.md asks, so each
+// Then, in every string, the project's key became the neutral ACME, so each
 // issue keeps its number, and the two sessions that wrote the events became
 // 00000000-0000-7000-8000-000000000001 and 00000000-0000-7000-8000-000000000002; every other value
 // is as the filter left it, and the file was then formatted with `bunx biome format --write`.

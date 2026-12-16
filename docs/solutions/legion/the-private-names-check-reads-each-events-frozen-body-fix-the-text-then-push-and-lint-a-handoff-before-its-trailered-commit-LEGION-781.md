@@ -18,8 +18,6 @@ related_issues:
 
 # The private-names check reads each event's frozen body: fix the text, then push
 
-Extends docs/solutions/legion/a-pod-name-copied-from-dispatch-into-a-pull-request-carries-the-deployments-project-key-and-fails-the-private-names-check-LEGION-164.md.
-
 - `check-pr-text.sh` takes the pull request's body from the event payload that started its run,
   frozen at that event (`jq '.pull_request' "$GITHUB_EVENT_PATH"`), not from a live read. A red
   `PR Title` on a body line goes green only on a *new* event with the corrected body — the next
@@ -29,11 +27,7 @@ Extends docs/solutions/legion/a-pod-name-copied-from-dispatch-into-a-pull-reques
   workflow, so nothing linted a handoff's text until the next code push, which then failed `lint`
   on it, and every role ran `.github/scripts/check-private-names.sh` over its
   `.legion/<issue>/<phase>.json` before its commit. Since then a handoff is a record on the
-  Dispatch issue, not a file in the repository, so the check does not read it. A pod label copied
-  from the cluster still spells the deployment's project key in lowercase, and the check reads
-  that in any file or pull request text you write.
-- Your own prose is the usual source, not pasted output: a `Not proven / risk` sentence that says
-  whose merged roots the sweep touches first names the key. Write "the deployment's".
+  Dispatch issue, not a file in the repository, so the check does not read it.
 
 ## Evidence
 

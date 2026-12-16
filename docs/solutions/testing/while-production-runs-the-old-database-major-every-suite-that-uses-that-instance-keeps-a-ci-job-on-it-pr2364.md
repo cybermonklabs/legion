@@ -19,7 +19,7 @@ module: .github/workflows
   its deploy.
 - Name each job and its comment by the condition that ends it ("… (until production runs Postgres
   18)", "delete this job once production runs Postgres 18"), never by an issue key or link: the
-  repository is public, and the condition is what a reader can check.
+  condition is what a reader can check.
 - Give every database job a step that prints the server's own `server_version_num` (and any
   extension version the suite needs) from the service container, so the run shows which major the
   tests ran on.

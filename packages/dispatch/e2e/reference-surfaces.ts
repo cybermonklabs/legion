@@ -51,8 +51,7 @@ export const referenceAgent = {
  *  spec block whose id a short block reference names. */
 export const ANCHOR = "The margin anchor sits here.";
 
-/** The keys the world's projects and issues take. This repository is public, so the fixture
- *  names no real project. */
+/** The keys the world's projects and issues take. */
 export const HOST_KEY = "CORE-1";
 export const TARGET_KEY = "CORE-2";
 export const OTHER_KEY = "XCORE-1";
