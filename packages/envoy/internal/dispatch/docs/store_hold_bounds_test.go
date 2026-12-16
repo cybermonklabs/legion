@@ -245,12 +245,18 @@ const (
 	// slowStorePace is how often the peer sends an edit: many to each append.
 	slowStorePace = 10 * time.Millisecond
 	// slowStoreEdits is how many edits the peer sends: enough for a snapshot taken per frame to
-	// fall more than two store intervals behind the frames coming in.
-	slowStoreEdits = 120
-	// storeIntervalAppends is how many appends one store interval spans: the longest the store
-	// takes to hold what one snapshot lists is the append in flight when the snapshot is taken,
-	// whose batch may have been cut before the snapshot's last update, and the next.
-	storeIntervalAppends = 2
+	// fall more than boundAppends appends behind the frames coming in well before the last.
+	slowStoreEdits = 180
+	// boundAppends is the outbox's bound, in appends: no frame it holds was queued more than
+	// boundAppends appends ago. A frame queued while one append runs waits for the snapshot in
+	// front of it, which waits for that append and the next (the batch in flight may have been
+	// cut before the snapshot's last update), and then for its own snapshot's append: three, and
+	// one more because an append is counted as it commits, a moment before the room takes its
+	// updates off the unstored list. The bound leaves two more for a loaded machine. Over 40 runs
+	// at a load average of 650 the oldest held frame had waited at most 4 appends (in 2 runs; 3 in
+	// 16, 2 or 1 in the rest), and a snapshot taken per frame passed 6 in each of 40 runs, holding
+	// 73 to 112 frames when it did.
+	boundAppends = 6
 )
 
 // newSlowStoreRig is newStoreHoldRig on a service whose appends switches can slow.
@@ -405,15 +411,13 @@ func (w *slowStoreWire) counts() (frames, snapshots int, faults string) {
 }
 
 // One snapshot covers every frame queued when it is taken (store_hold.go), so under a store slower
-// than the frames coming in the outbox holds no more than the frames of two store intervals: those
-// the snapshot being waited on covers, queued while the snapshot before it waited, and those come
-// since. A store interval spans storeIntervalAppends appends, so a frame has left once twice that
-// many appends have completed after it was queued, and one more: an append's count rises as its
-// transaction commits, a moment before the room takes the batch's updates off its unstored list.
-// A snapshot per frame would let about one frame out per append and fall behind. Here one peer
-// sends many edits to each append of a store slowed by store_delay_ms, the room relays each to a
-// socket of the test's own, and the test reads that socket's outbox after each frame it queues,
-// the most the outbox holds.
+// than the frames coming in the outbox stays bounded: it holds no more than the frames queued
+// over the last boundAppends appends. A frame has left once that many appends have completed
+// after it was queued, and one more: an append's count rises as its transaction commits, a moment
+// before the room takes the batch's updates off its unstored list. A snapshot per frame would let
+// about one frame out per append and fall behind. Here one peer sends many edits to each append
+// of a store slowed by store_delay_ms, the room relays each to a socket of the test's own, and
+// the test reads that socket's outbox after each frame it queues, the most the outbox holds.
 func TestTheOutboxStaysBoundedUnderASlowStore(t *testing.T) {
 	t.Parallel()
 	switches := &safedeletehooks.Switches{}
@@ -435,6 +439,11 @@ func TestTheOutboxStaysBoundedUnderASlowStore(t *testing.T) {
 	// appendsAt[j] is the appends completed by the time the test read the count just after
 	// queueing frame j: no more had completed when the frame was queued.
 	appendsAt := make([]uint64, 0, len(texts))
+	// lag is how many appends have completed since the oldest frame the outbox holds was queued,
+	// and longest the most it reached, which the test logs for the comment above boundAppends.
+	// Frames leave in the order they were queued, so the outbox holds no frame older than its
+	// oldest: a lag within boundAppends is every held frame within it.
+	var longest uint64
 	for i, text := range texts {
 		<-pace.C
 		update := typedParagraph(t, text)
@@ -449,18 +458,23 @@ func TestTheOutboxStaysBoundedUnderASlowStore(t *testing.T) {
 		appendsAt = append(appendsAt, now)
 		socket.hold.mu.Lock()
 		held := len(socket.hold.queue)
+		var oldest uint64
+		if held > 0 {
+			// The test's frames are the only ones this socket queues, numbered from 1.
+			oldest = socket.hold.queue[0].number
+		}
 		socket.hold.mu.Unlock()
-		bound := 0
-		for _, at := range appendsAt {
-			if at+2*storeIntervalAppends >= now {
-				bound++
-			}
+		if held == 0 {
+			continue
 		}
-		if held > bound {
-			t.Fatalf("the outbox stays bounded: after frame %d it holds %d frames, more than the %d queued in the last two store intervals (%d appends of the %d completed)",
-				i, held, bound, 2*storeIntervalAppends, now)
+		lag := now - appendsAt[oldest-1]
+		if lag > boundAppends {
+			t.Fatalf("the outbox stays bounded: after frame %d it holds %d frames, the oldest queued %d appends ago, more than the %d it may hold frames over",
+				i, held, lag, boundAppends)
 		}
+		longest = max(longest, lag)
 	}
+	t.Logf("the oldest frame the outbox held had waited %d appends at most", longest)
 	testwait.Until(t, "every frame to leave once the store holds its edit", func() (string, bool) {
 		if cause := context.Cause(socket.own); cause != nil {
 			t.Fatalf("the hold closed the socket before every frame left: %v", cause)

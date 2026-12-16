@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -62,6 +63,9 @@ type storeHoldRig struct {
 	// released is set before the test lets the store go, so a frame that arrives while the store
 	// is held is told from one that arrives after by the order of the two, not by a clock.
 	released atomic.Bool
+	// settling is set while a row holds a settlement open across its broadcast, so a frame that
+	// arrives then is told from one that arrives after its commit (receivedFrame.whileSettling).
+	settling atomic.Bool
 	holding  pgx.Tx
 }
 
@@ -148,17 +152,28 @@ type heldFrames struct {
 	seen     map[string]bool
 	broken   []string
 	received []receivedFrame
-	// watchedBytes are the raw updates a row added once it knew them (alsoWatch): doc_updates
-	// must hold each by the time a frame carries it.
-	watchedBytes [][]byte
-	ended        error
+	ended    error
 }
 
-// receivedFrame is one SyncStep2 or Update a socket received, and whether the store had been let
-// go by then.
+// receivedFrame is one SyncStep2 or Update a socket received, whether the store had been let go
+// by then, and whether a settlement the row holds open was still open.
 type receivedFrame struct {
-	update       []byte
-	afterRelease bool
+	update        []byte
+	afterRelease  bool
+	whileSettling bool
+}
+
+// carriedWhileSettling reports whether a frame holding update reached the socket while the row
+// held a settlement open.
+func (f *heldFrames) carriedWhileSettling(update []byte) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, frame := range f.received {
+		if frame.whileSettling && bytes.Contains(frame.update, update) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *heldFrames) saw(text string) bool {
@@ -178,19 +193,6 @@ func (f *heldFrames) noteEnd(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ended = err
-}
-
-// carriedBeforeTheStore reports whether a frame holding update reached the socket while the
-// store was still held.
-func (f *heldFrames) carriedBeforeTheStore(update []byte) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, frame := range f.received {
-		if !frame.afterRelease && bytes.Contains(frame.update, update) {
-			return true
-		}
-	}
-	return false
 }
 
 // faults is every frame that must never have arrived, as a reader of the failure reads them.
@@ -245,7 +247,7 @@ func (r *storeHoldRig) watch(t *testing.T, who string, connection *gws.Conn, wat
 			if !ok {
 				continue
 			}
-			received := receivedFrame{update: bytes.Clone(update), afterRelease: r.released.Load()}
+			received := receivedFrame{update: bytes.Clone(update), afterRelease: r.released.Load(), whileSettling: r.settling.Load()}
 			matched := false
 			for _, want := range watched {
 				if !bytes.Contains(update, []byte(want.text)) {
@@ -253,13 +255,6 @@ func (r *storeHoldRig) watch(t *testing.T, who string, connection *gws.Conn, wat
 				}
 				matched = true
 				frames.record(received, want.text, r.faultOf(who, want))
-			}
-			for _, want := range frames.watching() {
-				if !bytes.Contains(update, want) {
-					continue
-				}
-				matched = true
-				frames.record(received, "", r.faultOfUpdate(who, want))
 			}
 			if !matched {
 				frames.record(received, "", "")
@@ -288,27 +283,6 @@ func (r *storeHoldRig) faultOf(who string, want watchedText) string {
 	return ""
 }
 
-// faultOfUpdate is what is wrong with a frame carrying a watched update that has just arrived:
-// doc_updates must hold those bytes by then.
-func (r *storeHoldRig) faultOfUpdate(who string, update []byte) string {
-	rows, err := r.database.Pool.Query(context.Background(),
-		`select update from doc_updates where artifact_id = $1 order by version`, r.artifactID)
-	if err != nil {
-		return fmt.Sprintf("read doc_updates for the frame %s received: %v", who, err)
-	}
-	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]byte, error) {
-		var held []byte
-		return held, row.Scan(&held)
-	})
-	switch {
-	case err != nil:
-		return fmt.Sprintf("read doc_updates for the frame %s received: %v", who, err)
-	case !slices.ContainsFunc(stored, func(held []byte) bool { return bytes.Contains(held, update) }):
-		return fmt.Sprintf("no frame holds an edit that doc_updates lacks: %s received a %d-byte update doc_updates does not hold", who, len(update))
-	}
-	return ""
-}
-
 // syncFrameUpdate is the update a Hocuspocus message carries when it is a SyncStep2 or an Update,
 // the two kinds a socket learns a document's text from.
 func syncFrameUpdate(message []byte) ([]byte, bool) {
@@ -329,6 +303,18 @@ func syncFrameUpdate(message []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return update, true
+}
+
+// readerSocket is a socket that only reads the room, which sends its token at once as a page's
+// provider does: ygo ends a socket whose peer sends nothing within its first-read deadline
+// (Server.HandshakeTimeout, 30 s), which a loaded machine can reach while a row waits for the
+// store, and the reading socket must outlive every wait of its row. Its answer is read by the
+// row's watcher with every other frame.
+func (r *storeHoldRig) readerSocket(t *testing.T) *gws.Conn {
+	t.Helper()
+	connection := mustDialPage(t, r.serverURL, r.artifactID, page(pmdoc.SchemaVersion(), -1))
+	sendToken(t, connection, r.artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
+	return connection
 }
 
 // writerSocket is a socket the room takes edits from: it joins read-only and its token makes it
@@ -434,7 +420,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 			t.Parallel()
 			rig := newStoreHoldRig(t)
 			writer := rig.writerSocket(t)
-			reader := mustDialPage(t, rig.serverURL, rig.artifactID, page(pmdoc.SchemaVersion(), -1))
+			reader := rig.readerSocket(t)
 			frames := rig.watch(t, "the reading socket", reader, roomEdit(heldEdit))
 
 			rig.holdTheStore(t)
@@ -476,7 +462,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)
 		writer := rig.writerSocket(t)
-		reader := mustDialPage(t, rig.serverURL, rig.artifactID, page(pmdoc.SchemaVersion(), -1))
+		reader := rig.readerSocket(t)
 		frames := rig.watch(t, "the reading socket", reader, roomEdit(heldEdit), relayedBytes(secondHeldEdit))
 
 		rig.holdTheStore(t)
@@ -522,8 +508,15 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		// Every edit of this row is stored as it is made, so a frame carrying one is judged
 		// against doc_updates alone.
 		rig.released.Store(true)
-		writer := rig.writerSocket(t)
-		reader := mustDialPage(t, rig.serverURL, rig.artifactID, page(pmdoc.SchemaVersion(), -1))
+		reader := rig.readerSocket(t)
+		ponged := make(chan struct{}, 1)
+		reader.SetPongHandler(func(string) error {
+			select {
+			case ponged <- struct{}{}:
+			default:
+			}
+			return nil
+		})
 		frames := rig.watch(t, "the reading socket", reader, roomEdit(heldEdit))
 
 		broadcast, release := make(chan struct{}), make(chan struct{})
@@ -537,25 +530,38 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 			close(broadcast)
 			<-release
 		}
-		// A paragraph a page types carries no block id, so the settlement stamps one into the
-		// room and has something to broadcast.
-		sendUpdate(t, writer, rig.artifactID, typedParagraph(t, heldEdit))
+		// A block with no id, as a write that predates block ids leaves one, is what the
+		// settlement stamps, so it has something to broadcast: a paragraph a page types already
+		// carries an id (pmdoc.Parse mints one), which leaves the settlement nothing to write.
+		editLiveTree(t, rig.service, rig.artifactID, appendUnidentifiedBlocks(t, heldEdit))
 		awaitFrame(t, frames, "the reading socket", heldEdit)
+		// The edit armed the room's settlement, which moved its generation, so the settlement
+		// runs at the generation the room stands at now: one at any other ends before it writes.
+		// Every frame the reading socket receives from here until the row lets the settlement
+		// commit is marked as received while it was open (receivedFrame.whileSettling).
+		rig.settling.Store(true)
 		settled := make(chan struct{})
 		go func() {
 			defer close(settled)
-			rig.service.settleRoom(rig.artifactID, 0)
+			settleNow(rig.service, rig.artifactID)
 		}()
 		testwait.Receive(t, "the settlement to broadcast its stamp and reach its version read", broadcast)
-		stamp := rig.unstoredRepair(t)
-		if frames.carried(stamp) {
-			t.Fatal("no frame holds an edit that doc_updates lacks: the reading socket received the settlement's stamp while the transaction that stores it was still open")
+		stamp := rig.queuedRepair(t)
+		// The pong to a ping the reading socket sends now goes out at once, behind any frame its
+		// writer let out before it, so once the pong is read every frame the server wrote the
+		// socket while the settlement was open has been read, and marked.
+		if err := reader.WriteControl(gws.PingMessage, nil, socketDeadline(t)); err != nil {
+			t.Fatalf("ping the room from the reading socket: %v", err)
 		}
-		frames.alsoWatch(stamp)
+		testwait.Receive(t, "the room's pong to the reading socket's ping", ponged)
 
+		rig.settling.Store(false)
 		close(release)
 		testwait.Receive(t, "the settlement to end", settled)
 		awaitFrameBytes(t, frames, "the reading socket", stamp)
+		if frames.carriedWhileSettling(stamp) {
+			t.Fatal("no frame holds an edit that doc_updates lacks: the reading socket received the settlement's stamp while the transaction that stores it was still open")
+		}
 		requireNoEarlyFrame(t, "the settlement's transaction committed", frames)
 	})
 
@@ -570,7 +576,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		})
 		writer := rig.writerSocket(t)
 		sending := rig.watch(t, "the sending socket", writer)
-		reader := mustDialPage(t, rig.serverURL, rig.artifactID, page(pmdoc.SchemaVersion(), -1))
+		reader := rig.readerSocket(t)
 		frames := rig.watch(t, "the reading socket", reader, roomEdit(heldEdit))
 
 		store.failing.Store(true)
@@ -592,7 +598,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		rig := newStoreHoldRigWith(t, func(deps *Deps) { deps.StoreDeliveryLimit = 500 * time.Millisecond })
 		writer := rig.writerSocket(t)
 		sending := rig.watch(t, "the sending socket", writer)
-		reader := mustDialPage(t, rig.serverURL, rig.artifactID, page(pmdoc.SchemaVersion(), -1))
+		reader := rig.readerSocket(t)
 		frames := rig.watch(t, "the reading socket", reader, roomEdit(heldEdit))
 
 		rig.holdTheStore(t)
@@ -605,49 +611,83 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		}
 		requireNoEarlyFrame(t, "the store never took the edit", frames, sending)
 	})
-}
 
-// countBeforeTheStore and count are how many frames of the document the socket received before
-// the test let the store go, and in all.
-func (f *heldFrames) countBeforeTheStore() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	before := 0
-	for _, frame := range f.received {
-		if !frame.afterRelease {
-			before++
-		}
-	}
-	return before
-}
+	// A socket whose outbox would pass its bound is closed and holds nothing more: the bound is
+	// shortened here so one edit's frame passes it, where the deployment's is ygo's own write
+	// queue of seventy megabytes.
+	t.Run("an outbox over its byte bound closes the socket", func(t *testing.T) {
+		t.Parallel()
+		rig := newStoreHoldRigWith(t, func(deps *Deps) {
+			deps.StoreDeliveryLimit = time.Hour
+			deps.HeldFrameBytes = 1 << 10
+		})
+		writer := rig.writerSocket(t)
+		reader := rig.readerSocket(t)
+		frames := rig.watch(t, "the reading socket", reader, roomEdit(heldEdit))
 
-func (f *heldFrames) count() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.received)
-}
+		rig.holdTheStore(t)
+		edit := heldEdit + " " + strings.Repeat("held past the outbox's bound ", 64)
+		sendUpdate(t, writer, rig.artifactID, typedParagraph(t, edit))
 
-// roomHoldsUnstoredRepair waits until the room holds a repair of its own that the store does not
-// hold: a settlement's block-id stamp, which is listed among the instance's unstored updates and
-// is no browser's durable edit.
-func (r *storeHoldRig) roomHoldsUnstoredRepair(t *testing.T) {
-	t.Helper()
-	testwait.Until(t, "the settlement to write a repair into the room the store has not taken", func() (string, bool) {
-		live := r.service.srv.GetDoc(r.artifactID)
-		if live == nil {
-			return "the room is not resident", false
+		requireHoldClosed(t, frames, "the reading socket")
+		if frames.saw(heldEdit) {
+			t.Fatal("no frame holds an edit that doc_updates lacks: the reading socket received the edit whose frame passed its outbox's bound")
 		}
-		instance := r.service.instanceOf(live)
-		if instance == nil {
-			return "the room lists no instance", false
+		requireNoEarlyFrame(t, "the reading socket's outbox passed its bound", frames)
+	})
+
+	// A write to the connection that fails ends the socket's writer and closes the socket, and
+	// ygo's next write is answered with that failure, so ygo stops writing to it.
+	t.Run("a write that fails closes the socket", func(t *testing.T) {
+		t.Parallel()
+		rig := newStoreHoldRig(t)
+		failing := &failingWriteConn{}
+		hand := newHandHold(t, rig.service, rig.artifactID, failing)
+		failing.failing.Store(true)
+		awareness := serverFrame(gws.BinaryMessage, awarenessMessageOf(rig.artifactID, noAwarenessChange))
+		if _, err := hand.conn.Write(awareness); err != nil {
+			t.Fatalf("the wrapper refused the frame ygo wrote: %v", err)
 		}
-		unstored := instance.unstoredUpdates()
-		for _, class := range unstored {
-			if !class.durable {
-				return "the room holds the repair, unstored", true
-			}
+		testwait.Receive(t, "the socket's writer to close the socket over its failed write", hand.own.Done())
+		var closing interface{ CloseCode() (int, string) }
+		if cause := context.Cause(hand.own); !errors.As(cause, &closing) {
+			t.Fatalf("the socket's context ended with %v, want a cause that names a close code", cause)
+		} else if code, _ := closing.CloseCode(); code != contracts.DocumentAdmissionRevokedCloseCode {
+			t.Fatalf("the socket's close names code %d, want %d", code, contracts.DocumentAdmissionRevokedCloseCode)
 		}
-		return fmt.Sprintf("the room holds %d unstored updates, none of them a repair", len(unstored)), false
+		if _, err := hand.conn.Write(awareness); !errors.Is(err, errInjectedWrite) {
+			t.Fatalf("ygo's write after the failed one answered %v, want the failure %v", err, errInjectedWrite)
+		}
+	})
+
+	// A socket that has ended is owed only its close frame, so a frame it holds for the store is
+	// dropped at once rather than waited for: its writer does not sit on a store that may never
+	// take the edit, and the socket's end does not wait out the delivery limit.
+	t.Run("an ended socket drops what it holds for the store", func(t *testing.T) {
+		t.Parallel()
+		rig := newStoreHoldRig(t)
+		writer := rig.writerSocket(t)
+		rig.holdTheStore(t)
+		sendUpdate(t, writer, rig.artifactID, typedParagraph(t, heldEdit))
+		rig.roomHoldsUnstored(t, heldEdit)
+
+		var wire bytes.Buffer
+		var mu sync.Mutex
+		underneath := wireConn{mu: &mu, wire: &wire}
+		hand := newHandHold(t, rig.service, rig.artifactID, underneath)
+		hand.hold.connection.admission.cancel(errSchemaRevoked)
+		frame := heldFrameOf(t, rig.artifactID, typedParagraph(t, heldEdit))
+		if n, err := hand.conn.Write(frame); n != len(frame) || err != nil {
+			t.Fatalf("the wrapper took the frame ygo wrote as %d bytes, %v; want %d, nil", n, err, len(frame))
+		}
+		testwait.Until(t, "the ended socket to drop the frame it held, the store still held", func() (string, bool) {
+			hand.hold.mu.Lock()
+			defer hand.hold.mu.Unlock()
+			return fmt.Sprintf("%d frames held", len(hand.hold.queue)), len(hand.hold.queue) == 0
+		})
+		if got := underneath.read(); !bytes.Equal(got, upgradeAnswer) {
+			t.Fatalf("the ended socket's connection took %d bytes after the upgrade's answer; want none", len(got)-len(upgradeAnswer))
+		}
 	})
 }
 
@@ -709,21 +749,6 @@ func (f *heldFrames) carried(update []byte) bool {
 	return false
 }
 
-// alsoWatch adds update to what the socket is watched for from now on: a frame carrying it must
-// find those bytes in doc_updates.
-func (f *heldFrames) alsoWatch(update []byte) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.watchedBytes = append(f.watchedBytes, bytes.Clone(update))
-}
-
-// watching is the raw updates alsoWatch added.
-func (f *heldFrames) watching() [][]byte {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.watchedBytes)
-}
-
 // awaitFrameBytes waits until the socket has received a frame carrying update.
 func awaitFrameBytes(t *testing.T, frames *heldFrames, who string, update []byte) {
 	t.Helper()
@@ -738,28 +763,46 @@ func awaitFrameBytes(t *testing.T, frames *heldFrames, who string, update []byte
 	})
 }
 
-// unstoredRepair is the bytes of the repair the room holds that the store does not: a
-// settlement's block-id stamp, which is no browser's durable edit.
-func (r *storeHoldRig) unstoredRepair(t *testing.T) []byte {
+// queuedRepair is the bytes of the repair the room's persistence has not finished with: a
+// settlement's block-id stamp, queued until its writer's transaction has ended
+// (consumeSuppressedPersistence waits for that). It is read off the room's queue, not its
+// unstored updates, so the row finds the stamp whether or not the hold waits for it.
+func (r *storeHoldRig) queuedRepair(t *testing.T) []byte {
 	t.Helper()
 	var repair []byte
-	testwait.Until(t, "the settlement's repair to be one of the room's unstored updates", func() (string, bool) {
-		live := r.service.srv.GetDoc(r.artifactID)
-		if live == nil {
-			return "the room is not resident", false
+	testwait.Until(t, "the settlement's repair to be queued on the room", func() (string, bool) {
+		state := r.service.lockExistingState(r.artifactID)
+		if state == nil {
+			return "the service holds no record of the room", false
 		}
-		instance := r.service.instanceOf(live)
-		if instance == nil {
-			return "the room lists no instance", false
-		}
-		unstored := instance.unstoredUpdates()
-		for _, class := range unstored {
+		defer r.service.unlockState(r.artifactID, state)
+		for _, class := range state.updateClasses {
 			if !class.durable {
 				repair = bytes.Clone(class.update)
-				return "the room holds the repair, unstored", true
+				return "the room queues the repair", true
 			}
 		}
-		return fmt.Sprintf("the room holds %d unstored updates, none of them a repair", len(unstored)), false
+		return fmt.Sprintf("the room queues %d updates, none of them a repair", len(state.updateClasses)), false
 	})
 	return repair
 }
+
+// failingWriteConn is a connection whose writes fail while failing is set, as one whose peer has
+// gone does; the upgrade's answer, written before, goes through.
+type failingWriteConn struct {
+	net.Conn
+	failing atomic.Bool
+}
+
+var errInjectedWrite = errors.New("injected connection write failure")
+
+func (c *failingWriteConn) Write(p []byte) (int, error) {
+	if c.failing.Load() {
+		return 0, errInjectedWrite
+	}
+	return len(p), nil
+}
+
+func (c *failingWriteConn) SetWriteDeadline(time.Time) error { return nil }
+
+func (c *failingWriteConn) Close() error { return nil }

@@ -53,7 +53,7 @@ import (
 // storeHold is one document socket's outbox and its writer.
 type storeHold struct {
 	// service is the service serving the socket, nil for a connection built with no service
-	// behind it, which only the awareness filter's own test builds: such a connection has no room
+	// behind it, which only tests of the socket's connection build: such a connection has no room
 	// whose store a frame could wait for, so every frame goes out as it comes.
 	service *Service
 	room    string
@@ -70,7 +70,7 @@ type storeHold struct {
 	upgraded bool
 	parser   outboundFrames
 	queue    []heldFrame
-	// bytes is what the queue holds, against the socket's cap (Service.heldFrameBytes).
+	// bytes is what the queue holds, against the socket's bound (Service.heldFrameBound).
 	bytes int
 	// queued counts the frames ever queued, which numbers them: a snapshot covers every frame
 	// queued up to the number it read here (clearedThrough).
@@ -88,6 +88,9 @@ type storeHold struct {
 	failed error
 	// wroteClose is set once the close frame has gone out: every frame after it is dropped.
 	wroteClose bool
+	// overflowed is set once a frame would have taken the outbox past its bound: the socket is
+	// closing, and every frame ygo writes it from then on but the close is refused.
+	overflowed bool
 	closed     bool
 	started    bool
 	woken      chan struct{}
@@ -122,6 +125,11 @@ func newStoreHold(service *Service, room string, connection *connectionState, en
 // the writer. It takes no lock but the outbox's and waits for the writer at no point. It answers
 // the error the writer failed with, so ygo stops writing to a socket whose writer has gone, and
 // net.ErrClosed once the connection has closed.
+//
+// A frame that would take the outbox past its bound (Service.heldFrameBound) drops what the
+// outbox holds and closes the socket: a socket whose page reads more slowly than its room's store
+// takes edits would otherwise make the server hold every frame of its room for it. A close frame
+// is never refused, so the close this makes still goes out.
 func (h *storeHold) write(p []byte) error {
 	h.mu.Lock()
 	switch {
@@ -134,7 +142,15 @@ func (h *storeHold) write(p []byte) error {
 		return failed
 	}
 	queuedAt := time.Now()
+	bound := h.heldFrameBound()
+	over := false
 	for _, frame := range h.parser.take(p) {
+		if frame.class != outboundClose && (h.overflowed || h.bytes+len(frame.bytes) > bound) {
+			over = over || !h.overflowed
+			h.overflowed = true
+			h.dropQueueLocked()
+			continue
+		}
 		h.queued++
 		h.bytes += len(frame.bytes)
 		h.queue = append(h.queue, heldFrame{outboundFrame: frame, number: h.queued, queuedAt: queuedAt})
@@ -144,8 +160,27 @@ func (h *storeHold) write(p []byte) error {
 		go h.run()
 	}
 	h.mu.Unlock()
+	if over {
+		h.logTo().Warn("dispatch: a document socket's frames waiting for the store passed its bound; closing the socket",
+			"room", h.room, "bound_bytes", bound)
+		h.closeSocket("the frames this document socket holds for the store passed its bound")
+	}
 	h.wake()
 	return nil
+}
+
+func (h *storeHold) heldFrameBound() int {
+	if h.service == nil {
+		return heldFrameBytes
+	}
+	return h.service.heldFrameBound()
+}
+
+// drop takes the frame numbered number out of the outbox unwritten.
+func (h *storeHold) drop(number uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.removeLocked(number)
 }
 
 // takeUpgrade answers whether this write is the connection's first, the upgrade's 101 answer,
@@ -219,6 +254,12 @@ func (h *storeHold) run() {
 			return
 		}
 		if frame.class == outboundHeld && frame.number > h.cleared() {
+			// A socket that has ended is owed nothing but its close frame, so a held frame is
+			// dropped rather than waited for.
+			if h.end.refusesMessage() {
+				h.drop(frame.number)
+				continue
+			}
 			if !h.awaitStore(frame) {
 				return
 			}
@@ -368,10 +409,6 @@ func (h *storeHold) awaitStore(frame heldFrame) bool {
 		h.closeSocket("the room this document socket joined has gone")
 		return true
 	}
-	if h.overBound() {
-		h.closeSocket("the frames this document socket holds for the store passed its bound")
-		return true
-	}
 	// The tail is read before the snapshot: a commit is logged before ygo relays it, so every
 	// frame queued by now holds only commits the snapshot's drain of the log will find, where a
 	// frame queued after the drain could hold a commit it missed.
@@ -467,13 +504,6 @@ func (h *storeHold) clear(number uint64) {
 	if number > h.clearedThrough {
 		h.clearedThrough = number
 	}
-}
-
-// overBound reports whether the outbox holds more than the socket may.
-func (h *storeHold) overBound() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.bytes > h.service.heldFrameBound()
 }
 
 func (h *storeHold) deliveryLimit() time.Duration {

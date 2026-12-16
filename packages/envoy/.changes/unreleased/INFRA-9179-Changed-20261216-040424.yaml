@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch sends a document socket no edit that Postgres does not hold yet. Each socket's frames
+  of the document's text wait until the store holds every update the room held unstored when the
+  frame was built, a settlement's repairs until the transaction that stores them commits;
+  awareness, pings and a close frame are not held. A store that fails, one that does not append
+  within 10 seconds, a room that has gone, a socket's waiting frames past ygo's own write-queue
+  bound of 70 MiB, and a write to the socket that fails each close the socket with
+  `4412 DOCUMENT_ADMISSION_REVOKED`, on which the page reads the document again and reconnects,
+  where a failed room's sockets were closed with no close frame before.
+time: 2026-12-16T04:04:24Z
+custom:
+    Issue: INFRA-9179
