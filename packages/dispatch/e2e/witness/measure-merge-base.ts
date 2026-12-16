@@ -251,6 +251,8 @@ export function measureMergeBase(records: readonly WitnessRecord[]): Map<string,
     if (witnessCase === undefined || head === undefined) {
       throw new Error(`${record.case.id} ${order}: no placement at the head to read main's in`);
     }
+    // The case names main's result itself where it holds more than this reads.
+    if (witnessCase.atMergeBase?.[order] !== undefined) continue;
     const tree = record.stored.final?.tree;
     if (tree === undefined) throw new Error(`${record.case.id} ${order}: no stored tree`);
     const refused = record.order.events.some(

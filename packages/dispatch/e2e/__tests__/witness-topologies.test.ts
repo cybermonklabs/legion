@@ -776,4 +776,13 @@ test("a measured result with duplicates holds every surface to exactly those dup
   };
   expect(resultFailures(wanted, judged(strong, moved("KKEPTLAST")))).toEqual([]);
   expect(resultFailures(wanted, judged(strong, moved("KLASTKEPT")))).not.toEqual([]);
+  // The row also holds KKEPTLAST's characters to no mark.
+  expect(misplaced(moved("KKEPTLAST"), wanted)).toEqual([]);
+  const strongKept = JSON.parse(
+    JSON.stringify(moved("KKEPTLAST")).replace(
+      '{"type":"text","text":"KKEPTLAST"}',
+      '{"type":"text","text":"KKEPTLAST","marks":[{"type":"strong"}]}'
+    )
+  ) as DocumentJSON;
+  expect(misplaced(strongKept, wanted).map(({ kind }) => kind)).toContain("mark");
 });

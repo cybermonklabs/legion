@@ -7,7 +7,8 @@
  *  an API beside an old page, with no new page promoter, leaves AA1 and AA2 (D6).
  *
  *  mainResults keeps the losses the witness child recorded at main, separate from knownLoss's
- *  skip list; a case's `atMergeBase` keeps main's result measured for a case it did not record.
+ *  skip list; a case's `atMergeBase` keeps main's result measured for a case it did not record,
+ *  or one that names more than the measurer reads.
  *  Unmeasured compatibility variants assert typed-word loss and record the rest.
  *  Merge-base mode asserts recorded and measured losses, doubled headers, deliberate deletes and
  *  the typed-word loss of the marker-only producer's page-before-api rows; every other row

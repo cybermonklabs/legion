@@ -337,8 +337,10 @@ export interface WitnessCase {
    *  `main` does with them in each order, as measured at the merge base; a row of this release
    *  asserts the same beside its placement (`rowExpectation`, `run.ts`). */
   readonly asAtMain?: Readonly<Partial<Record<OrderId, ResultAtMain>>>;
-  /** For a case the witness child recorded no result of: what `main` gives in each order, the
-   *  same in every topology, as measured at the merge base. A merge-base run asserts it. */
+  /** For a case the witness child recorded no result of, or whose result names more than
+   *  `measure-merge-base.ts` reads (such as another item's marks): what `main` gives in each
+   *  order, the same in every topology, as measured at the merge base. A merge-base run asserts
+   *  it, and the measurer writes no result of its own for the orders it names. */
   readonly atMergeBase?: Readonly<Partial<Record<OrderId, MeasuredResult>>>;
   /** What each order gives where the named typist's page alone runs the previous release and so
    *  carries nothing (decision D1), as measured. Such a row asserts it in place of the loss of
@@ -2116,7 +2118,23 @@ const listScenarios: readonly Scenario[] = [
       ...(move.writer === "api"
         ? {
             // The rewrite in place puts KEPT, typed inside the strong run, after KLAST's first
-            // letter, as main's does (measured at the merge base).
+            // letter with no mark, as main's does (measured at the merge base): the judge reads K
+            // and LAST as fragments of KLAST, and loses the word KLAST.
+            atMergeBase: {
+              duplicated: ["fragment K within KKEPTLAST", "fragment LAST within KKEPTLAST"],
+              lost: ["word KLAST"],
+              placement: {
+                ...inIntroDocument({
+                  item: "KTARGET",
+                  list: {
+                    items: [item("KFIRST"), item("KKEPTLAST"), item(strongItem.text)],
+                    type: "bullet_list",
+                  },
+                  words: strongItem.words,
+                }),
+                others: [{ item: "KKEPTLAST", words: [placed("KKEPTLAST")] }],
+              },
+            },
             previousApi: inBothApiOrders({
               item: "KTARGET",
               list: {

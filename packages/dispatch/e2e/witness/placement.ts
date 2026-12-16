@@ -80,6 +80,9 @@ export interface ItemPlacement extends PlacedText {
   /** Where it names them, the document's top-level blocks in order, `list` among them: every
    *  other list's items with their text and boxes, and every other block's text. */
   readonly document?: readonly DocumentBlock[];
+  /** Where it names them, other items of `list` whose first paragraph's words and marks must
+   *  read exactly so, each named by the text its first paragraph starts with. */
+  readonly others?: readonly { readonly item: string; readonly words: readonly PlacedWord[] }[];
 }
 
 /** The top-level paragraph whose text starts with `paragraph`, text of it that no step changes.
@@ -514,13 +517,28 @@ function shapeRead(list: ListShape, target: ItemShape): string {
   return `${list.type}[${items.join(", ")}]`;
 }
 
+/** Each way the other items `placement` names read otherwise than their words and marks. */
+function otherItemFailures(tree: DocumentJSON, placement: ItemPlacement): PlacementFailure[] {
+  const blocks = placedNodes(tree, isTextBlock);
+  return (placement.others ?? []).flatMap(({ item, words }) => {
+    const other: ItemPlacement = { item, list: placement.list, words };
+    const target = itemTarget(tree, other);
+    if ("kind" in target) return [target];
+    const wanted = wantedText(other);
+    return [
+      ...textFailures(target, wanted, words, blocks),
+      ...markFailures(target, wanted, words, wordStarts(wanted, words)),
+    ];
+  });
+}
+
 function itemFailures(
   target: Target,
   placement: ItemPlacement,
   tree: DocumentJSON
 ): PlacementFailure[] {
   const wanted = wantedItem(placement.list, placement.item);
-  const failures: PlacementFailure[] = [];
+  const failures: PlacementFailure[] = [...otherItemFailures(tree, placement)];
   const checked = checkedOf(target.node);
   if (checked !== wanted.checked) {
     const detail = `${target.name} reads ${boxName(checked)} where ${boxName(wanted.checked)} was wanted`;
