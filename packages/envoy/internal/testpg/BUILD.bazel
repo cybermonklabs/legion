@@ -13,16 +13,17 @@ go_library(
     ],
 )
 
+# Its subject is the image itself: no rules_itest server would check what this copy preloads. It
+# starts the copy //bazel/images loads from the digest MODULE.bazel pulls, under the tag
+# .github/ci-images.yaml gives that row (testpg.go's imageEnv says why the tag and not the
+# digest), so the image is a declared input of the test and its result is cached.
 go_test(
     name = "testpg_test",
     srcs = ["textsearch_test.go"],
     embed = [":testpg"],
-    # Its tests start Postgres containers through testcontainers (testpg.go).
-    tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    env = {"LEGION_TEST_PG_IMAGE": "ghcr.io/cybermonklabs/legion/ci:pgvector-textsearch-6f31c588"},
+    images = ["//bazel/images:ci_pgvector_textsearch"],
+    tags = ["requires-docker"],  # keep
     deps = [
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",

@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# What a requires-docker test is given and what it is denied (canary_test.go). It is the one test
+# whose subject is that contract, so it carries the tag itself: the busybox copy of
+# .github/ci-images.yaml, loaded from the oci_load its images name, and the NATS copy, which no
+# target here loads and whose start must therefore fail. Both references are the tag
+# //bazel/images loads the image under: a tarball load records no registry digest, so a digest
+# reference would make Docker pull. The tag holds the first eight hex of the digest (that file's
+# rule), so a move of either digest is a new key for this test.
+# manual: a machine with no Docker fails it with nothing wrong, so no wildcard runs it; CI's
+# selection keeps manual tests, so a test leg runs it (as tools/testservices/sandboxcanary is run).
+go_test(
+    name = "dockercanary_test",
+    srcs = ["canary_test.go"],
+    env = {
+        "LEGION_TEST_CANARY_IMAGE": "ghcr.io/cybermonklabs/legion/ci:busybox-1.37-a7dbc319",
+        "LEGION_TEST_CANARY_UNDECLARED_IMAGE": "ghcr.io/cybermonklabs/legion/ci:nats-2.10-5498ba57",
+    },
+    images = ["//bazel/images:ci_busybox"],
+    tags = [
+        "manual",
+        "requires-docker",
+    ],  # keep
+    deps = [
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//wait",
+    ],
+)

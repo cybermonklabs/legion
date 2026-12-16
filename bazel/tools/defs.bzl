@@ -8,6 +8,8 @@ complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS a
 repository's resolved-library manifest.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
 the harness run there) under with-tools.sh, for a harness that runs tools.
+with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
+with-tools.sh loads into the test's Docker before it runs the test.
 
 Each tool is a declared input: a repository MODULE.bazel fetches and holds to a digest a file of
 this repository pins (bazel/ci_tools.bzl), picked for the target platform's CPU by an alias of
@@ -28,7 +30,7 @@ GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or
 comes from the runner.
 """
 
-load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "test_tags")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
@@ -164,37 +166,52 @@ def merge_data(data, extra):
             merged.append(label)
     return merged
 
-def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], **kwargs):
+def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], **kwargs):
     """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label
     of the wrapped executable, with this target's args. test can be an inner test or the script
     that runs it and checks its output. The wrapped test's own env and args are not read; this
     public test carries them and its data. data also holds labels named by this target's args or
     env through $(rlocationpath), which Bazel expands only for labels in its own data. With a
     deadline, deadline_test puts the complete run, tool setup and checks included, under
-    deadline.sh without creating another selectable test."""
-    if not tools:
-        fail("with_tools_test %s: no tools; make the test %s the target" % (name, test))
+    deadline.sh without creating another selectable test.
+
+    images, the oci_load targets (bazel/images) of a requires-docker test, which with-tools.sh runs
+    before the test, each loading its image into the test's Docker; the test inherits DOCKER_ENV
+    and runs with Testcontainers' reaper off (TESTCONTAINERS_RYUK_DISABLED, its documented
+    setting), as nothing outlives a test target but what it started, and the reaper's own image
+    would be one more pull."""
+    if not tools and not images:
+        fail("with_tools_test %s: no tools and no images; make the test %s the target" % (name, test))
+    docker_images_check("with_tools_test " + name, tags, images)
     declared = tool_attributes(tools)
     test_env = dict(env)
     test_env.update(declared.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
+    if images:
+        test_env["LEGION_TEST_IMAGES"] = " ".join(["$(rlocationpath %s)" % image for image in images])
+        test_env["TESTCONTAINERS_RYUK_DISABLED"] = "true"
+        inherited = list(kwargs.pop("env_inherit", None) or [])
+        kwargs["env_inherit"] = inherited + [variable for variable in DOCKER_ENV if variable not in inherited]
+        # One IMAGE_TAG tag for each image, so a part of this test starts the same ones.
+        tags = list(tags or []) + [IMAGE_TAG + str(native.package_relative_label(image)) for image in images]
     deadline_test(
         name = name,
         src = "//bazel/tools:with-tools.sh",
         deadline = deadline,
-        data = merge_data(merge_data([test], data), declared.data),
+        data = merge_data(merge_data(merge_data([test], data), declared.data), images),
         env = test_env,
         tags = tags,
         cacheable = cacheable,
         **kwargs
     )
 
-def tool_harness_test(name, src, tools, data = [], args = [], tags = [], cacheable = False, **kwargs):
+def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, **kwargs):
     """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
     runfiles' main tree copied into real files, the harness run there by its own path), under
     with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
     src is a file of this package; data, every file it reads; args, its arguments. A tool's own
-    repository is not copied: harness.sh copies the main tree alone."""
+    repository is not copied: harness.sh copies the main tree alone. A requires-docker harness
+    names its images (with_tools_test), with tools = [] where it runs no tool."""
     package = native.package_name()
     with_tools_test(
         name = name,

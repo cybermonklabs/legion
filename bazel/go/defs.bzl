@@ -75,7 +75,7 @@ load(
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS", "SERVICES", "job_service_urls", "service_data", "service_env", "with_job_urls", "without")
-load("//bazel/sh:defs.bzl", "deadline_of", "deadline_test", "service_deadline_test", "step_test", "test_tags")
+load("//bazel/sh:defs.bzl", "IMAGE_TAG", "REQUIRES_DOCKER", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test reads too), and the
@@ -241,13 +241,15 @@ def go_binary(**kwargs):
 # Go stops reading flags at the first argument that is not one.
 _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
-def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], job_services = [], **kwargs):
+def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], job_services = [], images = [], **kwargs):
     """A Go test with its package's all_files and //:bazel_pins in data.
 
-    A deadline, a check, a tag or tools gives it one public shell test and one ci-inner Go test.
-    tools and cacheable belong to this target. The public test runs the inner with args, env and
-    env_inherit, and carries the class, execution and daily-compare tags. Every Go test binary
-    takes -test.paniconexit0 first, as go test passes it."""
+    A deadline, a check, a tag, tools or images gives it one public shell test and one ci-inner Go
+    test. tools, images and cacheable belong to this target. The public test runs the inner with
+    args, env and env_inherit, and carries the class, execution and daily-compare tags. Every Go
+    test binary takes -test.paniconexit0 first, as go test passes it. images, with the tag
+    requires-docker, are the oci_load targets (bazel/images) of the containers the test starts,
+    loaded into its Docker before it runs (bazel/sh/defs.bzl says what the tag gives a test)."""
     all_files()
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     _go_test_or_wrapper(
@@ -261,6 +263,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         cacheable = cacheable,
         services = services,
         job_services = job_services,
+        images = images,
         attrs = kwargs,
     )
 
@@ -271,8 +274,11 @@ _PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky"
 _SHARED_ATTRS = ["env", "visibility"]
 _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
-def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], job_services = [], inherited = []):
+def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], job_services = [], images = [], inherited = []):
     """Declare one public test; its inner Go test is never independently selected."""
+    docker_images_check("go_test " + _label(name), tags, images)
+    if images and services:
+        fail("go_test %s: a service owner runs under block-network, in a network namespace of its own, where Docker and the ports it publishes do not answer, so it starts no container" % _label(name))
     env = attrs.get("env", {})
     env_inherit = attrs.get("env_inherit", [])
     if "env_inherit" in inherited:
@@ -295,7 +301,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
-    if deadline == None and check == None and tagged == None and not tools and not services:
+    if deadline == None and check == None and tagged == None and not tools and not services and not images:
         _go_test(name = name, data = data, tags = test_tags(tags, cacheable = cacheable), **attrs)
         return
     if services:
@@ -343,8 +349,8 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         target_compatible_with = attrs.get("target_compatible_with"),
         **public
     )
-    if tools:
-        with_tools_test(test = src, tools = tools, **run)
+    if tools or images:
+        with_tools_test(test = src, tools = tools, images = images, **run)
     else:
         deadline_test(src = src, **run)
 
@@ -439,6 +445,10 @@ def _service_inheritance(public):
     tags = public.get("tags", [])
     return _services_of(service), [tag[len(_JOB_SERVICE_TAG):] for tag in tags if tag.startswith(_JOB_SERVICE_TAG)]
 
+def _image_inheritance(public):
+    """The images `of`'s public test loads, from its IMAGE_TAG tags (bazel/tools/defs.bzl)."""
+    return [tag[len(IMAGE_TAG):] for tag in public.get("tags") or [] if tag.startswith(IMAGE_TAG)]
+
 def _inherit(attrs, public, build, cacheable):
     """Take only missing attributes. Pairing and opting out of external are each target's own."""
     for attr in _PART_INHERITS:
@@ -447,20 +457,23 @@ def _inherit(attrs, public, build, cacheable):
         if attr not in attrs and source.get(attr):
             value = source[attr]
             if attr == "tags":
-                value = [tag for tag in value if tag not in _OWN_TAGS and not (service and (tag == "block-network" or tag.startswith(_JOB_SERVICE_TAG))) and not (cacheable and tag == "external" and not service)]
+                # An IMAGE_TAG tag is written from this target's own images, as a job-service= tag
+                # is from its job_services, so neither is inherited as a tag.
+                value = [tag for tag in value if tag not in _OWN_TAGS and not tag.startswith(IMAGE_TAG) and not (service and (tag == "block-network" or tag.startswith(_JOB_SERVICE_TAG))) and not (cacheable and tag == "external" and not service)]
             attrs[attr] = value
 
-def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, job_services = None, **kwargs):
+def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, job_services = None, images = None, **kwargs):
     """A part of of's Go test: its sources, dependencies and embedded library with its own args.
 
     Read build attributes, data and the user's env from the inner of a wrapper, and run
     attributes from its public test. A deadline is inherited unless this part gives its own;
     deadline = 0 gives it none, for a part that is no test run of its own (a rig's executable,
     which its runner calls with test flags, so it must be the Go test binary, not a wrapper).
-    Tools, check and daily-compare are per target. cacheable drops an inherited external tag,
-    never an explicitly supplied one, nor one a service owner's public test gives, which keeps no
-    sandbox exit to show what the external stands for (service_test_tags). Explicit data replaces
-    of's data plus all_files and pins."""
+    Tools, check and daily-compare are per target. A part starts `of`'s images, or those `images`
+    names, and `images = []` with no requires-docker tag of its own starts none. cacheable drops
+    an inherited external tag, never an explicitly supplied one, nor one a service owner's public
+    test gives, which keeps no sandbox exit to show what the external stands for
+    (service_test_tags). Explicit data replaces of's data plus all_files and pins."""
     public, build = _of(name, of)
     of_services, of_job_services = _service_inheritance(public)
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in kwargs]
@@ -487,6 +500,9 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     if no_deadline:
         # The base's deadline tag came with its tags: a part with no deadline claims none.
         part_tags = [tag for tag in part_tags if not tag.startswith("deadline:")]
+    given_images = _image_inheritance(public) if images == None else images
+    if not given_images:
+        part_tags = [tag for tag in part_tags if tag != REQUIRES_DOCKER]
     given_services = part_services(services, part_tags, of_services)
     _go_test_or_wrapper(
         name = name,
@@ -498,12 +514,13 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         tools = tools,
         cacheable = cacheable,
         services = given_services,
+        images = given_images,
         job_services = (of_job_services if job_services == None else job_services) if given_services else (job_services or []),
         inherited = inherited,
         attrs = common,
     )
 
-def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, job_services = None, **attrs):
+def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, job_services = None, images = None, **attrs):
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
     this package: a wrapper whose inner is `of` compiled with gotags = [tag], and whose public test
     runs only the tests in the package's files constrained by `//go:build <tag>` alone, which
@@ -521,6 +538,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
       tag: the build tag.
       deadline: the hard outer deadline, in whole seconds.
       check: the label of an executable run over the inner's output once it passes.
+      images: the images it loads, `of`'s unless it names its own ([] for none; go_test_part).
       **attrs: the test's own attributes, which win over `of`'s.
     """
     public, build = _of(name, of)
@@ -541,7 +559,10 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     tags = attrs.pop("tags", [])
     attrs["args"] = _PANIC_ON_EXIT0 + attrs.get("args", [])
     given_services = part_services(services, tags, of_services)
-    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, job_services = (of_job_services if job_services == None else job_services) if given_services else (job_services or []), inherited = inherited, attrs = attrs)
+    given_images = _image_inheritance(public) if images == None else images
+    if not given_images:
+        tags = [kept for kept in tags if kept != REQUIRES_DOCKER]
+    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, job_services = (of_job_services if job_services == None else job_services) if given_services else (job_services or []), inherited = inherited, attrs = attrs)
 
 def go_tagged_inner(name, of, tag):
     """Only the inner test of a tagged wrapper, for a wrapper macro of its own: the go_test name

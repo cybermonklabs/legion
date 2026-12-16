@@ -25,6 +25,22 @@ import (
 // before the natslive tests run, so a test does not fetch it in the middle of a lane.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
 
+// imageEnv names the image a requires-docker target has already loaded into its Docker
+// (bazel/sh/defs.bzl, images), which that daemon holds under the tag .github/ci-images.yaml gives
+// the row: a tarball load records no registry digest, so Image, a digest reference, would make
+// Docker pull it, and such a target's Docker cannot pull. The tag holds the first eight hex of
+// the digest, so a move of the digest is a new key for every target that names it.
+const imageEnv = "LEGION_TEST_PG_IMAGE"
+
+// image is what containerURL starts: the loaded image of a requires-docker target, and otherwise
+// Image, which a machine with no such Docker pulls.
+func image() string {
+	if loaded := os.Getenv(imageEnv); loaded != "" {
+		return loaded
+	}
+	return Image
+}
+
 // databaseURLEnv names the Postgres server a test may be given instead of starting one. It is
 // spelled here rather than taken from internal/dispatch/store/storetest, which declares the same
 // name as DatabaseURLEnv: importing that package would pull Dispatch's whole store, and with it
@@ -69,8 +85,9 @@ func databaseOn(t testing.TB, raw string) string {
 	return testdb.DatabaseOn(t, server.String(), "", "testpg")
 }
 
-// containerURL starts Image, waits for Postgres to finish its first initialization and be ready
-// again, and returns its postgres database's loopback connection URL. The container ends with t.
+// containerURL starts the image() image, waits for Postgres to finish its first initialization
+// and be ready again, and returns its postgres database's loopback connection URL. The container
+// ends with t.
 // command, where given, replaces the image's own command, as a CI service's `command:` line does
 // (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way). Without one,
 // the command disables compression, which the pinned image leaves on.
@@ -82,7 +99,7 @@ func containerURL(t testing.TB, command ...string) string {
 	ctx := context.Background()
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        Image,
+			Image:        image(),
 			Cmd:          command,
 			ExposedPorts: []string{"5432/tcp"},
 			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},

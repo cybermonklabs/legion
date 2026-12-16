@@ -32,6 +32,69 @@ single_version_override(
     ],
 )
 
+# The container images a requires-docker test starts (bazel/sh/defs.bzl, bazel/images), each the
+# copy .github/ci-images.yaml holds, fetched by its index digest for both CPU types: a repository
+# for each platform, which bazel/images picks by the target CPU and oci_load streams into the
+# test's Docker before the test runs, so the image is a declared input and no test pulls it.
+bazel_dep(name = "rules_oci", version = "2.3.5")
+
+oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
+
+# .github/ci-images.yaml's pgvector-textsearch row: testpg.Image.
+oci.pull(
+    name = "ci_pgvector_textsearch",
+    digest = "sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
+# .github/ci-images.yaml's busybox row: the container the requires-docker canary runs.
+oci.pull(
+    name = "ci_busybox",
+    digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
+# .github/ci-images.yaml's nats-2.15.1 row: testnats.Image, which the bus refusal tests start.
+oci.pull(
+    name = "ci_nats_2_15_1",
+    digest = "sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
+# .github/ci-images.yaml's actionlint row: the copy the quality report runs with Docker.
+oci.pull(
+    name = "ci_actionlint",
+    digest = "sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+use_repo(
+    oci,
+    "ci_actionlint_linux_amd64",
+    "ci_actionlint_linux_arm64",
+    "ci_busybox_linux_amd64",
+    "ci_busybox_linux_arm64",
+    "ci_nats_2_15_1_linux_amd64",
+    "ci_nats_2_15_1_linux_arm64",
+    "ci_pgvector_textsearch_linux_amd64",
+    "ci_pgvector_textsearch_linux_arm64",
+)
+
 # The tools tests run as declared inputs, one repository for each CPU type, which
 # bazel/tools/BUILD.bazel picks between by the target platform and bazel/tools/defs.bzl names as
 # tools. Each row of .github/ci-tools.yaml named here is fetched from each source the row names, in

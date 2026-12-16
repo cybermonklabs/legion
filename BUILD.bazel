@@ -596,6 +596,7 @@ filegroup(
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
         "//bazel/go/testdata/wrapped:all_files",
+        "//bazel/images:all_files",
         "//bazel/patches:all_files",
         "//bazel/postgres:all_files",
         "//bazel/seaweedfs:all_files",

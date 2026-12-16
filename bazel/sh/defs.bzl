@@ -26,6 +26,9 @@ image build, the Lean build): its command, from its working directory of the che
 tagged no-sandbox, and its data names every file the command reads, which is what
 the tool hashes.
 
+A shell harness that starts containers is a tool_harness_test (bazel/tools/defs.bzl) with its
+images, not a harness_test: with-tools.sh loads them before the harness runs.
+
 job_steps_test: //.github/ci/jobs:<job>_steps, the files a job's own steps read: the local
 actions it uses, the scripts its steps run and the files those read in turn, each in data.
 job-steps.sh checks each of them: an action parses and names files that exist, a shell script
@@ -34,6 +37,16 @@ passes bash -n, a Python script compiles.
 deadline: each macro here, and those of bazel/go/defs.bzl and bazel/bun/defs.bzl, takes a hard
 outer deadline in whole seconds. deadline.sh bounds setup, execution and cleanup, and the public
 test carries deadline:<seconds> and the shortest Bazel timeout category that covers it.
+
+requires-docker: the tag of a test that starts containers. It runs in the sandbox, with Bazel's
+requires-network, so it shares the runner's network namespace, where Docker answers and publishes
+the ports of the containers it starts (a network namespace of the test's own, block-network's,
+reaches neither). It names the images it starts in `images` (bazel/images: oci_load targets of
+images MODULE.bazel pulls by digest), which with-tools.sh loads into Docker before the test, and
+it is cached, since those images are inputs of its key. CI's runner gives it the rest of the
+contract (.github/actions/setup-bazel/test-docker.sh): a Docker of its own that cannot pull and
+whose containers reach nothing outside, and no route but loopback for any sandboxed action. A Go
+test (bazel/go/defs.bzl) and a tool_harness_test (bazel/tools/defs.bzl) take images.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -44,13 +57,37 @@ load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS", "SERVICES", "servic
 # How long and how a test runs, which the service_test takes from the inner test.
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
+# The tag of a test that starts containers (the module docstring), the tags it cannot take beside
+# it, and the variables it inherits: DOCKER_HOST where a developer's Docker is not the default, and
+# LEGION_TEST_DOCKER_HOST, the address of the Docker CI's runner gives such tests, which
+# with-tools.sh makes DOCKER_HOST. IMAGE_TAG + <label> names each image such a test loads, as
+# job-service= names a service owner's job services, so a part of it starts the same images
+# (bazel/go/defs.bzl).
+REQUIRES_DOCKER = "requires-docker"
+_DOCKER_REFUSED = ["block-network", "local", "no-sandbox"]
+DOCKER_ENV = ["DOCKER_HOST", "LEGION_TEST_DOCKER_HOST"]
+IMAGE_TAG = "image="
+
+def docker_images_check(target, tags, images):
+    """Refuses images without requires-docker, and requires-docker without images: a test that
+    starts containers names each image it starts, and only such a test reaches Docker."""
+    if (REQUIRES_DOCKER in (tags or [])) != bool(images):
+        fail("%s: requires-docker and images go together: a test that starts containers is tagged %s and names each image it starts in images (bazel/images)" % (target, REQUIRES_DOCKER))
+
 def test_tags(tags, cacheable = False):
     """tags, with external added to a target that reads the network or runs outside the sandbox.
 
+    requires-docker becomes requires-network and is never made external: the images it starts are
+    inputs of its key, and CI's runner closes every other route (the module docstring). Any other
     requires-network always remains external: the network is not a keyed input. cacheable lifts
     only the external added for no-sandbox or local, not an explicitly supplied external tag.
     """
     tags = list(tags or [])
+    if REQUIRES_DOCKER in tags:
+        refused = [tag for tag in _DOCKER_REFUSED if tag in tags]
+        if refused:
+            fail("tags %r: %s runs in the sandbox, in the runner's network namespace, so it takes none of %s" % (tags, REQUIRES_DOCKER, ", ".join(refused)))
+        return without(tags, ["requires-network"]) + ["requires-network"]
     if "external" in tags:
         return tags
     if "requires-network" in tags or (("no-sandbox" in tags or "local" in tags) and not cacheable):
@@ -121,6 +158,8 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
       cacheable: opt out of automatic external tagging for this target only.
       **kwargs: passed to sh_test.
     """
+    if REQUIRES_DOCKER in (tags or []) and not (kwargs.get("env") or {}).get("LEGION_TEST_IMAGES"):
+        fail("%s: a %s test runs with-tools.sh, which loads its images before it; only a Go test and a tool_harness_test take images" % (name, REQUIRES_DOCKER))
     tags = test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable)
     if deadline == None:
         sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = size, **kwargs)
@@ -246,6 +285,8 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
             **kwargs
         )
         return
+    if REQUIRES_DOCKER in tags:
+        fail("%s: a service owner runs under block-network, in a network namespace of its own, where Docker and the ports it publishes do not answer, so it takes no %s" % (name, REQUIRES_DOCKER))
     given = service_env("harness_test //%s:%s" % (package, name), services, env)
     data = {native.package_relative_label(label): label for label in [src, runner, "//:bazel_pins"] + service_data(services, data)}.values()
     env_inherit = kwargs.pop("env_inherit", [])
