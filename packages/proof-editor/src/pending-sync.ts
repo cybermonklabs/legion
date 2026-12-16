@@ -112,7 +112,7 @@ function addsPendingDeletes(before: Uint8Array | null, after: Uint8Array | null)
 }
 
 /** A copy of `doc` to test restored rows on, so the live document never takes a row that parks. */
-function scratchOf(doc: Y.Doc): Y.Doc {
+export function scratchOf(doc: Y.Doc): Y.Doc {
   const scratch = new Y.Doc();
   Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
   return scratch;
@@ -125,7 +125,7 @@ function scratchOf(doc: Y.Doc): Y.Doc {
  * only through these `StructStore` internals. `encodeStateAsUpdate` carries the live document's
  * own parked structs and deletes into the scratch, so only what the row adds counts.
  */
-function addsParking(scratch: Y.Doc, update: Uint8Array): boolean {
+export function addsParking(scratch: Y.Doc, update: Uint8Array): boolean {
   const beforeMissing = new Set(scratch.store.pendingStructs?.missing.keys() ?? []);
   const beforeDeletes = scratch.store.pendingDs;
 

@@ -3,6 +3,7 @@ import { IDBObjectStore } from "fake-indexeddb";
 import * as Y from "yjs";
 
 import {
+  applyKeptRows,
   discardPendingEdits,
   listKeptDocuments,
   newFormKey,
@@ -426,6 +427,72 @@ test("discarding deletes exactly the keys it is given, in either form", async ()
     [false, 2],
     [true, 1],
   ]);
+});
+
+// Apply to this document saves an entry's rows again as new rows at the document's current count,
+// which a page of the document at that count restores and sends, and deletes the source rows in
+// the transaction that stores the new ones: a source goes only once its new row is stored.
+test("applying kept rows saves them again, in order, as one new client's rows at the current count for the reader, and deletes them", async () => {
+  const artifact = artifactId();
+  const before = await open(artifact, 111, 0, alice);
+  const typed = edits(111, ["a", "b"]);
+  for (const update of typed) {
+    await before.record(update).written;
+  }
+  const oldUpdate = edit(112, "o");
+  await putOldFormRow({ artifactId: artifact, at: 5, clientId: 112, seq: 1, update: oldUpdate });
+  const atCurrentCount = await open(artifact, 9, 1, alice);
+  expect(await atCurrentCount.restoreRows()).toEqual([]);
+  const sourceTimes = (await storedRowsOf(artifact)).map((row) => row.at);
+
+  await applyKeptRows(
+    [newFormKey(artifact, 111, 1), newFormKey(artifact, 111, 2), [artifact, 112, 1]],
+    { deleteCount: 1, login: "alice" }
+  );
+
+  const stored = await storedRowsOf(artifact);
+  expect(new Set(stored.map((row) => row.clientId)).size).toBe(1);
+  expect(stored.map((row) => [row.clientId === 111, row.seq, row.deletes, row.login])).toEqual([
+    [false, 1, 1, "alice"],
+    [false, 2, 1, "alice"],
+    [false, 3, 1, "alice"],
+  ]);
+  expect(stored.map((row) => [row.document, row.at])).toEqual([
+    [alice.document, sourceTimes[0]],
+    [alice.document, sourceTimes[1]],
+    [undefined, 5],
+  ]);
+  const reader = await open(artifact, 10, 1, alice);
+  expect((await reader.restoreRows()).map((row) => row.update)).toEqual([...typed, oldUpdate]);
+});
+
+test("applying kept rows deletes no row where the store refuses one of the new rows", async () => {
+  const artifact = artifactId();
+  const writer = await open(artifact, 121, 0, alice);
+  await writer.record(edit(121, "a")).written;
+  // A row already holds the first key the new client would write, so its add fails and the
+  // transaction, the source's delete with it, aborts.
+  const taken = await open(artifact, 4242, 1, alice);
+  await taken.record(edit(4242, "t")).written;
+  const random = spyOn(crypto, "getRandomValues").mockImplementation(<T>(array: T): T => {
+    (array as unknown as Uint32Array).fill(4242);
+    return array;
+  });
+
+  try {
+    await expect(
+      applyKeptRows([newFormKey(artifact, 121, 1)], { deleteCount: 1, login: "alice" })
+    ).rejects.toMatchObject({ name: "ConstraintError" });
+  } finally {
+    random.mockRestore();
+  }
+
+  expect((await storedRowsOf(artifact)).map((row) => [row.clientId, row.seq, row.deletes])).toEqual(
+    [
+      [121, 1, 0],
+      [4242, 1, 1],
+    ]
+  );
 });
 
 // A page reports its count after every row it stores and every row the server acknowledges, so a

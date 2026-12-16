@@ -4,7 +4,8 @@
  * from a server of legion-envoy-v36.7.0) or deleted (`410 ARTIFACT_DELETED`), rows stamped below a
  * live document's count of deletes, and rows that park. The store keeps them (`@legion/proof-
  * editor`'s `pending-edits.ts`) under each document's artifact id, which a removal frees the name
- * of, so this view is keyed by that id. Only the person's Discard removes one.
+ * of, so this view is keyed by that id. Only the person's Discard removes one, or the person's
+ * Apply to this document, in the transaction that stores its new copy (`applyKeptRows`).
  *
  * Each row shows to the login that typed it, whatever its document's read answers. A row with no
  * login, which a tab of v36.7.0 writes, shows to whoever is signed in, once that person's read of
@@ -12,7 +13,7 @@
  * access can be checked for it then; a read that was refused or failed shows it to no one.
  */
 
-import type { KeptRow } from "@legion/proof-editor/pending-store";
+import type { KeptRow, RowDocument } from "@legion/proof-editor/pending-store";
 import type { KeptEntry } from "@legion/proof-editor/transport";
 
 import { api, isArtifactDeleted, isDocumentRemoved } from "../../api/client";
@@ -137,16 +138,28 @@ export function keptGroups(
     .map((reason) => ({ reason, rows: groups[reason] }));
 }
 
-/** The document's name as the rows recorded it, or none where no row names it: a row of
- *  v36.7.0's form names no document. */
-export function recordedName(rows: readonly KeptRow[]): string | undefined {
-  return rows.find((row) => row.document !== undefined)?.document?.name;
+/** The document as the rows recorded it, or none where no row names it: a row of v36.7.0's form
+ *  names no document. */
+export function recordedDocument(rows: readonly KeptRow[]): RowDocument | undefined {
+  return rows.find((row) => row.document !== undefined)?.document;
 }
 
-/** The text an entry shows, its runs on lines of their own, or undefined where its rows hold only
- *  deletions or formatting changes. */
-export function entryText(entry: KeptEntry): string | undefined {
-  return entry.runs.length === 0 ? undefined : entry.runs.join("\n");
+/** What an entry's rows change, in the words the panel says it with. */
+export function entryChanges({
+  changesFormatting,
+  deletesText,
+  insertsText,
+}: KeptEntry["summary"]): string {
+  const changes = [
+    ...(insertsText ? ["inserts text"] : []),
+    ...(deletesText ? ["deletes text"] : []),
+    ...(changesFormatting ? ["changes formatting"] : []),
+  ];
+  const last = changes.pop();
+  if (last === undefined) {
+    return "This entry changes no text and no formatting.";
+  }
+  return `This entry ${changes.length === 0 ? last : `${changes.join(", ")} and ${last}`}.`;
 }
 
 /**
@@ -177,4 +190,4 @@ export function documentShownAt(owner: DocumentAddressOwner, slug: string): stri
   return shownAtAddress.get(addressKey(owner, slug));
 }
 
-export type { KeptEntry, KeptRow };
+export type { KeptEntry, KeptRow, RowDocument };

@@ -19,8 +19,10 @@
  * build also names the login that typed it and the document it was typed in, as the page named
  * them. A row with a login is restored, counted and shown for that login alone; a row with none,
  * as v36.7.0's tabs write, for whoever is signed in. No path of this module deletes a row it
- * cannot send: the person's Discard (`discardPendingEdits`), a row the server acknowledged
- * (`clear`, `clearThrough`) and a row a writable restore applied (`drop`) are the only deletes.
+ * cannot send: the person's Discard (`discardPendingEdits`), the person's Apply
+ * (`applyKeptRows`), which deletes a row in the transaction that stores its new copy, a row the
+ * server acknowledged (`clear`, `clearThrough`) and a row a writable restore applied (`drop`) are
+ * the only deletes.
  */
 
 import { committed, settled } from "./indexed-db";
@@ -498,6 +500,11 @@ export async function openPendingEdits(
   };
 }
 
+/** The document a stored key's first member names, in either form. */
+function documentOf(storedId: string): string {
+  return storedId.startsWith(NEW_FORM) ? storedId.slice(NEW_FORM.length) : storedId;
+}
+
 /** Every document whose rows show to `login`, each once with those rows, in either form. */
 export function listKeptDocuments(
   login: string | undefined
@@ -511,9 +518,7 @@ export function listKeptDocuments(
       if (!visibleTo(row, login)) {
         continue;
       }
-      const artifactId = row.artifactId.startsWith(NEW_FORM)
-        ? row.artifactId.slice(NEW_FORM.length)
-        : row.artifactId;
+      const artifactId = documentOf(row.artifactId);
       const listed = byDocument.get(artifactId);
       if (listed === undefined) {
         byDocument.set(artifactId, [keptRow(row)]);
@@ -535,7 +540,7 @@ export function readKeptRows(artifactId: string, login: string | undefined): Pro
   );
 }
 
-/** Deletes exactly the rows `keys` names: the person's Discard, the only removal of a kept row. */
+/** Deletes exactly the rows `keys` names: the person's Discard. */
 export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> {
   return withDatabase(undefined, async (database) => {
     const transaction = database.transaction(STORE, "readwrite");
@@ -544,12 +549,56 @@ export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> 
       store.delete(key);
     }
     const done = committed(transaction);
-    const documents = new Set(
-      keys.map(([storedId]) =>
-        storedId.startsWith(NEW_FORM) ? storedId.slice(NEW_FORM.length) : storedId
-      )
-    );
-    for (const artifactId of documents) {
+    for (const artifactId of new Set(keys.map(([storedId]) => documentOf(storedId)))) {
+      announce(artifactId, undefined, done);
+    }
+    await done;
+  });
+}
+
+/**
+ * The person's Apply to this document: saves the rows `keys` names again, in that order, as the
+ * rows of one new client of this build's form, at `deleteCount` of the document's deletes (none
+ * where it is undefined) and for `login`, and deletes them in the same transaction. A page of the
+ * document at that count restores and sends the new rows (`restoreRows`). A row goes only as its
+ * new copy is stored: where the store refuses a copy, the transaction aborts and no row changes.
+ * A key no row holds is passed over.
+ */
+export function applyKeptRows(
+  keys: readonly PendingKey[],
+  { deleteCount, login }: { deleteCount: number | undefined; login: string | undefined }
+): Promise<void> {
+  return withDatabase(undefined, async (database) => {
+    const transaction = database.transaction(STORE, "readwrite");
+    const store = transaction.objectStore(STORE);
+    // A client id of no tab's document, drawn as Yjs draws one.
+    const [clientId = 0] = crypto.getRandomValues(new Uint32Array(1));
+    let seq = 0;
+    for (const key of keys) {
+      const found = store.get(key);
+      found.onsuccess = () => {
+        const row = found.result as PendingRow | undefined;
+        if (row === undefined) {
+          return;
+        }
+        seq += 1;
+        const copy: PendingRow = {
+          artifactId: NEW_FORM + documentOf(row.artifactId),
+          at: row.at,
+          clientId,
+          seq,
+          update: row.update,
+          ...(deleteCount === undefined ? {} : { deletes: deleteCount }),
+          ...(login === undefined ? {} : { login }),
+          ...(row.document === undefined ? {} : { document: row.document }),
+        };
+        // `add`, never `put`: a key already taken aborts the transaction, which keeps the source.
+        store.add(copy);
+        store.delete(key);
+      };
+    }
+    const done = committed(transaction);
+    for (const artifactId of new Set(keys.map(([storedId]) => documentOf(storedId)))) {
       announce(artifactId, undefined, done);
     }
     await done;

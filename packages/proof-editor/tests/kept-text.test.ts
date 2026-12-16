@@ -1,8 +1,9 @@
 /**
- * The text the view of kept rows shows for each entry (`../src/kept-text.ts`): one client's
- * consecutive rows joined into one entry, and the inserted text its rows carry and did not delete,
- * each run in the order the page last showed it. Rows are built from real Yjs documents, as a page
- * records them, so no expected byte comes from the code under test.
+ * What the view of kept rows shows for each entry (`../src/kept-text.ts`): one client's
+ * consecutive rows joined into one entry, what the entry changes, with the inserted text its rows
+ * carry and did not delete, each run in the order the page last showed it, and whether its rows
+ * apply to the current document without parking. Rows are built from real Yjs documents, as a
+ * page records them, so no expected byte comes from the code under test.
  */
 
 import { expect, test } from "bun:test";
@@ -60,9 +61,15 @@ test("one client's consecutive rows are one entry, with its time range and the t
 
   expect(keptEntries(rows)).toEqual([
     {
+      applies: false,
       from: 1_000,
       keys: rows.map((row) => row.key),
-      runs: [" check the floor first"],
+      summary: {
+        changesFormatting: false,
+        deletesText: false,
+        insertedText: " check the floor first",
+        insertsText: true,
+      },
       to: 2_000,
     },
   ]);
@@ -80,10 +87,12 @@ test("a gap in a client's sequence numbers, and another client, start entries of
     throw new Error("three rows and one");
   }
 
-  expect(keptEntries([first, third, other]).map((entry) => [entry.keys, entry.runs])).toEqual([
-    [[first.key], [" one"]],
-    [[third.key], [" three"]],
-    [[other.key], [" else"]],
+  expect(
+    keptEntries([first, third, other]).map((entry) => [entry.keys, entry.summary.insertedText])
+  ).toEqual([
+    [[first.key], " one"],
+    [[third.key], " three"],
+    [[other.key], " else"],
   ]);
 });
 
@@ -94,7 +103,9 @@ test("text typed inside the entry's own earlier typing reads as the page showed 
     (browser) => paragraphText(browser).insert("shared hello ".length, "big "),
   ]);
 
-  expect(keptEntries(rows).map((entry) => entry.runs)).toEqual([[" hello big world"]]);
+  expect(keptEntries(rows).map((entry) => entry.summary.insertedText)).toEqual([
+    " hello big world",
+  ]);
 });
 
 test("text the entry typed and deleted again is not shown, and an entry of deletions alone shows none", () => {
@@ -105,8 +116,10 @@ test("text the entry typed and deleted again is not shown, and an entry of delet
   ]);
   const deleting = rowsOf(server, 8, [(browser) => paragraphText(browser).delete(0, 3)]);
 
-  expect(keptEntries(typed).map((entry) => entry.runs)).toEqual([[" keep"]]);
-  expect(keptEntries(deleting).map((entry) => entry.runs)).toEqual([[]]);
+  expect(keptEntries(typed).map((entry) => entry.summary.insertedText)).toEqual([" keep"]);
+  expect(keptEntries(deleting).map((entry) => entry.summary)).toEqual([
+    { changesFormatting: false, deletesText: true, insertedText: "", insertsText: false },
+  ]);
 });
 
 test("runs the entry cannot place against each other follow the order of the rows that first carry them", () => {
@@ -121,8 +134,8 @@ test("runs the entry cannot place against each other follow the order of the row
     },
   ]);
 
-  expect(keptEntries(rows).map((entry) => entry.runs)).toEqual([
-    [" end", "start ", "A new paragraph."],
+  expect(keptEntries(rows).map((entry) => entry.summary.insertedText)).toEqual([
+    " end\nstart \nA new paragraph.",
   ]);
 });
 
@@ -151,7 +164,7 @@ test("a row that carries another client's items shows their text", () => {
     { ...typed, clientId: 9, key: newFormKey(ARTIFACT, 9, 1), update: resaved },
   ]);
 
-  expect(entry?.runs).toEqual([" typed elsewhere"]);
+  expect(entry?.summary.insertedText).toBe(" typed elsewhere");
 });
 
 test("text typed concurrently by two of the entry's items at one place keeps Yjs's order", () => {
@@ -169,7 +182,7 @@ test("text typed concurrently by two of the entry's items at one place keeps Yjs
   }
 
   expect(paragraphText(shown).toString()).toBe("aYXb");
-  expect(keptEntries(rows).map((entry) => entry.runs)).toEqual([["YX"]]);
+  expect(keptEntries(rows).map((entry) => entry.summary.insertedText)).toEqual(["YX"]);
 });
 
 // A browser can keep one client's typing as many rows as it typed characters, and an entry joins
@@ -194,10 +207,45 @@ test("an entry of a million rows reads its time range without overflowing the ca
   const [entry, ...others] = keptEntries(rows);
 
   expect(others).toHaveLength(0);
-  expect([entry?.from, entry?.to, entry?.keys.length, entry?.runs]).toEqual([
+  expect([entry?.from, entry?.to, entry?.keys.length, entry?.summary.insertedText]).toEqual([
     2_000_000 - count + 1,
     2_000_000,
     count,
-    [],
+    "",
   ]);
+});
+
+// Apply to this document is offered for an entry whose rows apply to the current document without
+// parking: a document that holds what they were typed against, as a restore keeps the document's
+// history. One whose history was rebuilt lacks their origins, and they would park.
+test("an entry applies to a document that holds what its rows were typed against, and not to a rebuilt one", () => {
+  const server = serverWith("shared", 100);
+  const rows = rowsOf(server, 7, [
+    (browser) => typeInto(browser, " one"),
+    (browser) => typeInto(browser, " two"),
+  ]);
+  const current = new Y.Doc();
+  Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
+  const rebuilt = serverWith("shared", 200);
+
+  expect(keptEntries(rows, current).map((entry) => entry.applies)).toEqual([true]);
+  expect(keptEntries(rows, rebuilt).map((entry) => entry.applies)).toEqual([false]);
+  expect(keptEntries(rows).map((entry) => entry.applies)).toEqual([false]);
+  expect(paragraphText(current).toString()).toBe("shared");
+});
+
+test("an entry whose rows need an earlier entry's rows does not apply alone", () => {
+  const server = serverWith("shared", 100);
+  const [first, , third] = rowsOf(server, 7, [
+    (browser) => typeInto(browser, " one"),
+    (browser) => typeInto(browser, " two"),
+    (browser) => typeInto(browser, " three"),
+  ]);
+  if (first === undefined || third === undefined) {
+    throw new Error("three rows");
+  }
+  const current = new Y.Doc();
+  Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
+
+  expect(keptEntries([first, third], current).map((entry) => entry.applies)).toEqual([true, false]);
 });
