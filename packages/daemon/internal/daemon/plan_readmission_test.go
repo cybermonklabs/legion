@@ -34,11 +34,14 @@ import (
 // child's rows at generation 0 stand as given, and the root's plan stays at generation 1 as it ran.
 // The architect of a tree is the claim of its root's key at every generation
 // (record.ArchitectOfTree), so the root's architect, which the change's promotion resumes, still
-// owns both plans. The change's first phase waits on the open child (awaiting_children, D10), and
-// the architect's release of the child starts the child at implementing, the first step of the
-// plan given for it, carried to the child's generation from its start; no planner of the child
-// runs. The control: the same release of a child its owner gave no plan starts planning, the first
-// of the project's default steps, and runs no implementer.
+// owns both plans. Nothing shows the daemon the child before the change's first phase, planning,
+// starts: the rig relays no Dispatch event of it, and no controller tick runs until the test sends
+// one. That tick's read of Dispatch lists the open child under the root, and the root plans on,
+// since an open child holds a parent's next start and stops no phase under way. The architect's
+// release of the child then starts the child at implementing, the first step of the plan given for
+// it, carried to the child's generation from its start; no planner of the child runs. The control:
+// the same release of a child its owner gave no plan starts planning, the first of the project's
+// default steps, and runs no implementer.
 func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -51,7 +54,9 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 		{"control: a child its owner gave no plan starts planning", false, phase.Planning, claim.RolePlanner, claim.RoleImplementer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
+			ticks := make(chan time.Time)
+			r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{},
+				func(r *ownerStepsRig) { r.tune = func(o *overrides) { o.controllerTicks = ticks } })
 			root, architect := r.key, r.token(claim.RoleArchitect)
 			child := r.childInBacklog()
 			var given *record.StoredPlan
@@ -80,16 +85,14 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			launched := len(r.launchesOfRole(claim.RoleArchitect))
 			r.todoAgain()
 			// The root's work merged, so the person's todo starts one next change of it at generation 2
-			// (D17), whose first phase waits on the child open in backlog (D10): held at admitted, or in
-			// awaiting_children holding that start. D17's opposite of the re-admission: no clear runs,
-			// so the gate stays approved and needs no new opening, and the change is the one next
-			// change of the root.
-			var stands api.Issue
-			if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-				stands = r.d.state().Issues[root]
-				return stands.Generation == 2 && (stands.Phase == phase.AwaitingChildren || stands.Phase == phase.Admitted)
-			}) {
-				t.Fatalf("%s stands in %q at generation %d, want its next change at generation 2 waiting on its open child", root, stands.Phase, stands.Generation)
+			// (D17). D17's opposite of the re-admission: no clear runs, so the gate stays approved and
+			// needs no new opening, and the change is the one next change of the root.
+			r.waitStands(root, 2, phase.Planning)
+			ticks <- time.Now()
+			r.waitChildCopied(root, child)
+			if stands := r.d.state().Issues[root]; stands.Generation != 2 || stands.Phase != phase.Planning {
+				t.Fatalf("%s stands in %q at generation %d once the daemon reads its open child %s, want planning at generation 2: an open child stops no phase under way",
+					root, stands.Phase, stands.Generation, child)
 			}
 			r.wantOneNextChangeOnItsKeptGate(root, 2)
 			if got := r.storedPlan(child, 0); !reflect.DeepEqual(got, given) {
@@ -200,6 +203,24 @@ func (r *ownerStepsRig) storedPlan(issue string, generation uint64) *record.Stor
 		r.t.Fatalf("read the plan of %s at generation %d: %v", issue, generation, err)
 	}
 	return stored
+}
+
+// waitChildCopied waits for the daemon's copy of Dispatch to hold child under parent
+// (record.Store.DispatchChildren), which for a child the rig relays no event of only a read of
+// Dispatch writes.
+func (r *ownerStepsRig) waitChildCopied(parent, child string) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the daemon's copy of "+child+" under "+parent, func() bool {
+		var copied bool
+		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			children, err := r.records.DispatchChildren(ctx, tx, []string{parent})
+			copied = slices.ContainsFunc(children[parent], func(row record.DispatchIssueRow) bool { return row.Key == child })
+			return err
+		}); err != nil {
+			r.t.Fatalf("read the copy's children of %s: %v", parent, err)
+		}
+		return copied
+	})
 }
 
 // stepRoles is the roles of steps in their order, one space between two.
