@@ -19,6 +19,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest"
 	"github.com/sjawhar/envoy/internal/runnerlog"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -76,7 +77,7 @@ func TestReadSetOverTestdata(t *testing.T) {
 	})
 	t.Run("entries that are not notes", func(t *testing.T) {
 		t.Parallel()
-		dir := mixedDir(t)
+		dir := notestest.MixedSet(t, testdataDir(t, "mixed"))
 		set, err := ReadSet(os.DirFS(dir), dir, IsNote)
 		if err != nil {
 			t.Fatalf("ReadSet(%s): %v", dir, err)
@@ -318,40 +319,6 @@ func parseProblems(err error) []error {
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
 	return testcheckout.In(t, filepath.Join("testdata", name))
-}
-
-// mixedDir is a copy of testdata/mixed in a temporary directory, with its link.md made again as the
-// symbolic link to beta.md that git holds: a Bazel input is a link's target bytes, not the link, so
-// the declared tree (testdataDir) holds link.md as a copy of beta.md.
-func mixedDir(t *testing.T) string {
-	t.Helper()
-	from, dir := testdataDir(t, "mixed"), t.TempDir()
-	err := filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(from, path)
-		switch {
-		case err != nil:
-			return err
-		case rel == "link.md":
-			return nil
-		case entry.IsDir():
-			return os.MkdirAll(filepath.Join(dir, rel), 0o755)
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(dir, rel), content, 0o644)
-	})
-	if err != nil {
-		t.Fatalf("copy %s: %v", from, err)
-	}
-	if err := os.Symlink("beta.md", filepath.Join(dir, "link.md")); err != nil {
-		t.Fatal(err)
-	}
-	return dir
 }
 
 // names is the names of files, sorted.

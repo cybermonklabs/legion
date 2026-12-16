@@ -31,6 +31,7 @@ go_test(
     # declared files (source_tree) are real files, which ReadSet takes and a runfiles link is not.
     tools = ["source_tree"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/architecture/notes/notestest",
         "//packages/envoy/internal/runnerlog",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",

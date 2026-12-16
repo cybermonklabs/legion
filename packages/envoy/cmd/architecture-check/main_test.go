@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -135,7 +135,7 @@ func TestTheBuiltBinary(t *testing.T) {
 	})
 	t.Run("entries that are not notes are warnings", func(t *testing.T) {
 		t.Parallel()
-		dir := mixedDir(t)
+		dir := notestest.MixedSet(t, testdataDir(t, "mixed"))
 		expect(t, runBinary(t, binary, "", dir), result{
 			stdout: "architecture-check: " + dir + ": 2 notes, the set is valid\n",
 			stderr: "architecture-check: warning: " + dir + "/link.md: not a note (symbolic link); the importer passes over it\n" +
@@ -303,40 +303,6 @@ func expectNoCommand(t *testing.T, stream, out string) {
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
 	return testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "architecture", "notes", "testdata", name))
-}
-
-// mixedDir is a copy of the notes package's testdata/mixed set in a temporary directory, with its
-// link.md made again as the symbolic link to beta.md that git holds: a Bazel input is a link's
-// target bytes, not the link, so the declared tree (testdataDir) holds link.md as a copy of beta.md.
-func mixedDir(t *testing.T) string {
-	t.Helper()
-	from, dir := testdataDir(t, "mixed"), t.TempDir()
-	err := filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(from, path)
-		switch {
-		case err != nil:
-			return err
-		case rel == "link.md":
-			return nil
-		case entry.IsDir():
-			return os.MkdirAll(filepath.Join(dir, rel), 0o755)
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(dir, rel), content, 0o644)
-	})
-	if err != nil {
-		t.Fatalf("copy %s: %v", from, err)
-	}
-	if err := os.Symlink("beta.md", filepath.Join(dir, "link.md")); err != nil {
-		t.Fatal(err)
-	}
-	return dir
 }
 
 // writeFile writes content to path.
