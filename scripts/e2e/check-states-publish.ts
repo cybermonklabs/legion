@@ -67,8 +67,10 @@
 // Every state a case reads stored names no event (event_seq 0), which the case asserts after its
 // window. A no-envelope, event_seq or serial assertion that fails does not stop its case: the case
 // goes on through the retractions that leave the issue as the next case needs it, and its FAIL
-// line names each such failure. So a build that appends the event fails every case on its
-// no-envelope assertion, and on no state an earlier case left.
+// line names each such failure. So a build that appends the event fails every case it lets reach
+// its window on its no-envelope assertion, and on no state an earlier case left; a build whose test
+// handoff also waits for its issue's due marks, as main's does, fails test-handoff-unsettled before
+// its window, on the handoff's exit code.
 //
 // Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`; a summary
 // follows, counting every check.state_changed envelope the run read, the setup's heads included,
@@ -410,8 +412,8 @@ function stateText(event: Seen): string {
 }
 
 /** Posts a comment on ACME-1 as the session, the sentinel, and answers its comment.created
- *  envelope, which ends the window of a case that writes no handoff. A comment is in no table a
- *  check state is computed from, so it marks nothing owed. */
+ *  envelope, which ends the window of every case (storedWithNoEnvelope). A comment is in no table
+ *  a check state is computed from, so it marks nothing owed. */
 async function sentinel(what: string): Promise<Seen> {
   const posted = (await asSession("POST", issuePath("/comments"), {
     body: `The check states proof's sentinel after ${what}.`,

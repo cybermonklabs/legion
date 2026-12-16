@@ -11,7 +11,7 @@
   No `check.state_changed` envelope comes for any of them.
   This release withholds the event, because its rollback target does not know the type (the header of `packages/envoy/internal/dispatch/api/check_states.go`).
   A release may append the event again once its rollback target knows the type; then the cases that read the event's envelope and the handoff's serial, and the handoff's wait for the states its tester's results changed, come back in place of these.
-  Run against a build that appends the event (`DISPATCH_BIN`), every case fails on its no-envelope assertion, which is the proof's negative control
+  Run against a build that appends the event (`DISPATCH_BIN`), the run fails, which is the proof's negative control: each case that reaches its window fails on its no-envelope assertion, and where that build's `test` handoff waits for its issue's due marks, as main's does, `test-handoff-unsettled` fails before its window, on the handoff's exit 1 naming `CHECK_STATES_UNSETTLED`
 
 ```sh
 DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -72,7 +72,7 @@ The outbox sends an issue's events to the issue's topic family one at a time in 
 The later envelope has 30 s to come; a window it does not end within them fails the case, since such a window shows nothing.
 
 A no-envelope, `event_seq` or serial assertion that fails does not stop its case: the case goes on through the retractions that leave the issue as the next case needs it, and its FAIL line names each such failure.
-So a build that appends the event fails every case on its no-envelope assertion, and on no state an earlier case left.
+So a build that appends the event fails every case it lets reach its window on its no-envelope assertion, and on no state an earlier case left; a build whose `test` handoff also waits for its issue's due marks fails `test-handoff-unsettled` before its window, on the handoff's exit code (below).
 
 Each item below names a case and how it is driven, then what must hold for it to pass.
 
@@ -100,7 +100,7 @@ Each item below names a case and how it is driven, then what must hold for it to
 
   the command exits 0 within 20 s, and the issue holds exactly one new `test` handoff, its `check_states_serial` unset as in `test-handoff`, while `k1` at H2 is stored as it was before the pass and `ACME-1` still owes the pass's mark: the handoff waited for no state.
   With the lease let go, `k1` at H2 stored `yes` from the tester, and no envelope.
-  A build whose test handoff waits for its issue's due marks, such as `b32e402c`, fails the case: its command exits 1 naming `CHECK_STATES_UNSETTLED` once the server's 30 s wait ends
+  A build whose test handoff waits for its issue's due marks fails the case: its command exits 1 naming `CHECK_STATES_UNSETTLED` once the server's 30 s wait ends
 
 Every case prints `== <case>`, what it read, and `ok <case> (<n>s)` or `FAIL <case>: <why>`; every chosen case runs, a summary follows, and any FAIL, or any `check.state_changed` envelope the run read, exits 1.
 The work directory, under `TMPDIR`, holds the binaries, the server's port file and the logs of natsd, the two fakes and the server:
@@ -108,7 +108,7 @@ removed when the run passes, kept (without the binaries) and printed when it fai
 Every process the run started is stopped on any exit.
 
 **Negative control.**
-Built from a commit whose server appends `check.state_changed`, such as `0ba29150f1a6`, the same run fails every case on its no-envelope assertion: the state envelope comes before the sentinel's:
+Built from a commit whose server appends `check.state_changed`, such as `0ba29150f1a6`, the same run fails: every case but `test-handoff-unsettled` fails on its no-envelope assertion, the state envelope coming before the sentinel's, and `test-handoff-unsettled` fails before its window, since that commit's `test` handoff waits for its issue's due marks and its command exits 1 naming `CHECK_STATES_UNSETTLED`:
 
 ```sh
 git -C <checkout> worktree add --detach "$TMPDIR/<appending tree>" 0ba29150f1a6
