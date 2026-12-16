@@ -27,14 +27,18 @@ const (
 )
 
 // containerRigs are the packages of this module that may reach testcontainers in an untagged build:
-// the two whose containers are not NATS (internal/testpg runs pgvector, internal/tests3 SeaweedFS).
-// The NATS rig, internal/testnats, is not among them: its container half (image.go,
+// the two whose containers are not NATS (internal/testpg runs pgvector, internal/tests3 SeaweedFS),
+// and internal/testnats/cmd/natsimage, the helper process that runs the daemon module's NATS test
+// containers, so the daemon's self-starting test binaries link no testcontainers-go
+// (packages/daemon/internal/testnats, container.go): it is a command, which only a test starts.
+// The NATS rig itself, internal/testnats, is not among them: its container half (image.go,
 // callout_image.go and their tests) is built only under natslive, so the untagged walk reads no
 // testcontainers import of it, and one there means that half lost its tag. Every other package is
 // a finding, whichever testcontainers package it imports: modules/nats is the obvious way to start
 // a NATS container, and testcontainers.Run(ctx, testnats.Image) is the one that needs no such
 // import.
 var containerRigs = []string{
+	envoyModule + "/internal/testnats/cmd/natsimage",
 	envoyModule + "/internal/testpg",
 	envoyModule + "/internal/tests3",
 }

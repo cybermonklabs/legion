@@ -245,6 +245,9 @@ func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
 		return nil, nil, fmt.Errorf("%s names %s in the test's runfiles, but neither RUNFILES_DIR nor TEST_SRCDIR is set", imageHelperEnv, path)
 	}
 	cmd := exec.Command(filepath.Join(root, filepath.FromSlash(path)))
+	// No reaper container: the helper removes its own containers when its input ends, and the
+	// reaper's image comes from Docker Hub by tag, which the test would pull unpinned.
+	cmd.Env = append(os.Environ(), "TESTCONTAINERS_RYUK_DISABLED=true")
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

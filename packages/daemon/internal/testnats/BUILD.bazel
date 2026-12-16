@@ -42,7 +42,13 @@ go_test(
     data = ["//packages/envoy/internal/testnats/cmd/natsimage"],  # keep
     deadline = 900,
     embed = [":testnats"],
-    env = {"LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)"},  # keep
+    # The two URLs are empty so the pool never takes the job's 2.15.1 NATS, which an external test
+    # inherits where the runner exports them, and which the pool refuses as older than 2.15.3.
+    env = {
+        "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
+        "LEGION_TEST_NATS_MONITOR_URL": "",
+        "LEGION_TEST_NATS_URL": "",
+    },  # keep
     env_inherit = [],
     tags = [
         "no-sandbox",
