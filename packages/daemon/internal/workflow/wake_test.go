@@ -256,6 +256,22 @@ func settlement(head string, failing ...string) intake.PullRequestChecks {
 		Snapshot: head + "-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: failing}
 }
 
+// seedUnheldPullRequest records sjawhar/legion#43 of LEGION-208, open at head-unheld on
+// legion/LEGION-208.unheld, a branch no task of the plan holds. The first task to start holds the
+// rig's #42 on the issue's branch, and a settlement of a task's pull request reaches that task's
+// steps alone; a settlement of #43 reaches every step of the issue (settlementReach).
+func seedUnheldPullRequest(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+		Number: 43, Branch: "legion/LEGION-208.unheld", HeadSHA: "head-unheld", Failing: []string{}})
+}
+
+// unheldSettlement is one CI settlement of #43 (seedUnheldPullRequest) at its head.
+func unheldSettlement(failing ...string) intake.PullRequestChecks {
+	return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-unheld", Generation: 1,
+		Snapshot: "head-unheld-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: failing}
+}
+
 // laterSettlement is the listener's settlement of head at a later generation of the head's record,
 // as it settles a head again when another of its checks finishes. It is newer than settlement's
 // (classify.ClassifySettlement), so it applies, and a wake reads it as a settlement of the head

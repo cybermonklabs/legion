@@ -281,12 +281,13 @@ func TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch(t *testing.T) {
 	}
 }
 
-// mergingTaskOfTwo writes the plan of the issue seedConflictIssue left in merging, at
-// generation 1: task b, `implementer tester`, done, and task a, `implementer tester`, which needs
-// b, so a is the task that merges, standing at its merge on the issue's own branch, the branch of
-// #42, which it took when it started alone before a later version added b (aWaitsOnB); once b was
-// done, a started again and reached its merge. Each step is its own agent's, and no task has a step
-// of the merger's: the merger works a's merge, which no plan step names.
+// mergingTaskOfTwo writes the plan of the issue seedConflictIssueOn records in merging, at
+// generation 1, before any other plan of the generation gives the issue's branch: task b,
+// `implementer tester`, done, and task a, `implementer tester`, which needs b, so a is the task that
+// merges, standing at its merge on the issue's own branch, the branch of #42, which it took when it
+// started alone before a later version added b (aWaitsOnB); once b was done, a started again and
+// reached its merge. Each step is its own agent's, and no task has a step of the merger's: the
+// merger works a's merge, which no plan step names.
 func mergingTaskOfTwo(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	root := record.Issue{Key: "LEGION-208", Generation: 1}
@@ -331,9 +332,7 @@ func TestAMergersReadyAsksTheOwedMergeAgainWhateverThePlansTasks(t *testing.T) {
 		seed func(t *testing.T) *pgxpool.Pool
 	}{
 		{"a plan of two tasks, neither with a step of the merger's", func(t *testing.T) *pgxpool.Pool {
-			pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
-			mergingTaskOfTwo(t, pool)
-			return pool
+			return seedConflictIssueOn(t, phase.Merging, "retro", settledGreen("lint"), func(pool *pgxpool.Pool) { mergingTaskOfTwo(t, pool) })
 		}},
 		{"the twin: a plan of one task", func(t *testing.T) *pgxpool.Pool {
 			return plannedConflictIssue(t, phase.Merging, settledGreen("lint"), "implementer", "tester")

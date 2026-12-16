@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -19,7 +20,10 @@ import (
 // even though b has the implementer's newer row. A child-held restart tells that same worker the
 // ask was dropped. The new line still cannot make a fresh ask.
 // The child-held case starts from the state the owner migration leaves, because no register_plan
-// reaches it: a owns the review wait, b implements freely, and c still needs a and b.
+// reaches it: a owns the review wait, b implements freely, and c still needs a and b. It writes that
+// version, which takes a's implementation steps away, through the store's own writes, so a and b
+// keep their branches and pull requests: the version (record.Store.PutPlan), where b goes on
+// running, then a's start again at its reviewer's step (record.Store.StartTask).
 func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -57,12 +61,37 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 			}
 			if tc.child {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return engine.store.DeletePlan(t.Context(), tx, key, 1)
+					ctx, records := t.Context(), engine.store
+					version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+						GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+					roles := plan.BuiltinRoles()
+					var tasks []record.PlanTask
+					var steps []record.PlanStep
+					for _, task := range []struct {
+						id     string
+						roles  []string
+						agents []claim.Agent
+						needs  []string
+					}{
+						{"a", []string{"reviewer"}, []claim.Agent{"rev-a"}, nil},
+						{"b", []string{"implementer", "tester", "reviewer"}, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil},
+						{"c", []string{"implementer"}, []claim.Agent{"impl-c"}, []string{"a", "b"}},
+					} {
+						tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 2, BlockText: "Do " + task.id + ".",
+							Needs: task.needs, State: record.TaskWaiting})
+						for i, role := range task.roles {
+							steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: i + 1, Role: role,
+								Type: roles[role].Type, Agent: task.agents[i]})
+						}
+					}
+					if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+						return err
+					}
+					_, err := records.StartTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), stepPlace(1), stepClock)
+					return err
 				})
-				seedTasks(t, pool, key, 1,
-					planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
-					planTask{id: "b", steps: []string{"implementer", "tester", "reviewer"}, agents: []claim.Agent{"impl-b", "test-b", "rev-b"}, state: record.TaskRunning, place: stepPlace(1)},
-					planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+				standAsRows(t, pool, key)
+				seedTaskBranch(t, pool, key, "a", claim.IssueBranch(key))
 				seedTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
 				mirrorChild(t, pool, cwChild, key, "todo", 1)
 				wait := cwOwnedWait(t, pool, key, "a", phase.Reviewing, phase.Implementing, "in_progress")

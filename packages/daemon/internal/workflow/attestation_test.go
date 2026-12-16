@@ -201,10 +201,9 @@ func TestAttestationCompletionFencesOldHeadsEntriesAttemptsAndSources(t *testing
 		if err := records.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "c", "joined-2", map[string]string{"a": "fixed-a", "work:a": "fixed-a"}); err != nil {
 			return err
 		}
-		for range 2 {
-			if _, err := records.WaitForJoin(ctx, tx, f.issue.Key, 1, "c", stepClock); err != nil {
-				return err
-			}
+		// c's start waited for its first join, attempt 1; the corrected join is attempt 2.
+		if _, err := records.WaitForJoin(ctx, tx, f.issue.Key, 1, "c", stepClock); err != nil {
+			return err
 		}
 		return records.SetStepWait(ctx, tx, f.issue.Key, 1, "c", record.StepWaitNone, nil)
 	})
@@ -830,24 +829,37 @@ func TestAnUnboundOpenChildHoldsNoAttestationReturnOrReread(t *testing.T) {
 	}
 }
 
+// E needs C, which tests A's implementation: C started on passed A and passed, E started on passed C,
+// and then A returned to its implementer's step, as a defect found in A sends it back, so the
+// implementation E resolves through C is being fixed again. Its settlement must leave E waiting
+// for its attestation and queue no join (its join attempt stays the one its start wrote).
 func TestANonImplementingChainWaitsForItsResolvedImplementationInputs(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"test-e"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		records := f.engine.store
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, f.issue.Key, 1, "a"), stepPlace(1), record.TaskRunning)
+	})
+	standAsRows(t, f.pool, f.issue.Key)
+	onTask(t, f.pool, f.engine, f.issue.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return f.engine.start(ctx, tx, s, s.walk.endingRole(s.workPhase()), record.WaitedStart{}, taskPull{})
+	})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		since := stepClock
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "e", record.StepWaitAttestation, &since)
 	})
+	started := tasksOf(t, f.pool, f.engine, f.issue.Key)["e"].JoinAttempt
 	f.engine = returnEngine()
 	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
 		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
 	})
 	e := tasksOf(t, f.pool, f.engine, f.issue.Key)["e"]
-	if e.StepWait != record.StepWaitAttestation || e.JoinAttempt != 0 ||
+	if e.StepWait != record.StepWaitAttestation || e.JoinAttempt != started ||
 		len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleTester, "e")) != 1 {
-		t.Fatalf("E joined through passed C while the resolved A was still being fixed: %+v", e)
+		t.Fatalf("E joined through passed C while the resolved A was still being fixed: %+v (join attempt %d at its start)", e, started)
 	}
 }
 

@@ -52,7 +52,7 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 			{Task: "c", State: record.TaskWaiting, Needs: []string{"a", "b"}},
 			{Task: "d", State: record.TaskRunning, Place: stepAt(1)},
 			{Task: "h", State: record.TaskRunning, Place: stepAt(1)},
-			{Task: "m", State: record.TaskRunning, Place: stepAt(1), Needs: []string{"a"}, Merges: true},
+			{Task: "m", State: record.TaskWaiting, Needs: []string{"c", "d", "h", "x", "y"}, Merges: true},
 			{Task: "x", State: record.TaskRunning, Place: stepAt(1)},
 			{Task: "y", State: record.TaskRunning, Place: stepAt(1)},
 		}
@@ -70,6 +70,7 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 				record.PlanStep{Issue: key, Generation: 1, Task: r.Task, Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: claim.Agent("reviewer-" + r.Task)})
 		}
 		mustTaskWrite(t, recordtest.PutPlan(ctx, tx, records, version, tasks, steps))
+		mustTaskWrite(t, records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "m"), "its owner stopped it"))
 		for _, id := range []string{"b", "d", "h", "m", "x", "y"} {
 			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, id))
 			mustTaskWrite(t, err)
@@ -79,7 +80,6 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 			branches[id] = branch
 		}
 		mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), record.HoldEscalated))
-		mustTaskWrite(t, records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "m"), "its owner stopped it"))
 		_, err := records.WaitForJoin(ctx, tx, key, 1, "d", now)
 		mustTaskWrite(t, err)
 		mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "x", record.StepWaitAgent, &now))
@@ -133,8 +133,8 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 			Role: "implementer", Agent: "implementer-d", Claim: "legion-legion-legion-208-implementer-d", Wait: "join"},
 		{ID: "h", State: "held", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["h"], Position: 1,
 			Role: "implementer", Agent: "implementer-h", Claim: "legion-legion-legion-208-implementer-h", HoldReason: "escalated"},
-		{ID: "m", State: "stopped", Needs: []string{"a"}, Kind: "step", Phase: "implementing", Branch: branches["m"], Position: 1,
-			Role: "implementer", Agent: "implementer-m", Claim: "legion-legion-legion-208-implementer-m", StoppedReason: "its owner stopped it", PullRequest: merge},
+		{ID: "m", State: "stopped", Needs: []string{"c", "d", "h", "x", "y"}, Branch: branches["m"], StoppedReason: "its owner stopped it",
+			PullRequest: merge},
 		{ID: "x", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["x"], Position: 1,
 			Role: "implementer", Agent: "k", Claim: "legion-legion-legion-208-k", Wait: "agent", WaitsFor: &api.AgentStepView{Agent: "k", Task: "y", Position: 1}},
 		{ID: "y", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["y"], Position: 1, Role: "implementer", Agent: "k",

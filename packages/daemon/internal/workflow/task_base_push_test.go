@@ -52,12 +52,13 @@ func assertPushRecorded(t *testing.T, pool *pgxpool.Pool, key string, number int
 
 // A push on a task's branch is also a push on the base of each pull request based on that branch.
 // Task c needs b and z needs c, so z is the task that merges and c's pull request, #45 on
-// legion/<KEY>.c, is based on b's branch, legion/<KEY>.b. b is done and keeps its pull
-// request #44 open against main; c stands at its tester's step. A push on b's branch records the
-// commit it left that branch at on #45 (record.PullRequest.BaseMoved), asks once for GitHub's merge
-// state of the issue, since c stands in testing, and is recorded on b's own pull request, as each
-// push on a pull request's branch is. A push on c's branch, on which no pull request is based,
-// marks no base and asks for no read. No task moves and nothing is queued.
+// legion/<KEY>.c, is based on b's branch. b started first, so its branch is the issue's own,
+// legion/<KEY>, and its pull request is the root's #42 there; b is done and keeps #42 open. c stands
+// at its tester's step. A push on b's branch records the commit it left that branch at on #45
+// (record.PullRequest.BaseMoved), asks once for GitHub's merge state of the issue, since c stands in
+// testing, and is recorded on b's own pull request, as each push on a pull request's branch is. A
+// push on c's branch, on which no pull request is based, marks no base and asks for no read. No
+// task moves and nothing is queued.
 //
 // The fault it catches is a pull request whose base moved and whose merge state the daemon still
 // reads as clean: a push on a task's branch decodes as the push of that branch's own pull request
@@ -79,29 +80,23 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 		planTask{id: "c", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, needs: []string{"b"},
 			state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"c"}, state: record.TaskWaiting})
-	for _, pr := range []struct {
-		task   string
-		number int
-		base   string
-	}{{"b", 44, "main"}, {"c", 45, "legion/LEGION-208.b"}} {
-		branch := "legion/" + root.Key + "." + pr.task
-		seedTaskBranch(t, pool, root.Key, pr.task, branch)
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: pr.number,
-			Branch: branch, Base: pr.base, HeadSHA: "head-" + pr.task, Failing: []string{}})
-	}
+	seedTaskBranch(t, pool, root.Key, "b", claim.IssueBranch(root.Key))
+	seedTaskBranch(t, pool, root.Key, "c", "legion/LEGION-208.c")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
+		Branch: "legion/LEGION-208.c", Base: claim.IssueBranch(root.Key), HeadSHA: "head-c", Failing: []string{}})
 	apply := applyFacts(t, pool, engine)
 
-	mustTake(t, "the push on b's branch", apply("push-b", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208.b",
-		Before: "head-b", After: "b-moved", Pusher: "a-writer", Sender: "a-writer"}))
-	assertBasesMovedByNumber(t, pool, map[int]string{42: "", 44: "", 45: "b-moved"})
-	assertPushRecorded(t, pool, root.Key, 44, "b-moved")
+	mustTake(t, "the push on b's branch", apply("push-b", intake.Push{Repo: "sjawhar/legion", Branch: claim.IssueBranch(root.Key),
+		Before: "head", After: "b-moved", Pusher: "a-writer", Sender: "a-writer"}))
+	assertBasesMovedByNumber(t, pool, map[int]string{42: "", 45: "b-moved"})
+	assertPushRecorded(t, pool, root.Key, 42, "b-moved")
 	if want := []PullRequestKey{{Repo: "sjawhar/legion", Number: 45}}; !slices.Equal(asked, want) {
 		t.Fatalf("the merge state reads asked = %v after the push on b's branch, want %v", asked, want)
 	}
 
 	mustTake(t, "the push on c's branch", apply("push-c", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208.c",
 		Before: "head-c", After: "c-moved", Pusher: "a-writer", Sender: "a-writer"}))
-	assertBasesMovedByNumber(t, pool, map[int]string{42: "", 44: "", 45: "b-moved"})
+	assertBasesMovedByNumber(t, pool, map[int]string{42: "", 45: "b-moved"})
 	assertPushRecorded(t, pool, root.Key, 45, "c-moved")
 	if want := []PullRequestKey{{Repo: "sjawhar/legion", Number: 45}}; !slices.Equal(asked, want) {
 		t.Fatalf("the merge state reads asked = %v after the push on c's branch, want %v", asked, want)

@@ -72,7 +72,9 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 //   - the boot's resume by rule names each step's suspended claim as an owner, at the phase its step
 //     runs as (suspendedPhaseOwners);
 //   - a paused release's cancel selects each open step's worker for its backstop (OpenStepsOf, StepWorker);
-//   - a CI settlement wakes each step's released claim (wakeOnSettlement);
+//   - a CI settlement wakes each step's released claim (wakeOnSettlement): the settlement of #43, a
+//     pull request on a branch no task holds (seedUnheldPullRequest), since a settlement of a's or
+//     b's own pull request reaches that task's step alone;
 //   - the catch-up gives the ready claim of each step its step's task (readyStep, which
 //     readyWorkerTask reads), at the phase its step runs as (record.RunningStep.Phase);
 //   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
@@ -213,6 +215,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 
 	t.Run("a CI settlement's wake", func(t *testing.T) {
 		rig := newWakeRigOn(t, func(pool *pgxpool.Pool) { twoRunningTasks(t, pool, "LEGION-208", wakeIssueGeneration) })
+		seedUnheldPullRequest(t, rig.pool)
 		seedRun(t, rig.pool, "LEGION-208", wakeIssueGeneration, "a", 1, wakeToken(t, claim.RoleImplementer), true)
 		seedRun(t, rig.pool, "LEGION-208", wakeIssueGeneration, "b", 2, wakeToken(t, claim.RoleReviewer), true)
 		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
@@ -220,7 +223,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		var woke []claim.Token
 		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
+			woke, err = rig.engine.wakeOnSettlement(ctx, tx, unheldSettlement("build"))
 			return err
 		}); err != nil {
 			t.Fatalf("wake on the settlement: %v", err)

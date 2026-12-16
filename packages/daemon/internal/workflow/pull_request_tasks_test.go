@@ -369,15 +369,15 @@ func TestASettlementTellsItsOwnTasksAgentsOfTheSameRole(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newWakeRig(t)
-			setWakeIssuePhase(t, rig.pool, phase.Reviewing)
 			state := record.TaskRunning
 			if tc.stopped {
 				state = record.TaskStopped
 			}
-			seedTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration,
-				planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-a", "reviewer-a"}, state: state, place: stepPlace(2)},
-				planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-b", "reviewer-b"}, state: record.TaskRunning, place: stepPlace(2)})
+			rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
+				seedTasks(t, pool, "LEGION-208", wakeIssueGeneration,
+					planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-a", "reviewer-a"}, state: state, place: stepPlace(2)},
+					planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-b", "reviewer-b"}, state: record.TaskRunning, place: stepPlace(2)})
+			})
 			seedTaskBranch(t, rig.pool, "LEGION-208", "a", "legion/LEGION-208")
 			seedTaskBranch(t, rig.pool, "LEGION-208", "b", "legion/LEGION-208.b")
 			for place, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
