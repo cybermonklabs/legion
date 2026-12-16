@@ -9,7 +9,7 @@ children, waiting for its agent), other needs, and moves every owed start to pla
 
 `badInput` below is `Workflow.step` except at `returnInputsCase` and its tester's fail of `d` (`inputsFailReport`),
 where it makes that change to the copy's answer. Clause 23 (`ReturnsInputs`) refuses it: the answer is the settle of a
-stepping in which each failed input that passed is entered again at its last implementing place (`InputReturns`,
+stepping in which each revocable failed input is entered again at its last implementing place (`InputReturns`,
 `Entry`), and an entry keeps the entered task's needs (`entry_task_kept`). The settle then leaves the input as it is, or
 done, since it implements and does not wait for its attestation (`settle_moves_frame`). So the input keeps the needs it
 had, where `badInput` gives it `["unrelated"]`.
@@ -84,7 +84,7 @@ theorem entry_task_kept {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Ha
   · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
 
 /-- The control: `d`'s tester fails `a` on an attesting plan, a valid fail of no late review whose one failed input
-`a` passed and is not done, the case clause 23 reads; the copy returns `a` to its implementation at place 1 with its
+`a` passed, the case clause 23 reads; the copy returns `a` to its implementation at place 1 with its
 needs kept, and the plant gives `a` other needs and a hold. -/
 theorem bad_input_facts :
     Valid returnInputsCase inputsFailReport ∧ returnInputsCase.attests = true ∧
@@ -93,7 +93,6 @@ theorem bad_input_facts :
     attestedInputs (failBase returnInputsCase 200 inputsFailReport).s (failTask returnInputsCase 200 inputsFailReport)
       (failTask returnInputsCase 200 inputsFailReport).«at» ≠ [] ∧
     failedOf (failBase returnInputsCase 200 inputsFailReport) (Case.index returnInputsCase inputsFailReport) = ["a"] ∧
-    ¬ FailedInputsDone returnInputsCase 200 inputsFailReport ∧
     ((step returnInputsCase ev).1.tasks.getD 0 default).id = "a" ∧
     ((step returnInputsCase ev).1.tasks.getD 0 default).«at» = 1 ∧
     ((step returnInputsCase ev).1.tasks.getD 0 default).needs = (returnInputsCase.tasks.getD 0 default).needs ∧
@@ -105,10 +104,10 @@ theorem bad_input_facts :
 /-- Clause 23 refuses the plant: the settle of the inputs' return leaves `a` with the needs it had. -/
 theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
   intro h
-  obtain ⟨hv, ha, hnl, hf, himp, hatt, hfailed, hnd, -, -, -, hbad, -, -⟩ := bad_input_facts
+  obtain ⟨hv, ha, hnl, hf, himp, hatt, hfailed, -, -, -, hbad, -, -⟩ := bad_input_facts
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
     h.at returnInputsCase 200 inputsFailReport
-  have hR := h23 hv ha hnl hf himp hatt (by rw [hfailed]; exact List.cons_ne_nil _ _) hnd
+  have hR := h23 hv ha hnl hf himp hatt (by rw [hfailed]; exact List.cons_ne_nil _ _)
   rw [plant_at] at hR
   unfold ReturnsInputs ReturnsInputsWith at hR
   dsimp only at hR

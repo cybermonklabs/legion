@@ -279,20 +279,150 @@ func TestLean_Faults_FailReturns_no_inputs_defect_refuted_rule(t *testing.T) {
 }
 
 var witnessesDoneInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.DoneInputs",
-	"Workflow.Witnesses.DoneInputs.w1_runs_its_step_again",
-	"Workflow.Witnesses.DoneInputs.w2_runs_its_step_again",
-	"Workflow.Witnesses.DoneInputs.passed_input_still_waits")
+	"Workflow.Witnesses.DoneInputs.w1_revokes_its_done_input",
+	"Workflow.Witnesses.DoneInputs.w2_revokes_both_done_inputs",
+	"Workflow.Witnesses.DoneInputs.passed_and_done_inputs_return")
 
-func TestLean_Witnesses_DoneInputs_w1_runs_its_step_again(t *testing.T) {
-	witnessesDoneInputs.Check(t, "Workflow.Witnesses.DoneInputs.w1_runs_its_step_again")
+func TestLean_Witnesses_DoneInputs_w1_revokes_its_done_input(t *testing.T) {
+	witnessesDoneInputs.Check(t, "Workflow.Witnesses.DoneInputs.w1_revokes_its_done_input")
 }
 
-func TestLean_Witnesses_DoneInputs_w2_runs_its_step_again(t *testing.T) {
-	witnessesDoneInputs.Check(t, "Workflow.Witnesses.DoneInputs.w2_runs_its_step_again")
+func TestLean_Witnesses_DoneInputs_w2_revokes_both_done_inputs(t *testing.T) {
+	witnessesDoneInputs.Check(t, "Workflow.Witnesses.DoneInputs.w2_revokes_both_done_inputs")
 }
 
-func TestLean_Witnesses_DoneInputs_passed_input_still_waits(t *testing.T) {
-	witnessesDoneInputs.Check(t, "Workflow.Witnesses.DoneInputs.passed_input_still_waits")
+func TestLean_Witnesses_DoneInputs_passed_and_done_inputs_return(t *testing.T) {
+	witnessesDoneInputs.Check(t, "Workflow.Witnesses.DoneInputs.passed_and_done_inputs_return")
+}
+
+var revokeRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.RevokeRules",
+	"Workflow.RevokeRules.revocable_iff",
+	"Workflow.RevokeRules.returnAttested_claims",
+	"Workflow.RevokeRules.no_rerun_at_failing_head",
+	"Workflow.RevokeRules.onMain_refused",
+	"Workflow.RevokeRules.doneState_passed",
+	"Workflow.RevokeRules.returnedInput_running",
+	"Workflow.RevokeRules.entry_keeps",
+	"Workflow.RevokeRules.entry_others",
+	"Workflow.RevokeRules.settle_keeps_pass")
+
+func TestLean_RevokeRules_revocable_iff(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.revocable_iff")
+}
+
+func TestLean_RevokeRules_returnAttested_claims(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.returnAttested_claims")
+}
+
+func TestLean_RevokeRules_no_rerun_at_failing_head(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.no_rerun_at_failing_head")
+}
+
+func TestLean_RevokeRules_onMain_refused(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.onMain_refused")
+}
+
+func TestLean_RevokeRules_doneState_passed(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.doneState_passed")
+}
+
+func TestLean_RevokeRules_returnedInput_running(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.returnedInput_running")
+}
+
+func TestLean_RevokeRules_entry_keeps(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.entry_keeps")
+}
+
+func TestLean_RevokeRules_entry_others(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.entry_others")
+}
+
+func TestLean_RevokeRules_settle_keeps_pass(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.settle_keeps_pass")
+}
+
+var witnessesRevokeInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.RevokeInputs",
+	"Workflow.Witnesses.RevokeInputs.done_input_revoked",
+	"Workflow.Witnesses.RevokeInputs.verifying_input_revoked",
+	"Workflow.Witnesses.RevokeInputs.on_main_input_skipped",
+	"Workflow.Witnesses.RevokeInputs.all_on_main_refused",
+	"Workflow.Witnesses.RevokeInputs.all_on_main_refused_rule",
+	"Workflow.Witnesses.RevokeInputs.done_again_through_finishAttested")
+
+func TestLean_Witnesses_RevokeInputs_done_input_revoked(t *testing.T) {
+	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.done_input_revoked")
+}
+
+func TestLean_Witnesses_RevokeInputs_verifying_input_revoked(t *testing.T) {
+	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.verifying_input_revoked")
+}
+
+func TestLean_Witnesses_RevokeInputs_on_main_input_skipped(t *testing.T) {
+	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.on_main_input_skipped")
+}
+
+func TestLean_Witnesses_RevokeInputs_all_on_main_refused(t *testing.T) {
+	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.all_on_main_refused")
+}
+
+func TestLean_Witnesses_RevokeInputs_all_on_main_refused_rule(t *testing.T) {
+	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.all_on_main_refused_rule")
+}
+
+func TestLean_Witnesses_RevokeInputs_done_again_through_finishAttested(t *testing.T) {
+	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.done_again_through_finishAttested")
+}
+
+var faultsRevokeLoop = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RevokeLoop",
+	"Workflow.Faults.RevokeLoop.loop_differs",
+	"Workflow.Faults.RevokeLoop.refutes",
+	"Workflow.Faults.RevokeLoop.refutes_rule")
+
+func TestLean_Faults_RevokeLoop_loop_differs(t *testing.T) {
+	faultsRevokeLoop.Check(t, "Workflow.Faults.RevokeLoop.loop_differs")
+}
+
+func TestLean_Faults_RevokeLoop_refutes(t *testing.T) {
+	faultsRevokeLoop.Check(t, "Workflow.Faults.RevokeLoop.refutes")
+}
+
+func TestLean_Faults_RevokeLoop_refutes_rule(t *testing.T) {
+	faultsRevokeLoop.Check(t, "Workflow.Faults.RevokeLoop.refutes_rule")
+}
+
+var faultsRevokeOnMain = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RevokeOnMain",
+	"Workflow.Faults.RevokeOnMain.skip_differs",
+	"Workflow.Faults.RevokeOnMain.refutes",
+	"Workflow.Faults.RevokeOnMain.refutes_rule")
+
+func TestLean_Faults_RevokeOnMain_skip_differs(t *testing.T) {
+	faultsRevokeOnMain.Check(t, "Workflow.Faults.RevokeOnMain.skip_differs")
+}
+
+func TestLean_Faults_RevokeOnMain_refutes(t *testing.T) {
+	faultsRevokeOnMain.Check(t, "Workflow.Faults.RevokeOnMain.refutes")
+}
+
+func TestLean_Faults_RevokeOnMain_refutes_rule(t *testing.T) {
+	faultsRevokeOnMain.Check(t, "Workflow.Faults.RevokeOnMain.refutes_rule")
+}
+
+var faultsOnMainRefusalSpends = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainRefusalSpends",
+	"Workflow.Faults.OnMainRefusalSpends.spend_differs",
+	"Workflow.Faults.OnMainRefusalSpends.refutes",
+	"Workflow.Faults.OnMainRefusalSpends.refutes_rule")
+
+func TestLean_Faults_OnMainRefusalSpends_spend_differs(t *testing.T) {
+	faultsOnMainRefusalSpends.Check(t, "Workflow.Faults.OnMainRefusalSpends.spend_differs")
+}
+
+func TestLean_Faults_OnMainRefusalSpends_refutes(t *testing.T) {
+	faultsOnMainRefusalSpends.Check(t, "Workflow.Faults.OnMainRefusalSpends.refutes")
+}
+
+func TestLean_Faults_OnMainRefusalSpends_refutes_rule(t *testing.T) {
+	faultsOnMainRefusalSpends.Check(t, "Workflow.Faults.OnMainRefusalSpends.refutes_rule")
 }
 
 var witnessesNoFailedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.NoFailedInputs",

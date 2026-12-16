@@ -243,9 +243,10 @@ and its line. -/
 def Returned (X Y : Task) : Prop :=
   key Y = (X.id, lastImplementation X, X.pass + 1, X.line)
 
-/-- An input `returnInputs` sends back: one the list names that passed and has an implementing place. -/
+/-- An input `returnInputs` sends back: one the list names that is revocable (its steps passed, its work not on main
+by its own pull request) and has an implementing place. -/
 def Goes (ids : List String) (X : Task) : Prop :=
-  X.id ∈ ids ∧ X.state = TaskPassed ∧ lastImplementation X ≠ 0
+  X.id ∈ ids ∧ revocable X = true ∧ lastImplementation X ≠ 0
 
 instance (ids : List String) (X : Task) : Decidable (Goes ids X) := by unfold Goes; infer_instance
 
@@ -276,7 +277,7 @@ theorem ids_of_getD {a b : List Task} (hl : a.length = b.length) (h : ∀ j < b.
   simp [List.getD_eq_getElem?_getD, hn, show n < a.length by omega] at this
   simpa using this
 
-/-- What `returnInputs` leaves, for distinct ids of tasks of the state: each task the list names that passed
+/-- What `returnInputs` leaves, for distinct ids of tasks of the state: each task the list names that is revocable
 stands returned, its start owed or held; every other task is as it was; no start is removed. -/
 theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff)
     (hc : Contract st.s) (hids : ids.Nodup) (hin : ∀ id ∈ ids, id ∈ st.s.tasks.map (·.id)) :
@@ -340,7 +341,7 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
       · exact absurd (hidx j hj (List.mem_singleton.mp hm)) hne
     · rintro ⟨hm, h2, h3⟩
       exact ⟨List.mem_append_left _ hm, h2, h3⟩
-  by_cases hc : (X0.state != TaskPassed || lastImplementation X0 == 0) = true
+  by_cases hc : ((!revocable X0) || lastImplementation X0 == 0) = true
   · refine ⟨b, ?_, ?_⟩
     · simp only [hbj0, hbX0, hc, ↓reduceIte]
       rfl
@@ -353,9 +354,8 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
         exact ⟨fun h => absurd h hng, fun _ => hbX0⟩
       · rw [hgoes j hj hj0']
         exact hbj j hj
-  · have hc' : X0.state = TaskPassed ∧ lastImplementation X0 ≠ 0 := by
-      simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, not_or, Decidable.not_not] at hc
-      exact hc
+  · have hc' : revocable X0 = true ∧ lastImplementation X0 ≠ 0 := by
+      simpa using hc
     have hX0mem : X0 ∈ st.s.tasks := getD_mem hj0
     obtain ⟨hok, himp⟩ := (lastImplementation_spec X0 (hN X0 hX0mem)).1 hc'.2
     obtain ⟨ha, hr, hm⟩ := hsteps X0 hX0mem _ (mem_of_stepAt himp) himp
