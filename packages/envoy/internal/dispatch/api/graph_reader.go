@@ -111,8 +111,17 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 		return r, true
 	}
 	r = s.withResolvedCaller(r)
-	_, viewer, ok := s.actingViewer(w, r)
-	if !ok {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		// A credential that does not resolve is the handler's to refuse, as it was before this
+		// check: it reads nothing of the document, and a lookup that fails for a moment answers
+		// the same 401 or 503 on a document route as on every other (refuseUploadToAClosedIssue,
+		// TestAKeyedWriteNeverRunsUnkeyed).
+		return r, true
+	}
+	viewer, err := s.viewerOf(r, caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return r, false
 	}
 	if !viewerReads(viewer, project) {

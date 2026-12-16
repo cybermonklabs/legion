@@ -854,6 +854,10 @@ func (s *server) storeArtifact(
 	target artifactTarget,
 	answer uploadAnswer,
 ) {
+	if refusal := hiddenDocumentRefusal(r); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return
+	}
 	checksum := sha256.Sum256(input.content)
 	sha := hex.EncodeToString(checksum[:])
 	// A file's object is written before the transaction opens, once the refusals the transaction
@@ -2491,8 +2495,13 @@ func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.
 }
 
 // loadArtifactOfPath is loadArtifactForRequest's read of the artifact the path names, a deleted
-// document among them.
+// document among them. A request whose caller does not read the document's project, which a route
+// of bodyCheckedFirst runs its handler for, reads nothing and answers that route's refusal of a
+// missing document (hiddenDocumentRefusal).
 func (s *server) loadArtifactOfPath(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
+	if refusal := hiddenDocumentRefusal(r); refusal != nil {
+		return model.Artifact{}, refusal
+	}
 	if r.PathValue("session_id") != "" {
 		return s.loadAgentArtifact(ctx, q, r)
 	}

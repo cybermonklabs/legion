@@ -633,7 +633,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	var aad []byte
 	if canonicalID != "" && s.questionMapSeal.ready() {
 		aad = s.questionMapAAD(trees, kind, canonicalID, who)
-		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
+		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), actor, aad, r.Header.Values("If-None-Match"))
 		if checkErr != nil {
 			s.writeHandlerError(w, r, checkErr)
 			return

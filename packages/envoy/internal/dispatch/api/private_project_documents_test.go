@@ -189,9 +189,10 @@ func isHiddenAnswer(route apiRoute, response *httptest.ResponseRecorder) bool {
 // the chain serve builds for it, the route's handler replaced by a counter, and names each way the
 // chain lets a document of a project its caller does not read through: the unlisted person's
 // request for the private project's document runs the handler or answers anything but the route's
-// not-found, or a request of the owner, of the listed person, or of the unlisted person for the
-// public project's document is refused as one. A GET those three make runs its handler once. It
-// answers the routes it walked, each as "<method> <pattern>".
+// not-found, or, on a route of bodyCheckedFirst, runs the handler other than once with the request
+// marked hidden (hiddenDocumentRefusal); or a request of the owner, of the listed person, or of the
+// unlisted person for the public project's document is refused as one or marked. A GET those three
+// make runs its handler once. It answers the routes it walked, each as "<method> <pattern>".
 func (rig *privateDocumentRig) documentCheckFaults(t *testing.T, routes []apiRoute, serve func(apiRoute) http.Handler) (faults, walked []string) {
 	t.Helper()
 	for _, route := range routes {
@@ -200,20 +201,26 @@ func (rig *privateDocumentRig) documentCheckFaults(t *testing.T, routes []apiRou
 		}
 		name := route.Method + " " + route.Pattern
 		walked = append(walked, name)
-		ran := 0
-		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		ran, marked := 0, false
+		route.Handler = func(w http.ResponseWriter, r *http.Request) {
 			ran++
+			marked = hiddenDocumentRefusal(r) != nil
 			w.WriteHeader(http.StatusNoContent)
 		}
 		mux := http.NewServeMux()
 		mux.Handle(name, serve(route))
 		send := func(place documentPlace, login string) *httptest.ResponseRecorder {
-			ran = 0
+			ran, marked = 0, false
 			response := httptest.NewRecorder()
 			mux.ServeHTTP(response, probeAs(t, route, place.path(route.Pattern), login))
 			return response
 		}
-		if hidden := send(rig.private, unlistedPerson); ran != 0 || !isHiddenAnswer(route, hidden) {
+		hidden := send(rig.private, unlistedPerson)
+		switch {
+		case bodyCheckedFirst[name] && (ran != 1 || !marked):
+			faults = append(faults, fmt.Sprintf("%s: the unlisted person's request for the private project's document ran the handler %d times, marked hidden %t, want once and marked",
+				name, ran, marked))
+		case !bodyCheckedFirst[name] && (ran != 0 || !isHiddenAnswer(route, hidden)):
 			faults = append(faults, fmt.Sprintf("%s: the unlisted person's request for the private project's document ran the handler %d times and answered %d %s, want %s and no handler",
 				name, ran, hidden.Code, strings.TrimSpace(hidden.Body.String()), hiddenDocumentCode(route).Name()))
 		}
@@ -228,7 +235,7 @@ func (rig *privateDocumentRig) documentCheckFaults(t *testing.T, routes []apiRou
 		} {
 			response := send(reader.place, reader.login)
 			switch {
-			case isHiddenAnswer(route, response) && ran == 0:
+			case isHiddenAnswer(route, response) && ran == 0, marked:
 				faults = append(faults, name+": "+reader.who+" is refused "+strings.TrimSpace(response.Body.String()))
 			case route.Method == http.MethodGet && ran != 1:
 				faults = append(faults, fmt.Sprintf("%s: %s's read ran the handler %d times and answered %d %s, want once",
@@ -312,10 +319,10 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 // document, test hooks out, answers the unlisted person's write to the private project's document,
 // with the write's probe body and an Idempotency-Key, exactly as the same write to a document, an
 // issue or a project that does not exist (answerDifferences): every layer around the handler - the
-// body's decoder, the gates and the keyed layer - answers the two alike. The writes of
-// handlerValidatesFirst are the exception the test pins: a missing target's write is refused 400 for
-// its body by the handler, which never runs for the private project's document, answered its
-// not-found.
+// body's decoder, the gates and the keyed layer - answers the two alike, and so does the handler
+// of a route of bodyCheckedFirst, which refuses the probe body first. Each of those is sent a body
+// its handler takes too (bodyCheckedFirstBodies), so its read of the document answers as a missing
+// document's.
 func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -324,28 +331,27 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 		if route.Method == http.MethodGet || !namesADocument(route) {
 			continue
 		}
-		compared++
 		name := route.Method + " " + route.Pattern
-		send := func(place documentPlace, key string) *httptest.ResponseRecorder {
-			request := probeAs(t, route, place.path(route.Pattern), unlistedPerson)
-			request.Header.Set(contracts.IdempotencyKeyHeader, key)
-			response := httptest.NewRecorder()
-			rig.handler.ServeHTTP(response, request)
-			return response
+		bodies := []json.RawMessage{json.RawMessage(routeProbeBody(route))}
+		if taken, ok := bodyCheckedFirstBodies[name]; ok {
+			bodies = append(bodies, json.RawMessage(taken))
 		}
-		hiddenKey, missingKey := fmt.Sprintf("hidden-write-%d", index), fmt.Sprintf("missing-write-%d", index)
-		hidden, missing := send(rig.private, hiddenKey), send(missingPlace, missingKey)
-		if handlerValidatesFirst[name] {
-			if !isHiddenAnswer(route, hidden) || missing.Code != http.StatusBadRequest {
-				t.Errorf("%s: the private project's document answers %d %s and a missing one %d %s, want the route's not-found and the handler's 400",
-					name, hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String()))
+		for sent, body := range bodies {
+			compared++
+			send := func(place documentPlace, key string) *httptest.ResponseRecorder {
+				request := newDispatchRequest(t, route.Method, place.path(route.Pattern), body, unlistedPerson)
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				return response
 			}
-			continue
-		}
-		private := strings.NewReplacer(missingKey, hiddenKey, missingDocument, rig.private.document, missingIssue, rig.private.issue,
-			missingProject, rig.private.project)
-		for _, difference := range answerDifferences(hidden, missing, private) {
-			t.Errorf("%s: the private project's document %s", name, difference)
+			hiddenKey, missingKey := fmt.Sprintf("hidden-write-%d-%d", index, sent), fmt.Sprintf("missing-write-%d-%d", index, sent)
+			hidden, missing := send(rig.private, hiddenKey), send(missingPlace, missingKey)
+			private := strings.NewReplacer(missingKey, hiddenKey, missingDocument, rig.private.document, missingIssue, rig.private.issue,
+				missingProject, rig.private.project)
+			for _, difference := range answerDifferences(hidden, missing, private) {
+				t.Errorf("%s with %s: the private project's document %s", name, body, difference)
+			}
 		}
 	}
 	if compared == 0 {
@@ -354,18 +360,16 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Logf("compared %d writes that name a document", compared)
 }
 
-// handlerValidatesFirst are the /api/v1 writes whose handler refuses a body it cannot take before
-// it reads the document its path names, so a missing document's write is refused 400 for its body
-// where the private project's document is refused its not-found, since the handler never runs for a
-// document whose project its caller does not read (withinSeenDocument).
-var handlerValidatesFirst = map[string]bool{
-	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":           true,
-	"POST /api/v1/artifacts/{id}/versions":                         true,
-	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": true,
-	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":          true,
-	"PUT /api/v1/me/documents/{id}/read":                           true,
-	"POST /api/v1/projects/{key}/artifacts":                        true,
-	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":        true,
+// bodyCheckedFirstBodies is a body each route of bodyCheckedFirst takes, where its probe body is one
+// its handler refuses before it reads the document.
+var bodyCheckedFirstBodies = map[string]string{
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":           `{"text_sha256":"0000"}`,
+	"POST /api/v1/artifacts/{id}/versions":                         `{"summary":"A named version"}`,
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": `{"prevented_by":[],"dry_run":true}`,
+	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":          `{"summary":"A named version"}`,
+	"PUT /api/v1/me/documents/{id}/read":                           `{"version":1}`,
+	"POST /api/v1/projects/{key}/artifacts":                        `{"name":"notes.md","content":"# Notes\n"}`,
+	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":        `{"summary":"A named version"}`,
 }
 
 // answerDifferences names each way hidden, the answer for a document of a private project, differs
@@ -485,6 +489,63 @@ func TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) 
 				reader.place.missingAs(comments[reader.place.project]).Replace(missingBody) {
 				t.Errorf("GET %s: %s is answered as for a missing document: %d %s", pattern, reader.who, read.Code, strings.TrimSpace(read.Body.String()))
 			}
+		}
+	}
+}
+
+// TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject: a reader's sealed ETag
+// of a document's question map answers 304 while they read the document's project, and once they no
+// longer do the same If-None-Match is answered exactly as the read of a document that does not exist
+// (answerDifferences), with no 304. The listed person is taken off the private project's list,
+// which also moves the project's revision every tag of its documents seals; the unlisted person,
+// a full member who reads the public project, is made a restricted member, which moves no revision,
+// so the owner's tag of the public project's document still answers 304 after it and the refusal
+// is the check of the project's rule alone.
+func TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	awaitSettled(t, rig.database, rig.private.document, rig.public.document)
+	questions := func(document, login, tag string) *httptest.ResponseRecorder {
+		request := newDispatchRequest(t, http.MethodGet, "/api/v1/references/questions?kind=artifact&id="+document, nil, login)
+		if tag != "" {
+			request.Header.Set("If-None-Match", tag)
+		}
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, request)
+		return response
+	}
+	tagOf := func(place documentPlace, login string) string {
+		t.Helper()
+		read := questions(place.document, login, "")
+		tag := read.Header().Get("ETag")
+		if read.Code != http.StatusOK || tag == "" {
+			t.Fatalf("%s reads %s's document's question map %d with ETag %q, want 200 and a tag", login, place.project, read.Code, tag)
+		}
+		if again := questions(place.document, login, tag); again.Code != http.StatusNotModified {
+			t.Fatalf("%s's tag of %s's document answers %d, want 304", login, place.project, again.Code)
+		}
+		return tag
+	}
+	listedTag, unlistedTag, ownerTag := tagOf(rig.private, listedPerson), tagOf(rig.public, unlistedPerson), tagOf(rig.public, brokerTestPerson)
+	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson,
+			model.Actor{Kind: "user", ID: brokerTestPerson})
+		return err
+	})
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "restricted", "")
+	if owned := questions(rig.public.document, brokerTestPerson, ownerTag); owned.Code != http.StatusNotModified {
+		t.Fatalf("the owner's tag of the public project's document answers %d after the unlisted person is made restricted, want 304", owned.Code)
+	}
+	for _, reader := range []struct {
+		who, login, tag string
+		place           documentPlace
+	}{
+		{"the person taken off the private project's list", listedPerson, listedTag, rig.private},
+		{"the person made a restricted member", unlistedPerson, unlistedTag, rig.public},
+	} {
+		hidden, missing := questions(reader.place.document, reader.login, reader.tag), questions(missingDocument, reader.login, reader.tag)
+		for _, difference := range answerDifferences(hidden, missing, reader.place.missingAs(missingComment)) {
+			t.Errorf("%s's tag of %s's document's question map: %s", reader.who, reader.place.project, difference)
 		}
 	}
 }
@@ -626,27 +687,27 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 // TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument: a block written as the
 // prefix of a block id (8 hex digits and more, which the prefix layer looks up among the document's
 // blocks) on a private project's document answers the unlisted person exactly as the same block
-// prefix on a document that does not exist (answerDifferences), at each block read, so the prefix
-// layer's lookup of the document's blocks tells that person nothing of the document. The block's
-// keep, sent with no body, is one of handlerValidatesFirst: the private project's document answers
-// 404 ARTIFACT_NOT_FOUND, and a missing one the handler's 400 for the body.
+// prefix on a document that does not exist (answerDifferences), at each block read and at the
+// block's keep, sent with no body and with one, so the prefix layer's lookup of the document's
+// blocks tells that person nothing of the document.
 func TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
 	const blockPrefix = "0123abcd"
-	for _, pattern := range []string{"/api/v1/artifacts/{id}/blocks/" + blockPrefix, "/api/v2/artifacts/{id}/blocks/" + blockPrefix} {
-		hidden := dispatchRequest(t, rig.handler, http.MethodGet, rig.private.path(pattern), nil, unlistedPerson)
-		missing := dispatchRequest(t, rig.handler, http.MethodGet, missingPlace.path(pattern), nil, unlistedPerson)
+	for _, request := range []struct {
+		method, pattern string
+		body            any
+	}{
+		{http.MethodGet, "/api/v1/artifacts/{id}/blocks/" + blockPrefix, nil},
+		{http.MethodGet, "/api/v2/artifacts/{id}/blocks/" + blockPrefix, nil},
+		{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", nil},
+		{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", map[string]string{"text_sha256": "0000"}},
+	} {
+		hidden := dispatchRequest(t, rig.handler, request.method, rig.private.path(request.pattern), request.body, unlistedPerson)
+		missing := dispatchRequest(t, rig.handler, request.method, missingPlace.path(request.pattern), request.body, unlistedPerson)
 		for _, difference := range answerDifferences(hidden, missing, rig.private.missingAs(missingComment)) {
-			t.Errorf("GET %s: the private project's document %s", pattern, difference)
+			t.Errorf("%s %s with %v: the private project's document %s", request.method, request.pattern, request.body, difference)
 		}
-	}
-	keep := "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep"
-	hidden := dispatchRequest(t, rig.handler, http.MethodPost, rig.private.path(keep), nil, unlistedPerson)
-	missing := dispatchRequest(t, rig.handler, http.MethodPost, missingPlace.path(keep), nil, unlistedPerson)
-	if code, _ := refusalOf(t, hidden); hidden.Code != http.StatusNotFound || code != apicode.ArtifactNotFound.V1Name() || missing.Code != http.StatusBadRequest {
-		t.Errorf("POST the keep of a block prefix: the private project's document answers %d %s and a missing one %d %s, want 404 ARTIFACT_NOT_FOUND and 400",
-			hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String()))
 	}
 }
 

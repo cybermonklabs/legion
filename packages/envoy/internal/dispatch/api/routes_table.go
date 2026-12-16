@@ -221,6 +221,8 @@ type routeDecl struct {
 	Method      string
 	Pattern     string
 	Auth        routeAuth
+	// VariesOnAsks is routeRow.VariesOnAsks for a /api/v1 row.
+	VariesOnAsks bool
 	Description string
 	// Handler is the server's method that serves the route, as a method expression:
 	// (*server).getIssue. routes() binds it to the server it builds the table for.

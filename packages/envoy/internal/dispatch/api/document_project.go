@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -50,10 +51,10 @@ func holdsSegments(pattern, part string) bool {
 // that do not exist (readsDocumentProjectOf, hiddenDocumentError). routeLayers wraps it around the
 // route's handler alone, inside every other layer, so each of those - the body's decoder, the gates,
 // the keyed layer and the upload's spool - answers such a request as it answers one for a document
-// no row holds, and the handler never runs for it. A block written short among the document's
-// blocks is resolved further out, by the prefix layer, which reads no block of such a document
-// (resolveIDPrefixes). Whether a route names a document is decided once, at mount, and every other
-// route is returned unchanged and pays nothing.
+// no row holds, and the handler never runs for it, but on a route of bodyCheckedFirst. A block
+// written short among the document's blocks is resolved further out, by the prefix layer, which
+// reads no block of such a document (resolveIDPrefixes). Whether a route names a document is
+// decided once, at mount, and every other route is returned unchanged and pays nothing.
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentPathOf(route)
 	resolve, named := s.resolverOf(of)
@@ -61,11 +62,47 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 		return handler
 	}
 	refuse := s.hiddenDocumentAnswer(route, of)
+	if bodyCheckedFirst[route.Method+" "+route.Pattern] {
+		missing := hiddenDocumentError(route, of)
+		refuse = func(w http.ResponseWriter, r *http.Request) {
+			handler(w, r.WithContext(context.WithValue(r.Context(), hiddenDocumentKey{}, missing(r))))
+		}
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r, ok := s.readsDocumentProjectOf(w, r, resolve, refuse); ok {
 			handler(w, r)
 		}
 	}
+}
+
+// bodyCheckedFirst are the routes whose handler refuses a body it cannot take before it reads the
+// document its path names, all of them /api/v1 writes, so a request for a missing document with
+// such a body is refused for its body. For a caller that does not read the document's project,
+// withinSeenDocument runs their handler with the request marked (hiddenDocumentRefusal): the body
+// is refused as for a missing document, and each handler's read of the document answers, before it
+// reads anything, what that read answers a missing document: the mark's refusal
+// (loadArtifactOfPath, storeArtifact), or the pre-mortem's own (convertPremortemRoute).
+var bodyCheckedFirst = map[string]bool{
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":           true,
+	"POST /api/v1/artifacts/{id}/versions":                         true,
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": true,
+	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":          true,
+	"PUT /api/v1/me/documents/{id}/read":                           true,
+	"POST /api/v1/projects/{key}/artifacts":                        true,
+	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":        true,
+}
+
+// hiddenDocumentKey marks a request of bodyCheckedFirst whose caller does not read the project of
+// the documents its path names. Its value is the refusal the route gives documents that do not
+// exist (hiddenDocumentError).
+type hiddenDocumentKey struct{}
+
+// hiddenDocumentRefusal is the refusal a handler of bodyCheckedFirst answers in place of the
+// documents r's path names, where its caller does not read their project (hiddenDocumentKey), and
+// nil for every other request.
+func hiddenDocumentRefusal(r *http.Request) error {
+	refusal, _ := r.Context().Value(hiddenDocumentKey{}).(error)
+	return refusal
 }
 
 // hiddenDocumentError is the answer route gives the documents of a project its caller does not
@@ -105,7 +142,7 @@ func hiddenDocumentError(route apiRoute, of projectPath) func(*http.Request) err
 // answers an issue that does not exist.
 func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
-	varies := asksVaryingReads[name]
+	varies := route.VariesOnAsks
 	if name == "GET /api/v1/issues/{key}/artifacts" {
 		return func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusOK, []artifactRead{}) }
 	}
@@ -116,21 +153,6 @@ func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath) http.Handl
 		}
 		s.writeHandlerError(w, r, missing(r))
 	}
-}
-
-// asksVaryingReads are the document reads whose handler names Dispatch-Asks in Vary before it reads
-// anything, since they answer markdown in the form that header asks for, so their answer for a
-// missing document carries it too (getArtifactText, getArtifactV2, listIssueArtifactsV2,
-// listProjectArtifactsV2). TestAPrivateProjectsDocumentAnswersAsAMissingOne compares every
-// header of each document read with its answer for a missing document, so a read that comes to
-// vary or stops is named there.
-var asksVaryingReads = map[string]bool{
-	"GET /api/v1/artifacts/{id}/text":                  true,
-	"GET /api/v1/issues/{key}/artifacts/{slug}/text":   true,
-	"GET /api/v1/projects/{key}/artifacts/{slug}/text": true,
-	"GET /api/v2/artifacts/{id}":                       true,
-	"GET /api/v2/issues/{key}/artifacts":               true,
-	"GET /api/v2/projects/{key}/artifacts":             true,
 }
 
 // documentSocket is the document service's socket as register mounts it: its handler, and its
@@ -154,7 +176,17 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			return
 		}
 		login, err := s.deps.Identity.Login(r)
-		if err != nil || s.roomReadBy(r, login) {
+		if err != nil {
+			socket.ServeHTTP(w, r)
+			return
+		}
+		// The document service resolves the same sign-in again to admit the socket, so the
+		// request carries this resolution to it and the open reads the sign-in once
+		// (identity.WithLogin, TestASocketOpenReadsTheIssueAndTheCallerOnce). The heartbeat
+		// reads a request made before this one, so it still reads the sign-in each time
+		// (whileCallerResolves).
+		r = r.WithContext(identity.WithLogin(r.Context(), login))
+		if s.roomReadBy(r, login) {
 			socket.ServeHTTP(w, r)
 			return
 		}
