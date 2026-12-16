@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -13,7 +15,8 @@ import (
 
 // Every read behind an ask card's initial data: the orchestrator, its reply chain, and the
 // per-ask edits, followers and reach (claimant, route and route holder). An Inbox card and an
-// issue's ask list render from the same reads, each batched over every ask on the page.
+// issue's ask list render from the same reads, each over the asks on the page askThreadSlice at a
+// time.
 // `inboxAskReplyChainsQuery` stays in comment_queries.go with `replyChainQuery`, the other
 // recursion over `comments`, so the two can be read against each other; query_plan_test.go pins
 // both from there.
@@ -99,6 +102,16 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 	return followers, nil
 }
 
+// askThreadSlice is how many asks one statement of loadAskThreads's reads names at most, so a
+// statement's reads grow with its slice and not with the page. On the recipe's fixture, an Inbox of
+// 998 asks, cold (shared buffers emptied, each page read charged at production's 0.687 ms): the
+// reach read of all 998 read the whole issues table, 2,456 pages, 1.70 s, and the reply chain 1,651
+// pages, 1.16 s. In slices of 100, the worst slice's reply chain read 975 pages, 0.69 s, and the two
+// statements that read its replies' blocks 1.06 s in all; the reach read's worst slice took 0.16 s.
+// The slices read in all about what one statement over the page read, in more statements; a reply
+// chain still grows with the replies its asks hold.
+var askThreadSlice = 100
+
 // loadAskThreads batches the initial data each ask card renders, for the Inbox and for an
 // issue's ask list. Both write paths normalise a reply under an ask to that ask's ask_id, so the
 // recursive reply_to walk only picks up rows a pre-0043 server wrote or is still draining; it
@@ -106,8 +119,9 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 // open ask and can have none, so a caller that does want them (an issue's ask list asked for a
 // thread) merges loadAskAnswersByAsk over the same ask ids itself rather than making every
 // Inbox load scan `events` for answers that cannot exist. It reads on the pool, never inside a
-// transaction, because the reach read ends with a listener call (loadAskReaches). The replies'
-// blocks are read for who.
+// transaction, because the reach read ends with a listener call (loadAskReaches), and it reads
+// the asks askThreadSlice at a time, each read of a slice a statement and so a transaction of its
+// own. The replies' blocks are read for who.
 func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
 	threads := make(map[string]askThread, len(askIDs))
 	for _, askID := range askIDs {
@@ -123,17 +137,25 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 	}
 
 	q := s.deps.Store.Pool
-	replies, err := s.loadInboxAskReplyChains(ctx, q, who, askIDs)
-	if err != nil {
-		return nil, err
-	}
-	edits, err := s.loadAskEditsByAsk(ctx, q, askIDs)
-	if err != nil {
-		return nil, err
-	}
-	followers, err := s.loadInboxAskFollowers(ctx, q, askIDs)
-	if err != nil {
-		return nil, err
+	replies := make(map[string][]model.Comment, len(askIDs))
+	edits := make(map[string][]model.AskEdit, len(askIDs))
+	followers := make(map[string][]model.AskFollower, len(askIDs))
+	for slice := range slices.Chunk(askIDs, askThreadSlice) {
+		sliceReplies, err := s.loadInboxAskReplyChains(ctx, q, who, slice)
+		if err != nil {
+			return nil, err
+		}
+		sliceEdits, err := s.loadAskEditsByAsk(ctx, q, slice)
+		if err != nil {
+			return nil, err
+		}
+		sliceFollowers, err := s.loadInboxAskFollowers(ctx, q, slice)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(replies, sliceReplies)
+		maps.Copy(edits, sliceEdits)
+		maps.Copy(followers, sliceFollowers)
 	}
 	reaches, err := s.loadAskReaches(ctx, askIDs)
 	if err != nil {
@@ -192,11 +214,22 @@ func (s *server) loadAskReaches(ctx context.Context, askIDs []string) (map[strin
 	return reaches, nil
 }
 
-// scanAskReaches reads every listed ask's claimant and route in one query and returns with the
-// pooled connection released; an empty id or route is none. A project document's ask joins no
-// issue, and an ask the query does not find keeps the zero askReach, so every key is null.
+// scanAskReaches reads every listed ask's claimant and route, in one query for each slice of
+// askThreadSlice asks, and returns with the pooled connection released; an empty id or route is
+// none. A project document's ask joins no issue, and an ask the query does not find keeps the zero
+// askReach, so every key is null.
 func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string]askReach, error) {
 	reaches := make(map[string]askReach, len(askIDs))
+	for slice := range slices.Chunk(askIDs, askThreadSlice) {
+		if err := scanAskReachSlice(ctx, q, slice, reaches); err != nil {
+			return nil, err
+		}
+	}
+	return reaches, nil
+}
+
+// scanAskReachSlice reads the claimant and the route of each of askIDs into reaches, in one query.
+func scanAskReachSlice(ctx context.Context, q queryer, askIDs []string, reaches map[string]askReach) error {
 	rows, err := q.Query(ctx, `
 		select a.id::text,
 			case when i.claimed_by->>'kind' = 'session' then nullif(i.claimed_by->>'id', '') end,
@@ -206,21 +239,21 @@ func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string
 		where a.id = any($1::uuid[])
 	`, askIDs)
 	if err != nil {
-		return nil, fmt.Errorf("load ask reach: %w", err)
+		return fmt.Errorf("load ask reach: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var askID string
 		var reach askReach
 		if err := rows.Scan(&askID, &reach.Claimant, &reach.Route); err != nil {
-			return nil, fmt.Errorf("scan ask reach: %w", err)
+			return fmt.Errorf("scan ask reach: %w", err)
 		}
 		reaches[askID] = reach
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("load ask reach: %w", err)
+		return fmt.Errorf("load ask reach: %w", err)
 	}
-	return reaches, nil
+	return nil
 }
 
 // loadInboxAskReplyChains groups inboxAskReplyChainsQuery's rows by the ask each belongs to,
