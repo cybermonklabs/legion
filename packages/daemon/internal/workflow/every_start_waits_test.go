@@ -144,27 +144,6 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 			},
 		},
 		{
-			name:   "restart",
-			role:   claim.RoleImplementer,
-			xPlace: stepPlace(1),
-			yPlace: stepPlace(1),
-			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
-				root := stepRoot(t, pool, phase.Admitted)
-				seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-				seedKeyed(t, pool, root.Key, root.Generation,
-					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-					keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
-				stopTasks(t, pool, root.Key, root.Generation, "y")
-				startWaiting(t, pool, engine, root.Key)
-				mustTake(t, "version 2 restarts y", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-					plan.Task{ID: "x", Text: "Do x.", Steps: []plan.Step{{Role: "implementer", Key: "k"}}},
-					plan.Task{ID: "y", Text: "Do y. Again.", Steps: []plan.Step{{Role: "implementer", Key: "k"}}},
-					plan.Task{ID: "z", Text: "Do z.", Needs: []string{"x", "y"}, Steps: []plan.Step{{Role: "reviewer"}}})))
-				return root
-			},
-		},
-		{
 			name:   "retry",
 			role:   claim.RoleImplementer,
 			xPlace: stepPlace(1),

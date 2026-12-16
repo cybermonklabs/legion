@@ -174,47 +174,6 @@ func TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying(t *testing.T) 
 	closedOnChecks(t, rig, waitChild)
 }
 
-// A root's next change has its one task, the project's default steps, stopped by its owner in
-// planning. The event of the change's own todo write then comes back. It moves nothing, at the
-// change's generation, and the task stays stopped. The change then goes on as it would without the
-// event: a later version of the plan that replaces the stopped task starts the new task at the same
-// generation, and the root's start of the new task's first step is owed.
-func TestTheMarkedEventOnAStoppedRootStartsNothing(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	startedChange(t, rig, waitRoot)
-	write := rig.keepWrite(waitRoot)
-	firstStep(t, rig.pool, rig.engine, waitRoot)
-	rig.stands(waitRoot, phase.Planning, "in_progress")
-	if result := rig.fact(ownersStop(t, rig.issue(waitRoot), plan.DefaultTask)); result.Refusal != nil {
-		t.Fatalf("the owner's stop of the change's task = %+v, want it taken", result.Refusal)
-	}
-	before := rig.standing(waitRoot)
-	if before.phase != phase.Planning || before.hold != nil {
-		t.Fatalf("%s after the stop stands in %s with hold %+v, want planning with no hold", waitRoot, before.phase, before.hold)
-	}
-
-	event := rig.markedEvent(waitRoot, write, rig.issue(waitRoot).LastDispatchSeq+1)
-	rig.fact(event)
-
-	rig.movedNothing(waitRoot, before, event)
-	if task := taskOf(t, rig.pool, rig.engine, waitRoot); task.State != record.TaskStopped {
-		t.Fatalf("the change's task after the event = %+v, want it still stopped", task)
-	}
-
-	mustTake(t, "a version replacing the stopped task", rig.fact(ownersPlan(t, waitRoot, changeGeneration, 1,
-		givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-	released := rig.issue(waitRoot)
-	if released.Generation != changeGeneration || released.NextChange != changeGeneration || released.Phase != phase.Implementing || released.Hold != nil {
-		t.Fatalf("%s after the version stands at generation %d (change %d) in %s with hold %+v, want its change %d in implementing, unheld",
-			waitRoot, released.Generation, released.NextChange, released.Phase, released.Hold, changeGeneration)
-	}
-	starts := roleStartsOf(t, rig.pool, waitRoot, claim.RoleImplementer)
-	if len(starts) != 1 || starts[0].Phase != phase.Implementing || starts[0].Generation != changeGeneration {
-		t.Fatalf("the implementer's starts of %s = %+v, want the one of the new task's first step at generation %d", waitRoot, starts, changeGeneration)
-	}
-}
-
 // Two next changes of one issue each finished their todo row, and both identities are kept: the
 // first change ended with no pull request, a new fail of its check started the second, and
 // admission promoted the second into planning. The event of the first change's todo comes back

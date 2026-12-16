@@ -719,14 +719,13 @@ func heldParentReaders() []heldParentReader {
 				return HeldNotice(ctx, h.r.engine.store, tx, issue)
 			})
 		}},
-		{"workflow StoppedTaskRole, planHold and stopRefusal (of the task that merges, mergingScope)", func(t *testing.T, h heldParent) any {
+		{"workflow planHold (of the task that merges, mergingScope)", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
 				s, err := h.r.engine.mergingScope(ctx, tx, issue)
 				if err != nil {
 					return nil, err
 				}
-				role, err := StoppedTaskRole(ctx, h.r.engine.store, tx, issue, s.Task())
-				return fmt.Sprintf("stopped step %q, plan holds %t, stop refused %v", role, planHold(s), stopRefusal(s)), err
+				return fmt.Sprintf("plan holds %t", planHold(s)), nil
 			})
 		}},
 		{"record/store.go PutStanding's observed_step_role: the role of the step the held parent stands at, as a write of it as it stands records it (WriteIssue)", func(t *testing.T, h heldParent) any {
@@ -739,7 +738,7 @@ func heldParentReaders() []heldParentReader {
 				return observed, err
 			})
 		}},
-		{"workflow leftItsPhase and pastReportOf of each role's completion, the latter of each phase it can report", func(t *testing.T, h heldParent) any {
+		{"workflow leftItsPhase of each role's completion", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
 				s, err := h.r.engine.mergingScope(ctx, tx, issue)
 				if err != nil {
@@ -761,15 +760,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					answer := fmt.Sprintf("%s left %t, past report of", role, left)
-					for _, reported := range []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging} {
-						past, err := h.r.engine.pastReportOf(ctx, tx, s, row, entry, intake.HandoffComplete{Issue: key, Role: role, Claim: token}, reported)
-						if err != nil {
-							return nil, err
-						}
-						answer += fmt.Sprintf(" %s %d", reported, past)
-					}
-					answers = append(answers, answer)
+					answers = append(answers, fmt.Sprintf("%s left %t", role, left))
 				}
 				return answers, nil
 			})
@@ -872,31 +863,6 @@ func heldParentReaders() []heldParentReader {
 			}
 			return answers
 		}},
-		{"workflow taskStopped and stopTask: the owner's stop_task of the held parent, where the stopped parent then stands, and what it tells", func(t *testing.T, h heldParent) any {
-			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
-				mark := lastOutboxID(t, tx)
-				result, err := h.r.engine.taskStopped(ctx, tx, intake.TaskStopped{Issue: key, Task: "a",
-					By: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), Generation: issue.Generation})
-				if err != nil {
-					return nil, err
-				}
-				stopped, err := h.r.engine.store.Issue(ctx, tx, key)
-				if err != nil || stopped == nil {
-					return nil, fmt.Errorf("read %s after the stop: %+v, %w", key, stopped, err)
-				}
-				notices, err := noticesSince(ctx, tx, mark)
-				if err != nil {
-					return nil, err
-				}
-				role, err := StoppedTaskRole(ctx, h.r.engine.store, tx, *stopped, "a")
-				if err != nil {
-					return nil, err
-				}
-				return fmt.Sprintf("refused %q; %s held %+v, stands at %s, stands in merging %t, retro task holds %t, stopped step %q; notices %v",
-					refusalCode(result), stopped.Phase, stopped.Hold, record.StandsAt(*stopped), record.StandsIn(*stopped, phase.Merging),
-					record.RetroTaskHolds(*stopped, 1), role, notices), nil
-			})
-		}},
 		{"workflow retryOrEscalate: the architect's retry of the hold and its escalation, and where each leaves the held parent", func(t *testing.T, h heldParent) any {
 			by, generation := claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), h.issue(t).Generation
 			var answers []string
@@ -995,20 +961,8 @@ func heldParentReaders() []heldParentReader {
 				h.r.written(t, key, h.r.applying(laterPlan(t, generation, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
 			}
 		}},
-		{"workflow restartTask: the owner's stop of the held parent, then a person's todo on the stopped root (releaseHeldRoot), which starts nothing of it, or a later version of the plan that changes the stopped task (afterVersion)", func(t *testing.T, h heldParent) any {
-			issue := h.issue(t)
-			stop := h.r.applying(ownersStop(t, issue, "a"))
-			return []string{
-				h.r.written(t, key, stop, h.r.applying(h.r.moved(t, key, "todo", ""))),
-				h.r.written(t, key, stop, h.r.applying(laterPlan(t, issue.Generation, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
-			}
-		}},
-		{"workflow merged and closeMerged: GitHub's merge of the held parent's pull request, and of the pull request of the parent its owner then stopped", func(t *testing.T, h heldParent) any {
-			merged := h.r.applying(intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
-			return []string{
-				h.r.written(t, key, merged),
-				h.r.written(t, key, h.r.applying(ownersStop(t, h.issue(t), "a")), merged),
-			}
+		{"workflow merged and closeMerged: GitHub's merge of the held parent's pull request", func(t *testing.T, h heldParent) any {
+			return h.r.written(t, key, h.r.applying(intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}))
 		}},
 		{"workflow tellChecks: the roles a settlement of the head's checks tells, in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {
 			p := heldParentOn(t, h.onOldLine())

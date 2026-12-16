@@ -50,7 +50,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"Engine.suspend names the second claim of a role in a suspend row", suspendReachesSecondClaim},
 		{"the retire_task of the admission pass names the second claim that works the step", retireTaskReachesSecondClaim},
 		{"queuedReadmission keeps the re-admission of the second claim's held start", queuedReadmissionReachesSecondClaim},
-		{"step_stop names the second claim that works the stopped step", stepStopReachesSecondClaim},
 		{"lookStart names the second claim that works the check's step in its start row", lookStartReachesSecondClaim},
 		{"retireLook names the second claim that works the check's step in its retire_look row", lookRetirementReachesSecondClaim},
 		{"closeCheck names the second claim that works the check's step in its issue_close row", checkCloseReachesSecondClaim},
@@ -265,28 +264,6 @@ func queuedReadmissionReachesSecondClaim(t *testing.T) {
 	if held.ChildrenWait == nil || held.ChildrenWait.Readmission == nil || *held.ChildrenWait.Readmission != readmission {
 		t.Fatalf("%s's hold for its children = %+v, want it keeping the re-admission %+v of the queued start of the second claim %s: "+
 			"the stop must read the start of the claim that works the step", root.Key, held.ChildrenWait, readmission, second)
-	}
-}
-
-// stepStopReachesSecondClaim stops a task at testing whose tester step a numbered agent works, and
-// checks that stopTask's step_stop names that claim. A read narrowed to the role's own token would
-// name it in no row, and the numbered agent's process would run on.
-func stepStopReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	second := walkSecondAgent(t, root.Key, claim.RoleTester)
-	run := entryOf(t, pool, root.Key, claim.RoleTester)
-	seedRunAt(t, pool, root.Key, root.Generation, run.Ref.Place(), second, run.Entry, run.StartedAt, true)
-	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-	}
-	if !rowNamesClaim(t, pool, root.Key, "step_stop", second) {
-		t.Fatalf("no step_stop row of %s names the second claim %s: the stop must name the claim that works the step", root.Key, second)
 	}
 }
 

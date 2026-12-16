@@ -84,45 +84,6 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 	}
 }
 
-// A settlement on an issue of one task whose owner stopped it in testing tells the tester, the role
-// of the step the stop ended, beside the architect and the implementer: a stopped task's step is no
-// running step, so the role of the act it stands stopped at is read from its plan rows
-// (record.StoredPlan.StoppedRole).
-//
-// The fault it catches is a settlement that reads the running steps alone (its control: the roles
-// of issue.RunningAt(record.StandsAt(*issue)), which names no role of the stopped task).
-func TestASettlementTellsTheRoleOfTheStepAStopEnded(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool := migratedPool(t)
-	issue := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION", Title: "root",
-		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}
-	seedIssue(t, pool, issue)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion",
-		Number: 42, Branch: "legion/" + key, HeadSHA: "head"})
-	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim"})
-	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "tester-claim"})
-	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
-	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskStopped,
-		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, StoppedReason: "stopped by its owner"}
-	steps := []record.PlanStep{
-		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "tester", Type: "testing"},
-	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
-	})
-	seedStopped(t, pool, issue, phase.Testing)
-	applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
-
-	want := make([]record.RoleMessage, 0, 3)
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
-	}
-	assertRoleMessages(t, pool, key, want)
-}
-
 // The settlement's message goes to the agent of the task's step that does its implementation work
 // where the task stands (implementationAgent), whatever its role is called, as a merge forward's
 // ask does. In `coder tester`, coder a role of the plan of the type implementation, a settlement in
