@@ -728,7 +728,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 // on a stopped client, as nats.ErrConnectionClosed (watchedOn, lostIfClosed), which answering the
 // loss here, with no client, would take away.
 func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
-	if LockHeld(ctx) && conn != nil {
+	if LockHeld(ctx) && conn != nil && ctx == nil {
 		if owner := clientOwning(conn); owner != nil {
 			return closedIfStopped(owner.connForRequest(ctx))
 		}
