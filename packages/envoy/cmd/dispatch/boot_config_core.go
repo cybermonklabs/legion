@@ -308,7 +308,7 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	}
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 || value >= api.SearchStatementBound {
-		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, api.SearchStatementBound)
+		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search's statements, such as 3s; leave it unset for no hedge)", raw, api.SearchStatementBound)
 	}
 	return value, nil
 }

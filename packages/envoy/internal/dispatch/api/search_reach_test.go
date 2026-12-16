@@ -17,7 +17,12 @@ import (
 // HNSW index. Force its walk over the fixture's near-duplicate vectors, and compare each
 // candidate set with the exact sort the issue, ask and message arms used before those indexes.
 // Counting candidates also catches a window arm that still reaches 100 items but loses most
-// of the 1,000 windows from which it chooses them.
+// of the windows from which it chooses them. A statement of the present sorts a short walk's scope
+// exactly only where at most searchMeaningExactScope rows qualify (searchMeaningCandidates): such
+// a sort reads every qualifying vector, about a page each cold, so a wider scope keeps the walk's
+// own reach, which HNSW can end early over near-duplicate vectors as here. So a shape whose scope
+// (searchResultsMeaningScope) is within searchResultsExactScope is held to the exact sort's reach,
+// and a shape past it, every project unfiltered, to what the walk promises (requireWalkPromise).
 func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -135,16 +140,28 @@ select count(*) from ` + source
 				if want < contracts.SearchKindDepth {
 					t.Fatalf("exact control reaches only %d candidates", want)
 				}
+				// Main's exact sort takes searchWindowCandidates windows of an ask or a message; the
+				// present's walks take searchMeaningWalkWindows, and the exact sort at that depth reaches
+				// the first that many of the same order.
+				if kind.kind != "issue" {
+					want = min(want, searchMeaningWalkWindows)
+				}
 				got := count(liveCount, liveArguments, walkSettings)
+				gotAnswer := readStatementAnswer(t, ctx, fixture.database, live, arguments, walkSettings)
+				scope := searchResultsMeaningScope(kind.kind, parameters)
+				if scope > searchResultsExactScope {
+					requireWalkPromise(t, gotAnswer, kind.kind, parameters.limit)
+					t.Logf("%s: scope %d past %d, candidates %d, reachable %d", indexName, scope, searchResultsExactScope, got, gotAnswer.reachable)
+					return
+				}
 				if got != want {
-					t.Errorf("%s reaches %d candidates, want exact sort's %d", indexName, got, want)
+					t.Errorf("%s reaches %d candidates of a scope of %d, want exact sort's %d", indexName, got, scope, want)
 				}
 				wantAnswer := readStatementAnswer(t, ctx, fixture.database, main, mainArguments, exactSettings)
-				gotAnswer := readStatementAnswer(t, ctx, fixture.database, live, arguments, walkSettings)
 				if gotAnswer.reachable != wantAnswer.reachable {
 					t.Errorf("reachable = %d, want exact sort's %d", gotAnswer.reachable, wantAnswer.reachable)
 				}
-				t.Logf("%s: candidates %d/%d, reachable %d/%d", indexName, got, want, gotAnswer.reachable, wantAnswer.reachable)
+				t.Logf("%s: scope %d, candidates %d/%d, reachable %d/%d", indexName, scope, got, want, gotAnswer.reachable, wantAnswer.reachable)
 			})
 		}
 	}

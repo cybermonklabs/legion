@@ -55,6 +55,11 @@ const (
 	searchStepEmbed = "embed"
 	// searchStepBM25Read is the candidate scoring read before the page statement.
 	searchStepBM25Read = "bm25_read"
+	// searchStepBM25Capped is the capped form of that read, which a search by keywords runs in a
+	// transaction of its own where its exact read or the statement after it ran past its bound, and
+	// every search of the present runs in place of the exact read for a query that writes a phrase
+	// (runKeywordSearch, readBM25, readCappedBM25).
+	searchStepBM25Capped = "bm25_capped"
 	// searchStepStatement is the keyword or meaning statement over the query as typed.
 	searchStepStatement = "statement"
 	// searchStepKeywordFallback is the one keyword read, under the budget searchBounds gives it, a
@@ -358,10 +363,34 @@ func (t *searchTrace) startStatement(name string) {
 // startBM25 starts the candidate read inside the open statement step. The statement step keeps
 // the work before and after the read, and finishBM25 takes the read's own time out of it.
 func (t *searchTrace) startBM25() searchStepClock {
+	return t.startRead(searchStepBM25Read)
+}
+
+// startRead is startBM25 for the read the step name times, either form of the bm25 read.
+func (t *searchTrace) startRead(name string) searchStepClock {
 	if t == nil || t.statement.trace == nil {
 		return searchStepClock{}
 	}
-	return t.start(searchStepBM25Read)
+	return t.start(name)
+}
+
+// statementStep is the statement step open on the trace, if any, which reopenStatement starts
+// again.
+func (t *searchTrace) statementStep() searchStepClock {
+	if t == nil {
+		return searchStepClock{}
+	}
+	return t.statement
+}
+
+// reopenStatement starts open, a statement step that was open (statementStep), again now where no
+// statement step is open: a search by keywords whose exact read failed, which dropped the step
+// (finishBM25), runs its capped read and its statement in a transaction of its own after it
+// (runKeywordSearch).
+func (t *searchTrace) reopenStatement(open searchStepClock) {
+	if t != nil && open.trace != nil && t.statement.trace == nil {
+		t.statement = t.start(open.name)
+	}
 }
 
 // finishBM25 records the candidate read. Where the read answered, it moves the statement's start

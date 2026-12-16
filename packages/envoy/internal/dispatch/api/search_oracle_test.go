@@ -2029,6 +2029,54 @@ const searchResultsTemplate = "R3's corpus (writeSearchResultsCorpus)"
 // searchResultsProjects are the two projects of R3's corpus (searchResultsFixture.projects).
 var searchResultsProjects = [2]string{"ANSA", "BETA"}
 
+// searchResultsMeaningScope is how many of R3's items of kind the meaning arm of a search of the
+// present for parameters walks: those in its project, every project where it names none, that pass
+// its status, author and updated-since filters, item n as writeSearchResultsCorpus writes it.
+func searchResultsMeaningScope(kind string, parameters searchParameters) int {
+	scope := 0
+	for n := 1; n <= searchResultsItems; n++ {
+		project := searchResultsProjects[(n+1)%2]
+		onIssue := kind != "ask" || n%4 != 3
+		switch {
+		case parameters.project != "" && project != parameters.project,
+			parameters.status != "" && (!onIssue || (n%3 == 0) != (parameters.status == "done")),
+			parameters.author == "alice" && n%4 == 0,
+			parameters.author == "bob" && n%4 != 0,
+			parameters.since != nil && searchResultsBase.Add(time.Duration(n)*time.Minute).Before(*parameters.since):
+			continue
+		}
+		scope++
+	}
+	return scope
+}
+
+// searchResultsExactScope is the largest scope whose meaning arm of the present keeps the exact
+// sort's reach where its walk comes back short (searchMeaningExactScope): R3's scoped and filtered
+// shapes qualify at most 1,000 rows, and its near-duplicate vectors end their walks with 11 to 33
+// of their best 100, so a cap below 1,000 leaves those shapes the short walk.
+const searchResultsExactScope = 1000
+
+// requireWalkPromise holds answer, a statement of the present's answer for a search whose meaning
+// scope of kind is past searchResultsExactScope, to what a walk promises where it stands for that
+// scope: a full first page of limit rows, or every row it reaches, ordered by score, each of kind,
+// the one kind the search ranks. Past the cap a short walk keeps its own reach, which HNSW can end
+// early over near-duplicate vectors, so the page need not hold the best match an exact sort finds.
+func requireWalkPromise(t *testing.T, answer statementAnswer, kind string, limit int) {
+	t.Helper()
+	if answer.reachable == 0 || len(answer.items) != min(limit, int(answer.reachable)) {
+		t.Fatalf("the first page holds %d items of %d reachable, want a full page of %d:\n%s",
+			len(answer.items), answer.reachable, min(limit, int(answer.reachable)), strings.Join(answer.rows, "\n"))
+	}
+	for at, item := range answer.items {
+		if !strings.HasPrefix(item, kind+"/") {
+			t.Errorf("row %d of the first page is %s, want a %s", at, item, kind)
+		}
+		if at > 0 && answer.scores[at] > answer.scores[at-1] {
+			t.Errorf("row %d of the first page scores %g, above row %d's %g", at, answer.scores[at], at-1, answer.scores[at-1])
+		}
+	}
+}
+
 // newSearchResultsFixture answers a database of its own that holds R3's corpus, cloned from a
 // template of it (storetest.OpenFilled, searchResultsTemplate) that the first test to ask writes
 // (writeSearchResultsCorpus), so the tests that read the corpus share one write.
@@ -2170,6 +2218,8 @@ type statementAnswer struct {
 	rows, uncapped   []string
 	total, reachable int64
 	items            []string
+	// scores is each item's score, the page's eighteenth column as this build writes it.
+	scores []float64
 }
 
 // readStatementAnswer runs statement bound to arguments under settings (runSearchStatement) and
@@ -2200,6 +2250,8 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 	}
 	if kind != nil {
 		a.items = append(a.items, *kind+"/"+*id)
+		score, _ := values[17].(float64)
+		a.scores = append(a.scores, score)
 	}
 	return nil
 }
@@ -2445,6 +2497,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		t.Run(kind.word, func(t *testing.T) {
 			t.Parallel()
 			fixture := newSearchResultsFixture(t)
+			RefreshEverySearchTermStats(ctx, fixture.database.Pool)
 			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
 			if err != nil {
 				t.Fatalf("embed %q: %v", kind.word, err)
@@ -2535,7 +2588,17 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 											kind.word, got.total, got.reachable, got.items, strings.Join(got.rows, "\n"))
 									}
 								}
-								if offset == 0 && filter.keepsOldest && !slices.Contains(got.items, oldest) {
+								// A meaning statement of the present sorts a short walk's scope exactly only
+								// where at most searchResultsExactScope rows qualify (searchMeaningCandidates),
+								// and this corpus's near-duplicate vectors end its walks short: past the cap
+								// the page holds what the walk reached (requireWalkPromise), which need not be
+								// the best match, and within it the exact sort's best match and oldest item.
+								switch {
+								case offset != 0 || !filter.keepsOldest:
+								case statement.meaning && kind.kind != "document" && kind.kind != "comment" &&
+									searchResultsMeaningScope(kind.kind, page) > searchResultsExactScope:
+									requireWalkPromise(t, got, kind.kind, page.limit)
+								case !slices.Contains(got.items, oldest):
 									t.Fatalf("the first page holds no %s, the oldest item and the best match:\n%s", oldest, strings.Join(got.rows, "\n"))
 								}
 							})

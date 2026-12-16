@@ -242,8 +242,13 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"by no word (the -ferry), the items that meet its conditions, each under every narrowing of the search and "+
 	"the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that "+
 	"count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says "+
-	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
-	"(each list's best %d of each kind). A comment's, a message's and an ask's hit carries author, "+
+	"total is a lower bound, so more may match: the count stopped at its cap, or a search by keywords whose exact "+
+	"read ran past its 3 s read the capped read, after which it counts no row of the matches but the hits that read "+
+	"found or the term statistics' count; a search answered by its keyword statement counts one plain word with no "+
+	"filter from the term statistics, which lag the writes of the last 10 minutes), and reachable, how many the pages can reach "+
+	"(each list's best %d of each kind, or 20 where a search by keywords whose exact read ran past its 3 s reads the "+
+	"capped read in a transaction of its own, as a q that writes a phrase always does). A comment's, a message's and "+
+	"an ask's hit carries author, "+
 	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
 	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
