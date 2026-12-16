@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `bun run gen:go` writes Dispatch's values (its limits, codes, header names and patterns) into
+  `packages/envoy/dispatchwire/values_generated.go` and one
+  `packages/envoy/dispatchwire/<module>/values_generated.go` for each Dispatch module that reads
+  them, instead of into `packages/envoy/internal/contracts/generated.go`, which keeps the envelope,
+  subject, session and listener values.
+time: 2026-12-16T10:29:02Z
+custom:
+  Issue: pr9854

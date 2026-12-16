@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Dispatch's values are public Go packages: `github.com/sjawhar/envoy/dispatchwire` holds the ones
+  several Dispatch modules read, and `dispatchwire/agents`, `asks`, `blocks`, `checks`, `deploys`,
+  `documents`, `events`, `github`, `going`, `graph`, `identity`, `issues`, `legion`, `live`,
+  `posts`, `priorities`, `projects` and `search` each hold the ones its module reads. They were
+  constants of `internal/contracts`. `dispatchwire/graph` also holds the step record's rules
+  (`CheckStepAnswers`, `CheckPlanRating`, `StepPlaceHolds`), which `steprecord` reads. A change to
+  one value no longer rebuilds and retests every package that imports `internal/contracts`.
+time: 2026-12-16T10:29:02Z
+custom:
+  Issue: pr9854
