@@ -128,10 +128,8 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 	leancodec.List(w, s.OpenRuns, PutOpenRun)
 	w.Bool(s.TreeWaits)
 	w.Bool(s.MergeCannotLand)
-	// The copy's State.awaitingPerson and State.ownState (INFRA-6532 S4), which the Go core does not carry yet: the
-	// Slices worker adds them (one-decider-s4-for-go.md). The wire carries their zero values.
-	w.Bool(false)
-	w.String("")
+	w.Bool(s.AwaitingPerson)
+	w.String(s.OwnState)
 }
 
 func GetState(r *leancodec.Reader) workflow.State {
@@ -149,10 +147,7 @@ func GetState(r *leancodec.Reader) workflow.State {
 		Linked:  leancodec.ReadList(r, GetPullRequest), CloseHeld: r.Bool(), Entries: leancodec.ReadList(r, GetRoleEntry),
 		AgentWaiters: leancodec.ReadList(r, GetAgentWaiter), RunningAgentsKnown: r.Bool(),
 		RunningAgents: leancodec.ReadList(r, GetAgentOccupant), OpenRuns: leancodec.ReadList(r, GetOpenRun),
-		TreeWaits: r.Bool(), MergeCannotLand: r.Bool()}
-	// State.awaitingPerson and State.ownState, which the Go core does not carry yet (INFRA-6532 S4).
-	_ = r.Bool()
-	_ = r.String()
+		TreeWaits: r.Bool(), MergeCannotLand: r.Bool(), AwaitingPerson: r.Bool(), OwnState: r.String()}
 	return s
 }
 
@@ -180,7 +175,8 @@ func MarkState(at int64, s workflow.State) workflow.State {
 		Entries: leancodec.MarkList(at+30, s.Entries, MarkRoleEntry), AgentWaiters: leancodec.MarkList(at+31, s.AgentWaiters, MarkAgentWaiter),
 		RunningAgentsKnown: leancodec.MarkBool(at+32, s.RunningAgentsKnown), RunningAgents: leancodec.MarkList(at+33, s.RunningAgents, MarkAgentOccupant),
 		OpenRuns: leancodec.MarkList(at+34, s.OpenRuns, MarkOpenRun), TreeWaits: leancodec.MarkBool(at+35, s.TreeWaits),
-		MergeCannotLand: leancodec.MarkBool(at+36, s.MergeCannotLand)}
+		MergeCannotLand: leancodec.MarkBool(at+36, s.MergeCannotLand), AwaitingPerson: leancodec.MarkBool(at+37, s.AwaitingPerson),
+		OwnState: leancodec.MarkString(at+38, s.OwnState)}
 }
 
 func PutOpenRun(w *leancodec.Writer, o workflow.OpenRun) {
@@ -709,18 +705,15 @@ func PutEvent(w *leancodec.Writer, e workflow.Event) {
 	w.Int64(e.Starting.Place)
 	w.Int64(e.Starting.Entry)
 	w.String(e.Starting.Role)
-	// The copy's Event.signOffTask (INFRA-6532 S4), which the Go core does not carry yet: the Slices worker adds it
-	// with the sign_off event (one-decider-s4-for-go.md). The wire carries its zero value.
-	w.String("")
+	w.String(e.SignOffTask)
 }
 
 func GetEvent(r *leancodec.Reader) workflow.Event {
 	e := workflow.Event{Kind: workflow.EventKind(r.String()), At: core.Time(r.Int64()), Report: GetReport(r),
 		Effect: core.EffectID(r.Int64()), Point: GetWorkPoint(r), PullRequest: GetPullRequestEvent(r),
 		AgentGeneration: r.Int64(), AgentStart: GetOwe(r),
-		Starting: workflow.StartPlace{Task: r.String(), Place: r.Int64(), Entry: r.Int64(), Role: r.String()}}
-	// Event.signOffTask, which the Go core does not carry yet (INFRA-6532 S4).
-	_ = r.String()
+		Starting:    workflow.StartPlace{Task: r.String(), Place: r.Int64(), Entry: r.Int64(), Role: r.String()},
+		SignOffTask: r.String()}
 	return e
 }
 
@@ -732,7 +725,8 @@ func MarkEvent(at int64, e workflow.Event) workflow.Event {
 		AgentStart: MarkOwe(at+8, e.AgentStart),
 		Starting: workflow.StartPlace{Task: leancodec.MarkString(at+10, e.Starting.Task),
 			Place: leancodec.MarkInt64(at+11, e.Starting.Place), Entry: leancodec.MarkInt64(at+12, e.Starting.Entry),
-			Role: leancodec.MarkString(at+13, e.Starting.Role)}}
+			Role: leancodec.MarkString(at+13, e.Starting.Role)},
+		SignOffTask: leancodec.MarkString(at+10, e.SignOffTask)}
 }
 
 func PutWorkPoint(w *leancodec.Writer, p workflow.WorkPoint) {

@@ -88,7 +88,7 @@ func (g *codecGen) state() workflow.State {
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
-		RunningAgents: codecList(g, (*codecGen).agentOccupant)}
+		RunningAgents: codecList(g, (*codecGen).agentOccupant), AwaitingPerson: g.flag(), OwnState: g.text()}
 }
 
 func (g *codecGen) mergerReceipt() workflow.MergerReceipt {
@@ -220,7 +220,7 @@ func (g *codecGen) agentWaitIdentity() workflow.AgentWaitIdentity {
 func (g *codecGen) event() workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(g.text()), At: core.Time(g.num()), Report: g.report(),
 		Effect: core.EffectID(g.num()), Point: g.workPoint(), PullRequest: g.pullRequestEvent(),
-		AgentGeneration: g.num()}
+		AgentGeneration: g.num(), SignOffTask: g.text()}
 }
 
 func (g *codecGen) workPoint() workflow.WorkPoint {

@@ -125,11 +125,11 @@ func (st *stepping) settleSignOffs() {
 	}
 }
 
-// signOffHeld says whether one of the three holds on the issue's acceptance holds it, in the order
-// retroHoldOf reads them: an issue beneath it still in the workflow (Beneath), a root that rests on
-// its approval (Resting), an open Dispatch child (OpenChildren).
+// signOffHeld says whether one of the three holds on the issue's acceptance holds it
+// (acceptanceHoldOf, the one reader of the holds).
 func signOffHeld(s State) bool {
-	return len(s.Beneath) > 0 || len(s.Resting) > 0 || len(s.OpenChildren) > 0
+	_, _, holds := acceptanceHoldOf(s)
+	return holds
 }
 
 // signedOff says whether t stands signed off at its owner's acceptance: running there with no wait,

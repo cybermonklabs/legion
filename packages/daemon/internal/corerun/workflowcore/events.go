@@ -12,6 +12,7 @@ import (
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -109,6 +110,45 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 		return fmt.Errorf("settle %s before the start of task %s: %w", issue, task, err)
 	}
 	return nil
+}
+
+// SignOff applies the owner's sign-off of task of issue, "" where the call names none, under key,
+// in the fact's transaction (workflow.NewSignOff): the core judges it as the sign_off route judged
+// it (JudgeSignOff), and answers its refusal; otherwise the acceptance's sign-off is written (Save)
+// and the task moves where the settle's sign-off pass moves it, its start carried as any move's.
+// The event spends no key (Core.Spent). Its source time is the engine's clock (Engine.Now).
+func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error) {
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
+	if err != nil {
+		return nil, fmt.Errorf("apply the sign-off of %s: %w", issue, err)
+	}
+	for _, effect := range result.Effects {
+		if effect.Part == composed.PartWorkflow && effect.Workflow.Kind == workflow.EffectRefuse {
+			return refusalOf(effect.Workflow.Refuse), nil
+		}
+	}
+	return nil, nil
+}
+
+// JudgeSignOff is the core's judgement of the owner's sign-off of task of issue, "" where the call
+// names none, on the state the record holds in tx, read and never written
+// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, or else the
+// task it accepts.
+func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error) {
+	s, err := e.core.Load(ctx, tx, issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task), corerun.Kept[workflow.Effect]{})
+	if err != nil {
+		return nil, "", fmt.Errorf("judge the sign-off of %s: %w", issue, err)
+	}
+	refusal, accepted := workflow.SignOffJudgement(s, task)
+	if refusal != nil {
+		return refusalOf(*refusal), "", nil
+	}
+	return nil, accepted, nil
+}
+
+// refusalOf is the core's refusal r as the fact answers it.
+func refusalOf(r workflow.Refusal) *intake.Refusal {
+	return &intake.Refusal{Status: int(r.Status), Code: r.Code, Message: r.Words}
 }
 
 // Delivered tells the core, in the fact's transaction, that the outbox row carrying the start its

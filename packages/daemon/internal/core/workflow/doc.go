@@ -211,11 +211,16 @@
 //     close of the root's linger handed the issue over to no tree (record.Handover of the root's
 //     tree and generation). The runner may load it only for a Settle or a SettleStart, from the
 //     fact the settle follows, which alone knows whether it closed the linger.
+//   - AwaitingPerson: the issue's root waits on a person before its first step (record.Issue.Awaiting
+//     set); OwnState: the issue's own state (record.Issue.OwnState: "", verifying or done). No task
+//     row holds either; the issue's standing reads them over its tasks', which a sign-off's refusal
+//     names.
 //
 // No field lives only in memory.
 //
 // # Events
 //
+//   - SignOff (NewSignOff): the owner's sign-off of SignOffTask, "" where the call names none.
 //   - Report (NewReport): one completion call. Key, the report's key (intake idempotency); Claim and
 //     Role of the caller; Task, the task the route named; Generation, the issue's run the route read,
 //     and Serving, the run the claim serves; Entry, the entry the claim serves (0 none); Commit,
@@ -755,6 +760,31 @@
 // Generation and whether or not RetroOpen, is over (the engine's runOver of a place starting
 // again). It runs no other pass of a Settle: no attestation settle, no sign-off, no release and no
 // join.
+//
+// A SignOff of SignOffTask ("" where the call names none) at time t is the owner's sign-off, which
+// the sign_off route judges by the same rule before it writes in Dispatch (SignOffJudgement). It is
+// judged in the engine's order. Where the issue stands in awaiting_children it is refused
+// WAITING_ON_CHILDREN, naming the start the first task awaiting its children holds and the open
+// children. Then its task: a named task of a run with no plan rows (one task with no ID), a named
+// task no task of the state is, and a named task that stands elsewhere are refused
+// TASK_NOT_AT_PHASE; with no task named, none at the acceptance is refused
+// SIGNOFF_OUTSIDE_ACCEPTING, naming where the issue stands, and two or more there TASK_REQUIRED,
+// naming them. Then the first of the three holds on the acceptance, in their order, refuses it with
+// its code, naming what holds it and, on its line, the start a held acceptance goes back to. A
+// refusal emits one refuse, 409, and changes nothing but LastEffect. Otherwise, where the
+// acceptance has a place before it, its row completes at t, keeping a completion it holds, and the
+// Settle's sign-off pass runs on that state, so the sign-off and the Settle move a task by one rule;
+// an acceptance with no place before it writes nothing.
+//
+// A task stands done when passed or done, verifying, held when held for any cause,
+// awaiting_children, else at the phase of its place (admitted at none), and an admitted task in
+// awaiting_person where AwaitingPerson, in done where OwnState is done. The issue stands where its
+// tasks put it (the engine's derivedStanding): where a task awaits its children, at the phase of
+// the first running task of another task whose phase comes first in today's order, else
+// awaiting_children; otherwise at that phase over every task, else held where a task is held, else
+// admitted where a task waits, else done; and then awaiting_person over admitted where
+// AwaitingPerson, verifying over admitted or done where OwnState is verifying, done over admitted
+// where OwnState is done.
 //
 // # The review round
 //

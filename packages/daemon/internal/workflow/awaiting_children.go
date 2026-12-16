@@ -1198,8 +1198,8 @@ func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.I
 	return true, e.WriteIssue(ctx, tx, issue)
 }
 
-// waitingRefusal refuses act — request_backward_move, sign_off or stop_task (actBackwardMove,
-// actSignOff, actStopTask) — of requester on issue, which stands in awaiting_children
+// waitingRefusal refuses act — request_backward_move or stop_task (actBackwardMove, actStopTask) —
+// of requester on issue, which stands in awaiting_children (the sign-off's is the workflow core's)
 // (WAITING_ON_CHILDREN, dispatch://INFRA-3320 R11): each acts on a phase or on the task standing
 // in one, and the parent stands in none, so none writes anything. The reason names the open
 // children as the daemon reads them now, the start the parent holds and where the return takes it
