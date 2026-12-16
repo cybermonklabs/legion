@@ -166,9 +166,6 @@ func (s *server) viewerOf(r *http.Request, caller model.Actor) (model.Viewer, er
 // projects even under a cut. A context no gate carried a viewer on, a socket's heartbeat among them
 // (whileCallerResolves), resolves afresh.
 func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {
-	if viewer, held := viewerFrom(ctx); held {
-		return viewer, nil
-	}
 	return access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
 }
 
