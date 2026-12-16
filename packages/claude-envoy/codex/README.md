@@ -49,11 +49,17 @@ It atomically claims the Dispatch message id in `codex-admission/<session id>.sq
 A live claim or an existing marked native row blocks another admission.
 Only a dead claimant and no marked native row permit readmission.
 The `PostToolUse` inbox take uses the same claim, which also names the hook process and the inbox line it takes.
-Such a claim holds only while that hook runs or once the hook moved its line to `taken/`, so a hook Codex killed at its 10 s timeout before it took its line leaves a claim that blocks nothing.
+Once its output has flushed, the hook writes a completion record on that claim, as the last thing it does before it exits.
+Codex throws away the output of a hook it kills at its 10 s timeout, so such a claim holds only while that hook runs or once it wrote its completion record.
+A hook killed before that record leaves a claim that blocks nothing, also when it had already moved its line to `taken/`.
 A resumed plugin therefore queues each accepted-but-unwritten Send again, even if the old native queue might still hold it.
 Two native queue entries cannot both pass admission.
 When the `PostToolUse` hook cannot decide a claim, it puts the message back in the waiting lines, in order, and the server queues it later.
 A message a killed hook left in its admission check (`checking/`) goes back to the waiting lines 15 s after the hook took it up, unless a marked native row already holds it.
+The server answers the write of a Send the hook took only once its completion record or a marked native row is there.
+A Send whose hook died with neither goes back to the waiting lines from `taken/`, where the next hook or the server takes it.
+A server that stops before either refuses the write, so the listener sends the Send again.
+Either way the claim admits one copy.
 The prompt hook stops only a prompt that bears a Send's marker; a prompt with no marker continues, even when the hook fails or a fork has no transcript.
 A resumed terminal (`codex resume`, with a thread id, `--last` or the picker) runs no `SessionStart` hook until the person's next prompt, so the plugin names the session by the transcript that host holds open and starts the session's Envoy side at once.
 A Send accepted before the stop is therefore queued, written and confirmed with no prompt from the person.

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A person's Send in a running Codex turn is no longer lost when Codex kills the plugin's PostToolUse hook at its 10 s timeout after the hook took the Send and before the hook ended. Codex throws away such a hook's output, so the Send never reached the session, yet the plugin counted it as delivered. The hook now writes a completion record once its output has flushed, as the last thing it does. The plugin answers the Send's write only once that record, or the Send's row in the session's rollout, is there. A Send whose hook died before either goes back to the waiting messages, where the turn's next tool call or `codex queue` takes it, and the session gets it once. A plugin that stops before then leaves the Send's write unanswered, so it is sent again.
+time: 2026-12-16T11:26:04Z
+custom:
+  Issue: pr7226

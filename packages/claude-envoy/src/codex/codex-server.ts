@@ -63,7 +63,12 @@ import { channelConnectionName, installedPluginVersion } from "../installed-buil
 import { processStarted, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
-import { admissionHeld, nativeAdmissionReady, nativeMessageRows } from "./codex-admission"
+import {
+  admissionHeld,
+  hookTakeState,
+  nativeAdmissionReady,
+  nativeMessageRows,
+} from "./codex-admission"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import {
   askSideQuestion,
@@ -1520,6 +1525,8 @@ function startCodexThreadRuntime(
         return transcript !== null && nativeMessageRows(transcript).has(messageId)
       },
       taken: (item) => stream?.delivered(item.content, item.dispatchMessageId),
+      hookTake: (sessionId, messageId, line) =>
+        hookTakeState({ stateDirectory, sessionId }, messageId, line),
       warn,
     })
     delivery = codexDelivery

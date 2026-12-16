@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto"
-import { existsSync } from "node:fs"
 import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { z } from "zod"
@@ -20,7 +19,8 @@ import { escapeMarkers, hookContextEntry } from "./codex-message-id"
  * Layout under the session's directory: `waiting/<order>-<random>.json` is a message nobody took,
  * `checking/` holds an undecided admission, `taken/` what the hook took and `queued/` what the
  * server handed to `codex queue`. An undecided admission is never a taken marker, and one whose
- * hook died undecided goes back to `waiting/` (`returnUndecided`).
+ * hook died undecided goes back to `waiting/` (`returnUndecided`), as does a Send whose hook died
+ * in `taken/` before it handed Codex its text (`returnDropped`).
  */
 export interface CodexInboxItem {
   readonly content: string
@@ -91,10 +91,17 @@ export async function takenBy(
   return undefined
 }
 
-/** Whether a hook took the line `name` of `directory`: moved it to `taken/`, the step it takes
- *  only once it decided the line, and before it hands Codex any text. */
-export function hookTook(directory: string, name: string): boolean {
-  return existsSync(join(directory, TAKEN_DIRECTORY.hook, name))
+/** Returns the line `name`, which a hook moved to `directory`'s `taken/` and died with before it
+ *  wrote its completion record, to the waiting lines, in its place in the order, where the next
+ *  hook or the server's sweep takes it. Codex throws away a killed hook's text, so the line never
+ *  reached the session. */
+export async function returnDropped(directory: string, name: string): Promise<void> {
+  await mkdir(join(directory, "waiting"), { recursive: true, mode: 0o700 })
+  try {
+    await rename(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
+  } catch {
+    // Returned already.
+  }
 }
 
 /**

@@ -75,6 +75,7 @@ import {
   admissionHeld,
   type CodexAdmission,
   claimAdmission,
+  hookTakeState,
   type NativeClaimant,
   nativeMessageRows,
 } from "../src/codex/codex-admission"
@@ -293,6 +294,7 @@ export class CodexOrderDriver implements HostDriver {
       sessionId: () => SESSION,
       nativeRow: async (_sessionId, messageId) => nativeMessageRows(this.#rollout).has(messageId),
       taken: (item) => stream.delivered(item.content, item.dispatchMessageId),
+      hookTake: (_sessionId, messageId, line) => hookTakeState(this.#admission, messageId, line),
       warn,
     })
     /** As `postDeliveryReply` builds it, with no deadline of its own, on this process's fetch. */

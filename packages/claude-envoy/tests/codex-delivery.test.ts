@@ -159,6 +159,8 @@ describe("createCodexDelivery", () => {
       sessionId: () => "session/1",
       pollMs,
       nativeRow,
+      // No claim names a line these tests take: the claim store's rows are codex-admission.test.ts's.
+      hookTake: () => undefined,
       ...(synchronize === undefined ? {} : { synchronize }),
       queue: async ({ content }) => {
         if (failQueue) throw new Error("codex queue exited 1")
@@ -510,6 +512,7 @@ describe("createCodexDelivery", () => {
       },
       sessionId: () => session,
       nativeRow: async () => false,
+      hookTake: () => undefined,
       warn: () => undefined,
     })
     delivery.turnStarted()
@@ -535,6 +538,7 @@ describe("createCodexDelivery", () => {
       },
       sessionId: () => "session/1",
       nativeRow: async () => false,
+      hookTake: () => undefined,
       warn: (text) => warnings.push(text),
     })
     delivery.turnStarted()
