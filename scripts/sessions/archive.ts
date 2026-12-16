@@ -60,7 +60,7 @@ export function archiveTimeoutMs(value: string): number | null {
 
 /** Sessions whose manifests are read at once, where a run needs every session's. A session's
  *  own competing copies are read one after the other, so this is the bound on manifest reads. */
-const ARCHIVE_READERS = 16;
+export const ARCHIVE_READERS = 16;
 /** A manifest's own name: its group's newest write, the group's version, and its content's. */
 const MANIFEST_NAME = /^(\d+)-[0-9a-f]+-[0-9a-f]+\.json$/;
 /** Oh My Pi's session stem, `<launch instant>_<id>` with any extension: the component of a row's
@@ -430,8 +430,10 @@ function archivedRow(name: string, row: ManifestRow): ArchivedRow {
   };
 }
 
-/** `work` over every one of `items`, at most `atOnce` of them running, in the items' own order. */
-async function mapped<T, R>(
+/** `work` over every one of `items`, at most `atOnce` of them running, in the items' own order.
+ *  Each worker takes the next item as its last one ends, so the results come back in the items'
+ *  order whatever order the work ends in. */
+export async function mapped<T, R>(
   items: readonly T[],
   atOnce: number,
   work: (item: T) => Promise<R>

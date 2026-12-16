@@ -13,7 +13,6 @@ import {
   type ProxyCanary,
   proxyCanary,
   type Requested,
-  SLOW_BUCKET,
   StandInArchive,
   serveBucket,
   serveTrickle,
@@ -869,11 +868,10 @@ test("a short window asks the archive nothing, also for a row gone by the time i
   expect(bucket.requests.slice(from)).toEqual([]);
 });
 
-// Sixteen sessions' manifests are read at once, and a session's competing copies, two of one
-// write each here, one after the other: the bucket holds the run's first manifest reads until 16
-// are open at once, however far apart the run sends them within the bucket's 10 s idle limit, and
-// counts the most it held at once.
-test("at most 16 manifest reads are open at once, however many copies a session has", async () => {
+// A crowd of sessions, each with competing copies, two of one write here: every session is
+// counted from its newest copy. How many manifest reads run at once is archive.ts's mapped,
+// which archive-mapped.test.ts drives directly; this row checks what the reads return.
+test("every session of a crowd with competing copies is read from its newest copy", async () => {
   const db = await scratchDatabase("crowd");
   const crowd: Fixture[] = Array.from({ length: 20 }, (_, place) => ({
     id: `01a20000-0000-7000-8000-${String(place).padStart(12, "0")}`,
@@ -890,13 +888,9 @@ test("at most 16 manifest reads are open at once, however many copies a session 
     });
     await copyOf(archive, session, { finishedAtUs: 2, generation: 2, database: db.name });
   }
-  const bucket = standIn();
-  bucket.resetPeak();
-  const run = await measured(ARCHIVE_WINDOW, `gs://${SLOW_BUCKET}`, bucketEnv(), db.dsnFile);
+  const run = await measured(ARCHIVE_WINDOW, `gs://${BUCKET}`, bucketEnv(), db.dsnFile);
   ran(run);
   expect(run.printed[0]).toBe(scopeLine(crowd.length, crowd.length));
-  // Sixteen at once, so the reads did pile up to the bound; no more than the bound.
-  expect(bucket.peak()).toBe(16);
 });
 
 // `report` breaks a tie in the wait by the order of the session paths, so that order must not
