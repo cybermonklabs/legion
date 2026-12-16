@@ -625,8 +625,7 @@ func wantNoStateAt(t *testing.T, what string, database *store.Store, issue, repo
 //     #71, open at H1, which holds another job: the settler schedules a mark at #70's key's expiry,
 //     and once it expires k3 at H1 is no longer yes.
 func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
-	// Not parallel: rows 5a and 5b must read their records before ciShortTTL.
-	// Every child calls t.Parallel() first and runs only beside this parent's other children.
+	t.Parallel()
 	t.Run("a fail at the tested head after a move", func(t *testing.T) {
 		t.Parallel()
 		rig := newCheckStatesRig(t, checkStatesTwoChecks)
