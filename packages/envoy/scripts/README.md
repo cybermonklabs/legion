@@ -2009,7 +2009,7 @@ The install runs no lifecycle hook; the later commands generate and build their 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--receipt <file>]
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --repo <git-dir> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
 ```
 
 `--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of
@@ -2029,15 +2029,16 @@ the commit, and `COMMIT`, the full sha, written last.
 Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 
 `--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server floor-release check.
-`--repo <git-dir>` requires `--web-only` and archives `--commit` from that repository instead of the checkout, bypassing the ancestor-of-`HEAD` check.
-For a shallow scratch repository, fetch the requested SHA into it before running the script.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
 
 `--repo <git-dir>` reads `--commit` from that repository instead of this checkout, and makes neither
 check that reads this checkout's history (an ancestor of `HEAD`, the floor release). Its caller pins
 the commit and fetches it alone into a scratch repository first: `packages/dispatch/web_build.bzl`
-for a web app, and `dispatch_release_build` (`defs.bzl`) for a full build. `--repo` with `--resolve`
-is a usage error.
+for a web app, and `dispatch_release_source` (`defs.bzl`) for a full build. `--node-modules <tar>`
+extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
+into the archive in place of `bun install`, so the build reads no package registry
+(`dispatch_release_source` makes the tar). `go build` takes `GOTOOLCHAIN` from the caller, `auto`
+where it sets none. `--repo` or `--node-modules` with `--resolve` is a usage error.
 
 The script's last lines on standard error, its receipt, say that `<dir>` holds the build.
 The first says that the script built the commit into `<dir>`, or that `<dir>` already held that build.
@@ -2090,16 +2091,22 @@ commits. `dispatch-build-prepare.sh`, the steps with id `builds` of `.github/wor
 resolve`) read the file itself, so the fill keys each entry by the commit the targets look for.
 `@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's BUILD file.
 
-The held builds are Bazel outputs. `dispatch_release_build` (`defs.bzl`) is the directory
-`build-dispatch-build.sh --commit <pin> --repo <scratch>` writes for one pinned commit: its action
-fetches that commit alone from the public repository and builds it with the Go SDK and the Bun this
-tree pins, so the remote cache keeps it and a run builds it only when the pin, the script or the
-tools change. `//packages/envoy/scripts:dispatch_previous_release`,
+The held builds are Bazel outputs. Each pinned commit is fetched first: `dispatch_release_source`
+(`defs.bzl`) is a bare repository holding that commit alone, a tar of its install (`bun install
+--frozen-lockfile --ignore-scripts`, every `node_modules` directory) and its Go modules as a
+`GOPROXY=file://` tree, each zip pinned by the commit's sums; it is the one action of a release
+that reads the network. `dispatch_release_build` then runs `build-dispatch-build.sh --commit <pin>
+--repo <fetched repo> --node-modules <fetched tar>` with `GOPROXY=file://<fetched modules>`, with no
+network, so the remote cache keeps both and a run fetches or builds only when the pin, the script
+or the tools change. `//packages/envoy/scripts:dispatch_previous_release`,
 `:dispatch_first_rollout_release` and `:dispatch_retry_rollback_release` are the three releases.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
-`//packages/envoy/cmd/dispatch:dispatch_current_build`. `.github/workflows/release-envoy-listener.yaml`
-moves `PREVIOUS_RELEASE_COMMIT` to each release it tags, on the branch `release-pin/<tag>`
-(`release-push.sh push-pin`), and INFRA's controller opens that branch's pull request.
+`//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
+N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
+edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
+`.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each release it
+tags, on the branch `release-pin/<tag>` (`release-push.sh push-pin`), and INFRA's controller opens
+that branch's pull request.
 
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
 `dispatch-build-test.sh`, which names each held build by its runfiles path and prepares each other
@@ -2107,19 +2114,15 @@ build into `$TEST_TMPDIR`, then runs the scenario's inner test binary (the packa
 compiled with the scenario's build tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over
 one named test, which `require-one-go-test-pass.sh` then requires to have passed alone, from the
 test2json events it writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`,
-the target starts its own servers first (`bazel/go/services.bzl`); with `tools`, it runs under
-`bazel/tools/with-tools.sh`, which sets up the declared tools (`bazel/tools/defs.bzl`).
+the target starts its own servers first (`bazel/go/services.bzl`).
 
-`//packages/envoy/cmd/dispatch` holds seven. `dispatch_twobuild_previous_test` (this tree beside the
+`//packages/envoy/cmd/dispatch` holds five. `dispatch_twobuild_previous_test` (this tree beside the
 pinned previous release) and `dispatch_twobuild_same_test` (this tree beside its own build) hold
-every build, run in the sandbox with a Postgres server of their own, and are cacheable.
-`dispatch_twobuild_previous_next_release_test` and `dispatch_twobuild_same_next_release_test` run
-the two rows those skip, which build this tree with an edited migration through `go build
--overlay`: with the declared go tool, in a copy of `dispatch_go_sources` (`ENVOY_TEST_GO_SOURCES`,
-`cmdtest.SourceDir`), so they too run in the sandbox and are cacheable.
-`dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
-the one a release dispatch names) and runs in the schedule and the release route.
-`dispatch_twobuild_first_rollout_gate_test` and `dispatch_basebuild_test` prepare their builds.
+every build, release N+1 of their two next-release rows among them, run in the sandbox with a
+Postgres server of their own, and are cacheable. `dispatch_twobuild_newest_release_test` pairs this
+tree with the newest release in its history (or the one a release dispatch names) and runs in the
+schedule and the release route. `dispatch_twobuild_first_rollout_gate_test` and
+`dispatch_basebuild_test` prepare their builds.
 
 A target that prepares a build reads the checkout: the runner resolves the declared `.bazelversion`
 runfile to the checkout and verifies that it is the git root, so such a target runs outside the

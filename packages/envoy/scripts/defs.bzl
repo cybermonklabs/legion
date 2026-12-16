@@ -27,14 +27,24 @@ Everything of the target is on the public test: its tags (no-sandbox where it pr
 and the class tag), its env, env_inherit, data, size, timeout and deadline. No test depends on
 another having run, and no two write one directory, so the scenarios run in any order and at once.
 
-dispatch_release_build: the directory build-dispatch-build.sh writes for one commit of this
-repository, as the target's one output. Its action fetches that commit alone from the public
-repository and builds it with the Go SDK and the Bun this tree pins, so the commit, the script and
-those tools are the action's inputs and the remote cache keeps the build: a run fetches and builds
-it only when the cache has none. The commit is a string the BUILD file gives from
-@dispatch_build_pins (bazel/dispatch_pins.bzl), so a change to one pin changes that build's key
-alone. The action downloads the commit's Go modules and Bun packages, which its lock files pin, so
-it is tagged requires-network.
+dispatch_release_source: one commit of this repository, fetched for an offline build: a bare
+repository holding the commit alone, a tar of its install (bun install --frozen-lockfile, every
+node_modules directory), and its Go modules as a GOPROXY=file:// tree, each zip pinned by the
+commit's sums. It is the one action of a release that reads the network (requires-network): the
+commit is a string the BUILD file gives from @dispatch_build_pins (bazel/dispatch_pins.bzl), so its
+key is that commit, the pinned Bun and Go, and the remote cache keeps it until the pin moves.
+
+dispatch_release_build: the directory build-dispatch-build.sh writes for that commit, built from
+the fetched source alone (--repo, --node-modules, GOPROXY=file://), with no network, so the remote
+cache keeps it too: a run builds it only when the source, the script or the tools change.
+
+dispatch_next_release_build: release N+1, which the next-release rows boot (nextRelease,
+cmd/dispatch/twobuild_migrations_test.go): for each set of migrations a row edits, this tree's
+envoy-dispatch built offline with those files edited, beside the edited files. The edits are an
+action's outputs, written by //packages/envoy/cmd/dispatch/nextrelease from the store's
+migrations; the build copies this command's go_source_tree, puts the edits in it and runs the
+declared go with the workspace's modules (@go_module_proxy), so a test gets the binaries and
+compiles nothing.
 
 dispatch_tree_build: this tree's own build, laid out as build-dispatch-build.sh lays out an earlier
 one, from Bazel outputs of this tree (the server, the web app, the `dispatch` command bundle) and its
@@ -51,7 +61,6 @@ load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "without")
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_deadline_test", "test_tags")
-load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 
 # The builds the runner prepares from git history (dispatch-build-prepare.sh).
 _PREPARED = ["previous", "first-rollout", "base", "retry-rollback", "same"]
@@ -87,7 +96,6 @@ def dispatch_build_test(
         args = [],
         env_inherit = [],
         services = [],
-        tools = [],
         tags = [],
         **kwargs):
     """A two-build scenario.
@@ -117,8 +125,6 @@ def dispatch_build_test(
       env_inherit: variables the tests read from the leg, beyond the two the preparation reads
         (DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release).
       services: the servers the target starts before the tests (bazel/go/services.bzl).
-      tools: the declared tools the tests run (tool_attributes, bazel/tools/defs.bzl): the public
-        test then runs bazel/tools/with-tools.sh, which sets them up and runs the runner.
       tags: the target's tags; no-sandbox among them where the runner prepares a build.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
@@ -181,18 +187,10 @@ def dispatch_build_test(
         if label not in files:
             files.append(label)
     env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
-    src = _RUNNER
-    if tools:
-        # with-tools.sh sets the tools up, then runs the runner, LEGION_WRAPPED_TEST, with the args.
-        declared = tool_attributes(tools)
-        env.update(declared.env)
-        env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % _RUNNER
-        files = merge_data(files, declared.data)
-        src = "//bazel/tools:with-tools.sh"
     if not services:
         deadline_test(
             name = name,
-            src = src,
+            src = _RUNNER,
             deadline = deadline,
             args = runner_args,
             data = files,
@@ -211,7 +209,7 @@ def dispatch_build_test(
     run_kwargs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
     sh_test(
         name = name + "_inner",
-        srcs = [src],
+        srcs = [_RUNNER],
         data = files,
         tags = ["manual", "ci-service-inner"],
         **kwargs
@@ -253,12 +251,103 @@ def _inner_data(inner):
     own = "//%s:" % native.package_name()
     return [":" + label[len(own):] if label.startswith(own) else label for label in (rule.get("data") or [])]
 
+_SOURCE_COMMAND = """
+set -euo pipefail
+bun=$(readlink -f "$1")
+go=$(readlink -f "$2")
+pinned=$PWD/$3
+remote=$4
+commit=$5
+out=$PWD/$6
+work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-release-source.XXXXXX")
+# Go's module cache and a package can hold directories without their write bit, which rm needs.
+trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+mkdir -p "$work/bin" "$work/home" "$work/tmp" "$work/src" "$out"
+for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
+export PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" DO_NOT_TRACK=1 NO_COLOR=1
+git init -q --bare "$out/repo"
+git -C "$out/repo" fetch -q --depth=1 "$remote" "$commit"
+git -C "$out/repo" archive "$commit" | tar -x -C "$work/src"
+cd "$work/src"
+# The commit's install, each node_modules directory at its path from the root, which the build
+# extracts in place of `bun install` (build-dispatch-build.sh --node-modules).
+BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts >&2
+find . -name node_modules -type d -prune -print | LC_ALL=C sort > "$work/installs"
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/node_modules.tar" -T "$work/installs"
+# The commit's Go modules, downloaded and kept as go_module_proxy keeps this tree's
+# (bazel/go/module_proxy.bzl): verified against the commit's sums, every zip pinned by one of them.
+export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \\
+  GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= \\
+  GOINSECURE= GOENV=off GOWORK= GOPATH="$work/path"
+if [ -f go.work ]; then
+  "$go" mod download
+fi
+while IFS= read -r mod; do
+  (cd "${mod%/go.mod}" && GOWORK=off "$go" mod download)
+done < <(find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort)
+find . -name node_modules -prune -o \\( -name go.sum -o -name go.work.sum \\) -print0 | xargs -0 cat > "$work/sums"
+download=$GOMODCACHE/cache/download
+(cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
+bash "$pinned" "$work/sums" "$work/zips"
+mkdir -p "$out/goproxy"
+cd "$download"
+find . -path ./sumdb -prune -o -type f \\( -name '*.mod' -o -name '*.zip' \\) -print0 | xargs -0 cp --parents -t "$out/goproxy"
+find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -r info; do
+  version=$(sed -n 's/^{"Version":"\\([^"]*\\)".*/\\1/p' "$info")
+  [ -n "$version" ] || { echo "dispatch_release_source: $info names no Version" >&2; exit 1; }
+  mkdir -p "$out/goproxy/${info%/*}"
+  printf '{"Version":"%s"}\\n' "$version" > "$out/goproxy/$info"
+done
+"""
+
+def _is_commit(text):
+    return len(text) == 40 and all([c in "0123456789abcdef" for c in text.elems()])
+
+DispatchReleaseSourceInfo = provider(
+    doc = "What dispatch_release_source fetched: the commit, and the directory holding it.",
+    fields = {"commit": "The full sha.", "dir": "The directory: repo/, node_modules.tar and goproxy/."},
+)
+
+def _dispatch_release_source_impl(ctx):
+    if not _is_commit(ctx.attr.commit):
+        fail("%s: commit must be a full sha of 40 lower-case hex, not %r" % (ctx.label, ctx.attr.commit))
+    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+    out = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        command = _SOURCE_COMMAND,
+        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._pinned.path, ctx.attr.remote, ctx.attr.commit, out.path],
+        inputs = depset(
+            [ctx.file._bun, ctx.file._pinned, sdk.go, sdk.root_file, sdk.package_list],
+            transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+        ),
+        outputs = [out],
+        # No PATH of the host's beyond the system directories (git, tar, find): the action puts the
+        # pinned Bun first, as bun, bunx and node, and runs the pinned go by its path.
+        env = {"PATH": "/usr/bin:/bin"},
+        execution_requirements = {"requires-network": "1"},
+        mnemonic = "DispatchReleaseSource",
+        progress_message = "Fetching Dispatch at %s, its install and its Go modules, for %%{label}" % ctx.attr.commit,
+    )
+    return [DefaultInfo(files = depset([out])), DispatchReleaseSourceInfo(commit = ctx.attr.commit, dir = out)]
+
+dispatch_release_source = rule(
+    implementation = _dispatch_release_source_impl,
+    attrs = {
+        "commit": attr.string(mandatory = True, doc = "The full sha of the commit to fetch."),
+        "remote": attr.string(mandatory = True, doc = "The public repository the action fetches the commit from."),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the commit's sums."),
+    },
+    toolchains = ["@rules_go//go:toolchain"],
+    doc = "One commit fetched for an offline build: a bare repository holding it, its install and its Go modules.",
+)
+
 _RELEASE_COMMAND = """
 set -euo pipefail
 bun=$(readlink -f "$1")
 go=$(readlink -f "$2")
 build=$PWD/$3
-remote=$4
+source=$PWD/$4
 commit=$5
 output=$PWD/$6
 # A fixed path, the output's with .work added, never mktemp's: Bun writes each bundled module's path,
@@ -275,58 +364,130 @@ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/home" "$work/tmp"
 for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
 ln -s "$go" "$work/bin/go"
-git init -q --bare "$work/repo"
-git -C "$work/repo" fetch -q --depth=1 "$remote" "$commit"
-PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" BUN_INSTALL_CACHE_DIR="$work/bun-cache" \\
-  GOPATH="$work/gopath" GOCACHE="$work/gocache" GOFLAGS=-trimpath CGO_ENABLED=0 \\
+PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" GOPATH="$work/gopath" GOCACHE="$work/gocache" \\
+  GOMODCACHE="$work/modcache" GOFLAGS="-trimpath -modcacherw" CGO_ENABLED=0 GOTOOLCHAIN=local \\
+  GOPROXY="file://$source/goproxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off \\
   DO_NOT_TRACK=1 NO_COLOR=1 \\
-  "$build" --commit "$commit" --repo "$work/repo" --out "$work/out" >&2
+  "$build" --commit "$commit" --repo "$source/repo" --node-modules "$source/node_modules.tar" --out "$work/out" >&2
 mkdir -p "$output"
 cp -R "$work/out/." "$output/"
 """
 
-def _is_commit(text):
-    return len(text) == 40 and all([c in "0123456789abcdef" for c in text.elems()])
-
 def _dispatch_release_build_impl(ctx):
-    if not _is_commit(ctx.attr.commit):
-        fail("%s: commit must be a full sha of 40 lower-case hex, not %r" % (ctx.label, ctx.attr.commit))
+    source = ctx.attr.source[DispatchReleaseSourceInfo]
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     output = ctx.actions.declare_directory(ctx.label.name)
     ctx.actions.run_shell(
         command = _RELEASE_COMMAND,
-        arguments = [
-            ctx.file._bun.path,
-            sdk.go.path,
-            ctx.file._build_script.path,
-            ctx.attr.remote,
-            ctx.attr.commit,
-            output.path,
-        ],
+        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.dir.path, source.commit, output.path],
         inputs = depset(
-            [ctx.file._bun, ctx.file._build_script, sdk.go, sdk.root_file, sdk.package_list],
+            [ctx.file._bun, ctx.file._build_script, source.dir, sdk.go, sdk.root_file, sdk.package_list],
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [output],
         # No PATH of the host's beyond the system directories (git, tar, sha256sum): the action
-        # puts the pinned Bun, as bun, bunx and node, and the pinned go first.
+        # puts the pinned Bun, as bun, bunx and node, and the pinned go first. No requires-network:
+        # the sandbox gives it no network (--nosandbox_default_allow_network, .bazelrc), and it
+        # reads the commit, its install and its modules from source.
         env = {"PATH": "/usr/bin:/bin"},
-        execution_requirements = {"requires-network": "1"},
         mnemonic = "DispatchReleaseBuild",
-        progress_message = "Building Dispatch at %s for %%{label}" % ctx.attr.commit,
+        progress_message = "Building Dispatch at %s for %%{label}" % source.commit,
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
 
 dispatch_release_build = rule(
     implementation = _dispatch_release_build_impl,
     attrs = {
-        "commit": attr.string(mandatory = True, doc = "The full sha of the commit to build."),
-        "remote": attr.string(mandatory = True, doc = "The public repository the action fetches the commit from."),
+        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The commit's dispatch_release_source."),
         "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "build-dispatch-build.sh's directory for one commit: its server, web app, command bundle, test data and COMMIT.",
+    doc = "build-dispatch-build.sh's directory for one commit, built offline: its server, web app, command bundle, test data and COMMIT.",
+)
+
+_NEXT_RELEASE_COMMAND = """
+set -euo pipefail
+go=$(readlink -f "$1")
+tree=$PWD/$2
+edits=$PWD/$3
+proxy=$PWD/$4
+out=$PWD/$5
+stamp=$6
+migrations=$7
+shift 7
+work=$out.work
+chmod -R u+w -- "$work" 2>/dev/null || true
+rm -rf -- "$work"
+mkdir -p "$work/home" "$out"
+trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+export GOROOT="${go%/bin/go}" GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= \\
+  GOINSECURE= GOENV=off GOWORK= GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=0 \\
+  HOME="$work/home" GOPATH="$work/path" GOMODCACHE="$work/modcache" GOCACHE="$work/cache"
+for set in "$@"; do
+  # A copy in real files: the tree's files are links here, and go:embed refuses a link.
+  rm -rf -- "$work/src"
+  cp -RL -- "$tree" "$work/src"
+  chmod -R u+w -- "$work/src"
+  mkdir -p "$out/$set"
+  for edited in "$edits/$set"/*; do
+    name=${edited##*/}
+    [ -f "$work/src/$migrations/$name" ] || { echo "dispatch_next_release_build: this tree has no migration $migrations/$name" >&2; exit 1; }
+    cp -- "$edited" "$work/src/$migrations/$name"
+    cp -- "$edited" "$out/$set/$name"
+  done
+  (cd "$work/src/packages/envoy" &&
+    "$go" build -trimpath -buildvcs=false -ldflags "-X main.buildCommit=$stamp" -o "$out/$set/envoy-dispatch" ./cmd/dispatch)
+done
+"""
+
+def _dispatch_next_release_build_impl(ctx):
+    if not _is_commit(ctx.attr.stamp):
+        fail("%s: stamp must be 40 lower-case hex, not %r" % (ctx.label, ctx.attr.stamp))
+    if not ctx.attr.sets:
+        fail("%s: name at least one set of migrations to edit" % ctx.label)
+    stores = {file.dirname: True for file in ctx.files.migrations}
+    if len(stores) != 1 or not ctx.files.migrations[0].dirname.endswith("/migrations"):
+        fail("%s: migrations must be the files of one migrations directory, not of %s" % (ctx.label, sorted(stores.keys())))
+    migrations = ctx.files.migrations[0].dirname
+    edits = ctx.actions.declare_directory(ctx.label.name + "_edits")
+    ctx.actions.run(
+        executable = ctx.executable._generator,
+        arguments = ["--store", migrations.removesuffix("/migrations"), "--out", edits.path] + ctx.attr.sets,
+        inputs = ctx.files.migrations,
+        outputs = [edits],
+        mnemonic = "DispatchNextReleaseEdits",
+        progress_message = "Writing release N+1's edited migrations for %{label}",
+    )
+    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+    out = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        command = _NEXT_RELEASE_COMMAND,
+        arguments = [sdk.go.path, ctx.file.sources.path, edits.path, ctx.file._proxy.path, out.path, ctx.attr.stamp, ctx.files.migrations[0].short_path.rpartition("/")[0]] + ctx.attr.sets,
+        inputs = depset(
+            [ctx.file.sources, edits, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list],
+            transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+        ),
+        outputs = [out],
+        # No requires-network: the modules come from the declared tree alone.
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "DispatchNextReleaseBuild",
+        progress_message = "Building release N+1 of this tree for %{label}",
+    )
+    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
+
+dispatch_next_release_build = rule(
+    implementation = _dispatch_next_release_build_impl,
+    attrs = {
+        "sources": attr.label(mandatory = True, allow_single_file = True, doc = "This command's go_source_tree (bazel/go/srcs.bzl): its Go sources and the workspace's module files."),
+        "migrations": attr.label_list(mandatory = True, allow_files = [".sql"], doc = "The store's migrations, which the edits are written from."),
+        "sets": attr.string_list(mandatory = True, doc = "Each set of migrations a release N+1 edits, file names joined with commas."),
+        "stamp": attr.string(mandatory = True, doc = "The commit each N+1 server is stamped with, this tree's (main.buildCommit)."),
+        "_generator": attr.label(default = "//packages/envoy/cmd/dispatch/nextrelease", executable = True, cfg = "exec"),
+        "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True, doc = "The workspace's Go modules (bazel/go/module_proxy.bzl)."),
+    },
+    toolchains = ["@rules_go//go:toolchain"],
+    doc = "For each set, release N+1: this tree's envoy-dispatch built offline with the set's migrations edited, beside the edited files.",
 )
 
 _TREE_COMMAND = """

@@ -463,10 +463,10 @@ and the job goes on.
 
 ## Why release_publish pushes release-pin/<tag>
 
-The cacheable two-build tests (//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test and
-its next-release rows) run beside the release that packages/envoy/scripts/dispatch-build-pins.txt
-pins as PREVIOUS_RELEASE_COMMIT, built by Bazel from that commit, so Bazel reuses their result
-while nothing they read changes. A release must move that pin, or the tests keep pairing the
+The cacheable two-build test //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test runs
+beside the release that packages/envoy/scripts/dispatch-build-pins.txt pins as
+PREVIOUS_RELEASE_COMMIT, built by Bazel from that commit, so Bazel reuses its result while nothing
+it reads changes. A release must move that pin, or the test keeps pairing the
 change with an older release. So once the release is published, `release-push.sh push-pin <tag>`
 writes the one commit that moves the line to this release's commit, on that commit, and pushes it
 to the branch release-pin/<tag> over HTTPS with the job's GITHUB_TOKEN, which contents: write lets
