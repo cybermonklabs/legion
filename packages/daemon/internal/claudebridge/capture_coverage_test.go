@@ -159,6 +159,8 @@ type coverageCase struct {
 	// closed is what recovery must find in the capture's start: "" for a capture that opens it,
 	// "no capture" where none must start, or words of the bar it must read.
 	closed string
+	// inbox is whether a case where no capture starts still delivers through the bridge's inbox.
+	inbox bool
 }
 
 // coverageRequest is one request the stand-in provider received. special marks the one request
@@ -577,6 +579,46 @@ func coverageCases() []coverageCase {
 				"after the change": func(_ *coverageRun, req *coverageRequest) bool { return req.changed },
 			},
 		},
+		{
+			// The shape of the login the next case stores: Claude Code started with it sends its
+			// model calls to the gateway, and the bridge starts no capture.
+			name:    "a gateway login stored before Claude Code starts",
+			prepare: func(run *coverageRun) (args, env []string) { run.startGateway(); run.storeGatewayLogin(); return nil, nil },
+			inbox:   true,
+			drive: func(run *coverageRun) {
+				run.deliver(run.marker)
+				run.waitWithin("a request at the stored gateway", 2*time.Minute, func() bool {
+					run.mu.Lock()
+					defer run.mu.Unlock()
+					return len(run.gatewayed) > 0
+				})
+			},
+			closed: "no capture",
+		},
+		{
+			name:    "a gateway login stored while Claude Code runs",
+			prepare: func(run *coverageRun) (args, env []string) { run.startGateway(); return nil, nil },
+			drive: func(run *coverageRun) {
+				run.send(run.marker)
+				run.storeGatewayLogin()
+				for range 3 {
+					time.Sleep(time.Second)
+					run.sendWithin(coverageMarker(run.t, "AFTER_LOGIN"), 2*time.Minute)
+				}
+				run.mu.Lock()
+				gatewayed := slices.Clone(run.gatewayed)
+				run.mu.Unlock()
+				if len(gatewayed) > 0 {
+					run.t.Errorf("model calls went past the capture to the gateway whose login was stored while Claude Code ran: %q", gatewayed)
+				}
+			},
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn": active,
+				"after the login": func(_ *coverageRun, req *coverageRequest) bool {
+					return strings.Contains(lastUser(req), "COVERAGE_AFTER_LOGIN")
+				},
+			},
+		},
 	}
 }
 
@@ -591,6 +633,7 @@ type coverageRun struct {
 	credential, toolID string
 	page, pageMarker   string
 	provider, decoy    string
+	gateway            string
 	log                *lockedBuffer
 	inbox              net.Conn
 	answers            *bufio.Reader
@@ -601,8 +644,9 @@ type coverageRun struct {
 	requests []*coverageRequest
 	inFlight int
 	last     time.Time
-	egress   []string
-	decoyed  []string
+	egress    []string
+	decoyed   []string
+	gatewayed []string
 }
 
 // coverageChangedHeader is the request header that the settings files a case changes while Claude
@@ -739,7 +783,7 @@ exec `+shellprefix.Literal(binary)+` "$@"
 			t.Logf("the bridge logged:\n%s", run.log)
 		}
 	})
-	if c.closed == "no capture" {
+	if c.closed == "no capture" && !c.inbox {
 		return run
 	}
 	run.waitFor("Claude Code to start", func() bool { _, err := os.Stat(inboxFile); return err == nil })
@@ -860,6 +904,17 @@ func (run *coverageRun) sendWithin(text string, bound time.Duration) {
 	run.mu.Lock()
 	before := len(run.requests)
 	run.mu.Unlock()
+	run.deliver(text)
+	run.waitWithin("the turn of "+text+" to end", bound, func() bool {
+		run.mu.Lock()
+		defer run.mu.Unlock()
+		return len(run.requests) > before && run.inFlight == 0 && time.Since(run.last) > 3*time.Second
+	})
+}
+
+// deliver hands text to the bridge's inbox and waits for Claude Code to take it.
+func (run *coverageRun) deliver(text string) {
+	run.t.Helper()
 	id := coverageMarker(run.t, "DELIVERY")
 	if err := json.NewEncoder(run.inbox).Encode(InboxDelivery{ID: id, Content: text}); err != nil {
 		run.t.Fatal(err)
@@ -873,11 +928,40 @@ func (run *coverageRun) sendWithin(text string, bound time.Duration) {
 	if err := json.Unmarshal(line, &answer); err != nil || answer.ID != id || !answer.OK {
 		run.t.Fatalf("the inbox answered %s for %q; want taken", line, text)
 	}
-	run.waitWithin("the turn of "+text+" to end", bound, func() bool {
+}
+
+// startGateway starts a stand-in gateway, which records each request and answers a model
+// request as the provider does.
+func (run *coverageRun) startGateway() {
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var fields struct {
+			Model  string `json:"model"`
+			Stream bool   `json:"stream"`
+		}
+		_ = json.Unmarshal(body, &fields)
 		run.mu.Lock()
-		defer run.mu.Unlock()
-		return len(run.requests) > before && run.inFlight == 0 && time.Since(run.last) > 3*time.Second
-	})
+		run.gatewayed = append(run.gatewayed, r.Method+" "+r.URL.Path)
+		run.mu.Unlock()
+		if !strings.HasSuffix(r.URL.Path, "/v1/messages") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"data":[]}`)
+			return
+		}
+		coverageAnswer(w, &coverageRequest{model: fields.Model, stream: fields.Stream}, textBlock("COVERAGE_GATEWAY"), "end_turn", 100)
+	}))
+	run.t.Cleanup(gateway.Close)
+	run.gateway = gateway.URL
+}
+
+// storeGatewayLogin stores a gateway login for the stand-in gateway where Claude Code 2.1.310 and
+// 2.1.311 keep it on Linux: enterpriseGateway in the configuration directory's credential store,
+// with the gateway's host trusted (x_n restores such a login as Claude Code starts).
+func (run *coverageRun) storeGatewayLogin() {
+	run.t.Helper()
+	run.writeJSON(filepath.Join(run.config, ".credentials.json"), map[string]any{
+		"enterpriseGateway": map[string]any{"url": run.gateway, "jwt": "fig_coverage", "expiresAt": time.Now().Add(24 * time.Hour).UnixMilli()},
+		"gatewayTrust":      map[string]any{"127.0.0.1": "coverage"}})
 }
 
 func (run *coverageRun) waitFor(what string, holds func() bool) {

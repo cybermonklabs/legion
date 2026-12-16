@@ -3,8 +3,10 @@ package claudebridge
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -461,6 +463,12 @@ func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 		why   string
 	}{
 		{name: "a switch in the environment", extra: []string{"CLAUDE_CODE_USE_FOUNDRY=1"}, why: "CLAUDE_CODE_USE_FOUNDRY"},
+		{name: "a Unix socket in the environment", extra: []string{"ANTHROPIC_UNIX_SOCKET=/run/coverage/anthropic.sock"}, why: "ANTHROPIC_UNIX_SOCKET"},
+		{name: "--setting-sources on the command line", why: "--setting-sources",
+			prepare: func(t *testing.T, at layout) []string {
+				setURL(t, user(at), named)
+				return []string{"--setting-sources", "user,project"}
+			}},
 		{name: "a switch read as off", extra: []string{"CLAUDE_CODE_USE_BEDROCK=0", "CLAUDE_CODE_USE_VERTEX=false"}, via: envURL},
 		{name: "user settings set the base URL", via: named,
 			prepare: func(t *testing.T, at layout) []string { setURL(t, user(at), named); return nil }},
@@ -568,11 +576,13 @@ func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 				script = "script queued,started,init,model,echo,assistant,completed,result:self:1"
 			}
 			var argv []string
+			var config string
 			r := startRigWith(t, append(append([]string{"ANTHROPIC_BASE_URL=" + envURL}, row.extra...), readAhead...), nil,
 				func(cfg *Config) {
 					cfg.journalFile = (&journalFiles{}).open
+					config = envValue(cfg.Env, "CLAUDE_CONFIG_DIR")
 					if row.prepare != nil {
-						cfg.Argv = append(cfg.Argv, row.prepare(t, layout{config: envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), project: dir})...)
+						cfg.Argv = append(cfg.Argv, row.prepare(t, layout{config: config, project: dir})...)
 					}
 					argv = cfg.Argv
 				}, "-p", "--resume", sessionID)
@@ -600,7 +610,7 @@ func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 			if base == envURL || handover.CaptureID == "" {
 				t.Fatalf("no capture ran: ANTHROPIC_BASE_URL %q, hand-over capture %q; the bridge logged:\n%s", base, handover.CaptureID, r.log)
 			}
-			settings, raw := passedSettings(t, r.recorded())
+			settings, raw, path := passedSettings(t, r.recorded(), config)
 			if got := settings.Env["ANTHROPIC_BASE_URL"]; got != base {
 				t.Errorf("the --settings Claude Code got names ANTHROPIC_BASE_URL %q, want the capture's %q: %s", got, base, raw)
 			}
@@ -623,13 +633,19 @@ func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 			if want := strings.TrimPrefix(row.via, provider.URL) + "/v1/messages"; len(got) != 1 || got[0] != want {
 				t.Fatalf("the provider saw %v, want one call to %s", got, want)
 			}
+			r.end()
+			if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("the --settings file %s is still there once the bridge ended: %v", path, err)
+			}
 		})
 	}
 }
 
-// passedSettings is the --settings JSON the fake Claude Code recorded on its command line, decoded
-// and as it came, failing t unless that line holds exactly one --settings argument.
-func passedSettings(t *testing.T, recorded string) (settings struct{ Env map[string]any }, raw string) {
+// passedSettings is the --settings Claude Code got on its command line, as the fake recorded it:
+// the settings, decoded and as written, and their file, which must be one beside the session's
+// journal in config that only its owner can read. It fails t unless that command line holds
+// exactly one --settings argument, and it names a file rather than holds JSON.
+func passedSettings(t *testing.T, recorded, config string) (settings struct{ Env map[string]any }, raw, path string) {
 	t.Helper()
 	for _, line := range strings.Split(recorded, "\n") {
 		args, ok := strings.CutPrefix(line, "argv ")
@@ -640,17 +656,28 @@ func passedSettings(t *testing.T, recorded string) (settings struct{ Env map[str
 			t.Fatalf("Claude Code got %d --settings arguments, want one: %s", n, args)
 		}
 		_, flag, _ := strings.Cut(args, "--settings ")
-		var text json.RawMessage
-		if err := json.NewDecoder(strings.NewReader(flag)).Decode(&text); err != nil {
-			t.Fatalf("Claude Code's --settings is no JSON: %v: %s", err, args)
+		path, _, _ = strings.Cut(flag, " ")
+		if want := strings.TrimSuffix(claudelaunch.JournalPath(config, sessionID), ".jsonl") + ".settings.json"; path != want {
+			t.Fatalf("Claude Code's --settings is %q, want the file %s beside the journal: %s", path, want, args)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Errorf("the --settings file %s has mode %v, want 0600", path, mode)
+		}
+		text, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
 		}
 		if err := json.Unmarshal(text, &settings); err != nil {
-			t.Fatalf("Claude Code's --settings %s: %v", text, err)
+			t.Fatalf("Claude Code's --settings file holds %s: %v", text, err)
 		}
-		return settings, string(text)
+		return settings, string(text), path
 	}
 	t.Fatalf("Claude Code recorded no command line:\n%s", recorded)
-	return settings, ""
+	return settings, "", ""
 }
 
 // Each UserPromptSubmit hook a settings source of Claude Code's names is one Legion does not own,

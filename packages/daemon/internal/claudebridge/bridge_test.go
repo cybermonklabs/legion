@@ -113,6 +113,11 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeClaudeEnv) == "1" {
 		os.Exit(fakeClaude())
 	}
+	// A copy that runs a test as Claude Code (e6Run) gets the capture's --settings before the "--"
+	// that ends the testing package's flags, which the testing package does not know.
+	if i := slices.Index(os.Args, "--settings"); os.Getenv(fakeClaudeEnv) == "0" && i > 0 && i+1 < len(os.Args) {
+		os.Args = slices.Delete(os.Args, i, i+2)
+	}
 	var err error
 	if packageTestdata, err = filepath.Abs("testdata"); err != nil {
 		fmt.Fprintln(os.Stderr, err)

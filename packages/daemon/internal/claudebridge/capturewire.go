@@ -56,9 +56,14 @@ func (b *bridge) startCapture(ctx context.Context, journal *Journal) (env, argv 
 		base, stopped, err = StartCapture(context.WithoutCancel(ctx), CaptureConfig{ID: id, Journal: journal, Gate: gate,
 			Upstream: upstream, Log: b.log, Clock: b.cfg.clock(), ClaudeVersion: version, UncoveredSetting: setting, holds: holds})
 		if err == nil {
-			b.captureID, b.captureGate, b.captureHolds = id, gate, holds
-			b.log.Printf("capture %s forwards Claude Code's model calls to %s, the ANTHROPIC_BASE_URL of %s", id, upstream.Redacted(), route.from)
-			return captureEnv(b.cfg.Env, base), route.argv(base), func() { _ = stopped() }
+			var flag string
+			if flag, err = b.cfg.writeCaptureSettings(route.settingsFor(base)); err != nil {
+				_ = stopped()
+			} else {
+				b.captureID, b.captureGate, b.captureHolds = id, gate, holds
+				b.log.Printf("capture %s forwards Claude Code's model calls to %s, the ANTHROPIC_BASE_URL of %s", id, upstream.Redacted(), route.from)
+				return captureEnv(b.cfg.Env, base), route.argv(flag), func() { _ = stopped(); _ = os.Remove(flag) }
+			}
 		}
 	}
 	b.log.Printf("Claude Code calls its model directly: the capture cannot start: %v", err)
@@ -166,13 +171,12 @@ func (cfg Config) captureRoute() (captureRoute, error) {
 	return route, nil
 }
 
-// argv is Claude Code's command line with one --settings argument, which points its model calls
-// at base, the capture's, and turns every provider switch off: flag settings win over user,
+// settingsFor is the flag settings Claude Code is to read: their env points its model calls at
+// base, the capture's, and turns every provider switch off, and flag settings win over user,
 // project and local settings, also when one of them changes while Claude Code runs, so none of
-// them can send a model call past the capture. It holds the bridge's own flag settings too, since
-// Claude Code reads one --settings. It follows the command line's own arguments, which keep their
-// order, and comes before a "--" that ends its options.
-func (r captureRoute) argv(base string) []string {
+// them can send a model call past the capture. They hold the bridge's own flag settings too, since
+// Claude Code reads one --settings.
+func (r captureRoute) settingsFor(base string) []byte {
 	env := map[string]any{}
 	if own, ok := r.settings["env"].(map[string]any); ok {
 		maps.Copy(env, own)
@@ -184,11 +188,49 @@ func (r captureRoute) argv(base string) []string {
 	settings := maps.Clone(r.settings)
 	settings["env"] = env
 	flag, _ := json.Marshal(settings) // decoded JSON and strings always encode
+	return flag
+}
+
+// argv is Claude Code's command line with one --settings argument, path, the file of settingsFor.
+// It follows the command line's own arguments, which keep their order, and comes before a "--"
+// that ends its options.
+func (r captureRoute) argv(path string) []string {
 	end := slices.Index(r.rest, "--")
 	if end < 0 {
 		end = len(r.rest)
 	}
-	return slices.Concat(r.rest[:end], []string{"--settings", string(flag)}, r.rest[end:])
+	return slices.Concat(r.rest[:end], []string{"--settings", path}, r.rest[end:])
+}
+
+// writeCaptureSettings writes settings, Claude Code's flag settings, to a file beside the journal
+// that only the bridge's user can read, and answers its path: on the command line they would show
+// in the process list, and the launch's own may hold credentials. A file an earlier bridge left
+// there, or a link to another, is removed first, never written through.
+func (cfg Config) writeCaptureSettings(settings []byte) (string, error) {
+	journal, err := cfg.JournalPath()
+	if err != nil {
+		return "", err
+	}
+	path := strings.TrimSuffix(journal, ".jsonl") + ".settings.json"
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, err = file.Write(settings)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
 }
 
 // settingsBaseURL is the ANTHROPIC_BASE_URL that the env of settings, the text of source, sets,
@@ -235,16 +277,28 @@ func switchOn(value string) bool {
 var managedSettingsDir = "/etc/claude-code"
 
 // captureBypass is why some model call of Claude Code's may not go through the capture, or "":
-// a provider switch in the environment, or a settings source Claude Code applies to its own
-// environment (settingsSources) whose env turns a switch on or, outside chainedTiers, sets
-// ANTHROPIC_BASE_URL (envBypass), or a gateway login the configuration directory stores. A source
-// that exists and cannot be read or parsed counts as one that sets them: the capture is a witness
-// only where it sees every call.
+// a provider switch or ANTHROPIC_UNIX_SOCKET in the environment, a --setting-sources argument,
+// a settings source Claude Code applies to its own environment (settingsSources) whose env turns
+// a switch on or, outside chainedTiers, sets ANTHROPIC_BASE_URL (envBypass), or a gateway login the
+// configuration directory stores. A source that exists and cannot be read or parsed counts as one
+// that sets them: the capture is a witness only where it sees every call.
+//
+// Claude Code 2.1.310 and 2.1.311 send each model call to ANTHROPIC_UNIX_SOCKET where it names one,
+// whatever ANTHROPIC_BASE_URL says, and no settings file can set it. --setting-sources leaves out
+// settings sources the capture would otherwise read to choose its upstream.
 func (cfg Config) captureBypass() string {
 	for _, name := range providerSwitches {
 		if switchOn(envValue(cfg.Env, name)) {
 			return name + " in the bridge's environment"
 		}
+	}
+	if envValue(cfg.Env, "ANTHROPIC_UNIX_SOCKET") != "" {
+		return "ANTHROPIC_UNIX_SOCKET in the bridge's environment"
+	}
+	if slices.ContainsFunc(cfg.Argv[1:], func(arg string) bool {
+		return arg == "--setting-sources" || strings.HasPrefix(arg, "--setting-sources=")
+	}) {
+		return "Claude Code's command line passes --setting-sources, which changes the settings it reads"
 	}
 	if why := cfg.eachSettingsFile(envBypass); why != "" {
 		return why
