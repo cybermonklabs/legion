@@ -33,7 +33,7 @@ const failureLimit = 20
 func windowLimits(d *Deps) { d.Limits.LaunchFailures = failureLimit }
 
 // windowHarnessOf is a harness over c, which the store holds, whose launch budget runs out at
-// failureLimit, paced at the shipped rate where paced is set.
+// failureLimit, paced at the rate these tests chose (wakeRate) where paced is set.
 func windowHarnessOf(t *testing.T, c Claim, paced bool) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -55,7 +55,7 @@ func windowHarnessOf(t *testing.T, c Claim, paced bool) *harness {
 func failBeforeReady(h *harness) {
 	h.t.Helper()
 	h.observe(runtime.Gone)
-	h.advance(wakeInterval + wakePart)
+	h.advance(wakeInterval)
 }
 
 // wantWaitingOutTheHour fails unless the claim was asked to start starts times, waits launching
@@ -121,7 +121,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		// The 21st launch fails as well. The budget the retry started over counts one, but the
 		// hour ending now holds the limit again, the second failure's to the 21st, so the claim
 		// waits rather than failing, until the second failure is an hour old.
-		second := first.Add(wakeInterval + wakePart)
+		second := first.Add(wakeInterval)
 		h.observe(runtime.Gone)
 		wantWaitingOutTheHour(h, failureLimit+1, second.Add(time.Hour))
 		h.wantBudgets(Budgets{LaunchFailures: 1})
@@ -142,7 +142,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.wantState(StateFailed)
 
 		h.advance(time.Minute)
-		h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByController})
+		h.must(RequestAskedRetry{Claim: h.token, By: AskedByController})
 
 		h.wantStarts(h.token, failureLimit+1)
 		h.wantBudgets(Budgets{})
@@ -158,7 +158,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
-		h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByController})
+		h.must(RequestAskedRetry{Claim: h.token, By: AskedByController})
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
@@ -179,7 +179,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
-		if err := h.m.ForgetLaunchFailures(h.ctx, string(SuspendedByOperator)); err != nil {
+		if err := h.m.ForgetLaunchFailures(h.ctx, string(AskedByOperator)); err != nil {
 			t.Fatalf("empty the window: %v", err)
 		}
 		h.advance(0)
@@ -196,7 +196,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 
 	t.Run("a person's retry that empties the window of a failed claim lets the workflow's retry launch it", func(t *testing.T) {
 		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
-		if err := h.m.ForgetLaunchFailures(h.ctx, string(SuspendedByOperator)); err != nil {
+		if err := h.m.ForgetLaunchFailures(h.ctx, string(AskedByOperator)); err != nil {
 			t.Fatalf("empty the window: %v", err)
 		}
 		h.wantState(StateFailed)
@@ -225,7 +225,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 		h.wantBudgets(Budgets{})
 
-		h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
@@ -492,7 +492,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
-		h.must(RequestSuspend{Claim: h.token, Reason: "the operator drains the issue", By: SuspendedByOperator})
+		h.must(RequestSuspend{Claim: h.token, Reason: "the daemon drains the issue", By: SuspendedByDaemon})
 
 		h.wantState(StateSuspended)
 		if stored := h.store.load(h.token); stored.State != StateSuspended {
@@ -564,7 +564,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		<-started
 		suspended := make(chan error, 1)
 		go func() {
-			suspended <- h.handle(RequestSuspend{Claim: h.token, Reason: "the operator suspended it", By: SuspendedByOperator})
+			suspended <- h.handle(RequestSuspend{Claim: h.token, Reason: "the daemon suspended it", By: SuspendedByDaemon})
 		}()
 		if err := <-cut; err == nil {
 			t.Fatal("the relaunch ran to completion, want it cut short by the suspension")

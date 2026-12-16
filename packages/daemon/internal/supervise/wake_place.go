@@ -1,12 +1,13 @@
 package supervise
 
 // A wake's place in the pacing's queues: the queue a paced wake of a claim waits in and the reason
-// it goes ahead there (WakeQueue, wakeReason), the place it takes there (placeFor), the moves a
-// message mark, a sign-off mark and a place the boot took earlier make it (markMessage,
-// markSignOff, takeEarlierPlace), the position a suspension or stop keeps for the claim's next
-// launch (keepWakePlace), and the binding of the machine's TimerWake to that place (bindWake,
-// placeTimer). Whether a launch waits for its place, runs at once or is held by the pause is the
-// wake gate's decision, in wake.go (reserveWake, wakeNow).
+// it goes ahead there (WakeQueue, wakeReason), the place it takes there at the rank of its issue
+// and the bound it waits there by (placeFor, issueRank, boundPlace), the moves a message mark, a
+// sign-off mark and a place the boot took earlier make it (markMessage, markSignOff,
+// takeEarlierPlace), the position a stop keeps for the claim's next launch (keepWakePlace), and
+// the binding of the machine's TimerWake to that place (bindWake, placeTimer). Whether a launch
+// waits for its place, runs at once or is held by the pause is the wake gate's decision, in wake.go
+// (reserveWake, wakeNow).
 
 import (
 	"context"
@@ -20,6 +21,28 @@ import (
 // so a paced wake comes due on the clock that times everything else of a machine.
 func NewPacer(limiter *wakepace.Limiter, clock Clock) *wakepace.Pacer {
 	return wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) { clock.At(at, f) })
+}
+
+// startOwedBound is the most a start the claim is owed waits in the wake pacing, counted from when
+// it was first owed (Claim.OwedStartSince): past it the wake leaves its queue, outside the rate, and
+// runs (boundPlace), and the daemon says so at Warn (startOverdueLine). The pacing spreads a wave of
+// session loads so that they do not all land at once, which is no reason to leave the work of an
+// open step waiting on a stopped agent without end: the bound is where spreading the wave gives way
+// to that work.
+const startOwedBound = 10 * time.Minute
+
+// startOverdueLine is the line of a start that waited past startOwedBound, at Warn, naming the
+// claim, its issue and how long the start waited (tellOverdue).
+const startOverdueLine = "supervise: an owed start waited past its bound in the wake pacing; it runs now, outside the rate"
+
+// tellOverdue writes startOverdueLine for a wake the pacing let out at its bound
+// (wakepace.Let.Overdue).
+func (m *Machine) tellOverdue(let wakepace.Let) {
+	if !let.Overdue {
+		return
+	}
+	owed := m.claim.OwedStartSince()
+	m.log.Warn(startOverdueLine, "issue", m.claim.Issue, "owedSince", owed, "waited", let.At.Sub(owed))
 }
 
 // letOut reports how the pacing let the wake's place out, and false for a wake whose place has not
@@ -60,11 +83,12 @@ func (w *wake) leave() {
 // and the boot reads it for the places it takes (internal/daemon's placeRelaunches), so none of
 // them sorts a claim apart.
 //
-// The controller's or the operator's suspension or stop of a claim whose launch waits keeps that
-// launch's position in memory (keepWakePlace): its queue, its order among the pacing's joins, and
-// its original join time and turn. The claim's next launch takes the position back ahead of every
-// wake that joined that queue later (placeFor), in the first queue where the position was kept
-// there, even once the charged death that put it there is cleared, or where this rule names the
+// The controller's or the operator's stop of a claim whose launch waits keeps that launch's
+// position in memory (keepWakePlace), and so does the suspension of a fresh session one of them
+// asks for (RequestSuspend.KeepsWakePlace): its queue, its order among the pacing's joins, and its
+// original join time and turn. The claim's next launch takes the position back ahead of every
+// later join of the same rank in that queue (placeFor), in the first queue where the position was
+// kept there, even once the charged death that put it there is cleared, or where this rule names the
 // first now, including a standing sign-off mark. The line its let-out writes counts its wait and
 // turns from the original join, and a returned position counts in the bound the pacer keeps for a
 // first-queue wake (wakepace.Pacer).
@@ -76,7 +100,7 @@ func WakeQueue(c *Claim) wakepace.Queue {
 }
 
 // WakeReason is why a paced wake of a claim goes ahead in the pacing's first queue (wakeReason),
-// which the line of a wake the first queue lets out names (WakeRanFields); the empty WakeReason is
+// which the line of a wake the first queue lets out names (wakeRanFields); the empty WakeReason is
 // none.
 type WakeReason string
 
@@ -107,36 +131,63 @@ func wakeReason(c *Claim) WakeReason {
 
 // placeFor is the place a paced launch of this claim waits in: carried, the place its caller took
 // for it (RequestSpawn.Place, RecordedDeath.Place), by the rule RequestSpawn.Place states; else,
-// where a suspension or stop kept an unspent position for the claim's launch (Machine.keptPlace),
-// that position taken back (wakepace.KeptPlace.Rejoin), in the first queue where it was kept there
-// or where the claim's current reason names the first, and in the second otherwise. A position
-// spent before Rejoin joins afresh, as does a launch with no position. A carried place that waits
-// in the second queue while the claim's current reason names the first moves there
-// (wakepace.Place.Mark), as a mark moves a waiting wake (markMessage, markSignOff). A carried
-// place the pacer let out an interval or more before now is not run at once: the launch joins its
-// queue afresh, and the gate says so.
-func (m *Machine) placeFor(carried *wakepace.Place, now time.Time) *wakepace.Place {
+// where a stop or a fresh session's suspension kept an unspent position for the claim's launch
+// (Machine.keptPlace), that position taken back (wakepace.KeptPlace.Rejoin), in the first queue
+// where it was kept there or where the claim's current reason names the first, and in the second
+// otherwise. A position spent before Rejoin joins afresh, as does a launch with no position, each
+// at the rank of the claim's issue
+// (issueRank). A carried place that waits in the second queue while the claim's current reason
+// names the first moves there (wakepace.Place.Mark), as a mark moves a waiting wake (markMessage,
+// markSignOff). A carried place the pacer let out an interval or more before now is not run at
+// once: the launch joins its queue afresh, and the gate says so. Whichever place it is, it is
+// bounded by the start the claim is owed (boundPlace).
+func (m *Machine) placeFor(ctx context.Context, carried *wakepace.Place, now time.Time) *wakepace.Place {
 	queue := WakeQueue(&m.claim)
+	place := carried
 	if carried == nil {
 		if kept := m.keptPlace; !kept.IsZero() {
-			return kept.Rejoin(queue)
+			place = kept.Rejoin(queue)
+		} else {
+			place = m.deps.WakePace.Pacer.Join(queue, m.issueRank(ctx))
 		}
-		return m.deps.WakePace.Pacer.Join(queue)
-	}
-	let, out := carried.Let()
-	if !out {
+	} else if let, out := carried.Let(); !out {
 		if queue == wakepace.First {
 			carried.Mark()
 		}
-		return carried
+	} else if now.Sub(let.At) >= m.deps.WakePace.Interval {
+		place = m.deps.WakePace.Pacer.Join(queue, m.issueRank(ctx))
+		m.log.Warn("supervise: this launch reached the wake gate an interval or more after the pacing let out the place its caller took; it joins its queue afresh",
+			"letOut", let.At, "late", now.Sub(let.At), "queue", queue.String(), "due", place.Estimate())
 	}
-	if now.Sub(let.At) < m.deps.WakePace.Interval {
-		return carried
-	}
-	place := m.deps.WakePace.Pacer.Join(queue)
-	m.log.Warn("supervise: this launch reached the wake gate an interval or more after the pacing let out the place its caller took; it joins its queue afresh",
-		"letOut", let.At, "late", now.Sub(let.At), "queue", queue.String(), "due", place.Estimate())
+	m.boundPlace(place, now)
 	return place
+}
+
+// issueRank is the rank of the claim's issue (Deps.IssueRank), read under the RPC
+// timeout. A read that fails is logged and answers the zero Rank: the place waits after every
+// ranked place rather than not at all.
+func (m *Machine) issueRank(ctx context.Context) wakepace.Rank {
+	if m.deps.IssueRank == nil {
+		return wakepace.Rank{}
+	}
+	reading, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
+	defer cancel()
+	rank, err := m.deps.IssueRank(reading, m.claim.Issue)
+	if err != nil {
+		m.log.Warn("supervise: could not read the rank of the claim's issue; its launch waits after every ranked one", "error", err)
+		return wakepace.Rank{}
+	}
+	return rank
+}
+
+// boundPlace lets place out startOwedBound after the start the claim is owed was raised
+// (Claim.OwedStartSince), outside the rate, if it still waits then (wakepace.Place.LetOutBy), judged
+// at now, the caller's reading of the clock. A bound that has come lets the place out at once, so it
+// is set before the place is bound to TimerWake (bindWake), whose release takes the machine's lock.
+func (m *Machine) boundPlace(place *wakepace.Place, now time.Time) {
+	if owed := m.claim.OwedStartSince(); !owed.IsZero() {
+		place.LetOutBy(owed.Add(startOwedBound), now)
+	}
 }
 
 // bindWake hands place the release that fires this machine's TimerWake when the pacer lets the
@@ -217,8 +268,7 @@ func (m *Machine) detachWake() {
 // (wakepace.Place.Joined): the line its run writes names that due time beside what moved carried
 // while it waited (wakeRan), all of one join.
 //
-// Nothing is told the daemon here: the wake still waits in a queue, which it was told at the end
-// of the decision that parked it (tellWakeQueue), and its let-out is told when it comes (wakeNow).
+// The wake still waits in its queue, and its let-out comes at its turn (wakeNow).
 func (m *Machine) takeEarlierPlace(carried *wakepace.Place) bool {
 	w := m.pacedWake()
 	if carried == nil || w == nil || w.place == nil || !m.placeBefore(carried, w.place) {
@@ -227,6 +277,7 @@ func (m *Machine) takeEarlierPlace(carried *wakepace.Place) bool {
 	m.log.Info("supervise: the relaunch a report of the recorded death parked takes the place the boot took for it",
 		"due", carried.Estimate(), "queue", carried.Queue().String())
 	w.place, w.dueAtJoin = carried, carried.Joined().Due
+	m.boundPlace(carried, m.deps.Clock.Now())
 	m.rebindWake(carried)
 	return true
 }
@@ -337,8 +388,9 @@ func (m *Machine) moveWakeToFirst(line string, markedAt time.Time) {
 }
 
 // keepWakePlace keeps a waiting launch's position before letGo disarms its timer, for the claim's
-// next launch (Machine.keptPlace, placeFor), at a controller's or operator's suspension or stop
-// (keepsWakePlace). Only a wake that starts a process holds one (StartsProcess). Keep and a racing
+// next launch (Machine.keptPlace, placeFor), at a controller's or operator's stop
+// (keepsWakePlace) and at a fresh session's suspension (RequestSuspend.KeepsWakePlace). Only a
+// wake that starts a process holds one (StartsProcess). Keep and a racing
 // turn are decided under the pacer's lock: a returned place let out first has spent its position,
 // and Keep answers nothing (wakepace.Place.Keep).
 func (m *Machine) keepWakePlace() {

@@ -10,7 +10,7 @@ import (
 )
 
 // TodoHeldAt is the next_at of a controller todo wake awaiting an admission pass's slot
-// judgement. Like CatchUpHeldAt, it is no due moment: no clock of this daemon reaches it, so an
+// judgement. It is no due moment: no clock of this daemon reaches it, so an
 // outbox lane cannot publish the wake before admission judges it. The payload remains a normal
 // ControllerNotice of kind TodoNotice; created_at keeps the first event's time. Admission either
 // makes that row due with Store.ExpediteOutbox or consumes it with Store.DropOutboxRow, in the
@@ -24,8 +24,8 @@ var TodoHeldAt = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 // project. The paying pass keeps this row locked until its release or consumption commits.
 //
 // Both reads go through outbox_project_todo (project, next_at, id), which holds the controller
-// todo notices alone. Every project's held wakes share one next_at, and so does every held
-// catch-up (CatchUpHeldAt), so a plan that started from outbox_due's next_at equality would walk
+// todo notices alone. Every project's held wakes share one next_at, so a plan that started from
+// outbox_due's next_at equality would walk
 // every project's held rows. The planner chose that plan wherever its statistics said no row
 // stands at TodoHeldAt, as they say when the held rows came after the last analyze. So the held
 // read bounds (project, next_at) as a row, from (project, TodoHeldAt) to (project, TodoHeldAt):

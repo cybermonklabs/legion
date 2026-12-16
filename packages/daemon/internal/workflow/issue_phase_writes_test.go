@@ -91,7 +91,7 @@ func TestARootLeavingUnderTheOperatorsTreeEndsItsTask(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.leave(ctx, tx, *issue, "backlog", "a test")
+		return engine.leave(ctx, tx, *issue, "icebox", "a test")
 	}); err != nil {
 		t.Fatalf("the leave under the operator's tree: %v", err)
 	}

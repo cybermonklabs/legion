@@ -28,17 +28,13 @@ var _ = declareRoute(routeDecl{
 		"backoff.\n\n"+
 		"The daemon queues publication at boot, when a claim becomes ready, and when a claim write changes "+
 		"the session holding a role. This includes registration, replacement or removal of a session, "+
-		"retirement, failure and suspension other than idle release. A claim whose idle pod was released or "+
-		"whose project was paused keeps its session, phase, task and role. The wake and launch that resume it "+
-		"do not change the set. A claim resuming the same session after another kind of suspension appears "+
-		"again as soon as its first queued or launching write commits. This can precede registration. The "+
-		"claim update and the queued publication commit in one transaction.\n\n"+
+		"retirement and failure. The claim update and the queued publication commit in one transaction.\n\n"+
 		"If a claim end fails with a retryable store error, the daemon retries the claim write at the next "+
 		"decision. Publication can follow only once that write commits. Until then the store still holds the "+
 		"live claim.\n\n"+
 		"An ended claim's session remains a holder until the next publication succeeds. If the process did "+
 		"not stop, it can still use its Dispatch bearer in that interval.\n\n"+
-		"If the store permanently refuses an end, it does not take effect. This includes suspension, stop, "+
+		"If the store permanently refuses an end, it does not take effect. This includes stop, "+
 		"failure and retirement of the round's ask on stop. The daemon reloads the claim from the store and "+
 		"rebuilds its in-memory state from that row. The session stays listed while that claim remains live. "+
 		"The daemon logs supervise: a claim write the store refused at Error and waits one probe interval "+

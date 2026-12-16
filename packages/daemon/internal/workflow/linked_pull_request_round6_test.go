@@ -13,9 +13,9 @@ import (
 // (dispatch://INFRA-5910 D6, v16), also where the run leaves before its first phase and is then set
 // done. LEGION-209, a child of the running LEGION-208, starts its run and links acme/deploy#6990,
 // which GitHub merges during that run; the first read of the link records the merge. A person moves
-// LEGION-209 to the backlog and back to todo: its next run clears the merged row, and the read of
-// the link that the clear queues records nothing of it (D3, v17). A person then moves it to the
-// backlog before the new run starts its first phase, which leaves the record at phase done, and
+// LEGION-209 to icebox and back to todo: its next run clears the merged row, and the read of
+// the link that the clear queues records nothing of it (D3, v17). A person then moves it to
+// icebox before the new run starts its first phase, which leaves the record at phase done, and
 // then sets it done: no check opens, as on main, where the clear deleted the merge for good.
 //
 // The fault it catches: a read the clear queued that records the merged pull request again, under
@@ -36,7 +36,7 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckWhenTheNextRunLeavesBeforeItsFirs
 	mustSpend(t, "the first read of "+linkedPR+", merged", r.apply("read-6990", read))
 
 	r.at(2 * time.Hour)
-	r.person(t, child, "backlog")
+	r.person(t, child, "icebox")
 	r.at(3 * time.Hour)
 	r.person(t, child, "todo")
 	if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Admitted || issue.Generation != 4 {
@@ -49,7 +49,7 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckWhenTheNextRunLeavesBeforeItsFirs
 	}
 
 	r.at(5 * time.Hour)
-	r.person(t, child, "backlog")
+	r.person(t, child, "icebox")
 	if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Done {
 		t.Fatalf("premise: after the park before its first phase %s stands in %s, want done", child, issue.Phase)
 	}

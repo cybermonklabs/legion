@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -19,9 +20,9 @@ import (
 // agent, as every real worker connection has it: a send under a delivery id the shim already
 // carried is answered from the shim's record and never reaches Oh My Pi. So what a turn's
 // confirmation records as told must be the news of the send under that id that reached the agent,
-// never a rendering the daemon made later and sent under the same id. The daemon gives every new
-// rendering of a task's news a new id (supervise's currentNews), so the shim forwards it, and Oh My
-// Pi takes it or answers it busy.
+// never a rendering the daemon made later and sent under the same id. A task keeps its id across
+// every rendering of its news (supervise's Delivery), so the daemon credits what the shim's record
+// of the id carries, or nothing where it cannot say (supervise's Machine.shimCopy).
 
 // shimConn is a worker connection through the shim's delivery dedupe: a send reaches the agent —
 // the embedded fake connection, which stands for Oh My Pi — only where the dedupe forwards it, and
@@ -72,27 +73,31 @@ func earlierPromptsTurn(t *testing.T, r *newsPathRig, machine *supervise.Machine
 	machine.Wait()
 }
 
-// theReopeningIsToldByTheTaskSentAgain ends the earlier prompt's turn, sends the task again at its
-// end, where the agent takes it, and has its turn confirm it: that task leads with the opening the
-// reopening owes, and its confirmation raises the version and clears the opening.
-func theReopeningIsToldByTheTaskSentAgain(t *testing.T, r *newsPathRig, machine *supervise.Machine, shim *shimConn) {
+// theReopeningIsToldByTheNextNewsTask ends the earlier prompt's turn, whose result settled the
+// task, so the reviewer holds nothing; the sweep's news then queues a task of its own, which the
+// shim forwards under that task's own id and which leads with the opening the reopening owes, and
+// that task's confirmation clears the opening.
+func theReopeningIsToldByTheNextNewsTask(t *testing.T, r *newsPathRig, machine *supervise.Machine, shim *shimConn) {
 	t.Helper()
 	shim.FailPrompt(nil)
-	before := len(shim.sentToTheAgent())
 	endTurn(r.ctx, t, machine, machine.Claim().Token)
-	// The task can hold an earlier prompt's read mark, so the send's own outcome is waited for
-	// rather than the mark.
 	machine.Wait()
-	sent := machine.Claim().Pending
-	if sent == nil || sent.MarkedBy != sent.ID {
-		t.Fatalf("the reviewer holds %+v after its turn's end, want the task sent again and acknowledged under its id", sent)
+	if held := machine.Claim().Pending; held != nil {
+		t.Fatalf("the reviewer holds %+v after the earlier prompt's turn, want the task that turn ran settled", held)
 	}
+	before := len(shim.sentToTheAgent())
+	r.sweepNews()
+	r.run(ofKind(record.OutboxKindDesignChanges))
+	if got := r.run(startOf(pathRoot, claim.RoleReviewer, true)); len(got) != 1 {
+		t.Fatalf("the reviewer's news-only starts after the sweep = %d, want the one that tells the reopening", len(got))
+	}
+	told := r.delivered(machine)
 	reached := shim.sentToTheAgent()[before:]
-	if len(reached) != 1 || reached[0].DeliveryID != sent.ID || !strings.Contains(reached[0].Message, carriedOpened) {
-		t.Fatalf("the prompts that reached the agent at the turn's end = %+v, want the task under %s leading with the opening", reached, sent.ID)
+	if len(reached) != 1 || reached[0].DeliveryID != told.ID || !strings.Contains(reached[0].Message, carriedOpened) {
+		t.Fatalf("the prompts that reached the agent after the sweep = %+v, want the news task %s leading with the opening", reached, told.ID)
 	}
 	r.startTurn(machine)
-	r.wantTold("after the confirmation of the task the agent took with the opening", pathRoot, record.AudienceHolder, 4, false)
+	r.wantTold("after the confirmation of the task that told the opening", pathRoot, record.AudienceHolder, 4, false)
 }
 
 // Path A: a restart. An earlier daemon's prompt X of the reviewer's news task, the change list of
@@ -101,8 +106,10 @@ func theReopeningIsToldByTheTaskSentAgain(t *testing.T, r *newsPathRig, machine 
 // still owed that news, so its row owes a new opening. The booted daemon renders the task again with
 // the opening, asks the agent, which answers that it is not streaming, and sends the task. Under X
 // the shim answers that send from its record and the agent never reads it, so the turn that starts
-// is X's, with no opening; the daemon then records nothing of the opening for it. X's turn and its
-// result leave the reviewer owed the opening, and the task the agent does take is told it.
+// is X's, with no opening; the delivery's row kept that the shim holds X's record (supervise's
+// Delivery.ShimRecord), so the daemon credits that turn with what X carried, version 4, and records
+// nothing of the opening. X's turn and its result serve the task and leave the reviewer owed the
+// opening, which the next news task tells.
 func TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRead(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -131,8 +138,8 @@ func TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRea
 	r.hello(restored)
 
 	earlierPromptsTurn(t, r, restored, first.ID)
-	r.wantTold("after the turn and the result of the prompt the earlier daemon sent", pathRoot, record.AudienceHolder, 3, true)
-	theReopeningIsToldByTheTaskSentAgain(t, r, restored, shim)
+	r.wantTold("after the turn and the result of the prompt the earlier daemon sent", pathRoot, record.AudienceHolder, 4, true)
+	theReopeningIsToldByTheNextNewsTask(t, r, restored, shim)
 }
 
 // Path B: one daemon. The reviewer's news task X, the change list of version 4 and no opening,
@@ -140,8 +147,8 @@ func TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRea
 // the next send (supervise's refused). The gate closes and opens again, so the reviewer's row owes a
 // new opening. The reconnect's hello renders the task again with the opening and sends it. Under X
 // the shim answers that send from its record, so the turn that starts is X's, with no opening; the
-// daemon then records nothing of the opening for it. X's turn and its result leave the reviewer owed
-// the opening, and the task the agent does take is told it.
+// daemon then records nothing of the opening for it. X's turn and its result serve the task and
+// leave the reviewer owed the opening, which the next news task tells.
 func TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRead(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -170,5 +177,5 @@ func TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgent
 
 	earlierPromptsTurn(t, r, reviewer, first.ID)
 	r.wantTold("after the turn and the result of the prompt whose answer was lost", pathRoot, record.AudienceHolder, 3, true)
-	theReopeningIsToldByTheTaskSentAgain(t, r, reviewer, shim)
+	theReopeningIsToldByTheNextNewsTask(t, r, reviewer, shim)
 }

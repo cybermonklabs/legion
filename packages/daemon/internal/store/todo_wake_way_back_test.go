@@ -45,7 +45,7 @@ func TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue(t 
 		insert("LEGION-3", record.ControllerNotice{Kind: record.TickNotice}, at, record.TodoHeldAt),
 		insert("LEGION-4", todo, at, at.Add(30*time.Second)),
 		insert("LEGION-5", todo, at, at.Add(time.Minute)),
-		insert("LEGION-6", record.Notice{Kind: "held", Role: claim.RoleArchitect, Reason: "waiting"}, at, record.CatchUpHeldAt),
+		insert("LEGION-6", record.Notice{Kind: "held", Role: claim.RoleArchitect, Reason: "waiting"}, at, record.TodoHeldAt),
 	}
 	read := func(want record.OutboxRow) record.OutboxRow {
 		t.Helper()

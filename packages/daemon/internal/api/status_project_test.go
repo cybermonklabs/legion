@@ -156,16 +156,16 @@ func TestRerunChildRefusesAChildOfAnotherProject(t *testing.T) {
 func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) {
 	h, _, statuses := statusHarness(t)
 	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
-		"grantId": h.controllerSession(), "issue": statusChild, "status": "backlog", "expectedSequence": 4,
+		"grantId": h.controllerSession(), "issue": statusChild, "status": "icebox", "expectedSequence": 4,
 	}, nil)
 	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
 		t.Fatalf("set_status = %d %s, want 200 {}", recorder.Code, recorder.Body)
 	}
-	if want := []statusWrite{{issue: statusChild, status: "backlog", seq: 4}}; !reflect.DeepEqual(statuses.writes, want) {
+	if want := []statusWrite{{issue: statusChild, status: "icebox", seq: 4}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Errorf("Dispatch took the writes %#v, want %#v", statuses.writes, want)
 	}
-	if got := recordedChild(t, h, statusChild); got == nil || got.Phase != phase.Done || got.Status != "backlog" || got.LastDispatchSeq != 5 {
-		t.Errorf("the child's record once set_status answered = %#v, want it parked (phase done, status backlog) at its write's sequence 5", got)
+	if got := recordedChild(t, h, statusChild); got == nil || got.Phase != phase.Done || got.Status != "icebox" || got.LastDispatchSeq != 5 {
+		t.Errorf("the child's record once set_status answered = %#v, want it parked (phase done, status icebox) at its write's sequence 5", got)
 	}
 }
 

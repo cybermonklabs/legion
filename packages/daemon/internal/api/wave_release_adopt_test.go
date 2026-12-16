@@ -138,15 +138,15 @@ func (a *adoptionHarness) releaseUnsettled(keys ...string) *httptest.ResponseRec
 	return a.requestUnsettled(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(a.t), "issues": keys}, nil)
 }
 
-// assertTheArchitectsBacklogStands is the architect of adoptionTree writing backlog on key in
-// Dispatch (ownersBacklog). The daemon takes that write as a person's move because that architect
+// assertTheArchitectsIceboxStands is the architect of adoptionTree writing icebox on key in
+// Dispatch (ownersIcebox). The daemon takes that write as a person's move because that architect
 // owns key in its tree: key leaves the workflow as a child of adoptionTree, at phase done with no
 // linger of its own.
-func (a *adoptionHarness) assertTheArchitectsBacklogStands(key string) {
+func (a *adoptionHarness) assertTheArchitectsIceboxStands(key string) {
 	a.t.Helper()
-	ownersBacklog(a.t, a.harness, []intake.Handler{blockers.NewMirror(a.records, testDispatchProject), a.engine, a.admission}, a.statuses, a.architect, key)
+	ownersIcebox(a.t, a.harness, []intake.Handler{blockers.NewMirror(a.records, testDispatchProject), a.engine, a.admission}, a.statuses, a.architect, key)
 	if got := a.record(key); got.Tree != adoptionTree || got.Lingers() {
-		a.t.Fatalf("%s after the backlog of the architect of %s = %#v, want it out of the workflow as a child of that tree, with no linger of its own", key, adoptionTree, got)
+		a.t.Fatalf("%s after the icebox of the architect of %s = %#v, want it out of the workflow as a child of that tree, with no linger of its own", key, adoptionTree, got)
 	}
 }
 
@@ -279,7 +279,7 @@ func TestReleaseAdoptsAQueuedRootDispatchShowsTodo(t *testing.T) {
 	if len(a.statuses.writes) != 0 {
 		t.Fatalf("Dispatch writes = %#v, want none: the child is already todo", a.statuses.writes)
 	}
-	a.assertTheArchitectsBacklogStands(adoptionChild)
+	a.assertTheArchitectsIceboxStands(adoptionChild)
 }
 
 // A queued root the release adopts that waits on an unfinished Dispatch issue joins the tree and
@@ -330,18 +330,18 @@ func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t 
 	}
 }
 
-// A queued root that left the line for backlog, lingering as a root of its own, and was then made
+// A queued root that left the line for icebox, lingering as a root of its own, and was then made
 // a child of a live tree is in the tree when its release answers, and runs there from the release's
 // own todo write, which the record takes in the request (recordOwnStatusWrite), as it takes any
 // parked child's todo; that write's event, once delivered, changes nothing.
-func TestReleaseAdoptsAQueuedRootFromBacklog(t *testing.T) {
+func TestReleaseAdoptsAQueuedRootFromIcebox(t *testing.T) {
 	a := newAdoptionHarness(t, 1)
 	a.observe(adoptionChild, 1, "todo", "", true)
-	a.observe(adoptionChild, 2, "backlog", "", true)
+	a.observe(adoptionChild, 2, "icebox", "", true)
 	if got := a.record(adoptionChild); got.Tree != adoptionChild || got.Phase != phase.Done || !got.Lingers() {
 		t.Fatalf("%s = %#v, want its own tree lingering at done", adoptionChild, got)
 	}
-	a.shows(adoptionChild, "backlog", adoptionTree, 3, true)
+	a.shows(adoptionChild, "icebox", adoptionTree, 3, true)
 
 	if recorder := a.release(adoptionChild); recorder.Code != http.StatusOK {
 		t.Fatalf("release of %s = %d %s, want released", adoptionChild, recorder.Code, recorder.Body)
@@ -358,18 +358,18 @@ func TestReleaseAdoptsAQueuedRootFromBacklog(t *testing.T) {
 		Status: "todo", Title: adoptionChild, Parent: adoptionTree, Rank: "B", HandedOver: true, DaemonActor: true})
 	got := a.record(adoptionChild)
 	a.assertJoinedAndWaiting(adoptionChild, got.Generation)
-	a.assertTheArchitectsBacklogStands(adoptionChild)
+	a.assertTheArchitectsIceboxStands(adoptionChild)
 }
 
-// The state INFRA-214 reached: queued with the label, moved to backlog (its own tree lingers), the
-// label taken off, then todo again, which re-admits nothing without the label and leaves the record
-// todo at done, its linger's close and suspend still queued. One release runs it in the live tree,
-// and that old linger's expiry closes nothing of it.
+// The state INFRA-214 reached: queued with the label, moved out of the workflow by a person (its
+// own tree lingers), the label taken off, then todo again, which re-admits nothing without the
+// label and leaves the record todo at done, its linger's close and suspend still queued. One
+// release runs it in the live tree, and that old linger's expiry closes nothing of it.
 func TestReleaseAdoptsTheStateInfra214Reached(t *testing.T) {
 	a := newAdoptionHarness(t, 1)
 	a.observe(adoptionChild, 1, "todo", "", true)
-	a.observe(adoptionChild, 2, "backlog", "", true)
-	a.observe(adoptionChild, 3, "backlog", "", false)
+	a.observe(adoptionChild, 2, "icebox", "", true)
+	a.observe(adoptionChild, 3, "icebox", "", false)
 	a.observe(adoptionChild, 4, "todo", "", false)
 	queued := a.record(adoptionChild)
 	g := queued.Generation
@@ -403,7 +403,7 @@ func TestReleaseAdoptsTheStateInfra214Reached(t *testing.T) {
 	if got := a.record(adoptionChild); !reflect.DeepEqual(got, adopted) {
 		t.Fatalf("%s after its old linger expired = %#v, want it unchanged from %#v", adoptionChild, got, adopted)
 	}
-	a.assertTheArchitectsBacklogStands(adoptionChild)
+	a.assertTheArchitectsIceboxStands(adoptionChild)
 }
 
 // A labelled todo issue under a backlog child of the live tree, which the tree's architect has not
@@ -431,7 +431,7 @@ func TestReleaseAdoptsAHeldRootUnderAnUnreleasedChild(t *testing.T) {
 	if len(a.statuses.writes) != 0 {
 		t.Fatalf("Dispatch writes = %#v, want none: the child is already todo", a.statuses.writes)
 	}
-	a.assertTheArchitectsBacklogStands(adoptionChild)
+	a.assertTheArchitectsIceboxStands(adoptionChild)
 }
 
 // A child the release cannot adopt is refused with the reason, naming the child, and nothing is
@@ -614,8 +614,8 @@ func TestReleaseOfAClosedTreesMemberIsAcceptedWhole(t *testing.T) {
 	if len(a.statuses.writes) != 0 {
 		t.Fatalf("Dispatch writes = %#v, want none: the member is already todo", a.statuses.writes)
 	}
-	// The member is the taking tree's now: its architect's backlog of it stands, as on any child of it.
-	a.assertTheArchitectsBacklogStands(member)
+	// The member is the taking tree's now: its architect's icebox of it stands, as on any child of it.
+	a.assertTheArchitectsIceboxStands(member)
 }
 
 // A closed tree's member whose only blocker is the one the release's own Dispatch read showed —

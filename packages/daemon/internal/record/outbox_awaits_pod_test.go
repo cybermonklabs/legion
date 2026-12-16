@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -237,6 +238,48 @@ func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 		for i, start := range want {
 			if got[i].Role != start.Role || got[i].Token != start.Token || got[i].Slot != start.Slot || !got[i].Since.Equal(start.Since) {
 				t.Errorf("waiting start %d of %s is %v, want %v", i+1, podWaitIssue, got[i], start)
+			}
+		}
+	})
+}
+
+// StartsWaitingForPodSince reads whether a waiting start names a start of the issue's working copy
+// at its branch (SuperviseRequest.StartAt), whose role runs `legion working-copy` as a start on a
+// task's own branch does, so the daemon's walk can judge that start against a pod whose `legion`
+// lacks the command. Such a start and a start of the same role and claim that names none are two
+// waits, each dated by its own rows. The control is the read without `payload ? 'startAt'`: the
+// next change's start reads as the plain one, merged into it, with no StartAt.
+func TestStartsWaitingForPodReadsAStartAtTheIssuesBranch(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	first := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	second := first.Add(time.Minute)
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
+		plain, err := records.EnqueueID(ctx, tx, podWaitStart(t, claim.RoleImplementer, "Do the step.", first))
+		must(t, err)
+		row, err := NewOutboxRow(podWaitIssue, SuperviseRequest{Op: "start", Tree: podWaitIssue, Role: claim.RoleImplementer,
+			Phase: phase.Implementing, Generation: 1, Entry: 2, Task: "Do the next change.",
+			StartAt: &StartAt{Bookmark: "legion/" + podWaitIssue, Base: "main", MergedHead: strings.Repeat("d", 40)}}, first)
+		must(t, err)
+		nextChange, err := records.EnqueueID(ctx, tx, row)
+		must(t, err)
+		triedOnce(t, records, tx, plain, first, podWaitText, &first)
+		triedOnce(t, records, tx, nextChange, second, podWaitText, &second)
+
+		waiting, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION")
+		must(t, err)
+		got := waiting[podWaitIssue]
+		if len(got) != 2 {
+			t.Fatalf("the starts of %s that wait for their pod are %+v, want two: the plain start and the next change's start at the branch", podWaitIssue, got)
+		}
+		for i, want := range []struct {
+			startAt bool
+			since   time.Time
+		}{{false, first}, {true, second}} {
+			if got[i].Role != claim.RoleImplementer || got[i].StartAt != want.startAt || !got[i].Since.Equal(want.since) {
+				t.Errorf("waiting start %d of %s is %+v, want the implementer's with StartAt %t, waiting since %s", i+1, podWaitIssue, got[i], want.startAt, want.since)
 			}
 		}
 	})

@@ -26,7 +26,7 @@ import (
 // write follows. The root keeps its phase, its linger stays unarmed, none of its claims is stopped,
 // and the architect is told which child left and how. What the child's claims get is the
 // status's: a child closed as done by a human has every claim closed (issue_close), and one
-// parked in backlog, icebox or triage has every claim suspended, and its pod goes with the Sandbox
+// parked in icebox or triage has every claim suspended, and its pod goes with the Sandbox
 // the one IssueSuspend its leave writes deletes. A merge no longer takes a child out of the
 // workflow: it waits in verifying for the checks of its goal (close_wait_test.go).
 func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
@@ -38,7 +38,6 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 		op     string
 	}{
 		{name: "closed by a human", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-closed", op: "issue_close"},
-		{name: "moved to backlog", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-status", op: "suspend"},
 		{name: "moved to icebox", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "icebox", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-status", op: "suspend"},
 		{name: "moved to triage", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "triage", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-status", op: "suspend"},
 	} {
@@ -102,7 +101,7 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 }
 
 // Admission frees the slot of a root a human moves to triage, so the engine lingers its tree as it
-// does for backlog, icebox, and done: a tree without a slot must not keep running.
+// does for icebox and done: a tree without a slot must not keep running.
 func TestARootMovedToTriageLingersItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -200,10 +199,6 @@ func TestStopActsFencesAnIssueCloseLikeASuspend(t *testing.T) {
 		{name: "an issue close with no id", id: 0, stop: record.SuperviseRequest{Op: "issue_close"}, lastStart: 11, want: true},
 		{name: "an issue close of a lingering tree reads no root", id: 10, stop: record.SuperviseRequest{Op: "issue_close"}, lastStart: 11, root: lingering, want: false},
 		{name: "a suspend a newer start superseded", id: 10, stop: record.SuperviseRequest{Op: "suspend"}, lastStart: 11, want: false},
-		// A stopped task's step stop is fenced as a suspend is (stopTask): a later version of the
-		// plan that starts the task again writes a start the stop must not undo.
-		{name: "a step stop no start followed", id: 10, stop: record.SuperviseRequest{Op: "step_stop"}, lastStart: 4, want: true},
-		{name: "a step stop a newer start superseded", id: 10, stop: record.SuperviseRequest{Op: "step_stop"}, lastStart: 11, want: false},
 		{name: "a tree close of its linger", id: 10, stop: record.SuperviseRequest{Op: "tree_close", Linger: 7}, lastStart: 11, root: lingering, want: true},
 		{name: "a tree close with no root", id: 10, stop: record.SuperviseRequest{Op: "tree_close", Linger: 7}, lastStart: 4, want: false},
 		{name: "a start is not a stop", id: 10, stop: record.SuperviseRequest{Op: "start"}, lastStart: 4, want: false},
@@ -290,8 +285,8 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 			unnamed: []string{"LEGION-212", "LEGION-214"}},
 		{name: "an open pull request and an issue under it", status: "triage", pr: record.PullRequestOpen, under: under[:1], kind: "child-status",
 			named: []string{"LEGION-209", "triage", "sjawhar/legion#43", "LEGION-210", "in_progress"}},
-		{name: "nothing to name beside a closed pull request", status: "backlog", pr: record.PullRequestClosed, under: under[2:3], kind: "child-status",
-			named: []string{"LEGION-209", "backlog"}, unnamed: []string{"#43", "LEGION-212"}},
+		{name: "nothing to name beside a closed pull request", status: "icebox", pr: record.PullRequestClosed, under: under[2:3], kind: "child-status",
+			named: []string{"LEGION-209", "icebox"}, unnamed: []string{"#43", "LEGION-212"}},
 		{name: "nothing to name beside a merged pull request", status: "done", pr: record.PullRequestMerged, under: under[4:], kind: "child-closed",
 			named: []string{"LEGION-209", "done"}, unnamed: []string{"#43", "LEGION-214"}},
 		{name: "nothing to name at all", status: "icebox", kind: "child-status", named: []string{"LEGION-209", "icebox"}},

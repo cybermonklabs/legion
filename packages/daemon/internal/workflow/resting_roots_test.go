@@ -82,7 +82,7 @@ func standsAgainAt(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase,
 	seedAt(t, pool, *issue, at)
 }
 
-// closeIssue applies Dispatch's event of key moving to status (done, backlog), which takes it out
+// closeIssue applies Dispatch's event of key moving to status (done, icebox), which takes it out
 // of the workflow (the engine's leave), and mirrors it, as the daemon's handlers apply an event.
 func closeIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, parent, status string, seq int64) {
 	t.Helper()
@@ -214,15 +214,15 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		}
 	})
 
-	t.Run("a resting root on the backlog holds nothing", func(t *testing.T) {
+	t.Run("a resting root in icebox holds nothing", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		seedAcceptingAncestor(t, pool)
 		registerResting(t, pool, applyFacts(t, pool, engine))
 
-		closeIssue(t, pool, engine, gatedRoot, "", "backlog", 20)
+		closeIssue(t, pool, engine, gatedRoot, "", "icebox", 20)
 		if result := signOffNow(t, pool, "signoff-accepted", basisAncestor); result.Refusal != nil {
-			t.Fatalf("the sign-off with R on the backlog = %+v, want it accepted", result.Refusal)
+			t.Fatalf("the sign-off with R in icebox = %+v, want it accepted", result.Refusal)
 		}
 		if got := phaseOf(t, pool, basisAncestor); got != phase.Retro {
 			t.Fatalf("P = %s after the sign-off, want retro", got)
@@ -375,8 +375,8 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		name, status, said string
 	}{
 		{"the ancestor's architect is told at the root's registration and at its close", "done", "LEGION-208 is done."},
-		{"the ancestor's architect is told at the root's registration and at its move to the backlog", "backlog",
-			"LEGION-208 left the workflow: its status is backlog."},
+		{"the ancestor's architect is told at the root's registration and at its move to icebox", "icebox",
+			"LEGION-208 left the workflow: its status is icebox."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

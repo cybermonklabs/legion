@@ -133,7 +133,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 						CapabilityHash: []byte("capability"), PluginContract: 1,
 					})
 					var refusal claim.Refusal
-					if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(1, h.deps.PluginContract) {
+					if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(1, h.deps.PluginContract) {
 						t.Fatalf("the stale registration returned %v, want the refusal naming both contracts", err)
 					}
 				}
@@ -267,7 +267,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 		h.observe(runtime.Gone)
 		h.wantState(StateFailed)
 
-		h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
 		h.wantState(StateRetired)
 		h.wantFailure(CauseDied, "deaths with work outstanding ran out", at)

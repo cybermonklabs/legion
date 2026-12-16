@@ -27,7 +27,7 @@ import (
 // (record.HeldUnderAccepted). A person closes R by hand, and the tree lingers.
 //
 // An ancestor below the root need not keep its phase through the linger: C's pull request can
-// merge, or a person can move C to done or backlog. The hand-over reads G's own state — in the
+// merge, or a person can move C to done or icebox. The hand-over reads G's own state — in the
 // workflow and never started — rather than whether an accepted ancestor still holds it.
 //
 // When C merges, its close counts G: C is entering verifying and is no longer accepted. The
@@ -75,12 +75,12 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 			},
 		},
 		{
-			name: "a-person-moves-the-parent-to-backlog",
+			name: "a-person-moves-the-parent-to-icebox",
 			close: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result) {
 				t.Helper()
 				apply("child-parked", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated",
-					Status: "backlog", Title: "child", Rank: "V1"})
-				recordTheStatusAMoveShows(t, pool, child, "backlog")
+					Status: "icebox", Title: "child", Rank: "V1"})
+				recordTheStatusAMoveShows(t, pool, child, "icebox")
 			},
 		},
 	} {
@@ -250,8 +250,8 @@ func TestLingerHandsOver(t *testing.T) {
 	t.Run("a parked root hands over the member whose merge nothing else will make", func(t *testing.T) {
 		pool, logged, apply := handsOverFixture(t)
 		apply("a-person-parks-the-root", intake.DispatchIssue{Key: handsOverRoot, ResolvedRepo: "sjawhar/legion", Seq: 2,
-			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
-		recordTheStatusAMoveShows(t, pool, handsOverRoot, "backlog")
+			Type: "issue.updated", Status: "icebox", Title: "root", Rank: "U"})
+		recordTheStatusAMoveShows(t, pool, handsOverRoot, "icebox")
 		assertLingersToItsClose(t, pool, handsOverRoot)
 
 		apply("linger", intake.LingerExpired{Issue: handsOverRoot, Generation: handsOverGeneration})
@@ -359,8 +359,8 @@ func TestLingerHandsOver(t *testing.T) {
 
 		apply := applyFacts(t, pool, engine)
 		apply("a-person-parks-the-root", intake.DispatchIssue{Key: handsOverRoot, ResolvedRepo: "sjawhar/legion", Seq: 2,
-			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
-		recordTheStatusAMoveShows(t, pool, handsOverRoot, "backlog")
+			Type: "issue.updated", Status: "icebox", Title: "root", Rank: "U"})
+		recordTheStatusAMoveShows(t, pool, handsOverRoot, "icebox")
 
 		apply("linger", intake.LingerExpired{Issue: handsOverRoot, Generation: handsOverGeneration})
 

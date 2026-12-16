@@ -21,10 +21,10 @@ import (
 //
 // The backfill reads a member of the tree standing in a phase other than admitted as proof that
 // the gate opened. A parked member is one: workflow's leave records any non-root member a person
-// moves to backlog, icebox, triage or done at phase.Done, whatever the gate was doing, and a
-// child of a live tree is recorded before any release (the daemon records every live-tree child).
-// So a tree whose architect has not yet had its spec approved, and one of whose filed children a
-// person parked, reads as a tree whose gate opened.
+// moves to icebox, triage or done, or to backlog before its run started, at phase.Done, whatever
+// the gate was doing, and a child of a live tree is recorded before any release (the daemon
+// records every live-tree child). So a tree whose architect has not yet had its spec approved,
+// and one of whose filed children a person parked, reads as a tree whose gate opened.
 //
 // What that costs after the upgrade: the first admission pass takes the root's slot back while
 // its architect works, the root is in neither part of the waiting line (its gate is not open, so

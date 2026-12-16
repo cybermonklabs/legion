@@ -19,8 +19,7 @@ package supervise
 // booting, and a timer of the gate's own ends the load: PodStarts.settle), or an end of the
 // process before that: a death, a relaunch at a new generation, a failure, a suspension or a
 // retirement. Every decision of a machine ends by reading which (Machine.unlock, endPodLoad),
-// so a path added later keeps the rule by ending its decision, as the refresh lane's credit is
-// kept (endRefreshLane).
+// so a path added later keeps the rule by ending its decision.
 //
 // No start waits under its machine's lock. A start the gate cannot grant where it asks parks on
 // the machine, as the wake pacing parks a launch (askPod, wake.park): the claim stays written
@@ -41,8 +40,8 @@ package supervise
 // carries the hold the machine recorded (Machine.unlock, endPodPark), as it reads the end of a
 // load, so a path added later that drops or replaces the wake takes the start out by ending its
 // decision. The cut names its end in the line of a launch cut short, read from what the decision
-// left of the claim: a suspension of any source, the pause's and the idle release's among them, as
-// a suspension; a retirement — a close of the issue or of the tree, an operator's close — as a
+// left of the claim: a suspension, including a pause's stop, as a suspension; a retirement —
+// a close of the issue or of the tree, an operator's close — as a
 // retirement; a failure of the claim as an end of its process; and a claim still live — a park
 // that replaced this one, the pause's gate holding the launch at its grant, a relaunch, the
 // daemon's stop — as a failed launch. A start still waiting leaves the queue; one granted and not
@@ -75,8 +74,8 @@ package supervise
 // waiting then, and the pod remembers that a request has led its run of starts until it holds
 // nothing and nothing waits in it.
 //
-// It is one per daemon, shared by every machine and safe for concurrent use, as the refresh gate
-// is (RefreshGate): a machine asks it inside its decision, holding its own lock, and the gate never
+// It is one per daemon, shared by every machine and safe for concurrent use: a machine asks it
+// inside its decision, holding its own lock, and the gate never
 // takes a machine's lock, so no machine takes another's. A pod is keyed by its issue, which is
 // what one Sandbox serves; the project controller runs in a pod of its own and asks nothing
 // (Machine.gated). A daemon whose roles run in no pod builds none (Deps.PodStarts), and the
@@ -607,11 +606,11 @@ func (m *Machine) adoptPodLoad() {
 // refuses, or that the try's own context cuts short, leaves the try parked all the same, as every
 // caller of stopPrevious goes on: the refusal is recorded (stopUnconfirmed) and logged at Warn,
 // and launchTries returns no error at the park. The launch has not failed — it waits at the gate
-// to start as asked — and an error would fail the request that raised it: an operator's resume or
-// spawn answered as a failure (internal/api's operationFailure), and the decision logged at Error
-// as an event that failed (internal/daemon's supervisor). stopUnconfirmed is what carries the
-// refusal to whoever must hear that the process may be running still: the owner of a stalled
-// worker.
+// to start as asked — and an error would fail the request that raised it: a fresh session's resume
+// or an operator's spawn answered as a failure (internal/api's operationFailure), and the decision
+// logged at Error as an event that failed (internal/daemon's supervisor). stopUnconfirmed is what
+// carries the refusal to whoever must hear that the process may be running still: the owner of a
+// stalled worker.
 //
 // A parked try is a wake whose turn is the grant rather than a moment of the pacing's (wake.park):
 // it waits on the machine as a paced wake over no process does (waitOnMachine), holding the
@@ -636,13 +635,6 @@ func (m *Machine) adoptPodLoad() {
 // the launch passed the wake gate before it parked (wake.paid, wake.ran). Its state is the claim's
 // as the park leaves it, launching, which a request that does not wait restores once the pause's
 // gate holds the wake (dropWakeFor).
-//
-// A parked try of a launch of the stale-plugin lane keeps the credit of the refresh gate that
-// launch was admitted on, since the launch is still owed (heldTryWake, laneLaunchOwed): the
-// decision of the grant, or of whatever drops the wake, gives it back as it ends unless the
-// launch leaves itself still owed. No view shows the park as a waiting wake, so the gate's
-// correction reads none for it, and the credit out is what the gate counts for it
-// (RefreshGate.Correct).
 //
 // A restart finds a claim whose launch was parked here stored launching with no process, as it
 // finds one the wake pacing parked over no process: internal/daemon's supervisor.restore writes
@@ -759,7 +751,7 @@ func podStartDue(m *Machine, ctx context.Context, _ Event) error {
 		return m.pauseGate(ctx, waiting, pause)
 	}
 	m.wake = nil
-	if left, err := m.startLeftWhileParked(ctx, waiting.kind, waiting.again); left {
+	if left, err := m.startLeftWhileParked(ctx, waiting.again); left {
 		return err
 	}
 	m.podPark = nil

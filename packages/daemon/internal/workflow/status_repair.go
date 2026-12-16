@@ -28,7 +28,9 @@ import (
 //     PhaseStatus(phase.Done) is "done" and the phase rule below would pass an issue standing
 //     there with any other status. It is the whole protection for an issue a person reopened
 //     under a record the daemon closed, which stands at phase done with a live status, so nothing
-//     else may be relied on to hold it;
+//     else may be relied on to hold it. The rule also skips an issue a move to backlog paused
+//     (record.Issue.Backlog): until admission gives the todo that brought it back a slot, it shows
+//     the status the person gave it, and ResumeFromBacklog writes its phase's status then;
 //  2. its phase has no status of its own (an empty PhaseStatus): the issue keeps what it shows;
 //  3. its recorded Dispatch status is empty or out of the workflow (record.OutOfWorkflow). An
 //     empty status would otherwise pass this walk, and the row it queued could never be written:
@@ -114,7 +116,7 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 	passedOver, pending, accepting, seeding := []string{}, []string{}, []string{}, []string{}
 	queued := 0
 	for _, issue := range issues {
-		if !record.InWorkflow(issue) {
+		if !record.InWorkflow(issue) || issue.Backlog != nil {
 			continue
 		}
 		want := PhaseStatus(issue.Phase)

@@ -147,7 +147,7 @@ func (h *harness) wantJoinLine(m *Machine, queue string, turnsAhead, passes, mes
 }
 
 // TestAPacedWakeLogsEachCauseOfItsWait runs with a captured logger and the harness's
-// fake clock over one pacer at a burst of 1 and a fixed jitter of half an interval:
+// fake clock over one pacer at a burst of 1:
 //
 //   - A launch of the other queue joins behind the first claim's, which took the burst's one turn
 //     at once: its join line names the claim, the queue, the turns ahead of it, its due time and
@@ -165,7 +165,7 @@ func (h *harness) wantJoinLine(m *Machine, queue string, turnsAhead, passes, mes
 //     cause: the pause's stop by its event's kind (kindOf), and the recheck by the refusal it met.
 //
 // The negative control is the join line removed (wakeQueued), or the pass or leave count dropped
-// from the wake ran line (WakeRanFields): the test fails on the missing line or field. A drop
+// from the wake ran line (wakeRanFields): the test fails on the missing line or field. A drop
 // line's cause named by the Go type of its event (fmt's %T) fails on the pause's stop, which then
 // names supervise.RequestSuspend rather than request_suspend.
 func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
@@ -184,7 +184,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	var hold atomic.Int64
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) {
-		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock
+		limiter, clock := wakepace.New(wakeRate, 1), d.Clock
 		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
 			clock.At(at.Add(time.Duration(hold.Load())), f)
 		})
@@ -239,7 +239,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	h.wantJoinLine(behind, "other", 3, 0, 2, 2)
 
 	// The first message wake, ahead of the other queue's under the share rule, leaves.
-	h.mustPostTo(first, RequestSuspend{Claim: firstMessage, Reason: "the operator drains it", By: SuspendedByOperator})
+	h.mustPostTo(first, RequestSuspend{Claim: firstMessage, Reason: "the daemon drains it", By: SuspendedByDaemon})
 
 	// The next turn is the second message wake's, and the one after it the other queue's, whose
 	// timer arms the turn behind it held back.
@@ -257,7 +257,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	wantTime(t, ran, "dueAtJoin", field(t, otherJoin, "due").Time())
 	wantInt(t, ran, "passedBy", 2)
 	wantInt(t, ran, "leftAhead", 1)
-	if got, want := field(t, ran, "laterThanDue").Duration(), wakeInterval+wakePart; got != want {
+	if got, want := field(t, ran, "laterThanDue").Duration(), wakeInterval; got != want {
 		t.Fatalf("the wake ran line names laterThanDue=%s, want %s: two passes less one leave is one turn later", got, want)
 	}
 	if late, held := ran.attr("turnLate"); held {
@@ -305,7 +305,7 @@ func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
 	var inline atomic.Bool
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) {
-		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock.(*fakeClock)
+		limiter, clock := wakepace.New(wakeRate, 1), d.Clock.(*fakeClock)
 		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
 			if !inline.Load() {
 				clock.At(at, f)
@@ -321,10 +321,10 @@ func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
 		d.Paused = flag.Paused
 	})
 	// The first claim's launch takes the burst's one turn at once, so the next launch's join
-	// reserves a turn of its own: an interval and the jitter's part after now.
+	// reserves a turn of its own: an interval after now.
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantStarts(h.token, 1)
-	turn := h.clock.Now().Add(wakeInterval + wakePart)
+	turn := h.clock.Now().Add(wakeInterval)
 
 	m := h.machineFor(wakeClaim(token, StateQueued))
 	if held {
@@ -399,7 +399,7 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 	h.mustPostTo(pulled, RequestSpawn{Claim: pulledToken})
 	pulledDue := field(t, h.wantJoinLine(pulled, "other", 0, 0, 0, 1), "due").Time()
 	h.clock.Advance(wakeInterval / 4)
-	h.mustPostTo(pulled, RequestAskedRetry{Claim: pulledToken, By: SuspendedByOperator})
+	h.mustPostTo(pulled, RequestAskedRetry{Claim: pulledToken, By: AskedByOperator})
 	h.wantStarts(pulledToken, 1)
 	ran := h.ranLineOf(pulledToken)
 	wantTime(t, ran, "dueAtJoin", pulledDue)
@@ -504,7 +504,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	var firstDue time.Time
 	if err := h.insideDecision(replaced, func() error {
 		park := func() (*wake, error) {
-			place := replaced.deps.WakePace.Pacer.Join(wakepace.Second)
+			place := replaced.deps.WakePace.Pacer.Join(wakepace.Second, wakepace.Rank{})
 			if _, out := replaced.bindWake(place); out {
 				return nil, errors.New("the place behind the waiting ones was let out at its join")
 			}
@@ -588,7 +588,7 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	forgot := h.machineFor(wakeClaim(forgotToken, StateSuspended))
 	h.mustPostTo(forgot, RequestRuleResume{Claim: forgotToken, Reason: "it owns its issue's phase"})
 	forgotJoin := h.wantJoinLine(forgot, "other", 0, 0, 0, 1)
-	h.mustPostTo(forgot, RequestForgetSession{Claim: forgotToken, Session: forgot.Claim().Session, By: SuspendedByOperator})
+	h.mustPostTo(forgot, RequestForgetSession{Claim: forgotToken, Session: forgot.Claim().Session, By: AskedByOperator})
 	h.clock.Advance(waitingAt(t, forgot).Sub(h.clock.Now()))
 	forgot.Wait()
 	ranOnce(forgotToken, forgotJoin)
@@ -637,8 +637,8 @@ func TestARelaunchMovedToAnEarlierPlaceLogsThatPlacesWait(t *testing.T) {
 	// wait: one that leaves while the relaunch waits at the boot's place, the boot's place itself,
 	// and three the boot's pass took for other deaths, which the report's relaunch joins behind.
 	queueAhead(h, 1)
-	leaving := pacer.Join(wakepace.First)
-	boot := pacer.Join(wakepace.First)
+	leaving := pacer.Join(wakepace.First, wakepace.Rank{})
+	boot := pacer.Join(wakepace.First, wakepace.Rank{})
 	firstAhead(pacer, 3)
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
 	joins := h.linesOf(h.token, joinFields...)

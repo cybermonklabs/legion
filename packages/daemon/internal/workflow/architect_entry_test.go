@@ -11,9 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -36,18 +34,6 @@ func seedArchitectEntryRow(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleArchitect, Claim: wakeToken(t, claim.RoleArchitect),
 		Entry: seededEntry, EntryTask: seededArchitectTask, EntryRaisedAt: seededRaisedAt})
-}
-
-// assertArchitectEntryUntouched is the row seedArchitectEntryRow wrote, unchanged: a delivery
-// that hands the architect no work of its own leaves the number, the work and the moment alike
-// where they stood.
-func assertArchitectEntryUntouched(t *testing.T, pool *pgxpool.Pool, what string) {
-	t.Helper()
-	row := entryRow(t, pool, claim.RoleArchitect)
-	if row.Entry != seededEntry || row.EntryTask != seededArchitectTask || !row.EntryRaisedAt.Equal(seededRaisedAt) {
-		t.Fatalf("after %s the architect's row = entry %d, task %q, raised at %s; want the entry %d, task %q and moment %s it stood at",
-			what, row.Entry, row.EntryTask, row.EntryRaisedAt, seededEntry, seededArchitectTask, seededRaisedAt)
-	}
 }
 
 // architectStartOf is the one architect start the outbox holds for issue.
@@ -306,57 +292,4 @@ func sameWait(got *record.Awaiting, want record.Awaiting) bool {
 	g, w := *got, want
 	g.AnsweredAt, g.Since.At, w.AnsweredAt, w.Since.At = nil, time.Time{}, nil, time.Time{}
 	return reflect.DeepEqual(g, w)
-}
-
-// A wake brings a released pod back and tells the role why; it hands the architect no phase
-// entry's work, so its start carries no entry (wakeRow) and the architect's row is left where it
-// stood. The two numbers on the claim stand with it, because a delivery that carries no entry
-// moves neither (supervise's TestADeliveryOfNoEntryLeavesTheGivenEntryAndTheServedEntryAlone),
-// and the wake's queued start carries none either, so it is not read as the work of the entry the
-// row names. So an architect behind its entry is still behind it after the wake, and the pass
-// that converges entries would still send the work that entry names.
-//
-// The resume of a cancelled idle release is the other delivery of this shape (the daemon's
-// releaseResume), which carries no task at all.
-func TestAWakeStartRaisesNoArchitectEntryAndLeavesTheArchitectOwedItsWork(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	token := wakeToken(t, claim.RoleArchitect)
-	// The architect's row as a transition left it, and a claim given the entry before it: the
-	// work of the row's entry never reached this claim.
-	seedArchitectEntryRow(t, rig.pool)
-	if _, err := rig.pool.Exec(context.Background(), `update claims set given_entry = $2, served_entry = $2 where token = $1`,
-		string(token), seededEntry-1); err != nil {
-		t.Fatalf("record what the architect's claim was given: %v", err)
-	}
-
-	rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
-
-	oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeRoleMessage, string(token))
-	start := architectStartOf(t, rig.pool, entryIssue)
-	if start.Entry != 0 || start.Task != WakeTask(pods.WakeRoleMessage, string(token), StoppedByRelease) {
-		t.Fatalf("the wake's start = entry %d carrying %q, want no entry and the wake's own task: a wake hands no phase entry's work",
-			start.Entry, start.Task)
-	}
-	assertArchitectEntryUntouched(t, rig.pool, "the wake")
-
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		store := record.NewStore()
-		root, err := store.Issue(t.Context(), tx, entryIssue)
-		if err != nil {
-			return err
-		}
-		runs, err := store.RoleRuns(t.Context(), tx, []record.RoleRunKey{record.RunKey(token, *root, claim.RoleArchitect)})
-		if err != nil {
-			return err
-		}
-		run := runs[token]
-		if run.Claim == nil || run.Claim.GivenEntry != seededEntry-1 {
-			t.Fatalf("the architect's claim after the wake = %+v, want it still given entry %d", run.Claim, seededEntry-1)
-		}
-		if !OwedEntry(run, *root, claim.RoleArchitect, seededEntry) {
-			t.Fatalf("the architect reads as holding entry %d's work after the wake, want it still owed: the wake's start carries no entry", seededEntry)
-		}
-		return nil
-	})
 }

@@ -8,13 +8,28 @@ package api
 // `pod_update_rounds_per_minute`. A project's pause can still hold the opening.
 // A pod recorded above this daemon's own contract, after a pin
 // moved back, gets no floor kind. The rule for raising the floor is below.
-func DaemonAPIFloor() int { return entryNumber(reviewerOwnCloneContract) }
+func DaemonAPIFloor() int { return entryNumber(stableDeliveryIdContract) }
 
 // DaemonAPIFirstFloor is the first floor, the contract of the change that began the record
 // (dispatch://INFRA-4754): a pod that records no contract was made by a daemon before that change
 // and counts as made here. It stands for every daemon before the record, so the move onto that
 // release replaced no pod, and a floor raised above it replaces every such pod. It never moves.
 const DaemonAPIFirstFloor = 293
+
+// PluginFloor is the oldest plugin contract this daemon still serves a session on: a session whose
+// plugin speaks a contract at or above it, and not above DaemonAPIVersion, is served as it is, and
+// one outside that range is relaunched onto the current plugin (supervise.ServesPlugin), so an
+// entry that adds to the contract relaunches no session. A change raises it the way it raises
+// DaemonAPIFloor, by naming its own entry here, when the daemon can no longer serve a plugin
+// older than that entry. It names claim-registration-view, the newest entry of the release that
+// made staleness a floor, as the integration ruling for that release has the floor name the
+// release's newest entry: each entry that release adds from plugin-serving-floor up to
+// suspension-removed changes what a session must do (the role makes its task's working copy with
+// `legion working-copy`, a task keeps one delivery id across its sends, no agent is suspended
+// alone), and no release carries a plugin at any entry of that release below its newest, so the
+// daemon serves no plugin that speaks one of them. It is never below ServingFloor, the oldest
+// contract the daemon shapes an answer for.
+func PluginFloor() int { return entryNumber(claimRegistrationViewContract) }
 
 // This file is the history of DaemonAPIVersion (contracts.go), the contract this daemon speaks
 // with the Legion plugin (@sjawhar/pi-legion): the claim, credential, workflow, controller and
@@ -64,8 +79,9 @@ const DaemonAPIFirstFloor = 293
 // Floor rule: DaemonAPIFloor, above, is the oldest contract whose issue pods this daemon can still
 // run roles in, and DaemonAPIFirstFloor the contract every pod made before the record counts as
 // made at: the first floor stands for every daemon before that change. A pod keeps working on
-// the image and settings it was made with for its whole life, however old, until a release of it
-// (the idle release, a close); only a kind of drift that breaks it, or a record below the floor,
+// the image and settings it was made with until it is next made: by a backlog and a todo, by a
+// close, or, for a pod on an older image, by the daemon's quiet replacement (internal/daemon's
+// replaceQuietPod); only a kind of drift that breaks it, or a record below the floor,
 // gets it an update round. So a change raises the floor, to its own contract, when a pod made by
 // an older daemon can no longer run a role under this one: for example a break in that pod's
 // launcher, its shim, its `workspace-init`, its gh wrapper, the tokens it gets, or its Oh My Pi

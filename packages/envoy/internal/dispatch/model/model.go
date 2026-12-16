@@ -1141,6 +1141,9 @@ type IssueSummary struct {
 	PrimaryArtifactID string        `json:"primary_artifact_id"`
 	OpenAsks          int           `json:"open_asks"`
 	Progress          IssueProgress `json:"progress"`
+	// AncestorStates is IssueEventPayload's, answered only under `?ancestor_states=true` (a root's
+	// is []): a listing without the key carries none and reads no chain.
+	AncestorStates []AncestorState `json:"ancestor_states,omitzero"`
 }
 
 // IssueSummaryPage is one page of GET /api/v1/issues?limit=&offset=: the issues at [offset,
@@ -2942,10 +2945,16 @@ type AskAnsweredEventPayload struct {
 type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
-	Changed      []string      `json:"changed,omitzero"`
-	Ancestors    []string      `json:"ancestors,omitzero"`
-	ThreadLogins []string      `json:"thread_logins,omitzero"`
-	Forced       *ForcedCreate `json:"forced,omitempty"`
+	Changed   []string `json:"changed,omitzero"`
+	Ancestors []string `json:"ancestors,omitzero"`
+	// AncestorStates is each issue of Ancestors in its order, parent first: its project, whether
+	// its status holds the work below it, and whether it carries the legion label as Dispatch reads
+	// it (AncestorState). It is [] on a root, so a reader tells a root from an event written before
+	// the field, which carries none. A Legion daemon applies rule 2 over it with the projects it
+	// runs (INFRA-6532's tree model): Dispatch knows no deployment's projects.
+	AncestorStates []AncestorState `json:"ancestor_states"`
+	ThreadLogins   []string        `json:"thread_logins,omitzero"`
+	Forced         *ForcedCreate   `json:"forced,omitempty"`
 	// P0Role is present only on the main event of a write that needed the controller's authority.
 	P0Role string `json:"p0_role,omitempty"`
 	// WriteID is present only on the issue event of a marked status write (POST
@@ -2961,6 +2970,18 @@ type IssueEventPayload struct {
 // from the overrides.
 type ForcedCreate struct {
 	Past []string `json:"past"`
+}
+
+// AncestorState is one issue above an issue on IssueEventPayload.AncestorStates: its key and
+// project, whether its status is one that holds the work below it (legion.Held: triage, backlog
+// or icebox; a closed issue holds nothing), and whether it carries the legion label as Dispatch
+// reads it, on itself or on an issue of its own project above it with no issue of another project
+// between (api's legionManagedStatusSQL).
+type AncestorState struct {
+	Key      string `json:"key"`
+	Project  string `json:"project"`
+	Held     bool   `json:"held"`
+	Labelled bool   `json:"labelled"`
 }
 
 // NormalizeIssueDependencies derives both response spellings from the stored blocked_by list.

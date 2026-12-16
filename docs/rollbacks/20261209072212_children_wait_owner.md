@@ -11,11 +11,9 @@ So each wait must stand in awaiting_children with no held_from, and its issue's 
 A wait beside another task's work, and a wait of a plan of several tasks whose other tasks have already finished, fail that check.
 The block then stops, names the issue, and changes nothing.
 
-With this release running, resolve each issue it names in one of three ways, then run the block again:
+With this release running, resolve each issue it names in one of two ways, then run the block again:
 
 - Let the issue's open children finish, so the admission pass returns the owner to its start and clears the wait.
-
-- While another task of the issue runs, let its architect stop the owner of the wait (`stop_task`), which clears the wait and starts no other task.
 
 - Take the issue out of the workflow with a person's Dispatch status, such as backlog, which its project's daemon writes done.
 

@@ -147,11 +147,11 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	}
 
 	// Each child leaves the workflow. The root starts its own planning only once the last has.
-	moveChild(t, pool, admission, "park-first", cfFirst, cfRoot, "backlog", 7)
+	moveChild(t, pool, admission, "park-first", cfFirst, cfRoot, "icebox", 7)
 	if got := issue(t, pool, cfRoot).Phase; got != phase.Admitted {
 		t.Fatalf("the root with one child still open = %s, want it still at admitted", got)
 	}
-	moveChild(t, pool, admission, "park-second", cfSecond, cfRoot, "backlog", 8)
+	moveChild(t, pool, admission, "park-second", cfSecond, cfRoot, "icebox", 8)
 	if got := issue(t, pool, cfRoot); got.Phase != phase.Planning {
 		t.Fatalf("the root once both children left = %#v, want it planning", got)
 	}

@@ -671,19 +671,13 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * read failed (`UNREAD_CHECK`) — sends nothing and arms nothing, and it clears the wake: it
    * bumps `generation`, so `phaseWake` answers `nextReminderAt: null`, and it asks the host to
    * report that (`wakeChanged`), as the host's own rules let it, since no turn starts whose
-   * settle would. No timer of this session is left to remind at that wake, and a reported wake
-   * that is due and past holds the issue's pod from its idle release while the claim owes its
-   * phase (`IdleHoldReminder`, `packages/daemon/internal/workflow/idle.go`), so a wake left
-   * reported after a read that failed would hold the pod with no reminder coming. The daemon holds
-   * no pod on a past-due wake of a claim that owes nothing either: its idle release holds a pod for
-   * a reminder only of a claim that owes its phase (`record.PhaseOwed`, read in `IdleRelease`),
-   * since no reminder comes to a claim that owes nothing and the silence sweep passes over a role
-   * whose completion the record holds (`PhaseWorkerOwedTurn`, `workflow/effects.go`). A cleared
-   * wake holds no pod, and `ReportExplainsQuiet` (`workflow/effects.go`) then answers false, so
-   * the sweep still sends a worker that owes its phase its task. A timer armed again on a failed
-   * read would report a wake in the future, which the sweep reads as a reason for the quiet (D3 of
-   * dispatch://INFRA-2746/artifact/plan-md). When a timer is armed does not change: a wake armed
-   * before any answer was read stands until its timer fires and reads one.
+   * settle would. No timer of this session is left to remind at that wake. A cleared wake makes
+   * `ReportExplainsQuiet` (`workflow/effects.go`) answer false, so the silence sweep still sends
+   * a worker that owes its phase its task; the sweep passes over a role whose completion the
+   * record holds (`PhaseWorkerOwedTurn`, `workflow/effects.go`). A timer armed again on a failed
+   * read would report a wake in the future, which the sweep reads as a reason for the quiet.
+   * When a timer is armed does not change: a wake armed before any answer was read stands until
+   * its timer fires and reads one.
    */
   const armReminder = (lastText: string, delayMs: number): void => {
     pendingContinuation = undefined;

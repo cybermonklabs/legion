@@ -20,13 +20,16 @@
 // Sandbox by its name (issueSandboxName), and each create is logged (creates). Each issue's pod
 // has a separate directory under root: local maps that issue's pod paths onto its simulated disk.
 // The pod's creation makes the issue's clone of the GitHub repository and the issue's working copy
-// (sandbox.WorkspaceDir) on the issue's branch, as the pod's init container does; each adoption of
-// a task's branch makes that task's working copy beside the issue's (workspace.TaskDir), from the
-// branch as GitHub holds it, as the shim's adoption does (shim.adoptionDir), and logs the commit it
-// started at (copies). Every git command in the pod
+// (sandbox.WorkspaceDir) on the issue's branch, as the pod's init container does; each agent that
+// takes a step whose task opens with `legion working-copy --branch <task branch>` runs it
+// (runWorkingCopy), which makes that task's working copy beside the issue's (workspace.TaskDir),
+// from the branch as GitHub holds it, as that command does, and logs the commit it started at
+// (copies). Every git command in the pod
 // takes the clone's one lock, as the pod's CloneLock does. The pod's disk holds the session file of
 // each agent (keepSessionFile), and a Resume of a session whose file is not there is refused as the
-// pod's launcher refuses a session no store holds (Resume).
+// pod's launcher refuses a session no store holds (Resume). A test can have the pod's launcher refuse
+// one start of a claim (refuseNextStart). Only a rig booted with podPass answers whether it holds an
+// issue's Sandbox (tasksPodPass), so the daemon runs its pod pass over that rig alone.
 //
 // Each fact of GitHub reaches the daemon through its own reads and its own intake, never through a
 // write to its store. An implementer commits in the directory its task's working copy line names,
@@ -39,7 +42,8 @@
 // clean one (pullAnswers).
 //
 // A failure prints what the rig saw (diagnose): the tasks as the store holds them, the starts, the
-// directories each task was told and each adoption made, the commits, every launch with its pod,
+// directories each task was told and each working copy a role's `legion working-copy` made, the
+// commits, every launch with its pod,
 // the pull requests, each step the walk took and its agent's session, and the end of the daemon's
 // log.
 package daemon
@@ -104,6 +108,7 @@ type tasksRig struct {
 	pod *tasksPod
 	// conflicting has tasks a and c each change the one line of x.txt main holds.
 	conflicting bool
+	podPass     bool
 	// omits, where a test sets it before the boot, is a need the fake GitHub leaves out of a join
 	// while it answers as though the need were in it (joinOmission): the stand-in of a GitHub that
 	// lies, which no positive walk sets.
@@ -208,17 +213,49 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
 		"d": "implementer:cd reviewer:r", "e": "tester"}}
 
-// newTasksRig readies the owner's rig over a repository whose main holds x.txt with one line
-// (newTasksPodRig), boots its daemon under the Kubernetes runtime's fake (boot) and registers its
-// architect, the issue's owner, whose session file it keeps on the pod's disk (keepSessionFile) and
-// whose pane the walk plays at each step of a task it is given, as the retro of a task with no
-// implementation step (stepClaimant.walksSteps), its turn begun as that task arrives
-// (stepClaimant.turnsAtArrival). conflicting has the implementers of a and c each change that line.
+// tasksRigOptions are what a test changes of the tasks rig's daemon before its boot.
+type tasksRigOptions struct {
+	// conflicting has the implementers of a and c each change the one line of x.txt main holds.
+	conflicting bool
+	// dispatchEvents has the scratch Dispatch publish its events on the daemon's broker, so a
+	// person's status write in Dispatch reaches the daemon as Dispatch's own event.
+	dispatchEvents bool
+	// podPass boots the daemon over tasksPodPass.
+	podPass bool
+	// clock and tune are the step records' rig's (stepRecordsRig.clock, stepRecordsRig.tune).
+	clock supervise.Clock
+	tune  func(*overrides)
+	// silence is config.Config.WorkerSilence, which testConfig leaves zero, and zero turns the
+	// silence sweep off.
+	silence time.Duration
+}
+
+// newTasksRig is newTasksRigWith of the rig's own daemon, its implementers of a and c changing the
+// one line of x.txt where conflicting is set.
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	r := newTasksPodRig(t, &proof, conflicting)
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	return newTasksRigWith(t, tasksRigOptions{conflicting: conflicting})
+}
+
+// newTasksRigWith readies the owner's rig over a repository whose main holds x.txt with one line
+// (newTasksPodRig), boots its daemon under the Kubernetes runtime's fake (boot) as options say and
+// registers its architect, the issue's owner, whose session file it keeps on the pod's disk
+// (keepSessionFile) and whose pane the walk plays at each step of a task it is given, as the retro of
+// a task with no implementation step (stepClaimant.walksSteps), its turn begun as that task arrives
+// (stepClaimant.turnsAtArrival).
+func newTasksRigWith(t *testing.T, options tasksRigOptions) *tasksRig {
+	t.Helper()
+	natsURL := workflowNATS(t)
+	proof := newLiveProofOn(t, natsURL)
+	proof.cfg.WorkerSilence = options.silence
+	r := newTasksPodRig(t, &proof, options.conflicting)
+	r.podPass = options.podPass
+	dispatch := scratchDispatchOptions{}
+	if options.dispatchEvents {
+		dispatch.natsURL = natsURL
+	}
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, dispatch), 1, config.Project{}, nil)
+	r.clock, r.tune = options.clock, options.tune
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)
@@ -260,12 +297,12 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 }
 
 // boot starts the whole daemon on the store as it stands, as the step records' rig boots it
-// (stepRecordsRig.boot), over tasksPod and the rig's GitHub. The machines read the wall clock: the
-// pod's start gate (supervise.PodStarts, which a Kubernetes daemon runs) ends a role's session load
-// on a timer of that clock, and the next role of the pod starts only then. The outbox sweeps its
-// lanes every second, as the idle rig's does. The first boot makes the pod; a boot after a restart
-// (restartAttestation) keeps it, so each issue's pod, its disk and the runtime's record of each
-// launch outlive the daemon, as a deployment's restart leaves them.
+// (stepRecordsRig.boot), over tasksPod and the rig's GitHub. The machines read the wall clock unless
+// the test gave a clock of its own: the pod's start gate (supervise.PodStarts, which a Kubernetes
+// daemon runs) ends a role's session load on a timer of that clock, and the next role of the pod
+// starts only then. The outbox sweeps its lanes every second, as the idle rig's does. The first boot
+// makes the pod; a boot after a restart (restartAttestation) keeps it, so each issue's pod, its disk
+// and the runtime's record of each launch outlive the daemon, as a deployment's restart leaves them.
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -276,13 +313,23 @@ func (r *tasksRig) boot() {
 	}
 	r.pod.InPod = true
 	r.rt, r.built = r.pod.Runtime, &built{}
-	o := fakeRuntime(r.pod, r.built)
+	var rt runtime.Runtime = r.pod
+	if r.podPass {
+		rt = tasksPodPass{r.pod}
+	}
+	o := fakeRuntime(rt, r.built)
 	o.clock = nil
+	if r.clock != nil {
+		o.clock = r.clock
+	}
 	o.outboxSweep = time.Second
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
+	if r.tune != nil {
+		r.tune(&o)
+	}
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
@@ -363,13 +410,58 @@ type tasksPod struct {
 	creates []string
 	// launches is each launch, its claim, method and pod, in order.
 	launches []tasksPodLaunch
-	// copies is each task's working copy an adoption made, by its branch.
+	// copies is each task's working copy a role's `legion working-copy` made, by its branch.
 	copies map[string]podCopy
-	// adoptions is each adoption, `<claim> <branch> -> <dir>` or its error, in order.
-	adoptions []string
+	// runs is each run of `legion working-copy`, `<claim> <branch> -> <dir>` or its error, in order.
+	runs []string
+	// dropsBranch makes each run name no branch, as a pod's `legion` before each task had a working
+	// copy of its own would (task-copies.sh's control working-copy-drops-branch).
+	dropsBranch bool
 	// refusedResumes is each Resume refused because the pod's disk held no file of the session it
 	// named (Resume), `<claim> <session file>`, in order.
 	refusedResumes []string
+	// refuse is the refusal of the next start of refuseClaim (refuseNextStart), nil once it is spent.
+	refuse      error
+	refuseClaim claim.Token
+	// refusedStarts is each start refused so, `<claim> <method> generation <n>`, in order.
+	refusedStarts []string
+}
+
+// tasksPodPass is tasksPod answering whether it holds an issue's Sandbox, which is what makes the
+// daemon read a runtime as one that runs a pod per issue (issuePods) and run its pod pass over it.
+type tasksPodPass struct{ *tasksPod }
+
+// IssueSandbox is the Sandbox launch names for issue, present once its first launch created it.
+func (p tasksPodPass) IssueSandbox(issue string) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	name := tasksSandboxName(issue)
+	_, present := p.pods[name]
+	return name, present
+}
+
+// tasksSandboxName is the name of issue's Sandbox in the tasks rig's pod.
+func tasksSandboxName(issue string) string { return "sandbox-" + strings.ToLower(issue) }
+
+// refuseNextStart has the pod's launcher refuse the next start of token with err, before the
+// embedded fake records it: a start that ran nothing is no launch whose pane attach could meet.
+func (p *tasksPod) refuseNextStart(token claim.Token, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refuse, p.refuseClaim = err, token
+}
+
+// refused spends the refusal refuseNextStart armed where spec is a start of its claim.
+func (p *tasksPod) refused(method string, spec runtime.SpawnSpec) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.refuse == nil || spec.Claim != p.refuseClaim {
+		return nil
+	}
+	err := p.refuse
+	p.refuse = nil
+	p.refusedStarts = append(p.refusedStarts, fmt.Sprintf("%s %s generation %d", spec.Claim, method, spec.Generation))
+	return fmt.Errorf("the pod's launcher refused the start of %s generation %d: %w", spec.Claim, spec.Generation, err)
 }
 
 // tasksPodLaunch is one launch into the tasks rig's pod.
@@ -386,6 +478,9 @@ type podCopy struct {
 
 // Spawn records the launch (the embedded fake) and puts it in its issue's pod (launch).
 func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := p.refused("Spawn", spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	if _, err := p.Runtime.Spawn(ctx, spec); err != nil {
 		return runtime.Locator{}, err
 	}
@@ -398,6 +493,9 @@ func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 // launcher refuses one its table holds no row of (the sandbox runtime's startRefusal); it is no
 // launch, so the fake records none.
 func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := p.refused("Resume", spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	if file := spec.ResumeSessionFile; file != "" {
 		if _, err := os.Stat(p.rig.local(spec.Issue, file)); errors.Is(err, fs.ErrNotExist) {
 			p.mu.Lock()
@@ -418,7 +516,7 @@ func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runti
 func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	name := "sandbox-" + strings.ToLower(spec.Issue)
+	name := tasksSandboxName(spec.Issue)
 	pod, ok := p.pods[name]
 	if !ok {
 		pod = fmt.Sprintf("pod-%d-%s", len(p.pods)+1, strings.ToLower(spec.Issue))
@@ -458,29 +556,29 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 	return err
 }
 
-// AdoptWorkingCopy records the adoption (the embedded fake) and makes the working copy it names
-// where it is not there yet (adoptionDir).
-func (p *tasksPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
-	if err := p.Runtime.AdoptWorkingCopy(ctx, loc, id, branch); err != nil {
-		return err
-	}
+// runWorkingCopy is the agent of token running `legion working-copy --branch branch`, which the
+// first line of its task names: it records the run and makes the working copy it names where it is
+// not there yet (copyDir).
+func (p *tasksPod) runWorkingCopy(token claim.Token, branch string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	dir, err := p.adoptionDir(loc.Claim, branch)
+	if p.dropsBranch {
+		branch = ""
+	}
+	dir, err := p.copyDir(token, branch)
 	if err != nil {
-		p.adoptions = append(p.adoptions, fmt.Sprintf("%s %q -> error: %v", loc.Claim, branch, err))
+		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
 		return err
 	}
-	p.adoptions = append(p.adoptions, fmt.Sprintf("%s %q -> %s", loc.Claim, branch, dir))
+	p.runs = append(p.runs, fmt.Sprintf("%s %q -> %s", token, branch, dir))
 	return nil
 }
 
-// adoptionDir is the working copy the adoption of branch by claim's process runs in, as the
-// shim's adoption names it (shim.adoptionDir): the process's own workspace, the issue's for every
-// role, the reviewer included, for no branch and for the issue's own, and otherwise the task's
-// working copy beside the issue's, made here from the branch as GitHub holds it where it is not
-// there yet. The caller holds mu.
-func (p *tasksPod) adoptionDir(token claim.Token, branch string) (string, error) {
+// copyDir is the working copy `legion working-copy --branch branch` makes for claim's process, as
+// that command names it (workspace.TaskDir): the issue's for no branch and for the issue's own, and
+// otherwise the task's working copy beside the issue's, made here from the branch as GitHub holds
+// it where it is not there yet (workspace.ProvisionTask). The caller holds mu.
+func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	var spec runtime.SpawnSpec
 	for _, call := range p.Calls() {
 		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
@@ -546,7 +644,7 @@ func (r *tasksRig) inPod(dir string, args ...string) string {
 	return out
 }
 
-// copyOf is the working copy an adoption made for branch, and whether one did.
+// copyOf is the working copy a role's `legion working-copy` made for branch, and whether one did.
 func (r *tasksRig) copyOf(branch string) (podCopy, bool) {
 	r.pod.mu.Lock()
 	defer r.pod.mu.Unlock()
@@ -1100,8 +1198,9 @@ func (r *tasksRig) observe() {
 // take is c's turn on prompt, which tells step: the turn the pane began as the prompt arrived
 // (stepClaimant.turnsAtArrival), once the daemon holds it (awaitTurn), or else one it starts now, as
 // take does. It keeps the step with the agent that took it and every task as the store holds it
-// then (walked), and the working copy a task's first step names (told) and the needs GitHub refused
-// to join for it then (conflictsAtStart).
+// then (walked), runs the `legion working-copy` its task's first line names (runWorkingCopy), and
+// keeps the working copy a task's first step names (told) and the needs GitHub refused to join for
+// it then (conflictsAtStart).
 func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) {
 	r.t.Helper()
 	if before, begun := c.begunAt(prompt); begun {
@@ -1111,12 +1210,30 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 		c.startTurn(prompt)
 	}
 	r.walked = append(r.walked, walkedStep{taskStep: step, token: c.token, session: c.session, tasks: r.taskRows()})
+	if branch, ok := workingCopyBranch(prompt.Message); ok {
+		if err := r.pod.runWorkingCopy(c.token, branch); err != nil {
+			r.t.Fatalf("%s's `legion working-copy --branch %s`: %v", c.token, branch, err)
+		}
+	}
 	if step.place == 1 && step.phase != string(phase.Retro) && step.phase != string(phase.Merging) {
 		if _, ok := r.told[step.task]; !ok {
 			r.told[step.task] = step.copy()
 			r.conflictsAtStart[step.task] = r.joinConflicts(step.task)
 		}
 	}
+}
+
+// workingCopyBranch is the task branch a task's `legion working-copy --branch` line names
+// (supervise's workingCopyLine), and false where the task names none, or names the start of the
+// issue's working copy at its branch (`--base`), which no plan of this rig's issues gives.
+func workingCopyBranch(task string) (string, bool) {
+	_, rest, found := strings.Cut(task, "`legion working-copy --branch ")
+	if !found {
+		return "", false
+	}
+	line, _, _ := strings.Cut(rest, "`")
+	branch, more, _ := strings.Cut(line, " ")
+	return branch, more == ""
 }
 
 // passOver is c's agent taking prompt, which tells no step of a task, in a turn that ends at
@@ -1458,8 +1575,8 @@ func (r *tasksRig) mergeOf(step taskStep) {
 
 // diagnose is what the rig saw, for a failure: the tasks as the store holds them, the order the
 // walk saw each task first run in, what each task's first step was told, the working copies the
-// pod's adoptions made, the commits each implementer pushed, every launch with its pod and every
-// pod created, each Resume the pod refused, the pull requests, the requests GitHub had no route
+// roles' `legion working-copy` made, the commits each implementer pushed, every launch with its pod and every
+// pod created, each Resume and each start the pod refused, the pull requests, the requests GitHub had no route
 // for, every prompt, each step the walk took with the claim and the session that took it, and the
 // last of the daemon's log. A rig that failed before it had its owner's rig (newTasksPodRig's
 // callers) prints what it has.
@@ -1489,11 +1606,12 @@ func (r *tasksRig) diagnose() string {
 	fmt.Fprintf(&out, "the last commit of each task: %v\nthe head of d's join branch after d's work: %q\nthe files e's tester read: %v\n", r.lasts, r.joinRepaired, r.tested)
 	if r.pod != nil {
 		r.pod.mu.Lock()
-		fmt.Fprintf(&out, "the working copies the adoptions made: %v\nthe adoptions: %s\nthe Resumes refused for a session file not on the pod's disk: %v\nthe pods created: %v\nthe launches:\n",
-			r.pod.copies, strings.Join(r.pod.adoptions, "; "), r.pod.refusedResumes, r.pod.creates)
+		fmt.Fprintf(&out, "the working copies `legion working-copy` made: %v\nits runs: %s\nthe Resumes refused for a session file not on the pod's disk: %v\nthe pods created: %v\nthe launches:\n",
+			r.pod.copies, strings.Join(r.pod.runs, "; "), r.pod.refusedResumes, r.pod.creates)
 		for _, launch := range r.pod.launches {
 			fmt.Fprintf(&out, "  %s %s in %s\n", launch.method, launch.claim, launch.pod)
 		}
+		fmt.Fprintf(&out, "the starts the pod's launcher refused (refuseNextStart): %v\n", r.pod.refusedStarts)
 		r.pod.mu.Unlock()
 	}
 	for _, pull := range r.repo.PullRequests() {

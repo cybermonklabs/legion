@@ -298,8 +298,8 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 
 		// A person parks both: the one that waits, which holds no row for the release to find,
 		// and the one at work, whose row the ordinary release takes.
-		dispatchEvent(t, pool, admission, "the-waiting-issue-is-parked", waiter, "backlog", blocker)
-		dispatchEvent(t, pool, admission, "the-working-issue-is-parked", atWork, "backlog")
+		dispatchEvent(t, pool, admission, "the-waiting-issue-is-parked", waiter, "icebox", blocker)
+		dispatchEvent(t, pool, admission, "the-working-issue-is-parked", atWork, "icebox")
 
 		if got := issue(t, pool, waiter); got.ReleasedForWaitAt != nil {
 			t.Fatalf("%s is parked and still marked released for a wait at %v, want no mark: it needs no row at all, so no record of it may say it stands in the line for one",

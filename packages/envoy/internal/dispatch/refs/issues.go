@@ -44,24 +44,94 @@ var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 // it, which the plan reaches only through it: it does not move those ancestors and names them
 // nowhere, and the parent status rule still judges the private one.
 func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string, error) {
-	ancestors := []string{}
+	rows, err := IssueAncestorRows(ctx, q, key)
+	if err != nil {
+		return nil, err
+	}
+	ancestors := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ancestors = append(ancestors, row.Key)
+	}
+	return ancestors, nil
+}
+
+// IssueAncestorRow is one issue of IssueAncestorRows: its key, project, status and labels.
+type IssueAncestorRow struct {
+	Key, Project, Status string
+	Labels               []string
+}
+
+// IssueAncestorRows is IssueAncestors with each ancestor's project, status and labels, parent first
+// up to the root: the one walk, which an issue event's ancestors and its ancestor_states (api's
+// issueAncestorStates) both read.
+func IssueAncestorRows(ctx context.Context, q store.Queryer, key string) ([]IssueAncestorRow, error) {
+	ancestors := []IssueAncestorRow{}
 	if key == "" {
 		return ancestors, nil
 	}
-	if err := q.QueryRow(ctx, `
+	rows, err := q.Query(ctx, `
 		with recursive ancestors as (
-			select p.key, p.parent_key, 1 as depth
+			select p.key, p.parent_key, p.project_key, p.status, p.labels, 1 as depth
 			from issues i join issues p on p.key = i.parent_key where i.key = $1
 			union
-			select i.key, i.parent_key, a.depth + 1
+			select i.key, i.parent_key, i.project_key, i.status, i.labels, a.depth + 1
 			from issues i join ancestors a on i.key = a.parent_key
 			where a.depth < $2
 		)
-		select coalesce(array_agg(key order by depth), '{}') from ancestors
-	`, key, IssueDepthCap).Scan(&ancestors); err != nil {
+		select key, project_key, status, coalesce(labels, '{}') from ancestors order by depth
+	`, key, IssueDepthCap)
+	if err != nil {
+		return nil, fmt.Errorf("read the ancestors of %s: %w", key, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row IssueAncestorRow
+		if err := rows.Scan(&row.Key, &row.Project, &row.Status, &row.Labels); err != nil {
+			return nil, fmt.Errorf("read the ancestors of %s: %w", key, err)
+		}
+		ancestors = append(ancestors, row)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the ancestors of %s: %w", key, err)
 	}
 	return ancestors, nil
+}
+
+// IssueAncestorRowsOf is IssueAncestorRows for each of keys in one statement, by key: the same walk,
+// bounded by IssueDepthCap, seeded with every key at once, so a listing pays one query however
+// many rows it answers. A root, and a key no issue holds, has no entry.
+func IssueAncestorRowsOf(ctx context.Context, q store.Queryer, keys []string) (map[string][]IssueAncestorRow, error) {
+	chains := make(map[string][]IssueAncestorRow, len(keys))
+	if len(keys) == 0 {
+		return chains, nil
+	}
+	rows, err := q.Query(ctx, `
+		with recursive ancestors as (
+			select i.key as start, p.key, p.parent_key, p.project_key, p.status, p.labels, 1 as depth
+			from issues i join issues p on p.key = i.parent_key where i.key = any($1)
+			union
+			select a.start, i.key, i.parent_key, i.project_key, i.status, i.labels, a.depth + 1
+			from issues i join ancestors a on i.key = a.parent_key
+			where a.depth < $2
+		)
+		select start, key, project_key, status, coalesce(labels, '{}') from ancestors order by start, depth
+	`, keys, IssueDepthCap)
+	if err != nil {
+		return nil, fmt.Errorf("read the ancestors of %d issues: %w", len(keys), err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var start string
+		var row IssueAncestorRow
+		if err := rows.Scan(&start, &row.Key, &row.Project, &row.Status, &row.Labels); err != nil {
+			return nil, fmt.Errorf("read the ancestors of %d issues: %w", len(keys), err)
+		}
+		chains[start] = append(chains[start], row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the ancestors of %d issues: %w", len(keys), err)
+	}
+	return chains, nil
 }
 
 // IssueDescendants is every issue below the issue key on `child_of`, at any status, read through

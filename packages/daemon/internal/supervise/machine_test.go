@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,15 +19,15 @@ import (
 var liveStates = []ClaimState{StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
 
 // NewMachine refuses to build over a Deps whose bounds are not set: every limit, every timeout's
-// interval count, and the daemon's own plugin contract must be at least 1 — 0 is also a claim's
-// "none recorded" value, and a daemon that compared every claim against it would call every one
-// stale.
+// interval count, and the daemon's own plugin contract and floor must be at least 1 — 0 is also a
+// claim's "none recorded" value, and a daemon that compared every claim against it would call
+// every one stale, or serve every one under a floor of 0.
 func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
 	base := func() Deps {
 		h := newBareHarness(t)
 		return h.deps
 	}
-	for _, field := range []string{"Limits.LaunchFailures", "Limits.PromptFailures", "Limits.PromptRetires", "Timeouts.RegistrationIntervals", "PluginContract"} {
+	for _, field := range []string{"Limits.LaunchFailures", "Limits.PromptFailures", "Limits.PromptRetires", "Timeouts.RegistrationIntervals", "PluginContract", "PluginFloor"} {
 		t.Run(field, func(t *testing.T) {
 			deps := base()
 			switch field {
@@ -40,11 +41,24 @@ func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
 				deps.Timeouts.RegistrationIntervals = 0
 			case "PluginContract":
 				deps.PluginContract = 0
+			case "PluginFloor":
+				deps.PluginFloor = 0
 			}
 			if _, err := NewMachine(context.Background(), deps, fixture(StateQueued)); err == nil || !strings.Contains(err.Error(), field) {
 				t.Fatalf("new machine over a zero %s = %v, want a refusal naming it", field, err)
 			}
 		})
+	}
+}
+
+// NewMachine refuses a floor above the daemon's own contract: under it no contract is served, so
+// every registration would be refused and relaunched until its charge failed the claim.
+func TestNewMachineRefusesAFloorAboveTheDaemonsContract(t *testing.T) {
+	deps := newBareHarness(t).deps
+	deps.PluginFloor = deps.PluginContract + 1
+	_, err := NewMachine(context.Background(), deps, fixture(StateQueued))
+	if err == nil || !strings.Contains(err.Error(), strconv.Itoa(deps.PluginFloor)) || !strings.Contains(err.Error(), strconv.Itoa(deps.PluginContract)) {
+		t.Fatalf("new machine over floor %d and contract %d = %v, want a refusal naming both", deps.PluginFloor, deps.PluginContract, err)
 	}
 }
 
@@ -459,7 +473,7 @@ func TestASuspendThatFailsChangesNothing(t *testing.T) {
 	loc := h.locator()
 	h.rt.FailSuspend(errBoom)
 
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, errBoom) {
+	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, errBoom) {
 		t.Fatalf("suspend returned %v, want the runtime's error", err)
 	}
 	h.wantState(StateIdle)
@@ -474,7 +488,7 @@ func TestASuspendThatFailsChangesNothing(t *testing.T) {
 func TestSuspendingASuspendedClaimIsANoOp(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateSuspended)
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 	h.wantCalls("Suspend", 1)
 }
 
@@ -482,9 +496,9 @@ func TestResumeRelaunchesTheSameSessionAfterTheSuspendedIncarnation(t *testing.T
 	h := newHarness(t)
 	h.reach(StateIdle)
 	suspended := h.locator()
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestResume{Claim: testToken, By: AskedByOperator})
 
 	resume := h.wantCalls("Resume", 1)[0]
 	if resume.Previous == nil || *resume.Previous != suspended || resume.Spec.ResumeSessionFile != sessionFile || resume.Spec.Generation != 2 {
@@ -503,7 +517,7 @@ func TestResumeAfterARestartHasNoIncarnationToWaitOut(t *testing.T) {
 	h.reach(StateSuspended)
 	h.restart()
 
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestResume{Claim: testToken, By: AskedByOperator})
 
 	resume := h.wantCalls("Resume", 1)[0]
 	if resume.Previous != nil || resume.Spec.ResumeSessionFile != sessionFile {
@@ -540,7 +554,7 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 			h.reach(state)
 			loc := h.locator()
 
-			h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+			h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 
 			wantReleasedAt(t, h, testToken, loc)
 			h.wantState(StateRetired)
@@ -553,7 +567,7 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(state)
-			h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+			h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 			wantReleasedWithNoLocator(t, h, testToken)
 			h.wantState(StateRetired)
 		})
@@ -565,14 +579,14 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 			t.Fatalf("spawn returned %v", err)
 		}
 		h.wantState(StateFailed)
-		h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 		wantReleasedWithNoLocator(t, h, testToken)
 		h.wantState(StateRetired)
 	})
 	t.Run("retired", func(t *testing.T) {
 		h := newHarness(t)
-		h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
-		h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 		h.wantCalls("Release", 1)
 		h.wantState(StateRetired)
 	})
@@ -600,7 +614,7 @@ func TestAStopThatFailsChangesNothing(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.rt.FailRelease(errBoom)
-	if err := h.handle(RequestStop{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, errBoom) {
+	if err := h.handle(RequestStop{Claim: testToken, By: AskedByOperator}); !errors.Is(err, errBoom) {
 		t.Fatalf("stop returned %v, want the runtime's error", err)
 	}
 	h.wantState(StateReady)
@@ -674,7 +688,7 @@ func TestASuspensionWhoseTaskCannotBeRetiredStillRevokesTheCapability(t *testing
 			if tc.restart {
 				h.restart()
 			}
-			h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+			h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 			if d, ok := h.store.delivery(h.token); ok {
 				t.Errorf("stored delivery %+v after the resume, want the finished phase's task retired", d)
 			}
@@ -710,8 +724,8 @@ func TestAnExitAfterTheDaemonEndedTheProcessIsAccepted(t *testing.T) {
 		state ClaimState
 		ended func(*harness)
 	}{
-		{StateSuspended, func(h *harness) { h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator}) }},
-		{StateRetired, func(h *harness) { h.must(RequestStop{Claim: testToken, By: SuspendedByOperator}) }},
+		{StateSuspended, func(h *harness) { h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}) }},
+		{StateRetired, func(h *harness) { h.must(RequestStop{Claim: testToken, By: AskedByOperator}) }},
 		{StateFailed, func(h *harness) {
 			for range 3 {
 				h.observe(runtime.Gone)
@@ -774,7 +788,7 @@ func TestAstraSuspensionNotYetComplete(t *testing.T) {
 	suspending := h.locator()
 
 	suspended := make(chan error, 1)
-	go func() { suspended <- h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}) }()
+	go func() { suspended <- h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon}) }()
 	select {
 	case <-gated.entered:
 	case <-time.After(5 * time.Second):
@@ -886,8 +900,8 @@ func TestAstraCrashBetweenTurnStartAndDeliveryPersistence(t *testing.T) {
 		h, sent := crash(t)
 		h.advance(pastARestartsBound)
 		again := h.wantPrompts(2)[1]
-		if stored, ok := h.store.delivery(testToken); again.DeliveryID == sent.DeliveryID || !ok || stored.ID != again.DeliveryID {
-			t.Errorf("sent again %+v with the stored delivery %+v (held %t), want the task sent under the new id it is stored under", again, stored, ok)
+		if stored, ok := h.store.delivery(testToken); again.DeliveryID != sent.DeliveryID || !ok || stored.ID != again.DeliveryID {
+			t.Errorf("sent again %+v with the stored delivery %+v (held %t), want the task sent under its id %s", again, stored, ok, sent.DeliveryID)
 		}
 	})
 }
@@ -933,7 +947,7 @@ func TestAstraAFailedClaimStaysFailedAcrossARestart(t *testing.T) {
 	}
 	for _, ev := range []Event{
 		RequestSpawn{Claim: testToken},
-		RequestResume{Claim: testToken, By: SuspendedByOperator},
+		RequestResume{Claim: testToken, By: AskedByOperator},
 		RequestDeliver{Claim: testToken, Task: "try again"},
 		RequestRegister{Claim: testToken, Generation: h.generation(), Session: session, SessionFile: sessionFile},
 	} {

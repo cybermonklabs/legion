@@ -55,10 +55,9 @@ var _ supervise.Store = (*Store)(nil)
 // alone. The column keeps the name of the news it was first written for, and only a delivery with
 // a copy holds a credit for the mark to make final (settleDesignNews).
 //
-// Where a task of a next change written before the generation's start at the branch ran starts
-// the working copy, and what that start answered (supervise.Delivery.StartAt), is the delivery's
-// start_at, null for every other task: a restart between the queue and the send still starts the
-// working copy first, and one after the start neither moves it again nor loses what moved.
+// Where the role of a task of a next change written before the generation's start at the branch
+// ran starts the working copy (supervise.Delivery.StartAt) is the delivery's start_at, null for
+// every other task: a restart between the queue and the send still carries the start command.
 //
 // The claim's launch profile (supervise.Claim.LaunchProfile) is the role_profile of the claim's
 // latest claim_launches row, the one of the highest generation that holds a row, and "" where that
@@ -102,7 +101,8 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume, d.design_news,
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
-	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0)
+	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0),
+	d.shim_record
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 
 // PutClaim persists an admitted claim's state: every write a claim's machine makes. A claim enters
@@ -191,17 +191,32 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 		at = received
 	}
 	var known bool
+	var issue, project string
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `with reported as (
+		if err := tx.QueryRow(ctx, `with reported as (
 			update claims set activity_at = $2, activity_background = $3, activity_kinds = $4,
 				activity_next_reminder_at = $5, updated_at = now()
 			where token = $1 and generation = $6 and (activity_at is null or activity_at <= $2) returning token)
-			select exists (select 1 from claims where token = $1 and generation = $6)`,
+			select exists (select 1 from claims where token = $1 and generation = $6),
+				coalesce((select issue from claims where token = $1), ''), coalesce((select project from claims where token = $1), '')`,
 			// Only the three known kinds are kept (claim.BackgroundWork.KnownKinds): they reach the
 			// architect's worker-background-stalled notice and the daemon's log.
 			string(token), at, a.BackgroundWork.Running,
 			strings.Join(a.BackgroundWork.KnownKinds(), ","), reminder, int64(generation),
-		).Scan(&known)
+		).Scan(&known, &issue, &project); err != nil {
+			return err
+		}
+		// A report can end the reason the claim's silence was judged later (a background job, a
+		// reminder), or make its pod quiet, so its rows come due at once and the daemon judges them
+		// again.
+		if _, err := tx.Exec(ctx, `update silence_deadlines set due = 'epoch', pulls = nextval('deadline_pulls') where token = $1`, string(token)); err != nil {
+			return err
+		}
+		if err := pullQuietReplacement(ctx, tx, project, issue); err != nil {
+			return err
+		}
+		s.claimEventOnCommit(ctx, issue)
+		return nil
 	})
 	if err != nil {
 		return false, fmt.Errorf("put the activity of claim %s: %w", token, err)
@@ -370,6 +385,18 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // whichever decision makes a write, the store holds the change and what it queued together, or
 // neither, and each row it queued is woken once for the commit that queued it.
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
+	if err := s.putClaimRow(ctx, tx, c); err != nil {
+		return err
+	}
+	if err := keepSilenceDeadline(ctx, tx, c); err != nil {
+		return fmt.Errorf("put claim %s: %w", c.Token, err)
+	}
+	s.claimEventOnCommit(ctx, c.Issue)
+	return nil
+}
+
+// putClaimRow is putClaim's write of the claim's own row and what it queues.
+func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
 	if !holders && state == nil && !left {
 		return upsertClaimAndWork(ctx, tx, c)
@@ -381,7 +408,7 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 	if err := upsertClaimAndWork(ctx, tx, c); err != nil {
 		return err
 	}
-	if holders && roleHolder(c.State, c.SuspendedBy, c.Session) != roleHolder(stored.state, stored.suspendedBy, stored.session) {
+	if holders && roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) {
 		queued, err := EnqueueRoleHolders(ctx, tx, c.Project, c.Issue, time.Now().UTC())
 		if err != nil {
 			return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -491,14 +518,6 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // sequence hands out, so no owed row of it is ever ended and it behaves as it did before the
 // column existed (20261109191929_outbox_write_mark).
 //
-// The write that moves a claim into suspended or retired from a state that is neither stamps
-// stopped_at with this write's own time, Postgres's now(), a move between the
-// two keeps the moment the claim first stopped, and every write of a claim in any other state
-// clears it. It is taken from SQL on the transition, as the write mark is, so a machine's write
-// carries no time of its own for it, and supervise.Claim holds none: its one reader is the slots
-// reading, which dates a stranded claim's `stopped` by it (record.Store.HolderClaims). A claim an
-// earlier release stopped holds none, which reads as a stop the record holds no time for.
-//
 // The write that moves a claim into a state of a start under way that has not reached its agent's
 // ready — supervise's unready set (supervise.UnreadyStates: queued, launch_uncertain, launching,
 // shim_connected, registered), the states the slots reading dates a claim's start in — from a
@@ -506,7 +525,7 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // this write's own time, Postgres's now(); a move between two of them keeps the moment the claim's
 // start first began, so a launch tried again after a refusal or a death before ready reads as the
 // one start it is; and every write of a claim in any other state clears it. It is taken from SQL
-// on the transition, as stopped_at is, and supervise.Claim holds none: its one reader is the slots
+// on the transition, as the write mark is, and supervise.Claim holds none: its one reader is the slots
 // reading, which dates a starting claim by it alongside any pending task, start row or wake of that
 // claim (record.Store.HolderClaims, record.HolderClaimFacts). A claim the upgrade found starting
 // holds none until its next move into a start.
@@ -670,14 +689,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		last_death_at, last_start_failure_at, last_death_digest, last_start_failure_digest, session_run,
 		review_launch_head, review_launch_generation,
 		start_phase, start_generation, start_plan_task, session_agent, role_entries, step_suspended, launch_failure_times, readmissions,
-		retired_at_write_mark, stopped_at, starting_since,
+		retired_at_write_mark, starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($91::text, ''), $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76::jsonb, $77, $78, $79,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
-		case when $11 in ('suspended', 'retired') then now() end,
 		case when $11 = any($80::text[]) then now() end,
 		$81, $82, $83, $84, $85, $86, $87, $88)
 		on conflict (token) do update set
@@ -706,12 +724,6 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		-- retired and left alone by every other write (this function's doc).
 		retired_at_write_mark = case when excluded.state = 'retired' and claims.state <> 'retired'
 			then nextval('outbox_write_mark_seq') else claims.retired_at_write_mark end,
-		-- When the claim stopped, for a suspended or a retired claim (record.HolderClaim.StoppedAt):
-		-- this write's own time on the move into either from a state that is neither, the moment
-		-- already held on a move between the two, and nothing once it runs again (this function's
-		-- doc).
-		stopped_at = case when excluded.state not in ('suspended', 'retired') then null
-			when claims.state in ('suspended', 'retired') then claims.stopped_at else now() end,
 		-- When the claim's start began, for a claim in a state of a start that has not reached its
 		-- agent's ready (record.HolderClaim.StartingSince): this write's own time on the move into
 		-- one of them from a state that is none of them, the moment already held on a move between
@@ -916,7 +928,7 @@ const ClaimsPageLimit = 1000
 // daemon that loaded it would believe in a process it has no way to act on.
 //
 // Only the three answers that hold every claim the daemon records may call it: the boot (the
-// supervisor's machines and the stranded report), the operator's list asked with no parameter, and
+// supervisor's machines), the operator's list asked with no parameter, and
 // the whole state and its view observed (EveryClaimOfProjectTx). Every other caller reads the
 // claims its answer names: one claim, one issue's or a set of issues' claims, one tree's live
 // claims or the project's live claims.
@@ -926,9 +938,9 @@ func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supe
 	})
 }
 
-// EveryClaimOfProjectTx is EveryClaimOfProject through tx's snapshot. The whole state and the
-// stranded report read it with their durable issue and outbox reads, so a claim's state and the
-// queued start that might wake it cannot come from two moments.
+// EveryClaimOfProjectTx is EveryClaimOfProject through tx's snapshot. The whole state reads it
+// with its durable issue and outbox reads, so a claim's state and the queued start that might
+// wake it cannot come from two moments.
 func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
 	return readClaims(ctx, tx, " where c.project = $1", project)
 }
@@ -1468,6 +1480,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 	if err != nil {
 		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
 	}
+	shimRecord, err := shimRecordColumn(d)
+	if err != nil {
+		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
+	}
 	unconfirmed := d.ConfirmedAt.IsZero()
 	if unconfirmed {
 		if err := putBackARetakenConfirmation(ctx, tx, token, d.ID, kept); err != nil {
@@ -1493,10 +1509,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
 		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
-		phase_assignment_id, phase_assignment_entry, phase_assignment_revision)
+		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40)
+		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1513,14 +1529,15 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		round_named = excluded.round_named, start_at = excluded.start_at, look_id = excluded.look_id, agent = excluded.agent,
 		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark, plan_task = excluded.plan_task,
 		branch = excluded.branch, role = excluded.role, wait_id = excluded.wait_id, phase_assignment_id = excluded.phase_assignment_id,
-		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision`,
+		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision,
+		shim_record = excluded.shim_record`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
 		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
-		assignmentID, d.PhaseAssignmentEntry, assignmentRevision,
+		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1571,13 +1588,12 @@ func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervis
 // the claim: the row holds no delivery at all, or it holds one under another id. The first is
 // an earlier retirement whose answer the caller lost. It carries supervise.ErrNoSuchDelivery so
 // the caller can retire in memory and write any later claim changes separately. The second is a
-// different claim altogether — a write that rotated the
-// delivery's id committed after its answer was cut off, so the row holds the new delivery while
-// the caller is retiring the old one — and it carries supervise.ErrOtherDelivery, naming both
-// ids, which is not ErrNoSuchDelivery and must never be read as one: that would drop the
-// delivery memory holds and leave the stored one behind, pending and unretired. Which it is can
-// only be read from the row, so it is read in the same transaction as the delete that found
-// nothing (fencedRefusal).
+// different claim altogether — a write of another delivery committed after its answer was cut
+// off, so the row holds that delivery while the caller is retiring the one memory holds — and it
+// carries supervise.ErrOtherDelivery, naming both ids, which is not ErrNoSuchDelivery and must
+// never be read as one: that would drop the delivery memory holds and leave the stored one behind,
+// pending and unretired. Which it is can only be read from the row, so it is read in the same
+// transaction as the delete that found nothing (fencedRefusal).
 func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockCompletionTarget(ctx, tx, &c); err != nil {
@@ -1618,8 +1634,8 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 // result, for every task, news or none. It is fenced on the delivery's id, as RetireDelivery is,
 // and refused the same two ways (fencedRefusal), because a write of the whole delivery
 // (PutDelivery) is an upsert on the claim: such a write of the mark, made after the store retired
-// the delivery, would put the retired task back on the row, and one made after a rotation of the
-// id committed would write the delivery memory holds over the one the row holds.
+// the delivery, would put the retired task back on the row, and one made after a write of another
+// delivery committed would write the delivery memory holds over the one the row holds.
 //
 // On a confirmed delivery that holds a copy (carried_news), the same transaction makes that credit
 // final and folds it into the told rows (settleDesignNews), with the confirmation and the copy's
@@ -1689,6 +1705,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		assignmentEntry                                      int64
 		completedGeneration                                  int64
 		workRevision, completionRevision, assignmentRevision int64
+		shimRecord                                           []byte
 		completedPhase                                       string
 		deliveryCheckLook                                    *int
 		deliveryCheckOpened                                  *time.Time
@@ -1775,7 +1792,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
-		&assignmentID, &assignmentEntry, &assignmentRevision)
+		&assignmentID, &assignmentEntry, &assignmentRevision, &shimRecord)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1902,6 +1919,10 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		if err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 		}
+		shim, err := shimRecordOf(shimRecord, *deliveryID)
+		if err != nil {
+			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
+		}
 		c.Pending = &supervise.Delivery{
 			ID:         *deliveryID,
 			Task:       *task,
@@ -1915,6 +1936,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			PhaseAssignment:         assignmentID != "" && assignmentID == *deliveryID,
 			PhaseAssignmentEntry:    assignmentEntry,
 			PhaseAssignmentRevision: supervise.WorkRevision(assignmentRevision),
+			ShimRecord:              shim,
 			CheckLook:               supervise.CheckLook{Look: *deliveryCheckLook, OpenedAt: orZero(deliveryCheckOpened)},
 			RetroRun:                supervise.RetroRun(orZeroInt(deliveryRetroRun)),
 			QueuedAt:                *queuedAt,
@@ -2071,6 +2093,48 @@ func resumeOf(column []byte, id string) ([]byte, error) {
 		return nil, nil
 	}
 	return []byte(stored.Wait), nil
+}
+
+// storedShimRecord is pending_task_deliveries.shim_record (20261214120500_delivery_shim_record):
+// what the delivery's last write knew of the shim's record of its id (supervise.ShimRecord), under
+// that delivery's id, for the reason storedResume names its delivery: a daemon of an earlier
+// release writes the claim's next delivery over the row without naming the column, and a record
+// read under another delivery's id is that leftover and says nothing.
+type storedShimRecord struct {
+	Delivery   string `json:"delivery"`
+	Generation uint64 `json:"generation"`
+	News       []byte `json:"news,omitempty"`
+	Known      bool   `json:"known,omitempty"`
+	Stands     bool   `json:"stands,omitempty"`
+}
+
+// shimRecordColumn is d's shim record as the column holds it, nil where d records none.
+func shimRecordColumn(d supervise.Delivery) ([]byte, error) {
+	r := d.ShimRecord
+	if r.Generation == 0 {
+		return nil, nil
+	}
+	column, err := json.Marshal(storedShimRecord{Delivery: d.ID, Generation: r.Generation, News: r.News, Known: r.Known, Stands: r.Stands})
+	if err != nil {
+		return nil, fmt.Errorf("encode what it knew of the shim's record: %w", err)
+	}
+	return column, nil
+}
+
+// shimRecordOf is the shim record the column holds for the delivery with id, the zero value for
+// none: a null column, and one written under another delivery's id (storedShimRecord).
+func shimRecordOf(column []byte, id string) (supervise.ShimRecord, error) {
+	if len(column) == 0 {
+		return supervise.ShimRecord{}, nil
+	}
+	var stored storedShimRecord
+	if err := json.Unmarshal(column, &stored); err != nil {
+		return supervise.ShimRecord{}, fmt.Errorf("decode what it knew of the shim's record: %w", err)
+	}
+	if stored.Delivery != id {
+		return supervise.ShimRecord{}, nil
+	}
+	return supervise.ShimRecord{Generation: stored.Generation, News: stored.News, Known: stored.Known, Stands: stored.Stands}, nil
 }
 
 // instant is a time as a nullable column: the zero time is "not yet", which SQL says as null.

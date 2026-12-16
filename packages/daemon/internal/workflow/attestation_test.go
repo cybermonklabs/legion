@@ -858,25 +858,6 @@ func TestANonImplementingChainWaitsForItsResolvedImplementationInputs(t *testing
 	}
 }
 
-func TestOwnerCanStopPassedWorkWithoutStoppingItsReusedAgent(t *testing.T) {
-	t.Parallel()
-	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer:shared"}, agents: []claim.Agent{"shared"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer:shared"}, agents: []claim.Agent{"shared"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"test-e"}, needs: []string{"a", "d"}, state: record.TaskWaiting})
-	before := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "d", claim.RoleImplementer)
-	mustTake(t, "the owner's stop of passed A", applyFactsRaw(t, f.pool, f.engine)("stop-a", ownersStop(t, f.issue, "a")))
-	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
-	after := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "d", claim.RoleImplementer)
-	if tasks["a"].State != record.TaskStopped || tasks["a"].Place != stepPlace(1) ||
-		tasks["d"].State != record.TaskRunning || before.Ref != after.Ref || before.Entry != after.Entry {
-		t.Fatalf("the stop lost A's place or changed D's active shared agent: %+v", tasks)
-	}
-	if len(superviseRowsOf(t, f.pool, f.issue.Key, "step_stop")) != 0 {
-		t.Fatal("stopping passed work stopped the agent now serving D")
-	}
-}
-
 func TestPassedWorkKeepsTheRunningTasksTextOnlyPlanRule(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

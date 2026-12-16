@@ -197,7 +197,7 @@ func daemonDecisions() []daemonDecision {
 	refuseRelease := func(h *harness, err error) { h.rt.FailRelease(err) }
 	heldOverATurn := func(r *recordFirst) {
 		r.reachEnrolled(StateWorking)
-		if err := r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+		if err := r.handle(RequestSuspend{Claim: r.token, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 			r.t.Fatalf("control: the suspension of a working claim answered %v, want it held", err)
 		}
 	}
@@ -276,7 +276,7 @@ func daemonDecisions() []daemonDecision {
 			},
 			record: writesState(StateSuspended),
 			decide: func(r *recordFirst) error {
-				return r.handle(RequestSuspend{Claim: r.token, Reason: "a fresh session was asked for", By: SuspendedByOperator, NeverHold: true})
+				return r.handle(RequestSuspend{Claim: r.token, Reason: "a fresh session was asked for", By: SuspendedByDaemon, NeverHold: true})
 			},
 			to: StateSuspended, acts: stoppedAndToldAfter,
 		},
@@ -287,7 +287,7 @@ func daemonDecisions() []daemonDecision {
 				r.s.refuseWhere(writesState(StateLaunching))
 				_ = r.handle(RequestSpawn{Claim: r.token})
 				r.wantState(StateLaunching)
-				if err := r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+				if err := r.handle(RequestSuspend{Claim: r.token, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 					r.t.Fatalf("control: the suspension of a launch waiting with no process answered %v, want it held", err)
 				}
 				r.s.refuseWhere(nil)
@@ -298,11 +298,11 @@ func daemonDecisions() []daemonDecision {
 			to:     StateSuspended,
 		},
 		{
-			name: "the suspension of a live process: an operator's suspension of an idle claim", claim: queuedClaim,
+			name: "the suspension of a live process: a daemon suspension of an idle claim", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
 			record: writesState(StateSuspended),
 			decide: func(r *recordFirst) error {
-				return r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator})
+				return r.handle(RequestSuspend{Claim: r.token, By: SuspendedByDaemon})
 			},
 			to: StateSuspended, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
 		},
@@ -329,7 +329,7 @@ func daemonDecisions() []daemonDecision {
 			name: "a stop: the operator's stop of an idle claim", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
 			record: writesState(StateRetired),
-			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: SuspendedByOperator}) },
+			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: AskedByOperator}) },
 			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
 		},
 		{
@@ -555,7 +555,7 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 	refusal := &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_suspended_by_check"`,
 		Severity: "ERROR", ConstraintName: "claims_suspended_by_check"}
 	h.store.fail("PutClaim", refusal)
-	err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
 	if !errors.Is(err, refusal) {
 		t.Fatalf("the refused suspension answered %v, want the server's refusal", err)
 	}
@@ -578,7 +578,7 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 
 	h.store.fail("PutClaim", nil)
 	h.advance(testProbe)
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); err != nil {
+	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}); err != nil {
 		t.Fatalf("the second suspension answered %v", err)
 	}
 	if got, stored := h.state(), h.store.load(h.token).State; got != StateSuspended || stored != StateSuspended {
@@ -601,7 +601,7 @@ func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 		ask := h.unsentAsk(testRound)
 		h.reportActivity()
 		h.store.fail("RetireDelivery", fail)
-		err := h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator})
+		err := h.handle(RequestStop{Claim: h.token, By: AskedByOperator})
 		return h, broker, ask, err
 	}
 	t.Run("owed", func(t *testing.T) {
@@ -625,7 +625,7 @@ func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 		}
 
 		h.store.fail("RetireDelivery", nil)
-		if err := h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator}); err != nil {
+		if err := h.handle(RequestStop{Claim: h.token, By: AskedByOperator}); err != nil {
 			t.Fatalf("the claim's next decision answered %v", err)
 		}
 		row := h.store.load(h.token)
@@ -684,8 +684,8 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 		reports     []ClaimState
 	}{
 		{
-			name:   "an operator's suspension of the live process",
-			decide: func(r *recordFirst) error { return r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator}) },
+			name:   "a daemon suspension of the live process",
+			decide: func(r *recordFirst) error { return r.handle(RequestSuspend{Claim: r.token, By: SuspendedByDaemon}) },
 			to:     StateSuspended, first: acted{suspends: 1}, acts: acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1},
 		},
 		{
@@ -756,7 +756,7 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 	t.Run("the write after the window is refused, and nothing is ever revoked", func(t *testing.T) {
 		r := inTheWindow(t)
 		before := r.acted()
-		if err := r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, errWritesWait) {
+		if err := r.handle(RequestSuspend{Claim: r.token, By: SuspendedByDaemon}); !errors.Is(err, errWritesWait) {
 			t.Fatalf("the suspension in the window answered %v, want its write held", err)
 		}
 		r.s.refuseWhere(writesState(StateSuspended))

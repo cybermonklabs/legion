@@ -481,8 +481,8 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	}
 
 	// The root leaves the workflow: its tree lingers, its run over, and its record keeps the mark.
-	applyMirrored(t, pool, engine, "root-backlog", intake.DispatchIssue{
-		Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "backlog",
+	applyMirrored(t, pool, engine, "root-icebox", intake.DispatchIssue{
+		Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "icebox",
 		Title: "root", Rank: "U", HandedOver: true})
 	var root *record.Issue
 	seedRecord(t, pool, func(tx pgx.Tx) error {

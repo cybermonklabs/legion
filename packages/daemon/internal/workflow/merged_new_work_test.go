@@ -955,23 +955,23 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 				return count
 			}
 			checkers, others, pods := suspends(true), suspends(false), len(issueSuspensions(t, rig.pool, waitChild))
-			backlog := closedBy("a-person", 2)
-			backlog.Status, backlog.Type = "backlog", "issue.updated"
-			rig.observe(backlog)
-			if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "backlog" {
-				t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
+			icebox := closedBy("a-person", 2)
+			icebox.Status, icebox.Type = "icebox", "issue.updated"
+			rig.observe(icebox)
+			if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "icebox" {
+				t.Fatalf("%s after a-person's icebox stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
 			}
 			if got := suspends(true); got != checkers {
-				t.Errorf("the suspends of %s's checking role after a-person's backlog = %d, want %d: the park keeps its running check", waitChild, got, checkers)
+				t.Errorf("the suspends of %s's checking role after a-person's icebox = %d, want %d: the park keeps its running check", waitChild, got, checkers)
 			}
 			if got := suspends(false); got <= others {
-				t.Errorf("the suspends of %s's other roles after a-person's backlog = %d, want more than %d: a park suspends them", waitChild, got, others)
+				t.Errorf("the suspends of %s's other roles after a-person's icebox = %d, want more than %d: a park suspends them", waitChild, got, others)
 			}
 			if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
-				t.Errorf("the issue suspensions of %s after a-person's backlog = %d, want %d: the running check keeps the pod", waitChild, got, pods)
+				t.Errorf("the issue suspensions of %s after a-person's icebox = %d, want %d: the running check keeps the pod", waitChild, got, pods)
 			}
 			if check := rig.check(waitChild); !check.Open() {
-				t.Errorf("the check of %s after a-person's backlog = %+v, want it open", waitChild, check)
+				t.Errorf("the check of %s after a-person's icebox = %+v, want it open", waitChild, check)
 			}
 		})
 	}

@@ -4,7 +4,7 @@
 
 Legion runs each role of an issue in one pod. The roles share its memory, its `$TMPDIR` and its jj workspace. The reviewer reviews there at the commits recorded at its launch.
 
-- **Only pushed or recorded work outlives the pod.** A new pod starts from the pushed branch. `$TMPDIR`, ignored files, `local://` files and test databases do not move. A released pod is not a stopped task.
+- **Only pushed or recorded work outlives the pod.** A new pod starts from the pushed branch. `$TMPDIR`, ignored files, `local://` files and test databases do not move. A replaced pod is not a stopped task.
 - **The memory is shared.** One large run can end the turn of every role. Build and test only what the change touches. CI runs the full suites, and other heavy runs go where the deployment's instructions send them. Tell each subagent these limits, because it runs in the same pod.
 - **One build at a time.** Serialize builds, tests and vet commands across your role and its subagents. Send whole-module builds and vet runs to CI. A shell loop that starts many processes can exhaust the shared memory.
 - **Bazel in the pod.** Run one small target with `bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m test --jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048 //path/to:target`, then `bazel --output_user_root="$TMPDIR/bazel" shutdown`. Use the same resource bounds for repository-required Bazel commands, including Gazelle. `bazel test //...` and every whole-module build go to CI.
@@ -33,6 +33,7 @@ Legion runs each role of an issue in one pod. The roles share its memory, its `$
   - **Finishing a development branch** is your handoff. The merger takes the work to its base.
 - **Scratch under `mktemp -d`, on the issue's volume.** Keep scratch and caches under `$TMPDIR`, because jj records each file of the workspace. Your home and `/tmp` are on the node's small disk. Delete only the paths that you made, each by its exact path.
 - **Commands in the workspace that you mean.** The shell's directory can be another role's. Give jj the workspace with `-R`, and give every other command an absolute path.
+- **Your task's `legion working-copy` line.** Run it before you change a file, and work in the directory it prints. A refusal stops commits and merges: tell the architect its output, and keep the work it names until the architect decides.
 - **Before your turn's first commit, preserve both issue heads and inherited edits.** In the shared workspace, follow these steps. Its `origin` uses the deployment's configured repository route.
   1. Fetch the exact issue branch: `jj -R "$LEGION_WORKSPACE" git fetch --remote origin --branch 'exact:legion/<issue>'`. `<issue>` is `LEGION_ISSUE`.
   2. Compare the local issue bookmark, the fetched issue head and every parent of `@`. Use `exactly(heads(@- | bookmarks(exact:"legion/<issue>") | remote_bookmarks(exact:"legion/<issue>", exact:"origin")), 1)` for `<start>`. It selects the sole newest comparable head, retaining local commits when they are ahead. A fetch or selection refusal stops commits and merges. Tell the architect the output, both issue heads and every parent of `@`. Preserve the unpushed work, including edits inside `@`, until the architect decides. Never automatically merge competing issue histories or force a push.

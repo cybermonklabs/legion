@@ -123,8 +123,7 @@ func ReportExplainsQuiet(background bool, nextReminder time.Time, now time.Time)
 // while its issue is one the daemon records as waiting on another issue: the issue gave its
 // admission slot back for a Dispatch blocker that is not done, or for an open child its own first
 // phase waits for (record.Issue.ReleasedForWaitAt, admit's releaseSlotsForWaits). It is used in
-// place of `worker_silence_minutes` by the silence rule (SilentPhaseWorker) and in place of
-// `backstop_minutes` by the idle backstop (podBackstopDue, internal/daemon's fireDueBackstops).
+// place of `worker_silence_minutes` by the silence rule (SilentPhaseWorker).
 //
 // It is 24 hours because that is the longest wait dispatch://INFRA-2040 lets a worker declare,
 // so a quiet by the worker's own word and a quiet by the daemon's record both leave a worker
@@ -164,10 +163,8 @@ func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
 //     (supervise.Claim.SuspensionHeld), and the outbox refuses the start while it holds.
 //   - a finished phase or an accepted completion is not a term: this reads no store, so its
 //     callers ask PhaseWorkerOwedTurn as well.
-func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
-	bound time.Duration, now time.Time,
-) bool {
-	if !unpromptedPhaseWorker(issue, root, gate, role, current, run) {
+func SilentPhaseWorker(issue, root record.Issue, role claim.Role, current phase.Phase, run record.RoleRun, bound time.Duration, now time.Time) bool {
+	if !unpromptedPhaseWorker(issue, root, role, current, run) {
 		return false
 	}
 	c := run.Claim
@@ -178,25 +175,27 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 }
 
 // unpromptedPhaseWorker is the half of SilentPhaseWorker that is not about a moment: a live claim
-// of the worker of one of issue's steps that take work (OpenStepsOf), on an issue at work in a
-// tree that does not linger, up and between turns, in no update round, holding no task it still
-// works, with no acting stop and no queued start and recorded in root's tree. Ready and idle are
-// both a process waiting to be prompted; the role, not the state, tells a fault from health. The
-// last three terms are StartFor's, read the other way, so no claim a start of the daemon's is
-// already on its way to is named. Admission's repair of a role behind its entry (admit's
-// owedEntryRoles) can name the same claim when it is behind the entry its run names, and
-// both then send that entry's work (repairSilence, SendOwedEntry); whichever writes first leaves a
-// queued start the other's rule reads and passes over. BackgroundStalledWorker stands on it too,
-// so the two rules agree on which claim they are about. current is the phase of the selected
-// task's step, not issue.Phase, which can describe another task's work.
-func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun) bool {
+// of the worker of one of issue's open steps (readyStep: a running step that takes work,
+// OpenStepsOf), whatever phase the issue's record names, in a tree that does not linger, up and
+// between turns, in no update round, holding no task it still works, with no acting stop and no
+// queued start and recorded in root's tree. The open step is the key: a step stands open only
+// while its task runs there unheld (record.Issue.TakesWork), so an issue at admitted, waiting on
+// a person or its children, held, verifying or done has none. Ready and idle are both a process
+// waiting to be prompted; the role, not the state, tells a fault from health. The last three
+// terms are StartFor's, read the other way, so no claim a start of the daemon's is already on its
+// way to is named. Admission's repair of a role behind its entry (admit's owedEntryRoles) can
+// name the same claim when it is behind the entry its run names, and both then send that entry's
+// work (repairSilence, SendOwedEntry); whichever writes first leaves a queued start the other's
+// rule reads and passes over. BackgroundStalledWorker stands on it too, so the two rules agree on
+// which claim they are about. current is the phase of the selected task's step.
+func unpromptedPhaseWorker(issue, root record.Issue, role claim.Role, current phase.Phase, run record.RoleRun) bool {
 	if run.Claim == nil {
 		return false
 	}
 	if _, ok := readyStep(issue, role); !ok {
 		return false
 	}
-	if !record.AtWork(issue, gate) || root.Lingers() {
+	if root.Lingers() {
 		return false
 	}
 	c := run.Claim
@@ -403,13 +402,14 @@ func namingReviewRun(task string, role claim.Role, at phase.Phase, stored *recor
 // the issue already shows (implementing back to planning, both in_progress; accepting back to
 // reviewing; merging back to retro) or has none, still posts its reason, as a message of its own:
 // carried only on a status row, the reason would reach no issue, which would then show nothing of
-// the move at all. A status that reads as out of the workflow is the daemon's own close — the
-// done a merge writes — and it goes as a close row, fenced on the run it ends
-// (record.CloseStatusWrite): the ordinary rule drops a row whose issue has left the workflow, which
-// is every close, so a close judged by it would be lost on its first ISSUE_CHANGED and leave the
-// issue open in Dispatch for good.
+// the move at all. So does a move of an issue a move to backlog paused, which keeps the status
+// Dispatch shows until its pause ends (putStanding). A status that reads as out of the workflow is
+// the daemon's own close — the done a merge writes — and it goes as a close row, fenced on the run
+// it ends (record.CloseStatusWrite): the ordinary rule drops a row whose issue has left the
+// workflow, which is every close, so a close judged by it would be lost on its first
+// ISSUE_CHANGED and leave the issue open in Dispatch for good.
 func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, status, reason string) error {
-	if status == "" || issue.Status == status {
+	if status == "" || issue.Status == status || issue.Backlog != nil {
 		if reason == "" {
 			return nil
 		}
@@ -684,7 +684,7 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // carries (startMarks.roundNamed). Its callers are startMove, for the transition and the release of
 // a retro held for children (StartHeldRetro), and, through start with no mark, the return out of
 // awaiting_children (ReturnFromChildren), the start of each ready task at its first step
-// (startReady), the start again of a stopped task there (startAtFirstStep) and the hand-on of a
+// (startReady) and the hand-on of a
 // freed agent (handOn), so a move into a phase starts the same things whichever makes it: a held
 // accepting whose pull request merged during the wait goes back on today's path into accepting.
 //
@@ -1502,9 +1502,8 @@ type startMarks struct {
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
 	// start delivers none (record.SuperviseRequest.ResumeTask). The promotion's start of a
-	// mid-phase worker sets it (StartPromotedWorker), and so do the boot's resume, the cutover's
-	// repair and the silence repair of a claim level with the entry its run names
-	// (startSuspendedOwner, which booted and cutoverMergerRepair share, and repairSilence).
+	// mid-phase worker sets it (StartPromotedWorker), and so do the boot's resume and the silence
+	// repair of a claim level with the entry its run names (startSuspendedOwner, repairSilence).
 	resumeTask bool
 	// roundNamed says the task ends with the daemon's sentences of the round already
 	// (record.SuperviseRequest.RoundNamed), so the queue adds none (queuedRow). The three starts
@@ -1517,15 +1516,9 @@ type startMarks struct {
 	roundNamed bool
 	// ruleResume says the start is the boot's start of a claim the daemon itself suspended, so the
 	// outbox finishes the row rather than retrying the claim it resumed when that claim spends its
-	// launch budget (record.SuperviseRequest.RuleResume). The boot sets it on the two starts it
-	// makes of such a claim, and no other start carries it: its resume by rule (booted) and the
-	// cutover's one-time repair of a merger the idle release suspended (cutoverMergerRepair), whose
-	// starts one builder makes (startSuspendedOwner). The mark names the door the start comes
-	// through — the boot's resume of a claim the daemon suspended, where the outbox finishes the
-	// row rather than retrying a claim that is spending its launch budget — and not the task's
-	// text. So each of the two carries it on the work of the entry its role's run names as
-	// well as on the phase's resume task (sendOwedEntry), and changing what the task says does not
-	// change whose budget is at risk.
+	// launch budget (record.SuperviseRequest.RuleResume). The boot sets it on its resume by rule
+	// (booted), whether it sends the work of the entry or the phase's resume task
+	// (startSuspendedOwner).
 	ruleResume bool
 	// freshSession says the start must not resume the session the claim records but begin one of
 	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry
@@ -1544,11 +1537,10 @@ type startMarks struct {
 	// a fact new to the record, so it marks no movement of the issue (reassertion, startOrOwe). It
 	// rides on no request: started reads it to tell startOrOwe which movement the start is, and
 	// the outbox never sees it. sendOwedEntry sets it on every start it writes, which is where
-	// the rule for the sends of an owed entry stands, and the three doors that send a claim level
-	// with its entry the phase's resume task set it too, the boot's resume by rule, the cutover's
-	// repair of a merger the `awaiting_merge` cutover left stopped and the silence repair
-	// (startSuspendedOwner, which booted and cutoverMergerRepair share, and repairSilence), since
-	// that resume is the same work sent again. The other three starts are news of the issue and
+	// the rule for the sends of an owed entry stands. The boot's resume by rule and the silence
+	// repair set it when they send a level claim the phase's resume task (startSuspendedOwner,
+	// repairSilence), since that resume is the same work sent again. The other starts are news of
+	// the issue and
 	// leave it unset: a transition's start and the promotion's start of a mid-phase worker, each
 	// raising the entry it hands (enter), and the held phase's retry, which an architect's or an
 	// operator's own request brings (restart).
@@ -1589,15 +1581,15 @@ type startMarks struct {
 // (record.Issue.BranchStartedGeneration), and names none from then on; a change whose run before
 // merged nothing in the issue's own repository names none at all.
 // The mark is the one fact read, not the door, the claim or the other phases rows: the supervisor
-// writes it once the shim has started the working copy at the branch and before the task reaches
-// the agent (record.Store.MarkBranchStarted), so a start written before it — the change's first
-// start, a retry or an owed send of an entry whose start never ran, the return out of
-// awaiting_children of a parent whose start the pass ended or retired — names the branch, and a
+// writes it once a turn began of a task whose acknowledged prompt carried the start command
+// (record.Store.MarkBranchStarted), so a start written before it — the change's first start, a
+// retry or an owed send of an entry whose start no turn read, the return out of
+// awaiting_children of a parent whose start the pass ended or retired before its turn — names the branch, and a
 // start written after it — a later entry of any role, on a working copy that holds the change's
 // work — names none. A copy of the issue read before the mark names the branch once more, which
-// costs nothing: the supervisor reads the mark before it asks the shim and skips a start that
-// has run, and the shim changes nothing where the working copy already stands at the branch's
-// commit (workspace.StartAtBranch).
+// costs nothing: the supervisor reads the mark before it composes the start command and carries
+// none where it stands, and `legion working-copy` changes nothing where the working copy already
+// stands at the branch's commit (workspace.StartAtBranch).
 // A task with a branch of its own starts from its needs' work instead, through the join of those
 // branches.
 //
@@ -1605,10 +1597,9 @@ type startMarks struct {
 // admission calls through SendOwedEntry for the claims it sweeps and for the slot it repairs
 // (admit's owedEntryRoles and resumeSlottedWorkers), which readyWorkerTask calls for a worker
 // whose agent has just reported ready while its claim stands below the entry its run
-// names (catch_up.go), which the boot's resume by rule and the cutover's repair call for a
-// suspended claim standing below it (startSuspendedOwner, for booted's claims and for the
-// released mergers of cutoverMergerRepair), and which the silence repair calls for a silent claim
-// standing below it (repairSilence). A ready worker level with that row is given the phase's
+// names (catch_up.go), which the boot's resume by rule calls for a suspended claim standing below
+// it (startSuspendedOwner), and which the silence repair calls for a silent claim standing below it
+// (repairSilence). A ready worker level with that row is given the phase's
 // resume task instead, and that one start is enqueued directly rather than through startOrOwe, for
 // the reason StartOrOwe's own comment gives, built by the same builder (startRequest).
 func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, entry int64, marks startMarks) error {
@@ -1634,13 +1625,13 @@ type readmissionKey struct{}
 // withReadmission answers ctx naming r, a person's re-admission that opens no generation: a todo on
 // a held root, which releases the hold in the root's own generation (releaseHeldRoot). Every start
 // of r's issue written on the answered ctx names r (started): the held phase's retry (restart), the
-// start of a review round the retry settles and the restart of a stopped task at its first step
-// (startAtFirstStep), each a start of that one move, so each claim it reaches starts the hour of its
-// failed launches over once for it. A start the move leaves to a later
+// start of a review round the retry settles, each a start of that one move, so each claim it
+// reaches starts the hour of its failed launches over once for it. A start the move leaves to a
+// later
 // fact keeps r on the wait that holds it, which the start the wait later writes names: the held
 // start of a wait on open children (childrenHold.Readmission, record.ChildrenWait.Readmission), the
 // start of a step that waits for its agent (start, record.WaitedStart.Readmission) and the first
-// step of a stopped task left waiting at no act (waitAtNoAct, startReady). The re-admission the
+// step of a held task left waiting at no act (waitAtNoAct, startReady). The re-admission the
 // record keeps for a generation one opened (record.Issue.Readmitted) is read where that generation's
 // first phase starts instead, since those starts come in later facts.
 func withReadmission(ctx context.Context, r record.Readmission) context.Context {
@@ -1714,9 +1705,8 @@ const (
 	newsOfTheIssue movement = true
 	// reassertion is the daemon sending a phase worker again work the record already owes it:
 	// every send of an owed entry (sendOwedEntry) and the phase's resume task sent to a claim
-	// level with its entry by the boot's resume by rule, by the cutover's one-time repair
-	// (cutoverMergerRepair) and by the silence repair. It is no movement of the issue (startOrOwe
-	// says why).
+	// level with its entry by the boot's resume by rule and by the silence repair. It is no
+	// movement of the issue (startOrOwe says why).
 	reassertion movement = false
 )
 
@@ -1744,10 +1734,9 @@ const (
 // would put a worker to work on an issue holding no slot — where the cap is full that is what
 // it would do — and a worker put to work on an issue the cap has not admitted is what a start
 // of a phase worker may never be. A transition's start, admission's start of a mid-phase member,
-// the boot's resume by rule, the silence repair and the cutover's one-time start of a merger the
-// `awaiting_merge` cutover left released (cutoverMergerRepair) all come through here, and all five
-// come through Engine.started, so each of them waits where the issue keeps a slot at the phase
-// it starts. The mark is this function's and not the caller's: it is the slot rule's reading
+// the boot's resume by rule and the silence repair all come through here and through Engine.started,
+// so each waits where the issue keeps a slot at the phase it starts. The mark is this function's
+// and not the caller's: it is the slot rule's reading
 // of the issue's record and the phase the start carries (record.SlotRule.KeepsSlotAt) — the
 // daemon's own here, and the engine's own for every start Engine.started writes (Config.SlotRule)
 // — never a decision of one request. StartOrOwe reads the issue in the caller's transaction;
@@ -1881,16 +1870,15 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 	// A reassertion is not marked. It is the daemon sending a phase worker work the record
 	// already owes it: every send of an owed entry (sendOwedEntry, whose callers are admission's
 	// sweep on every pass and each minute, its slot repair, readyWorkerTask, the boot's resume by
-	// rule, the cutover's one-time repair (cutoverMergerRepair) and the silence repair), and the
-	// phase's resume task the boot's resume, the cutover's repair and the silence repair send a
-	// claim level with its entry. A movement is a fact new to the record, and the
+	// rule and the silence repair), and the phase's resume task the boot's resume and the silence
+	// repair send a claim level with its entry. A movement is a fact new to the record, and the
 	// daemon's own re-assertions are none (dispatch://INFRA-2560, R3): nothing outside the daemon
 	// happened, and the work is not new to the record. The fact that made it so is the one that
 	// raised the entry, and that fact marked the issue where it raised it: a transition's phase
 	// write (Engine.transition) and its start, which comes through here as news, and a
-	// promotion's (admit's promoteHolds and readmit) with its start of a mid-phase member. It is
-	// the case of the pod wake (wake.go's wakeRow), whose start brings a woken role back to work
-	// it already holds and is enqueued directly, so it marks nothing either. The reason is what
+	// promotion's (admit's promoteHolds and readmit) with its start of a mid-phase member. The
+	// retro's wake (wake.go's wakeRow) is enqueued directly, so it marks nothing either. The reason
+	// is what
 	// the mark is for: the quiet time measures a tree that has stopped, and these sends are the
 	// daemon reacting to that stop or closing a difference it already knew of, so marking them
 	// would make the measure read its own repair as recovery — a stopped tree's clock set back by
@@ -1954,7 +1942,7 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // phase, which the caller reads of the move it made — a transition's move (phase.MovesBack), the
 // return out of awaiting_children (ReturnFromChildren), which asks for the phase's work to be done
 // again now that the children's work is in, so a completion from before the wait is refused at
-// the same head, and the restart of a stopped task at its first step (startAtFirstStep). Its one
+// the same head. Its one
 // reader is the entry fence (intake.EntryFence), which the completion route judges and the
 // workflow's handoff judges again under the fact's lock: it takes a completion of an earlier entry
 // at the head the record holds and refuses it whatever head it names when the entry standing now
@@ -1964,7 +1952,8 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 //
 // from is written with them too: the phase the move that raises this entry left, "" where no
 // move raises it (StartPromotedWorker, EnterArchitect), which is no move back, and held for the
-// release of a hold that raises one (startAtFirstStep, StartHeldRetro). The admission pass reads it
+// release of a hold that
+// raises one (StartHeldRetro). The admission pass reads it
 // to leave a parent whose entry a role's move back raised out of retro or merging where it stands
 // (record.RunEntry.From, StopForChildren).
 //
@@ -2602,22 +2591,19 @@ func HeldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return record.Notice{}, err
 	}
-	return heldNoticeOf(ctx, s, tx, held)
+	return heldNoticeOf(held), nil
 }
 
 // heldNoticeOf is the notice of the hold of s's task: the phase it stands at (TaskScope.standsAt),
 // the role that works it, and why it is held (its hold's reason). The role is the one the hold
-// keeps at that phase (heldStepRole, read in tx on store: the task's running step held there;
-// where its hold is its stop, the step the stop ended, read from the plan rows, since a stopped
-// task's step is no running step; and where no step stands there, the role of that phase on the
-// task's walk).
-func heldNoticeOf(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (record.Notice, error) {
-	role, err := heldStepRole(ctx, store, tx, s)
+// keeps at that phase (heldStepRole: the task's running step held there, and where no step stands
+// there, the role of that phase on the task's walk).
+func heldNoticeOf(s TaskScope) record.Notice {
 	var reason record.HoldReason
 	if hold := s.hold(); hold != nil {
 		reason = hold.Reason
 	}
-	return record.Notice{Kind: "held", Role: role, Phase: s.standsAt(), Reason: string(reason)}, err
+	return record.Notice{Kind: "held", Role: heldStepRole(s), Phase: s.standsAt(), Reason: string(reason)}
 }
 
 // ChildReenteredNotice is the notice the architect above a re-entered child is told, whichever path

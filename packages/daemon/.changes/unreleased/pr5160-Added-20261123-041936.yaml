@@ -37,7 +37,8 @@ body: |-
   no longer includes it, the next boot stops tasks with remaining plan-role steps on that model
   where a stop can stand. A root awaiting a person before its first step, a parent awaiting
   children, or an issue outside the workflow stops when it moves onto such a step instead.
-  A `task-stopped` notice gives the reason.
+  A `task-stopped` notice gives the reason. A stop holds no issue and no slot, and the owner's
+  next version of the plan on a listed model starts the task again at its place.
 
   A merge forward asks the agent of the task's step of the type implementation, whatever its role
   is called. While the task stands at that step itself, a step of a role of the plan that runs as

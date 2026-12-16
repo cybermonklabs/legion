@@ -381,12 +381,11 @@ func TestANameGivenToANewSessionStartsAsAFreshAgent(t *testing.T) {
 	r.wantRecord("after n's new session started", reconcileRoot, "m", 4)
 }
 
-// A stopped task's agent that a later version starts again is told what its record lacks. Agents
-// p, at task a, and q, at task b, each started at version 4 of the spec. The owner stops task a
-// before p is told version 5, and q takes it. A later version starts task a again at p's step: p's
-// entry keeps its own record, so its start hands it 4 to 5, and q's record stays as q took it.
-// With one record for the issue, q's credit would raise the record p reads, and p would be handed
-// nothing.
+// An agent whose task starts again at its step is told what its record lacks. Agents p, at task a,
+// and q, at task b, each started at version 4 of the spec. q takes version 5 before p is told it,
+// and task a then starts again at p's step: p's entry keeps its own record, so its start hands it 4
+// to 5, and q's record stays as q took it. With one record for the issue, q's credit would raise the
+// record p reads, and p would be handed nothing.
 func TestAnAgentStartedAgainIsToldWhatItsRecordLacks(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -396,9 +395,6 @@ func TestAnAgentStartedAgainIsToldWhatItsRecordLacks(t *testing.T) {
 	r.enter(reconcileRoot, "p", "ses-p", "")
 	r.enter(reconcileRoot, "q", "ses-q", "")
 
-	r.inTx(func(tx pgx.Tx) error {
-		return r.records.StopTask(r.ctx, tx, storedTaskID(t, tx, r.records, reconcileRoot, 1, "a"), "the owner stopped it")
-	})
 	r.takes("q")
 	r.runStep("a", 1, "checker", tokens["p"], 3)
 	r.enter(reconcileRoot, "p", "ses-p", "")

@@ -60,7 +60,6 @@ var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/claims/exit":             reflect.TypeFor[claim.ExitRequest](),
 	"POST /legion/v1/claims/turn-outcome":     reflect.TypeFor[claim.TurnOutcomeRequest](),
 	"POST /legion/v1/claims/activity":         reflect.TypeFor[claim.ActivityRequest](),
-	"POST /legion/v1/claims/release-records":  reflect.TypeFor[ReleaseRecordsRequest](),
 	"POST /legion/v1/grants":                  reflect.TypeFor[GrantRequest](),
 	"POST /legion/v1/handoff/complete":        reflect.TypeFor[HandoffCompleteRequest](),
 	"POST /legion/v1/issues/status":           reflect.TypeFor[IssueStatusRequest](),
@@ -68,7 +67,6 @@ var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/claims/compact":          reflect.TypeFor[ClaimRequest](),
 	"POST /legion/v1/gates/register":          reflect.TypeFor[GateRegisterRequest](),
 	"POST /legion/v1/plans/register":          reflect.TypeFor[PlanRegisterRequest](),
-	"POST /legion/v1/tasks/stop":              reflect.TypeFor[TaskStopRequest](),
 	"POST /legion/v1/waves/release":           reflect.TypeFor[WaveReleaseRequest](),
 	"POST /legion/v1/phase/backward":          reflect.TypeFor[PhaseBackwardRequest](),
 	"POST /legion/v1/phase/retry":             reflect.TypeFor[PhaseRetryRequest](),
@@ -126,14 +124,18 @@ var routesWithNoPluginBody = map[string]string{
 // no body needs a record. The census of the bodies this run decoded holds each such route to it
 // (requestDecodedProblems): a route of this set that decodes a body is a problem.
 var routesReadingNoBody = map[string]bool{
-	"POST /legion/v1/operator/claims/{token}/suspend":       true,
-	"POST /legion/v1/operator/claims/{token}/resume":        true,
 	"POST /legion/v1/operator/claims/{token}/stop":          true,
 	"POST /legion/v1/operator/claims/{token}/compact":       true,
 	"POST /legion/v1/operator/claims/{token}/release-names": true,
 	"POST /legion/v1/operator/claims/{token}/close":         true,
-	// The route park_child called, which answers every call with its refusal (RemovedRoutes).
-	"POST /legion/v1/children/park": true,
+	// Removed routes answer every call with their refusal (RemovedRoutes).
+	"POST /legion/v1/children/park":                   true,
+	"POST /legion/v1/claims/release-records":          true,
+	"POST /legion/v1/agents/suspend":                  true,
+	"POST /legion/v1/agents/resume":                   true,
+	"POST /legion/v1/operator/claims/{token}/suspend": true,
+	"POST /legion/v1/operator/claims/{token}/resume":  true,
+	"POST /legion/v1/tasks/stop":                      true,
 }
 
 // requestFieldPaths is every field path typ declares, read from its json tags as an answer's key
@@ -551,7 +553,8 @@ func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 
 	t.Run("the entry says the route left at a recorded contract", func(t *testing.T) {
 		last := holding[len(holding)-1]
-		removed := map[string]int{route: last}
+		removed := maps.Clone(RemovedRoutes())
+		removed[route] = last
 		problems := requestShapeProblems(onFile, walked, AcceptedByName(), removed, DaemonAPIVersion())
 		if len(problems) != 1 {
 			t.Fatalf("the gate reported %d problems, want the one naming the record of contract %d:\n%s", len(problems), last, strings.Join(problems, "\n"))
@@ -566,7 +569,8 @@ func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 
 	t.Run("the entry names a contract above this daemon's own", func(t *testing.T) {
 		above := DaemonAPIVersion() + 1
-		removed := map[string]int{route: above}
+		removed := maps.Clone(RemovedRoutes())
+		removed[route] = above
 		problems := requestShapeProblems(onFile, walked, AcceptedByName(), removed, DaemonAPIVersion())
 		if len(problems) != 1 {
 			t.Fatalf("the gate reported %d problems, want the one naming the entry's contract %d:\n%s", len(problems), above, strings.Join(problems, "\n"))

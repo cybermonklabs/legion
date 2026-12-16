@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -300,12 +299,6 @@ func pluginsLine(cfg config.Config) string {
 // such line. Then one line per deployment capability the file alone leaves open, in the words
 // boot logs it with
 // (capabilities.Deployment.OpenFromConfiguration): a report, so the exit stays 0.
-// Then, when the file sets what turns the project's pause off (pause.Unavailable: runtime: tmux,
-// an idle release of 0 minutes, or a wake pacing of 0), one line `pause unavailable: <setting>`,
-// and the exit stays 0: such a daemon answers every pause PAUSE_UNAVAILABLE naming that setting,
-// and this is where an operator reads it before a pause is needed (decision 21 of
-// dispatch://INFRA-3759). It is a line rather than a capability row, which every controller tick
-// of every tmux daemon would report open.
 // Then, under either runtime, the intake handler limit's line, but only when
 // worker_rpc_timeout_seconds derived a limit above intake's ten-minute floor
 // (daemon.IntakeHandlerLimitLine): a check of a file that leaves the floor in place says nothing
@@ -377,9 +370,6 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	deployment := daemon.Deployment(cfg)
 	for _, gap := range deployment.OpenFromConfiguration() {
 		fmt.Fprintln(stdout, gap.OpenLine())
-	}
-	if setting, unavailable := pause.Unavailable(cfg); unavailable {
-		fmt.Fprintln(stdout, "pause unavailable: "+string(setting))
 	}
 	if line, derived := daemon.IntakeHandlerLimitLine(cfg); derived {
 		fmt.Fprintln(stdout, line)
@@ -716,16 +706,15 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 }
 
 // runState prints the daemon's state. It reaches the daemon as every operator command does
-// (operatorCall): one decision of which daemon the command reads, and the bearer, which this
-// command alone may leave out, read from the same --operator-token-file. With one it also names
-// who suspended each stranded claim, which the state body does not carry (strandedSuspenders).
+// (operatorCall): one decision of which daemon the command reads. The state route takes no bearer,
+// so the command has no --operator-token-file.
 func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
-		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the claims nothing will wake, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
+		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
 		Args:  configOnly,
 	}
-	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names; with it the claims nothing will wake name who suspended each", stdout, stderr)
+	c := newOperatorCall(cmd, "", stdout, stderr)
 	asJSON := cmd.Flags().Bool("json", false, "print the state as the daemon serves it")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
 	return cmd
@@ -815,7 +804,6 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	for _, line := range branchRefusedLines(state.Issues) {
 		fmt.Fprintln(stdout, line)
 	}
-	fmt.Fprintln(stdout, strandedSummary(state.StrandedClaims, strandedSuspenders(ctx, op, state.StrandedClaims)))
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
 	}
@@ -1519,36 +1507,6 @@ func branchRefusedLines(issues map[string]api.Issue) []string {
 	return append([]string{fmt.Sprintf("refused issue branches: %d", len(lines))}, lines...)
 }
 
-// strandedPhrases is how `legion state` names each move that brings a stranded claim back
-// (api.StrandedClaim.Move) before the claims it brings back.
-var strandedPhrases = map[api.StrandedMove]string{
-	api.StrandedResume:           "resume",
-	api.StrandedSuspendedWorkers: "suspended workers, each brought back as its suspendedBy calls for (legion claims list --json)",
-	api.StrandedReleasedNoResume: "released, woken over ten minutes ago and the pod never came back",
-	api.StrandedRetry:            "failed, retry",
-	api.StrandedWorkflowStart:    "failed or retired, needs a workflow start: the architect's retry_or_escalate of a held phase, a transition into the phase, or a tree close and re-admission",
-}
-
-// strandedSummary is the one line an operator reads for the claims nothing will wake: how many,
-// and each by issue and role under the move that brings it back (api.StrandedClaim.Move, which the
-// boot's log line groups by too). A suspended phase worker's move is the troubleshooting page's "A
-// tree does not move after a restart" for its suspendedBy, which `legion claims list --json` shows;
-// a released one is a pod whose wake was taken and whose replacement never took a turn, which is
-// the daemon's own log of that wake to read, not a suspension to lift.
-func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) string {
-	if len(stranded) == 0 {
-		return "claims nothing will wake: none"
-	}
-	grouped := api.StrandedByMove(stranded, suspended)
-	var groups []string
-	for _, move := range api.StrandedMoves() {
-		if named := grouped[move]; len(named) > 0 {
-			groups = append(groups, strandedPhrases[move]+" "+strings.Join(named, ", "))
-		}
-	}
-	return fmt.Sprintf("claims nothing will wake: %d — %s", len(stranded), strings.Join(groups, "; "))
-}
-
 // entryBehind is one worker the plain state names for its phase entry: the issue, the task where
 // the numbers are a task's (api.TaskView.PhaseEntry) and "" where they are the issue's own, the
 // role it is named for, the entry the open run of that role raised and the entry that role was
@@ -1701,33 +1659,6 @@ func wakesWaitingSummary(wakes []api.WakeWaiting) string {
 		held[i] = fmt.Sprintf("%s %s due %s", wake.Claim, wake.Kind, wake.DueAt.Format(time.RFC3339))
 	}
 	return fmt.Sprintf("wakes waiting: %d — %s", len(wakes), strings.Join(held, "; "))
-}
-
-// strandedSuspenders is who suspended each stranded claim, which the state body does not carry:
-// every plugin parses that body with the schema of its own contract, so a key added to it refuses
-// the whole state in a session whose plugin predates INFRA-1048 and that the daemon has not
-// relaunched, and is dropped by every plugin after it (api.StrandedClaim). The
-// operator claim routes serve it, and this reads them with the bearer --operator-token-file
-// names, on the daemon op already names. Without that flag, and when the daemon refuses the
-// bearer or answers nothing, the lookup is empty and every stranded claim reads as the plain
-// suspension it is, which `legion claims list --json` tells apart. The state is the operator's
-// one unguarded read, so nothing here fails the command.
-func strandedSuspenders(ctx context.Context, op operator, stranded []api.StrandedClaim) api.Suspenders {
-	if len(stranded) == 0 || op.bearer == "" {
-		return nil
-	}
-	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
-	defer cancel()
-	// The list is read page by page to its end (everyClaimPaged), as a daemon that pages it serves
-	// it; a daemon before pages answers every claim to the first request.
-	list, ok, err := everyClaimPaged(func(path string) ([]byte, bool) {
-		status, answer, err := op.do(timed, http.MethodGet, path, nil)
-		return answer, err == nil && status/100 == 2
-	}, json.Unmarshal)
-	if !ok || err != nil {
-		return nil
-	}
-	return api.SuspendersOfOperatorClaims(list.Claims)
 }
 
 // repositoryLines are the lines an operator reads for the repositories the live records name

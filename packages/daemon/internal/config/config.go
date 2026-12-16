@@ -187,13 +187,11 @@ type Config struct {
 	PromptFailureLimit int
 	PromptRetireLimit  int
 
-	// WorkerWakesPerMinute and WorkerWakeBurst are the pace of the wakes the daemon causes — the
-	// role processes it launches, and the tasks and notices it queues to wake a live session in
-	// place of a launch — so that a restart or a wave of plugin deliveries does not push an
-	// Anthropic organization over its per-minute uncached-input cap (internal/wakepace).
-	// `worker_wakes_per_minute` is 8 by default and `worker_wake_burst` 1, which hold a minute to
-	// 9 paced wakes. A rate of 0 turns the pacing off: nothing is paced then, and no bound of this
-	// kind holds.
+	// WorkerWakesPerMinute and WorkerWakeBurst bound the wakes the daemon causes a minute: the
+	// role processes it starts (internal/wakepace). The pacing is off unless a deployment sets
+	// `worker_wakes_per_minute`: a rate of 0, the value with no key, paces nothing. Where a rate
+	// is set, `worker_wake_burst` (1 by default) is how many wakes may leave at once before the
+	// rate holds the next one back.
 	WorkerWakesPerMinute int
 	WorkerWakeBurst      int
 
@@ -294,9 +292,9 @@ type Config struct {
 	// number of minutes rather than of hours because the bound is tens of minutes (readMinutes),
 	// and no deployment may set it under its floor (minWorkerSilence, checkWorkerSilence).
 	WorkerSilence time.Duration
-	// WorkerBackground is the age that triggers an architect notice for a running activity
-	// report or a working-copy adoption hold (`worker_background_hours`, default four hours).
-	// The notice does not prompt a worker or release the hold. The key must exceed WorkerSilence.
+	// WorkerBackground is how long a worker's own report of background work may stand before the
+	// daemon tells the issue's architect (`worker_background_hours`, default four hours). The notice
+	// prompts no worker. The key must exceed WorkerSilence.
 	WorkerBackground time.Duration
 	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
 	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may
@@ -389,9 +387,14 @@ type Config struct {
 	// empty where it writes `hooks: []`, which runs none. A `prompt_file` is resolved against
 	// this file's directory and kept as a path: boot reads the words (ReadHookPrompt).
 	Hooks []Hook
+	// StartPaused is `start_paused`: whether the daemon opens a pause of its project by the operator
+	// at its boot, before its first admission pass and before any launch, where no pause is open.
+	// A project moves to a new release paused this way, and `legion project resume` starts it.
+	StartPaused bool
 	// Warnings are what the loader has to say to the operator and nothing the daemon runs on, in
 	// file order; empty for a file that raises none. One line names each key the file carries that
-	// this daemon accepts and reads nothing from (warnedKeys, readKeys), and one each place
+	// this daemon accepts and reads nothing from (warnedKeys, readKeys), one for each retired member
+	// of the Kubernetes block it carries (retiredKubernetesKeys), and one each place
 	// a project still sets such a key (readProject's `deploys`): the key is accepted and warned
 	// about rather than refused, since the deployment that writes it releases on its own schedule
 	// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
@@ -405,13 +408,8 @@ const (
 	defaultPort         = 13370
 	defaultBind         = "127.0.0.1"
 	defaultAdmissionCap = 4
-	// defaultWorkerWakesPerMinute is `worker_wakes_per_minute`'s default. The burst's default is
-	// on the key table's own row for it (keytable.go's positiveKey), because that reader is the
-	// one that refuses a burst below 1; the rate is read on its own, since 0 is how an operator
-	// turns the pacing off.
-	defaultWorkerWakesPerMinute = 8
-	defaultRuntimeName          = "tmux"
-	defaultEnvoyURL             = "http://127.0.0.1:9020"
+	defaultRuntimeName  = "tmux"
+	defaultEnvoyURL     = "http://127.0.0.1:9020"
 
 	// DefaultGitHubGraphQLShare is `github_graphql_share`'s default: half, so each query of an
 	// installation is followed by a pause as long as it took.
@@ -425,12 +423,11 @@ const (
 	// timers are not so bounded; the bound is kept so a file one daemon accepts, the other
 	// accepts too.
 	maxTimerSeconds = 2_147_483
-	// maxTimerMinutes is that same bound for a key written in minutes
-	// (runtime.kubernetes.idle_release, worker_silence_minutes, pod_update_grace_minutes),
-	// computed from it so the two cannot drift. A key in minutes needs a bound of its own for a
-	// second reason: the daemon turns it into a time.Duration (IdleReleaseConfig.Idle, Backstop),
-	// and an unbounded number of minutes multiplied by time.Minute wraps negative, which is an
-	// idle period every pod has already passed.
+	// maxTimerMinutes is that same bound for a key written in minutes (worker_silence_minutes,
+	// pod_update_grace_minutes), computed from it so the two cannot drift. A key in minutes needs
+	// a bound of its own for a second reason: the daemon turns it into a time.Duration, and an
+	// unbounded number of minutes multiplied by time.Minute wraps negative, which is a wait that
+	// has always already passed.
 	maxTimerMinutes = maxTimerSeconds / 60
 
 	// defaultWorkerSilence is `worker_silence_minutes`'s default (Config.WorkerSilence): half an
@@ -486,7 +483,7 @@ const (
 // would.
 var tossedKeys = map[string]string{
 	"worker_cap":                 "the running-worker cap no longer exists (LEGION-208 Requirement 8)",
-	"worker_idle_retire_seconds": `an idle window retires no worker: it releases the worker's issue pod, and the key for it is runtime.kubernetes.idle_release (idle_minutes, backstop_minutes), which suspends every claim of the released pod with the source released and brings them back on the next wake (INFRA-945)`,
+	"worker_idle_retire_seconds": `an idle window retires no worker and releases no pod: an admitted issue keeps its pod and its workers until a person or the controller changes the issue's status`,
 	"resync_interval_seconds":    `the mirror of Dispatch and GitHub as truth, and resync's drift healing, no longer exist (LEGION-208 Design, "Ported, and tossed")`,
 	"max_recursion_depth":        "no agent starts a worker or an architect: the daemon starts every phase worker and every child's architect, one per issue, and the admission cap bounds how many issues run, so there is no spawn recursion to bound",
 }
@@ -590,6 +587,7 @@ type fileConfig struct {
 	ReviewRoundCap           *int
 	Controller               *string
 	ControllerP0             *bool
+	StartPaused              *bool
 	Capabilities             *Capabilities
 	Durations                map[string]int
 	Counts                   map[string]int
@@ -881,34 +879,38 @@ func memberField(key, name, place string) string {
 }
 
 // readRuntime reads `runtime`: the `tmux` scalar (no block), or a one-key mapping, `{kubernetes:
-// {...}}` or `{tmux: {...}}`, whose block it reads. A bare `kubernetes` scalar is refused: it
-// carries no block, and the block is the only source of what a pod needs.
-func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, error) {
+// {...}}` or `{tmux: {...}}`, whose block it reads, with the warnings the Kubernetes block's retired
+// members raise (readKubernetes). A bare `kubernetes` scalar is refused: it carries no block, and the
+// block is the only source of what a pod needs.
+func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, []string, error) {
 	if value.Tag == "!!null" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if value.Kind == yaml.ScalarNode {
 		switch value.Value {
 		case "tmux":
-			return nil, nil, nil
+			return nil, nil, nil, nil
 		case "kubernetes":
-			return nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
+			return nil, nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
 		}
-		return nil, nil, errors.New("runtime must be 'tmux' or 'kubernetes'")
+		return nil, nil, nil, errors.New("runtime must be 'tmux' or 'kubernetes'")
 	}
 	shape := errors.New("runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes or tmux")
 	if value.Kind != yaml.MappingNode || len(value.Content) != 2 {
-		return nil, nil, shape
+		return nil, nil, nil, shape
 	}
 	switch value.Content[0].Value {
 	case "kubernetes":
 		k, err := readKubernetes(value.Content[1])
-		return k, nil, err
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return k, nil, retiredKubernetesWarnings(value.Content[1]), nil
 	case "tmux":
 		t, err := readTmux(value.Content[1])
-		return nil, t, err
+		return nil, t, nil, err
 	}
-	return nil, nil, shape
+	return nil, nil, nil, shape
 }
 
 // readString reads a string key; nil for an unset one (absent from its mapping, or null).
@@ -1581,7 +1583,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		Bind:                 defaultBind,
 		Runtime:              Runtime{Name: defaultRuntimeName},
 		AdmissionCap:         defaultAdmissionCap,
-		WorkerWakesPerMinute: defaultWorkerWakesPerMinute,
 		GitHubGraphQLShare:   DefaultGitHubGraphQLShare,
 		EnvoyURL:             defaultEnvoyURL,
 		Gates:                Gates{Design: DesignGateRootIssues.Steps()},
@@ -1596,6 +1597,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		// 0 among them, below.
 		ControllerTurnBound:     defaultControllerTurnBound,
 		ControllerSessionMaxAge: defaultControllerSessionMaxAge,
+		StartPaused:             file.StartPaused != nil && *file.StartPaused,
 		Warnings:                file.Warnings,
 	}
 	if file.Project == nil || strings.TrimSpace(*file.Project) == "" {

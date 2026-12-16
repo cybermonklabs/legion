@@ -39,7 +39,7 @@ func newFaultedRig(t *testing.T) *faultedRig {
 	}
 	t.Cleanup(faulted.Close)
 	seedClaims(t, direct)
-	return &faultedRig{rig: rigOn(t, faulted, &testClock{at: pausedAt}, capable()), direct: direct, fault: fault}
+	return &faultedRig{rig: rigOn(t, faulted, &testClock{at: pausedAt}), direct: direct, fault: fault}
 }
 
 // openPause is the open pause the store holds, read directly, 0 for none.

@@ -498,7 +498,7 @@ func retroStep(w Walk, issue record.Issue) (standing, bool) {
 // retro's place too, so the phase its task names is the retro's (Walk.workPhase). The close moved
 // the task done (or left), which record.PhaseAt reads as done whatever its place, so the retro's
 // walk stands its task running at the retro: the retro is the work its worker does there. A held
-// or stopped task keeps its state, which PhaseAt reads at its place. The walk names the place its
+// task keeps its state, which PhaseAt reads at its place. The walk names the place its
 // task stands at, the retro, so no unknown origin of a hold at no act (Walk.HoldOriginUnknown)
 // stands beside it: a hold there is from the retro.
 func retroWalk(w Walk) Walk {
@@ -1200,13 +1200,13 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 
 // retroWake wakes the architect of a tree root whose claim the tree's close suspended, or the
 // linger's end retired, on a message somebody published to its role topic while no live session
-// held it (a listener's role_message report naming held, a claim that is not released, as the
-// listener's report read it: Pods.ClaimByToken): the agent of a retro after a close of the tree
+// held it (a listener's role_message report naming held, as read by Pods.ClaimByToken): the agent
+// of a retro after a close of the tree
 // publishes its findings there, and the woken architect gets the message Envoy kept. It wakes
 // nothing for a claim that is no tree root's own architect while its tree takes such a wake
 // (RetroWakeOf: a retro after a close of the tree open, or the last one ended within the hour
-// Envoy keeps the message), for a claim in any other state (a release's is wakeReleased's, a live
-// one hears the message itself), and where such a wake is already queued. The wake is a start of
+// Envoy keeps the message), for a claim in any other state (a live one hears the message itself),
+// and where such a wake is already queued. The wake is a start of
 // the architect with the wake's kind, no phase and no run, marked as a retro's wake
 // (record.SuperviseRequest.RetroWake), which the outbox lets past the guard that drops a wake of a
 // claim the daemon suspended.
@@ -1230,7 +1230,7 @@ func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim)
 	if retroWakeQueued(run) {
 		return nil
 	}
-	wake := wakeRow(*root, claim.RoleArchitect, pods.WakeRoleMessage, string(token), 0, retroArchitectWakeTask(string(token)))
+	wake := wakeRow(*root, claim.RoleArchitect, pods.WakeRoleMessage, string(token), retroArchitectWakeTask(string(token)))
 	wake.RetroWake = true
 	e.logOnCommit(ctx, "wake: a message to the root architect of a closed tree wakes it while the tree takes a retro's wake",
 		"tree", root.Key, "architect", token, "state", held.State)

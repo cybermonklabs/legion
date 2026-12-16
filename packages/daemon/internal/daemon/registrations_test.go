@@ -150,9 +150,9 @@ func TestRegistrationsAreRenewedBeforeTheyLapse(t *testing.T) {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: 5 * time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
+		PluginFloor:    api.PluginFloor(),
 		Secrets:        enrollsEveryPod{},
 		Registrar:      registrar,
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
 	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: project, Tree: "LEGION-840", Issue: "LEGION-840",
@@ -194,7 +194,7 @@ func TestRegistrationsAreRenewedBeforeTheyLapse(t *testing.T) {
 		}
 	}
 
-	if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}); err != nil {
 		t.Fatalf("stop %s: %v", token, err)
 	}
 	for range 30 {
@@ -274,9 +274,9 @@ func TestTheDaemonLogsARegistrationItNeverMadeAsForeign(t *testing.T) {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: 5 * time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
+		PluginFloor:    api.PluginFloor(),
 		Secrets:        enrollsEveryPod{},
 		Registrar:      registrar,
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
 	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: project, Tree: "LEGION-840", Issue: "LEGION-840",

@@ -38,7 +38,7 @@ func TestHolderClaimSlotsReadingUsesProcessLifetimeAndTheActualQueuedStart(t *te
 			if row.owed {
 				c.StartOwedSince = queued
 			}
-			HolderClaimFacts(&facts, []HolderClaim{c}, nil)
+			HolderClaimFacts(&facts, []HolderClaim{c})
 			state, since := HolderStateOf(facts)
 			if state != row.want || since == nil || !since.Equal(row.since) {
 				t.Fatalf("%s since %v, want %s since %s", state, since, row.want, row.since)
@@ -75,7 +75,7 @@ func TestHolderClaimSlotsReadingKeepsTasksIndependentOfStartsAndDatesOnlyEndedTu
 			if row.open {
 				c.LastTurnEnd = start.Add(-time.Minute)
 			}
-			HolderClaimFacts(&facts, []HolderClaim{c}, nil)
+			HolderClaimFacts(&facts, []HolderClaim{c})
 			state, since := HolderStateOf(facts)
 			if state != row.want || since == nil || !since.Equal(row.since) {
 				t.Fatalf("%s since %v, want %s since %s", state, since, row.want, row.since)

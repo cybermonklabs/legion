@@ -380,46 +380,6 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		}
 	})
 
-	t.Run("row 11: an operator suspends the claim and then resumes it", func(t *testing.T) {
-		for _, tc := range []struct {
-			name  string
-			newer bool
-		}{
-			{"through the same launcher, the resume is row 7", false},
-			{"through a launcher that can now make the lookup, the resume is row 8", true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				r := newByIDRig(t, byIDQueued(seeded), olderLauncher)
-				r.startByAgentLookup()
-
-				// As today, a suspension of a launch that has not registered is held until the
-				// agent is ready, and its registration deadline ends the hold in the suspension.
-				if err := r.handle(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-					t.Fatalf("the operator's suspend = %v; want it held until the agent is ready, %v", err, ErrSuspendHeld)
-				}
-				r.advance(deadline)
-				r.wantState(StateSuspended)
-				if c := r.claim(); c.SuspendedBy != SuspendedByOperator || c.Session != idSession {
-					t.Fatalf("the claim is suspended by %q recording %q; want the operator's suspension with %s kept", c.SuspendedBy, c.Session, idSession)
-				}
-				r.wantBudgets(Budgets{LaunchFailures: seeded})
-				if tc.newer {
-					r.rt.RefuseLookupByID = false
-				}
-				from := len(r.rt.Calls())
-
-				r.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
-
-				if tc.newer {
-					r.wantResumedThroughTheLauncher(from)
-					r.wantNothingLost()
-					return
-				}
-				r.wantForgotAfterAgentLookup(from, seeded)
-			})
-		}
-	})
-
 	t.Run("row 12: the fresh agent of the forget registers on an older plugin contract", func(t *testing.T) {
 		r := newByIDRig(t, markedClaim(0), func(h *harness) {
 			olderLauncher(h)
@@ -434,7 +394,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		from := len(r.rt.Calls())
 		err := r.registerAs(newSession, newSessionFile, r.olderContract())
 		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(r.olderContract(), r.deps.PluginContract) {
+		if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(r.olderContract(), r.deps.PluginContract) {
 			t.Fatalf("the fresh agent's registration on contract %d = %v; want the stale-plugin refusal after its relaunch", r.olderContract(), err)
 		}
 		starts := r.starts(from)

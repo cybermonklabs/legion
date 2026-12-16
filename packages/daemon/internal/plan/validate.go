@@ -109,7 +109,7 @@ const (
 	stepKey
 	roleTwice
 	noImplementer
-	readsBeforeImplementer
+	judgesNothing
 	implementationAfter
 	joinOff
 	joinRole
@@ -137,38 +137,38 @@ const (
 
 // causeWords is each kind as the reason that counts the rest of it names it.
 var causeWords = [causes]string{
-	manySinks:              "plans of more than one task that no task needs",
-	manyMerges:             "plans in which more than one task merges",
-	taskOwner:              "tasks that name owner",
-	taskPartOf:             "tasks that are a part of another task",
-	taskIssue:              "tasks that bind another issue's workflow",
-	acceptanceNoKey:        "steps that name acceptance with no key",
-	stepKey:                "steps that name a key this release does not take",
-	roleTwice:              "roles a task names at two steps",
-	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
-	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
-	implementationAfter:    "steps of the type implementation after the step implementer",
-	joinOff:                "joins of steps",
-	joinRole:               "joins of a step of a role but the tester and the reviewer",
-	noTaskBlock:            "plans with no task block",
-	roleName:               "roles the plan defines whose name Dispatch's step record cannot hold",
-	roleTaken:              "roles the plan defines whose name the deployment or Legion defines already",
-	roleType:               "roles the plan defines whose type Dispatch's step record cannot hold",
-	numberedRole:           "roles the plan defines that share a name with an agent of another role",
-	slotName:               "agents of the plan whose names Kubernetes cannot use for a physical slot",
-	slotVolume:             "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
-	ghDirectory:            "names that would take the path of another agent's GitHub directory",
-	unlistedModel:          "roles whose model the deployment does not list",
-	agentModel:             "steps whose role runs on another model than their agent's",
-	missingParent:          "task blocks whose parent no typed block of the version holds",
-	elementNames:           "elements that name steps, owner, merges or issue",
-	elementNeed:            "needs that name an element",
-	unresolvedNeed:         "needs that name no task of this plan",
-	outsideIssueNeed:       "needs that name another issue",
-	undefinedRole:          "roles that neither the deployment nor the plan defines",
-	longKey:                "keys longer than an agent's name",
-	joinKey:                "keys that two steps of one join name",
-	needsItself:            "sets of tasks that need each other",
+	manySinks:           "plans of more than one task that no task needs",
+	manyMerges:          "plans in which more than one task merges",
+	taskOwner:           "tasks that name owner",
+	taskPartOf:          "tasks that are a part of another task",
+	taskIssue:           "tasks that bind another issue's workflow",
+	acceptanceNoKey:     "steps that name acceptance with no key",
+	stepKey:             "steps that name a key this release does not take",
+	roleTwice:           "roles a task names at two steps",
+	noImplementer:       "tasks with no step implementer that need no task or have a step of the type implementation",
+	judgesNothing:       "tasks with a step of the type testing or review and no step of the type implementation that need no task",
+	implementationAfter: "steps of the type implementation after the step implementer",
+	joinOff:             "joins of steps",
+	joinRole:            "joins of a step of a role but the tester and the reviewer",
+	noTaskBlock:         "plans with no task block",
+	roleName:            "roles the plan defines whose name Dispatch's step record cannot hold",
+	roleTaken:           "roles the plan defines whose name the deployment or Legion defines already",
+	roleType:            "roles the plan defines whose type Dispatch's step record cannot hold",
+	numberedRole:        "roles the plan defines that share a name with an agent of another role",
+	slotName:            "agents of the plan whose names Kubernetes cannot use for a physical slot",
+	slotVolume:          "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
+	ghDirectory:         "names that would take the path of another agent's GitHub directory",
+	unlistedModel:       "roles whose model the deployment does not list",
+	agentModel:          "steps whose role runs on another model than their agent's",
+	missingParent:       "task blocks whose parent no typed block of the version holds",
+	elementNames:        "elements that name steps, owner, merges or issue",
+	elementNeed:         "needs that name an element",
+	unresolvedNeed:      "needs that name no task of this plan",
+	outsideIssueNeed:    "needs that name another issue",
+	undefinedRole:       "roles that neither the deployment nor the plan defines",
+	longKey:             "keys longer than an agent's name",
+	joinKey:             "keys that two steps of one join name",
+	needsItself:         "sets of tasks that need each other",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -177,8 +177,8 @@ var causeWords = [causes]string{
 // the order the checks find them in. Every cause of either check is added here with its kind, so
 // each kind a plan has is named at least once, and a plan whose blocks give a cause for each of
 // their items (each `needs` word that names no task, each role nobody defines, each step's key this
-// release does not take, each step that reads a pull request before its task's implementer) gets
-// a refusal of at most MostReasons + 1 reasons of each kind, however many items it holds: one
+// release does not take) gets a refusal of at most MostReasons + 1 reasons of each kind, however
+// many items it holds: one
 // reason for each item answered a 1 MiB attribute in 34 MB (its `needs` words), 44 MB (roles) or
 // tens of MB (keyed steps).
 type reasons struct {
@@ -812,11 +812,12 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 
 // Supported refuses multiple sinks (Sinks), multiple merging tasks (Merging), task owners, parts
 // and bindings to another issue's workflow (Task.IssueRef), invalid owner keys, repeated roles
-// within a task, missing implementers and steps that read a pull request before their
-// implementer. It also refuses an implementation-type step after the implementer, whose agent
-// does that task's retro, and every public join of steps (Step.Together), with another reason for
-// a join that holds a role outside runsTogether. Types come from RolesOf, including roles the
-// plan defines.
+// within a task and missing implementers. It also refuses an implementation-type step after the
+// implementer, whose agent does that task's retro, and every public join of steps
+// (Step.Together), with another reason for a join that holds a role outside runsTogether. Types
+// come from RolesOf, including roles the plan defines. It refuses one cause no release lifts: a
+// step of the type testing or review in a task with no step of the type implementation that needs
+// no task (judgesNothing), whose reason says nothing of a later release.
 //
 // Several tasks and their needs are supported: independent tasks run concurrently, and dependent
 // tasks start after their inputs pass their own steps, before attestation. A dependent task with

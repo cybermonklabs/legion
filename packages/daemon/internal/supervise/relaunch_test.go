@@ -148,12 +148,12 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 			cause: endStopped,
 			letGo: func(h *harness) string {
 				h.t.Helper()
-				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 				h.wantState(StateRetired)
 				if p := h.claim().Pending; p != nil {
 					h.t.Fatalf("the stopped claim holds %+v, want the task its turn confirmed retired", p)
 				}
-				h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 				h.must(RequestDeliver{Claim: h.token, Task: next, Generation: 5})
 				h.relaunched()
 				return next
@@ -206,8 +206,8 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 }
 
 // A claim that holds nothing when its new process is ready is given a delivery of the daemon's own
-// that carries the sentence alone: no phase, no run, no entry, an id the busy answer's
-// take-back keeps the prefix of (rotateTaskID). The acknowledgement tells nothing; the turn that
+// that carries the sentence alone: no phase, no run, no entry, and an id it keeps for as long as it
+// waits, the busy answer's take-back included. The acknowledgement tells nothing; the turn that
 // takes it does, and its retirement leaves the run the claim was serving where it was.
 func TestARelaunchSentenceIsTheWholeOfTheRelaunchDelivery(t *testing.T) {
 	h := newHarness(t)
@@ -248,16 +248,15 @@ func TestARelaunchSentenceIsTheWholeOfTheRelaunchDelivery(t *testing.T) {
 	h.wantEndedTold(false, "", "at the acknowledgement")
 
 	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: p.ID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-	rotated := h.pending()
-	if rotated.ID == p.ID || !relaunchTask(rotated.ID) {
-		t.Fatalf("the busy answer took the delivery back as %s, want a new id that is still the relaunch's", rotated.ID)
+	if kept := h.pending(); kept.ID != p.ID {
+		t.Fatalf("the busy answer took the delivery back as %s, want its own id %s", kept.ID, p.ID)
 	}
 	h.wantEndedTold(false, "", "after the busy answer")
 
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
 	again := h.wantPrompts(3)[2]
-	if again.DeliveryID != rotated.ID || again.Message != RelaunchSentence(ended) {
-		t.Fatalf("the end of the agent's own turn sent %+v, want the sentence again under %s", again, rotated.ID)
+	if again.DeliveryID != p.ID || again.Message != RelaunchSentence(ended) {
+		t.Fatalf("the end of the agent's own turn sent %+v, want the sentence again under %s", again, p.ID)
 	}
 	h.must(StreamTurnStart{Claim: testToken})
 	h.wantEndedTold(true, again.DeliveryID, "once its turn began")
@@ -283,7 +282,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 	c.EndedWork = EndedWork{At: epoch, Cause: endDisplaced, Generation: 1, Turn: true,
 		Background: true, Kinds: []string{"subagent"}, Reported: true}
 	h := newHarnessOf(t, c)
-	h.must(RequestForgetSession{Claim: testToken, Session: "ses-old", By: SuspendedByOperator})
+	h.must(RequestForgetSession{Claim: testToken, Session: "ses-old", By: AskedByOperator})
 	h.wantEndedTold(true, "", "at the forget")
 	h.reach(StateReady)
 	h.wantPrompts(0)
@@ -434,7 +433,7 @@ func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateIdle)
-			h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+			h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 			h.must(RequestRetry{Claim: testToken, FreshSession: true})
 			h.wantState(StateLaunching)
 			h.registerFresh()
@@ -648,7 +647,7 @@ func heldAtRelaunch(t *testing.T, task string) (*harness, string) {
 	return h, relaunchSentence(c.EndedWork, true) + "\n\n" + task
 }
 
-// A confirmation taken back as another turn's takes back the telling it made (moveTelling), in the
+// A confirmation taken back as another turn's takes back the telling it made (untellBy), in the
 // order INFRA-264 showed: a relaunched worker holds a task that was not in the cut turn, so it is
 // not Interrupted, and the ready sends it behind the record's sentence. An Envoy notice starts a
 // turn while that prompt is on its way — in flight, or acknowledged and waiting for its turn — and
@@ -733,52 +732,6 @@ func TestARelaunchSentenceIsToldAgainWhenItsConfirmationIsTakenBack(t *testing.T
 	}
 }
 
-// A confirmation the take-back keeps keeps its telling too, under the id it moves the task to
-// (takeBackPending, moveTelling), so a later take-back of that same confirmation still finds it. The
-// ready's prompt of the task waits out its turn, and the sweep sends the task again under a new id,
-// both behind the record's sentence. The turn of the first prompt starts late and confirms the task,
-// which tells the record by the pending id. Oh My Pi answers the second prompt busy, because it is
-// running the first one's turn: that turn stays the task's, and only the id moves, the telling
-// with it. The first prompt's result is then a provider error, a model call that failed: the
-// confirmation goes, the telling with it, and the task the ladder sends again carries the sentence.
-func TestARelaunchSentenceToldByAKeptConfirmationMovesWithItsNewID(t *testing.T) {
-	const task = "implement the plan"
-	h, want := heldAtRelaunch(t, task)
-	h.ready()
-	first := h.wantPrompts(1)[0]
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	second := h.wantPrompts(2)[1]
-	if first.Message != want || second.Message != want {
-		t.Fatalf("the task was sent as %q and %q, want %q both times", first.Message, second.Message, want)
-	}
-	h.must(StreamTurnStart{Claim: testToken})
-	h.wantEndedTold(true, second.DeliveryID, "once the first prompt's turn confirmed the task")
-
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: second.DeliveryID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-	moved := h.pending()
-	if moved.ID == second.DeliveryID || moved.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the busy answer = %+v, want it confirmed still, under a new id", moved)
-	}
-	h.wantEndedTold(true, moved.ID, "after the busy answer moved the confirmation to a new id")
-
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
-	h.must(StreamPromptResult{Claim: testToken, DeliveryID: first.DeliveryID, AgentInvoked: true,
-		Error: "overloaded_error", HTTPStatus: 529})
-	if p := h.pending(); !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the provider error = %+v, want the confirmation taken back", p)
-	}
-	h.wantEndedTold(false, "", "after the provider error took the confirmation back")
-
-	h.advance(promptRetryFirst)
-	again := h.wantPrompts(3)[2]
-	if !strings.HasPrefix(again.Message, relaunchSentence(h.claim().EndedWork, true)+"\n\n") {
-		t.Fatalf("the ladder sent the task as %q, want the record's sentence in front of it again", again.Message)
-	}
-	h.must(StreamTurnStart{Claim: testToken})
-	h.wantEndedTold(true, again.DeliveryID, "once the re-sent task's turn began")
-}
-
 // A confirmation whose prompt's result has come stands at a let-go (untellInFlight): the result
 // says a turn ran the prompt, so the agent read the sentence it carried. Oh My Pi writes the
 // result of the re-sent task's prompt before the agent_end of its turn, which leaves the claim
@@ -802,9 +755,9 @@ func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing
 			end: func(t *testing.T, h *harness) {
 				h.observe(runtime.Gone)
 			}},
-		{name: "a held suspension's deadline stops that turn", cause: endSuspended(SuspendedByOperator),
+		{name: "a held suspension's deadline stops that turn", cause: endSuspended(SuspendedByDaemon),
 			end: func(t *testing.T, h *harness) {
-				if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+				if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Deadline: h.clock.Now().Add(testStop)}); !errors.Is(err, ErrSuspendHeld) {
 					t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 				}
 				h.advance(testStop)
@@ -901,17 +854,17 @@ func TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOf
 			},
 			idle:   func(t *testing.T, h *harness) { h.observe(runtime.Gone) },
 			resend: func(t *testing.T, h *harness) { h.relaunched() }},
-		{name: "a held suspension's deadline stops the turn", cause: endSuspended(SuspendedByOperator), takesBackFirst: true,
+		{name: "a held suspension's deadline stops the turn", cause: endSuspended(SuspendedByDaemon), takesBackFirst: true,
 			cut: func(t *testing.T, h *harness) {
-				if err := h.m.Handle(h.ctx, RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+				if err := h.m.Handle(h.ctx, RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Deadline: h.clock.Now().Add(testStop)}); !errors.Is(err, ErrSuspendHeld) {
 					t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 				}
 				h.clock.Advance(testStop)
 			},
-			idle: func(t *testing.T, h *harness) { h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) },
+			idle: func(t *testing.T, h *harness) { h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}) },
 			resend: func(t *testing.T, h *harness) {
 				h.wantState(StateSuspended)
-				h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 				h.relaunched()
 			}},
 		{name: "a stale address replaces the turn's process", cause: endRepointed, takesBackFirst: true,

@@ -24,6 +24,9 @@ func TestStoredRunWaitMigrationRollsBackTimersAndPreservesQueuedWakeWork(t *test
 		('supervise', 'LEGION-208', '{"op":"start","role":"implementer","waitId":"wait-a","wakeKind":"wait_time","wakeDetail":true,"task":"continue"}', 0, now(), '')`); err != nil {
 		t.Fatal(err)
 	}
+	// A rollback runs the way back of each later migration first, newest first: that of
+	// 20261214120300 makes again the pod_resumes this way back rewrites.
+	runTheWaysBack(t, openWayBackConn(t, st), version, 0, "LEGION")
 	back := wayBackOf(t, version, "stored-run waits")
 	for range 2 {
 		if _, err := st.Pool().Exec(ctx, back); err != nil {

@@ -1494,7 +1494,7 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 // labelled unrecorded root A3 starts from.
 //
 //  1. a labelled root the person set todo takes the slot, its architect registers its gate, and
-//     the person parks it in backlog: a recorded root with a gate from its earlier run, whose tree's
+//     the person parks it in icebox: a recorded root with a gate from its earlier run, whose tree's
 //     cleanup the proof waits out;
 //  2. a second labelled root takes the slot for good, its architect registering its gate: the
 //     running root;
@@ -1528,7 +1528,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	// 1. A recorded root with a registered gate from its earlier run, parked.
 	recorded := r.create(asSession, "Earlier run keeps its gate", labelled)
 	r.registerGate(recorded.Key, recorded.PrimaryArtifactID, r.admit(recorded.Key))
-	parkedRecorded := r.setStatus(recorded.Key, "backlog")
+	parkedRecorded := r.setStatus(recorded.Key, "icebox")
 	settled(t, r.d, "release the slot of "+recorded.Key+" once the person parked it", func(s api.State) bool {
 		return !slices.Contains(s.Admission.Active, recorded.Key)
 	})

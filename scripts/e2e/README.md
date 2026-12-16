@@ -173,6 +173,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [message-refused-rig.sh](docs/message-refused-rig.md)
 
+## [wake-pacing-plugin.sh](docs/wake-pacing-plugin.md)
+
 ## [mode-switch.sh](docs/mode-switch.md)
 
 ## [stalled-work.sh](docs/stalled-work.md)
@@ -188,8 +190,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [register-gate-basis-across-projects.sh](docs/register-gate-basis-across-projects.md)
 
 ## [parent-waits.sh](docs/parent-waits.md)
-
-## [held-merge-close.sh](docs/held-merge-close.md)
 
 ## [approved-version-news.sh](docs/approved-version-news.md)
 
@@ -234,6 +234,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [owner-steps.sh](docs/owner-steps.md)
 
 ## [tasks.sh](docs/tasks.md)
+
+## [v-controller.sh](docs/v-controller.md)
 
 ## [task-copies.sh](docs/task-copies.md)
 

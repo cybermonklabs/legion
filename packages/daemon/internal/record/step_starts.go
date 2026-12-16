@@ -348,9 +348,10 @@ var runRole = builtSQL(runRoleSQL("step_starts"))
 // a run whose stored role runs as phase.Step participates: a built-in step of another task can
 // precede it in task id order without replacing the role the issue serves at step.
 // It reads the first open custom-step run in task id order, including a held task's open run,
-// else the latest run of the custom step a stopped task stands at. A step waiting for its agent
-// has no run until its start is delivered. The subquery finds at most one row, and a later plan
-// version that changes or removes the step leaves the stored run's role unchanged.
+// else the latest run of the custom step a held task stands at whose run has ended. A step
+// waiting for its agent has no run until its start is delivered. The subquery finds at most one
+// row, and a later plan version that changes or removes the step leaves the stored run's role
+// unchanged.
 //
 // It is the one function of that role, and both its readers embed this text: the issue's own read,
 // which computes the role the state route serves (observedStepRoleColumn,
@@ -362,7 +363,7 @@ func stepRoleSQL(key, generation string) string {
 		where r.issue = ` + key + ` and r.generation = ` + generation + ` and r.kind = 'step'
 		and (case ` + runRoleSQL("r") + string(stepRolePhasesSQL) + `) = 'step'
 		and (r.run = 'open' or exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
-			and t.task = r.task and t.state = 'stopped' and t.running_kind = 'step' and t.position = r.place))
+			and t.task = r.task and t.state = 'held' and t.running_kind = 'step' and t.position = r.place))
 		order by r.run = 'open' desc, r.task, r.starts desc limit 1), '')`
 }
 
@@ -386,13 +387,13 @@ var stepRolePhasesSQL = builtSQL(func() string {
 // children, never from the copy of its phase (issues.phase): the SQL statement of the step half of
 // the one function of where an issue stands (workflow's derivedStanding over issuePhaseOfTasks and
 // tasksPhaseBesides, with TaskStanding and PhaseAt), so a change of that rule changes both. Each
-// task in the state running, held or stopped stands at the phase its place derives: the phase the
+// task in the state running or held stands at the phase its place derives: the phase the
 // role of its plan step there runs as (plan.RunsAs, stepRolePhasesSQL), retro, merging, or
 // admitted at no act. Where a task runs, the issue stands where the running task first by its
 // rank in today's order (orderRankSQL) and then by task id stands; the task whose start the wait
 // on its open children holds (Issue.WaitHolds) counts as none, and where it is the one running
 // task the issue waits in awaiting_children whatever else is held. Where no task runs, the issue is
-// held from where the held or stopped task first in that order stands, at its retro where it is
+// held from where the held task first in that order stands, at its retro where it is
 // held for its children. A hold whose origin is unknown (plan_tasks.hold_origin_unknown) needs no
 // term of its own: the table holds it to a task at no act (plan_tasks_hold_origin_unknown_check),
 // which stands at admitted, ranked 0 as no phase is, and never at step. A generation with no plan
@@ -410,7 +411,7 @@ func standsAtStepSQL(issue string) string {
 				when '` + PlaceStep + `' then coalesce((select case s.role` + string(stepRolePhasesSQL) + ` from plan_steps s
 					where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position), '')
 				else '` + string(phase.Admitted) + `' end as at) a`) +
-		(` where t.issue = ` + issue + `.key and t.generation = ` + issue + `.generation and t.state in ('running', 'held', 'stopped')) p) w
+		(` where t.issue = ` + issue + `.key and t.generation = ` + issue + `.generation and t.state in ('running', 'held')) p) w
 		where not w.owner and (w.state = 'running' or not w.owned)
 		order by w.state <> 'running', ` + orderRankSQL("w.at") + `, w.task limit 1), false)`)
 }
@@ -436,11 +437,11 @@ var phaseOrderSQL = builtSQL(func() string {
 }())
 
 // stepStandsFence is the shared fence of a start or delivery: the actual claim token runs an open
-// run of issue at generation in current, and its task is neither held nor stopped. A run belonging
-// to the task's current join stands at its lead run's stored role's phase, or its lead plan step's
-// phase before that run starts, and ceases to stand when its own report is taken. Other runs keep
-// their stored role's phase. issue, generation, token and current are SQL expressions; taskMatches
-// is the condition on the run's task that follows them, empty for a reader with no selected task
+// run of issue at generation in current, and its task is not held. A run belonging to the task's
+// current join stands at its lead run's stored role's phase, or its lead plan step's phase before
+// that run starts, and ceases to stand when its own report is taken. Other runs keep their stored
+// role's phase. issue, generation, token and current are SQL expressions; taskMatches is the
+// condition on the run's task that follows them, empty for a reader with no selected task
 // (queuedStartStandsSQL writes the queued plan task's, where an empty name keeps legacy starts
 // claim-scoped).
 func stepStandsFence(issue, generation, token, current, taskMatches string) string {
@@ -473,7 +474,7 @@ func stepStandsFence(issue, generation, token, current, taskMatches string) stri
 			else (` + runPhase + `) end) = ` + current + taskMatches + `
 		and (joined.lead_role is null or not r.place = any(joined.join_reported))
 		and not exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
-			and t.task = r.task and t.state in ('held', 'stopped')))`
+			and t.task = r.task and t.state = 'held'))`
 }
 
 // queuedStartClaimSQL is the claim the queued supervise row starts: its explicit claim, else the
@@ -486,8 +487,7 @@ func queuedStartClaimSQL(row string) string {
 
 // queuedStartStandsSQL is stepStandsFence for the queued row's selected task and actual claim,
 // with its issue's current generation fence. Admission projects the answer beside each owed row
-// (OwedStarts), and the slot wait of a backstop asks the same predicate (WaitsForItsSlot) rather
-// than comparing aggregate phases.
+// (OwedStarts) rather than comparing aggregate phases.
 func queuedStartStandsSQL(row string) string {
 	generation := `coalesce((` + row + `.payload->>'generation')::bigint, 0)`
 	task := `coalesce(` + row + `.payload->>'planTask', '')`
@@ -746,8 +746,8 @@ func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, g
 // the latest moment, a run whose start wrote none coming after every one that wrote one. It is the
 // zero Run and false where token runs no run at generation. A fact a claim reports names the claim
 // and not its run, and its task is the task of that run: a report while the run is open, and a late
-// report, after the run's end, of the run that ended (its task's step moved on, or a stop ended
-// it). A run of an earlier generation is no work of the issue as it stands, even one the store
+// report, after the run's end, of the run that ended (its task's step moved on). A run of an
+// earlier generation is no work of the issue as it stands, even one the store
 // still holds open, so it neither hides the claim's run at generation nor stands for one where the
 // claim ran none. A claim that runs two open runs at generation, a keyed agent of two tasks,
 // answers the one whose start came last.
@@ -797,13 +797,13 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
 
 // StepStands says whether token runs an open run of issue at generation whose standing phase is at
-// and whose task is not held or stopped. A run at a join stands at the lead step's phase while its
-// own report remains untaken; another run's phase is the phase of its stored role (Run.Phase).
-// A run with no plan rows has no task row to hold. It is the shared check of whether a delivery or
-// a start queued for at, on generation, is still the work of its claim: the supervisor drops a
-// delivery, and refuses a start's launch, that it answers false for (supervise.Deps.StepStands,
-// the daemon's workflowRuntime.stepStands), and the outbox finishes a start row it answers false
-// for without acting. It reads the runs and the task rows, never the copy of the issue's phase.
+// and whose task is not held. A run at a join stands at the lead step's phase while its own report
+// remains untaken; another run's phase is the phase of its stored role (Run.Phase). A run with no
+// plan rows has no task row to hold. It is the shared check of whether a delivery or a start
+// queued for at, on generation, is still the work of its claim: the supervisor drops a delivery,
+// and refuses a start's launch, that it answers false for (supervise.Deps.StepStands, the daemon's
+// workflowRuntime.stepStands), and the outbox finishes a start row it answers false for without
+// acting. It reads the runs and the task rows, never the copy of the issue's phase.
 func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
 	var stands bool
 	if err := tx.QueryRow(ctx, string(stepStandsSQL), issue, int64(generation), string(token), string(at)).Scan(&stands); err != nil {
@@ -812,33 +812,9 @@ func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, gene
 	return stands, nil
 }
 
-// stepStandsSQL reads the same task/run fence that admission and the slot wait apply to queued
-// starts (queuedStartStandsSQL), without a selected plan task for a claim's delivery.
+// stepStandsSQL reads the same task/run fence that admission applies to queued starts
+// (queuedStartStandsSQL), without a selected plan task for a claim's delivery.
 var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4", ""))
-
-// WaitsForItsSlot reports whether issue owes a worker a current start that waits for its admission
-// slot while no slot of the issue stands (startWaitsForSlot, outboxInOrder's rule). The outbox
-// holds such a start back until the slot comes, so a backstop must not wake the worker while the
-// admission cap says the issue may not run.
-//
-// Only a start whose selected task and actual claim still have an open run at its phase and
-// current generation counts (queuedStartStandsSQL), as admission's finishFencedStarts reads it
-// (OwedStarts). A stale row stays in the outbox until admission finishes it, which a pause defers
-// and a dead lane's lease delays; such a row brings no worker back and must not silence the
-// backstop. This shared fence leaves the other refusals to their callers. The backstop's wake
-// refuses a left issue or a lingering tree itself (the workflow's wakeReleased reads
-// InWorkflowNotLingering), and a retired claim is never the released claim the backstop wakes.
-func (s *Postgres) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	var waits bool
-	if err := tx.QueryRow(ctx, string(waitsForSlotSQL), issue).Scan(&waits); err != nil {
-		return false, fmt.Errorf("read whether %s waits for its admission slot: %w", issue, err)
-	}
-	return waits, nil
-}
-
-var waitsForSlotSQL = builtSQL(`select exists (select 1 from outbox where issue = $1
-	and outbox.kind = '` + string(OutboxKindSupervise) + `' and ` + startWaitsForSlot + `
-	and ` + queuedStartStandsSQL("outbox") + `)`)
 
 // queryRuns is every run query answers on args, each read by scanRun.
 // Callers add their read's context only on failure.

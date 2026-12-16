@@ -17,11 +17,6 @@ const claimLaunchFailureTimesVersion = 20261205212853
 // as a failure to read that block names it.
 const claimLaunchFailureTimesRelease = "the release that holds a claim to its failed launches within the hour"
 
-// claimLaunchFailureTimesNoticeFields are the fields this migration's release added to the notice
-// payload the release before decodes: the account of a paced catch-up's wait that its let-out
-// writes (record.Notice.PacedDue, PacedPassedBy, PacedLeftAhead and PacedLate).
-var claimLaunchFailureTimesNoticeFields = []string{"PacedDue", "PacedPassedBy", "PacedLeftAhead", "PacedLate"}
-
 // 20261205212853 adds claims.launch_failure_times, the moments of a claim's failed launches within
 // the hour (supervise.Claim.LaunchFailureTimes), claims.readmissions, the
 // newest re-admission of each issue whose reset a claim took (supervise.Claim.Readmissions),
@@ -97,12 +92,12 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 	const start = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","task":"Build it.","readmission":{"issue":"LEGION-208","seq":7}}`
 	const notice = `{"kind":"task-stopped","role":"implementer","readmission":{"issue":"LEGION-208","seq":7}}`
 	// A catch-up the pacing let out after a wait and the rollback finds still queued: the account
-	// of its wait beside the let-out's own keys (paced_at, paced_from, paced_turns), which the
-	// release before knows.
+	// of its wait, which the release before refuses. Its let-out's own keys (paced_at,
+	// paced_from, paced_turns), which the release before knew, are left out: no notice of a later
+	// release decodes them either, so this test can no longer read them back as that release did.
 	const catchUp = `{"kind":"catch-up","role":"architect","catch_up":{"generation":1,"launch":2,"gates":[],"issues":[]},` +
-		`"paced_at":"2026-12-05T21:00:00Z","paced_from":"2026-12-05T20:50:00Z","paced_turns":3,` +
 		`"paced_due":"2026-12-05T20:58:00Z","paced_passed_by":1,"paced_left_ahead":1,"paced_late":2000000000}`
-	if err := decodeWithout([]byte(catchUp), record.Notice{}, claimLaunchFailureTimesNoticeFields); err == nil ||
+	if err := decodeWithout([]byte(catchUp), record.Notice{}, nil); err == nil ||
 		!strings.Contains(err.Error(), `unknown field "paced_`) {
 		t.Fatalf("the release before decoding the let-out catch-up %s = %v, want the strict decode's refusal of its account of the wait", catchUp, err)
 	}
@@ -140,7 +135,7 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 		if err := store.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, ids["catch-up"]).Scan(&payload); err != nil {
 			t.Fatalf("read the catch-up after way back run %d: %v", run, err)
 		}
-		if err := decodeWithout(payload, record.Notice{}, claimLaunchFailureTimesNoticeFields); err != nil {
+		if err := decodeWithout(payload, record.Notice{}, nil); err != nil {
 			t.Fatalf("the release before decoding the catch-up after way back run %d = %v, want it decoded: %s", run, err, payload)
 		}
 		keptAllBut(t, "the let-out catch-up", catchUp, payload, "paced_due", "paced_passed_by", "paced_left_ahead", "paced_late")

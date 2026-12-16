@@ -180,9 +180,9 @@ func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart
 func TestAStaleAddressWhileLaunchingRelaunchesAgainChargingNothing(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 	h.wantState(StateSuspended)
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestResume{Claim: testToken, By: AskedByOperator})
 	h.wantState(StateLaunching)
 
 	h.observe(runtime.StaleAddress)
@@ -226,8 +226,8 @@ func TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
 
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
-	if p := h.pending(); !p.Interrupted || p.ID == sent || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the stale observation = %+v, want the task taken back, unconfirmed and interrupted", p)
+	if p := h.pending(); !p.Interrupted || p.ID != sent || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after the stale observation = %+v, want the task %s taken back, unconfirmed and interrupted", p, sent)
 	}
 	stored := h.store.load(testToken)
 	if stored.Pending == nil || stored.ServingGeneration != 0 {
@@ -235,8 +235,8 @@ func TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
 	}
 
 	h.relaunched()
-	if resent := h.wantPrompts(2)[1]; resent.DeliveryID == sent {
-		t.Fatalf("re-sent %+v under the id the stale process's turn ran under", resent)
+	if resent := h.wantPrompts(2)[1]; resent.DeliveryID != sent {
+		t.Fatalf("re-sent %+v, want the task under its id %s", resent, sent)
 	}
 }
 
@@ -252,7 +252,7 @@ func TestAStaleAddressWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *test
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: testToken})
 	loc := h.locator()
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 	}
 	if claim := h.claim(); !claim.SuspensionHeld {
@@ -345,7 +345,7 @@ func TestAStaleRoleProfileHeldForATurnIsDroppedWithItsProcess(t *testing.T) {
 		t.Fatal("no relaunch is held for the turn")
 	}
 
-	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 
 	if h.m.turnRepoint != nil {
 		t.Errorf("the relaunch still waits for a turn of a process the claim no longer runs: %+v", *h.m.turnRepoint)

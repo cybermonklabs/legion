@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // mergingIssue is the record mergingTasks seeds and the engine a test drives over it.
@@ -126,8 +125,6 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 //     merging, b at its merge, with no production check; once #45 merges it takes b's merge as the
 //     issue's: the issue waits in verifying, b is done at its merge, and the merge snapshot names
 //     #45 and its merge commit.
-//   - cutoverStoppedMerger: the released merger of the issue, whose row holds a READY head, is one
-//     the cutover left stopped on its open pull request, and is not once #45 merges.
 //   - leave: a person's done closes the issue with no production check, and the architect is told
 //     its pull request #45 is open.
 //   - openChecksIfMerged, on the merges a leave reads for it (openCheckOfMerge): no production
@@ -178,21 +175,6 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 			merged: func(t *testing.T, m mergingIssue) {
 				m.on(t, func(ctx context.Context, tx pgx.Tx, _, _ record.Issue) error { return m.engine.sweepMerged(ctx, tx) })
 				m.assertVerifyingOnB(t)
-			},
-		},
-		{
-			reader: "cutoverStoppedMerger",
-			open: func(t *testing.T, m mergingIssue) {
-				m.engine.cfg.Pods = wakePods(t, m.pool)
-				seedPhase(t, m.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleMerger, Claim: "child-merger", HandoffCommit: "head-b"})
-				if !cutoverStopped(t, m) {
-					t.Fatal("LEGION-209's released merger is not one the cutover left stopped while #45 is open, want it one")
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				if cutoverStopped(t, m) {
-					t.Fatal("LEGION-209's released merger is one the cutover left stopped once #45 merged, want it not")
-				}
 			},
 		},
 		{
@@ -342,31 +324,13 @@ func mergingFinished(t *testing.T, m mergingIssue) bool {
 	return finished
 }
 
-// cutoverStopped is whether LEGION-209's merger, the claim of b's merge suspended by the idle
-// release, is one the cutover left stopped (cutoverStoppedMerger).
-func cutoverStopped(t *testing.T, m mergingIssue) bool {
-	t.Helper()
-	var stopped bool
-	m.on(t, func(ctx context.Context, tx pgx.Tx, root, child record.Issue) error {
-		s, err := m.engine.scopeOf(ctx, tx, child, "b")
-		if err != nil {
-			return err
-		}
-		owner := suspendedOwner{scope: s, root: root, role: claim.RoleMerger, token: wakeTokenOf(t, "LEGION-209", claim.RoleMerger),
-			run: record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Tree: root.Key}}}
-		stopped, err = m.engine.cutoverStoppedMerger(ctx, tx, owner)
-		return err
-	})
-	return stopped
-}
-
 // handedOver is the keys of the members of LEGION-208's tree that the close of its linger hands
-// over (unfinishedHandOvers) under the root parked in the backlog.
+// over (unfinishedHandOvers) under the root parked in icebox.
 func handedOver(t *testing.T, m mergingIssue) []string {
 	t.Helper()
 	var keys []string
 	m.on(t, func(ctx context.Context, tx pgx.Tx, root, child record.Issue) error {
-		root.Status = "backlog"
+		root.Status = "icebox"
 		handed, err := m.engine.unfinishedHandOvers(ctx, tx, root, []record.Issue{root, child})
 		for _, member := range handed {
 			keys = append(keys, member.Key)

@@ -221,7 +221,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	// here only where such a tree stands, and otherwise by the clause, if the pass gets that far.
 	var working map[string]struct{}
 	if claimed {
-		if working, err = a.workingTrees(ctx, tx, issues, facts, claims, now); err != nil {
+		if working, err = a.workingTrees(ctx, tx, issues, claims, now); err != nil {
 			return err
 		}
 		stalled = slices.DeleteFunc(stalled, func(root record.Issue) bool {
@@ -285,7 +285,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	// claim term reads the trees R6 counts at work, the set step 2 built if it built one.
 	holds := lineHoldsOf(issues, facts, slots, line, dropped)
 	if working == nil {
-		if working, err = a.workingTrees(ctx, tx, issues, facts, claims, now); err != nil {
+		if working, err = a.workingTrees(ctx, tx, issues, claims, now); err != nil {
 			return err
 		}
 	}
@@ -337,25 +337,10 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if err != nil {
 		return err
 	}
-	// The step a stop ended is no running step, and the notice names its role all the same, read
-	// from the plan rows of each member its stopped task holds (record.Store.StoppedStep, for no
-	// named task: the first stopped task's step while a stop holds the member).
-	stoppedSteps := map[string]claim.Role{}
-	for _, root := range unsent {
-		for _, member := range members[root.Key] {
-			step, ok, err := a.store.StoppedStep(ctx, tx, member, "")
-			if err != nil {
-				return err
-			}
-			if ok {
-				stoppedSteps[member.Key] = step.Role
-			}
-		}
-	}
 	for _, root := range unsent {
 		measure := quiet[root.Key]
 		notice := record.ControllerNotice{Kind: record.TreeStalledNotice,
-			Reason: stalledTreeReason(root.Key, measure, members[root.Key], requests, stoppedSteps)}
+			Reason: stalledTreeReason(root.Key, measure, members[root.Key], requests)}
 		told, err := a.wakeController(ctx, tx, notice, root.Key, a.now())
 		if err != nil {
 			return fmt.Errorf("tell the controller that the tree of %s has stopped: %w", root.Key, err)
@@ -405,8 +390,8 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 //
 // Every other state keeps its reading (record's restingStates). A claim in ready the rule does
 // not name — one that stepped inside the bound, holds a task, has a start on its way, whose own
-// session's report explains its quiet, or that is not the worker of its issue's phase, such as
-// an architect — is work under way, and so is every claim in queued, launch_uncertain,
+// session's report explains its quiet, or that is not the worker of an open step of its issue,
+// such as an architect — is work under way, and so is every claim in queued, launch_uncertain,
 // launching, shim_connected, registered or working. A bound of zero or less is the setting off,
 // the admission nobody registered a bound with: then no claim is judged, nothing is read, and
 // the set is every tree with a claim at work by its state (record.TreeQuiet.AtWork), which is
@@ -427,8 +412,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // read inside the pass's own transaction, as the claims were. It reads no phase row
 // (workflow.PhaseWorkerOwedTurn), which the tick's list adds to leave out a worker owed no turn:
 // such a worker is stopped all the more, and R6 names SilentPhaseWorker alone.
-func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
-	claims []record.TreeClaim, now time.Time,
+func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, claims []record.TreeClaim, now time.Time,
 ) (map[string]struct{}, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	memberOf := make(map[string]string, len(issues))
@@ -463,14 +447,13 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 		asked[held.Issue] = struct{}{}
 		judged = append(judged, byKey[held.Issue])
 	}
-	workers, runs, err := a.phaseWorkers(ctx, tx, judged, byKey, facts)
+	workers, runs, err := a.phaseWorkers(ctx, tx, judged, byKey)
 	if err != nil {
 		return nil, err
 	}
 	silent := make(map[claim.Token]struct{}, len(workers))
 	for _, worker := range workers {
-		gate := facts.Gates[worker.issue.Tree]
-		if workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
+		if workflow.SilentPhaseWorker(worker.issue, worker.root, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
 			silent[worker.token] = struct{}{}
 		}
 	}
@@ -537,14 +520,12 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // the stall itself (at_work). None of them is the daemon holding work it means to start, which
 // is what a wait by design is.
 //
-// The two holds an owner's plan makes do not silence either: a parent held before its retro for
-// the issues beneath it (children_before_retro) and a task that was stopped (task_stopped). Each
-// stands on an issue that has had its start and stands in held, which lineHolds.waitsByDesign
-// reads as stopped before it reads any word, so their rows here are never what decides, and
-// false says the same as that rule. A held parent is then judged as a parent
-// that waits in accepting for its children is judged, and each issue beneath it by its own word;
-// a stopped task waits for its owner's next version of the plan or for a person, the tree's own
-// work or a person's (TestAHoldOfAPlanIsNoWaitByDesign).
+// A hold of an owner's plan does not silence either: a parent held before its retro for the
+// issues beneath it (children_before_retro) has had its start and stands in held, which
+// lineHolds.waitsByDesign reads as stopped before it reads any word, so its row here is never what
+// decides, and false says the same as that rule; it is then judged as a parent that waits in
+// accepting for its children is judged, and each issue beneath it by its own word
+// (TestAHoldOfAPlanIsNoWaitByDesign).
 //
 // A word with no row here fails admit's TestTheMeasureAnswersEveryHeldReason, which reads the
 // words from the record package's own source: a word added to the vocabulary and left out of
@@ -562,7 +543,6 @@ var silencedTree = map[record.HeldReason]bool{
 	record.HeldAwaitingChildren:    true,
 	record.HeldAcceptedAncestor:    false,
 	record.HeldChildrenBeforeRetro: false,
-	record.HeldTaskStopped:         false,
 	record.HeldCloseWaits:          true,
 	record.HeldAtWork:              false,
 	record.HeldUnclassified:        false,
@@ -979,10 +959,7 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // steps are read at the phase it was held from (record.RunningOf). It ends by telling the
 // controller to read the tree and decide. An issue standing at admitted runs no step
 // (record.RunningOf), so it is told as a phase no role works, and an issue standing at accepting
-// names the architect, whose step the owner's acceptance is. A stopped task's step is no running
-// step, and a member held for its stopped task names the role of the step the stop ended all the
-// same, after the roles of its running steps where none of them is that role: stopped holds that
-// role by the member's key, which the caller reads from the plan rows (record.Store.StoppedStep).
+// names the architect, whose step the owner's acceptance is.
 //
 // The membership is the measure's own and is read from the one predicate, so the notice names
 // exactly the issues whose stillness was measured: a root, whatever its own status says, and
@@ -996,9 +973,7 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // table (requests, keyed by issue), because the state a stopped tree is most often in is a
 // merged one — the tree whose work landed and whose roles then stopped — which no list of the
 // open pull requests could answer.
-func stalledTreeReason(root string, measure record.TreeQuiet, members []record.Issue, requests map[string][]record.PullRequest,
-	stopped map[string]claim.Role,
-) string {
+func stalledTreeReason(root string, measure record.TreeQuiet, members []record.Issue, requests map[string][]record.PullRequest) string {
 	var reason strings.Builder
 	fmt.Fprintf(&reason, "%s has stopped. The tree has been quiet for %.1f hours. No agent of the tree is at work.",
 		root, measure.Quiet.Hours())
@@ -1009,9 +984,6 @@ func stalledTreeReason(root string, measure record.TreeQuiet, members []record.I
 			if !slices.Contains(roles, step.Role) {
 				roles = append(roles, step.Role)
 			}
-		}
-		if role, ok := stopped[member.Key]; ok && !slices.Contains(roles, role) {
-			roles = append(roles, role)
 		}
 		if len(roles) == 0 {
 			reason.WriteString("No role works this phase. ")

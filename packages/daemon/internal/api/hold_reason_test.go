@@ -12,17 +12,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The three held issues the hold reasons are read on: a task its owner stopped at testing, a
-// parent whose plan has no acceptance step waiting before its retro for the issues beneath it,
-// and an escalated hold, the one reason a caller below OwnerPlanContract knows. stoppedInMerge is
-// a task stopped where it keeps no slot, and beneath an issue beneath childrenIssue, which the
-// held rows of heldWordIssues name. waitingParent is a started parent waiting on its open child
+// The two held issues the hold reasons are read on: a parent whose plan has no acceptance step
+// waiting before its retro for the issues beneath it, and an escalated hold, the one reason a
+// caller below OwnerPlanContract knows. beneath is an issue beneath childrenIssue, which the held
+// row of heldWordIssues names. waitingParent is a started parent waiting on its open child
 // openChildOfParent, the row heldWordAndWaitIssues names.
 const (
-	taskStoppedIssue  = "LEGION-230"
 	childrenIssue     = "LEGION-231"
 	escalatedIssue    = "LEGION-232"
-	stoppedInMerge    = "LEGION-233"
 	beneath           = "LEGION-235"
 	waitingParent     = "LEGION-236"
 	openChildOfParent = "LEGION-237"
@@ -34,28 +31,25 @@ func heldFor(key string, from phase.Phase, reason record.HoldReason) Issue {
 		HoldReason: string(reason), HeldFrom: string(from)}
 }
 
-// heldIssues is the state golden with the three held issues beside its own.
+// heldIssues is the state golden with the two held issues beside its own.
 func heldIssues(t *testing.T) State {
 	t.Helper()
 	state := populatedState(t)
-	issues := make(map[string]Issue, len(state.Issues)+3)
+	issues := make(map[string]Issue, len(state.Issues)+2)
 	maps.Copy(issues, state.Issues)
-	issues[taskStoppedIssue] = heldFor(taskStoppedIssue, phase.Testing, record.HoldTaskStopped)
 	issues[childrenIssue] = heldFor(childrenIssue, phase.Retro, record.HoldForChildren)
 	issues[escalatedIssue] = heldFor(escalatedIssue, phase.Implementing, record.HoldEscalated)
 	state.Issues = issues
 	return state
 }
 
-// heldWordIssues is heldIssues with a row of each held word OwnerPlanContract added after the
-// golden's own rows: childrenIssue under children_before_retro, held by beneath, and
-// stoppedInMerge under task_stopped, held by nothing.
+// heldWordIssues is heldIssues with a row of the held word OwnerPlanContract added after the
+// golden's own rows: childrenIssue under children_before_retro, held by beneath.
 func heldWordIssues(t *testing.T) State {
 	t.Helper()
 	state := heldIssues(t)
 	state.Admission.Held = append(slices.Clone(state.Admission.Held),
-		HeldIssue{Issue: childrenIssue, Reason: record.HeldChildrenBeforeRetro, HeldBy: []string{beneath}},
-		HeldIssue{Issue: stoppedInMerge, Reason: record.HeldTaskStopped})
+		HeldIssue{Issue: childrenIssue, Reason: record.HeldChildrenBeforeRetro, HeldBy: []string{beneath}})
 	return state
 }
 
@@ -112,26 +106,23 @@ func recordHoldServed(t *testing.T, handler http.Handler, key string, contract i
 
 // A caller whose plugin speaks a contract below OwnerPlanContract reads `holdReason` with the one
 // value `escalated` and refuses the whole body for another, so it is served an issue held for
-// task-stopped or children with no holdReason, as a hold of no reason is served; heldFrom stays,
-// and so does every escalated hold. A caller at the contract is served the three reasons. The
-// rule is the value strip's (withoutUnadmittedHoldReason), so it follows the contract the caller
-// states, else its pod's lowest, and the record route serves each issue as the state does. The
-// pod reads a contract below shapedAnswersContract, since a build from that contract on states
-// its own and is in no pod's reckoning (podContracts). The state the source answered keeps the
-// two reasons for the next caller.
+// children with no holdReason, as a hold of no reason is served; heldFrom stays, and so does every
+// escalated hold. A caller at the contract is served both reasons. The rule is the value strip's
+// (withoutUnadmittedHoldReason), so it follows the contract the caller states, else its pod's
+// lowest, and the record route serves each issue as the state does. The pod reads a contract below
+// shapedAnswersContract, since a build from that contract on states its own and is in no pod's
+// reckoning (podContracts). The state the source answered keeps the reason for the next caller.
 func TestAnOlderCallerIsServedNoNewHoldReason(t *testing.T) {
 	const remote = "192.0.2.1:41000"
 	state := heldIssues(t)
 	handler := stateServer(t, state, podClaims(DaemonAPIVersion()))
 	newer := map[string][2]string{
-		taskStoppedIssue: {"task-stopped", "testing"},
-		childrenIssue:    {"children", "retro"},
-		escalatedIssue:   {"escalated", "implementing"},
+		childrenIssue:  {"children", "retro"},
+		escalatedIssue: {"escalated", "implementing"},
 	}
 	older := map[string][2]string{
-		taskStoppedIssue: {"", "testing"},
-		childrenIssue:    {"", "retro"},
-		escalatedIssue:   {"escalated", "implementing"},
+		childrenIssue:  {"", "retro"},
+		escalatedIssue: {"escalated", "implementing"},
 	}
 	for _, tc := range []struct {
 		name   string
@@ -157,8 +148,8 @@ func TestAnOlderCallerIsServedNoNewHoldReason(t *testing.T) {
 			t.Errorf("the record of %s is served to a caller one contract behind held %q, want %q", key, got, older[key])
 		}
 	}
-	if got := state.Issues[taskStoppedIssue].HoldReason; got != string(record.HoldTaskStopped) {
-		t.Errorf("the state the source answered holds %s's reason as %q after the narrowing, want it kept", taskStoppedIssue, got)
+	if got := state.Issues[childrenIssue].HoldReason; got != string(record.HoldForChildren) {
+		t.Errorf("the state the source answered holds %s's reason as %q after the narrowing, want it kept", childrenIssue, got)
 	}
 }
 
@@ -183,15 +174,14 @@ func heldRowsServed(t *testing.T, body []byte) map[string]map[string]any {
 
 // A caller whose plugin speaks a contract below OwnerPlanContract reads `admission.held`'s
 // `reason` as a strict list of the eleven words before it, and refuses the whole body for
-// another. So the rows of the two words that contract added, children_before_retro and
-// task_stopped, are served to it as what it read for those issues before: unclassified, with no
-// heldBy. Every other row is served as it stands, and a caller at the contract is served the two
-// words with their heldBy. The rule is the value strip's (withoutUnadmittedHeldWords), so it
-// follows the contract the caller states, else its pod's lowest; the eleven words arrived with
-// the field and ride the band of heldContract, which follows the pod's highest, so a pod whose
-// lowest contract is below heldContract and whose highest is above it is served the eleven words
-// as they stand and still neither new word. The state the source answered keeps the two words
-// for the next caller.
+// another. So the row of the word that contract added, children_before_retro, is served to it as
+// what it read for that issue before: unclassified, with no heldBy. Every other row is served as
+// it stands, and a caller at the contract is served the word with its heldBy. The rule is the
+// value strip's (withoutUnadmittedHeldWords), so it follows the contract the caller states, else
+// its pod's lowest; the eleven words arrived with the field and ride the band of heldContract,
+// which follows the pod's highest, so a pod whose lowest contract is below heldContract and whose
+// highest is above it is served the eleven words as they stand and still not the new word. The
+// state the source answered keeps the word for the next caller.
 func TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified(t *testing.T) {
 	const remote = "192.0.2.1:41000"
 	golden := len(heldIssues(t).Admission.Held)
@@ -205,9 +195,6 @@ func TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified(t *testing.T) {
 	if row := at[childrenIssue]; row["reason"] != string(record.HeldChildrenBeforeRetro) || !reflect.DeepEqual(row["heldBy"], []any{beneath}) {
 		t.Errorf("%s is served to a caller at the contract as %v, want children_before_retro held by %s", childrenIssue, row, beneath)
 	}
-	if row := at[stoppedInMerge]; row["reason"] != string(record.HeldTaskStopped) {
-		t.Errorf("%s is served to a caller at the contract as %v, want task_stopped", stoppedInMerge, row)
-	}
 
 	for _, tc := range []struct {
 		name string
@@ -220,10 +207,8 @@ func TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified(t *testing.T) {
 			stateFrom(t, state, statePodAddr+":41000", mixedPodClaims(ServingFloor, shapedAnswersContract-1))},
 	} {
 		below := heldRowsServed(t, tc.body)
-		for _, key := range []string{childrenIssue, stoppedInMerge} {
-			if row := below[key]; !reflect.DeepEqual(row, map[string]any{"issue": key, "reason": string(record.HeldUnclassified)}) {
-				t.Errorf("%s: %s is served as %v, want unclassified with no heldBy", tc.name, key, row)
-			}
+		if row := below[childrenIssue]; !reflect.DeepEqual(row, map[string]any{"issue": childrenIssue, "reason": string(record.HeldUnclassified)}) {
+			t.Errorf("%s: %s is served as %v, want unclassified with no heldBy", tc.name, childrenIssue, row)
 		}
 		for _, row := range state.Admission.Held[:golden] {
 			if served := below[row.Issue]; served["reason"] != string(row.Reason) {

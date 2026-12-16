@@ -199,6 +199,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	answeredAt := projectedAt.Add(-time.Minute)
 	declaredAt := projectedAt.Add(-2 * time.Hour)
 	parent := "LEGION-400"
+	backlogAt, backlogSavedAt, backlogReleasedAt := projectedAt.Add(-50*time.Minute), projectedAt.Add(-40*time.Minute), projectedAt.Add(-35*time.Minute)
 	// The issue record with every field set. It stands in another project than the pass's, so
 	// the admission line — which is no part of the issue record — puts nothing of its own on the
 	// view, and under a root of its own tree, so the hold's reason is served: the reason is
@@ -227,6 +228,12 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		// `at` is held to the UTC the projection writes it in.
 		ClaimLeft: &record.ClaimLeft{Holder: "user:alice", Reason: record.ClaimLeftPerson,
 			At: projectedAt.Add(-15 * time.Minute).In(time.FixedZone("UTC-5", -5*60*60))},
+		// The pause a move to backlog made, with every field set: the view serves the move, the
+		// save and its failure in UTC, and the release of its slot and the heads the save pushed
+		// are the daemon's own.
+		Backlog: &record.BacklogPause{At: backlogAt.In(time.FixedZone("UTC-5", -5*60*60)), SavedAt: &backlogSavedAt,
+			ReleasedAt: &backlogReleasedAt, SaveFailure: "the pod holds work made after the save",
+			SavedHeads: []string{"0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"}},
 	}
 	// The root the child reads its tree's facts from. It does not linger, a linger of the tree
 	// being what suppresses the hold's reason. It runs the implementer's step of today's line
@@ -288,7 +295,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		},
 		BootTokenHash: []byte{0xb0, 0x07}, CapabilityHash: []byte{0xca, 0xfe},
 		UncertainStreak: 1,
-		SuspendedBy:     supervise.SuspendedByOperator, SuspensionHeld: true,
+		SuspendedBy:     supervise.SuspendedByExit, SuspensionHeld: true,
 		SuspensionHeldBy: supervise.SuspendedByDaemon, Compacting: true, ProcessGone: true, DeathCharged: true,
 		PodReplacement: supervise.PodReplacementHold{Operation: "replacement-internal", Incarnation: podUID + "/5", PodUID: podUID},
 		PluginContract: api.DaemonAPIVersion(), PluginRelaunchFor: api.DaemonAPIVersion() - 1, AgentResumeGeneration: 3, SessionAgent: "key:a",
@@ -384,7 +391,20 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		// reported — so the claim built here carries none and the view's keys are the record's.
 		// `updateState` is no one field's either: it is a reading over several of the update
 		// columns (api.UpdateStateOf), so no entry of the table names it and it is named here.
-		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]))
+		// The launch-failure count stands on a claim view only beside a registration deadline a
+		// machine watches the claim's process by (api.WithRegistration), which the failed claim
+		// above has none of, so the key is held to a registered variant of the same claim laid
+		// over with a watch, as the daemon's state source lays it.
+		booting := current
+		booting.State, booting.Failure, booting.FailureCause, booting.FailedAt = supervise.StateRegistered, "", "", time.Time{}
+		watched := api.ClaimViewOf(booting).WithRegistration(&booting, supervise.RegistrationWatch{
+			Claim: booting.Token, Incarnation: booting.Locator.Incarnation,
+			Deadline: projectedAt.Add(time.Minute), LaunchFailureLimit: 5,
+		})
+		if watched.LaunchFailures == nil || *watched.LaunchFailures != current.Budgets.LaunchFailures {
+			t.Fatalf("the watched variant carries launchFailures %v, want the stored count %d", watched.LaunchFailures, current.Budgets.LaunchFailures)
+		}
+		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]), wire(t, watched))
 
 		want := wire(t, map[string]any{
 			"session":           current.Session,
@@ -474,6 +494,11 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			// The entry of the claim a release left: its holder, its reason and its instant in UTC.
 			"claimLeft": map[string]any{
 				"holder": issue.ClaimLeft.Holder, "reason": issue.ClaimLeft.Reason, "at": issue.ClaimLeft.At.UTC(),
+			},
+			// The pause a move to backlog made: the move, the save and why the work is not yet
+			// safe, the times in UTC.
+			"backlog": map[string]any{
+				"pausedAt": backlogAt.UTC(), "savedAt": backlogSavedAt.UTC(), "saveFailure": issue.Backlog.SaveFailure,
 			},
 			"waitingOn": map[string]any{
 				"kind": "ask", "ask": issue.Awaiting.Ask, "since": issue.Awaiting.Since.At,

@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -108,14 +107,15 @@ func legacyTaskAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 // and stands at admitted under both rules, so no act is no unknown origin. The state route serves
 // no heldFrom for the hold of no known origin and admitted for the other. Admission's
 // TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep covers the promotion and its
-// held notice on this task datum. The owner's escalation and its stop of the task keep the unknown
-// origin, each with its reason on the issue's copy, read back. The way back keeps the copies, each
-// null held_from with it, and the plan of the hold from admitted, and gives each hold of no phase
+// held notice on this task datum. The owner's escalation keeps the unknown origin, with its reason
+// on the issue's copy, read back, and the escalated issue keeps its slot under the rule of held
+// alone, so the way back keeps the copies of the three holds, each null held_from with it, and
+// the plan of the hold from admitted and of the escalated one, and gives each hold of no phase
 // back the record the release before held of it, a hold with no plan rows, which that release's
 // writer takes as given. The roll forward, with no write of the release before between, writes
-// their plans of one task again from the copies, held where the copy names no reason and stopped
-// where it names task-stopped, and knows the origin unknown again, of the held task and of the
-// stopped one, which stand as they stood.
+// the held plans of one task again from the copies and knows the origin unknown again, and the
+// escalated task, whose rows the way back kept, stands as it stood. Its reason is read back
+// through the issue's copy.
 //
 // The fault it catches is an unknown origin read as the admitted of no act (its control:
 // record.TaskStanding's `from = ""` read as `from = phase.Admitted`,
@@ -124,11 +124,11 @@ func legacyTaskAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *testing.T) {
 	t.Parallel()
 	st, pool, pending := storeBeforeTheStepRuns(t)
-	const unknown, admitted, stopped = "LEGION-321", "LEGION-322", "LEGION-323"
-	keys := []string{unknown, admitted, stopped}
+	const unknown, admitted, escalated = "LEGION-321", "LEGION-322", "LEGION-323"
+	keys := []string{unknown, admitted, escalated}
 	legacyHeldRoot(t, pool, unknown, nil)
 	legacyHeldRoot(t, pool, admitted, string(phase.Admitted))
-	legacyHeldRoot(t, pool, stopped, nil)
+	legacyHeldRoot(t, pool, escalated, nil)
 	if applied, err := st.Migrate(t.Context()); err != nil || applied != pending {
 		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
 	}
@@ -147,21 +147,34 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 
 	apply := applyFacts(t, pool, engine)
-	if result := apply("escalate-"+stopped, intake.RetryOrEscalate{Issue: stopped, Decision: intake.EscalateDecision,
+	if result := apply("escalate-"+escalated, intake.RetryOrEscalate{Issue: escalated, Decision: intake.EscalateDecision,
 		Reason: "a person must look"}); result.Refusal != nil {
-		t.Fatalf("the escalation of %s was refused: %+v", stopped, result.Refusal)
+		t.Fatalf("the escalation of %s was refused: %+v", escalated, result.Refusal)
 	}
-	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldEscalated}, phase.Held, record.TaskHeld, true)
-	if result := apply("stop-"+stopped, intake.TaskStopped{Issue: stopped, Task: defaultTask,
-		By: claim.Token(treeRoleToken(t, stopped, claim.RoleArchitect)), Generation: 1}); result.Refusal != nil {
-		t.Fatalf("the owner's stop of %s was refused: %+v", stopped, result.Refusal)
+	assertLegacyHold(t, pool, escalated, record.Hold{Reason: record.HoldEscalated}, phase.Held, record.TaskHeld, true)
+	escalatedStands := func(unknown bool) {
+		t.Helper()
+		issue := storedIssue(t, pool, escalated)
+		heldKeeps, admittedKeeps := legacyHoldRules()
+		if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldEscalated {
+			t.Fatalf("%s after its escalation stands in %s with hold %+v, want held, escalated", escalated, issue.Phase, issue.Hold)
+		}
+		if !heldKeeps.KeepsSlot(issue) || admittedKeeps.KeepsSlot(issue) {
+			t.Fatalf("%s keeps a slot %t under the held rule and %t under the admitted one, want it kept under the held rule alone",
+				escalated, heldKeeps.KeepsSlot(issue), admittedKeeps.KeepsSlot(issue))
+		}
+		if task := soleTask(t, pool, escalated); task.State != record.TaskHeld || task.Place != (record.TaskPlace{}) || task.HoldOriginUnknown != unknown {
+			t.Fatalf("the task of %s = %+v, want held at no act with its unknown origin %t", escalated, task, unknown)
+		}
 	}
-	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
+	escalatedStands(true)
 
-	// A rollback runs the ways back newest first: the legacy reviewer runs', which deletes its
-	// version row alone, then those of the owner of a wait on open children and of the waits on step
-	// runs, which go back before the step runs do, then the step runs'.
-	wayBacks := []int{legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	// A rollback runs the ways back newest first: the release with no idle pod release's, which
+	// makes again the tables it dropped that an older way back rewrites (pod_resumes), the legacy
+	// reviewer runs', which deletes its version row alone, then those of the owner of a wait on open
+	// children and of the waits on step runs, which go back before the step runs do, then the step
+	// runs'.
+	wayBacks := []int{idleReleaseRemovedMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {
@@ -171,12 +184,12 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	if got, want := textRows(t, pool, `select concat_ws(' ', key, phase, coalesce(held_from, '-'), coalesce(hold_reason, '-'))
 		from issues where key = any($1) order by key`, keys), []string{"LEGION-321 held - -", "LEGION-322 held admitted -",
-		"LEGION-323 held - task-stopped"}; !reflect.DeepEqual(got, want) {
+		"LEGION-323 held - escalated"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the copies after the way back = %q, want %q: each hold as it stood, its null held_from with it", got, want)
 	}
 	if got, want := textRows(t, pool, `select concat_ws(' ', issue, task, state, quote_literal(running_kind), position)
-		from plan_tasks where issue = any($1) order by issue`, keys), []string{"LEGION-322 default held '' 0"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the plan tasks after the way back = %q, want %q: the plan of the hold from admitted stays, each hold of no phase has none", got, want)
+		from plan_tasks where issue = any($1) order by issue`, keys), []string{"LEGION-322 default held '' 0", "LEGION-323 default held '' 0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the plan tasks after the way back = %q, want %q: the plans of the hold from admitted and of the escalated task stay, each hold of no phase has none", got, want)
 	}
 	if got := textRows(t, pool, `select count(*)::text from information_schema.columns
 		where table_schema = current_schema() and table_name = 'plan_tasks' and column_name = 'hold_origin_unknown'`); !reflect.DeepEqual(got, []string{"0"}) {
@@ -184,7 +197,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 
 	if applied, err := st.Migrate(t.Context()); err != nil || applied != len(wayBacks) {
-		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children and the legacy reviewer runs again",
+		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children, the legacy reviewer runs and the release with no idle pod release again",
 			applied, err, len(wayBacks))
 	}
 	for _, key := range keys {
@@ -192,7 +205,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, unknown, record.Hold{}, phase.Held, record.TaskHeld, true)
 	assertLegacyHold(t, pool, admitted, record.Hold{From: phase.Admitted}, phase.Admitted, record.TaskHeld, false)
-	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
+	escalatedStands(false)
 }
 
 // The unknown origin of a legacy hold lives as long as the hold on its task: a hand-over that
@@ -301,8 +314,11 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 // stepRunWaitsMigration and childrenWaitOwnerMigration are the versions of the migrations above the
 // step runs that a declared wait and an issue's wait on its open children stand on
 // (20261208231848_step_run_waits.up.sql, 20261209072212_children_wait_owner.up.sql): a rollback runs
-// their ways back, newest first, before the step runs'.
+// their ways back, newest first, before the step runs'. idleReleaseRemovedMigration is the newest
+// migration (20261214120300_idle_release_removed.up.sql), whose way back makes again the table the
+// step run waits' way back rewrites.
 const (
-	stepRunWaitsMigration      = 20261208231848
-	childrenWaitOwnerMigration = 20261209072212
+	stepRunWaitsMigration       = 20261208231848
+	childrenWaitOwnerMigration  = 20261209072212
+	idleReleaseRemovedMigration = 20261214120300
 )

@@ -15,8 +15,8 @@ package supervise
 // here too: an answer for
 // the claim's own round counts, one for any other round is refused, and a round that replaces
 // another under a turn in flight — a late turn, a restart's turn, a turn the daemon sent nothing
-// for — switches all the same. The stale-plugin lane is here as well: a stale claim, the
-// controller's among them, and a stale registration are each relaunched at once, whatever
+// for — switches all the same. The stale-plugin lane is here as well: a stale claim is relaunched
+// at its next task, and the controller out of a turn and a stale registration at once, whatever
 // contract the claim records, since that lane asks its worker nothing. The last group is the
 // claim the daemon started again in another pod while its pod round ran: the launch writes which
 // round the claim left, and the answer it had given by then, if any, is the one it gave in the
@@ -30,6 +30,7 @@ package supervise
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"strconv"
 	"strings"
@@ -140,6 +141,10 @@ func carriesAsk(p fake.Prompt, ask Delivery) bool {
 // asksRound is whether a delivery id is an ask of round. Each ask of a round has an id of its own
 // (updateTaskID), so a test names the round the id carries rather than the whole id.
 func asksRound(id, round string) bool { return updatesRound(&Delivery{ID: id}, round) }
+
+// updateTaskID is a delivery id of one ask of round, as an older daemon made it when it queued the
+// ask as a task: updateTaskPrefix, the round, and a random word of that ask's own.
+func updateTaskID(round string) string { return updateTaskPrefix + round + ":" + rand.Text() }
 
 // signalUpdate is the worker answering ready_for_update through the API, for the round its claim
 // stands in — the round the task the worker read named, which is the answer every worker that
@@ -365,7 +370,7 @@ func TestPodUpdateLeavesTheTaskAWorkingClaimHolds(t *testing.T) {
 // ask is a message on the role's topic, a topic no live session holds is asked nothing, and the
 // round ends at its bound whether or not the role answers (dispatch://INFRA-2981 R1).
 func TestPodUpdateRecordsTheRoundOnASuspendedClaimAndRevivesNothing(t *testing.T) {
-	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByOperator} {
+	for _, by := range []SuspendSource{SuspendedByDaemon} {
 		t.Run(string(by), func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
 			h.reach(StateIdle)
@@ -571,22 +576,13 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 	h.markAsked(testRound)
 }
 
-// An ask of the round to a claim the daemon suspended publishes nothing and marks nothing
-// (dispatch://INFRA-4109 R1): the outbox's row ends at UpdateAskSuspended before the publish.
-// Such a claim runs no process and no turn in the pod, so the ask would reach no session. A
-// publish to a role with no holder is not free either: the Envoy listener raises a role wake for
-// it, and that wake would bring back a pod the daemon released. Every source but the operator's
-// is such a suspension: the daemon's, a root's exit, an idle release, and one older than its
-// source. A root's exit and a source-less suspension reach no claim through RequestSuspend, so
-// the store holds them and a restart restores them, as a boot does.
-//
-// The control is the operator's suspension, which the round still asks (dispatch://INFRA-2981
-// R5): its ask is published as before, and the claim is marked asked.
+// An ask to a suspended claim publishes and marks nothing: no process can receive it.
+// Exit and unknown sources are restored from the store rather than requested directly.
 func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T) {
 	suspend := func(h *harness, by SuspendSource) {
 		h.t.Helper()
 		switch by {
-		case SuspendedByOperator, SuspendedByDaemon, SuspendedByReleased:
+		case SuspendedByDaemon:
 			h.must(RequestSuspend{Claim: h.token, By: by})
 		default:
 			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
@@ -601,7 +597,7 @@ func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T
 			h.t.Fatalf("the claim is %s, suspended by %q, want it suspended by %q", c.State, c.SuspendedBy, by)
 		}
 	}
-	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByExit, SuspendedByReleased, SuspendedByUnknown} {
+	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByExit, SuspendedByUnknown} {
 		t.Run(string(by), func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
 			h.reach(StateIdle)
@@ -622,25 +618,6 @@ func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T
 			h.wantState(StateSuspended)
 		})
 	}
-
-	t.Run(string(SuspendedByOperator), func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract)
-		h.reach(StateIdle)
-		suspend(h, SuspendedByOperator)
-		h.openUpdate(testRound, testReasons)
-		h.wantRound(testRound)
-
-		reached := &askPublisher{delivered: true}
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskDelivered {
-			t.Fatalf("the ask to a claim the operator suspended = %v, %v; want it delivered", outcome, err)
-		}
-		if reached.calls != 1 {
-			t.Fatalf("the ask to a claim the operator suspended was published %d times, want once", reached.calls)
-		}
-		if stored := h.store.load(h.token); stored.UpdateTaskedAt == nil {
-			t.Fatal("stored UpdateTaskedAt = nil, want the ask marked")
-		}
-	})
 }
 
 // An ask an older daemon queued as a task for the round the claim is still in is dropped and
@@ -703,60 +680,6 @@ func TestPodUpdateTheEndOfTheTurnOfAnOlderDaemonsAskIsNoAnswer(t *testing.T) {
 				t.Errorf("the prompt after the turn = %q, want the next task", sent.Message)
 			}
 		})
-	}
-}
-
-// An operator suspended a claim of an open pod round under an older daemon, and that daemon queued
-// its ask of the round as a task that waits for the operator's resume. This daemon restores the
-// claim suspended and holding that task. While the suspension stands nothing is sent: the sweep's
-// posts of the round revive nothing and hand the task to nobody. The resume relaunches the claim,
-// and at ready the older daemon's task is dropped and never sent, though it names the round the
-// claim is still in (dispatch://INFRA-2981 R1). The role gets the round's Envoy ask instead, which
-// the sweep publishes and this machine does not. The one prompt the resume sends is the daemon's
-// own delivery of what the operator's suspension ended (dispatch://INFRA-3276 R3): the drop leaves
-// the claim holding nothing while that record tells (relaunchAfterDrop).
-//
-// The negative control is sendPending's drop narrowed to the rule before this one, an ask of a
-// round the claim is not in now or has left (`asks && (round != m.claim.UpdateRound ||
-// m.claim.LeftPodRound(round))`): the resume then sends the ask, and a prompt carries it.
-func TestPodUpdateAnOperatorsSuspendedClaimDropsTheOlderDaemonsAskAtItsResume(t *testing.T) {
-	h := updateHarness(t, PodUpdateContract)
-	h.reach(StateIdle)
-	sent := len(h.prompts())
-	h.openUpdate(testRound, testReasons)
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.wantState(StateSuspended)
-	ask := h.unsentAsk(testRound)
-	if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByOperator {
-		t.Fatalf("the restored claim is %s, suspended by %q, want it suspended by the operator", c.State, c.SuspendedBy)
-	}
-
-	h.openUpdate(testRound, testReasons)
-	h.wantState(StateSuspended)
-	h.wantCalls("Resume", 0)
-	h.wantPrompts(sent)
-	if p := h.claim().Pending; p == nil || p.ID != ask.ID {
-		t.Fatalf("pending = %+v while the operator's suspension stands, want the older daemon's ask %s held unsent", p, ask.ID)
-	}
-
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
-	h.relaunched()
-
-	prompts := h.wantPrompts(sent + 1)
-	for _, p := range prompts {
-		if carriesAsk(p, ask) {
-			t.Fatalf("prompt %+v carries the older daemon's ask %s, want it dropped at the resume and never sent", p, ask.ID)
-		}
-	}
-	if told := prompts[sent]; !relaunchTask(told.DeliveryID) {
-		t.Fatalf("the prompt at the resume is %+v, want the daemon's own delivery of what the suspension ended", told)
-	}
-	c := h.wantRound(testRound)
-	if HoldsTask(c.Pending) {
-		t.Fatalf("pending = %+v after the resume, want the older daemon's ask dropped", c.Pending)
-	}
-	if d, held := h.store.delivery(h.token); held && HoldsTask(&d) {
-		t.Errorf("the store still holds %+v, want the older daemon's ask deleted", d)
 	}
 }
 
@@ -908,18 +831,19 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 	}
 }
 
-// A stale plugin is relaunched at once, whatever contract the claim records: the lane asks its
-// worker nothing, so a plugin that holds the ready_for_update op is relaunched exactly as one
-// that does not. No round is opened and no task is sent. The relaunch keeps the pod and the
-// disk, so what it costs is the turn alone.
-func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
+// A ready stale claim's next task relaunches it at once, whatever contract the claim records: the
+// lane asks its worker nothing, so a plugin that holds the ready_for_update op is relaunched
+// exactly as one that does not. No round is opened, and the task is not sent to the stale process:
+// it waits for the process the relaunch starts. The relaunch keeps the pod and the disk.
+func TestPodUpdateRelaunchesAStalePluginAtItsNextTask(t *testing.T) {
 	for _, contract := range []int{PodUpdateContract - 1, PodUpdateContract} {
 		t.Run("at contract "+strconv.Itoa(contract), func(t *testing.T) {
 			h := updateHarness(t, contract)
 			h.reach(StateReady)
-			h.m.deps.PluginContract = PodUpdateContract + 1
+			h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract+1, PodUpdateContract+1
+			h.m.deps.PluginRelaunchable = true
 
-			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 
 			h.wantState(StateLaunching)
 			h.wantCalls("Resume", 1)
@@ -938,7 +862,7 @@ func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
 func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
-	h.m.deps.PluginContract = PodUpdateContract + 1
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract+1, PodUpdateContract+1
 	h.m.deps.PluginRelaunchable = true
 
 	err := h.handle(RequestRegister{
@@ -1020,7 +944,7 @@ func TestPodUpdateSignalIsFenced(t *testing.T) {
 func TestPodUpdateARetiredClaimLeavesNoRoundBehind(t *testing.T) {
 	for name, retire := range map[string]func(*harness){
 		"the agent reports its exit": func(h *harness) { h.exit() },
-		"the workflow stops it":      func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
+		"the workflow stops it":      func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
@@ -1214,10 +1138,9 @@ func TestPodUpdateANewRoundReplacesTheEarlierRoundsUnreadAsk(t *testing.T) {
 	h.wantPrompts(sent)
 }
 
-// The project controller's own claim keeps the immediate relaunch whatever contract it records,
-// and it keeps it mid-turn. Every other worker's turn is waited out because what that turn
-// would lose is work it has not pushed; the controller's pod holds no issue workspace, so it
-// has nothing to push and nothing to wait for.
+// The project controller's own claim, found out of a turn on a contract below the floor, is
+// relaunched at once whatever contract it records: its pod holds no issue workspace, so it has
+// nothing to push and no task to wait for.
 func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 	h := newBareHarness(t)
 	h.deps.PluginContract = PodUpdateContract
@@ -1229,7 +1152,7 @@ func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 	}
 	h.start(c)
 	h.reach(StateReady)
-	h.m.deps.PluginContract = PodUpdateContract + 1
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract+1, PodUpdateContract+1
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
@@ -1285,6 +1208,38 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 	h.wantCalls("Resume", 0)
 }
 
+// A restart can leave an open plugin round and an acknowledged, unconfirmed task.
+// Re-registration ends the round; the restart's question may find the agent in a turn.
+func TestReregistrationEndingAPluginRoundCanRecordAStreamingAgentWorking(t *testing.T) {
+	restored := queuedClaim()
+	restored.State, restored.Generation = StateReady, 3
+	restored.Session, restored.SessionFile = session, sessionFile
+	restored.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77",
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+	restored.UpdateRound = PluginRoundPrefix + "24"
+	restored.Pending = &Delivery{ID: "outbox:47", Task: "continue the work",
+		QueuedAt: epoch, DeliveredAt: epoch, Prompted: true}
+	h := newBareHarness(t)
+	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
+		t.Fatal(err)
+	}
+	h.conns.Register(testToken, h.conn)
+	h.conn.SetStreaming(true)
+	h.start(restored)
+
+	h.must(RequestRegister{Claim: testToken, Generation: 3, Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+
+	h.wantState(StateWorking)
+	if p := h.pending(); p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending delivery %+v, want confirmation by the streaming agent", p)
+	}
+	h.wantPrompts(0)
+}
+
 // A claim an earlier daemon left in a plugin update round leaves that round at the end this
 // release's boot posts for it, whatever state it is in, and the task the round was holding back
 // is released (dispatch://INFRA-2712 R5, internal/daemon's endPluginRounds). Nothing of this
@@ -1299,11 +1254,10 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 // resumed for. The live claim's task goes at the end itself, the suspended claim's at the resume
 // that brings its process back, which is where every task of a suspended claim goes.
 //
-// The daemon here can relaunch onto no plugin (PluginRelaunchable false, LEGION-164's degraded
-// Kubernetes mode), which is what makes the release readable as a prompt: on a daemon that can,
-// the released task meets the refresh lane's own hold and goes at the ready of the process that
-// lane's relaunch starts instead (sendPending's staleRefusesClaim,
-// TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContract).
+// The daemon here can relaunch onto no plugin (PluginRelaunchable false, the degraded Kubernetes
+// mode), which is what makes the release readable as a prompt: on a daemon that can, the released
+// task raises the stale claim's relaunch and goes at the ready of the process that relaunch starts
+// instead (sendPending, StaleTask, TestAStaleClaimInEveryStateAndEvent).
 //
 // The negative control is the end made to pass over a plugin round (`if m.claim.InPluginRound()
 // { return nil }` at the head of endPodUpdate): the round then stands, and with it the hold its
@@ -1341,7 +1295,7 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 			h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
 			h.wantPrompts(sent + 1)
 			if tc.suspend {
-				h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
 				h.wantState(StateSuspended)
 			}
 
@@ -1366,7 +1320,7 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 				// round or none (sendPending): the resume is what brings its process back and
 				// sends the task the round no longer holds.
 				h.wantPrompts(sent + 1)
-				h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 				h.relaunched()
 			}
 
@@ -1550,17 +1504,16 @@ func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 	}
 }
 
-// An ask's delivery id is the one record of which round it is of. Three paths rotate a pending
-// id in the middle of a round — a late agent_start, Oh My Pi's "Agent is already processing"
-// refusal, and a death mid-turn — and the rotation keeps the round (rotateTaskID). An ask that
-// lost it would read as a phase task, and the relaunch's ready would send the older daemon's
-// words to the worker again. The death is the path a restored claim meets: the older daemon's
+// An ask's delivery id is the one record of which round it is of, and the ask keeps it across
+// every take-back, so a take-back in the middle of a round leaves it an ask of that round. An ask
+// that lost it would read as a phase task, and the relaunch's ready would send the older daemon's
+// words to the worker again. A death is the take-back a restored claim meets: the older daemon's
 // prompt started the turn, and the claim's process dies in it. The relaunch comes up in the
 // round's own pod, so the claim is still in the round, and its ready drops the ask rather than
 // send it. The one prompt the ready sends is the daemon's own delivery of what the death ended
 // (dispatch://INFRA-3276 R3): the drop leaves the claim holding nothing while that record tells
 // (relaunchAfterDrop).
-func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
+func TestPodUpdateAnAskKeepsItsRoundWhenADeathTakesItBack(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
@@ -1571,17 +1524,13 @@ func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
 	}
 	sent := len(h.prompts())
 
-	// The process dies in that turn: the ask goes back to waiting under a new id the shim of the
-	// relaunched process has no record of.
+	// The process dies in that turn: the ask goes back to waiting under its id, which the shim
+	// of the relaunched process has no record of.
 	h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testRoundPod, 1)})
 	h.observe(runtime.Gone)
 
-	rotated := h.pending()
-	if rotated.ID == ask.ID {
-		t.Fatalf("pending = %q, want an id of its own after the death took the ask back", rotated.ID)
-	}
-	if !asksRound(rotated.ID, testRound) {
-		t.Fatalf("the rotated id = %q, want it still an ask of the round %q", rotated.ID, testRound)
+	if taken := h.pending(); taken.ID != ask.ID || !taken.ConfirmedAt.IsZero() || !asksRound(taken.ID, testRound) {
+		t.Fatalf("pending = %+v, want the ask %s taken back, still an ask of the round %q", taken, ask.ID, testRound)
 	}
 
 	h.relaunched()
@@ -1591,9 +1540,9 @@ func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
 		t.Fatalf("the claim left %q, want it still in the round: its process came up in the round's own pod", c.UpdateLeftRound)
 	}
 	prompts := h.wantPrompts(sent + 1)
-	for _, p := range prompts {
-		if p.DeliveryID == rotated.ID {
-			t.Fatalf("prompt %+v carries the rotated ask, want it dropped and never sent", p)
+	for _, p := range prompts[sent:] {
+		if p.DeliveryID == ask.ID {
+			t.Fatalf("prompt %+v carries the ask again, want it dropped and never sent", p)
 		}
 	}
 	if told := prompts[sent]; !relaunchTask(told.DeliveryID) {
@@ -1823,7 +1772,7 @@ func TestPodUpdateASuspensionKeepsAClaimOutOfTheRoundItLeft(t *testing.T) {
 	h.wantPrompts(1)
 	h.diesIntoPod(testOtherPod)
 
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
 
 	h.wantState(StateSuspended)
 	c := h.claim()

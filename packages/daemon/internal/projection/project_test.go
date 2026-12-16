@@ -444,7 +444,7 @@ func TestProjectNamesEachClaimsOwnWakeAndRoundState(t *testing.T) {
 	round := supervise.PodRound("8c1f2e5a-7b93-4d06-9e4a-1c2b3d4e5f60")
 	asked, answered := projectedAt.Add(-2*time.Minute), projectedAt.Add(-time.Minute)
 	wakes := []api.WakeWaiting{
-		{Claim: architect, Issue: issue, Role: claim.RoleArchitect, Kind: supervise.WakeCatchUp, DueAt: projectedAt.Add(time.Minute)},
+		{Claim: architect, Issue: issue, Role: claim.RoleArchitect, Kind: supervise.WakePluginRefresh, DueAt: projectedAt.Add(time.Minute)},
 		{Claim: planner, Issue: issue, Role: claim.RolePlanner, Kind: supervise.WakeLaunch, DueAt: projectedAt.Add(2 * time.Minute)},
 	}
 
@@ -464,7 +464,7 @@ func TestProjectNamesEachClaimsOwnWakeAndRoundState(t *testing.T) {
 		t.Fatalf("wakesWaiting = %#v, want the list the daemon joined, %#v", got.WakesWaiting, wakes)
 	}
 	view := got.Issues[issue]
-	wantArchitect := &api.WakeView{Kind: supervise.WakeCatchUp, DueAt: wakes[0].DueAt}
+	wantArchitect := &api.WakeView{Kind: supervise.WakePluginRefresh, DueAt: wakes[0].DueAt}
 	if !reflect.DeepEqual(view.Architect.Wake, wantArchitect) {
 		t.Errorf("the architect's wake = %#v, want %#v", view.Architect.Wake, wantArchitect)
 	}

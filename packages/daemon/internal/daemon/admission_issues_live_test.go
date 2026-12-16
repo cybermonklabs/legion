@@ -64,7 +64,7 @@ const (
 )
 
 // admissionIssuesLive is one run of the proof: the booted daemon, the keys of the two trees it
-// drives, the architect session of the tree whose children it releases and moves to backlog, and
+// drives, the architect session of the tree whose children it releases and moves to icebox, and
 // the stand-ins the steps read the daemon's own writes back from.
 type admissionIssuesLive struct {
 	liveProof
@@ -100,7 +100,7 @@ type admissionIssuesArchitect struct {
 // holding no admission row at all, the two released children holding both rows of a cap that
 // counts issues while their parent waits, a red head that returns the second tree's root to
 // implementing and leaves its start waiting for a row the full cap has none of, and the owning
-// architect's backlog of the two children, which frees the rows that return and that parent's
+// architect's icebox of the two children, which frees the rows that return and that parent's
 // first phase then take.
 func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	t.Parallel()
@@ -108,7 +108,7 @@ func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	r.step("step1-two-live-trees-hold-no-slot", r.liveTreesHoldNoSlot)
 	r.step("step2-the-released-children-hold-both-slots-and-their-parent-waits", r.childrenHoldTheSlots)
 	r.step("step3-a-backward-move-returns-a-waiting-issue-and-its-start-waits-for-a-slot", r.backwardMoveReturnsAWaitingIssue)
-	r.step("step4-the-children-in-backlog-free-the-slots-the-return-and-the-parent-take", r.freedSlotsGoToTheReturnAndTheParent)
+	r.step("step4-the-children-in-icebox-free-the-slots-the-return-and-the-parent-take", r.freedSlotsGoToTheReturnAndTheParent)
 }
 
 // newAdmissionIssuesLive boots the daemon over the package's broker with the two trees already
@@ -484,8 +484,7 @@ func (r *admissionIssuesLive) childrenHoldTheSlots() {
 // Step 3. The second tree's architect sends its issue back from accepting while the cap is full.
 // The transition applies at once — the issue is back in implementing and Dispatch is told
 // in_progress — and the start its implementer is owed waits: the two children hold both slots, so
-// the issue takes none and stands in the admission line instead. Nothing reports its claim as one
-// nothing will wake.
+// the issue takes none and stands in the admission line instead.
 //
 // The return is the architect's own, not a red settlement: a CI settlement moves no issue on this
 // release (dispatch://INFRA-714/spec R1), and what the step is about is a return that finds the
@@ -509,16 +508,11 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 	// landed in the moment between the two, which is what made this row red in CI.
 	testwait.Eventually(t, fmt.Sprintf("the Dispatch stand-in's in_progress write for %s, which the transition must apply whatever the cap says", r.accepting),
 		func() bool { return r.board.wrote(r.accepting, "in_progress") })
-	for _, stranded := range state.StrandedClaims {
-		if stranded.Issue == r.accepting {
-			t.Fatalf("%s's %s is reported as a claim nothing will wake: a worker whose start waits for a slot is not stranded", r.accepting, stranded.Role)
-		}
-	}
 	r.note("read back: %s is in %s, in admission.waiting %v, holding no slot, and the Dispatch stand-in took its in_progress write",
 		r.accepting, got.Phase, state.Admission.Waiting)
 }
 
-// Step 4. The architect writes backlog on both children in Dispatch, which takes them out of the
+// Step 4. The architect writes icebox on both children in Dispatch, which takes them out of the
 // workflow and frees the two slots they held: the daemon takes the write of the architect that
 // owns a child as it takes a person's move. The line hands the slots to the returning issue first,
 // whose work came back, and to the parent, whose children have now left: the parent's first phase
@@ -527,7 +521,7 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 	t := r.t
 	for _, child := range []string{r.childOne, r.childTwo} {
-		r.publishStatus(child, "backlog", r.root, r.architect.session)
+		r.publishStatus(child, "icebox", r.root, r.architect.session)
 	}
 
 	state := r.waitForState("the freed slots taken by the return and by the parent", func(state api.State) bool {
@@ -548,10 +542,10 @@ func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 	}
 	for _, child := range []string{r.childOne, r.childTwo} {
 		if got := state.Issues[child]; got.Slot != nil {
-			t.Fatalf("%s in backlog still holds slot %s, want the slot freed when it left the workflow", child, slotOf(got))
+			t.Fatalf("%s in icebox still holds slot %s, want the slot freed when it left the workflow", child, slotOf(got))
 		}
 	}
-	r.note("read back: %d slots of a cap of %d, held by the returned %s and by %s, which is planning; the two children in backlog hold none",
+	r.note("read back: %d slots of a cap of %d, held by the returned %s and by %s, which is planning; the two children in icebox hold none",
 		len(state.Admission.Active), state.Admission.Cap, r.accepting, r.root)
 }
 

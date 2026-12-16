@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -692,10 +693,11 @@ func roleHomesVolumes() []corev1.Volume {
 // stamps none), and, to a review role (launch.reviewRole: the reviewer, or a role of type review
 // the deployment or the issue's plan defines) the daemon gives a recorded head, that head and the
 // pull request's base tip (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv), by which its
-// role-init knows to prepare them (internal/launcher's roleWorkspace); then where its gh reads its
-// credentials, and uv's directories on the issue's volume.
+// role-init knows to prepare them (internal/launcher's roleWorkspace), and to a launch whose issue
+// a todo brought back from backlog, the restore of its saved work (shimwire.RestoreSavedWorkEnv);
+// then where its gh reads its credentials, and uv's directories on the issue's volume.
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
-	var trailer, review []corev1.EnvVar
+	var trailer, review, restore []corev1.EnvVar
 	if l.spec.IssueTrailer != "" {
 		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
 	}
@@ -705,6 +707,9 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},
 		}
 	}
+	if l.spec.RestoreSavedWork {
+		restore = []corev1.EnvVar{{Name: shimwire.RestoreSavedWorkEnv, Value: "1"}}
+	}
 	return slices.Concat(
 		[]corev1.EnvVar{
 			{Name: "LEGION_TREE", Value: l.spec.Tree},
@@ -713,6 +718,7 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 		trailer,
 		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}},
 		review,
+		restore,
 		ghAgentEnv(l),
 		[]corev1.EnvVar{
 			{Name: "UV_PYTHON_INSTALL_DIR", Value: uvPythonDir(l.spec.Issue)},

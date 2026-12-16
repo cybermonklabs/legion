@@ -82,7 +82,6 @@ func newBackstopRig(t *testing.T) *backstopRig {
 			rig.rows[issue] = append(rig.rows[issue], payloads...)
 			return true, nil
 		}},
-		refreshGate: supervise.NewRefreshGate(0),
 	}
 	// The machines tell supervision what each stall backstop ended, as the daemon's own boot
 	// wires them (openSupervision): nothing else writes the owner's notice. The rig counts each
@@ -938,7 +937,7 @@ func TestTheStallBackstopTellsASuspendedEndAsSuspended(t *testing.T) {
 		t.Fatal("the stalled claim is not supervised")
 	}
 	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: stalled.Token,
-		By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
+		By: supervise.SuspendedByDaemon}); !errors.Is(err, supervise.ErrSuspendHeld) {
 		t.Fatalf("a suspension mid-turn = %v, want it held for the turn", err)
 	}
 
@@ -1026,7 +1025,7 @@ func TestTheStallBackstopTellsAStopTheRuntimeWouldNotMake(t *testing.T) {
 		t.Fatal("the stalled claim is not supervised")
 	}
 	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: stalled.Token,
-		By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
+		By: supervise.SuspendedByDaemon}); !errors.Is(err, supervise.ErrSuspendHeld) {
 		t.Fatalf("a suspension mid-turn = %v, want it held for the turn", err)
 	}
 	rig.rt.FailSuspend(errors.New("the pod would not stop"))

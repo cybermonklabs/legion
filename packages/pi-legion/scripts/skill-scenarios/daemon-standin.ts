@@ -9,9 +9,9 @@
  * `read_record`, with `GET /legion/v1/state` beside it), the health route (`GET /healthz`, which
  * the tool's `read_build` reads for the contract this stand-in states on it), the phase completion
  * (`handoff/complete`, the tool's `handoff_complete`), and an owner's routes: `signoff`
- * (`sign_off`), `phase/backward` (`request_backward_move`), `tasks/stop` (`stop_task`),
- * `waves/release` (`release_children`), `gates/register` (`register_gate`) and `plans/register`
- * (`register_plan`). Each of the last eight redeems a grant. No credential route and no grant
+ * (`sign_off`), `phase/backward` (`request_backward_move`), `waves/release` (`release_children`),
+ * `gates/register` (`register_gate`) and `plans/register` (`register_plan`). Each of the last
+ * seven redeems a grant. No credential route and no grant
  * file: a pane's `gh` and `git` read the rig's token from the gh files under its `GH_CONFIG_DIR`,
  * which `daemon-pane.go` writes, and no agent runs `legion` from bash.
  *
@@ -24,7 +24,7 @@
  * `handoffId` and a positive `handoffVersion`, and is refused 400 `HANDOFF_RECORD_REQUIRED`
  * otherwise; a completion of a phase that ends with none and names one is refused 409
  * `HANDOFF_RECORD_MISMATCH`; both as the real daemon refuses them (`L/api/handoff.go`). Any other
- * completion, and every sign-off, move back, task stop, release and gate registration, answers `{}`:
+ * completion, and every sign-off, move back, release and gate registration, answers `{}`:
  * the stand-in moves no phase, so an issue's record keeps the phase it started in. The stand-in
  * reads no handoff record from Dispatch: the `legion` tool found the newest record of the phase its
  * own session wrote on Dispatch before posting, and the rig's scorer reads that record back from
@@ -141,7 +141,6 @@ import {
   LegionPlanRegisterRequest,
   LegionSignOffRequest,
   LegionStateResponse,
-  LegionTaskStopRequest,
   LegionWaveReleaseRequest,
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -399,12 +398,11 @@ const TREE_ISSUES: ReadonlySet<string> = new Set([
 /** `GET /legion/v1/state`: the issues the daemon records, each admitted in its phase, in its tree,
  * on the repository and default branch the command line names; the claim's in PHASE (the phase
  * its role works, `rolePhases` through runDaemonPane, or the ninth argument's).
- * `capabilities` is the deployment's capability report, `strandedClaims` the claims nothing will
- * wake, `heldOutboxRows` the lifecycle rows held behind their issues' running ones, `consumers`
- * the lag of the daemon's durable consumers and `repositories` the repositories the live records
- * name, each of which the reader requires;
- * the rig has no deployment to report on, its one claim runs, it has no outbox and no NATS, so
- * the first four are the empty lists the daemon's MarshalJSON emits when there is none.
+ * `capabilities` is the deployment's capability report, `heldOutboxRows` the lifecycle rows held
+ * behind their issues' running ones, `consumers` the lag of the daemon's durable consumers and
+ * `repositories` the repositories the live records name, each of which the reader requires;
+ * the rig has no deployment to report on, it has no outbox and no NATS, so the first three are
+ * the empty lists the daemon's MarshalJSON emits when there is none.
  * `wakesWaiting`, the wakes the pacing holds until their turn, is optional to the reader; the rig
  * carries it empty, as a daemon at this contract serves a caller in no pod holding no wake.
  * `settings` is the daemon's resolved legion.yaml with no credential in it, also required; the rig
@@ -435,7 +433,6 @@ const stateParse = LegionStateResponse.safeParse({
   ),
   pendingStatusWrites: [],
   heldOutboxRows: [],
-  strandedClaims: [],
   wakesWaiting: [],
   capabilities: [],
   repositories: {
@@ -762,8 +759,6 @@ function ownerBody(
       return parseBody("LegionSignOffRequest", LegionSignOffRequest.safeParse(body));
     case "/legion/v1/phase/backward":
       return parseBody("LegionPhaseBackwardRequest", LegionPhaseBackwardRequest.safeParse(body));
-    case "/legion/v1/tasks/stop":
-      return parseBody("LegionTaskStopRequest", LegionTaskStopRequest.safeParse(body));
     case "/legion/v1/waves/release":
       return parseBody("LegionWaveReleaseRequest", LegionWaveReleaseRequest.safeParse(body));
     case "/legion/v1/gates/register":

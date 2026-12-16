@@ -288,10 +288,7 @@ func (w BackgroundWork) KnownKinds() []string {
 }
 
 // PhaseActivity is when the reminder armed in the session is due; NextReminderAt is null when no
-// armed reminder is still live. The session keeps no model of the phase: whether a past-due wake
-// holds the pod is the daemon's own reading of the record, whose idle release holds a pod for it
-// only of a claim whose phase is open (workflow's idlePhaseOpen) and that owes that phase by the
-// owed answer's rule (record.PhaseOwed, read in workflow's IdleRelease), and the reminder asks the
+// armed reminder is still live. The session keeps no model of the phase: the reminder asks the
 // daemon what the claim owes when its timer is due.
 type PhaseActivity struct {
 	NextReminderAt *time.Time `json:"nextReminderAt"`
@@ -445,9 +442,9 @@ func HeldNamesCapRefusal(max int) Refusal {
 // staleContract renders the opening sentence a stale-caller refusal shares: got is the contract
 // the plugin declared, 0 when it declared none; want is the daemon's own (api.DaemonAPIVersion,
 // which this package cannot import, so the caller names it). remedy is the clause that tells the
-// caller what happens next — StalePluginContract's relaunch, StaleControllerContract's restart
-// instruction. The sentence is a contract item — quoted in pi-legion's changelog and its docs —
-// and may not be reworded here alone.
+// caller what happens next — StalePluginRegistration's relaunch now, StalePluginContract's
+// relaunch under way, StaleControllerContract's restart instruction. The sentence is a contract
+// item — quoted in pi-legion's changelog and its docs — and may not be reworded here alone.
 func staleContract(got, want int, remedy string) Refusal {
 	if got == 0 {
 		return Refusal{Status: http.StatusConflict, Message: fmt.Sprintf(
@@ -457,11 +454,22 @@ func staleContract(got, want int, remedy string) Refusal {
 		"pi-legion speaks daemon API contract %d; this daemon requires %d: %s", got, want, remedy)}
 }
 
-// StalePluginContract refuses a registration whose plugin speaks a contract this daemon does not:
-// the daemon has already recorded it and is relaunching the process onto the current plugin
-// (LEGION-164), so the plugin's exit on this 409 costs the claim nothing when the relaunch is its
-// first for this contract, and is the charge itself when it is not (a plugin or an image the
-// relaunch put the process on is itself behind this daemon).
+// StalePluginRegistration refuses a registration whose plugin speaks a contract this daemon does
+// not serve, below its floor or above its own: the daemon has recorded it and relaunches the
+// process onto the current plugin now, so the plugin's exit on this 409 costs the claim nothing
+// when the relaunch is its first for this contract, and is the charge itself when it is not (a
+// plugin or an image the relaunch put the process on is itself behind this daemon). The sentence
+// also says what happens to a session that does not register: its calls are served until the
+// daemon's next task to it relaunches it.
+func StalePluginRegistration(got, want int) Refusal {
+	return staleContract(got, want, "the daemon relaunches this process onto the current plugin now; "+
+		"a session on a plugin contract below this daemon's floor that does not register again is served until the daemon's next task to it, which relaunches it")
+}
+
+// StalePluginContract refuses a call from a claim whose plugin speaks a contract this daemon does
+// not serve while the claim's relaunch onto the current plugin is under way: a claim that is
+// registered and not yet ready, and the daemon-launched controller out of a turn, which the daemon
+// relaunches at once.
 func StalePluginContract(got, want int) Refusal {
 	return staleContract(got, want, "the daemon is relaunching this process onto the current plugin")
 }

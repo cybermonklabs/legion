@@ -339,8 +339,8 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 				Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond,
 			},
 			PluginContract:     DaemonAPIVersion(),
+			PluginFloor:        PluginFloor(),
 			PluginRelaunchable: relaunchable,
-			RefreshGate:        supervise.NewRefreshGate(0),
 			// The daemon's own wiring: a tree a workflow issue backs does not close here.
 			TreeClosable: func(ctx context.Context, c supervise.Claim) (bool, error) {
 				var issue *record.Issue
@@ -377,7 +377,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
 		Log:  slog.New(slog.NewTextHandler(serverLog, nil)),
-		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ReleaseRecords: st, ClaimActivity: st,
+		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ClaimActivity: st,
 		PluginRelaunchable: relaunchable, Deployment: deployment,
 		ClaimReady:      func(c supervise.Claim) { *readied = append(*readied, c) },
 		PromptAgents:    testPromptAgents,

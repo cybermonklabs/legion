@@ -135,7 +135,7 @@ func measureProjectOutboxPauseWrites(t *testing.T, growth int) map[string]map[pg
 		}
 		t.Logf("store fixture project=%s outbox=%d outside_project=%d", projectKey, total, outside)
 	}
-	if _, err := seed.Exec(ctx, `analyze outbox; analyze project_pauses; analyze project_pause_stops; analyze pod_resumes`); err != nil {
+	if _, err := seed.Exec(ctx, `analyze outbox; analyze project_pauses; analyze project_pause_stops`); err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func measureProjectOutboxPauseWrites(t *testing.T, growth int) map[string]map[pg
 		t.Fatal(err)
 	}
 	t.Logf("PostgreSQL: %s; fixture source: generate_series plus one open pause and one stop; generated outbox rows=%d", version, n)
-	for _, relation := range []string{"outbox", "project_pauses", "project_pause_stops", "pod_resumes"} {
+	for _, relation := range []string{"outbox", "project_pauses", "project_pause_stops"} {
 		var count int64
 		if err := seed.QueryRow(ctx, "select count(*) from "+pgx.Identifier{relation}.Sanitize()).Scan(&count); err != nil {
 			seed.Close()

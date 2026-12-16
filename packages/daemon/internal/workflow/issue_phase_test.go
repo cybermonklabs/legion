@@ -25,9 +25,10 @@ func standsAt(id string, state record.TaskState, place record.TaskPlace, reason 
 // An issue whose plan holds several tasks stands where its least finished work stands: each task
 // done or left, done; else the phase of its running task that comes first in today's order, a step
 // of a role the deployment defines at the place of implementing; else, where no task runs and one
-// is held or stopped, held from the phase of the first such task in that order, for that task's
-// hold reason, or task-stopped for a stopped task; else, each task that is not done waiting,
-// admitted. A held task is read by its state (record.TaskHeld) and its own hold reason.
+// is held, held from the phase of the first such task in that order, for that task's hold reason;
+// else, where no task runs or is held and one is stopped, the phase of the place of the first such
+// task in that order, with no hold; else, each task that is not done waiting, admitted. A held
+// task is read by its state (record.TaskHeld) and its own hold reason.
 //
 // The fault it catches is an issue whose slot or status follows the wrong task (its control:
 // issuePhaseOfTasks answering the last running task's phase, which answers reviewing for the first
@@ -51,18 +52,9 @@ func TestTheIssueStandsAtTheFirstPhaseOfItsRunningTasks(t *testing.T) {
 		{"a done and b reviewing",
 			[]Walk{standsAt("a", record.TaskDone, stepPlace(5), ""), standsAt("b", record.TaskRunning, stepPlace(4), "")},
 			phase.Reviewing, nil},
-		{"a stopped at reviewing and b testing",
-			[]Walk{standsAt("a", record.TaskStopped, stepPlace(4), ""), standsAt("b", record.TaskRunning, stepPlace(3), "")},
-			phase.Testing, nil},
 		{"a held at implementing and b testing",
 			[]Walk{standsAt("a", record.TaskHeld, stepPlace(2), ""), standsAt("b", record.TaskRunning, stepPlace(3), "")},
 			phase.Testing, nil},
-		{"a stopped at reviewing and b waiting on it",
-			[]Walk{standsAt("a", record.TaskStopped, stepPlace(4), ""), standsAt("b", record.TaskWaiting, noAct, "")},
-			phase.Held, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}},
-		{"a held, escalated, at testing and b stopped at implementing",
-			[]Walk{standsAt("a", record.TaskHeld, stepPlace(3), record.HoldEscalated), standsAt("b", record.TaskStopped, stepPlace(2), "")},
-			phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}},
 		{"a held, escalated, at reviewing and b waiting",
 			[]Walk{standsAt("a", record.TaskHeld, stepPlace(4), record.HoldEscalated), standsAt("b", record.TaskWaiting, noAct, "")},
 			phase.Held, &record.Hold{From: phase.Reviewing, Reason: record.HoldEscalated}},
@@ -92,7 +84,7 @@ func TestTheIssueStandsAtTheFirstPhaseOfItsRunningTasks(t *testing.T) {
 // An issue whose plan holds one task stands where that task stands, as the phase of the task's
 // place derived it before a plan held several (record.PhaseAt), for each state of a task and each
 // place of the line: the issue stands in that phase (record.StandsAt), through a hold where its
-// task is held or stopped, which holds it for the task's hold reason, or task-stopped for a stop.
+// task is held, which holds it for the task's hold reason.
 //
 // The fault it catches is an issue of one task that walks another way than before a plan held
 // several.
@@ -111,7 +103,6 @@ func TestAnIssueOfOneTaskStandsWhereItsTaskStands(t *testing.T) {
 		{record.TaskHeld, "", places},
 		{record.TaskHeld, record.HoldEscalated, places},
 		{record.TaskHeld, record.HoldForChildren, []record.TaskPlace{{Kind: record.PlaceRetro}}},
-		{record.TaskStopped, "", append([]record.TaskPlace{{}}, places...)},
 		{record.TaskDone, "", places},
 		{record.TaskLeft, "", places},
 	} {
@@ -122,11 +113,8 @@ func TestAnIssueOfOneTaskStandsWhereItsTaskStands(t *testing.T) {
 				got, hold := issuePhaseOfTasks([]Walk{w})
 				wantPhase := want
 				var wantHold *record.Hold
-				switch s.state {
-				case record.TaskHeld:
+				if s.state == record.TaskHeld {
 					wantPhase, wantHold = phase.Held, &record.Hold{From: want, Reason: s.reason}
-				case record.TaskStopped:
-					wantPhase, wantHold = phase.Held, &record.Hold{From: want, Reason: record.HoldTaskStopped}
 				}
 				if stands := record.StandsAt(record.Issue{Phase: got, Hold: hold}); stands != want || !reflect.DeepEqual(hold, wantHold) {
 					t.Fatalf("the issue of task a %s at %+v stands in %s (phase %s, hold %+v), want %s with hold %+v",

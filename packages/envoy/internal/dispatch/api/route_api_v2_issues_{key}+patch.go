@@ -70,7 +70,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"0 needs the p0 scope or the project's registered controller on its own broker credential when the write "+
 			"makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a "+
 			"WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 "+
-			"ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no "+
+			"ISSUE_CLOSED among them), and writes no field of the issue and no event of it. Only a person or the "+
+			"project's registered controller on its own broker credential takes the legion label off an issue, since "+
+			"that stops Legion's work on it and on every issue below it: another agent session's labels write that "+
+			"leaves the label out is 403 LEGION_LABEL_WRITER and writes nothing. An issue with no "+
 			"priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). "+
 			"A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless "+
 			"the written project's registered controller uses its own broker credential. A clear of the issue's "+

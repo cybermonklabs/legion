@@ -683,8 +683,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "an escalation's words on a worker-died notice", payload: Notice{Kind: "worker-died", Escalation: "a person should look at the runner"}, reason: "only a held notice of an escalation does"},
 		{name: "an escalation's words on a held notice of no escalation", payload: Notice{Kind: "held", Escalation: "a person should look at the runner"}, reason: "only a held notice of an escalation does"},
 		{name: "an escalation's words on a held notice to the controller of no escalation", payload: ControllerNotice{Kind: "held", Escalation: "a person should look at the runner"}, reason: "only a held notice of an escalation does"},
-		{name: "a stopper on a held notice", payload: Notice{Kind: "held", StoppedBy: "legion-legion-legion-208-architect"}, reason: "only a task-stopped notice does"},
-		{name: "a stopper on a held notice to the controller", payload: ControllerNotice{Kind: "held", StoppedBy: "legion-legion-legion-208-architect"}, reason: "only a task-stopped notice does"},
 		{name: "a tick notice carrying an update round", payload: ControllerNotice{Kind: TickNotice, Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "carries an update round only when it is one"},
 		{name: "an update-stalled notice carrying no update round", payload: ControllerNotice{Kind: UpdateStalledNotice}, reason: "carries an update round only when it is one"},
 		{name: "an update-stalled notice with no claims", payload: ControllerNotice{Kind: UpdateStalledNotice, Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "requires its round and the claims it waits on"},
@@ -712,7 +710,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a start naming a negative pause", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Pause: -7}, reason: "only a pause's stop and a start name one"},
 		{name: "a suspend naming a wake kind", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, WakeKind: pods.WakeChecks}, reason: "only a start names one"},
 		{name: "a start fenced on a turn start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, TurnStart: new(now)}, reason: "only a left pod's close's suspend names one"},
-		{name: "a release's stop fenced on a turn start", payload: SuperviseRequest{Op: "release", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, TurnStart: new(now)}, reason: "only a left pod's close's suspend names one"},
 		{name: "a start naming no wake kind of the pods", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, WakeKind: "listener_ready"}, reason: "only a start names one"},
 		{name: "a pause's launch naming no pause", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, WakeKind: pods.WakePause}, reason: "names the pause that owed it"},
 		{name: "a start naming a wake detail and no wake kind", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, WakeDetail: "head1 failed build"}, reason: "only a wake's start names one"},
@@ -849,11 +846,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a retro wake with no wake kind", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "A finding waits.", RetroWake: true}, reason: "a supervise retro wake names a start"},
 		{name: "a retro wake on a start of a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Phase: phase.Implementing, Task: "A finding waits.", WakeKind: pods.WakeRoleMessage, RetroWake: true}, reason: "a supervise retro wake names a start"},
 		{name: "a retro wake on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, RetroWake: true}, reason: "a supervise retro wake names a start"},
-		{name: "a release resume on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, ReleaseResume: true}, reason: "a supervise release resume names a start"},
-		{name: "a release resume on a start of a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing, Task: "Continue.", ReleaseResume: true}, reason: "a supervise release resume names a start"},
-		{name: "a release resume on a start that carries an entry", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Continue.", Entry: 4, ReleaseResume: true}, reason: "a supervise release resume names a start"},
-		{name: "a release resume on a look's start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Production check.", CheckLook: 2, ReleaseResume: true}, reason: "a supervise release resume names a start"},
-		{name: "a release resume on a news start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, News: true, ReleaseResume: true}, reason: "a supervise release resume names a start"},
 		{name: "a state change of no project", payload: stateChange("", "run", phaseMoved), reason: `the project "", which is no bare Dispatch project key`},
 		{name: "a state change keyed by an issue rather than its project", payload: stateChange("LEGION-208", "run", phaseMoved), reason: `the project "LEGION-208", which is no bare Dispatch project key`},
 		// Keys the contract's PROJECT_KEY_PATTERN refuses: one letter alone, and eleven characters.
@@ -902,11 +894,10 @@ func stateChange(project, run string, changes ...StateFieldChange) StateChange {
 	return StateChange{Project: project, Run: run, Issue: "LEGION-208", Changes: changes}
 }
 
-// A wake's start carries the wake's detail beside its kind (SuperviseRequest.WakeDetail), so a
-// cancel or a release's record can render its task again. A start that an earlier daemon queued
-// carries no `wakeDetail` key, and the outbox still decodes it, with the detail empty: the
-// decoder refuses an unknown key (DisallowUnknownFields), never a missing one. Both payloads are
-// spelled as the table holds them.
+// A wake's start carries the wake's detail beside its kind (SuperviseRequest.WakeDetail). A start
+// that an earlier daemon queued carries no `wakeDetail` key, and the outbox still decodes it, with
+// the detail empty: the decoder refuses an unknown key (DisallowUnknownFields), never a missing one.
+// Both payloads are spelled as the table holds them.
 func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
 	for _, tc := range []struct {
 		name, payload string
@@ -927,6 +918,40 @@ func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("DecodeOutboxPayload(%s) = %#v, want %#v", tc.payload, got, tc.want)
+			}
+		})
+	}
+}
+
+// This release runs no idle release and no backstop, so a stored row of either is refused: a pod's
+// role stop (op `release`), a cancelled release's resume (`releaseResume`) and the start a due
+// backstop queued (wake kind `backstop`). The upgrade leaves no such row (store's
+// TestTheUpgradeLeavesNoQueuedRowOfTheIdleReleaseOrItsBackstop). Each control is the same row
+// without what the release refuses, and decodes.
+func TestARowOfTheIdleReleaseOrItsBackstopIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name, refused, control string
+	}{
+		{name: "a pod's role stop",
+			refused: `{"op":"release","tree":"LEGION-208","role":"implementer","generation":3}`,
+			control: `{"op":"suspend","tree":"LEGION-208","role":"implementer","generation":3}`},
+		{name: "a cancelled release's resume",
+			refused: `{"op":"start","tree":"LEGION-208","role":"implementer","generation":3,"task":"Continue.","releaseResume":true}`,
+			control: `{"op":"start","tree":"LEGION-208","role":"implementer","generation":3,"task":"Continue."}`},
+		{name: "a backstop's wake",
+			refused: `{"op":"start","tree":"LEGION-208","role":"implementer","generation":3,"task":"The backstop came due.","wakeKind":"backstop","wakeDetail":"the backstop"}`,
+			control: `{"op":"start","tree":"LEGION-208","role":"implementer","generation":3,"task":"CI settled.","wakeKind":"checks","wakeDetail":"head1 passed"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decode := func(payload string) error {
+				_, err := DecodeOutboxPayload(OutboxRow{ID: 7, Kind: OutboxKindSupervise, Issue: "LEGION-208", Payload: []byte(payload)})
+				return err
+			}
+			if err := decode(tc.refused); err == nil {
+				t.Errorf("DecodeOutboxPayload(%s) decoded, want it refused", tc.refused)
+			}
+			if err := decode(tc.control); err != nil {
+				t.Errorf("control DecodeOutboxPayload(%s) = %v, want it decoded", tc.control, err)
 			}
 		})
 	}
@@ -1639,13 +1664,10 @@ func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
 // the publish changes instead of dropping is one it takes.
 func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 	answered := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
-	paced := answered.Add(time.Minute)
+	at := answered.Add(time.Minute)
 	// One notice per kind, each as its own kind's requirements have it: a catch-up carries its
 	// account of the tree, the three spec decisions and the three basis notices the person who
 	// acted and the reference, and no other kind carries either of those.
-	// The pacing's account is a catch-up's alone (Notice.PacedAt, WithPacingOf), so that row alone
-	// carries it, every field of it set; the re-hold's restore of it below is a no-op on the rest,
-	// as it is in the daemon.
 	//
 	// A field every row leaves at zero is compared zero to zero, and proves nothing of the field:
 	// the comparison below would pass on a publish that dropped it. So the pr-blocked row carries
@@ -1671,7 +1693,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "worker-stalled", Role: claim.RoleImplementer,
 			Reason: "the daemon ended the implementer's turn and started a replacement in its place: its agent last stepped at 2026-11-08T08:00:00Z, past the bound this deployment gives the role, and its session was brought back on the replacement the daemon started"},
 		{Kind: "worker-silent", Role: claim.RoleTester, Phase: phase.Testing,
-			Reason: "LEGION-208's tester is a phase worker nothing will prompt: its process is up and between turns, it holds no task of testing, and its agent last stepped at 2026-11-08T08:00:00Z, 1h0m0s ago, past the bound this deployment gives a phase worker (worker_silence_minutes), so the daemon wrote the start row that sends the phase's task again, on phase entry 2 its run names and its claim was already given. A suspension the operator or the controller holds over the agent refuses that start when the outbox runs it."},
+			Reason: "LEGION-208's tester is a phase worker nothing will prompt: its process is up and between turns, it holds no task of testing, and its agent last stepped at 2026-11-08T08:00:00Z, 1h0m0s ago, past the bound this deployment gives a phase worker (worker_silence_minutes), so the daemon wrote the start row that sends the phase's task again, on phase entry 2 its run names and its claim was already given."},
 		{Kind: "worker-background-stalled", Role: claim.RoleTester, Phase: phase.Testing,
 			Reason: "LEGION-208's tester is waiting on background work of its own that has stood too long: its session reports async-job running and last said so at 2026-11-08T08:00:00Z, 1h0m0s ago, past the bound this deployment sets (worker_background_hours). Nothing was sent to it and nothing will be: the daemon cannot tell a background job that hung from a long one, so this is yours to read."},
 		{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: string(HoldEscalated)},
@@ -1705,8 +1727,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "LEGION-208 is in awaiting_children, holding the start of reviewing: the tester completed testing"},
 		{Kind: "child-release-stalled", Role: claim.RoleArchitect, Reason: "LEGION-209 has waited for its release since 2026-11-08T09:00:00Z"},
 		{Kind: "child-not-recorded", Role: claim.RoleArchitect, Reason: "LEGION-209 was not recorded under your tree: the review App is not installed on acme/gadgets; the daemon said so on the issue. Set a repository both Legion Apps are installed on, spelled as GitHub spells it (dispatch issue-update --repo owner/name), then release it again."},
-		{Kind: "catch-up", Role: claim.RoleArchitect, PacedAt: paced, PacedFrom: answered, PacedTurns: 3,
-			PacedDue: paced.Add(-time.Second), PacedPassedBy: 2, PacedLeftAhead: 1, PacedLate: time.Second,
+		{Kind: "catch-up", Role: claim.RoleArchitect,
 			Reason: "the tree of LEGION-208 at generation 3 as the daemon records it now; start or resume it as your role says",
 			CatchUp: &CatchUp{Generation: 3, Launch: 2, CatchUpTree: CatchUpTree{
 				// Two steps on an ancestor's basis: the spec step waiting on its request, beside a
@@ -1728,8 +1749,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: ClaimWriteRefusedNotice, Role: claim.RoleImplementer,
 			Reason: "The daemon did not keep the new state of the implementer claim of LEGION-208 at generation 3, because the store refused the claim write. " +
 				"The store call was PutClaim. The state in the store is idle, and the refused state was suspended."},
-		{Kind: "task-stopped", Role: claim.RoleReviewer, Phase: phase.Reviewing, StoppedBy: "legion-legion-legion-208-architect",
-			Reason: "task a of LEGION-208 was stopped by its owner, the architect legion-legion-legion-208-architect"},
 		{Kind: "plan-not-taken", Role: claim.RoleArchitect,
 			Reason: "The first step of LEGION-209 took no plan of an earlier owner: version 1 of document 6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80, given by legion-legion-legion-208-architect. It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."},
 		{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro,
@@ -1742,7 +1761,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "pr-link-refused", Role: claim.RoleArchitect,
 			Reason: "LEGION-208 links acme/gadgets#7, whose head is in a fork, so it is no pull request of LEGION-208."},
 		{Kind: TaskJoinFailedNotice, Role: claim.RoleArchitect,
-			Reason: "task d of LEGION-208 waits for the join of its needs: GitHub has no branch legion/LEGION-208.c of its need c. Push that branch again, or stop the task with stop_task."},
+			Reason: "task d of LEGION-208 waits for the join of its needs: GitHub has no branch legion/LEGION-208.c of its need c. Push that branch again, or move the issue to backlog."},
 		{Kind: "next-change-workspace", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Reason: "The implementer's task of the next change of LEGION-208, written before the change's working copy was started at legion/LEGION-208, waits. Its shim did not start the working copy there. The shim answered: Bookmark legion/LEGION-208 is conflicted."},
 		{Kind: "close-waits", Role: claim.RoleArchitect, Reason: "ACME-1 merged and waits for its checks before it closes. Read close-wait.md for the wait."},
@@ -1762,6 +1781,9 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "The daemon keeps the pod of LEGION-209 (pod pod-uid). No path of the pod can read its workspace, so the idle release cannot show that it holds no work. The daemon does not read this pod again on a timer."},
 		{Kind: HookPromptUndeliveredNotice, Role: claim.RoleArchitect,
 			Reason: "Legion hook back-to-implementing's prompt to the implementer of LEGION-208 was not delivered, because the implementer's claim is failed."},
+		{Kind: BacklogSaveFailedNotice, Role: claim.RoleArchitect,
+			Reason: "LEGION-208 is backlog, and its work is not safe on origin: the pod holds a commit no branch on origin holds. Its pod stays, and the daemon tries again. " +
+				"Push the work it names, or ask a person to move LEGION-208 to todo"},
 		{Kind: BranchRefusedNotice, Role: claim.RoleArchitect,
 			Reason: "Legion could not create branch legion/LEGION-208 on GitHub, and this create is not retried. The refusal is forbidden. " +
 				"The error of the write, in quotes, is: \"GitHub answered POST /git/refs with 403\". The issue's next branch row — its first " +
@@ -1798,15 +1820,13 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 
 	for _, notice := range every {
 		t.Run(string(notice.Kind), func(t *testing.T) {
-			if _, err := NewOutboxRow("LEGION-208", notice, paced); err != nil {
+			if _, err := NewOutboxRow("LEGION-208", notice, at); err != nil {
 				t.Fatalf("the notice the daemon writes is refused before any publish: %v", err)
 			}
 			published, _ := notice.Published(41)
-			// The copy the re-hold builds is this payload, with the pacing's account put back at the
-			// site that builds it (WithPacingOf); what Published dropped of the kind's own fields is
-			// not put back anywhere, so the copy is refused for want of it.
-			copied := published.WithPacingOf(notice)
-			if _, err := NewOutboxRow("LEGION-208", copied, paced); err != nil {
+			// The copy the re-hold builds is this payload: what Published dropped of the kind's own
+			// fields is not put back anywhere, so the copy is refused for want of it.
+			if _, err := NewOutboxRow("LEGION-208", published, at); err != nil {
 				t.Fatalf("the re-held copy of a published %s notice is refused, so its architect is never told: %v", notice.Kind, err)
 			}
 
@@ -1830,11 +1850,10 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			}
 			// Set aside are the publish's own changes, the daemon's own bookkeeping of the row,
 			// and nothing else: everything a kind carries is the architect's and must cross the
-			// publish untouched. The pacing's account is set aside on the side the daemon wrote
-			// alone, so a publish that let any of it through fails here. Resends is bookkeeping too
-			// and is not among them, because the re-hold reads it back off the publish: the
-			// pr-blocked row above carries one, so the publish is held to carrying it on.
-			want := notice.WithPacingOf(Notice{})
+			// publish untouched. Resends is bookkeeping too and is not among them, because the
+			// re-hold reads it back off the publish: the pr-blocked row above carries one, so the
+			// publish is held to carrying it on.
+			want := notice
 			want.ResendOf, back.ResendOf = 0, 0
 			if !reflect.DeepEqual(back, want) {
 				// Both are printed as the wire carries them: %#v prints a pointer field's
@@ -2041,8 +2060,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 // the checker's step and no other role, another role of the deployment and Legion's tester
 // included. A landed ask, an ask of another head and an ask made in implementing hold it not, as
 // they hold no worker of any other phase; and an issue at step that runs no step there
-// holds nobody. The owed route, the idle view and a backstop's writer read this rule at step
-// (api's owedBy, FillIdleClaims, internal/daemon's getsBackstop).
+// holds nobody. The owed route reads this rule at step (api's owedBy).
 func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 	const head, landed, older = "c0de", "d00d", "beef"
 	// An ask made in implementing is made at the implementation step of today's steps (Own).

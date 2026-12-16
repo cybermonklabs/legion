@@ -127,11 +127,11 @@ func TestACloseReadQueuedBeforeAProductionChangeCountsForIt(t *testing.T) {
 	}
 }
 
-// A held next change whose last reported defect was withdrawn after its read was lost ends at the
-// read that recovery, the controller's tick or the boot, queues for it, with the close_read executor
-// running that row and applying its read as the row's own fact. A read that counts for no merge
-// leaves the change held and queues its read again on the backoff; the fresh read at that row's
-// time ends the change in verifying, its stopped task done, with no worker started. The workflow's
+// A next change held for its failed claim, whose last reported defect was withdrawn after its read
+// was lost, ends at the read that recovery, the controller's tick or the boot, queues for it, with
+// the close_read executor running that row and applying its read as the row's own fact. A read that
+// counts for no merge leaves the change held and queues its read again on the backoff; the fresh
+// read at that row's time ends the change in verifying, its held task done, with no worker started. The workflow's
 // rows of this case (TestANextChangeEndsWhenItsLastReasonIsWithdrawn) build the read in the test,
 // so only this row fails where the executor finishes a row without applying its read.
 func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
@@ -154,7 +154,7 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock}, quietLogger())
 			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
 			issue.Phase, issue.Status, issue.DispatchStatus = phase.Held, "in_progress", "in_progress"
-			issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: &since}
+			issue.Hold = &record.Hold{From: phase.Implementing, Since: &since}
 			issue.Generation, issue.NextChange, issue.NextChanges = 4, 4, 1
 			merge := record.Merge{Number: 70, Head: "1111111111111111111111111111111111111111",
 				SHA: "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", Base: "main", Repo: "acme/widgets", MergedAt: since}
@@ -261,8 +261,8 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 				t.Helper()
 				got := storedIssueOf(t, ctx, pool, records, issue.Key)
 				if got.Phase != phase.Held || got.Generation != 4 || got.NextChange != 4 || got.NextChanges != 1 ||
-					got.Hold == nil || got.Hold.From != phase.Implementing || got.Hold.Reason != record.HoldTaskStopped {
-					t.Fatalf("%s %s stands in %s at generation %d with change %d of %d and hold %+v, want change 4 of 1 held from %s for its stopped task",
+					got.Hold == nil || got.Hold.From != phase.Implementing || got.Hold.Reason != "" {
+					t.Fatalf("%s %s stands in %s at generation %d with change %d of %d and hold %+v, want change 4 of 1 held from %s for its failed claim",
 						issue.Key, when, got.Phase, got.Generation, got.NextChange, got.NextChanges, got.Hold, phase.Implementing)
 				}
 			}

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,9 +11,9 @@ import (
 )
 
 // The executor acts for the current attempt of a task's join and for nothing else: the row of join
-// attempt 1 of task d, run after the owner stopped d, and again after a later version started d
-// again, which queued attempt 2, writes no ref, makes no merge, applies no fact, and finishes
-// without a retry. The control is a row of the current attempt, which acts.
+// attempt 1 of task d, run after a start again of d queued attempt 2, writes no ref, makes no
+// merge, applies no fact, and finishes without a retry. The control is a row of the current
+// attempt, which acts.
 //
 // The fault it catches is a row that joins for a task that no longer waits for that join, which
 // writes the join branch's ref and applies an end the task's own attempt never had (its control:
@@ -24,10 +25,10 @@ func TestAnObsoleteJoinRowActsOnNothing(t *testing.T) {
 		name  string
 		after func(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error
 	}{
-		{"the owner stopped d", func(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error {
-			return rig.records.StopTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, taskBranchIssue.Generation, "d"), "task d of LEGION-208 was stopped by its owner")
+		{"a start again of d queued attempt 2", func(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error {
+			_, err := rig.records.WaitForJoin(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, "d", time.Now())
+			return err
 		}},
-		{"a later version started d again", laterVersionDropsC},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

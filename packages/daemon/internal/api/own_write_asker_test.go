@@ -96,7 +96,7 @@ func TestTheRoutesOwnWriteSaysWhoAsked(t *testing.T) {
 		t.Parallel()
 		h, handlers, statuses, writes := harnessWith(t)
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		ownersBacklog(t, h, handlers, statuses, architect, statusChild)
+		ownersIcebox(t, h, handlers, statuses, architect, statusChild)
 		if recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil); recorder.Code != http.StatusOK {
 			t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)
 		}

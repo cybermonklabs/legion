@@ -4,11 +4,11 @@ package daemon
 // one daemon booted through run, on a database of its own, with the workflow newIdleWakeRig boots
 // (idle_rig_test.go) — a Dispatch stand-in that lists the rig's issues, NATS from internal/testnats
 // with the notification stream the boot's connect requires, the workflow's App tokens and a GitHub
-// stand-in — under `runtime: kubernetes` with the idle release on, the wake pacing at eight a
-// minute in bursts of one, and the daemon launching its own controller. Its runtime is the fake
-// one, grown the issue-pod calls the idle release makes (pauseRuntime), and one waveClock is every
-// clock the daemon reads: the machines', the workflow engine's, the idle and wake passes', the
-// stuck warning's and the state's (overrides.clock).
+// stand-in — under `runtime: kubernetes`, the wake pacing at eight a minute in bursts of one, and
+// the daemon launching its own controller. Its runtime is the fake one, grown the issue-pod calls
+// the pod pass makes (pauseRuntime), and one waveClock is every clock the daemon reads: the
+// machines', the workflow engine's, the pod pass's, the stuck warning's and the state's
+// (overrides.clock).
 //
 // The test reaches the machines and the workflow's handlers through the one seam run hands them
 // over (overrides.supervising): turns, readiness and a provider's refusal are the machines' own
@@ -20,6 +20,7 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +28,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -51,21 +54,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The rig's idle release (`runtime.kubernetes.idle_release`) and its pacing. The idle period is
-// the one the checks advance the clock past; the backstop is longer than any test advances its
-// clock, so the only backstop that comes due is one a test arms itself (k1's F). The tick is how
-// often the daemon's idle and wake passes run on the wall clock, each reading the test clock.
+// The tick is how often the daemon's pod pass runs on the wall clock, each pass reading the test
+// clock.
 //
 // The outbox sweep is how often the daemon's outbox sweeps its lanes on the wall clock
 // (overrides.outboxSweep): the checks let a lease they put on a row lapse, or make a held row due,
 // behind the daemon, and the row runs at the next sweep, which at the daemon's own outboxLease is
 // up to 30 s of each such check; a second keeps a check to its own work.
 const (
-	pauseRigIdleMinutes     = 10
-	pauseRigBackstopMinutes = 120
-	pauseRigTick            = 100 * time.Millisecond
-	pauseRigPodUpdateGrace  = 15 * time.Minute
-	pauseRigOutboxSweep     = time.Second
+	pauseRigTick           = 100 * time.Millisecond
+	pauseRigPodUpdateGrace = 15 * time.Minute
+	pauseRigOutboxSweep    = time.Second
 )
 
 // The three lines of a pause the checks read (decision 23 of the plan): the pause service's line
@@ -81,14 +80,11 @@ const (
 const pauseRigReason = "the model provider is refusing every request"
 
 // pauseRuntime is the fake runtime with the moment of every launch on the test clock, as
-// waveRuntime has it (wake_wave_test.go), and the calls an issue pod's idle release makes of a
-// Kubernetes runtime, as releaseRuntime has them (idle_release_test.go): whether a pod runs the
-// configured image (always), whether the runtime still holds an issue's Sandbox, the read of a
-// pod's workspace (the embedded fake's WorkspaceWork), and the issue-level teardowns, a release's
-// (ReleaseIssue) and a close's (SuspendIssue), whose every deletion it records. The release's
-// executors ask for the release's teardown (runtime.IssueReleaser) and check nothing without it,
-// so a rig without ReleaseIssue would read no release and no check, whatever the pause held.
-// IssuePod and IssueKeepsVolume are the embedded fake's.
+// waveRuntime has it (wake_wave_test.go), and the calls the pod pass makes of a Kubernetes
+// runtime: whether the runtime still holds an issue's Sandbox, the read of a pod's workspace (the
+// embedded fake's WorkspaceWork), and the issue-level teardowns, a release's (ReleaseIssue) and a
+// close's (SuspendIssue), whose every deletion it records. IssuePod and IssueKeepsVolume are the
+// embedded fake's.
 type pauseRuntime struct {
 	*fake.Runtime
 	clock *waveClock
@@ -195,14 +191,220 @@ func TestThePauseRigCountsALaunchOnceTheRuntimeHoldsItsCall(t *testing.T) {
 	}
 }
 
+// A daemon whose legion.yaml names no pacing key paces nothing, and still holds a pause. The rig
+// boots with the rate and the burst such a file loads to. Ten claims a stopped daemon left
+// mid-launch all launch at the boot, while the test clock stands at the boot's moment: each writes
+// a wake line that says it was not paced, waited nothing and names rate 0, and no launch waits for
+// a turn. The pause answers 200 and stops ten idle roles. The resume answers 200 and starts each
+// of them again at once, unpaced, with the clock still at the boot's moment. A pacing of any rate
+// would let out its burst and hold every other launch until the clock moved.
+func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) {
+	t.Parallel()
+	const roles = 10
+	path := filepath.Join(t.TempDir(), "legion.yaml")
+	if err := os.WriteFile(path, []byte("project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	noKey, err := config.LoadForValidation(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("LoadForValidation of a file with no pacing key: %v", err)
+	}
+	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+		cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = noKey.WorkerWakesPerMinute, noKey.WorkerWakeBurst
+		cfg.AdmissionCap = 2*roles + 10
+	})
+	var launching, idle []claim.Token
+	for n := 1; n <= 2*roles; n++ {
+		c := r.unfinished(r.issue(n), claim.RoleImplementer)
+		if n > roles {
+			c = r.running(r.issue(n), claim.RoleImplementer, supervise.StateIdle)
+			idle = append(idle, c.Token)
+		} else {
+			launching = append(launching, c.Token)
+		}
+		r.seed(r.root(r.issue(n), phase.Implementing), c)
+	}
+	bootAt := r.clock.Now()
+	r.boot()
+
+	// unpacedLaunch requires token's one launch since launch number since, at the boot's moment,
+	// and its one wake line since mark, which says the pacing held nothing.
+	unpacedLaunch := func(token claim.Token, since, mark int) {
+		t.Helper()
+		testwait.Eventually(t, fmt.Sprintf("the launch of %s", token), func() bool { return len(r.rt.launchesOf(token)) > since })
+		if launched := r.rt.launchesOf(token)[since:]; len(launched) != 1 || !launched[0].at.Equal(bootAt) {
+			t.Fatalf("%s launched %+v, want once, at the boot's moment %s", token, launched, bootAt)
+		}
+		var lines []map[string]any
+		for _, line := range r.linesAfter(mark, supervise.WakeRanMessage) {
+			if line["claim"] == string(token) {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != 1 || lines[0]["paced"] != false || lines[0]["waited"] != false || lines[0]["rate"] != float64(0) {
+			t.Fatalf("%s wrote the wake lines %v, want one that says paced false, waited false and rate 0", token, lines)
+		}
+	}
+	for _, token := range launching {
+		unpacedLaunch(token, 0, 0)
+		// The machine has recorded the launch, so the pause below meets a launched claim rather
+		// than a start under way.
+		testwait.Eventually(t, fmt.Sprintf("%s to record its launch", token), func() bool {
+			c := r.claim(token)
+			return c.State == supervise.StateLaunching && c.Locator != nil
+		})
+	}
+	for _, line := range r.lines(supervise.WakeRanMessage) {
+		if line["paced"] != false || line["waited"] != false || line["rate"] != float64(0) {
+			t.Fatalf("a wake line of the boot reads %v, want paced false, waited false and rate 0", line)
+		}
+	}
+
+	r.pauseProject()
+	for _, token := range idle {
+		r.awaitState(token, supervise.StateSuspended, "the pause stops an idle role at once")
+	}
+
+	mark := r.mark()
+	r.resumeProject()
+	for _, token := range idle {
+		unpacedLaunch(token, 0, mark)
+	}
+	if strings.Contains(r.logs.String(), `"msg":"supervise: this launch waits for its turn in the wake pacing`) {
+		t.Fatal("a launch waited for its turn in the wake pacing, want none: this daemon paces nothing")
+	}
+}
+
+// At a boot on a new plugin contract an idle session on an older plugin is relaunched by nothing
+// until the daemon hands it a task, and that task relaunches it: the relaunch's spawn spec installs
+// the daemon's plugin pair (specs.stalePluginInstall), the new process registers on the daemon's
+// contract, and its first prompt holds the relaunch's record and the task together. The session's
+// process says no hello to the booted daemon: the relaunch replaces that process, so the task
+// raises it with no connection to it. Until the task, the daemon serves that process's calls: its
+// activity report, which names a subagent running, so the relaunch's record tells the subagent's
+// end (supervise's recordEnd), its question of what it owes and its turn's outcome. A second idle
+// session on an older plugin whose process registers again is relaunched at once instead, and its
+// registration is refused with the sentence internal/api's golden pins. Driven on the pause rig,
+// whose daemon runs under `runtime: kubernetes`, where a launch of a claim on another contract
+// installs the pair its configuration names; the rig's controller launch takes no turn of the
+// pacing, and a burst of two lets the registration's relaunch and the task's out where each is
+// raised.
+func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *testing.T) {
+	t.Parallel()
+	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+		cfg.Runtime.Kubernetes.Plugins = &config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
+		cfg.WorkerWakeBurst = 2
+	})
+	issue := r.issue(1)
+	idle := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	idle.PluginContract = 0
+	const secret = "the idle session's secret"
+	held := sha256.Sum256([]byte(secret))
+	idle.CapabilityHash = held[:]
+	r.seed(r.root(issue, phase.Implementing), idle)
+	registering := r.running(r.issue(2), claim.RoleImplementer, supervise.StateIdle)
+	registering.PluginContract = api.PluginFloor() - 1
+	r.seed(r.root(registering.Issue, phase.Implementing), registering)
+	const relaunched = "supervise: the process speaks another plugin contract; relaunching it onto the current plugin"
+
+	r.boot()
+
+	// The boot's pass has run by the time the daemon serves, and posted the idle sessions nothing.
+	for _, token := range []claim.Token{idle.Token, registering.Token} {
+		if lines := r.linesOf(relaunched, token); len(lines) != 0 {
+			t.Fatalf("the boot relaunched the idle session %s (%v), want it left on its plugin until its next task", token, lines)
+		}
+		if launched := r.rt.launchesOf(token); len(launched) != 0 {
+			t.Fatalf("the boot launched the idle session %s %+v, want nothing", token, launched)
+		}
+	}
+
+	// The idle session's own calls are served before its task.
+	if err := r.d.reportActivity(idle.Token, idle.Session, secret, claim.BackgroundWork{Running: true, Kinds: []string{"subagent"}}); err != nil {
+		t.Fatalf("the idle stale session's activity report: %v", err)
+	}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/owed", api.OwedRequest{
+		ClaimToken: idle.Token, SessionID: idle.Session, Secret: secret,
+	}, false); status != http.StatusOK {
+		t.Fatalf("the idle stale session's question of what it owes = %d; body %s", status, body)
+	}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/turn-outcome", claim.TurnOutcomeRequest{
+		AgentCaller: claim.AgentCaller{ClaimToken: idle.Token, SessionID: idle.Session, Secret: secret},
+		Generation:  idle.Generation, Sequence: 1, Outcome: claim.TurnClean,
+	}, false); status != http.StatusOK {
+		t.Fatalf("the idle stale session's turn outcome = %d; body %s", status, body)
+	}
+
+	// The second idle session's process registers again on its older contract.
+	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: pauseRigBootToken(registering.Token), SessionID: registering.Session, OmpSessionFile: registering.SessionFile,
+		AgentID: "agent", PluginContract: registering.PluginContract,
+	}, false)
+	wantStaleRegistration(t, status, body, registering.PluginContract)
+	testwait.Eventually(t, "the registration's relaunch of the second idle session", func() bool {
+		return len(r.rt.launchesOf(registering.Token)) == 1
+	})
+	if lines := r.linesOf(relaunched, registering.Token); len(lines) != 1 || lines[0]["trigger"] != "registration" {
+		t.Fatalf("the relaunch lines of the second session are %v, want the one its registration raised", lines)
+	}
+	if launched := r.rt.launchesOf(idle.Token); len(launched) != 0 {
+		t.Fatalf("the idle session was launched %+v before its task, want nothing", launched)
+	}
+
+	const task = "review the pull request"
+	r.deliver(idle.Token, task)
+
+	testwait.Eventually(t, "the task's relaunch of the idle session", func() bool {
+		return len(r.rt.launchesOf(idle.Token)) == 1
+	})
+	if lines := r.linesOf(relaunched, idle.Token); len(lines) != 1 || lines[0]["trigger"] != "task" {
+		t.Fatalf("the relaunch lines of the session are %v, want the one its task raised", lines)
+	}
+	launch := lastLaunch(t, r.rt.Runtime, idle.Token)
+	if want := (runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}); launch.Plugins == nil || *launch.Plugins != want {
+		t.Fatalf("the relaunch's spawn spec installs %+v, want the daemon's pair %+v", launch.Plugins, want)
+	}
+	sh := r.dialShim(launch.BootToken)
+	r.awaitState(idle.Token, supervise.StateShimConnected, "the relaunched process's shim said hello")
+	status, body = r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: launch.BootToken, SessionID: idle.Session, OmpSessionFile: idle.SessionFile, AgentID: "agent",
+		PluginContract: api.DaemonAPIVersion(),
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the relaunched process's registration on the daemon's contract = %d; body %s", status, body)
+	}
+	var registered claim.RegisterResponse
+	if err := json.Unmarshal(body, &registered); err != nil {
+		t.Fatalf("decode the registration %s: %v", body, err)
+	}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: idle.Token, SessionID: idle.Session, Secret: registered.Secret, Generation: launch.Generation,
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("the relaunched process's ready = %d; body %s", status, body)
+	}
+
+	prompt := sh.prompt()
+	c := r.claim(idle.Token)
+	if c.PluginContract != api.DaemonAPIVersion() {
+		t.Fatalf("the relaunched claim records contract %d, want the daemon's %d", c.PluginContract, api.DaemonAPIVersion())
+	}
+	// The record in front of a task ends with what to do about that task, so it is not the
+	// sentence of the record alone (supervise.RelaunchSentence), which the machine's own table
+	// test compares whole; here the prompt is that record's one paragraph, opening with the same
+	// cause, and the task behind it.
+	front, behind := strings.CutSuffix(prompt.Message, "\n\n"+task)
+	because, _, _ := strings.Cut(supervise.RelaunchSentence(c.EndedWork), ". ")
+	if !behind || strings.Contains(front, "\n\n") || !strings.HasPrefix(front, because) {
+		t.Fatalf("the new process's first prompt is %q, want the relaunch's record, which opens %q, and the task %q together", prompt.Message, because, task)
+	}
+}
+
 // holdPod is the issue's pod standing, as a launch of a role of it leaves it.
 func (r *pauseRuntime) holdPod(issue string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sandboxes[issue] = true
 }
-
-func (r *pauseRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
 
 func (r *pauseRuntime) IssueSandbox(issue string) (string, bool) {
 	r.mu.Lock()
@@ -412,7 +614,6 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
 		RepositoryCache: config.DefaultRepositoryCache(),
-		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
 	}}
 	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 8, 1
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
@@ -518,12 +719,12 @@ func (r *pauseDaemonRig) running(issue string, role claim.Role, state supervise.
 		BootTokenHash: supervise.HashBootToken(pauseRigBootToken(token))}
 }
 
-// released is role's claim of issue as an idle release left it: suspended `released`, its
+// stopped is role's claim of issue as the daemon's suspension leaves it: suspended `daemon`, its
 // session kept, serving generation 1.
-func (r *pauseDaemonRig) released(issue string, role claim.Role) supervise.Claim {
+func (r *pauseDaemonRig) stopped(issue string, role claim.Role) supervise.Claim {
 	token := r.token(issue, role)
 	return supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role, Generation: 1,
-		ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
 		Session: "ses-" + string(token), SessionFile: "/sessions/" + string(token) + ".jsonl", PluginContract: api.DaemonAPIVersion()}
 }
 
@@ -567,17 +768,6 @@ func (r *pauseDaemonRig) seed(root record.Issue, claims ...supervise.Claim) {
 	r.rt.holdPod(root.Key)
 }
 
-// reportListener stamps the Envoy listener's `listener_ready` report at the test clock's now, as
-// the listener publishes one every five minutes, so the idle release's gate (listenerLive) reads
-// a live listener however far a test moves the clock.
-func (r *pauseDaemonRig) reportListener() {
-	r.t.Helper()
-	if _, err := r.pool.Exec(r.ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
-		on conflict (project) do update set ready_at = excluded.ready_at`, r.project, r.clock.Now().UTC()); err != nil {
-		r.t.Fatalf("stamp the listener's report: %v", err)
-	}
-}
-
 // boot runs the daemon over the rig until the test ends or restarts it, returning once it answers
 // /healthz and has handed the seam its supervisor.
 func (r *pauseDaemonRig) boot() {
@@ -585,7 +775,6 @@ func (r *pauseDaemonRig) boot() {
 	r.mu.Lock()
 	r.sup, r.apply = nil, nil
 	r.mu.Unlock()
-	r.reportListener()
 	logger := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.d = startDaemonLogging(r.t, r.cfg, r.o, logger)
 	r.eventually("run to hand the rig its supervisor", func() bool {
@@ -603,12 +792,12 @@ func (r *pauseDaemonRig) restart() {
 	r.boot()
 }
 
-// tail is the last n lines of the daemon's log but the idle and wake passes' own, which a tick
-// writes every pauseRigTick.
+// tail is the last n lines of the daemon's log but the pod pass's own, which a tick writes every
+// pauseRigTick.
 func (r *pauseDaemonRig) tail(n int) string {
 	var lines []string
 	for line := range strings.Lines(r.logs.String()) {
-		if strings.Contains(line, `"msg":"idle release:`) || strings.Contains(line, `"msg":"unowned release:`) {
+		if strings.Contains(line, `"msg":"unowned release:`) || strings.Contains(line, `"msg":"left pod close:`) {
 			continue
 		}
 		lines = append(lines, strings.TrimRight(line, "\n"))
@@ -730,29 +919,36 @@ func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 	return answer
 }
 
-// advance moves the test clock on by d, the listener reporting all the while, and waits until the
-// daemon's idle and wake passes have each run twice at the new moment.
+// advance moves the test clock on by d and waits until the daemon's pod pass has run twice at the
+// new moment.
 func (r *pauseDaemonRig) advance(d time.Duration) {
 	r.t.Helper()
 	r.clock.advance(d)
-	r.reportListener()
 	r.awaitPasses()
 }
 
-// awaitPasses waits until the daemon's idle pass has run twice wholly after the call, at the
-// clock's new moment. A pass writes one line for each pod it keeps (releaseIdlePod,
-// releaseUnownedPod) and one for the unowned pass as a whole (releaseUnownedPods), so each such
+// awaitPasses waits until the daemon's pod pass has run twice wholly after the call, at the
+// clock's new moment. A pass writes one line for each pod no claim owns it keeps
+// (releaseUnownedPod) and one for the unowned pass as a whole (releaseUnownedPods), so each such
 // line comes once a pass: the first of one after the call may belong to a pass that read the
-// clock before it moved, and its second and third to passes that began after it. The wake tick
-// runs beside the idle tick on a ticker of its own and writes nothing when nothing is due, so two
-// more of the tick's periods are slept for it to have read the clock's new moment too.
+// clock before it moved, and its second and third to passes that began after it. A pass with no
+// pod no claim owns decides nothing and writes no line, so while the store lists none
+// (store.Store.UnownedPods, the pass's own read) there is no pass of the new moment to wait for.
+// Two more of the tick's periods are slept for every other ticker of the daemon to have read the
+// clock's new moment too.
 func (r *pauseDaemonRig) awaitPasses() {
 	r.t.Helper()
 	since := r.mark()
-	r.eventually("two passes of the idle release at the clock's new moment", func() bool {
+	r.eventually("two passes of the pod pass at the clock's new moment", func() bool {
+		unowned, err := r.st.UnownedPods(r.ctx, r.cfg.Project, r.project, record.OutOfWorkflowStatuses)
+		if err != nil {
+			r.t.Fatalf("list the pods no claim owns: %v", err)
+		}
+		if len(unowned) == 0 {
+			return true
+		}
 		seen := map[string]int{}
-		for _, msg := range []string{"idle release: the pod is kept", "unowned release: the pod is kept",
-			"unowned release: decided every pod of the project no claim owns"} {
+		for _, msg := range []string{"unowned release: the pod is kept", "unowned release: decided every pod of the project no claim owns"} {
 			for _, line := range r.linesAfter(since, msg) {
 				key := msg + " " + fmt.Sprint(line["issue"])
 				seen[key]++
@@ -1032,17 +1228,6 @@ func (r *pauseDaemonRig) makeDue(kind record.OutboxKind, issues ...string) int {
 	return int(moved.RowsAffected())
 }
 
-// heldByPause is the pause outbox row id is marked with (outbox.held_by_pause), 0 for none, and -1
-// once the row has ended.
-func (r *pauseDaemonRig) heldByPause(id int64) int64 {
-	r.t.Helper()
-	var pause int64
-	if err := r.pool.QueryRow(r.ctx, `select coalesce((select coalesce(held_by_pause, 0) from outbox where id = $1), -1)`, id).Scan(&pause); err != nil {
-		r.t.Fatalf("read the pause outbox row %d is marked with: %v", id, err)
-	}
-	return pause
-}
-
 // later is the later of the test clock and the wall clock: the engine stamps the rows it queues
 // with the test clock, and the outbox judges a row due by the wall clock, so a read of what is
 // due at both moments reads it here.
@@ -1052,12 +1237,6 @@ func (r *pauseDaemonRig) later() time.Time {
 		return wall
 	}
 	return now
-}
-
-// openPodHold is whether a pause holds issue's pod now.
-func (r *pauseDaemonRig) openPodHold(issue string) bool {
-	r.t.Helper()
-	return r.count(`select count(*) from project_pause_pod_holds where issue = $1 and ended_at is null`, issue) > 0
 }
 
 // startRows is the supervise starts of issue's role the outbox still holds, each spelled
@@ -1093,13 +1272,4 @@ func heldIn(held []api.PauseHeldView, kind string, issue string) []api.PauseHeld
 		}
 	}
 	return of
-}
-
-// strandedRoles is the claims a state names stranded, each spelled `<issue> <role>`.
-func strandedRoles(state api.State) []string {
-	roles := make([]string, 0, len(state.StrandedClaims))
-	for _, c := range state.StrandedClaims {
-		roles = append(roles, c.Issue+" "+string(c.Role))
-	}
-	return roles
 }

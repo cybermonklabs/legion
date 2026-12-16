@@ -229,28 +229,28 @@ func workingOverADeadProcessTheTakeBackMissed(t *testing.T) (*harness, runtime.L
 // suspendForFreshSession): refused here, the claim it is asked over would have no door left.
 //
 // What runs is the take-back of the dead turn and the stop, in that order (suspendOverADeadProcess,
-// letProcessGoFor): the task goes back unconfirmed under a new id, the process is let go, the
-// claim is suspended by whoever asked, and nothing is charged.
+// letProcessGoFor): the task goes back unconfirmed under its id, the process is let go, the claim
+// is suspended by the daemon, and nothing is charged.
 func TestASuspendOverADeadProcessLandsWhereItArrives(t *testing.T) {
 	h, dead := workingOverADeadProcessTheTakeBackMissed(t)
 	held := h.pending().ID
 
 	err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-		By: SuspendedByOperator, NeverHold: true})
+		By: SuspendedByDaemon, NeverHold: true})
 
 	if err != nil {
 		t.Fatalf("the suspension of a claim over a dead process returned %v, want it landed", err)
 	}
 	h.wantState(StateSuspended)
 	c := h.claim()
-	if c.Locator != nil || c.SuspensionHeld || c.SuspendedBy != SuspendedByOperator {
-		t.Fatalf("the suspended claim is %+v, want its process let go, nothing held, and the operator named as the source", c)
+	if c.Locator != nil || c.SuspensionHeld || c.SuspendedBy != SuspendedByDaemon {
+		t.Fatalf("the suspended claim is %+v, want its process let go, nothing held, and the daemon named as the source", c)
 	}
 	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != dead {
 		t.Errorf("the runtime was asked to stop %+v, want the dead process the claim recorded, %+v", suspend.Locator, dead)
 	}
-	if p := h.pending(); p.ID == held || !p.ConfirmedAt.IsZero() || !p.Interrupted {
-		t.Errorf("the claim holds %+v, want the task of the dead turn back under a new id, unconfirmed and marked interrupted", p)
+	if p := h.pending(); p.ID != held || !p.ConfirmedAt.IsZero() || !p.Interrupted {
+		t.Errorf("the claim holds %+v, want the task %s of the dead turn back under its id, unconfirmed and marked interrupted", p, held)
 	}
 	h.wantBudgets(Budgets{})
 	h.wantCalls("Spawn", 1)
@@ -279,7 +279,7 @@ func TestASuspendOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *tes
 	}
 
 	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-		By: SuspendedByOperator, NeverHold: true}); err != nil {
+		By: SuspendedByDaemon, NeverHold: true}); err != nil {
 		t.Fatalf("the suspension of the restored claim returned %v, want it landed", err)
 	}
 
@@ -345,7 +345,7 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 				}
 
 				if err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-					By: SuspendedByOperator, NeverHold: true}); err != nil {
+					By: SuspendedByDaemon, NeverHold: true}); err != nil {
 					t.Fatalf("the suspension over the process the read found gone returned %v, want it landed", err)
 				}
 
@@ -354,8 +354,8 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 					t.Errorf("stopped sessions %v, want the dead process's own session once", *stopped)
 				}
 				p := h.pending()
-				if p.ID == held.ID || !p.ConfirmedAt.IsZero() || !p.Interrupted || p.OutOfMemory != verdict.outOfMemory {
-					t.Errorf("the claim holds %+v, want the dead turn's task back under a new id, unconfirmed, interrupted and marked out of memory %v",
+				if p.ID != held.ID || !p.ConfirmedAt.IsZero() || !p.Interrupted || p.OutOfMemory != verdict.outOfMemory {
+					t.Errorf("the claim holds %+v, want the dead turn's task back under its id, unconfirmed, interrupted and marked out of memory %v",
 						p, verdict.outOfMemory)
 				}
 				read := runtime.Observation{Kind: runtime.Gone}
@@ -426,7 +426,7 @@ func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *test
 			h.store.fail("PutDelivery", tc.err)
 
 			err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-				By: SuspendedByOperator, NeverHold: true})
+				By: SuspendedByDaemon, NeverHold: true})
 
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("the suspension whose take-back the store did not take returned %v, want the store's error", err)
@@ -467,7 +467,7 @@ func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *test
 				}
 			}
 			if err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-				By: SuspendedByOperator, NeverHold: true}); err != nil {
+				By: SuspendedByDaemon, NeverHold: true}); err != nil {
 				t.Fatalf("the suspension asked again once the store answers returned %v, want it landed", err)
 			}
 			h.wantState(StateSuspended)
@@ -512,7 +512,7 @@ func TestASuspendIsHeldOverALiveTurnWhereADeadProcessWouldLandIt(t *testing.T) {
 
 	var refused *RefusedError
 	err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-		By: SuspendedByOperator, NeverHold: true})
+		By: SuspendedByDaemon, NeverHold: true})
 
 	if !errors.As(err, &refused) || refused.State != StateWorking {
 		t.Fatalf("the suspension that may not be held returned %v, want a refusal naming %s", err, StateWorking)

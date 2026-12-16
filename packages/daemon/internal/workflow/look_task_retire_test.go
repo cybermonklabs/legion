@@ -119,23 +119,6 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			},
 		},
 		{
-			name:         "hold met by start",
-			issue:        "LEGION-209",
-			wantRole:     claim.RoleTester,
-			wantLook:     1,
-			wantReported: []bool{false},
-			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
-				rig := childCheckRig(t)
-				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
-				if res := rig.apply("operator-hold", intake.CheckLookEnded{
-					Issue: "LEGION-209", Look: 1, OpenedAt: checkOpened, Cause: "operator hold",
-				}); res.Refusal != nil {
-					t.Fatalf("hold met by start refused: %+v", res.Refusal)
-				}
-				return rig.pool, before, checkOpened
-			},
-		},
-		{
 			name:         "failed claim",
 			issue:        "LEGION-209",
 			wantRole:     claim.RoleTester,
@@ -238,7 +221,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 					Phase: phase.Implementing, Generation: 8, Status: "in_progress", Rank: "V", LastDispatchSeq: 1,
 				}, phase.Implementing)
 				// Seed an open production check opened at generation 7; LEGION-209 is now running
-				// again at generation 8 and leaves with no merge (parked in backlog).
+				// again at generation 8 and leaves with no merge (parked in icebox).
 				putProductionCheck(t, rig.pool, record.ProductionCheck{
 					Issue: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion",
 					Number: 43, MergeSHA: "merge-43", Role: claim.RoleTester,
@@ -250,7 +233,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				})
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				if res := rig.apply("parked", intake.DispatchIssue{
-					Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog",
+					Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "icebox",
 					Title: "child", Parent: "LEGION-208", Rank: "V",
 				}); res.Refusal != nil {
 					t.Fatalf("leave with no merge refused: %+v", res.Refusal)

@@ -987,7 +987,7 @@ func terminal(p *corev1.Pod) bool {
 // image, the one this runtime launches every container with (r.image), and whether there is one.
 // A pod is built whole from one image, so one container's drift is the pod's: it was launched by
 // another release of the daemon, and its agents call this daemon as that release. An issue pod on
-// another image keeps working, however old, until its idle release (the image is drift that
+// another image keeps working, however old, until the pod is next made (the image is drift that
 // drains, runtime.DriftImage), and a launch into it keeps it (relaunch); a release whose daemon
 // can no longer serve such a pod raises the floor, and the round that the floor kind opens
 // replaces it (Contracts.Below). The controller's pod, which no round covers, is replaced by the next
@@ -1334,40 +1334,6 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 	return s, nil
 }
 
-// AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
-// is branch, "" for the issue's own (the shared `jj metaedit --update-author`, run in that working
-// copy on the issue's volume), over the claim's connection. The recorded process must still be the
-// claim's running pod: the connection is its. That is the one rule for a request a role's shim
-// answers in the issue's workspace (runningProcessConn), and each of its refusals opens with
-// "adopt <claim>'s working copy".
-func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
-	conn, err := r.runningProcessConn(loc)
-	if err != nil {
-		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
-	}
-	if err := conn.AdoptWorkingCopy(ctx, id, branch, r.slowCommandTimeout); err != nil {
-		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
-	}
-	return nil
-}
-
-// StartAtBranch has the agent's shim start the working copy of the pod's own workspace, on the
-// issue's volume, at the issue's branch (workspace.StartAtBranch, which the shim runs) over the
-// claim's connection, bounded by runtime.StartAtBranchTimeout. The recorded process must still be
-// the claim's running pod, by the one rule for a request a role's shim answers in the issue's
-// workspace (runningProcessConn), and each of its refusals opens with "start <claim>'s working copy".
-func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
-	conn, err := r.runningProcessConn(loc)
-	if err != nil {
-		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
-	}
-	started, err := conn.StartAtBranch(ctx, at, runtime.StartAtBranchTimeout)
-	if err != nil {
-		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
-	}
-	return started, nil
-}
-
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 // WorkspaceWork asks the shim of the claim token names to read unpushed work in the issue's
@@ -1409,6 +1375,28 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 	return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
 }
 
+// SaveWorkspaceWork has the shim of token's process push the issue workspace's unsaved work to
+// origin (runtime.WorkspaceSaver), through the same rule as the read (runningClaimConn). The answer
+// names the pod the claim's process runs in.
+func (r *Runtime) SaveWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.SavedWork, error) {
+	conn, held, err := r.runningClaimConn(ctx, issue, token)
+	if err != nil {
+		return runtime.SavedWork{}, err
+	}
+	saver, ok := conn.(interface {
+		SaveWorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.SavedWork, error)
+	})
+	if !ok {
+		return runtime.SavedWork{}, fmt.Errorf("save %s's workspace over %s: its connection asks no save", issue, token)
+	}
+	saved, err := saver.SaveWorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
+	if err != nil {
+		return runtime.SavedWork{}, fmt.Errorf("save %s's workspace over %s: %w", issue, token, err)
+	}
+	saved.PodUID = held.Locator.Sandbox.PodUID
+	return saved, nil
+}
+
 // podWorkspaceWork is WorkspaceWork's read of the issue workspace in pod, the pod that the claim
 // asked records, through a reader other than the shim of asked. Each reader is sent mergedHeads,
 // the heads the read through asked was sent, so each leaves out the same merged heads. shims is the
@@ -1438,7 +1426,7 @@ func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked
 	none := runtime.WorkspaceWork{PodUID: pod}
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session != nil {
-		return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
+		return r.launcherRead(ctx, issue, pod, session, mergedHeads)
 	}
 	var unasked []claim.Token
 	if len(shims) == 0 {
@@ -1523,12 +1511,11 @@ func (r *Runtime) runningClaimConn(ctx context.Context, issue string, token clai
 }
 
 // runningProcessConn is the one rule for a request a role's shim answers in the issue's workspace
-// (AdoptWorkingCopy, StartAtBranch, and WorkspaceWork through runningClaimConn and podRoleConns):
-// the process loc records must run in the issue's own running pod, since the shim of loc's claim
-// works in that workspace. It answers the connection to that claim's shim. A locator this runtime
-// did not mint, a pod that is not the recorded one or not running, and a claim with no connection
-// are each a refusal, which names what failed and, for the last two, loc's claim. Each caller
-// opens the refusal with its own prefix.
+// (WorkspaceWork through runningClaimConn and podRoleConns): the process loc records must run in
+// the issue's own running pod, since the shim of loc's claim works in that workspace. It answers the
+// connection to that claim's shim. A locator this runtime did not mint, a pod that is not the
+// recorded one or not running, and a claim with no connection are each a refusal, which names what
+// failed and, for the last two, loc's claim. Each caller opens the refusal with its own prefix.
 func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) {
 	if err := r.checkLocator(loc); err != nil {
 		return nil, err
@@ -1583,8 +1570,8 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // Each Sandbox whose pod runs an image other than the runtime's (imageDrift), or as a
 // ServiceAccount other than the configured one (accountDrift), is warned of, named with both
 // images or both accounts, at the boot reconciliation and at every sweep until the pod is
-// replaced — an issue pod for the image at its idle release or by a round another drift or the
-// floor opens (an image alone opens none), and for the account by its update round; the
+// replaced — an issue pod for the image when the pod is next made or by a round another drift or
+// the floor opens (an image alone opens none), and for the account by its update round; the
 // controller's pod, which no round covers, by its next launch that installs no plugin (warnPodDrift,
 // roundCovers): a release whose daemon stops serving a route, or stops setting a variable, that
 // the previous image's agents call or read leaves such a pod's agents calling this daemon as the
@@ -1642,7 +1629,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 // (leakCheckDrift). Each kind of drift is one warning of its own, naming the Sandbox and the held
 // and current values, as ReconcileOrphans says, so a pod holding several is named once for each,
 // at every orphan sweep. Each warning says what ends that drift for the pod's kind (podKindOf): an
-// issue pod keeps its image and its leak check until its idle release, unless the floor rises
+// issue pod keeps its image and its leak check until the pod is next made, unless the floor rises
 // above it (Contracts.Below), and is replaced for its account by the update round that kind opens; the
 // controller's pod, which no round covers, is replaced by its next launch that installs no plugin.
 // A Sandbox whose labels name no kind (podKindOf) is held to no account, since there is none its
@@ -1659,7 +1646,7 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	covered := err == nil && roundCovers(kind)
 	keeps := "its next launch that installs no plugin replaces the pod"
 	if covered {
-		keeps = "the pod keeps it until its idle release, unless the floor rises above the pod's contract"
+		keeps = "the pod keeps it until it is next made, unless the floor rises above the pod's contract"
 	}
 	if other, drifted := imageDrift(pod, r.image); drifted {
 		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; its agents call this daemon as the older release, and %s", u.GetName(), other, r.image, keeps),

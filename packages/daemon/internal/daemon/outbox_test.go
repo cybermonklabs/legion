@@ -2110,8 +2110,8 @@ func queueMergeForward(t *testing.T, listener *listenerStandIn) (*outbox, int64,
 }
 
 // queueRoleMessage queues a role message to LEGION-208's implementer, whose claim the daemon
-// supervises and has not released (startedClaim), as TestOutboxRoleMessageToAClaimNotReleasedIsPublished
-// queues it, and answers the runner, the row's id and the implementer's topic.
+// supervises (startedClaim), as TestOutboxRoleMessageToASupervisedClaimIsPublished queues it, and
+// answers the runner, the row's id and the implementer's topic.
 func queueRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	runner, sup, pool := hookRunner(t, listener.publisher)
@@ -2357,41 +2357,6 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 	}
 }
 
-// A role message only informs - of a CI settlement, a design gate's move, an approved round stuck
-// on its merge state - so a role whose pod was released is told nothing and is not woken for it:
-// the row ends before any publish. Published, it would meet the listener's answer for a role
-// nobody holds, which raises the role's wake, and the pod would come back for a message the row
-// had already dropped.
-func TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	publisher := &outboxPublisher{}
-	runner, sup, pool := hookRunner(t, publisher)
-	implementer := releasedClaim(t, sup, claim.RoleImplementer)
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208",
-		record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
-
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the role message: %v", err)
-	}
-
-	if published := publisher.publishes(); len(published) != 0 {
-		t.Fatalf("publishes = %#v, want none: the released role is not told", published)
-	}
-	if left := outboxRows(t, pool); left != 0 {
-		t.Fatalf("outbox rows left = %d, want the message finished", left)
-	}
-	// The row ends without a wake as well as without a publish: a wake here would bring the pod
-	// back for a message the row has already dropped.
-	if held := implementer.Claim(); !held.Released() {
-		t.Fatalf("the implementer is %s by %s, want it still released: the message is no wake", held.State, held.SuspendedBy)
-	}
-	if resumes := podResumes(t, pool, "LEGION-208"); resumes != 0 {
-		t.Fatalf("recorded wakes = %d, want none: the message is no wake", resumes)
-	}
-}
-
 // startedClaim creates role's claim on LEGION-208 as a launch that has not registered yet, so a
 // start queued for it finds it and hands it its task: what the claim then holds is what the start
 // delivered.
@@ -2405,9 +2370,9 @@ func startedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Mac
 	return machine
 }
 
-// A role whose claim this daemon supervises and has not released is published to as before: the
-// claim read stops only the message to a released pod.
-func TestOutboxRoleMessageToAClaimNotReleasedIsPublished(t *testing.T) {
+// A role message to a claim this daemon supervises is published on the role's topic, and the row
+// finishes.
+func TestOutboxRoleMessageToASupervisedClaimIsPublished(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	publisher := &outboxPublisher{}
@@ -2712,68 +2677,53 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 	}
 }
 
-// The stop of a task stops the process of the step it ran with the session kept (workflow's
-// stopTask holds the issue, then writes the op step_stop): the executor suspends the claim as a
-// suspend row does, with the daemon as the source, so the session stays, the runtime's process is
+// A suspend row stops the process of the claim's step with the session kept: the executor
+// suspends the claim with the daemon as the source, so the session stays, the runtime's process is
 // suspended once, and an idle release that reaches the claim afterwards cannot take the
-// suspension over, since a release ranks below the daemon (supervise's suspendedAgain). The
-// suspend row is the twin: one body serves both ops.
-func TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession(t *testing.T) {
+// suspension over, since a release ranks below the daemon (supervise's suspendedAgain).
+func TestASuspendRowSuspendsTheClaimAsTheDaemonAndKeepsItsSession(t *testing.T) {
 	t.Parallel()
-	for _, op := range []record.SuperviseOp{"step_stop", "suspend"} {
-		t.Run(string(op), func(t *testing.T) {
-			ctx := context.Background()
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
-			putOutboxIssue(t, pool, records, issue)
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION",
-				pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-				}},
-			}
-			start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Task: "Test it.", Generation: issue.Generation}, time.Now())
-			start.ID = 57
-			if err := runner.execute(ctx, start); err != nil {
-				t.Fatalf("start the tester: %v", err)
-			}
-			token, err := claim.NewToken("legion", issue.Key, claim.RoleTester)
-			if err != nil {
-				t.Fatal(err)
-			}
-			machine, found := sup.Machine(token)
-			if !found {
-				t.Fatal("the supervisor has no tester claim")
-			}
-			if err := machine.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: 1, Session: "ses-test", SessionFile: "/tmp/test.jsonl"}); err != nil {
-				t.Fatalf("register the tester: %v", err)
-			}
-			if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: 1, Session: "ses-test"}); err != nil {
-				t.Fatalf("ready the tester: %v", err)
-			}
-			// The stop holds the issue before it stops the step, in the fact's transaction.
-			issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
-			putOutboxIssue(t, pool, records, issue)
-			stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: claim.RoleTester, Generation: issue.Generation,
-				Reason: "task a of LEGION-208 was stopped by its owner"}, time.Now())
-			stop.ID = 58
-			if err := runner.execute(ctx, stop); err != nil {
-				t.Fatalf("run the %s row: %v", op, err)
-			}
-			if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon ||
-				got.Session != "ses-test" || got.SessionFile != "/tmp/test.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
-				t.Fatalf("after the %s row the tester is %s by %q on %q (%q) after %d suspensions, want suspended once by the daemon with its session kept",
-					op, got.State, got.SuspendedBy, got.Session, got.SessionFile, len(rt.CallsOf("Suspend")))
-			}
-			if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, Reason: "the pod is idle", By: supervise.SuspendedByReleased}); err != nil {
-				t.Fatalf("an idle release of the stopped tester: %v", err)
-			}
-			if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon || got.Session != "ses-test" {
-				t.Fatalf("after an idle release the tester is %s by %q on %q, want the daemon's suspension kept with its session", got.State, got.SuspendedBy, got.Session)
-			}
-		})
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
+	putOutboxIssue(t, pool, records, issue)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION",
+		pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		}},
+	}
+	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Task: "Test it.", Generation: issue.Generation}, time.Now())
+	start.ID = 57
+	if err := runner.execute(ctx, start); err != nil {
+		t.Fatalf("start the tester: %v", err)
+	}
+	token, err := claim.NewToken("legion", issue.Key, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, found := sup.Machine(token)
+	if !found {
+		t.Fatal("the supervisor has no tester claim")
+	}
+	if err := machine.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: 1, Session: "ses-test", SessionFile: "/tmp/test.jsonl"}); err != nil {
+		t.Fatalf("register the tester: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: 1, Session: "ses-test"}); err != nil {
+		t.Fatalf("ready the tester: %v", err)
+	}
+	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RoleTester, Generation: issue.Generation,
+		Reason: "the testing of LEGION-208 ended"}, time.Now())
+	stop.ID = 58
+	if err := runner.execute(ctx, stop); err != nil {
+		t.Fatalf("run the suspend row: %v", err)
+	}
+	if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon ||
+		got.Session != "ses-test" || got.SessionFile != "/tmp/test.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
+		t.Fatalf("after the suspend row the tester is %s by %q on %q (%q) after %d suspensions, want suspended once by the daemon with its session kept",
+			got.State, got.SuspendedBy, got.Session, got.SessionFile, len(rt.CallsOf("Suspend")))
 	}
 }
 
@@ -4584,7 +4534,7 @@ func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
-		RefreshGate:    supervise.NewRefreshGate(0),
+		PluginFloor:    24,
 	}
 	t.Cleanup(sup.stop)
 	return sup, rt

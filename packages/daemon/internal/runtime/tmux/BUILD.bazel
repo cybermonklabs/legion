@@ -92,7 +92,6 @@ go_test(
         "spawn_review_test.go",
         "spawn_test.go",
         "spendattrs_test.go",
-        "start_at_branch_test.go",
         "tmux_real_test.go",
         "tmuxpath_test.go",
         "verify_test.go",

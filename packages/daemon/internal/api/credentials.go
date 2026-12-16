@@ -173,9 +173,9 @@ const timeFormat = "2006-01-02T15:04:05.999999999Z07:00"
 // redeem is every route's one grant check. A grant serves each request of the command it was
 // minted for until it expires, and a claim grant only while its claim is supervised under the
 // registration that minted it; the credential routes check that again after their GitHub await. A
-// claim grant whose claim speaks another plugin contract than the daemon's is refused the
-// stale-caller 409 here, once every other check has passed: every grant-bearing route takes its
-// claim caller's staleness from this one place. A claim grant it takes notes its claim as the
+// claim grant whose claim speaks a plugin contract this daemon does not serve (PluginFloor) is
+// refused the stale-caller 409 here, once every other check has passed: every grant-bearing route
+// takes its claim caller's staleness from this one place. A claim grant it takes notes its claim as the
 // request's requester (noteRequester), whose stream apply waits for.
 //
 // A controller grant is returned here without consulting the controller record at all (LEGION-164):

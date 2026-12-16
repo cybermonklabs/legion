@@ -41,7 +41,7 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 	h.m.mu.Unlock()
 
 	replaced := h.generation()
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 	h.must(RequestRetry{Claim: h.token, FreshSession: true})
 	h.wantState(StateLaunching)
 	if got := h.m.LastAnswer(); got != (Answer{}) {
@@ -73,7 +73,7 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 }
 
 // A resume continues the session it resumes, so an answer an earlier launch of that session gave
-// is the session's own, also when it reaches the machine after the operator's suspend and resume
+// is the session's own, also when it reaches the machine after a suspension and the resume
 // did: those are handled on their own requests, while the answer waits behind the stream's queue
 // and the claim's inbox. The session stays and the generation moves, and the queued answer is the
 // last one until the resumed process answers. The stream keeps the order a claim's frames arrive
@@ -84,8 +84,8 @@ func TestAQueuedAnswerSurvivesAResumeOfTheSameSession(t *testing.T) {
 	h.reach(StateIdle)
 	before, generation := h.claim().Session, h.generation()
 	h.must(StreamAnswered{Claim: h.token, Model: "earlier/1", Generation: generation})
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
+	h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 	h.wantCalls("Resume", 1)
 	h.relaunched()
 	if before == "" || h.claim().Session != before || h.generation() == generation {

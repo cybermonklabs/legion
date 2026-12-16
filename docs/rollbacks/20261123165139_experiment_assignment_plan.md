@@ -11,6 +11,6 @@ An earlier image names the columns of `experiment_assignments` in each statement
 What the rollback costs: an issue drawn into an arm whose `plan` is `default` before the rollback has its group read by no code while the earlier release runs, so the plan its owner gives is taken and run.
 Rolling forward does not undo that: such an issue's row still reads `default`, so a run that started on its owner's plan while the earlier release ran goes on with that plan, since its first step does not run again.
 From then on its owner can change only the text of a running task of that plan.
-Each other later version of the plan and each `stop_task` on the issue is answered `409 PLAN_NOT_TAKEN`.
+Each other later version of the plan is answered `409 PLAN_NOT_TAKEN`.
 That lasts until the issue's next run, whose first step passes the plan over, or until the issue leaves the workflow, which ends the run.
 Rolling forward again also costs the window the other way: an issue the earlier release drew while it ran reads the empty word afterwards and runs as an issue with no experiment does.

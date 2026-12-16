@@ -33,10 +33,6 @@ const (
 	ownerMoveWorker    = "ses-child-implementer"
 )
 
-// setBackYieldedLine is the line the outbox logs when a set-back finishes without writing, because
-// a status change came after the write it undoes.
-const setBackYieldedLine = "outbox set-back finished without writing: the issue's status changed after the write it undoes"
-
 // issueLogEntry is one event of the child's Dispatch event log: at seq, of type typ, by actor. status
 // is the issue's status after the event, and changed the fields the write moved. changed is nil for
 // a write that moved no field, a write of the status the issue already shows among them, since
@@ -353,13 +349,31 @@ func (r *ownerMoveRig) holdsRecorded(status, recorded string, move int64) {
 	}
 }
 
-// yielded is the set-back's one log line that it finished without writing, naming the owner's
-// first move by its sequence and its session.
-func (r *ownerMoveRig) yielded(move int64) {
+func (r *ownerMoveRig) setBackRow(observed int64) int64 {
 	r.t.Helper()
-	lines := loggedMessages(r.t, r.logs.String(), setBackYieldedLine)
-	if len(lines) != 1 || lines[0]["issue"] != ownerMoveChild || lines[0]["seq"] != float64(move) || lines[0]["actor"] != "session:"+ownerMoveArchitect {
-		r.t.Fatalf("the set-back logged %v, want one %q naming %s, the owner's move at %d and its session", lines, setBackYieldedLine, ownerMoveChild, move)
+	writes := r.statusWritesLeft()
+	if len(writes) != 1 || writes[0].Kind != record.ReassertStatusRow || writes[0].Status != "in_progress" ||
+		writes[0].ObservedStatus != "icebox" || writes[0].ObservedSeq != observed {
+		r.t.Fatalf("the worker's queued status writes = %+v, want one set-back of its icebox at %d to in_progress", writes, observed)
+	}
+	var id int64
+	if err := r.pool.QueryRow(context.Background(), `select id from outbox where issue = $1 and kind = $2`,
+		ownerMoveChild, string(record.OutboxKindDispatchStatus)).Scan(&id); err != nil {
+		r.t.Fatalf("read the set-back row: %v", err)
+	}
+	return id
+}
+
+func (r *ownerMoveRig) yielded(row, move int64) {
+	r.t.Helper()
+	const message = "outbox set-back finished without writing: the issue's status changed after the write it undoes"
+	lines := loggedMessages(r.t, r.logs.String(), message)
+	if len(lines) != 1 || lines[0]["row"] != float64(row) || lines[0]["issue"] != ownerMoveChild ||
+		lines[0]["seq"] != float64(move) || lines[0]["actor"] != "session:"+ownerMoveArchitect {
+		r.t.Fatalf("the set-back logged %v, want row %d yielding to the owner's move %d on %s", lines, row, move, ownerMoveChild)
+	}
+	if left := r.statusWritesLeft(); len(left) != 0 {
+		r.t.Fatalf("the child's status lane still holds %+v, want the set-back finished", left)
 	}
 }
 
@@ -387,13 +401,9 @@ func (r *ownerMoveRig) restored(after int64) {
 // daemon queued or has in flight when the move arrives (dispatch://INFRA-3178 R3, the plan's list
 // L2). Each row puts the writes in its order through the daemon's two handlers, as the consumer
 // applies Dispatch's events, and runs the outbox's status executor against a Dispatch that answers
-// from one event log. "In flight" is a set-back whose lease the lane took before the owner's
-// events reached the log: its read is taken before them (rows 3, 4, 6 and 9) or after them (row
-// 5). Rows 1 to 3 hold through the drop of the child's status writes and the executor's own stop at
-// a third status. Rows 4 to 6 end with Dispatch back at the status the set-back observed, so only
-// the set-back's read of the events after its write stops it. Rows 7 to 9 hold that read to its
-// narrow meaning: only a status change after the set-back's write cancels it, so a worker's own
-// writes are still set back.
+// from one event log. In flight means the set-back's lease was taken before the owner's moves;
+// the moves occur before its first read or after it, while its first write is in flight. The
+// returning-to-icebox cases require the event history rather than the final status alone.
 func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlight(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -436,46 +446,49 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlig
 			r.run()
 			r.holds(record.DoneStatus, move)
 		}},
-		{"row 4: a worker's backlog with its set-back leased and its read taken, then the owner's icebox and backlog", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
+		{"a worker's icebox, read set-back, then owner's triage and icebox", func(r *ownerMoveRig) {
+			observed := r.write(ownerMoveWorker, "icebox")
+			row := r.setBackRow(observed)
 			var move int64
-			r.inFlight(false, &move, "icebox", "backlog")
+			r.inFlight(false, &move, "triage", "icebox")
 			r.run()
-			r.holds("backlog", move)
-			r.yielded(move)
+			r.holds("icebox", move)
+			r.yielded(row, move)
 		}},
-		{"row 5: a worker's backlog with its set-back leased, the owner's icebox and backlog, then its first read", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
+		{"a worker's icebox, owner's triage and icebox, then set-back read", func(r *ownerMoveRig) {
+			observed := r.write(ownerMoveWorker, "icebox")
+			row := r.setBackRow(observed)
 			var move int64
-			r.inFlight(true, &move, "icebox", "backlog")
+			r.inFlight(true, &move, "triage", "icebox")
 			r.run()
-			r.holds("backlog", move)
-			r.yielded(move)
+			r.holds("icebox", move)
+			r.yielded(row, move)
 		}},
-		{"row 6: a worker's backlog with its set-back leased and its read taken, then the owner's done and backlog", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
+		{"a worker's icebox, read set-back, then owner's done and icebox", func(r *ownerMoveRig) {
+			observed := r.write(ownerMoveWorker, "icebox")
+			row := r.setBackRow(observed)
 			var move int64
-			r.inFlight(false, &move, record.DoneStatus, "backlog")
+			r.inFlight(false, &move, record.DoneStatus, "icebox")
 			r.run()
-			// The owner's done closed the child, and its record holds no merge: the owner's backlog
-			// after it keeps the record closed at done (D17: a non-person's backlog cannot bypass the
-			// next closed-history decision), while Dispatch shows the owner's backlog.
-			r.holdsRecorded("backlog", record.DoneStatus, move)
-			r.yielded(move)
+			// The owner's done closed the child, and its record holds no merge: the owner's icebox
+			// after it keeps the record closed at done (D17: a non-person's park cannot bypass the
+			// next closed-history decision), while Dispatch shows the owner's icebox.
+			r.holdsRecorded("icebox", record.DoneStatus, move)
+			r.yielded(row, move)
 		}},
-		{"row 7: a worker's backlog, then the worker's done", func(r *ownerMoveRig) {
+		{"row 4: a worker's backlog, then the worker's done", func(r *ownerMoveRig) {
 			first := r.write(ownerMoveWorker, "backlog")
 			r.write(ownerMoveWorker, record.DoneStatus)
 			r.run()
 			r.restored(first)
 		}},
-		{"row 8: a worker's backlog, then the worker's backlog again", func(r *ownerMoveRig) {
+		{"row 5: a worker's backlog, then the worker's backlog again", func(r *ownerMoveRig) {
 			first := r.write(ownerMoveWorker, "backlog")
 			r.write(ownerMoveWorker, "backlog")
 			r.run()
 			r.restored(first)
 		}},
-		{"row 9: a worker's backlog with its set-back in flight, the owner's backlog, then the owner's done", func(r *ownerMoveRig) {
+		{"row 6: a worker's backlog with its set-back in flight, the owner's backlog, then the owner's done", func(r *ownerMoveRig) {
 			first := r.write(ownerMoveWorker, "backlog")
 			var same int64
 			r.inFlight(false, &same, "backlog")

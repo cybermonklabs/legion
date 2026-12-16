@@ -356,50 +356,6 @@ func valueStripCases() map[string]valueStripCase {
 	waitingOnIssue := strconv.Quote(waitingOnIssueKind)
 	answeredAt := time.Date(2026, 9, 22, 8, 45, 0, 0, time.UTC)
 	return map[string]valueStripCase{
-		// A pod recording 51 and 59 is served the report of claims nothing will wake without its
-		// retired entries, since the pod's 51 process parses `strandedClaims[].state` with an
-		// enum of `suspended` and `failed` and refuses the whole body for the `retired` of
-		// version.go's 56. Every entry of Legion's roles whose state that process knows stays, in
-		// the order the report named it. A pod this far back is below deploymentRolesContract too,
-		// so an entry of a role of the deployment goes. The field is older than the floor, so the
-		// case names no value that arrived with it.
-		droppedStrandedState: {
-			state: populatedState, low: treeContract, high: fixAttemptsContract,
-			carries: func(t *testing.T, body []byte) bool {
-				stranded, _ := strandedServed(t, body)
-				return slices.ContainsFunc(stranded, func(entry map[string]string) bool {
-					return entry["state"] == string(supervise.StateRetired)
-				})
-			},
-			stays: func(t *testing.T, whole, mixed []byte) {
-				every, _ := strandedServed(t, whole)
-				var kept []map[string]string
-				for _, entry := range every {
-					// The pod is below deploymentRolesContract too, so a claim of a role outside
-					// Legion's six is no entry of its body either (shaping.go's
-					// withoutDeploymentRoleClaims).
-					if entry["state"] != string(supervise.StateRetired) && claim.IsBuiltin(claim.Role(entry["role"])) {
-						kept = append(kept, entry)
-					}
-				}
-				if len(kept) == 0 {
-					t.Fatalf("the fixture's state names %v, want a retired claim nothing will wake beside claims in other states; this proves nothing", every)
-				}
-				stranded, carried := strandedServed(t, mixed)
-				if !carried {
-					t.Fatalf("the {%d, %d} pod is served no strandedClaims: the key is never absent and never null; %s",
-						treeContract, fixAttemptsContract, mixed)
-				}
-				if !reflect.DeepEqual(stranded, kept) {
-					t.Errorf("the {%d, %d} pod is served the claims nothing will wake %v, want %v: the pod's %d process refuses the whole body for a retired entry",
-						treeContract, fixAttemptsContract, stranded, kept, treeContract)
-				}
-			},
-			// One claim nothing will wake, in a state no row declares.
-			undeclaredState: State{StrandedClaims: []StrandedClaim{
-				{Issue: "LEGION-212", Role: claim.RoleTester, State: undeclaredValue},
-			}},
-		},
 		// A pod recording 64 and 85 is served the wait of every root a person declined without
 		// its answered pair: `declined` arrived at version.go's 68, and the pod's 64 process
 		// parses `answeredBy` with an enumeration of the eight values before it. The `waitingOn`
@@ -624,8 +580,8 @@ func valueStripCases() map[string]valueStripCase {
 				Architect: &ClaimView{Session: "ses_architect_215", PendingTask: &PendingTaskView{Phase: phase.Phase(undeclaredValue), QueuedAt: answeredAt}}},
 		},
 		// A pod recording the contract before shapedAnswersContract is served every issue held for
-		// `task-stopped` or `children` without its `holdReason`: the two arrived at
-		// OwnerPlanContract, and the pod's process reads the key with `z.literal("escalated")`.
+		// `children` without its `holdReason`: the reason arrived at OwnerPlanContract, and the pod's
+		// process reads the key with `z.literal("escalated")`.
 		// The hold's `heldFrom` stays, served as implementing where it is step, since such a pod is
 		// below deploymentRolesContract too, and so does every escalated hold. No pod's reckoning holds
 		// a claim at or above shapedAnswersContract, since a build from that contract on states
@@ -636,7 +592,7 @@ func valueStripCases() map[string]valueStripCase {
 			state: heldIssues, low: shapedAnswersContract - 1, high: OwnerPlanContract,
 			carries: func(t *testing.T, body []byte) bool {
 				for _, hold := range holdsServed(t, body) {
-					if hold[0] == string(record.HoldTaskStopped) || hold[0] == string(record.HoldForChildren) {
+					if hold[0] == string(record.HoldForChildren) {
 						return true
 					}
 				}
@@ -646,7 +602,7 @@ func valueStripCases() map[string]valueStripCase {
 				served := holdsServed(t, mixed)
 				for key, hold := range holdsServed(t, whole) {
 					want := hold
-					if hold[0] == string(record.HoldTaskStopped) || hold[0] == string(record.HoldForChildren) {
+					if hold[0] == string(record.HoldForChildren) {
 						want[0] = ""
 					}
 					// The pod is below deploymentRolesContract too, so a hold from step is served as
@@ -664,9 +620,9 @@ func valueStripCases() map[string]valueStripCase {
 			undeclaredIssue: Issue{Key: "SHAPES-3", Phase: "held", HoldReason: undeclaredValue, HeldFrom: "testing"},
 		},
 		// A pod recording the contract before shapedAnswersContract is served each row of
-		// `admission.held` under `children_before_retro` or `task_stopped` as `unclassified` with
-		// no `heldBy`: the two arrived at OwnerPlanContract, after the field, and the pod's process
-		// reads `reason` with a `z.enum` of the eleven words before them, and a row of the
+		// `admission.held` under `children_before_retro` as `unclassified` with no `heldBy`: the
+		// word arrived at OwnerPlanContract, after the field, and the pod's process reads `reason`
+		// with a `z.enum` of the eleven words before it, and a row of the
 		// `awaiting_children` gateBasisContract added as `children_first`, the word that wait took
 		// over, with its `heldBy`, which names what that word names (heldReasonStandIn). Every
 		// other row stays as it stands. The pod's claim at OwnerPlanContract moves neither half,
@@ -1208,14 +1164,8 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 				t.Errorf("a pod at %d was served %s, which carries %s: it loses no key it loses today", recorded, body, key)
 			}
 		}
-		stranded, carried := strandedServed(t, body)
-		if !carried {
-			t.Fatalf("the state %s carries no `strandedClaims`, which is never absent", body)
-		}
-		for _, entry := range stranded {
-			if entry["state"] == string(supervise.StateRetired) {
-				t.Errorf("a pod at %d was served the retired stranded entry %v", recorded, entry)
-			}
+		if stranded, carried := strandedServed(t, body); !carried || len(stranded) != 0 {
+			t.Errorf("a pod at %d was served strandedClaims %v (carried %t), want the stand-in `[]` its reader requires", recorded, stranded, carried)
 		}
 		logged := logs.String()
 		if !strings.Contains(logged, `"pluginContract":42`) || !strings.Contains(logged, `"claim":"legion-legion-legion-208-planner"`) {
@@ -1348,6 +1298,24 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 	})
 }
 
+// strandedServed is the `strandedClaims` a state body carries, entry for entry, and whether the
+// key is on the wire at all: the stand-in a caller below the suspension-removed entry is served.
+func strandedServed(t *testing.T, body []byte) (stranded []map[string]string, carried bool) {
+	t.Helper()
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode state %s: %v", body, err)
+	}
+	raw, carried := state["strandedClaims"]
+	if !carried {
+		return nil, false
+	}
+	if err := json.Unmarshal(raw, &stranded); err != nil {
+		t.Fatalf("decode strandedClaims %s: %v", raw, err)
+	}
+	return stranded, stranded != nil
+}
+
 // processlessClaims is a project whose claims record contract and hold no process, as every
 // suspended, failed and retired claim does (supervise's letGo): no claim of it is in any pod.
 func processlessClaims(contract int) []supervise.Claim {
@@ -1374,17 +1342,21 @@ func TestTheServedContractsOfACallerBelowTheFloor(t *testing.T) {
 	}
 }
 
-// Every answer of the table has a row in shapeAnswer: a shape change that lands with no row of
-// its own is an answer this names and that does not, which is a programming error rather than a
-// body served unshaped.
+// Every answer of the table that a route still writes has a row in shapeAnswer: a shape change
+// that lands with no row of its own is an answer this names and that does not, which is a
+// programming error rather than a body served unshaped. A retired answer (answerRetired) is
+// written by no route, so no row of shapeAnswer is owed it.
 //
-// Each row is handed a body its own route could write, because the eight rows that shape a body
-// of their own shape a State, an Issue, the release records, a refusal, the two registrations,
-// the agent actions' answer and the owed answer, and panic on anything else: a row handed the
-// wrong type would fail here as an answer with no row does, and never serve that body unshaped.
+// Each row is handed a body its own route could write, because the seven rows that shape a body
+// of their own shape a State, an Issue, a refusal, the two registrations, the agent actions'
+// answer and the owed answer, and panic on anything else: a row handed the wrong type would fail
+// here as an answer with no row does, and never serve that body unshaped.
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	state := populatedState(t)
 	for _, answer := range Answers() {
+		if answerRetired(answer) {
+			continue
+		}
 		t.Run(string(answer.ID), func(t *testing.T) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
@@ -1413,26 +1385,12 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if shaped.MemoryGroup != "" {
 					t.Error("the record served at the floor carries its tree's memory group, which the reader before memoryContract refuses")
 				}
-			case AnswerReleaseRecords:
-				records := ReleaseRecordsResponse{Releases: []ReleaseRecord{}, Holds: []HoldRecord{},
-					Resumes: []ResumeRecord{{ID: 203, Issue: "LEGION-210", Kind: "pause", Pause: 7}}}
-				body, _ := shapeAnswer(AnswerReleaseRecords, records, ServingFloor, ServingFloor)
-				shaped, isRecords := body.(ReleaseRecordsResponse)
-				if !isRecords {
-					t.Fatalf("the release records were shaped to %T, want a ReleaseRecordsResponse", body)
-				}
-				if len(shaped.Resumes) != 1 || shaped.Resumes[0].Pause != 0 {
-					t.Errorf("the release records served at the floor carry a resume's `pause`, which pauseContract added: %+v", shaped.Resumes)
-				}
-				if records.Resumes[0].Pause != 7 {
-					t.Error("the shaping wrote the resume of the body the route built: the resumes are copied before one is written")
-				}
 			case AnswerRefusal:
 				failure := Failure{Code: "GRANT_NOT_FOUND", Error: "no grant for this command"}
 				if shaped, _ := shapeAnswer(AnswerRefusal, failure, ServingFloor, ServingFloor); shaped != any(failure) {
 					t.Errorf("a plain refusal was shaped to %v, want the body it was given", shaped)
 				}
-				refused := PauseFailure{Failure: Failure{Code: projectPaused, Error: "the project is paused"}, Setting: "runtime: tmux"}
+				refused := PauseFailure{Failure: Failure{Code: projectPaused, Error: "the project is paused"}, Pause: &PauseView{ID: 7}}
 				if shaped, _ := shapeAnswer(AnswerRefusal, refused, ServingFloor, ServingFloor); shaped != any(refused.Failure) {
 					t.Errorf("a PauseFailure was shaped to %+v at the floor, want its Failure alone", shaped)
 				}
@@ -1506,11 +1464,11 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	}
 }
 
-// The eight rows that shape a body of their own panic on a body of another type, as a row that
+// The seven rows that shape a body of their own panic on a body of another type, as a row that
 // does not exist panics: a route that wrote a State under AnswerIssueRecord would otherwise
 // have it served unshaped and in silence.
 func TestShapeAnswerPanicsOnABodyItsRowCannotShape(t *testing.T) {
-	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed} {
+	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed} {
 		t.Run(string(id), func(t *testing.T) {
 			defer func() {
 				if recover() == nil {
@@ -1538,7 +1496,7 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
 	current := h.registerContract(boot, session, DaemonAPIVersion(), true)
-	recorded := DaemonAPIVersion() - 1
+	recorded := PluginFloor() - 1
 	h.makeStale(t, token, session, current.Secret, recorded)
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
@@ -1560,12 +1518,12 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	}
 }
 
-// The four exemptions staleClaim carries are the four it carried before a header existed, and a
-// caller that states a contract is exempt by none of them the less: a claim whose launch installs
-// no plugin, a claim whose update round is open, a claim stored working, and every claim of a
-// daemon that can relaunch nothing is served on the contract its registration recorded.
+// The exemptions staleClaim carries stand for a caller that states a contract as for one that
+// states none: a claim whose launch installs no plugin, a claim whose update round is open, a
+// claim stored ready, idle or working, and every claim of a daemon that can relaunch nothing is
+// served on the contract its registration recorded.
 func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
-	recorded := DaemonAPIVersion() - 1
+	recorded := PluginFloor() - 1
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
 	for _, tc := range []struct {
@@ -1584,6 +1542,20 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 			harness: newHarness,
 			seed: func(t *testing.T, h *harness, token claim.Token) {
 				staleWith(t, h, token, func(c *supervise.Claim) { c.UpdateRound = "round-1" })
+			},
+		},
+		{
+			name:    "a claim stored ready",
+			harness: newHarness,
+			seed: func(t *testing.T, h *harness, token claim.Token) {
+				staleWith(t, h, token, func(c *supervise.Claim) { c.State = supervise.StateReady })
+			},
+		},
+		{
+			name:    "a claim stored idle",
+			harness: newHarness,
+			seed: func(t *testing.T, h *harness, token claim.Token) {
+				staleWith(t, h, token, func(c *supervise.Claim) { c.State = supervise.StateIdle })
 			},
 		},
 		{
@@ -1627,7 +1599,7 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 }
 
 // staleWith is the claim as makeStale left it, with one more field of the stale window set on it
-// — the open update round, or the working state a turn leaves — written to the store and the
+// — the open update round, or the ready, idle or working state — written to the store and the
 // machine rebuilt from it, as makeStale writes its own.
 func staleWith(t *testing.T, h *harness, token claim.Token, with func(*supervise.Claim)) {
 	t.Helper()

@@ -43,10 +43,6 @@
       "startedAt": "2126-09-22T09:16:55Z",
       "endedAt": "2126-09-22T09:16:58Z"
     },
-    "wake": {
-      "kind": "catch-up",
-      "dueAt": "2126-09-22T09:18:03Z"
-    },
     "launchProfile": "legacy"
   },
   "priority": null,

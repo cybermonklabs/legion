@@ -137,14 +137,6 @@ func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 		}
 	})
 
-	t.Run("a stop of the review after a push ends it at the task's head", func(t *testing.T) {
-		t.Parallel()
-		pool, engine := reviewingRun(t)
-		applyRefusingNothing(t, pool, engine, pushed, ownersStop(t, issueOf(t, pool, engine, "LEGION-208"), "a"))
-		if got := reviewEndCommit(t, pool); got != headTwo {
-			t.Fatalf("the stopped review step ends at %q, want %s, the task's head", got, headTwo)
-		}
-	})
 }
 
 // Every run names the commits of its steps: the end of a step names the commit its completion

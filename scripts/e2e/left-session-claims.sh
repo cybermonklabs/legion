@@ -21,12 +21,12 @@
 #     own session (legion-daemon:<PROJECT>) and whose previous claim is S1's (assertion released),
 #     and `dispatch read` prints `Claimed by: nobody` (claimed-by-nobody);
 #   - a-move-releases-its-trees-claim: a second root in planning whose architect session S3 claimed
-#     it; S3's registration ends; the person moves the root to backlog and leaves it there; the same
+#     it; S3's registration ends; the person moves the root to icebox and leaves it there; the same
 #     issue.released, by the daemon's session of S3's claim (released), `Claimed by: nobody`
 #     (claimed-by-nobody), GET /legion/v1/issues/<key>/record names no claimLeft (no-claim-left),
-#     and Dispatch still shows the root in backlog (left-in-backlog);
+#     and Dispatch still shows the root in icebox (left-in-icebox);
 #   - a-persons-claim-stays-with-its-reason: the person claims a third root in planning and moves it
-#     to backlog; the record names claimLeft with holder user:smoke, reason person and the time the
+#     to icebox; the record names claimLeft with holder user:smoke, reason person and the time the
 #     release left the claim (claim-left); the claim stays, with no issue.released, and `dispatch
 #     read` names the person (claim-stays); a caller stating the claim-left entry's own contract in
 #     Legion-Plugin-Contract is served claimLeft (served-at-the-entry), and one stating the contract

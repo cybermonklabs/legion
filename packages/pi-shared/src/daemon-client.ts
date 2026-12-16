@@ -54,15 +54,12 @@ import {
   type LegionReadyRequest,
   LegionRegisterResponse,
   type LegionRegistration,
-  LegionReleaseRecordsRequest,
-  LegionReleaseRecordsResponse,
   LegionReviewAssignRequest,
   LegionRootCloseRequest,
   LegionSignOffRequest,
   LegionStallStoppedRequest,
   type LegionState,
   LegionStateResponse,
-  LegionTaskStopRequest,
   LegionTurnOutcomeRequest,
   LegionTurnOutcomeResponse,
   LegionWaitNewsRequest,
@@ -124,7 +121,8 @@ export interface ExitInput {
 }
 
 /** `claim.ActivityRequest`: what a live role's session is doing, which the daemon writes onto its
- * claim and the idle rule reads (`src/session-activity.ts` builds it). */
+ * claim and reads before it replaces or closes the pod the session runs in
+ * (`src/session-activity.ts` builds it). */
 export type ActivityInput = z.input<typeof LegionActivityRequest>;
 
 /** `api.OwedRequest`: the claim, the session it records and the registration's secret, asking what
@@ -193,13 +191,6 @@ export interface LegionDaemonClient {
     input: OwedInput,
     options?: { readonly signal?: AbortSignal }
   ) => Promise<LegionOwed>;
-  /** The deployment's idle-release records of one window: every release, resume and hold the
-   * daemon recorded at or after `since`, oldest first. It is authenticated by the claim, as
-   * `activity` is, and the claim's secret rides in the body rather than a query string, which
-   * would carry it into every proxy and access log between the pod and the daemon. */
-  readonly releaseRecords: (
-    input: z.input<typeof LegionReleaseRecordsRequest>
-  ) => Promise<z.output<typeof LegionReleaseRecordsResponse>>;
   readonly grant: (
     input: z.input<typeof LegionGrantRequest>
   ) => Promise<z.output<typeof LegionGrantResponse>>;
@@ -242,39 +233,18 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionCompactResponse>>;
   /** The controller's `stop`: the agent on `role` of `issue` is stopped and
    * retired, the effect `legion claims stop` runs for an operator; a turn it is in is cut off with
-   * it. Refused for an agent the operator's own suspension holds (`SUSPENDED_BY_OPERATOR`). The
-   * answer is the claim's state after the stop. */
+   * it. The answer is the claim's state after the stop. */
   readonly stopAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
   /** The controller's `retry`: an agent that failed, or that a stop retired,
    * starts again in the session its claim recorded, the effect a plain `legion claims retry` runs
    * for an operator; a phase worker is started through its issue's phase. Refused for an agent
-   * whose claim is stored working (`CLAIM_IN_A_TURN`), for an agent the operator's own suspension
-   * holds (`SUSPENDED_BY_OPERATOR`), and for every agent while the project is paused
-   * (`PROJECT_PAUSED`, with the pause that stands; its resume lifts that refusal). The answer is
-   * the claim's state after the retry, with `phaseNotRestarted` where a phase worker's start waits
-   * for an admission slot its issue does not hold, which names the wait. */
+   * whose claim is stored working (`CLAIM_IN_A_TURN`), and for every agent while the project is
+   * paused (`PROJECT_PAUSED`, with the pause that stands; its resume lifts that refusal). The
+   * answer is the claim's state after the retry, with `phaseNotRestarted` where a phase worker's
+   * start waits for an admission slot its issue does not hold, which names the wait. */
   readonly retryAgent: (
-    input: z.input<typeof LegionClaimRequest>
-  ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  /** The controller's `suspend`: the agent's process stops and its session is kept, the effect
-   * `legion claims suspend` runs for an operator, held for a turn's end; the suspension is the
-   * controller's own (`controller`), which holds against the daemon's rules and which its own
-   * `resume_agent` lifts. Refused for an agent the operator's own suspension holds
-   * (`SUSPENDED_BY_OPERATOR`). The answer is the claim's state after the suspension, with who
-   * holds the suspension. */
-  readonly suspendAgent: (
-    input: z.input<typeof LegionClaimRequest>
-  ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  /** The controller's `resume_agent`: a suspended agent's session is relaunched, the effect
-   * `legion claims resume` runs for an operator, but never over the operator's own suspension
-   * (`SUSPENDED_BY_OPERATOR`); an agent whose claim is stored working is refused
-   * (`CLAIM_IN_A_TURN`), and so is every agent while the project is paused (`PROJECT_PAUSED`): an
-   * agent the pause stopped is the project's resume's to bring back. A stop and a suspension still
-   * run while the project is paused. The answer comes once the start is under way, never once it
-   * ended: 202 with the claim `launching`, and `read_state` shows how the start ended. */
-  readonly resumeAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
   /** The controller's `replace_pod`: the daemon opens its update round over the pod `issue` runs
@@ -295,8 +265,8 @@ export interface LegionDaemonClient {
    * that waits more than the daemon's bound (30 s) for a sweep's walk over the project's issues
    * opens nothing (`POD_UPDATE_BUSY`, 503), and its sentence names when to ask again; this client
    * reads no response header. While the project is paused it is refused (`PROJECT_PAUSED`, with
-   * the pause that stands); `LegionPodUpdateRequest` says which pod a pause's hold refuses
-   * (`POD_HELD_BY_PAUSE` or `NO_POD`), and which it does not. */
+   * the pause that stands), and so is a request the project was paused after the daemon read it
+   * as running (`POD_HELD_BY_PAUSE`): no update round opens while the project is paused. */
   readonly issuePodUpdate: (
     input: z.input<typeof LegionPodUpdateRequest>
   ) => Promise<z.output<typeof LegionPodUpdateResponse>>;
@@ -437,12 +407,6 @@ export interface LegionDaemonClient {
   readonly planRegister: (
     input: z.input<typeof LegionPlanRegisterRequest>
   ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
-  /** The owner's `stop_task` (contract 219): one task of the plan Legion runs for the issue stops,
-   * and the issue is held `task-stopped` until a later version of the plan changes that task or,
-   * on a root, a person sets the root `todo`. */
-  readonly taskStop: (
-    input: z.input<typeof LegionTaskStopRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
 }
 
 /** A request was answered with a status that is not success. `refusalShape` says by whom: true
@@ -494,15 +458,19 @@ function retiredClaimRefusal(error: unknown): boolean {
 
 /** Which of the two builds is behind, for the refusals of an answer this build cannot read (the
  * success `LegionDaemonContractError` names, and the non-success `LegionDaemonApiError` that is
- * not the daemon's refusal shape): this build's contract and the one the daemon stated. A process
- * whose contract differs from the daemon's, above it or below it, is replaced. An Oh My Pi
- * role's is relaunched onto the daemon's own plugin by the daemon's stale-plugin lane
- * (`refreshPlugin` in the daemon's `internal/supervise/plugin.go`). A Claude Code role in a pod
- * installs no plugin (`NoPluginInstall`): its plugin is its image's own claude-envoy, so the
- * update round over its pod replaces it. So a process below the daemon waits for its
- * replacement. A process above it is told that the daemon is older and nothing of a cure: the
- * lane relaunches an Oh My Pi process above the daemon onto the daemon's plugin too, which is
- * older than this build. */
+ * not the daemon's refusal shape): this build's contract and the one the daemon stated. The daemon
+ * serves a process at or above its plugin floor and not above its own contract as it is, shaping
+ * each answer for the contract that process speaks, so an answer this build cannot read comes to a
+ * process outside that range, and such a process is replaced. The daemon relaunches its managed
+ * Oh My Pi controller onto its own plugin at once out of a turn and at the end of a turn it is in.
+ * For other Oh My Pi roles, a turn that began before this daemon started or carries a confirmed
+ * task is kept until its end, when the role is relaunched. An idle role moves with its next task
+ * (`refreshPlugin` and `sendPending` in the daemon's `internal/supervise/`). A Claude Code role in
+ * a pod installs no plugin (`NoPluginInstall`): its plugin is its image's own claude-envoy, so a
+ * pod update round or the next pod its issue is given replaces it. A process below the daemon waits
+ * for that replacement. A process above it is told that the daemon is older and nothing of a cure:
+ * an Oh My Pi process is relaunched onto the daemon's plugin even where it is older than this
+ * build. */
 function contractStanding(mine: number, daemon: number | undefined): string {
   if (daemon === undefined) {
     return `This build speaks daemon API contract ${mine}. The daemon stated no contract, so this build cannot say which side is behind.`;
@@ -687,9 +655,9 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * same document and tells no one again), `register_plan` (the daemon judges every give against its
  * store: a repeat of a give it applied is answered as taken while that version is in force, and
  * writes nothing; its answer names the same plan, and the act each running task stands at
- * (`running`) as the record holds it at the repeat, which can be a later act), `stop_task` (a
- * repeat finds the task stopped and changes nothing), `escalate` (the daemon queues one notice per
- * architect and `requestId`, which the call keeps across its attempts, so a repeat queues nothing),
+ * (`running`) as the record holds it at the repeat, which can be a later act), `escalate` (the
+ * daemon queues one notice per architect and `requestId`, which the call keeps across its
+ * attempts, so a repeat queues nothing),
  * `stall/stopped` (the daemon queues one alert per claim, tool call and stop, so a repeat queues
  * nothing) and `claims/turn-outcome` (one outcome per claim, generation and sequence, so a repeat
  * writes the cell its first attempt wrote). `call` is the whole
@@ -1072,13 +1040,6 @@ export function createLegionDaemonClient(
         input,
         options?.signal
       ),
-    releaseRecords: (input) =>
-      post(
-        "/legion/v1/claims/release-records",
-        LegionReleaseRecordsRequest,
-        LegionReleaseRecordsResponse,
-        input
-      ),
     grant: (input) => post("/legion/v1/grants", LegionGrantRequest, LegionGrantResponse, input),
     controllerGrant: (input) =>
       post("/legion/v1/grants", LegionControllerGrantRequest, LegionGrantResponse, input),
@@ -1104,10 +1065,6 @@ export function createLegionDaemonClient(
       post("/legion/v1/agents/stop", LegionClaimRequest, LegionAgentActionResponse, input),
     retryAgent: (input) =>
       post("/legion/v1/agents/retry", LegionClaimRequest, LegionAgentActionResponse, input),
-    suspendAgent: (input) =>
-      post("/legion/v1/agents/suspend", LegionClaimRequest, LegionAgentActionResponse, input),
-    resumeAgent: (input) =>
-      post("/legion/v1/agents/resume", LegionClaimRequest, LegionAgentActionResponse, input),
     issuePodUpdate: (input) =>
       post("/legion/v1/issues/pod-update", LegionPodUpdateRequest, LegionPodUpdateResponse, input),
     controllerNotice: (input) =>
@@ -1207,7 +1164,5 @@ export function createLegionDaemonClient(
         LegionPlanRegisterResponse,
         input
       ),
-    taskStop: (input) =>
-      post("/legion/v1/tasks/stop", LegionTaskStopRequest, LegionEmptyResponse, input),
   };
 }

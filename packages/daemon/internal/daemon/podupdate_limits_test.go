@@ -313,7 +313,7 @@ func TestPodUpdateMaxOpenRoundsPodless(t *testing.T) {
 	rig.tick()
 	rig.awaitRounds("the first sweep under a cap of one", "LEGION-1")
 
-	// The claims of the one open round record no pod now, as an operator's suspension leaves
+	// The claims of the one open round record no pod now, as a suspension leaves
 	// them: the round stays open, and the slot it held goes to the issue behind it.
 	rig.podless("LEGION-1")
 	rig.tick()

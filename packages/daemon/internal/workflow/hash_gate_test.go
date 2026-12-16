@@ -258,7 +258,7 @@ func assertWait(t *testing.T, pool *pgxpool.Pool, waited int, by record.Answer, 
 }
 
 // relayOfParked is what the outbox's relay of notice, queued for issue, comes to on a tree parked
-// on the backlog (the daemon's parkDecision): the notice is asked first whether its decision is
+// in icebox (the daemon's parkDecision): the notice is asked first whether its decision is
 // still the person's word, as the relay asks it, which it must be, and then handed to
 // record.RelayParkedDecision as nobody in its tree hears it.
 func relayOfParked(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, issue string, notice record.Notice) record.RelayOutcome {
@@ -268,8 +268,8 @@ func relayOfParked(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, 
 		t.Fatalf("a %s notice is no spec decision", notice.Kind)
 	}
 	until := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
-	parked := record.Issue{Key: issue, Tree: issue, Project: "LEGION", Title: "parked", Phase: phase.Done, Generation: 4, Status: "backlog",
-		DispatchStatus: "backlog", Rank: "U", LingerUntil: &until}
+	parked := record.Issue{Key: issue, Tree: issue, Project: "LEGION", Title: "parked", Phase: phase.Done, Generation: 4, Status: "icebox",
+		DispatchStatus: "icebox", Rank: "U", LingerUntil: &until}
 	var outcome record.RelayOutcome
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		gates, err := record.NewStore().GatesOf(t.Context(), tx, issue)

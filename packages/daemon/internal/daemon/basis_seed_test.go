@@ -1011,8 +1011,8 @@ func TestABasisOnAnotherProjectIsReadAtTheTick(t *testing.T) {
 
 // A seed the tick queued for a step and that has not run yet, as one waits out its backoff while
 // Dispatch is down, is the read the next tick would queue: that tick queues no second one for the
-// step, so the steps' rows do not pile up on the roots' lanes. A root out of the workflow, here on
-// the backlog, and a root whose tree lingers run nothing a seed could open or tell, and get none.
+// step, so the steps' rows do not pile up on the roots' lanes. A root out of the workflow, here in
+// icebox, and a root whose tree lingers run nothing a seed could open or tell, and get none.
 func TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis(t *testing.T) {
 	t.Parallel()
 	rig := newBasisSeedRig(t)
@@ -1021,7 +1021,7 @@ func TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis(t *testing.T) {
 	for _, issue := range []record.Issue{
 		{Key: open, Tree: open, Project: "LEGION", Title: "open", Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: "V", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
-		{Key: parked, Tree: parked, Project: "LEGION", Title: "parked", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
+		{Key: parked, Tree: parked, Project: "LEGION", Title: "parked", Phase: phase.Done, Generation: 1, Status: "icebox", DispatchStatus: "icebox",
 			Rank: "W", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 		{Key: lingering, Tree: lingering, Project: "LEGION", Title: "lingering", Phase: phase.Done, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: "X", HandedOver: true, LingerUntil: &until, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},

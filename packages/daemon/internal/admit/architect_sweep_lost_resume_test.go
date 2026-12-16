@@ -87,7 +87,7 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 						"the answer is the work this entry owes", resumed.Entry, sent, want, resumed.EntryTask)
 				}
 			}
-			for _, untrue := range []string{workflow.ArchitectDecompositionLabel, "no message is coming"} {
+			for _, untrue := range []string{workflow.ArchitectPlanLabel, "no message is coming"} {
 				if strings.Contains(sent, untrue) {
 					t.Errorf("the task sent again for entry %d is %q; it holds %q, which is false of a root whose architect has run "+
 						"and whose person's answer stands", resumed.Entry, sent, untrue)

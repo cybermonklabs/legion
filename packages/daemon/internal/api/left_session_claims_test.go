@@ -80,11 +80,11 @@ func (h *harness) serveRecords() {
 	}).Handler
 }
 
-// leftIssue is key recorded as a root a person moved out of the workflow to the backlog, the issue
-// a claim release runs for.
+// leftIssue is key recorded as a root a person moved out of the workflow to icebox, the issue a
+// claim release runs for.
 func leftIssue(key string) record.Issue {
 	return record.Issue{Key: key, Tree: key, Project: testDispatchProject, Title: key, Phase: phase.Done, Generation: 1,
-		Status: "backlog", DispatchStatus: "backlog", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets",
+		Status: "icebox", DispatchStatus: "icebox", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets",
 		DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
@@ -409,9 +409,9 @@ type leftSessionRoute struct {
 }
 
 var leftSessionRoutes = []leftSessionRoute{
-	{"the operator's legion claims forget-session, of a worker it suspended", func(t *testing.T, h *harness) (claim.Token, string, string) {
+	{"the operator's legion claims forget-session, of a worker it stopped", func(t *testing.T, h *harness) (claim.Token, string, string) {
 		token := readyImplementer(t, h)
-		operatorOn(t, h, token, "suspend", nil, http.StatusOK)
+		operatorOn(t, h, token, "stop", nil, http.StatusOK)
 		operatorOn(t, h, token, "forget-session", ForgetSessionRequest{Session: "ses_implementer"}, http.StatusOK)
 		return token, "LEGION-209", "ses_implementer"
 	}},

@@ -46,7 +46,7 @@ func TestAFailedInstallReadIsLoggedOnlyWhileItsCallerWaits(t *testing.T) {
 		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
 		Log: slog.New(slog.NewJSONHandler(logs, nil)),
 	}).Handler
-	stale := DaemonAPIVersion() - 1
+	stale := PluginFloor() - 1
 
 	for _, tc := range []struct {
 		name   string

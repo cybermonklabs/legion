@@ -8,7 +8,7 @@ A path in a manifest is relative to the label's tree; a patch or a text file is 
 ## Forward control labels
 
 A control manifest removes a rule that the label's instruction set actually contains.
-This checkout supplies three complete controls:
+This checkout supplies manifests for three controls:
 
 | Label | Manifest in `controls/` | Removed rule |
 | --- | --- | --- |
@@ -34,10 +34,10 @@ A successful construction is usable only when it removes the corresponding rule 
 
 Every cut of `forward-take-back.txt` and `forward-lane.txt` uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
 Every cut of `forward-accept-return.txt` but one uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
-That one, `forward-accept-tool-move.txt`, holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
-Every target of `forward-accept-return.txt` keeps those bytes in this checkout too, so that manifest builds here.
-The targets of `forward-take-back.txt` and `forward-lane.txt` do not: the role rebuild (`ba3eaa4467a0`, #7574) deleted `go/architect-common.md`, `skills/legion-architect/SKILL.md` and `skills/legion-worker/references/ci-checks.md`, and rewrote `roles/core/implementer.md` without the sentence `forward-lane-implementer.txt` cuts.
-So those two manifests build at a label checkout of `605c67fb` alone, and `rig.sh label-tree` refuses them at this checkout, naming the first cut that does not apply.
+The exception, `forward-accept-tool-move.txt`, holds the current backward-move tool's sentences in `packages/pi-shared/src/legion-phase-ops.ts`: they describe both the refusal of an unnamed move when multiple task steps have open runs and the exclusion of stopped tasks from the accepting-task selection.
+Its bytes do not occur at `f7705423`; the control must use a label checkout with the current sentences.
+The targets of `forward-take-back.txt` and `forward-lane.txt` do not keep their cuts in this checkout: the role rebuild (`ba3eaa4467a0`, #7574) deleted `go/architect-common.md`, `skills/legion-architect/SKILL.md` and `skills/legion-worker/references/ci-checks.md`, and rewrote `roles/core/implementer.md` without the sentence `forward-lane-implementer.txt` cuts.
+Those two manifests build at a label checkout of `605c67fb`, and `rig.sh label-tree` refuses them at this checkout, naming the first cut that does not apply.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
 Line cuts include their newline where needed.

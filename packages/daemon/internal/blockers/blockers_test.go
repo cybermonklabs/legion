@@ -3,6 +3,7 @@ package blockers
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -177,6 +178,21 @@ func TestAStartedIssuePastItsReviewWaitsOnNothing(t *testing.T) {
 		rows["LEGION-1"] = Row{Status: "in_progress", Blockers: []string{"LEGION-9"}}
 		if got := waitsOf(rows, issue, record.LineFacts{}); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("an issue in %s (held from %q) waits on %v, want %v", tc.at, tc.from, got, tc.want)
+		}
+	}
+}
+
+// A paused issue's slot is the pause's to govern, not the wait-release's: it keeps its slot until
+// the close of its pod finds its work safe, whatever Dispatch blocker it carries. Without the
+// guard a saved pause, whose phase keeps a row, would be given a wait and lose its slot before its
+// pod closed.
+func TestAPausedIssueWaitsOnNothing(t *testing.T) {
+	saved := record.BacklogPause{At: time.Unix(1, 0)}
+	rows := map[string]Row{"LEGION-2": {Status: "backlog", Blockers: []string{"LEGION-9"}}}
+	for _, status := range []string{"backlog", "todo"} {
+		issue := record.Issue{Key: "LEGION-2", Tree: "LEGION-1", Phase: phase.Implementing, Status: status, DispatchStatus: status, Backlog: &saved}
+		if got := waitsOf(rows, issue, record.LineFacts{}); got != nil {
+			t.Errorf("a paused issue shown %s waits on %v, want nothing", status, got)
 		}
 	}
 }

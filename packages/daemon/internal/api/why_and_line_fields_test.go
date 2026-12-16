@@ -13,7 +13,7 @@ import (
 // whyAndLineFieldsState is waitingLineState carrying both halves of whyAndLineFieldsContract:
 // every member of the line carries the sentence the projection renders for it
 // (WaitingLineView.Reason) beside the part, kind, ranks and slot it already had, and its issue
-// carries that same answer under `why`; LEGION-60, an issue whose claim has stopped, carries a
+// carries that same answer under `why`; LEGION-60, an issue something holds where it stands, carries a
 // `why` and stands in no line at all, so the strip is read on an issue of each kind — one that
 // keeps a `waitingLine` the earlier contract describes, and one that keeps no key of either.
 func whyAndLineFieldsState() State {
@@ -36,8 +36,7 @@ func whyAndLineFieldsState() State {
 		issues[key] = issue
 	}
 	issues["LEGION-60"] = Issue{Key: "LEGION-60", Phase: phase.Implementing, Status: "in_progress",
-		Why: &WhyView{State: WhyClaimStopped,
-			Reason: "Its phase is implementing and the implementer's claim is stranded at failed, so nothing will wake it."}}
+		Why: &WhyView{State: WhyBlocked, Reason: "It waits on its open Dispatch children: LEGION-301."}}
 	state.Issues = issues
 	return state
 }

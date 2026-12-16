@@ -38,7 +38,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // replacementRecord is the daemon's encoding of a replacement's record (store.PodReplacement's
@@ -55,6 +54,9 @@ type replacementRecord struct {
 	Why     string      `json:"why,omitempty"`
 	Role    claim.Role  `json:"role,omitempty"`
 	At      time.Time   `json:"at"`
+	// Quiet is a quiet replacement's record (podquiet.go), which holds its issue's walk while it
+	// stands (finishReplacements).
+	Quiet bool `json:"quiet,omitempty"`
 	heldRead
 }
 
@@ -115,7 +117,7 @@ func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store
 	held := heldReadOf(read.work, read.err, read.origin.StringOrEmpty())
 	held.Confirmed = read.confirmed
 	encoded, err := json.Marshal(replacementRecord{Round: read.round, Reasons: reasons, By: read.by.String(),
-		Role: read.role, At: read.at.UTC(), heldRead: held})
+		Role: read.role, At: read.at.UTC(), Quiet: read.quiet, heldRead: held})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -154,7 +156,7 @@ func (r replacementRecord) read(pod string) workspaceRead {
 	case viaLaunch.String():
 		by = viaLaunch
 	}
-	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At, confirmed: r.Confirmed}
+	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At, confirmed: r.Confirmed, quiet: r.Quiet}
 	if r.Repository != "" {
 		read.origin, _ = ghrepo.Parse("the repository the record's round's pod was built from", r.Repository)
 	}
@@ -323,10 +325,7 @@ func (s *supervision) forgetReplacement(ctx context.Context, recorded store.PodR
 // where it is the read that tells (movedRead), and this record goes, with nothing queued, so that
 // record alone tells the architect once its act is confirmed, and is forgotten alone where its act
 // is not made (roundReplaced; the Legion reviewer's Medium 1 on #5285 at 4b123279 and at 18d81dad).
-// Where the act took a pod a project's pause held, the finish ends that hold and, in the same
-// transaction, tells each wake of the issue still coming back in a release's words
-// (workflow.ReleasedWakeTask): a wake taken while the hold stood was told that the pause kept its
-// pod, which the act made false. It answers
+// It answers
 // what the finish did, and the store's error where it refused, which it logs: the records then stand
 // for a later sweep (finishReplacements). A record that the finish of another act took, or another
 // finish of the same act, is finished already: the finish answers it not found
@@ -353,7 +352,7 @@ func (s *supervision) finishReplacement(ctx context.Context, operation, issue, p
 	if yield {
 		yielded = movedRead
 	}
-	finish, err := s.supervisor.store.FinishPodReplacement(ctx, s.plan.project, issue, operation, yielded, notice, workflow.ReleasedWakeTask)
+	finish, err := s.supervisor.store.FinishPodReplacement(ctx, s.plan.project, issue, operation, yielded, notice)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
@@ -577,8 +576,10 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 		}
 		ofRound := rec.Round != ""
 		// holds is whether the record holds its issue's rounds at this sweep while it stands: a
-		// record whose round is over holds nothing, since no round is left to decide (roundOver).
-		holds := ofRound && !s.roundOver(r.Issue, claimsOf(claims, r.Issue), rec.Round)
+		// record whose round is over holds nothing, since no round is left to decide (roundOver),
+		// but a quiet replacement's, whose round no claim records, holds its issue while it stands,
+		// so the walk opens no round over the pod that replacement is taking.
+		holds := ofRound && (rec.Quiet || !s.roundOver(r.Issue, claimsOf(claims, r.Issue), rec.Round))
 		attrs := []any{"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "round", rec.Round}
 		if went[r.Operation] {
 			s.log.Info("supervise: the finish of a record decided at this sweep took this record of a replacement of the issue's pod with it", attrs...)
@@ -602,7 +603,14 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 				continue
 			}
 		}
-		state, err := s.readAct(ctx, r)
+		// A quiet replacement's call runs on its own goroutine (runQuietReplacements): its record
+		// can stand before the call takes the pod's launch turn, and is read as held then.
+		var state runtime.ActState
+		if rec.Quiet && s.quietCallRuns(r.Issue, false, false) {
+			err = runtime.ErrTurnBusy
+		} else {
+			state, err = s.readAct(ctx, r)
+		}
 		switch {
 		case errors.Is(err, runtime.ErrTurnBusy):
 			s.log.Info("supervise: an act on the issue's pod holds its launch turn; the record of a replacement of the pod stands for a later sweep", attrs...)

@@ -194,7 +194,7 @@ func TestOtherCloseFactsChangeDuringOneFailedRead(t *testing.T) {
 			t.Fatalf("close_wait_publish rows after one failed read = %d, want none", got)
 		}
 
-		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "backlog", Title: waitChild, Parent: waitRoot, Rank: "V"})
+		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "icebox", Title: waitChild, Parent: waitRoot, Rank: "V"})
 		stored := rig.stored(waitRoot)
 		if got := rig.rows(waitRoot, "close_wait_publish"); got != 1 {
 			t.Fatalf("close_wait_publish rows after the issue beneath left = %d, want one", got)

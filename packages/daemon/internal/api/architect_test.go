@@ -42,7 +42,6 @@ func TestArchitectFactRoutesRejectMissingGrantID(t *testing.T) {
 	for _, route := range []string{
 		"/legion/v1/gates/register",
 		"/legion/v1/plans/register",
-		"/legion/v1/tasks/stop",
 		"/legion/v1/waves/release",
 		"/legion/v1/phase/backward",
 		"/legion/v1/phase/retry",
@@ -1383,7 +1382,7 @@ func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
 // the sequence Dispatch answered it with and with the daemon's own actor, so it takes the person's
 // move's path through the workflow, which starts the child's next run under the live tree
 // (reenterChild), without waiting for the event. The tree root is never a child, a running child
-// is refused until its owning architect writes backlog on it, an issue of another tree is outside
+// is refused until its owning architect writes icebox on it, an issue of another tree is outside
 // the architect's, a lingering tree runs nothing more, and a refused write applies nothing.
 func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	h, facts, statuses := newArchitectHarness(t, nil, nil)

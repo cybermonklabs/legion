@@ -1,12 +1,10 @@
 package stream
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -42,10 +40,7 @@ func TestPromptRefusalOutcomeReadsTheCodeAlone(t *testing.T) {
 // Each frame that can refuse a prompt carries the outcome its code mints, read where the frame is
 // decoded: the refusal of a send (RefusedError), the refusal after an acknowledgement and its
 // replay on a later connection (LateRefusal), and a result that ran no turn (PromptResult). The
-// words beside the code change nothing. A refused adoption is runtime.OutcomeAdoptionRefused
-// whatever the shim says, a refused start at the branch is runtime.OutcomeStartAtRefused the same
-// way (TestStartAtBranchAsksTheShimAndReadsItsAnswer), and a refusal of any other command mints
-// nothing.
+// words beside the code change nothing. A refusal of any other command mints nothing.
 func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 	t.Run("a refused send", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -148,11 +143,11 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false})
 		p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true})
 		for _, want := range []Event{
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy},
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Outcome: runtime.OutcomeNoTurnRun},
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: "the command ran locally", Outcome: runtime.OutcomeNoTurnRun},
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Outcome: runtime.OutcomeNoTurnRun},
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy, Generation: testGeneration},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Outcome: runtime.OutcomeNoTurnRun, Generation: testGeneration},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: "the command ran locally", Outcome: runtime.OutcomeNoTurnRun, Generation: testGeneration},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Outcome: runtime.OutcomeNoTurnRun, Generation: testGeneration},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Generation: testGeneration},
 		} {
 			if got := h.next(); got != want {
 				t.Fatalf("event = %#v, want %#v", got, want)
@@ -160,18 +155,10 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		}
 	})
 
-	t.Run("a refused adoption and a refused token read", func(t *testing.T) {
+	t.Run("a refused token read", func(t *testing.T) {
 		h := startListener(t, harnessOptions{})
-		p := h.connect(testToken)
+		h.connect(testToken)
 		conn := h.conn()
-		identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
-		result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, "", 3*time.Second) })
-		request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
-		p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: ompBusySentence})
-		var refused *RefusedError
-		if err := awaitResult(t, result); !errors.As(err, &refused) || refused.Outcome != runtime.OutcomeAdoptionRefused {
-			t.Fatalf("AdoptWorkingCopy = %#v, want a refusal minted %q whatever its words", err, runtime.OutcomeAdoptionRefused)
-		}
 		other := conn.refusal(shimwire.TypeAgentSecretsToken, ompBusySentence, shimwire.CodeSessionBusy)
 		if other.RefusalOutcome() != runtime.OutcomeUnrecognised {
 			t.Fatalf("a refused token read carries %q, want no outcome: no budget asks about it", other.RefusalOutcome())

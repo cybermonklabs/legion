@@ -28,7 +28,7 @@ import (
 )
 
 // A supervise row serves one generation of its issue. A held tree (its implementer's claim failed)
-// is closed by a human, whose backlog lingers it and queues a suspend for every claim, then set
+// is closed by a human, whose icebox lingers it and queues a suspend for every claim, then set
 // back to todo before those rows run. Generation 2 starts the implementer again; when the
 // generation-1 rows run, they must finish without acting, never suspending the new generation's
 // worker (nothing would restart it: the phase waits for that worker's handoff).
@@ -76,7 +76,7 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 	}
 
 	for _, observed := range []intake.DispatchIssue{
-		{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: "U"},
+		{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "icebox", Title: root.Title, Rank: "U"},
 		{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: "U", HandedOver: true},
 	} {
 		if _, err := intake.ApplyFact(ctx, pool, "dispatch", "ev-"+observed.Status, observed, handlers...); err != nil {
@@ -676,7 +676,7 @@ func unfinishedSuperviseRows(t *testing.T, pool *store.Pool) int {
 	return rows
 }
 
-// A tree paused while its pull request is open (root to backlog) and resumed (todo) runs its next
+// A tree parked while its pull request is open (root to icebox) and taken back (todo) runs its next
 // generation on the same branch and the same open pull request: GitHub allows one open pull
 // request per head branch, and nothing records it again. Re-admission keeps the open pull request
 // (only a merged or closed one belongs to the earlier generation), so the new generation's
@@ -708,7 +708,7 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 		id   string
 		fact intake.Fact
 	}{
-		{"backlog", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: "U"}},
+		{"icebox", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "icebox", Title: root.Title, Rank: "U"}},
 		{"todo", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: "U", HandedOver: true}},
 		{"gate", intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 2}},
 		{"approve", intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 2, Actor: dispatch.Actor{Kind: "user", ID: "alice"}}},
@@ -734,9 +734,9 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 	}
 }
 
-// A child a human moves out of the workflow (here backlog, mid-test) leaves the table: its claims
+// A child a human moves out of the workflow (here icebox, mid-test) leaves the table: its claims
 // are suspended and its phase parked, so its tester's next completion advances nothing and no
-// status write lands over the human's backlog.
+// status write lands over the human's icebox.
 func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -760,7 +760,7 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "child-backlog", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "child", Parent: parent, Rank: "V"}, engine, admission); err != nil {
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "child-icebox", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", Title: "child", Parent: parent, Rank: "V"}, engine, admission); err != nil {
 		t.Fatal(err)
 	}
 	var suspends int
@@ -768,7 +768,7 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 		t.Fatal(err)
 	}
 	if suspends != len(claim.Roles) {
-		t.Fatalf("suspend rows for the backlogged child = %d, want one per role (%d)", suspends, len(claim.Roles))
+		t.Fatalf("suspend rows for the iceboxed child = %d, want one per role (%d)", suspends, len(claim.Roles))
 	}
 	if _, err := pool.Exec(ctx, "delete from outbox"); err != nil {
 		t.Fatal(err)
@@ -781,7 +781,7 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 		t.Fatal(err)
 	}
 	if childPhase != phase.Done {
-		t.Fatalf("backlogged child phase = %s after its tester's completion, want parked in done", childPhase)
+		t.Fatalf("iceboxed child phase = %s after its tester's completion, want parked in done", childPhase)
 	}
 	rows, err := pool.Query(ctx, "select id, kind, issue, payload from outbox where kind = 'dispatch_status' order by id")
 	if err != nil {
@@ -797,7 +797,7 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 		statusRows = append(statusRows, row)
 	}
 	rows.Close()
-	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-209", Status: "backlog"}}
+	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-209", Status: "icebox"}}
 	runner := &outbox{pool: pool, records: records, dispatch: client}
 	for _, row := range statusRows {
 		if err := runner.execute(ctx, row); err != nil {
@@ -805,7 +805,7 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 		}
 	}
 	if len(client.statuses) > 0 {
-		t.Fatalf("the daemon wrote %v over a child a human moved to backlog", client.statuses)
+		t.Fatalf("the daemon wrote %v over a child a human moved to icebox", client.statuses)
 	}
 }
 
@@ -1066,19 +1066,19 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 	rootWorker, childWorker := ready(root.Key), ready(child.Key)
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), project: "legion", log: quietLogger(), now: time.Now,
-		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "backlog"}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}}
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "icebox"}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}}
 
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "ev-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: "U"}, engine); err != nil {
-		t.Fatalf("backlog: %v", err)
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "ev-icebox", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "icebox", Title: root.Title, Rank: "U"}, engine); err != nil {
+		t.Fatalf("icebox: %v", err)
 	}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 	if got := childWorker.Claim().State; got != supervise.StateSuspended {
-		t.Errorf("child implementer = %s after its root moved to backlog, want suspended", got)
+		t.Errorf("child implementer = %s after its root moved to icebox, want suspended", got)
 	}
 	if got := rootWorker.Claim().State; got != supervise.StateSuspended {
-		t.Errorf("root implementer = %s after its root moved to backlog, want suspended", got)
+		t.Errorf("root implementer = %s after its root moved to icebox, want suspended", got)
 	}
 }
 
@@ -1311,59 +1311,5 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 				t.Fatalf("the %s claim after task handover was sent %+v, want the replacing start once", state, prompts)
 			}
 		})
-	}
-}
-
-// An operator's suspension keeps the claim's queued phase task, and a re-admission can restart
-// the issue in the phase it stood in. The operator's resume then must not send the run that is
-// over's task into the new run: it is dropped (stepStands compares the run), and the new run's
-// start gives the worker its own task.
-func TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	ctx := context.Background()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
-	putOutboxIssue(t, pool, records, issue)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands // exactly what the daemon wires
-	tester := launchedClaim(t, sup, issue.Tree, issue.Key, claim.RoleTester)
-	machine, _ := sup.Machine(tester)
-
-	// Generation 1's task is sent and not yet started when the operator suspends the tester.
-	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester, Task: "Test generation 1.", ID: "outbox:7", Phase: phase.Testing, Generation: 1}); err != nil {
-		t.Fatalf("deliver generation 1's task: %v", err)
-	}
-	operatorSuspend(t, sup, tester)
-	if pending := machine.Claim().Pending; pending == nil || pending.Generation != 1 {
-		t.Fatalf("after the operator's suspend pending %+v, want generation 1's task kept", pending)
-	}
-
-	// The issue is re-admitted and restarts in testing at generation 2.
-	issue.Generation = 2
-	putOutboxIssue(t, pool, records, issue)
-	if err := machine.Handle(ctx, supervise.RequestResume{Claim: tester, By: supervise.SuspendedByOperator}); err != nil {
-		t.Fatalf("the operator's resume: %v", err)
-	}
-	if resumes := resumesOf(rt, tester); len(resumes) != 1 {
-		t.Fatalf("the operator's resume relaunched the tester %d times, want once", len(resumes))
-	}
-	readyClaimOf(t, sup, tester, claim.RoleTester)
-	machine.Wait()
-	if pending := machine.Claim().Pending; pending != nil {
-		t.Fatalf("after the resume pending %+v, want generation 1's task dropped", pending)
-	}
-
-	clock := time.Now()
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-		now: func() time.Time { return clock }}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
-		Generation: 2, Phase: phase.Testing, Task: "Test generation 2."}, clock))
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run generation 2's start: %v", err)
-	}
-	machine.Wait()
-	if pending := machine.Claim().Pending; outboxRows(t, pool) != 0 || pending == nil || pending.Generation != 2 || pending.Task != "Test generation 2." || pending.DeliveredAt.IsZero() {
-		t.Fatalf("after generation 2's start: %d rows, pending %+v; want the start run and its task sent", outboxRows(t, pool), pending)
 	}
 }

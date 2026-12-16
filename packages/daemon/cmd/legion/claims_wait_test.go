@@ -1,8 +1,8 @@
 package main
 
 // Every `legion claims` command answers within its --wait bound: dispatch://INFRA-714 R10. A
-// suspend and a retry of a starting worker did not answer in 120 s and 300 s, and an operator with
-// no answer at all cannot tell a daemon that is working from one that is wedged.
+// retry of a starting worker did not answer in 300 s, and an operator with no answer at all
+// cannot tell a daemon that is working from one that is wedged.
 
 import (
 	"bytes"
@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -66,8 +68,6 @@ func TestEveryClaimsSubcommandAnswersWithinItsWait(t *testing.T) {
 	t.Parallel()
 	port := slowDaemon(t)
 	for name, args := range map[string][]string{
-		"suspend": {"suspend", "--claim", string(architectClaim)},
-		"resume":  {"resume", "--claim", string(architectClaim)},
 		"stop":    {"stop", "--claim", string(architectClaim)},
 		"close":   {"close", "--claim", string(architectClaim)},
 		"retry":   {"retry", "--claim", string(architectClaim)},
@@ -99,7 +99,7 @@ func TestEveryClaimsSubcommandAnswersWithinItsWait(t *testing.T) {
 // among them, falls outside. No wall-clock span is read.
 func TestClaimsWaitDefaultsToOneMinute(t *testing.T) {
 	t.Parallel()
-	cmd := &cobra.Command{Use: "suspend"}
+	cmd := &cobra.Command{Use: "stop"}
 	c := newClaimsCall(cmd, &bytes.Buffer{}, &bytes.Buffer{})
 	if err := cmd.ParseFlags([]string{"--operator-token-file", operatorTokenFile(t)}); err != nil {
 		t.Fatalf("the flags were refused: %v", err)
@@ -117,26 +117,12 @@ func TestClaimsWaitDefaultsToOneMinute(t *testing.T) {
 	}
 }
 
-// The bound covers the whole call, not each request of it: a suspend the daemon answers 202 and
-// then holds is refused once the command's own minute-or-less is gone, counted from its first
-// request rather than restarted by each list it makes. The lists it made say so without a clock:
-// one every suspendPoll, so a call held to its 400 ms makes at most 400 ms / suspendPoll of them
-// and the two at its ends, and a slow machine makes fewer, never more; a call held to a later
-// bound, such as the one-minute default, makes more.
-func TestTheWaitBoundsTheWholeSuspendCall(t *testing.T) {
-	// Not parallel: its call has 400 ms to list the claims and be refused as still working, time the load of tests running beside it could use up, which ends the call as unanswered instead.
-	port, lists := heldSuspendDaemon(t, heldWorking)
-
-	answer := answerOf(t, "legion claims suspend with --wait 400ms while its suspension stays held", []string{"legion", "claims", "suspend",
-		"--port", port, "--operator-token-file", operatorTokenFile(t), "--claim", string(architectClaim), "--wait", "400ms"})
-
-	if answer.code == 0 {
-		t.Fatalf("suspend exited 0 while its suspension stayed held; stdout %q", answer.out)
+// operatorTokenFile is a file holding the operator bearer the claims daemons of these tests take.
+func operatorTokenFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "operator-token")
+	if err := os.WriteFile(path, []byte(claimsOperatorToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(answer.errb, "--wait bound of 400ms") {
-		t.Fatalf("stderr is %q, want a refusal naming the --wait bound", answer.errb)
-	}
-	if got, most := lists(), int(400*time.Millisecond/suspendPoll)+2; got < 1 || got > most {
-		t.Fatalf("the command listed the claims %d times, want at least once and at most %d, the lists a call held to its 400 ms makes", got, most)
-	}
+	return path
 }

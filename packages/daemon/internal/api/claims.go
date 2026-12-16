@@ -118,7 +118,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The answer's `role` is the claim's own role, and the role cannot be left out of it, as the
-	// state's band leaves out a stranded claim of a role the deployment defines. So a plugin that
+	// state's band leaves out a waiting wake of a role the deployment defines. So a plugin that
 	// cannot read such a role is refused here, before the machine is asked, so that a refused
 	// registration stores no capability and enrolls nothing (refusedDeploymentRole).
 	if s.refusedDeploymentRole(w, r, m.Claim(), launch, req.PluginContract) {
@@ -575,9 +575,8 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 }
 
 // activity is a live role's session reporting what it is doing, after each of its turns and
-// whenever the report's content changes (INFRA-945), so the idle rule can decide whether the
-// session's pod may be released. It decides nothing about the claim, so it posts no request to
-// the claim's machine: the report is written onto the claim's row alone
+// whenever the report's content changes. It decides nothing about the claim, so it posts no
+// request to the claim's machine: the report is written onto the claim's row alone
 // (store.Store.PutClaimActivity, reached through Options.ClaimActivity), where a machine's own
 // write never carries it and a launch's write clears it, and where a report older than the one
 // recorded is dropped rather than written. It is written onto the launch whose secret
@@ -595,8 +594,7 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 // row lock that write held writes nothing, since the update checks the generation again against
 // the row the launch committed, and answers 204, since the store answers from the row as the
 // statement found it. Neither is written onto the new launch. A report the daemon cannot write is
-// a 500 the session's next one replaces: a claim with no report after its last turn is never
-// released, so nothing lost here costs anything but a release.
+// a 500 the session's next one replaces.
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	var req claim.ActivityRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
@@ -634,161 +632,14 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ReleaseRecord is one release of an issue pod as a reader of the records sees it: the run it
-// released, the roles whose claims it suspended, when it completed, and how many bytes of
-// unpushed work it saved as a bundle (zero when the workspace held none).
-type ReleaseRecord struct {
-	ID          int64    `json:"id"`
-	Issue       string   `json:"issue"`
-	Generation  uint64   `json:"generation"`
-	Roles       []string `json:"roles"`
-	At          string   `json:"at"`
-	BundleBytes int      `json:"bundleBytes"`
-}
-
-// ResumeRecord is one wake of a released pod and what it cost: the release it ended (0 when no
-// release row is recorded for it), the role the wake was for and what woke it, when the daemon
-// took the wake, when the replacement pod was Ready and when the woken role took its first
-// turn — each absent until it is observed — and whether the wake went ten minutes with no turn.
-// Pause is the project pause that held the wake (store.PodResume.Pause), absent for a wake no
-// pause held: a held wake pairs with no release, and its wait to the first turn measures the
-// pause, so a reader of the release measurements counts it apart (decision 15 of
-// dispatch://INFRA-3759).
-type ResumeRecord struct {
-	ID          int64  `json:"id"`
-	Release     int64  `json:"release"`
-	Issue       string `json:"issue"`
-	Role        string `json:"role"`
-	Kind        string `json:"kind"`
-	At          string `json:"at"`
-	PodReadyAt  string `json:"podReadyAt,omitempty"`
-	FirstTurnAt string `json:"firstTurnAt,omitempty"`
-	Stuck       bool   `json:"stuck"`
-	Pause       int64  `json:"pause,omitempty"`
-}
-
-// HoldRecord is one streak of the idle rule keeping a pod past the idle period, with the rule's
-// own name for what held it (workflow.IdleHold's String) and the detail that word leaves out
-// (the kinds a background-work hold's session reported), absent where there is none. A streak
-// that the rule read again is one record, not one per pass: `firstAt` is its first pass, `at`
-// its newest, and `passes` how many it has made.
-type HoldRecord struct {
-	ID      int64  `json:"id"`
-	Issue   string `json:"issue"`
-	Reason  string `json:"reason"`
-	Detail  string `json:"detail,omitempty"`
-	FirstAt string `json:"firstAt"`
-	At      string `json:"at"`
-	Passes  int64  `json:"passes"`
-}
-
-// ReleaseRecordsRequest is the body of POST /legion/v1/claims/release-records: the claim the
-// reading pod holds, that claim's secret, and the start of the window it reads as an RFC 3339
-// instant.
-type ReleaseRecordsRequest struct {
-	ClaimToken claim.Token `json:"claimToken"`
-	Secret     string      `json:"secret"`
-	Since      string      `json:"since"`
-}
-
-// ReleaseRecordsResponse is the body POST /legion/v1/claims/release-records answers: every
-// release, resume and hold of the project recorded at or after the `since` the caller named,
-// oldest first. Each list is never null, so a window with nothing in it reads as three empty
-// lists rather than three absent ones.
-type ReleaseRecordsResponse struct {
-	Releases []ReleaseRecord `json:"releases"`
-	Resumes  []ResumeRecord  `json:"resumes"`
-	Holds    []HoldRecord    `json:"holds"`
-}
-
-// releaseRecords is a pod reading its deployment's idle-release records: what has been released,
-// what came back and how long it took, and every pod the rule kept with the reason it read. A pod
-// holds its claim credential and LEGION_DAEMON_URL and no operator token, so the route
-// authenticates by the claim exactly as ready, exit and activity do. It is a POST because the
-// claim's secret is the credential: in a query string it would reach every proxy and access log
-// between the pod and the daemon, so it rides in the body as its siblings' does.
-//
-// The caller is the plugin, not a role: the `legion` tool's read_release_records posts the claim
-// token and secret its registration left in the session's process
-// (packages/pi-shared/src/legion-phase-ops.ts), so no role handles that credential.
-//
-// It refuses a blank field by its name with 400, a claim this daemon does not hold and a wrong
-// secret with claim.InvalidSecret, and a stale plugin with the stale-contract 409, as its
-// siblings do. `since` is required and must be an RFC 3339 instant: a window nobody named is not
-// a window, and the whole table is not an answer.
-//
-// placedByPod places a caller that states no contract by its pod on the records: a resume's
-// `pause` leaves the body below pauseContract (shapeAnswer), and a plugin below
-// shapedAnswersContract states no contract, so its pod is what places it.
-func (s *server) releaseRecords(w http.ResponseWriter, r *http.Request) {
-	var req ReleaseRecordsRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
-		field{"claimToken", string(req.ClaimToken)}, field{"secret", req.Secret}, field{"since", req.Since},
-	) {
-		return
-	}
-	token := req.ClaimToken
-	from, err := time.Parse(time.RFC3339, req.Since)
-	if err != nil {
-		s.refuse(w, r, http.StatusBadRequest, "since must be an RFC 3339 time: "+err.Error())
-		return
-	}
-	m, _, ok := s.authenticated(token, req.Secret)
-	if !ok {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
-		return
-	}
-	if s.releaseRecordStore == nil {
-		s.refuse(w, r, http.StatusInternalServerError, "the daemon keeps no release records")
-		return
-	}
-	records, err := s.releaseRecordStore.PodReleaseRecords(r.Context(), s.project, from.UTC())
-	if err != nil {
-		s.logRequestFailure(r, err, "api: the release records could not be read", "claim", token)
-		s.refuse(w, r, http.StatusInternalServerError, "read the release records: "+err.Error())
-		return
-	}
-	s.writeAnswer(w, r, AnswerReleaseRecords, http.StatusOK, releaseRecordsBody(records))
-}
-
-// releaseRecordsBody is store.PodReleaseRecords on the wire: every time as RFC 3339 in UTC, an
-// unobserved one left out, and every list present.
-func releaseRecordsBody(records store.PodReleaseRecords) ReleaseRecordsResponse {
-	body := ReleaseRecordsResponse{
-		Releases: make([]ReleaseRecord, 0, len(records.Releases)),
-		Resumes:  make([]ResumeRecord, 0, len(records.Resumes)),
-		Holds:    make([]HoldRecord, 0, len(records.Holds)),
-	}
-	for _, release := range records.Releases {
-		roles := release.Roles
-		if roles == nil {
-			roles = []string{}
-		}
-		body.Releases = append(body.Releases, ReleaseRecord{ID: release.ID, Issue: release.Issue,
-			Generation: release.Generation, Roles: roles, At: recordedAt(release.At), BundleBytes: release.BundleBytes})
-	}
-	for _, resume := range records.Resumes {
-		body.Resumes = append(body.Resumes, ResumeRecord{ID: resume.ID, Release: resume.Release, Issue: resume.Issue,
-			Role: resume.Role, Kind: resume.Kind, At: recordedAt(resume.At), PodReadyAt: recordedAt(resume.PodReadyAt),
-			FirstTurnAt: recordedAt(resume.FirstTurnAt), Stuck: resume.Stuck, Pause: resume.Pause})
-	}
-	for _, hold := range records.Holds {
-		body.Holds = append(body.Holds, HoldRecord{ID: hold.ID, Issue: hold.Issue, Reason: hold.Reason,
-			Detail: hold.Detail, FirstAt: recordedAt(hold.FirstAt), At: recordedAt(hold.At), Passes: hold.Passes})
-	}
-	return body
-}
-
-// recordedAt is a recorded moment on the wire: RFC 3339 in UTC, and the empty string for one
-// nothing has observed, which the omitempty fields then leave out.
-func recordedAt(at time.Time) string {
-	if at.IsZero() {
-		return ""
-	}
-	return at.UTC().Format(time.RFC3339)
+// removedReleaseRecordsRoute answers an older plugin's read_release_records, which this daemon no
+// longer serves: it releases no issue pod that a claim holds, so it keeps no release records. So
+// the route reads no body and changes nothing, and answers 410 ROUTE_REMOVED with why, as
+// removedChildRoute does: an older plugin's tool gives its agent the code and the reason of any
+// 4xx as the result of the call.
+func (s *server) removedReleaseRecordsRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED",
+		"This route is removed: the daemon releases no issue pod that a claim holds, so it keeps no release records to read.")
 }
 
 // authenticated is the claim's machine, with the claim as it stood when secret was checked
@@ -905,69 +756,19 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 	return true
 }
 
-// staleClaim reports c's recorded contract and whether the claim is a stale process the daemon is
-// relaunching. A claim holds a capability hash only in a live state (registered, ready, working,
-// idle — supervise.HoldsCapability): the relaunch that follows a stale registration or a
-// boot-time refreshPlugin moves the claim out of those states in the same decision that discovers
-// it, and Machine.persist clears the hash the moment it does, so a caller that can still
-// authenticate here is necessarily in that window — after the daemon has found it stale (at
-// boot, or at the registration that recorded the mismatch) and before its relaunch has taken
-// effect. A relaunch the launch path refuses (a tree cleanup reserved, a store error) leaves the
-// claim live and stale in that window longer, and the orphan sweep re-posts its relaunch every
-// interval until one starts (refreshStalePlugins in internal/daemon), so the sentence this
-// refusal carries stays true for as long as the caller can authenticate. A daemon that can
-// relaunch nothing (PluginRelaunchable false, LEGION-164's degraded Kubernetes mode) never
-// starts that relaunch, so a stale claim there is left running and answered as any other:
-// refusing it would stall agents that work today.
+// A ready or idle worker waits for its next task to relaunch, so refusing its calls would hold
+// its phase reminder on a relaunch that has not begun. A working claim needs
+// its grants to push before the relaunch held for its turn's end. The controller has its own
+// rule because its relaunch out of a turn does not wait for a task (staleController). A claim on
+// a contract this daemon serves (PluginFloor) is not stale at all.
 //
-// Three of its four terms are the rule internal/supervise holds for both readers of it
-// (supervise.StaleRefusesCalls): the recorded contract is not this daemon's, the claim is in no
-// update round, and a relaunch onto this daemon's plugin can reach the claim at all — which is
-// false on a daemon that can relaunch nothing and false for a claim whose launch installs no
-// plugin (Options.PluginRelaunchable, Options.NoPluginInstall — a Claude Code role's plugin in
-// a pod is its image's own claude-envoy, which no install reaches). Nothing relaunches either
-// of those claims for its contract: the stale-plugin lane posts them nothing and their stale
-// registrations are accepted and charged nothing (internal/daemon's refreshStalePlugins,
-// supervise's staleRegistration), so this refusal's own sentence would be false of them and no
-// sweep would ever make it true. Only a new image moves such a worker's plugin, and the pod the
-// issue gets after its idle release is what brings one: a pod on an older image opens no update
-// round and keeps working (dispatch://INFRA-4754), so a refusal here would hold the worker's
-// grants, its handoff_complete and its ready for as long as its pod runs. The round term is
-// there for the same reason read the other way: the round's whole point is that the worker
-// pushes its work before its process is replaced, and it cannot push without the daemon it
-// already speaks to, so while the round is open the daemon serves the claim on its previous
-// contract — grants, handoff_complete and every other grant-bearing route, as well as the claim
-// routes — and the end of the round is what relaunches the process onto the current plugin.
-//
-// Its fourth term is this route family's own, which the shared rule leaves to it: a claim whose
-// worker is in a turn is not stale here. The stale-plugin lane holds the relaunch of a working
-// claim until that turn ends (holdStaleRelaunch), precisely so the turn can push what it has
-// rather than lose it to a process ended where it stood. Grants are what mint the GitHub App
-// token, so refusing them for the length of that turn would take away the one thing the hold
-// exists to protect: the turn would run on, unable to push and unable to hand off, and the work
-// would go with the relaunch the hold was waiting to start. Working, stale, relaunchable and in
-// no round is the held relaunch, the controller in the moment before its relaunch starts, or a
-// claim the boot pass has not decided yet; serving the last two for that moment is what degraded
-// mode does for every stale claim. The window this refusal describes opens when the relaunch
-// starts, not when the daemon decides on it.
-//
-// supervise's own reader of the shared rule adds no such term, because the one place it is
-// asked has answered it already: a pending delivery is handed to no claim that is not ready or
-// idle (supervise's staleRefusesClaim, sendPending).
-//
-// The turn term is asked first, and the shared rule asks the daemon whether the claim's launch
-// installs a plugin only of a claim its cheap terms find stale, under ctx, the request's own
-// context: that answer reads the plan of the claim's issue from the daemon's store under
-// Kubernetes, and every `legion` call of a claim reaches this. A read of it that fails refuses
-// nothing: the refusal's sentence says a relaunch is under way, which nothing established, so the
-// call is served, and one Warn line names the claim and the read's error. A read that fails
-// because the caller hung up says nothing of the store, and no line is written for it. The next
-// call is judged again.
+// A failed plan read establishes no relaunch to wait for, so it refuses nothing. A caller that
+// hung up says nothing of the store; only a failed read under a live context is logged.
 func (s *server) staleClaim(ctx context.Context, c supervise.Claim) (int, bool) {
-	if c.State == supervise.StateWorking {
+	if c.State == supervise.StateReady || c.State == supervise.StateIdle || c.State == supervise.StateWorking {
 		return c.PluginContract, false
 	}
-	stale, err := supervise.StaleRefusesCalls(ctx, c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
+	stale, err := supervise.RelaunchReplacesStalePlugin(ctx, c, PluginFloor(), DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so the call is not refused as one from a stale plugin",

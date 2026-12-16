@@ -237,15 +237,18 @@ func (j joinedStep) head() string {
 // workFrom is the step of w's task whose work the steps standing at from read: the first step
 // before from's place whose recorded type is implementation, the step a failed step returns the
 // work to when its report names none (returnTarget), whose completion reported the commit the
-// start of the step at from named (`Handoff commit:`). ok is false where no step before it has
-// that type.
+// start of the step at from named (`Handoff commit:`). ok is false where from stands at no step,
+// or no step before it has that type, where returnTarget answers the failed step itself.
 func (w Walk) workFrom(from phase.Phase) (record.PlanStep, bool) {
 	at, _ := w.PlaceOf(from)
 	if w.Stored && w.Place.Kind == record.PlaceStep && w.placePhase() == from {
 		at = w.Place
 	}
-	back, ok := w.returnTarget(at)
-	if !ok {
+	if at.Kind != record.PlaceStep || at.Position < 1 || at.Position > len(w.Steps) {
+		return record.PlanStep{}, false
+	}
+	back := w.returnTarget(at)
+	if back == at {
 		return record.PlanStep{}, false
 	}
 	return w.Steps[back.Position-1], true
@@ -404,7 +407,7 @@ func (e *Engine) returnJoin(ctx context.Context, tx pgx.Tx, s TaskScope, steps, 
 	reports []record.PhaseRow, pr *record.PullRequest) error {
 	w := s.walk
 	target := 0
-	if back, ok := w.returnTarget(w.Place); ok {
+	if back := w.returnTarget(w.Place); back != w.Place {
 		target = back.Position
 	}
 	earliest := 0

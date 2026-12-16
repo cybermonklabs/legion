@@ -245,9 +245,9 @@ func (p *deliveryRankProof) ownEvent() {
 		}
 		p.note("%s's reason after the event (no restart): %q", issue.Key, line.Reason)
 	}
-	a.free(ha, "backlog")
+	a.free(ha, "icebox")
 	a.newWinner(n1)
-	b.free(hb, "backlog")
+	b.free(hb, "icebox")
 	b.newWinner(m2)
 	b.line(rankPriority, m1)
 }
@@ -386,8 +386,8 @@ func (p *deliveryRankProof) refusal() {
 		p.t.Fatal("the proxy did not answer a rank read with HTTP 503")
 	}
 	p.checkUncountedSlots(a)
-	a.free(other, "backlog")
-	b.free(bh, "backlog")
+	a.free(other, "icebox")
+	b.free(bh, "icebox")
 	b.newWinner(m)
 	started := []string{working.Key, n1.Key}
 	slices.Sort(started)
@@ -672,7 +672,7 @@ func (p *deliveryRankProof) returnDuringRead() {
 // makes it stale.
 func (p *deliveryRankProof) holdForNewLine(a *rankProject, proxy *rankProxy, holder scratchIssue, join func(), skip int, order ...string) *rankGate {
 	p.t.Helper()
-	a.free(holder, "backlog")
+	a.free(holder, "icebox")
 	a.wait("the freed slot with an empty line", func(s api.State) bool {
 		return len(holders(s)) == 0 && len(s.Admission.Waiting) == 0 && s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
 	})

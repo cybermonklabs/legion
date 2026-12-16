@@ -2500,8 +2500,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	dropped := make(chan error, 1)
 	go func() {
 		dropped <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.DropCatchUps(ctx, tx, "LEGION-1")
-			return err
+			return records.DropCatchUps(ctx, tx, "LEGION-1")
 		})
 	}()
 	returned := false
@@ -2600,7 +2599,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	}
 
 	// The adoption then drops the root's catch-ups, and both commit.
-	if _, err := records.DropCatchUps(ctx, txAdopt, "LEGION-1"); err != nil {
+	if err := records.DropCatchUps(ctx, txAdopt, "LEGION-1"); err != nil {
 		t.Fatalf("drop the catch-ups of LEGION-1 while a lane finishes one: %v; want no wait on the finishing row", err)
 	}
 	must(t, txAdopt.Commit(ctx))
@@ -2663,8 +2662,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 	txDrop, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	defer func() { _ = txDrop.Rollback(ctx) }()
-	_, err = records.DropCatchUps(ctx, txDrop, "LEGION-1")
-	must(t, err)
+	must(t, records.DropCatchUps(ctx, txDrop, "LEGION-1"))
 
 	// The lane's claim of the copy, which must wait for the drop and take nothing.
 	claimed := make(chan error, 1)
@@ -2852,8 +2850,7 @@ func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
 			keeps, claimedBy := tc.queue(r)
 
 			inTx(t, st, func(tx pgx.Tx) {
-				_, err := records.DropCatchUps(ctx, tx, "LEGION-1")
-				must(t, err)
+				must(t, records.DropCatchUps(ctx, tx, "LEGION-1"))
 			})
 
 			var left []int64
@@ -2925,11 +2922,9 @@ func TestAStartWaitsForItsIssuesBranch(t *testing.T) {
 }
 
 // A start of an issue's role waits while an older issue_release row of the issue is in the
-// outbox, so no role starts in the pod the release's teardown is about to take: a wake taken after
-// the release recorded its role starts that role in the pod that comes back. Nothing else waits
-// on the teardown: a start queued before it, the release's own role stop (a supervise row of op
-// `release`), a suspend of the same issue, a row of another kind and another issue's start are
-// each due.
+// outbox, so no role starts in the pod the release's teardown is about to take. Nothing else waits
+// on the teardown: a start queued before it, a suspend of the same issue, a row of another kind and
+// another issue's start are each due.
 func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -2943,7 +2938,6 @@ func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
 	start := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}
 	inTx(t, st, func(tx pgx.Tx) {
 		enqueue(tx, "LEGION-208", start)
-		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "release", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1})
 		enqueue(tx, "LEGION-208", IssueRelease{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1})
 		enqueue(tx, "LEGION-208", start)
 		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1})
@@ -2970,7 +2964,7 @@ func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
 		return keys
 	}
 
-	if got, want := claimed(now), []string{"supervise:LEGION-208:start", "supervise:LEGION-208:release", "issue_release:LEGION-208",
+	if got, want := claimed(now), []string{"supervise:LEGION-208:start", "issue_release:LEGION-208",
 		"supervise:LEGION-208:suspend", "dispatch_status:LEGION-208:testing", "supervise:LEGION-209:start"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("claimed with the teardown in the outbox = %v, want %v", got, want)
 	}

@@ -111,7 +111,7 @@ func TestHoldsItsSessionAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 }
 
 // View says a claim's process is being stopped (ClaimView.Stopping) only while the decision that
-// stops it ends the claim's run, as the operator's suspension does. A process the registration
+// stops it ends the claim's run, as the daemon's suspension does. A process the registration
 // deadline retires is relaunched in the same decision, so its claim keeps its role throughout and
 // View does not say it is stopping: notice routing reads Stopping, and a sub-architect being
 // relaunched would otherwise lose its notices to the architect above it (LEGION-650).
@@ -122,8 +122,8 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 		stop     func(h *harness)
 		stopping bool
 	}{
-		{name: "the operator's suspension", reach: StateIdle, stopping: true,
-			stop: func(h *harness) { _ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}) }},
+		{name: "the daemon's suspension", reach: StateIdle, stopping: true,
+			stop: func(h *harness) { _ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon}) }},
 		{name: "the registration deadline's retirement and relaunch", reach: StateLaunching,
 			stop: func(h *harness) { h.clock.Advance(deadline) }},
 	} {
@@ -164,9 +164,9 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 // writes the claim working together with the task it carries, in one transaction
 // (confirmCarrying, putClaimAndPending), and then goes on to write the turn's step record. A
 // reader of the published claim reads it working from the moment the store holds it working, not
-// only once the decision ends. The daemon's refresh pass is such a reader: it posts a claim in a
-// turn no credit of the refresh gate, and one it read ready would be posted a credit its machine
-// gives back only when the turn's decision has ended (internal/daemon's refreshStalePlugins).
+// only once the decision ends. The daemon's refresh pass is such a reader: it reads each term of
+// the stale-plugin lane of a claim as its machine last published it (internal/daemon's
+// refreshStalePlugins).
 //
 // The decision is held at the step record's write. The control is putClaimAndPending's publish
 // taken out: the claim then reads ready, as the delivery's decision left it, while the store holds
@@ -262,7 +262,7 @@ func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testin
 	// What only a claim recording a compatible running process may hold, on a claim that is ready
 	// and records none: the write takes neither, so neither may the publish.
 	h.m.mu.Lock()
-	h.m.claim.Locator, h.m.claim.SuspendedBy, h.m.claim.DeathCharged = nil, SuspendedByOperator, true
+	h.m.claim.Locator, h.m.claim.SuspendedBy, h.m.claim.DeathCharged = nil, SuspendedByDaemon, true
 	err := h.m.putClaimAndPending(h.ctx)
 	published := h.m.Published()
 	h.m.mu.Unlock()

@@ -83,7 +83,7 @@ func TestKubernetesDocStatesWhichPodsCarryTheExtendedRunTimeAnnotation(t *testin
 		{Fact: "that such a pod shares a node", Phrase: "shares a node"},
 		{Fact: "what such a pod gives up", Phrase: "the seven-day protection"},
 		{Fact: "what such a pod's end takes with its disk", Phrase: "the work its roles did not push goes with that pod's disk unless the disk is a kept volume"},
-		{Fact: "what such a pod keeps, and why", Phrase: "what it keeps is its roles, because the daemon continues every role"},
+		{Fact: "what such a pod keeps, and why", Phrase: "what it keeps is its roles, because the daemon continues every role that owes work"},
 	})
 }
 

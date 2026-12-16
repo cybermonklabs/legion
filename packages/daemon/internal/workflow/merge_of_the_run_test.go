@@ -103,7 +103,7 @@ func TestTheCheckIsOfTheMergeGitHubMadeLastWhateverOrderItsEventsArrive(t *testi
 // (dispatch://INFRA-5910 D6, v16), as on main, where a rerun closes the old run's check as not run
 // and opens nothing. LEGION-209, a child of the running LEGION-208, starts its run and links
 // acme/deploy#6990, which GitHub merges during that run; the first read of the link records the
-// merge. A person moves LEGION-209 to the backlog, which opens no check, and back to todo: its next
+// merge. A person moves LEGION-209 to icebox, which opens no check, and back to todo: its next
 // run clears the merged row. This test applies an ordinary read before the clear's queued read
 // marks the link, and that read records nothing of the old merge either: GitHub made it before the
 // next run began, and a run not yet at its first phase counts no merge of a linked pull request
@@ -142,9 +142,9 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckInTheNextRun(t *testing.T) {
 			}
 
 			r.at(2 * time.Hour)
-			r.person(t, child, "backlog")
+			r.person(t, child, "icebox")
 			if check := productionCheck(t, r.pool, child); check != nil {
-				t.Fatalf("premise: after %s's move to the backlog its check = %+v, want none", child, check)
+				t.Fatalf("premise: after %s's move to icebox its check = %+v, want none", child, check)
 			}
 			r.at(3 * time.Hour)
 			r.person(t, child, "todo")
@@ -377,8 +377,8 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 				seedChildPR(t, r.pool, record.PullRequestOpen)
 				mustSpend(t, "the link of "+linkedPR, r.apply("linked", linkEvent(t, r.pool, child.Key, root.Key, 2, deployLink)))
 				mustSpend(t, "the read of "+linkedPR+", merged at 10:00", r.apply("read-6990", mergedDeployRead(child.Key, ten, ten.Add(time.Minute))))
-				mustSpend(t, "the park of the root", r.apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
-					Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}))
+				mustSpend(t, "the park of the root", r.apply("root-icebox", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
+					Type: "issue.updated", Status: "icebox", Title: "root", Rank: "U"}))
 				if check := productionCheck(t, r.pool, child.Key); check != nil {
 					t.Fatalf("premise: before its merge %s's check = %+v, want none while it is in the workflow", child.Key, check)
 				}

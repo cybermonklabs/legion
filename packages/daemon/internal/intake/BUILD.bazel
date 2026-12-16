@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ackprogress.go",
         "attestation.go",
+        "backlog.go",
         "consume.go",
         "copies.go",
         "decode.go",
@@ -61,6 +62,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "ackprogress_test.go",
+        "ancestor_states_test.go",
         "approval_readers_test.go",
         "ask_events_decode_test.go",
         "attestation_test.go",

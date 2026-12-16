@@ -33,8 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -675,16 +673,15 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	if head := r.standIn.head(branch); head != later {
 		t.Fatalf("%s stands at %s on GitHub at the change's first task, want main's head %s", branch, head, later)
 	}
-	if !slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-		return call.Method == "StartAtBranch" && call.Locator.Claim == planner.token && call.StartAt == runtime.StartAt{Bookmark: branch, Base: "main", MergedHead: stepRecordsHead}
-	}) {
-		t.Fatalf("the fake runtime holds no start of %s's working copy at %s before its first task", planner.token, branch)
+	start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)
+	if !strings.Contains(prompt.Message, start) {
+		t.Fatalf("the next change's first task of %s does not name `%s`, the start of its working copy at %s: %q", planner.token, start, branch, prompt.Message)
 	}
 	if !strings.Contains(prompt.Message, doneByChecksCheck) {
 		t.Fatalf("the next change's first task of %s names no check %s", planner.token, doneByChecksCheck)
 	}
-	t.Logf("generation 2 of %s started: the daemon's %s of %s to %s, the fake runtime's StartAtBranch(%s, main) of %s, then its first task, which names %s",
-		first, moves[len(moves)-1].method, branch, later, branch, planner.token, doneByChecksCheck)
+	t.Logf("generation 2 of %s started: the daemon's %s of %s to %s, then %s's first task, which names `%s` and %s",
+		first, moves[len(moves)-1].method, branch, later, planner.token, start, doneByChecksCheck)
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned the change"}, phase.Implementing)
 	r.standIn.open(doneByChecksSecondPull, branch, doneByChecksSecondHead)
 	opened := r.publishPull(doneByChecksSecondPull, "opened")
@@ -722,27 +719,17 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 
 	// Item 5: the change runs to its merge, and the production check of that merge opens. The
 	// change's next worker, the implementer, takes its task with no second start of the working
-	// copy at the branch: the planner's send started it and raised the issue's mark to generation 2
-	// before its prompt (supervise's Deps.MarkBranchStarted), so the implementer's start, written
-	// after the mark, names no place. Generation 1 named none either, so every start the fake
-	// runtime holds at the branch is generation 2's.
+	// copy at the branch: the planner's send carried it, and the planner's turn raised the issue's
+	// mark to generation 2 (supervise's Deps.MarkBranchStarted), so the implementer's start,
+	// written after the mark, names no place, and its task names no `legion working-copy`.
 	implementer := r.worker(claim.RoleImplementer)
-	r.taskOf(implementer)
-	var starts []fake.Call
-	for _, call := range r.rt.Calls() {
-		if call.Method == "StartAtBranch" && call.StartAt.Bookmark == branch {
-			starts = append(starts, call)
-		}
-	}
-	if len(starts) != 1 || starts[0].Locator.Claim != planner.token {
-		t.Fatalf("the fake runtime holds the starts %+v of the working copy at %s once %s has its task, want the one of %s's task alone",
-			starts, branch, implementer.token, planner.token)
+	if task := r.taskOf(implementer); strings.Contains(task.Message, "legion working-copy") {
+		t.Fatalf("the task of %s names a start of the working copy once %s's send carried it: %q", implementer.token, planner.token, task.Message)
 	}
 	if marked := r.issueRow(first).BranchStartedGeneration; marked != 2 {
 		t.Fatalf("%s's mark of its start at the branch stands at generation %d once %s has its task, want 2", first, marked, implementer.token)
 	}
-	t.Logf("%s took its task of generation 2 with no second start: the fake runtime holds one StartAtBranch(%s, main), of %s, and %s's mark stands at generation 2",
-		implementer.token, branch, planner.token, first)
+	t.Logf("%s took its task of generation 2 with no second start, and %s's mark stands at generation 2", implementer.token, first)
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksSecondHead}, phase.Testing)
 	r.walkTesting(doneByChecksSecondHead)
 	r.walkReviewToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
@@ -1601,10 +1588,10 @@ func requestTaken(r *doneByChecksRig, issue string, gates map[record.DesignStep]
 		issue, row.Merge.Number, row.Merge.SHA, row.Phase)
 }
 
-// changeStarted is the change's start: the branch moves to main's head before the first task, the
-// pull request's read fills the snapshot's base and final head, and the working copy starts at the
-// branch before that task, told the final head the earlier change merged (runtime.StartAt.MergedHead),
-// as every start at a branch is.
+// changeStarted is the change's start: the branch moves to main's head before the first task, and
+// the pull request's read fills the snapshot's base and final head. The worker's own
+// `legion working-copy` starts its working copy at the branch (cmd/legion's startWorkingCopy),
+// which no daemon call makes, so nothing here reads it.
 func changeStarted(r *doneByChecksRig, issue string, sent int) {
 	t := r.t
 	t.Helper()
@@ -1615,13 +1602,6 @@ func changeStarted(r *doneByChecksRig, issue string, sent int) {
 	if len(moves) == 0 || moves[len(moves)-1].sha != doneByChecksMergeCommit || moves[len(moves)-1].caller != "daemon" {
 		t.Fatalf("the writes of %s on GitHub at the change's first task are %+v, want the daemon's move to main's head %s", branch, moves, doneByChecksMergeCommit)
 	}
-	if !slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-		return call.Method == "StartAtBranch" && call.Locator.Claim == planner.token &&
-			call.StartAt == runtime.StartAt{Bookmark: branch, Base: "main", MergedHead: stepRecordsHead}
-	}) {
-		t.Fatalf("the fake runtime holds no start of %s's working copy at %s with the merged head %s before its first task", planner.token, branch,
-			stepRecordsHead)
-	}
 	after, _ := r.standIn.requestsSince(sent)
 	read := fmt.Sprintf("daemon GET /repos/%s/pulls/%d", liveRepo, doneByChecksPull)
 	if row := r.issueRow(issue); !slices.Contains(after, read) || row.Merge.Head != stepRecordsHead || row.Merge.Base != "main" {
@@ -1629,8 +1609,8 @@ func changeStarted(r *doneByChecksRig, issue string, sent int) {
 			issue, row.Merge, after, stepRecordsHead, read)
 	}
 	planner.endTurn()
-	t.Logf("the change of %s started: the daemon's %s of %s to %s, %s, and the working copy at %s before the first task",
-		issue, moves[len(moves)-1].method, branch, doneByChecksMergeCommit, read, branch)
+	t.Logf("the change of %s started: the daemon's %s of %s to %s and %s before the first task",
+		issue, moves[len(moves)-1].method, branch, doneByChecksMergeCommit, read)
 }
 
 // endedOnTheOwnersWithdrawal is the owning architect's withdrawal of the controller's request with
@@ -1713,16 +1693,13 @@ func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.Pro
 // A person's todo on a merged issue whose branch holds a commit after its merged head starts the
 // next change with the branch left where it stands. The owning architect is told once that the
 // branch was left and that the base is to be merged into it, though the admission and the gate's
-// opening each queue a branch row that finds the branch left. The planner's first task, whose
-// working copy starts at the branch behind main, opens by telling it to merge main first.
-func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBase(t *testing.T) {
+// opening each queue a branch row that finds the branch left. The planner's first task names the
+// start of its working copy at the branch, `legion working-copy --branch legion/<KEY> --base main
+// --merged-head <head>`, whose run tells the worker to merge main first where the branch is behind
+// it (cmd/legion's startWorkingCopy); no daemon prompt carries that hint itself.
+func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
-		// The wall clock, in place of the rig's still one (daemon.go's RealClock for a nil
-		// override): the architect the request resumes has sent no report for its new launch, so
-		// the planner's adoption waits for its last turn's report until that turn's grace ends,
-		// which only a timer ends.
-		tune: func(o *overrides) { o.clock = nil },
 		issues: []doneByChecksIssueSpec{
 			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
 		}})
@@ -1733,14 +1710,12 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 	recordOutboxWrites(t, pool)
 	writes := len(r.standIn.refWritesOf(branch))
 	later := r.standIn.commitOnBranch(branch, doneByChecksBranchLaterCommit)
-	r.rt.ScriptStartAtBranch(runtime.StartedAt{From: later, At: later, BehindBase: true})
 	r.person(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "todo"}, http.StatusOK, nil)
 
 	planner := r.worker(claim.RolePlanner)
 	prompt := r.taskOf(planner)
-	var held string
-	if err := pool.QueryRow(t.Context(), `select task from pending_task_deliveries where claim_token = $1`, string(planner.token)).Scan(&held); err != nil {
-		t.Fatalf("read the task the planner's claim holds: %v", err)
+	if start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead); !strings.Contains(prompt.Message, start) {
+		t.Fatalf("the planner's first task of the next change does not name `%s`, whose run tells it to merge main first: %q", start, prompt.Message)
 	}
 	if head := r.standIn.head(branch); head != later {
 		t.Fatalf("%s on GitHub at the next change's first task stands at %s, want %s, the commit after its merged head", branch, head, later)
@@ -1774,224 +1749,176 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 	if !strings.Contains(ownerLast, "main") || !strings.Contains(ownerLast, branch) {
 		t.Fatalf("the last sentence of the owner's notice = %q, want it to name both main and %s", ownerLast, branch)
 	}
-
-	before, found := strings.CutSuffix(prompt.Message, held)
-	if held == "" || !found || before == "" || !strings.Contains(before, "main") || !strings.Contains(before, branch) {
-		t.Fatalf("the planner's first task of the next change is %q, want the task its claim holds, %q, after words that name main and %s",
-			prompt.Message, held, branch)
-	}
-	note, _, _ := strings.Cut(before, "\n\n")
-	if sentencesNaming(note, "main", branch) < 2 {
-		t.Fatalf("the worker's note before its task names main and %s together in %d sentences, want two: the explanation and the instruction to merge; dropping the instruction leaves one", branch, sentencesNaming(note, "main", branch))
-	}
 }
 
 // A fresh generation-2 read passes a before_merge check outside the production look's set while
 // its after_merge check, which the look runs, still answers no result, so the production repair
 // stays open. Before that read a result of the after_merge check at a commit before the merge asked
 // for the failure's bound assessment, and the tester's look passed it, so the failure's own
-// assessment answers it and only the look's check without a pass keeps the repair open. The
-// admitted case awaits gate registration; the held case stops its planner's task through the
-// owner's route. Both keep the production failure and unfinished task at the read, then ordinary
-// gate registration or the owner's replan starts the repair on its own new PR.
+// assessment answers it and only the look's check without a pass keeps the repair open. The repair
+// awaits gate registration; it keeps the production failure and unfinished task at the read, then
+// ordinary gate registration starts the repair on its own new PR.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []struct {
-		name string
-		held bool
-	}{
-		{name: "admitted"},
-		{name: "held", held: true},
-	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			t.Parallel()
-			var holdReads atomic.Bool
-			holdReads.Store(true)
-			var spec string
-			var failure record.Defect
-			r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
-				tune: func(o *overrides) {
-					o.controllerTicks = make(chan time.Time)
-					o.holdOutbox = func(row record.OutboxRow) bool {
-						return row.Kind == record.OutboxKindCloseRead && holdReads.Load()
-					}
-				},
-				beforeBoot: func(r *doneByChecksRig, made []madeIssue) {
-					spec = made[0].spec
-					failure = r.seedProductionRepair()
-				},
-				issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksBothChecks,
-					number: doneByChecksPull, head: stepRecordsHead, mergedAs: doneByChecksMergeCommit, mergedBase: "main"}},
-			})
-			owner := &ownerStepsRig{stepRecordsRig: r.stepRecordsRig}
-			registerGate := func() {
-				status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-					"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
-				if status != http.StatusOK {
-					t.Fatalf("register the repair's approved gate = %d %s, want 200", status, body)
-				}
-				r.awaitIssue(r.key, "ordinary admission after gate registration", inPhase(phase.Planning))
+	var holdReads atomic.Bool
+	holdReads.Store(true)
+	var spec string
+	var failure record.Defect
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
+		tune: func(o *overrides) {
+			o.controllerTicks = make(chan time.Time)
+			o.holdOutbox = func(row record.OutboxRow) bool {
+				return row.Kind == record.OutboxKindCloseRead && holdReads.Load()
 			}
-			readFailure := func() record.Defect {
-				var got *record.Defect
-				if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
-					got, err = r.records.Defect(ctx, tx, r.key, failure.ID)
-					return err
-				}); err != nil {
-					t.Fatalf("read the repair's production failure: %v", err)
-				}
-				if got == nil {
-					t.Fatal("the repair lost its production failure")
-				}
-				return *got
-			}
-			tester := r.worker(claim.RoleTester)
-			if scenario.held {
-				registerGate()
-				planner := r.worker(claim.RolePlanner)
-				r.taskOf(planner)
-				stopTheTask(r.stepRecordsRig)
-				planner.endTurn()
-				r.awaitIssue(r.key, "the owner's stop of the repair", inPhase(phase.Held))
-				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the stopped planner to be suspended", func() bool {
-					return r.d.claim(planner.token).State == "suspended"
-				})
-				owner.holds(r.key, record.HoldTaskStopped)
-			} else {
-				r.awaitIssue(r.key, "the repair awaiting its gate registration", inPhase(phase.Admitted))
-			}
-			if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); check.Generation != 1 || check.Outcome != record.CheckDefect || check.Open() {
-				t.Fatalf("the predecessor's production check = %+v, want generation 1's failed check, closed", check)
-			}
-			// Each read here passes the before_merge check, which the production look does not run,
-			// and answers no result for the after_merge check, which it runs.
-			outsidePassOnly := func(read doneByChecksRead) error {
-				if err := namesMerge(doneByChecksCheck, doneByChecksMergeCommit)(read); err != nil {
-					return err
-				}
-				if err := passesAt(doneByChecksBeforeCheck, stepRecordsHead)(read); err != nil {
-					return err
-				}
-				if block, held := read.check(doneByChecksCheck); !held ||
-					block.PassStands.Answer != dispatch.PassStandsNo || block.PassStands.Reason != dispatch.PassStandsReasonNoResult {
-					return fmt.Errorf("%s answers %+v (present %t), want no for reason no_result", doneByChecksCheck, block.PassStands, held)
-				}
-				return nil
-			}
-			// A result asks for the bound assessment only where the newest read holds a check the
-			// look runs and the stored wait carries the failure, which a first read of generation 2
-			// writes.
-			passedAt := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
-			holdReads.Store(false)
-			r.awaitCloseRead(r.key, "the independent Verification result", passedAt, outsidePassOnly)
-			holdReads.Store(true)
-			// A pass at main's head before the merge holds no merge, so the after_merge check still
-			// answers no result, and the result asks for the assessment all the same.
-			r.awaitResultFact(r.record("pass", doneByChecksBaseCommit))
-			lookOpened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
-			assessed := r.reportLook(tester, lookOpened, 1, lookID, "pass", nil)
-			tester.endTurn()
-			checkBefore := readProductionCheck(t, r.st.Pool(), r.records, r.key)
-			if checkBefore.Generation != 2 || checkBefore.MergeSHA != doneByChecksMergeCommit || checkBefore.Open() ||
-				checkBefore.Outcome != record.CheckRecorded || !checkBefore.OpenedAt.After(failure.ReportedAt) {
-				t.Fatalf("the failure's assessment = %+v, want generation 2's at the retained merge %s, opened after the failure and passed",
-					checkBefore, doneByChecksMergeCommit)
-			}
-			before := r.issueRow(r.key)
-			taskBefore, ok := owner.storedPlan(r.key, 2).TaskOf("default")
-			if !ok {
-				t.Fatal("the repair's plan holds no default task")
-			}
-			wantState := record.TaskWaiting
-			if scenario.held {
-				wantState = record.TaskStopped
-			}
-			if before.Generation != 2 || before.NextChange != 2 || taskBefore.State != wantState ||
-				!reflect.DeepEqual(readFailure(), failure) {
-				t.Fatalf("the repair before the read = %+v, task %+v, failure %+v; want change 2 with its unfinished task and original production failure",
-					before, taskBefore, readFailure())
-			}
-			if before.Merge.Number != doneByChecksPull || before.Merge.SHA != doneByChecksMergeCommit ||
-				before.NextChangeFollows != doneByChecksPull || before.NextChangeFollowsRepo != liveRepo {
-				t.Fatalf("the repair retains merge %+v and follows %s#%d, want predecessor %s#%d at %s", before.Merge,
-					before.NextChangeFollowsRepo, before.NextChangeFollows, liveRepo, doneByChecksPull, doneByChecksMergeCommit)
-			}
-			shown := r.d.state().Issues[r.key]
-			if pr := shown.PullRequest; pr != nil {
-				t.Fatalf("the repair already has a pull request row: %+v, want none beyond the retained predecessor merge", pr)
-			}
+		},
+		beforeBoot: func(r *doneByChecksRig, made []madeIssue) {
+			spec = made[0].spec
+			failure = r.seedProductionRepair()
+		},
+		issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksBothChecks,
+			number: doneByChecksPull, head: stepRecordsHead, mergedAs: doneByChecksMergeCommit, mergedBase: "main"}},
+	})
+	owner := &ownerStepsRig{stepRecordsRig: r.stepRecordsRig}
+	readFailure := func() record.Defect {
+		var got *record.Defect
+		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+			got, err = r.records.Defect(ctx, tx, r.key, failure.ID)
+			return err
+		}); err != nil {
+			t.Fatalf("read the repair's production failure: %v", err)
+		}
+		if got == nil {
+			t.Fatal("the repair lost its production failure")
+		}
+		return *got
+	}
+	tester := r.worker(claim.RoleTester)
+	r.awaitIssue(r.key, "the repair awaiting its gate registration", inPhase(phase.Admitted))
+	if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); check.Generation != 1 || check.Outcome != record.CheckDefect || check.Open() {
+		t.Fatalf("the predecessor's production check = %+v, want generation 1's failed check, closed", check)
+	}
+	// Each read here passes the before_merge check, which the production look does not run,
+	// and answers no result for the after_merge check, which it runs.
+	outsidePassOnly := func(read doneByChecksRead) error {
+		if err := namesMerge(doneByChecksCheck, doneByChecksMergeCommit)(read); err != nil {
+			return err
+		}
+		if err := passesAt(doneByChecksBeforeCheck, stepRecordsHead)(read); err != nil {
+			return err
+		}
+		if block, held := read.check(doneByChecksCheck); !held ||
+			block.PassStands.Answer != dispatch.PassStandsNo || block.PassStands.Reason != dispatch.PassStandsReasonNoResult {
+			return fmt.Errorf("%s answers %+v (present %t), want no for reason no_result", doneByChecksCheck, block.PassStands, held)
+		}
+		return nil
+	}
+	// A result asks for the bound assessment only where the newest read holds a check the
+	// look runs and the stored wait carries the failure, which a first read of generation 2
+	// writes.
+	passedAt := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
+	holdReads.Store(false)
+	r.awaitCloseRead(r.key, "the independent Verification result", passedAt, outsidePassOnly)
+	holdReads.Store(true)
+	// A pass at main's head before the merge holds no merge, so the after_merge check still
+	// answers no result, and the result asks for the assessment all the same.
+	r.awaitResultFact(r.record("pass", doneByChecksBaseCommit))
+	lookOpened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
+	assessed := r.reportLook(tester, lookOpened, 1, lookID, "pass", nil)
+	tester.endTurn()
+	checkBefore := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+	if checkBefore.Generation != 2 || checkBefore.MergeSHA != doneByChecksMergeCommit || checkBefore.Open() ||
+		checkBefore.Outcome != record.CheckRecorded || !checkBefore.OpenedAt.After(failure.ReportedAt) {
+		t.Fatalf("the failure's assessment = %+v, want generation 2's at the retained merge %s, opened after the failure and passed",
+			checkBefore, doneByChecksMergeCommit)
+	}
+	before := r.issueRow(r.key)
+	taskBefore, ok := owner.storedPlan(r.key, 2).TaskOf("default")
+	if !ok {
+		t.Fatal("the repair's plan holds no default task")
+	}
+	if before.Generation != 2 || before.NextChange != 2 || taskBefore.State != record.TaskWaiting ||
+		!reflect.DeepEqual(readFailure(), failure) {
+		t.Fatalf("the repair before the read = %+v, task %+v, failure %+v; want change 2 with its unfinished task and original production failure",
+			before, taskBefore, readFailure())
+	}
+	if before.Merge.Number != doneByChecksPull || before.Merge.SHA != doneByChecksMergeCommit ||
+		before.NextChangeFollows != doneByChecksPull || before.NextChangeFollowsRepo != liveRepo {
+		t.Fatalf("the repair retains merge %+v and follows %s#%d, want predecessor %s#%d at %s", before.Merge,
+			before.NextChangeFollowsRepo, before.NextChangeFollows, liveRepo, doneByChecksPull, doneByChecksMergeCommit)
+	}
+	shown := r.d.state().Issues[r.key]
+	if pr := shown.PullRequest; pr != nil {
+		t.Fatalf("the repair already has a pull request row: %+v, want none beyond the retained predecessor merge", pr)
+	}
 
-			// The read the result and the report asked for is the first to begin after the passed
-			// assessment; releasing the outbox lets the daemon make it and run judgeOpenChange on it
-			// before the assertions below.
-			holdReads.Store(false)
-			read := r.awaitCloseRead(r.key, "the read after the passed assessment", assessed, outsidePassOnly)
-			if read.generation != 2 {
-				t.Fatalf("the applied read was for generation %d, want the repair's generation 2", read.generation)
-			}
-			after := r.issueRow(r.key)
-			taskAfter, ok := owner.storedPlan(r.key, 2).TaskOf("default")
-			if !ok {
-				t.Fatal("the repair's plan holds no default task")
-			}
-			if after.Generation != before.Generation || after.NextChange != before.NextChange || after.NextChanges != before.NextChanges ||
-				after.Phase != before.Phase || after.Status != before.Status || !reflect.DeepEqual(taskAfter, taskBefore) {
-				t.Fatalf("the check read completed or moved the unperformed production repair: before generation %d change %d phase %s task %+v; after generation %d change %d phase %s task %+v",
-					before.Generation, before.NextChange, before.Phase, taskBefore, after.Generation, after.NextChange, after.Phase, taskAfter)
-			}
-			if wait := r.storedWait(r.key); wait.Unread != nil {
-				t.Fatalf("the repair survived only because the applied read did not count: %+v", wait.Unread)
-			}
-			if !reflect.DeepEqual(after.Hold, before.Hold) || !reflect.DeepEqual(readFailure(), failure) {
-				t.Fatalf("the check read changed the repair's hold or failure: hold %+v -> %+v, failure %+v -> %+v",
-					before.Hold, after.Hold, failure, readFailure())
-			}
-			if got := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(got, checkBefore) {
-				t.Fatalf("the check read changed the passed assessment: before %+v, after %+v", checkBefore, got)
-			}
-			var checks, looks int
-			if err := r.st.Pool().QueryRow(context.Background(), `select
-				(select count(*) from production_checks where issue = $1),
-				(select count(*) from outbox where issue = $1 and kind = 'supervise' and (payload->>'checkLook')::int > 0)`,
-				r.key).Scan(&checks, &looks); err != nil {
-				t.Fatal(err)
-			}
-			if checks != 2 || looks != 0 {
-				t.Fatalf("the repair has %d production checks and %d queued looks, want the predecessor's failed check, the passed assessment and no new look", checks, looks)
-			}
+	// The read the result and the report asked for is the first to begin after the passed
+	// assessment; releasing the outbox lets the daemon make it and run judgeOpenChange on it
+	// before the assertions below.
+	holdReads.Store(false)
+	read := r.awaitCloseRead(r.key, "the read after the passed assessment", assessed, outsidePassOnly)
+	if read.generation != 2 {
+		t.Fatalf("the applied read was for generation %d, want the repair's generation 2", read.generation)
+	}
+	after := r.issueRow(r.key)
+	taskAfter, ok := owner.storedPlan(r.key, 2).TaskOf("default")
+	if !ok {
+		t.Fatal("the repair's plan holds no default task")
+	}
+	if after.Generation != before.Generation || after.NextChange != before.NextChange || after.NextChanges != before.NextChanges ||
+		after.Phase != before.Phase || after.Status != before.Status || !reflect.DeepEqual(taskAfter, taskBefore) {
+		t.Fatalf("the check read completed or moved the unperformed production repair: before generation %d change %d phase %s task %+v; after generation %d change %d phase %s task %+v",
+			before.Generation, before.NextChange, before.Phase, taskBefore, after.Generation, after.NextChange, after.Phase, taskAfter)
+	}
+	if wait := r.storedWait(r.key); wait.Unread != nil {
+		t.Fatalf("the repair survived only because the applied read did not count: %+v", wait.Unread)
+	}
+	if !reflect.DeepEqual(after.Hold, before.Hold) || !reflect.DeepEqual(readFailure(), failure) {
+		t.Fatalf("the check read changed the repair's hold or failure: hold %+v -> %+v, failure %+v -> %+v",
+			before.Hold, after.Hold, failure, readFailure())
+	}
+	if got := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(got, checkBefore) {
+		t.Fatalf("the check read changed the passed assessment: before %+v, after %+v", checkBefore, got)
+	}
+	var checks, looks int
+	if err := r.st.Pool().QueryRow(context.Background(), `select
+		(select count(*) from production_checks where issue = $1),
+		(select count(*) from outbox where issue = $1 and kind = 'supervise' and (payload->>'checkLook')::int > 0)`,
+		r.key).Scan(&checks, &looks); err != nil {
+		t.Fatal(err)
+	}
+	if checks != 2 || looks != 0 {
+		t.Fatalf("the repair has %d production checks and %d queued looks, want the predecessor's failed check, the passed assessment and no new look", checks, looks)
+	}
 
-			if scenario.held {
-				// Replacing the stopped task is the supported release; no store edit or
-				// forced execution stands in for the owner's decision.
-				owner.givePlan("implementer", "tester")
-			} else {
-				registerGate()
-				r.walkPlanning()
-			}
-			r.awaitIssue(r.key, "the repair's ordinary start of implementation", inPhase(phase.Implementing))
-			if row := r.issueRow(r.key); row.Generation != 2 || row.NextChange != 2 || row.Hold != nil {
-				t.Fatalf("the repair's implementation = %+v, want the same change 2, with no hold", row)
-			}
-			implementer := r.worker(claim.RoleImplementer)
-			r.taskOf(implementer)
-			base := r.standIn.head("main")
-			if head := r.standIn.head(claim.IssueBranch(r.key)); head != base {
-				t.Fatalf("the repair's branch starts at %s, want main's %s before its new commit", head, base)
-			}
-			r.standIn.open(doneByChecksSecondPull, claim.IssueBranch(r.key), doneByChecksSecondHead)
-			opened := r.publishPull(doneByChecksSecondPull, "opened")
-			r.awaitProcessed("github", opened)
-			r.awaitIssue(r.key, "the repair's own nonempty pull request", func(issue api.Issue) error {
-				if pr := issue.PullRequest; pr == nil || pr.Number != doneByChecksSecondPull || pr.Head != doneByChecksSecondHead ||
-					pr.State != string(record.PullRequestOpen) || pr.Head == base || pr.Head == before.Merge.Head {
-					return fmt.Errorf("the repair's pull request = %+v, want its own open #%d at a new head above %s", pr, doneByChecksSecondPull, base)
-				}
-				return nil
-			})
-			r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "repaired the widget cache", Commit: doneByChecksSecondHead}, phase.Testing)
-			if row := r.issueRow(r.key); row.Generation != 2 || row.NextChange != 2 || !reflect.DeepEqual(readFailure(), failure) {
-				t.Fatalf("the repair after implementation = %+v, failure %+v; want the same change and carried failure until its own merge", row, readFailure())
-			}
-		})
+	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
+	if status != http.StatusOK {
+		t.Fatalf("register the repair's approved gate = %d %s, want 200", status, body)
+	}
+	r.awaitIssue(r.key, "ordinary admission after gate registration", inPhase(phase.Planning))
+	r.walkPlanning()
+	r.awaitIssue(r.key, "the repair's ordinary start of implementation", inPhase(phase.Implementing))
+	if row := r.issueRow(r.key); row.Generation != 2 || row.NextChange != 2 || row.Hold != nil {
+		t.Fatalf("the repair's implementation = %+v, want the same change 2, with no hold", row)
+	}
+	implementer := r.worker(claim.RoleImplementer)
+	r.taskOf(implementer)
+	base := r.standIn.head("main")
+	if head := r.standIn.head(claim.IssueBranch(r.key)); head != base {
+		t.Fatalf("the repair's branch starts at %s, want main's %s before its new commit", head, base)
+	}
+	r.standIn.open(doneByChecksSecondPull, claim.IssueBranch(r.key), doneByChecksSecondHead)
+	opened := r.publishPull(doneByChecksSecondPull, "opened")
+	r.awaitProcessed("github", opened)
+	r.awaitIssue(r.key, "the repair's own nonempty pull request", func(issue api.Issue) error {
+		if pr := issue.PullRequest; pr == nil || pr.Number != doneByChecksSecondPull || pr.Head != doneByChecksSecondHead ||
+			pr.State != string(record.PullRequestOpen) || pr.Head == base || pr.Head == before.Merge.Head {
+			return fmt.Errorf("the repair's pull request = %+v, want its own open #%d at a new head above %s", pr, doneByChecksSecondPull, base)
+		}
+		return nil
+	})
+	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "repaired the widget cache", Commit: doneByChecksSecondHead}, phase.Testing)
+	if row := r.issueRow(r.key); row.Generation != 2 || row.NextChange != 2 || !reflect.DeepEqual(readFailure(), failure) {
+		t.Fatalf("the repair after implementation = %+v, failure %+v; want the same change and carried failure until its own merge", row, readFailure())
 	}
 }

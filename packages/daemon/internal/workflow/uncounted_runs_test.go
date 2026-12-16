@@ -108,7 +108,7 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 					return
 				}
 				applyFacts(t, pool, engine)("park", intake.DispatchIssue{Key: "LEGION-300", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-					Status: "backlog", Title: "carried", Rank: "W"})
+					Status: "icebox", Title: "carried", Rank: "W"})
 				if writes := stepWrites(t, pool, "LEGION-300"); len(writes) != 0 || countStepStarts(t, pool, "LEGION-300") != 0 {
 					t.Fatalf("the park of the carried root left step rows %+v and %d step_starts rows, want none: its generation started no run",
 						writes, countStepStarts(t, pool, "LEGION-300"))
@@ -143,7 +143,7 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 				continue
 			}
 			applyFacts(t, pool, engine)("park", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"})
+				Status: "icebox", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"})
 			if got := issueAt(t, pool, "LEGION-209"); got == phase.Testing {
 				t.Fatalf("the park left LEGION-209 at %s, want it out of testing", got)
 			}

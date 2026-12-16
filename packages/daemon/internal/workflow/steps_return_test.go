@@ -403,69 +403,6 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 	})
 }
 
-// The control of TestAFailedStepReturnsAndNoCountStopsATask: its review that requests changes
-// again, with its implementer step's stored type set to review before the review rejects. No step
-// before the reviewer is of the type implementation, so nothing can take the work back, and the
-// task stops as stop_task stops it: the task stopped with why, the issue held from reviewing for
-// the stopped task, the reviewer's step ended failed and returned nowhere, its process stopped
-// (step_stop) and its session kept, and the owner told once (task-stopped). The first test's
-// assertion of that review, that the issue stands in implementing, fails on it.
-func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-	// The type is forged: no plan of this release writes it. Each failed step of Legion's a plan
-	// can hold comes after its implementer (plan.Supported), so only a stored type that no plan
-	// gives, or a role of the deployment standing before the implementer, reaches the stop this
-	// test asserts (returnTarget).
-	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
-		t.Fatalf("store the implementer step's type as review: %v", err)
-	}
-	implementerBefore := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer))
-
-	reviewRequestsChanges(t, pool, engine, root.Key)
-
-	issue := issueOf(t, pool, engine, root.Key)
-	if issue.Phase == phase.Implementing {
-		t.Fatalf("%s stands in implementing: the first test's assertion of a review that requests changes would pass on a task that no step can take back", root.Key)
-	}
-	if issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-		t.Fatalf("%s stands in %s with hold %+v, want held from reviewing for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
-	}
-	const why = "step 3 (reviewer) failed and no earlier step of the type implementation can take the work"
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why ||
-		task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 3}) {
-		t.Fatalf("task a is %s (%q) at %+v, want stopped at step 3 with the reason %q", task.State, task.StoppedReason, task.Place, why)
-	}
-	if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got != implementerBefore {
-		t.Fatalf("the stop started the implementer %d times, want none", got-implementerBefore)
-	}
-	// A notice is the architect's to read, and names the role and the phase it is about, as the
-	// held notice of a failed claim does.
-	notices := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(notices) != 1 || notices[0].Role != claim.RoleReviewer || notices[0].Phase != phase.Reviewing ||
-		!strings.Contains(notices[0].Reason, "task a") || !strings.Contains(notices[0].Reason, "step 3 (reviewer)") {
-		t.Fatalf("the task-stopped notices = %+v, want one to the owner about the reviewer, naming task a and step 3 (reviewer)", notices)
-	}
-	stops := superviseRowsOf(t, pool, root.Key, "step_stop")
-	if len(stops) != 1 || stops[0].Role != claim.RoleReviewer || stops[0].Generation != root.Generation ||
-		stops[0].Reason != "task a of LEGION-208 was stopped: "+why {
-		t.Fatalf("the step stops = %+v, want one of the reviewer naming why the task stopped", stops)
-	}
-	writes := stepWrites(t, pool, root.Key)
-	if end := writes[len(writes)-1]; !isEnd(end) || end.Kind != "step" || end.Role != "reviewer" || resultOf(end) != "failed" || end.ReturnedTo != nil {
-		t.Fatalf("the last step record write = %+v (result %q), want the reviewer's end, failed and returned nowhere", end, resultOf(end))
-	}
-	if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 0 || counts.Rounds != 0 {
-		t.Fatalf("the task counts %+v after a stop, want nothing: no work went back", counts)
-	}
-}
-
 // failedTest is the tester's completion of testing on key, generation 1, that fails its step and
 // names step returnTo of the task as the one the task returns to (0 names none), with handoff as
 // its handoff record.
@@ -621,12 +558,13 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 }
 
 // A tester's fail can arrive after a later version of the plan took its step off the task's line:
-// the owner stopped task a in testing and gave version 3, `implementer reviewer`, which started
-// the task again at its implementer. The fail is a report of a run the daemon ended without it
-// (leftItsPhase), and returnTo names no step of the task now, so it is refused 409 RETURN_REFUSED
-// with what to send instead, and moves nothing, as every returnTo the task's steps cannot take
-// is. The same fail naming no step is then taken on the tester's own row and moves nothing. Before,
-// the walk's error answered the route 500 FACT_APPLY_FAILED at every retry of the same fail.
+// the tester's fail of a run with no step named returned task a to its implementer's step 1, and
+// version 3, `implementer reviewer`, then took the tester's step out, which the task had not
+// started again. The late fail of the run the daemon ended without it (leftItsPhase) names a
+// returnTo that is no step of the task now, so it is refused 409 RETURN_REFUSED with what to send
+// instead, and moves nothing, as every returnTo the task's steps cannot take is. The same fail
+// naming no step is then taken on the tester's own row and moves nothing. Before, the walk's error
+// answered the route 500 FACT_APPLY_FAILED at every retry of the same fail.
 func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -644,14 +582,15 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 		t.Fatalf("seed the tester's claim: %v", err)
 	}
 	apply := applyFacts(t, pool, engine)
-	if result := apply("stop", ownersStop(t, issueOf(t, pool, engine, root.Key), "a")); result.Refusal != nil {
-		t.Fatalf("the owner's stop of task a in testing was refused: %+v", result.Refusal)
+	if result := apply("tester fail", failedTest(t, root.Key, 0, "test-0")); result.Refusal != nil {
+		t.Fatalf("the tester's fail was refused: %+v", result.Refusal)
 	}
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 	later := intake.PlanGiven{Issue: root.Key, Generation: root.Generation, GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)),
 		Plan: plan.Plan{ArtifactID: "plan-artifact", Version: 3, Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}},
 			Text: "Build the widget."}}}}
 	if result := apply("version 3", later); result.Refusal != nil {
-		t.Fatalf("version 3 of the plan, over the stopped task, was refused: %+v", result.Refusal)
+		t.Fatalf("version 3 of the plan, which takes the tester's step out, was refused: %+v", result.Refusal)
 	}
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 	before := standingOf(t, pool, engine, root.Key, true)

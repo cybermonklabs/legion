@@ -107,6 +107,7 @@ func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t
 		r := newByIDRig(t, queuedClaim(), func(h *harness) { h.deps.PluginRelaunchable = true })
 		r.reach(StateIdle)
 		r.m.deps.PluginContract++ // the daemon now speaks a later contract than the claim's plugin
+		r.m.deps.PluginFloor = r.m.deps.PluginContract
 		keptOldPod(r.harness)
 		from := len(r.rt.Calls())
 
@@ -140,7 +141,7 @@ func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t
 		err := r.registerAs(session, sessionFile, r.olderContract())
 
 		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(r.olderContract(), r.deps.PluginContract) {
+		if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(r.olderContract(), r.deps.PluginContract) {
 			t.Fatalf("the registration on the image's older plugin = %v; want the stale-plugin refusal of its relaunch", err)
 		}
 		r.wantFreshInPlaceOfResume(from, resumedFile, session, 0)

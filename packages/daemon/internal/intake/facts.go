@@ -72,6 +72,13 @@ type DispatchIssue struct {
 	// of Dispatch's issues writes them with the rest of the observation (blockers.Mirror), and
 	// nothing else reads them: a decision reads HandedOver.
 	Labels []string
+	// AncestorStates is each issue above the issue as the observation showed it, parent first, of
+	// any project (Dispatch's ancestor_states): admission applies rule 2 over it with the projects
+	// the deployment runs (record.ChainStops). AncestorStatesKnown is whether the observation
+	// carried the field at all: an event of a Dispatch before it carries none, and says nothing of
+	// the chain.
+	AncestorStates      []record.AncestorState
+	AncestorStatesKnown bool
 	// ActorSession is the id of a non-daemon session that wrote a delivered event.
 	// A listing recovers no ActorSession.
 	ActorSession string
@@ -416,9 +423,17 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	if issue.Parent != nil {
 		parent = *issue.Parent
 	}
+	var chain []record.AncestorState
+	if issue.AncestorStates != nil {
+		chain = make([]record.AncestorState, 0, len(issue.AncestorStates))
+		for _, above := range issue.AncestorStates {
+			chain = append(chain, record.AncestorState{Key: above.Key, Project: above.Project, Held: above.Held, Labelled: above.Labelled})
+		}
+	}
 	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
+		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread,
+		AncestorStates: chain, AncestorStatesKnown: chain != nil}
 }
 
 // dispatchPriority is level, the priority a Dispatch read serves, as the record keeps it. The
@@ -1281,10 +1296,11 @@ func (OwedPass) namedIssue() (string, bool) { return "", false }
 // that capacity. Where the pass fails, the next pass the rule runs promotes the line, and any other
 // fact that writes nothing runs none.
 //
-// It carries nothing, as EntrySweep carries nothing: the pass reads the whole project. Its event
-// is keyed on the pause the resume ended (internal/daemon's applyResumePass), so a resume applies
-// its pass once.
-type ProjectResumed struct{}
+// Pause names the ended pause whose stopped claims the workflow may start. Its event is keyed on
+// that pause (internal/daemon's applyResumePass), so a resume applies its pass once.
+type ProjectResumed struct {
+	Pause int64
+}
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 
@@ -2278,7 +2294,7 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 // accepting) as the route read them (api's signOff), which the workflow judges again under the
 // fact lock (ArchitectRequest, EnteredRequest). Task is the task of the issue's plan it accepts,
 // "" for none named: a sign-off that names none is of the one task at accepting, refused
-// TASK_REQUIRED where two or more stand there, and one that names a task not at accepting is
+// TASK_REQUIRED where two or more tasks stand there, and one that names a task not at accepting is
 // refused TASK_NOT_AT_PHASE (workflow's actScope); of a run with no plan rows it is the issue's
 // sign-off as before, and one that names a task is refused TASK_NOT_AT_PHASE (TaskOfNoPlan).
 type SignOff struct {
@@ -2380,16 +2396,16 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // its task has not started, and applies the rules of a later version. It answers PLAN_REFUSED
 // (plan.RunningChange; MergeMovedFromRunningTask; StartedBeforePlans for an issue that ran before
 // Legion took plans; or HeldPlanChanged for a plan in force that is no longer the one Held read),
-// PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
+// PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
 // group runs the project's default steps, but a version that changes nothing but the text of its
 // running task default) and TREE_LINGERING, and it leaves each of those refusals unspent
 // (Result.Unspent) and writes nothing. The route names one registration by the issue, the
 // generation, the document and the version, and no id decides whether a give is one already taken
 // (ApplyFact runs the handlers for every PlanGiven, factApplies): the workflow decides it against
-// the store, so a version refused while its task ran is judged again when the owner gives it after
-// stop_task, and so is a version a first step passed over since it was taken. The id is still
-// marked, and a refusal still left unspent, for a release before, which decides by the id alone.
+// the store, so a version a first step passed over since it was taken is judged again when the
+// owner gives it. The id is still marked, and a refusal still left unspent, for a release before,
+// which decides by the id alone.
 //
 // Held is the plan in force at Generation as the route read it before the fact (HeldPlan). A
 // later version is compared with the plan in force (workflow's heldPlan), and the part, the parent
@@ -2457,24 +2473,6 @@ func (h HeldPlan) TaskOf(id string) (HeldBlock, bool) {
 	return h.Tasks[at], true
 }
 
-// TaskStopped is the owner's stop_task of one task of a recorded issue (api's stopTask), by the
-// claim of the architect whose grant asked for it, at Generation, the issue's generation the route
-// read. The workflow judges the stop again in the fact's own transaction: an architect that owns
-// the issue no longer is refused ISSUE_OUTSIDE_TREE (IssueOutsideTree), and a stop of a run the
-// issue has left TASK_STALE_GENERATION (TaskStaleGeneration), each left unspent. It then answers
-// TaskNotStopped for every task of an issue whose experiment's group runs the project's default
-// steps, whatever state the task stands in, and for any other issue stops the task or answers
-// TaskNotFound or TaskDone; a stop of a task already stopped changes nothing and is no refusal.
-// Each request is its own fact, so a task the owner stops, starts again with a later
-// version and stops once more is stopped twice.
-type TaskStopped struct {
-	Issue, Task string
-	By          claim.Token
-	Generation  uint64
-}
-
-func (f TaskStopped) namedIssue() (string, bool) { return f.Issue, true }
-
 // TaskJoined is the end of the join of one task's needs (record.TaskBranch): the outbox made the
 // task's branch, Branch, on GitHub at the work of Needs, the task's needs in their order as its row
 // read them, at Generation, for the join of Attempt (record.PlanTask.JoinAttempt, which the row
@@ -2482,11 +2480,10 @@ func (f TaskStopped) namedIssue() (string, bool) { return f.Issue, true }
 // join is made on, and Unmerged says it refused the merge of the task's join branch into its
 // branch. The workflow writes them on the task, ends the wait of the task's step for its join and
 // starts that step, where the step waits for this join: the task running at Generation, on Branch,
-// with Needs, whose current attempt is Attempt. Any other end of a join changes nothing, so a row
-// that a stop and a later version of the task left behind, whose start again queued a join of its
-// own, starts nothing, even where the later version gave the task the same needs on the same
-// branch: the attempt tells the two joins apart. The outbox names it by the issue, the generation,
-// the task and the row (internal/daemon's taskBranch), so a row that runs again applies one fact.
+// with Needs, whose current attempt is Attempt. Any other end of a join changes nothing, and the
+// attempt tells two joins of one task apart, even where both are on the same branch with the same
+// needs. The outbox names it by the issue, the generation, the task and the row (internal/daemon's
+// taskBranch), so a row that runs again applies one fact.
 type TaskJoined struct {
 	Issue      string
 	Generation uint64
@@ -2564,14 +2561,6 @@ func (f PlanGiven) Request() (Request, bool) {
 
 func (f PlanGiven) StaleGeneration(now uint64) *Refusal {
 	return PlanStaleGeneration(f.Issue, f.Generation, now)
-}
-
-func (f TaskStopped) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "stop_task"}, true
-}
-
-func (f TaskStopped) StaleGeneration(now uint64) *Refusal {
-	return TaskStaleGeneration(f.Issue, f.Generation, now)
 }
 
 func (f SignOff) Request() (Request, bool) {
@@ -2912,13 +2901,6 @@ type ClaimReady struct {
 	// stands for Role's own token (record.ClaimOrOwn).
 	Claim  claim.Token
 	Launch uint64
-	// Paced is the second source alone saying that the catch-up this ready writes stands in place
-	// of a launch, and so is a wake the daemon's pacing holds to its turn like the launch it
-	// replaces (workflow.Config.HoldCatchUp). The launch's own ready sets none: that launch took
-	// its turn at the machine's gate (supervise's reserveWake) and the catch-up it leads to is part
-	// of the same wake. A fact applies once for the row that wrote it (ApplyFact's id), so the row
-	// joins the pacing once per start row however often the row runs.
-	Paced bool
 	// Relaunch is the sentence that tells the claim's new process what the last let-go of its
 	// process ended (supervise.RelaunchSentence), while the claim's record of it is untold
 	// (supervise.EndedWork.Tells); "" otherwise. A record that still tells is one of the claim's
@@ -3020,17 +3002,6 @@ type IssueLinks struct {
 
 func (DaemonBooted) namedIssue() (string, bool) { return "", false }
 
-// CutoverMergerRepair is the one-time boot repair of the mergers the `awaiting_merge` cutover
-// left stopped: an earlier build's idle release stopped the merger's pod while its issue waited in
-// `awaiting_merge`, which no role worked, so it armed no backstop, and the migration that moved the
-// issue to `merging` gave the merger no task. It is never decoded from an event. The boot applies
-// it once per Dispatch project, under a fixed event id (`cutover-merger-repair:<project>`), before
-// the consumers start, so processed_events is its once-only record: a later boot's apply is a
-// duplicate, and no handler runs.
-type CutoverMergerRepair struct{}
-
-func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
-
 // OwnersAcceptanceRepair is the repair, at each boot after its DaemonBooted, of the owners'
 // acceptances that a release before this one left with no owner at work: an acceptance whose open
 // run that release started under the architect above the issue, and an owner whose claim failed at
@@ -3045,8 +3016,8 @@ func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 // CheckReport is the checking role's report on one look of its issue's production check:
 // the `legion` tool's `handoff_complete` on an issue whose check is open (api/handoff.go),
 // carrying no commit. Verdict is pass, pending or fail; Summary is what the agent saw. Look is
-// the look the route read as the check's current one, so a report of a look its bound or a hold
-// already ended is refused rather than recorded against the look after it. WakeAt is when the
+// the look the route read as the check's current one, so a report of a look its bound already
+// ended is refused rather than recorded against the look after it. WakeAt is when the
 // agent asks for its next look, which a pending on a look that is not the check's last carries
 // and no other report does (the route holds it to that: CHECK_WAKE_REQUIRED,
 // CHECK_WAKE_UNEXPECTED); the engine clamps it and writes the check's one wake row for it.
@@ -3099,10 +3070,8 @@ func CheckWakeOf(issue string, wake record.CheckWakeDue) CheckWakeDue {
 }
 
 // CheckLookEnded is a look of issue Issue's production check ending with no report: Cause is
-// `look bound` (the check_look row due at the look's bound), `operator hold` or `controller hold`
-// (a check start the outbox met a suspension of the check's role on, which holds against every
-// rule, named by whose it is) or `claim failed` (the implementer's claim
-// failed in the look). Look names the look, so a row of a look already ended changes nothing,
+// `look bound` (the check_look row due at the look's bound) or `claim failed` (the implementer's
+// claim failed in the look). Look names the look, so a row of a look already ended changes nothing,
 // and OpenedAt names the check, since several checks can have the same look number.
 // A zero opening can identify only the newest check at generation zero.
 type CheckLookEnded struct {
@@ -3154,18 +3123,15 @@ func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
 // ListenerWake is one report the Envoy listener publishes on notifications.legion.wake, the one
 // subject whose consumer every daemon runs: the listener alone sees a message published to a
 // role topic with no live holder, a message sent to the agent subject of a gone session, or a
-// message published on a topic a gone session follows, and each must bring a released pod back.
-// The listener does not know which daemon owns a session and must not learn: it reports the role
-// token or the session id it saw, every daemon reads the report, and each acts only on a released
-// claim of its own project.
+// message published on a topic a gone session follows. The listener does not know which daemon
+// owns a session and must not learn: it reports the role token or the session id it saw, every
+// daemon reads the report, and each acts only on a claim of its own project (the workflow's
+// listenerWake, which marks the claim for the message so its launch goes ahead in the pacing).
 //
-// Kind is ListenerWakeRole, ListenerWakeAgent, ListenerWakeFollowed or ListenerWakeReady. Role
-// is the claim token of the role topic a message was published to. Session is the session a
-// message was sent to or the session that follows Topic, the subject the message was published
-// on. At is the listener's own clock at the report, because the stream's store time is the NATS
-// server's.
-// A ListenerWakeReady report names neither a role nor a session: it is the positive liveness
-// signal R7's gate reads, published at the listener's start and every five minutes after it.
+// Kind is ListenerWakeRole, ListenerWakeAgent or ListenerWakeFollowed. Role is the claim token of
+// the role topic a message was published to. Session is the session a message was sent to or the
+// session that follows Topic, the subject the message was published on. At is the listener's own
+// clock at the report, because the stream's store time is the NATS server's.
 type ListenerWake struct {
 	Kind    string
 	Role    string
@@ -3184,22 +3150,7 @@ const (
 	ListenerWakeRole     = "role_message"
 	ListenerWakeAgent    = "agent_message"
 	ListenerWakeFollowed = "followed_topic"
-	ListenerWakeReady    = "listener_ready"
 )
-
-// PodBackstopDue is one armed backstop of a released pod coming due (the pod_wake_backstops row
-// at its due_at): the phase worker it names is woken whatever else did or did not happen since
-// the release. It is never decoded from an event — the daemon's own pass reads the due rows and
-// applies one fact per row, under the row's id, so a backstop that came due while the daemon was
-// down fires once after it starts.
-type PodBackstopDue struct {
-	ID    int64
-	Issue string
-	Claim claim.Token
-	Role  claim.Role
-}
-
-func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 
 // WorkerSilent is one claim the daemon's minute sweep read as a silent phase worker: up and
 // between turns, in no update round, its last step older than Bound (config.Config.WorkerSilence),
@@ -3320,15 +3271,14 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 // MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the
 // merge away from task, the task that merges (the one task no task needs), while task runs or is
 // held: needers, in id order, are the tasks the version makes need it, so it would merge no more.
-// It started as the task that merges, and its line ends at its retro and its merge; its owner stops
-// it first, so it starts again on the plan that version gives.
+// It started as the task that merges, and its line ends at its retro and its merge.
 func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 	named := "task " + needers[0]
 	if len(needers) > 1 {
 		named = "tasks " + strings.Join(needers, ", ")
 	}
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
-		"which moves the merge away from it. Stop it with stop_task before you give it a task that needs it.", task, named)}
+		"which moves the merge away from it.", task, named)}
 }
 
 // MergeMovedToPassedTask is the reason a later version of the plan is refused when it makes task,
@@ -3357,9 +3307,8 @@ func PlanDocumentChanged(issue, artifact string) *Refusal {
 // GroupClause is the one text of a group: the sentence that names the variant of the experiment
 // issue was drawn into (group, the issue's row of the experiment that sets how it is done),
 // whose issues run the project's default steps, the one group of this release that sets how an
-// issue is done (workflow's takesNoPlan). The refusals of register_plan and stop_task
-// (PlanNotTaken, TaskNotStopped) and the plan-not-taken notice of the issue's first step each
-// call it, and no other text states a group.
+// issue is done (workflow's takesNoPlan). The refusal of register_plan (PlanNotTaken) and the
+// plan-not-taken notice of the issue's first step each call it, and no other text states a group.
 func GroupClause(issue string, group record.Assignment) string {
 	return fmt.Sprintf("%s is in the variant %s of the experiment %s, whose issues run the project's default steps.", issue, group.Variant, group.Experiment)
 }
@@ -3378,15 +3327,6 @@ func PlanNotTaken(issue string, group record.Assignment) *Refusal {
 	return &Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: GroupClause(issue, group) +
 		" Legion takes no plan from its owner for this issue, only a version that changes nothing but the text of its running task default." +
 		" This plan changed nothing."}
-}
-
-// TaskNotStopped is the 409 PLAN_NOT_TAKEN refusal of stop_task for a task of issue, whose group
-// names the arm's `plan` `default`: the experiment decides how the issue is done, so Legion takes
-// no stop of one of its tasks from its owner, and the code is the one register_plan answers for
-// the same issue.
-func TaskNotStopped(issue string, group record.Assignment) *Refusal {
-	return &Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: GroupClause(issue, group) +
-		" Legion takes no stop of its tasks from its owner. This stop changed nothing."}
 }
 
 // StartedBeforePlans is the reason a plan is refused for issue, which the daemon recorded with no
@@ -3422,14 +3362,6 @@ func HeldPlanChanged(issue string, read HeldPlan, now record.PlanVersion) plan.R
 func PlanStaleGeneration(issue string, given, now uint64) *Refusal {
 	return &Refusal{Status: 409, Code: "PLAN_STALE_GENERATION", Message: fmt.Sprintf(
 		"the plan was given for generation %d of %s, and %s is on generation %d now. Give the plan again. This plan changed nothing.", given, issue, issue, now)}
-}
-
-// TaskStaleGeneration is the 409 TASK_STALE_GENERATION refusal of a stop of a task of issue asked
-// at generation given, where issue is on generation now: the route read the issue before its
-// generation moved, so the stop names a task of a run that is over, and a task of the new run has
-// the same id where its plan gives it one.
-func TaskStaleGeneration(issue string, given, now uint64) *Refusal {
-	return staleGeneration("TASK_STALE_GENERATION", "the stop", issue, given, now, "Ask for the stop again if the task of this run must stop. This stop changed nothing.")
 }
 
 // staleGeneration is the 409 refusal code of request, an architect's request on issue that its
@@ -3476,66 +3408,6 @@ func IssueNotOwned(operation, issue string, architect claim.Token) *Refusal {
 		"%s of %s belongs to its own architect or one above it in the tree, and %s is neither now, so %s changed nothing.", operation, issue, architect, operation)}
 }
 
-// TaskNotFound is the 404 TASK_NOT_FOUND refusal of stop_task for task, which the plan Legion
-// runs for issue does not hold; tasks are the ids that plan holds, none for an issue with no plan
-// rows.
-func TaskNotFound(issue, task string, tasks []string) *Refusal {
-	message := fmt.Sprintf("%s has no plan of tasks in Legion's record, so it has no task %s. This stop changed nothing.", issue, task)
-	if len(tasks) > 0 {
-		message = fmt.Sprintf("the plan Legion runs for %s has no task %s; its tasks are %s. This stop changed nothing.", issue, task, strings.Join(tasks, ", "))
-	}
-	return &Refusal{Status: 404, Code: "TASK_NOT_FOUND", Message: message}
-}
-
-// TaskAct is what a call asks of a task, as its TASK_DONE refusal names it (FinishedTask).
-type TaskAct int
-
-const (
-	// ChangeOfTask is a version of the plan that changes the task (register_plan).
-	ChangeOfTask TaskAct = iota
-	// StopOfTask is the owner's stop of the task (stop_task).
-	StopOfTask
-)
-
-// words is what act does to a task, as the refusal says nothing of the task is left to do, and the
-// call that changed nothing.
-func (act TaskAct) words() (does, call string) {
-	if act == StopOfTask {
-		return "stop", "stop"
-	}
-	return "change", "plan"
-}
-
-// FinishedTask is the 409 TASK_DONE refusal of act on task of issue, whose state is done or left
-// (record.TaskDone, record.TaskLeft), and nil for a task in any other state. A task that is done
-// has nothing of it left, and one that left the workflow with its issue before it was done is
-// never moved again, so each refuses every act with the one code, the code of a stop of a done
-// task. Every refusal of a finished task is made here, so the workflow judges the state once for
-// each act: a version of the plan (versionRefusal) and the owner's stop (taskStopped).
-func FinishedTask(issue, task string, state record.TaskState, act TaskAct) *Refusal {
-	var stands string
-	switch state {
-	case record.TaskDone:
-		stands = "is done"
-	case record.TaskLeft:
-		stands = "left the workflow with its issue before it was done"
-	default:
-		return nil
-	}
-	does, call := act.words()
-	return &Refusal{Status: 409, Code: "TASK_DONE", Message: fmt.Sprintf(
-		"task %s of %s %s, so nothing of it is left to %s. This %s changed nothing.", task, issue, stands, does, call)}
-}
-
-// TaskAwaitsPerson is the 409 TASK_AWAITING_PERSON refusal of stop_task for task of issue, a root
-// that waits on a person before its first step (phase.AwaitingPerson): the record holds no hold
-// from that phase, so the task cannot stop there (workflow's stopRefusal). A task that has not
-// started takes a later version of its plan, and the stop is taken once the person has answered.
-func TaskAwaitsPerson(issue, task string) *Refusal {
-	return &Refusal{Status: 409, Code: "TASK_AWAITING_PERSON", Message: fmt.Sprintf(
-		"%s waits on a person before its first step, and Legion cannot stop task %s there. To change the task, give a later version of the plan with register_plan; to stop it, call stop_task again once the person has answered. This stop changed nothing.", issue, task)}
-}
-
 // TaskRequired is the 409 TASK_REQUIRED refusal of an owner's call on issue that names no task
 // where tasks, two or more tasks of its plan in id order, each stand at at, the act the call
 // answers: the call does not say which of them it is of, so it changed nothing.
@@ -3565,26 +3437,23 @@ func TaskOfNoPlan(issue, task string) *Refusal {
 		"%s has no plan of tasks in Legion's record, so it has no task %s; a call that names no task acts on %s itself. This call changed nothing.", issue, task, issue)}
 }
 
-// RetryOfStoppedTask is the 409 TASK_STOPPED refusal of a release of issue's hold — the
-// architect's retry or escalation, the operator's restart — where the issue is held because task
-// was stopped for reason, the stop reason the task stores (record.PlanTask.StoppedReason): by its
-// owner, or by a failed step with no step before it to take the work back (record.HoldTaskStopped).
-// Its first sentence is that reason (stoppedSentence). A later version of the plan starts the task
-// again, and so does a person's todo on a root (workflow's releaseHeldRoot), but no retry of the
-// hold does.
-func RetryOfStoppedTask(issue, task, reason string) *Refusal {
-	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf(
-		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
-}
-
-// stoppedSentence is the sentence that says why task of issue was stopped, from reason, the stop
-// reason the task stores: the reason itself where it names the task already, as an owner's stop
-// does, and otherwise that the task was stopped for it, as a failed step's stop does.
-func stoppedSentence(issue, task, reason string) string {
-	if strings.HasPrefix(reason, fmt.Sprintf("task %s of %s ", task, issue)) {
-		return reason
+// FinishedTask is the 409 TASK_DONE refusal of a version of the plan that changes task of issue,
+// whose state is done or left (record.TaskDone, record.TaskLeft), and nil for a task in any other
+// state. A task that is done has nothing of it left, and one that left the workflow with its issue
+// before it was done is never moved again, so each refuses a change with the one code. Every
+// refusal of a finished task is made here, so the workflow judges the state once (versionRefusal).
+func FinishedTask(issue, task string, state record.TaskState) *Refusal {
+	var stands string
+	switch state {
+	case record.TaskDone:
+		stands = "is done"
+	case record.TaskLeft:
+		stands = "left the workflow with its issue before it was done"
+	default:
+		return nil
 	}
-	return fmt.Sprintf("task %s of %s was stopped: %s", task, issue, reason)
+	return &Refusal{Status: 409, Code: "TASK_DONE", Message: fmt.Sprintf(
+		"task %s of %s %s, so nothing of it is left to change. This plan changed nothing.", task, issue, stands)}
 }
 
 // RetryOfHeldParent is the 409 HELD_FOR_CHILDREN refusal of a release of issue's hold where issue,
@@ -3735,9 +3604,7 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 // it: a daemon upgraded in place has roles no start has stamped, whose row answers 0, and workers
 // that confirmed no task carrying an entry, whose claim answers 0 (supervise.Claim.ServingEntry).
 // A completion level with its row's entry is not this rule's: the workflow decides it, and records
-// one that arrives after the daemon moved the issue on by an event (workflow's leftItsPhase), or,
-// for a task its owner or a failed step stopped, refuses it as the report of the step the stop
-// ended (workflow's lateReport).
+// one that arrives after the daemon moved the issue on by an event (workflow's leftItsPhase).
 //
 // Where the two differ, the rule first asks whether the role works at, the phase the task stands
 // at, a running step of the role standing there (record.Issue.RunsAt), because the entry it
@@ -3923,23 +3790,6 @@ func StaleEntry(issue string, role claim.Role, p phase.Phase, current, serving i
 		stale = fmt.Sprintf("%s, and your turn began before the daemon's task for entry %d (%s) reached this session", stale, current, pending.ID)
 	}
 	return &Refusal{Status: 409, Code: StaleEntryCode, Message: stale + ". " + StaleEntryInstruction}
-}
-
-// LateReportOfStoppedTask is the 409 TASK_STOPPED refusal of a report of step, run by role, of task
-// of issue, which was stopped at that step for reason, the stop reason the task stores
-// (record.PlanTask.StoppedReason): the stop ended the step's run, and the report moves nothing
-// (workflow's lateReport). Its first sentence is the stored reason (stoppedSentence). The task's row
-// holds no stop time, so the text names none, and it names no result, because the daemon holds no
-// record of how that run ended: the step record in Dispatch does (dispatch steps). Where the report
-// names a handoff record (named), the workflow keeps it as the role's last one, so the step's next
-// run is refused that record (HANDOFF_NOT_NEW), and the text says so.
-func LateReportOfStoppedTask(issue, task, reason string, step int, role string, named bool) *Refusal {
-	why := stoppedSentence(issue, task, reason)
-	end := fmt.Sprintf("This report moved nothing. dispatch steps --issue %s shows how that run ended.", issue)
-	if named {
-		end += " Its handoff record counts as used, so the next run of this step writes a handoff of its own."
-	}
-	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf("%s. Step %d (%s) has ended. %s", why, step, role, end)}
 }
 
 // PlanRatingRequired is the 400 PLAN_RATING_REQUIRED refusal of what, the completion that ends the

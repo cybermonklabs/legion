@@ -148,7 +148,7 @@ func (p *deliveryRankProof) mixed() {
 	low, high := a.file("Base earlier place", 2, nil), a.file("Base higher priority", 1, nil)
 	a.todo(low, high)
 	a.wait("base line orders by its own priority", func(s api.State) bool { return slices.Equal(s.Admission.Waiting, []string{high.Key, low.Key}) })
-	a.free(holder, "backlog")
+	a.free(holder, "icebox")
 	a.newWinner(high)
 	a.wait("base OMP stand-in registered and readied "+high.Key+"'s architect", func(s api.State) bool {
 		architect := s.Issues[high.Key].Architect

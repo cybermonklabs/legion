@@ -201,7 +201,7 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 			h.wantStarts(secondToken, 0)
 
 			holds = tc.holds
-			h.clock.Advance(wakeInterval + wakePart)
+			h.clock.Advance(wakeInterval)
 			h.settle(second)
 
 			got := h.claimOf(second)
@@ -301,7 +301,7 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 				t.Fatalf("the parked claim holds %+v, want the newer task %q pending", p, newer.Task)
 			}
 
-			h.advance(wakeInterval + wakePart)
+			h.advance(wakeInterval)
 
 			got := h.claim()
 			if !tc.goesOn {
@@ -346,7 +346,7 @@ func TestAnOperatorsRetryOfAParkedStartOfWorkTheIssueLeftRunsItsLaunch(t *testin
 	h.wantStarts(secondToken, 0)
 
 	holds = false
-	err := h.postTo(second, RequestAskedRetry{Claim: secondToken, By: SuspendedByOperator})
+	err := h.postTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
 
 	got := h.claimOf(second)
 	if err != nil || h.starts(secondToken) != 1 || got.State != StateLaunching || got.SuspendedBy != "" {
@@ -378,7 +378,7 @@ func TestAFailedReadOfAParkedStartsWorkIsLoggedAsThatRead(t *testing.T) {
 	h.wantStarts(secondToken, 0)
 
 	failing = true
-	h.clock.Advance(wakeInterval + wakePart)
+	h.clock.Advance(wakeInterval)
 	h.settle(second)
 
 	h.wantStarts(secondToken, 0)
@@ -413,10 +413,10 @@ func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 			stepStandsAnswering(&holds, nil)(&h.deps)
 			first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 			third := h.podRole(claim.RoleTester, StateSuspended)
-			h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+			h.mustPostTo(first.m, RequestResume{Claim: first.token, By: AskedByOperator})
 			h.wantStarts(first.token, 1)
 			h.parks(second, RequestRuleResume{Claim: second.token, Reason: "it owns its issue's phase", Start: startOfPhase}, 0)
-			h.parks(third, RequestResume{Claim: third.token, By: SuspendedByOperator}, 0)
+			h.parks(third, RequestResume{Claim: third.token, By: AskedByOperator}, 0)
 
 			holds = tc.holds
 			h.loadEnds(first)

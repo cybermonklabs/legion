@@ -37,8 +37,7 @@ const slotsProject = "ACME"
 
 // slotsStateSource is the state route's source for that test's daemon: the daemon's own
 // projection (projection.Project) over the test's database, read in the transaction the route
-// opens, with the admission cap the daemon's own source writes beside it. No claim of the test's
-// project is stopped, so it hands the projection no stranded claims.
+// opens, with the admission cap the daemon's own source writes beside it.
 type slotsStateSource struct {
 	store *store.Store
 	steps []record.DesignStep

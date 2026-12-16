@@ -472,7 +472,7 @@ func TestAPodAboveTheDaemonHasNoFloorKind(t *testing.T) {
 // under a floor at the first floor, which a pod with no record counts as made at, it gives neither
 // the floor kind nor the kind of a recorded shape that cannot be read. (Under the shipped floor,
 // which stands above the first floor, such a pod is below the floor:
-// TestTheShippedFloorIsTheReviewersOwnClone.)
+// TestTheShippedFloorStandsAboveTheFirstFloor.)
 func TestAnOldRecordReadsAsNoRecord(t *testing.T) {
 	t.Parallel()
 	g, r2, loc := recordedAt(t, "", Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFirstFloor, FirstFloor: api.DaemonAPIFirstFloor})
@@ -497,11 +497,10 @@ func TestAPodWithNoRecordCountsAsMadeAtTheFirstFloor(t *testing.T) {
 	}
 }
 
-// Under the constants this change ships, the floor is the number this build gives the entry of
-// the reviewer's own clone, above the first floor and at most DaemonAPIVersion: so a pod with no
-// record, and a pod recorded at the first floor, give the floor kind, and a pod recorded at the
-// floor gives none.
-func TestTheShippedFloorIsTheReviewersOwnClone(t *testing.T) {
+// Under the constants this change ships, the floor is the number this build gives the floor's
+// entry, above the first floor and at most DaemonAPIVersion: so a pod with no record, and a pod
+// recorded at the first floor, give the floor kind, and a pod recorded at the floor gives none.
+func TestTheShippedFloorStandsAboveTheFirstFloor(t *testing.T) {
 	t.Parallel()
 	const first = 293
 	if floor := api.DaemonAPIFloor(); floor <= first || floor > api.DaemonAPIVersion() || api.DaemonAPIFirstFloor != first {

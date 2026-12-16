@@ -137,11 +137,10 @@ func newConflictMergerLive(t *testing.T) *conflictMergerLive {
 // that requires ci, where ci passed (the record's CheckRuns, stamped with that head) and GitHub
 // last answered the head mergeable and clean. Its architect's claim is a launch a previous daemon
 // began and never recorded, which the boot relaunches. Its reviewer's claim, launched in reviewing,
-// whose review approved the head, stands as the release of its idle pod leaves it
-// (supervise.SuspendedByReleased) at launch 1, its session ses_reviewer kept, as production holds
-// it once the issue has passed its review: the boot's resume by rule resumes no such claim, and a
-// landed merge forward asks it for nothing, so nothing wakes it (step 5 reads that no
-// merge-forward message named it). Every other role is started by the
+// whose review approved the head, stands suspended by the daemon at launch 1, its session
+// ses_reviewer kept: the reviewer owns no phase of an issue in accepting, so the boot's resume by
+// rule resumes it not, and a landed merge forward asks it for nothing, so nothing starts it (step 5
+// reads that no merge-forward message named it). Every other role is started by the
 // daemon itself when the issue reaches the phase that needs it: the implementer by retro and the
 // merger by merging. The seed supplies prompt overrides for the architect, implementer and reviewer.
 func (r *conflictMergerLive) seed() {
@@ -177,11 +176,11 @@ func (r *conflictMergerLive) seed() {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}
-	r.admitReleased(r.token(claim.RoleReviewer), r.key, claim.RoleReviewer, "ses_reviewer")
+	r.admitSuspended(r.token(claim.RoleReviewer), r.key, claim.RoleReviewer, "ses_reviewer")
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleReviewer} {
 		writePrompt(t, r.cfg, r.token(role))
 	}
-	r.note("seeded: %s in accepting on pull request #%d at %s, base %s requiring [%s], %s passed there; its architect mid-launch, and its reviewer's claim released at launch 1 with session ses_reviewer kept",
+	r.note("seeded: %s in accepting on pull request #%d at %s, base %s requiring [%s], %s passed there; its architect mid-launch, and its reviewer's claim suspended by the daemon at launch 1 with session ses_reviewer kept",
 		r.key, r.number, mergerAcceptedHead, conflictBase, conflictRequiredCheck, conflictRequiredCheck)
 }
 
@@ -423,7 +422,7 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
 	implementer := r.d.claim(r.imp.token)
 	if implementer.State != string(supervise.StateIdle) {
-		t.Fatalf("the implementer's claim is %s before the settlement, want idle: a released claim would end a message to it unpublished, and the read would see nothing either way", implementer.State)
+		t.Fatalf("the implementer's claim is %s before the settlement, want idle: a suspended claim would end a message to it unpublished, and the read would see nothing either way", implementer.State)
 	}
 	r.note("read back: the implementer's claim is %s, so a message the daemon addressed to it would be published", implementer.State)
 	r.publishSettlementOf(r.number, mergerMergeHead, 1, nil, []string{conflictRequiredCheck})
@@ -541,9 +540,8 @@ func (r *conflictMergerLive) noMergeForwardTo(role claim.Role) {
 // makes, once the move commits (workflow's arrive), naming the phase it left (`from`) and the
 // phase it entered (`to`). A parent held before its retro (holdBeforeRetro) is logged with its
 // retro as `to` while it stands held. No other write of an issue's phase logs the line: a failed
-// claim's hold (claimFailed) and its release (retryPhase); a stopped task's hold (stopTask), its
-// restart at its first step (startAtFirstStep) and its wait for that step again (waitForFirstStep); a
-// held parent's start of its retro (StartHeldRetro); a lingering tree's member closed at its merge
+// claim's hold (claimFailed) and its release (retryPhase); a held parent's start of its retro
+// (StartHeldRetro); a lingering tree's member closed at its merge
 // (closeMerged); a leave that writes done (endTaskWithLeave) and a member an adoption parks at done
 // (moveIntoTree); a root's move into awaiting_person (enterAwaiting) and admission's move of it
 // back to admitted once its wait is answered; a parent's move into awaiting_children
@@ -552,7 +550,7 @@ func (r *conflictMergerLive) noMergeForwardTo(role claim.Role) {
 // tree (enterChild).
 //
 // The run moves no phase through any of them. Its root is seeded in accepting with no child, and
-// the driver sends no stop, plan, retry, adoption or Dispatch event. GitHub's merge moves the root to
+// the driver sends no plan, retry, adoption or Dispatch event. GitHub's merge moves the root to
 // verifying through the table, and the read of its checks after the merge closes it through the
 // table, because its tree lingers only once the root has left. The root's leave that follows does
 // reach one of them: beginLinger runs endTaskWithLeave, which writes done over the done the move
