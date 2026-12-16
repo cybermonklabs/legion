@@ -11,6 +11,12 @@
 -- its next task of a next change carries the start again, which moves nothing in a working copy
 -- already at the branch; and it deletes this migration's version row.
 --
+-- The way back needs one step outside the database too. This release checks the issue's own
+-- workspace out with the one sparse pattern .git, and the release before reads any sparse pattern
+-- as a finished checkout and works in that workspace: under tmux, and on a kept volume, run
+-- `jj sparse reset` in each issue workspace this release provisioned, or its roles start in a tree
+-- that holds no file.
+--
 -- begin;
 -- alter table issues add column branch_started_generation bigint not null default 0
 --   constraint issues_branch_started_generation_check check (branch_started_generation >= 0);
