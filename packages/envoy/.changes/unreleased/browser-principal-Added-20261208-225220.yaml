@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  A verified sign-in now records the browser principal: the issuer and the subject of the
+  account that the sign-in token names. The principal is kept apart from the email membership,
+  in the new table `browser_principals`. Each sign-in sets a second cookie, `dprincipal`, beside
+  the session cookie. This cookie binds the exact session cookie to the stored principal, and it
+  gives no access alone. The session cookie keeps the shape that older builds read. A sign-in
+  that an older build makes moves the new sign-in epoch (`people.signin_epoch`), and the
+  principal then stops until the next verified sign-in. Sign-out clears both cookies.
+  `GET /api/v2/me/github-account`, and its `/api/v1` path, answers the GitHub account state of a
+  verified browser principal: `{state, github_user_id, github_login, connection_generation}`.
+  This release answers `unlinked`, because it links no account yet. A token, a header identity
+  and a session cookie with no principal get `403 BROWSER_SIGN_IN_REQUIRED`. `POST
+  /auth/github/start`, a same-origin request, sends a verified principal to GitHub's
+  authorization with a signed state and an S256 PKCE challenge, and sets a signed flow cookie for
+  ten minutes. Two new settings configure it: `DISPATCH_GITHUB_WEB_ORIGIN` and
+  `DISPATCH_GITHUB_LINK_CALLBACK_URL`. Without the callback URL, the start answers `503
+  GITHUB_LINK_UNCONFIGURED`.
+time: 2026-12-08T22:52:20Z
+custom:
+    Issue: browser-principal

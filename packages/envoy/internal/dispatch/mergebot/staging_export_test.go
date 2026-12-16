@@ -197,7 +197,7 @@ func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
 		"Download this run's selection", "Pull the test container images",
 		"Run ./.github/actions/install-codex", "Run ./.github/actions/install-model-tools",
 		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",
-		"Run docker/setup-buildx-action", "Install PostgreSQL 18, pgvector and pg_textsearch",
+		"Run docker/setup-buildx-action",
 		"Set up Bazel and bazel-diff", "Generate en_US.UTF-8 where the runner lacks it",
 	} {
 		if !StagingSetupStep(name) {
