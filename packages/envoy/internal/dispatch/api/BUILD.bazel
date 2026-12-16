@@ -1519,6 +1519,7 @@ go_test(
         "own_dismiss_wait_test.go",
         "owner_lock_fleet_test.go",
         "parallel_rule_test.go",
+        "parent_status_race_review_test.go",
         "parent_status_repair_test.go",
         "parent_status_rule_test.go",
         "parent_status_tree_cases_test.go",
