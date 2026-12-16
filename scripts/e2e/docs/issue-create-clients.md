@@ -26,8 +26,8 @@ The script registers in `.github/e2e-scripts.json` under `hosted`, so `.github/w
 gh workflow run e2e.yaml --ref <branch> -f script=issue-create-clients
 ```
 
-The nightly run and an explicit `e2e` label selection also run it.
-It never runs automatically on push or pull-request synchronization and is not a required check.
+The nightly run also runs it.
+It never runs on push or on a pull request and is not a required check.
 
 The script builds the pre-migration producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
 It reuses that compiled driver and producer for the baseline and all eight independent controls.
