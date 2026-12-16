@@ -1554,6 +1554,7 @@ go_test(
         "priority_speed_test.go",
         "priority_test.go",
         "private_project_cascade_test.go",
+        "private_project_document_socket_test.go",
         "private_project_documents_test.go",
         "private_project_sweep_test.go",
         "private_project_writes_test.go",

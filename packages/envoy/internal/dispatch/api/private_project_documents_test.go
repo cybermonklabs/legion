@@ -3,11 +3,12 @@
 // issue's or its project's slug, as one of an issue's or a project's documents, or as the target of
 // a mark, refuses a caller that does not read the project with the answer it gives a target that
 // does not exist, before its handler runs, and so do the reads of the reference graph whose query
-// names a document, a Define of a document and the document socket, which also closes once its
-// person no longer reads the project. The project's owner and a person its access list names read
-// it, a public project's document answers as before, and an agent credential reads what its person
-// sees and its list covers: a broker token that lists the private project reads it, one that lists
-// another project does not, and a personal token, which lists none, reads no private project.
+// names a document and a Define of a document. The project's owner and a person its access list
+// names read it, a public project's document answers as before, and an agent credential reads what
+// its person sees and its list covers: a broker token that lists the private project reads it, one
+// that lists another project does not, and a personal token, which lists none, reads no private
+// project. The document socket's tests, on the rig this file builds, are in
+// private_project_document_socket_test.go.
 package api
 
 import (
@@ -15,33 +16,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -796,76 +787,6 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 	}
 }
 
-// TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject: the document socket's
-// heartbeat holds the socket to the rule it opened by. A person taken off the private project's
-// access list, and a person whose project is made private, lose their open sockets at the first
-// heartbeat after, closed as a socket whose sign-in no longer resolves is closed: with no close
-// frame. The owner's socket stays open through that heartbeat and the ones after it. The heartbeats
-// are on the server's clock, a fake the test moves one heartbeat at a time (driveHeartbeats).
-func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
-	t.Parallel()
-	const heartbeat = 250 * time.Millisecond
-	fake := clocktest.New(time.Now())
-	opened := fake.Now()
-	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, streamHeartbeat: heartbeat})
-	server := httptest.NewServer(rig.handler)
-	testcleanup.Add(t, server.Close)
-	version := strconv.Itoa(pmdoc.SchemaVersion())
-	open := func(login, room string) *docstest.Peer {
-		t.Helper()
-		peer := docstest.Dial(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/doc/"+room+"?schema_version="+version,
-			http.Header{"X-Dispatch-User": {login}}, room, crdt.New())
-		if _, err := peer.AwaitAuthentication(t, version); err != nil {
-			t.Fatalf("authenticate %s's socket of %s: %v", login, room, err)
-		}
-		return peer
-	}
-	listed := open(listedPerson, rig.private.document)
-	public := open(unlistedPerson, rig.public.document)
-	owner := open(brokerTestPerson, rig.private.document)
-	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 2, heartbeat, 3)
-	by := model.Actor{Kind: "user", ID: brokerTestPerson}
-	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
-		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
-		return err
-	})
-	accessWrite(t, rig.database, "make the public project private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(context.Background(), tx, rig.deps.Events, brokerTestProject, model.ProjectPrivate, by)
-		return err
-	})
-	for _, peer := range []*docstest.Peer{listed, public, owner} {
-		select {
-		case <-peer.Ended:
-			t.Fatal("a socket closed before the heartbeat after its person's access changed")
-		default:
-		}
-	}
-	fake.Set(next)
-	for _, closing := range []struct {
-		what string
-		peer *docstest.Peer
-	}{
-		{"the socket of the person taken off the private project's list", listed},
-		{"the unlisted person's socket of the project made private", public},
-	} {
-		select {
-		case <-closing.peer.Ended:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("%s stayed open past the heartbeat after its person stopped reading the project", closing.what)
-		}
-		dropped, err := closing.peer.DroppedWithoutCloseFrame()
-		if code := closing.peer.CloseFrame(); code != 0 || !dropped {
-			t.Errorf("%s closed with a close frame of %d (its last read: %v), want none, as a sign-in that no longer resolves closes it", closing.what, code, err)
-		}
-	}
-	driveHeartbeats(t, fake, next.Add(heartbeat), 2, heartbeat, 1)
-	select {
-	case <-owner.Ended:
-		t.Fatal("the owner's socket closed, though the owner reads the project")
-	default:
-	}
-}
-
 // TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument: a block written as the
 // prefix of a block id (8 hex digits and more, which the prefix layer looks up among the document's
 // blocks) on a private project's document answers the unlisted person exactly as the same block
@@ -956,94 +877,6 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
 						pattern, credential.name, private.Code, private.Body.String(), missing.Code, missing.Body.String())
 				}
 			}
-		}
-	}
-}
-
-// TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject: the document socket of the private
-// project's document answers the unlisted person exactly as it answers a room no document has, and
-// opens for the owner, for the listed person and, on the public project's document, for the
-// unlisted person. A personal token is refused 401 there as everywhere on the socket, which admits
-// a browser's sign-in alone.
-func TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true})
-	server := httptest.NewServer(rig.handler)
-	testcleanup.Add(t, server.Close)
-	socket := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/"
-	// open is the socket's answer to room under header: its status and, for a refused upgrade, the
-	// process header, the content type and the body, which tell a reader as much as the status does.
-	open := func(t *testing.T, room string, header http.Header) (int, string) {
-		t.Helper()
-		connection, response, err := dialLive(t, gws.DefaultDialer, socket+room, header)
-		if connection != nil {
-			_ = connection.Close()
-			return response.StatusCode, ""
-		}
-		if response == nil {
-			t.Fatalf("open the socket of %s: %v", room, err)
-		}
-		body, _ := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		return response.StatusCode, fmt.Sprintf("%s=%q Content-Type=%q %q", docs.ProcessHeader,
-			response.Header.Get(docs.ProcessHeader), response.Header.Get("Content-Type"), body)
-	}
-	as := func(login string) http.Header { return http.Header{"X-Dispatch-User": {login}} }
-
-	hiddenStatus, hidden := open(t, rig.private.document, as(unlistedPerson))
-	missingStatus, missing := open(t, missingDocument, as(unlistedPerson))
-	if hiddenStatus != http.StatusNotFound || hiddenStatus != missingStatus || hidden != missing {
-		t.Errorf("the private project's document socket answers the unlisted person %d %s, and a room no document has %d %s, want one 404",
-			hiddenStatus, hidden, missingStatus, missing)
-	}
-	for _, reader := range []struct {
-		who, room, login string
-	}{
-		{"the private project's owner", rig.private.document, brokerTestPerson},
-		{"the person its access list names", rig.private.document, listedPerson},
-		{"the unlisted person, on the public project's document,", rig.public.document, unlistedPerson},
-	} {
-		if status, body := open(t, reader.room, as(reader.login)); status != http.StatusSwitchingProtocols {
-			t.Errorf("%s opens the document socket %d %q, want 101", reader.who, status, body)
-		}
-	}
-	token := http.Header{"Authorization": {"Bearer " + mintPersonalToken(t, rig.handler, brokerTestPerson, "socket", nil).Token}}
-	for _, room := range []string{rig.private.document, missingDocument} {
-		if status, body := open(t, room, token); status != http.StatusUnauthorized {
-			t.Errorf("the owner's personal token opens the socket of %s %d %q, want 401", room, status, body)
-		}
-	}
-}
-
-// TestTheDocumentSocketRefusesASignInItsCheckCouldNotRead: where the API's read of the sign-in fails
-// - here the first read of an Identity that fails once, while the document service's own read of
-// the same request would succeed - the socket of the private project's document is refused as a
-// sign-in that does not resolve is refused, 401, and opens nothing: the socket never opens for a
-// person the check could not name, neither as nobody nor as the document's owner
-// (seenDocumentSocket). The same request sent again, the Identity reading it now, is the 404 of a
-// room no document has.
-func TestTheDocumentSocketRefusesASignInItsCheckCouldNotRead(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true})
-	flaky := &flakyIdentity{inner: rig.served.deps.Identity}
-	flaky.failures.Store(1)
-	rig.served.deps.Identity = flaky
-	server := httptest.NewServer(rig.handler)
-	testcleanup.Add(t, server.Close)
-	room := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + rig.private.document
-	header := http.Header{"X-Dispatch-User": {unlistedPerson}}
-	for _, want := range []int{http.StatusUnauthorized, http.StatusNotFound} {
-		connection, response, err := dialLive(t, gws.DefaultDialer, room, header)
-		if connection != nil {
-			_ = connection.Close()
-			t.Fatalf("the unlisted person's socket of the private project's document opened (%d), want %d", response.StatusCode, want)
-		}
-		if response == nil {
-			t.Fatalf("open the socket: %v", err)
-		}
-		_ = response.Body.Close()
-		if response.StatusCode != want {
-			t.Errorf("the socket answers %d, want %d", response.StatusCode, want)
 		}
 	}
 }

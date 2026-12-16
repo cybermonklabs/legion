@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -95,19 +96,23 @@ func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.Hand
 
 type documentSocket interface {
 	ServeHTTP(http.ResponseWriter, *http.Request)
+	ServeSignedIn(http.ResponseWriter, *http.Request, string)
 	RefuseHiddenDocument(http.ResponseWriter)
 	RefuseSignIn(http.ResponseWriter, error)
 }
 
 // seenDocumentSocket holds the document socket to the rule withinSeenDocument holds the document
 // routes to, for the person at the browser: the socket admits a browser's sign-in alone
-// (docs.Service.requestActor), so this reads the sign-in alone (Identity.Login) and asks whether that
-// person reads the room's document (roomReadBy). A room the person does not read is refused as the
-// service refuses a room no document has (docs.Service.RefuseHiddenDocument). A sign-in that does
-// not resolve, or that the API has no Identity to read, is refused here as the service refuses one
-// (docs.Service.RefuseSignIn), so the service never reads the sign-in again after this read failed
-// and opens no socket the check did not judge. A room the service refuses by its spelling (no id as
-// Dispatch writes it) goes on to the service, which refuses it before it reads anything.
+// (docs.Service.ServeHTTP), so this reads the sign-in alone (Identity.Login), names that person on
+// the request's access-log line as the service does, and asks whether that person reads the room's
+// document (roomReadBy). A room the person reads is handed to the service with the login this read
+// (docs.Service.ServeSignedIn), which reads the sign-in no second time; one the person does not
+// read is refused as the service refuses a room no document has (docs.Service.RefuseHiddenDocument),
+// so the access log names the same caller for both refusals. A sign-in that does not resolve, or
+// that the API has no Identity to read, is refused here as the service refuses one
+// (docs.Service.RefuseSignIn), so the service opens no socket the check did not judge. A room the
+// service refuses by its spelling (no id as Dispatch writes it) goes on to the service, which
+// refuses it before it reads anything.
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !canonicalUUID(r.PathValue("room")) {
@@ -122,9 +127,9 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			socket.RefuseSignIn(w, err)
 			return
 		}
-		r = r.WithContext(identity.WithLogin(r.Context(), login))
+		accesslog.Note(r.Context(), accesslog.KindUser, login)
 		if s.roomReadBy(r, login) {
-			socket.ServeHTTP(w, r)
+			socket.ServeSignedIn(w, r, login)
 			return
 		}
 		socket.RefuseHiddenDocument(w)

@@ -275,14 +275,28 @@ func socketRoom(r *http.Request) string {
 // alone - another transport, or another handler that reaches a room name by a path of its own,
 // opens a room under whatever name it passes, and no code here can stop that.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.requestActor(r)
+	s.serveSocket(w, r, actor, err)
+}
+
+// ServeSignedIn serves a document socket request whose sign-in the caller has read already as
+// login, the person it admits, Proven as requestActor admits one, and reads the sign-in no second
+// time: the API's check of the room's project reads it to judge the room and names the person on
+// the request's access-log line (api.seenDocumentSocket), then hands it here. It is ServeHTTP in
+// every other step.
+func (s *Service) ServeSignedIn(w http.ResponseWriter, r *http.Request, login string) {
+	s.serveSocket(w, r, model.Actor{Kind: "user", ID: login, Proven: true}, nil)
+}
+
+// serveSocket is ServeHTTP for a request whose sign-in admitted actor, or failed with signIn.
+func (s *Service) serveSocket(w http.ResponseWriter, r *http.Request, actor model.Actor, signIn error) {
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": " + s.hostname + "\r\n")}
 	}
 	room := socketRoom(r)
-	actor, err := s.requestActor(r)
-	if err != nil {
-		refuseSignIn(w, err)
+	if signIn != nil {
+		refuseSignIn(w, signIn)
 		return
 	}
 	id, err := uuid.Parse(room)
