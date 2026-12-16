@@ -881,8 +881,6 @@ jobs:
           consts: |
             packages/daemon/internal/testnats/nats.go Image
             packages/daemon/internal/testnats/nats.go SkippingImage
-            packages/daemon/internal/ompsessions/searchpath_test.go PoolImage
-            packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
       # internal/leakguard's recording push tests (leakguard_prepush_step_test, x86_64) read
