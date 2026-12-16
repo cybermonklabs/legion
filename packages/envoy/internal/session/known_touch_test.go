@@ -197,8 +197,9 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	seed.StopWatch()
 	// The store below writes through this handle, not one openKnownOn opened: its start touch's
 	// write, under the sweep's context, which names no deadline, waits the handle's default
-	// timeout, nats.go's five seconds unless the handle is opened with a wait of its own.
-	raw, err := bus.OpenKeyValueWaiting(testwait.Context(t), client.Conn, client.JS(), bus.KnownSessionBucket, testwait.UntilGiveUp(t))
+	// timeout, which on this held client is the time left to the test's give-up
+	// (bus.WithJetStreamDefaultTimeout, set by bustest.Held) and not nats.go's five seconds.
+	raw, err := bus.OpenKeyValue(testwait.Context(t), client.Conn, client.JS(), bus.KnownSessionBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
