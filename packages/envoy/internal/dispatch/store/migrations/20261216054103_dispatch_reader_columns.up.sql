@@ -160,7 +160,8 @@ grant select (repo, number, title, url, author, created_at, merged_at, first_com
   unfetchable_reason, updated_at, attribution_title_keys, attribution_cited_issues,
   attribution_branch_keys, attribution_commit_keys, attribution_checked_at, deployed_event_at,
   attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_inputs_stale,
-  facts_refused_at, attribution_tried_at) on delivery_pull_requests to dispatch_reader;
+  facts_refused_at, attribution_tried_at, attribution_head_repo, attribution_gone_since,
+  attribution_retry_after) on delivery_pull_requests to dispatch_reader;
 grant select (issue_key, revision) on delivery_rank_issue_revisions to dispatch_reader;
 grant select (project_key, revision) on delivery_rank_project_revisions to dispatch_reader;
 grant select (step, scope, through, updated_at, began_at) on delivery_reconcile_progress to
