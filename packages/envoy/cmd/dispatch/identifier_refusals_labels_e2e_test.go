@@ -92,6 +92,11 @@ var (
 	// The question-map revisions the artifact_versions, artifacts, asks and artifact_deletions
 	// triggers bump (question_document_bump, question_version_bump).
 	identifierVersionQuestionWrites = []string{"question_document_revisions", "question_version_revisions"}
+	// The question-map revision artifact_deletions_question_revisions bumps (question_document_bump)
+	// as a write sets or clears a document's deleted mark (migration 20261210055750:109-125 at B
+	// b8d58194 and H): a restore clears it (api's restoreArtifact, its clearedMarkStatement queued
+	// at api/artifact_removal.go:298). W has neither that table nor the restores route.
+	identifierDeletedMarkWrites = []string{"question_document_revisions"}
 	// A markdown version's triggers (document_block_versions_owe, artifact_versions_document_search,
 	// refs_grammar_owe_version) and the index its write runs (refs.BlockIndexing.Queue's indexed
 	// version, refs.QueueRecordExcerpts' freshness).
@@ -109,9 +114,21 @@ var (
 	identifierDeliveryChangeWrites = []string{"delivery_changes"}
 	// The person's read mark of the thread an answer moves (api's moveThreadReadIn).
 	identifierThreadReadWrites = []string{"user_threads"}
-	// An issue title's triggers: its embedding row (embeddings_enqueue_issue) and its coverage row
-	// (search_coverage_issues_refresh).
+	// An issue's embedding row and its coverage row, which its title's triggers write
+	// (embeddings_enqueue_issue, search_coverage_issues_refresh) and a version of its primary
+	// document's insert refreshes: artifact_versions_issue_embeddings_enqueue (migration
+	// 0140:57-58, its function as 20261209083726:18-31 writes it) and
+	// search_coverage_artifact_versions_rows (20261124011834:462-463, through
+	// search_coverage_issue_refresh at :211), the same at W 6cece6d2, B b8d58194 and H.
 	identifierIssueTextWrites = []string{"embeddings", "search_coverage_issues"}
+	// The stamp of the task count that a write of an issue's primary document records, in the
+	// statement that writes the count (docs' recordTaskProgressStatement and stampTaskProgress,
+	// docs/task_progress.go:56-72 at B b8d58194 and H, migration 20261209152803): the issue's
+	// creation (docs.RecordWrittenTaskProgress from api.createIssueFrom, api/issue_create.go:491 at B,
+	// :494 at H) and a version of its spec (docs' writeVersionTx, docs/mutation.go:3335 at B, :3336
+	// at H). W's count (docs/task_progress.go:33-41 at W 6cece6d2) stamps nothing, and W has no
+	// such table.
+	identifierTaskProgressWrites = []string{"issue_task_progress_rules"}
 )
 
 // The sets each kind of write reaches, beside the ones its own route adds.
@@ -134,15 +151,22 @@ var (
 		identifierSearchIndexWrites, identifierTermQueueWrites}
 	identifierDocumentText = append(slices.Clone(identifierDocumentVersion),
 		identifierDocumentBlockWrites, identifierDocumentAppendWrites, identifierDisplayTreeWrites)
+	// An accepted suggestion of an issue's spec writes a version of the issue's primary document in
+	// the request's own transaction (api's commentActionAs through docs.NamedVersion and
+	// writeVersionTx, api/comment_actions.go:744 at W 6cece6d2, :784 at B b8d58194 and H), so it
+	// refreshes the issue's embedding and coverage rows and stamps its task count, the keyword fill
+	// records the issue's new version (textversions' rule for artifact.version, rules.go:90) and its
+	// spec vector pass marks the version that one replaced (textversions/specvectors.go:239).
 	identifierSuggestionSettleWrites = append(slices.Clone(identifierDocumentVersion),
-		identifierDocumentBlockWrites, identifierEditNoticeWrites, identifierCommentListWrites, identifierSessionIssueWrites, identifierDisplayTreeWrites)
+		identifierDocumentBlockWrites, identifierEditNoticeWrites, identifierCommentListWrites, identifierSessionIssueWrites, identifierDisplayTreeWrites,
+		identifierIssueTextWrites, identifierTaskProgressWrites, identifierKeywordFillWrites, identifierIssueVersionWrites)
 )
 
 // identifierRouteWriteTables is, by route ("METHOD pattern"), the sets of tables its handler and
 // the workers its request starts write beyond the default compared set and the inventory effects.
 var identifierRouteWriteTables = map[string][][]string{
-	"POST /api/v1/issues": {identifierIssueCreateTables},
-	"POST /api/v2/issues": {identifierIssueCreateTables},
+	"POST /api/v1/issues": {identifierIssueCreateTables, identifierTaskProgressWrites},
+	"POST /api/v2/issues": {identifierIssueCreateTables, identifierTaskProgressWrites},
 	"PATCH /api/v1/issues/{key}": {identifierIssueTextWrites, identifierSessionIssueWrites, identifierSearchIndexWrites,
 		identifierTermQueueWrites, identifierKeywordFillWrites, identifierIssueVersionWrites},
 	"PATCH /api/v2/issues/{key}": {identifierIssueTextWrites, identifierSessionIssueWrites, identifierSearchIndexWrites,
@@ -173,8 +197,19 @@ var identifierRouteWriteTables = map[string][][]string{
 	"POST /api/v1/issues/{key}/nodes/{id}/findings":        {identifierDisplayTreeWrites},
 	"POST /api/v1/issues/{key}/risks":                      {identifierDisplayTreeWrites},
 	"POST /api/v1/artifacts/{id}/reviews":                  {identifierDisplayTreeWrites},
-	// The status write records the event id it appended (its route's insert into event_write_ids).
+	// The status write records the event id it appended (its route's insert into event_write_ids,
+	// queueWriteID: api/route_api_v2_issues_{key}_status-writes+post.go:118 at W 6cece6d2, :113 at B
+	// b8d58194, :114 at H). One route row serves both versions.
 	"POST /api/v1/issues/{key}/status-writes": {identifierSessionIssueWrites, {"event_write_ids"}},
+	"POST /api/v2/issues/{key}/status-writes": {identifierSessionIssueWrites, {"event_write_ids"}},
+	// The v2 retry runs v1's (api's retryMessageDelivery, api/message_delivery.go:59 at W 6cece6d2,
+	// :63 at B b8d58194, :64 at H), whose message.delivery event names the message's issue and its
+	// session.
+	"POST /api/v2/messages/{id}/deliveries": {identifierSessionIssueWrites},
+	// The v2 record runs v1's (api's recordCheckResultFrom, api/results.go:169 at W 6cece6d2 and B
+	// b8d58194, :170 at H): its result.recorded event (:692, :690, :693) and the display trees it
+	// stores (:202, :202, :203).
+	"POST /api/v2/issues/{key}/results": {identifierSessionIssueWrites, identifierDisplayTreeWrites},
 	// The warning build marks the issue's project on each accepted holder publication (api's
 	// putIssueRoleHoldersFrom); later builds write no mark.
 	"PUT /api/v1/issues/{key}/role-holders":            {identifierSessionIssueWrites, {"project_role_holder_marks"}},
@@ -195,10 +230,13 @@ var identifierRouteWriteTables = map[string][][]string{
 	"POST /api/v1/comments/{id}/resolve":    {identifierCommentListWrites, identifierSessionIssueWrites},
 	"POST /api/v1/comments/{id}/deliveries": {identifierCommentListWrites, identifierSessionIssueWrites},
 	"POST /api/v2/comments/{id}/deliveries": {identifierCommentListWrites, identifierSessionIssueWrites},
-	"POST /api/v1/comments/{id}/reject":     {identifierCommentListWrites},
-	"POST /api/v1/comments/{id}/reopen":     {identifierCommentListWrites},
 	"POST /api/v1/comments/{id}/accept":     identifierSuggestionSettleWrites,
 	"PUT /api/v2/comments/{id}/state":       identifierSuggestionSettleWrites,
+	// A reject's suggestion.rejected and a reopen's comment.reopened name the comment's issue and
+	// their session (api's commentActionAs, api/comment_actions.go:776 at W 6cece6d2, :816 at B
+	// b8d58194 and H; reopenCommentAs, :209 at W, :238 at B and H).
+	"POST /api/v1/comments/{id}/reject": {identifierCommentListWrites, identifierSessionIssueWrites},
+	"POST /api/v1/comments/{id}/reopen": {identifierCommentListWrites, identifierSessionIssueWrites},
 
 	"POST /api/v1/issues/{key}/asks": append(slices.Clone(identifierAskWrite), identifierAskFollowerWrites, identifierRelatedCheckWrites),
 	"POST /api/v2/issues/{key}/asks": append(slices.Clone(identifierAskWrite), identifierAskFollowerWrites, identifierRelatedCheckWrites),
@@ -225,8 +263,11 @@ var identifierRouteWriteTables = map[string][][]string{
 	"POST /api/v2/agents/{session_id}/messages": identifierDirectMessageWrite,
 	"POST /api/v1/broadcasts":                   identifierDirectMessageWrite,
 	"POST /api/v2/broadcasts":                   identifierDirectMessageWrite,
-	// A reply settles the attempt of the message it answers (api's answerMessageDelivery).
-	"POST /api/v1/messages/{id}/reply": append(slices.Clone(identifierMessageWrite), []string{"message_deliveries"}),
+	// A reply settles the attempt of the message it answers (api's answerMessageDelivery, its update
+	// at api/message_delivery.go:1457 at W 6cece6d2, :1538 at B b8d58194, :1539 at H), and the v2
+	// reply runs v1's.
+	"POST /api/v1/messages/{id}/reply":   append(slices.Clone(identifierMessageWrite), []string{"message_deliveries"}),
+	"POST /api/v2/messages/{id}/replies": append(slices.Clone(identifierMessageWrite), []string{"message_deliveries"}),
 
 	"POST /api/v1/issues/{key}/artifacts":                   append(slices.Clone(identifierDocumentText), identifierSessionIssueWrites),
 	"POST /api/v2/issues/{key}/artifacts":                   append(slices.Clone(identifierDocumentText), identifierSessionIssueWrites),
@@ -252,6 +293,11 @@ var identifierRouteWriteTables = map[string][][]string{
 	"PATCH /api/v2/artifacts/{id}":                           {identifierSearchIndexWrites, identifierSessionIssueWrites},
 	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}": {identifierDocumentEventWrites},
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": {identifierDocumentEventWrites},
+	// A restore clears the document's deleted mark and appends artifact.restored (api's
+	// restoreArtifact, api/artifact_removal.go:273 at B b8d58194 and H). One route row serves both
+	// versions.
+	"POST /api/v1/artifacts/{id}/restores": {identifierSessionIssueWrites, identifierDeletedMarkWrites},
+	"POST /api/v2/artifacts/{id}/restores": {identifierSessionIssueWrites, identifierDeletedMarkWrites},
 	// A rebuild names its actor on the document's pending-settlement row with no settle timer
 	// armed (docs.recordLatestEditSource), and the refs delete of its re-index owes the forms drain
 	// (refs_forms_owe_deleted).

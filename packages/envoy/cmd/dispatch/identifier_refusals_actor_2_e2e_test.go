@@ -644,6 +644,9 @@ func (c *actorRowCase) buildCommentActionV1(action string) identifierBuiltReques
 	default:
 		id = c.seedComment(issue.Key, false)
 	}
+	if action == "accept" {
+		c.recordIssueSearchSeeds(issue)
+	}
 	return c.built(actorRowReq{
 		path:    "/api/v1/comments/" + id + "/" + action,
 		body:    map[string]any{"actor": c.actorMap()},
@@ -661,6 +664,9 @@ func (c *actorRowCase) buildCommentStateV2(state string) identifierBuiltRequest 
 		id = c.seedResolvedComment(issue.Key)
 	default:
 		id = c.seedComment(issue.Key, false)
+	}
+	if state == "accepted" {
+		c.recordIssueSearchSeeds(issue)
 	}
 	return c.built(actorRowReq{
 		path:    "/api/v2/comments/" + id + "/state",

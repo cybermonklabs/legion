@@ -1189,6 +1189,17 @@ func (c *actorRowCase) seedIssue() actorRowIssue {
 	return out
 }
 
+// recordIssueSearchSeeds records the ids the seeded issue's keyword and coverage rows name: its
+// first event, which its keyword version names (search_text_versions.event_id), and its spec's
+// head version, which its coverage inputs name (search_coverage_issues.inputs). A write that
+// rewrites those rows carries the ids in the rows' images: a patch, and an accepted suggestion of
+// the spec, whose version replaces the keyword version and refreshes the coverage row.
+func (c *actorRowCase) recordIssueSearchSeeds(issue actorRowIssue) {
+	c.recordSeed("events.id", c.seedRowText(`SELECT id::text FROM events WHERE issue_key = $1 AND seq = 1`, issue.Key))
+	c.recordSeed("artifact_versions.id", c.seedRowText(
+		`SELECT id::text FROM artifact_versions WHERE artifact_id = $1::uuid ORDER BY number DESC LIMIT 1`, issue.PrimaryArtifactID))
+}
+
 func (c *actorRowCase) seedIssueTodo() actorRowIssue {
 	c.t.Helper()
 	issue := c.seedIssue()
@@ -1387,27 +1398,33 @@ func (c *actorRowCase) recordMention(m actorRowMention) {
 // the case's request opens its window.
 func (c *actorRowCase) mentionEnvelope(commentID, target string) string {
 	c.t.Helper()
+	return c.attemptEnvelope(fmt.Sprintf("comment_deliveries row (comment_id %s, target %s, attempt 1)", commentID, target),
+		`SELECT envelope_id, state FROM comment_deliveries WHERE comment_id = $1::uuid AND target = $2 AND attempt = 1`, commentID, target)
+}
+
+// attemptEnvelope is the envelope_id of the delivery attempt row query reads, with its state, once
+// the row holds one, read again every 25 ms for 15 s at most; row names the row in the failure.
+func (c *actorRowCase) attemptEnvelope(row, query string, args ...any) string {
+	c.t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		var envelope *string
 		var state string
-		err := c.stack.Pool.QueryRow(context.Background(),
-			`SELECT envelope_id, state FROM comment_deliveries WHERE comment_id = $1::uuid AND target = $2 AND attempt = 1`,
-			commentID, target).Scan(&envelope, &state)
+		err := c.stack.Pool.QueryRow(context.Background(), query, args...).Scan(&envelope, &state)
 		if err == nil && envelope != nil && *envelope != "" {
 			return *envelope
 		}
 		if time.Now().After(deadline) {
-			c.t.Fatalf("%s comment_deliveries row (comment_id %s, target %s, attempt 1) seeded for %s/%s held no envelope_id within 15s (state %q, read error %v)",
-				c.stack.Role, commentID, target, c.entry.ID, c.form, state, err)
+			c.t.Fatalf("%s %s seeded for %s/%s held no envelope_id within 15s (state %q, read error %v)",
+				c.stack.Role, row, c.entry.ID, c.form, state, err)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 }
 
 // seedTargetedMessage writes an issue message targeting actorRowOtherSession, which the stack's
-// listener knows, so attempt 1 is a real delivery that session owns. It records the message and
-// the time it was written, which a delivery of the message sends again.
+// listener knows, so attempt 1 is a real delivery that session owns, and records what the write
+// made (recordTargetedMessage). Attempt 1's envelope is read as mentionEnvelope reads a mention's.
 func (c *actorRowCase) seedTargetedMessage(issueKey string) string {
 	c.t.Helper()
 	c.registerListenerSession(actorRowOtherSession, []string{})
@@ -1417,10 +1434,27 @@ func (c *actorRowCase) seedTargetedMessage(issueKey string) string {
 		"delivery": "steer",
 		"actor":    actorRowSession(actorRowSeedSession),
 	}, credSharedAgent, http.StatusCreated)
-	id := actorRowExtractID(c.t, ans.body)
-	c.recordSeed("messages.id", id)
-	c.recordSeedTime("messages.created_at", c.seedRowTime(`SELECT created_at FROM messages WHERE id = $1::uuid`, id))
-	return id
+	m := actorRowTargetedMessage{messageID: actorRowExtractID(c.t, ans.body)}
+	m.messageAt = c.seedRowTime(`SELECT created_at FROM messages WHERE id = $1::uuid`, m.messageID)
+	m.envelopeID = c.attemptEnvelope(fmt.Sprintf("message_deliveries row (message_id %s, attempt 1)", m.messageID),
+		`SELECT envelope_id, state FROM message_deliveries WHERE message_id = $1::uuid AND attempt = 1`, m.messageID)
+	c.recordTargetedMessage(m)
+	return m.messageID
+}
+
+// actorRowTargetedMessage is what a seeded targeted message made: the message; the time it was
+// written, which a delivery of the message sends again; and the envelope attempt 1 went in, which
+// a reply keeps in that attempt's row as it settles it (api's answerMessageDelivery).
+type actorRowTargetedMessage struct {
+	messageID, envelopeID string
+	messageAt             time.Time
+}
+
+// recordTargetedMessage records what a seeded targeted message made, in one order on every build.
+func (c *actorRowCase) recordTargetedMessage(m actorRowTargetedMessage) {
+	c.recordSeed("messages.id", m.messageID)
+	c.recordSeedTime("messages.created_at", m.messageAt)
+	c.recordSeed("message_deliveries.envelope_id", m.envelopeID)
 }
 
 // seedDirectMessage writes a person's aside to actorRowOtherSession, which the stack's listener
@@ -1855,6 +1889,84 @@ func TestActorRowSeedBindingsRejectOtherRows(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			equal, failed := actorRowSeedComparison(t, binder(t), c.left, c.right, reply(lWin, lA, lA.envelopeID, lReply), reply(rWin, rA, c.envelopeID, rReply))
+			if equal {
+				t.Fatal("the reply's effects must not compare equal")
+			}
+			if (failed > 0) != c.binderFails {
+				t.Fatalf("failed binder checks=%d, want failures: %t", failed, c.binderFails)
+			}
+		})
+	}
+}
+
+// TestActorRowTargetedMessageSeedBindsItsAttemptsEnvelope holds the envelope a seeded targeted
+// message's attempt 1 went in to its counterpart from the other program's seeds
+// (recordTargetedMessage), where a reply settles that attempt and keeps the envelope in both of the
+// row's images. No recorded envelope, another attempt's envelope and seeds recorded in another
+// order each leave it unbound.
+func TestActorRowTargetedMessageSeedBindsItsAttemptsEnvelope(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	l := actorRowTargetedMessage{messageID: "0195d1a0-3242-7000-8000-0000000000f1", envelopeID: "dba76d02793474f2c88a6cebfe20a8ed", messageAt: lWin.Start.Add(-time.Hour)}
+	r := actorRowTargetedMessage{messageID: "0195d1a0-3242-7000-8000-0000000000f2", envelopeID: "f5aff6544d00ca1282bad8d1514844a7", messageAt: rWin.Start.Add(-time.Hour)}
+	const lReply, rReply = "0195d1a0-3242-7000-8000-0000000000f3", "0195d1a0-3242-7000-8000-0000000000f4"
+	record := func(m actorRowTargetedMessage) *actorRowRecord {
+		c := &actorRowCase{}
+		c.recordTargetedMessage(m)
+		return &actorRowRecord{seeds: c.seeds, seedTimes: c.seedTimes}
+	}
+	reply := func(win identifierTimeWindow, m actorRowTargetedMessage, envelopeID, replyID string) *identifierRequestEffectDelta {
+		image := func(replied any) map[string]any {
+			return map[string]any{
+				"message_id": m.messageID, "attempt": json.Number("1"), "delivery": "steer", "session_id": actorRowOtherSession,
+				"envelope_id": envelopeID, "state": "sent", "reply_id": replied,
+			}
+		}
+		return &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"message_deliveries": {{
+				Key:     "message_id=" + m.messageID + ",attempt=1",
+				Columns: map[string]any{"operation": "changed", "before": image(nil), "after": image(replyID)},
+			}}},
+			Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win,
+		}
+	}
+	// The reply's own id binds through the reply's answer, which these records leave out.
+	binder := func(t *testing.T) *identifierIDBinder {
+		b := newIdentifierIDBinder()
+		if err := b.BindPair(lReply, rReply, "messages.id"); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	if equal, failed := actorRowSeedComparison(t, binder(t), record(l), record(r), reply(lWin, l, l.envelopeID, lReply), reply(rWin, r, r.envelopeID, rReply)); !equal || failed > 0 {
+		t.Fatalf("the envelope each program's own seeded message went in must bind (equal=%t, failed binder checks=%d)", equal, failed)
+	}
+
+	withoutEnvelope := func(rec *actorRowRecord) *actorRowRecord {
+		out := *rec
+		out.seeds = slices.DeleteFunc(slices.Clone(rec.seeds), func(s actorRowSeed) bool { return s.source == "message_deliveries.envelope_id" })
+		return &out
+	}
+	swappedSeeds := func(rec *actorRowRecord) *actorRowRecord {
+		out := *rec
+		out.seeds = slices.Clone(rec.seeds)
+		out.seeds[0], out.seeds[1] = out.seeds[1], out.seeds[0]
+		return &out
+	}
+	for _, c := range []struct {
+		name        string
+		left, right *actorRowRecord
+		envelopeID  string
+		binderFails bool
+	}{
+		{"no-envelope-recorded", withoutEnvelope(record(l)), withoutEnvelope(record(r)), r.envelopeID, false},
+		{"another-attempt's-envelope", record(l), record(r), "0b5c3a96e1d24f7f8a1c2e3d4f5a6b7c", false},
+		{"seeds-recorded-in-another-order", record(l), swappedSeeds(record(r)), r.envelopeID, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			equal, failed := actorRowSeedComparison(t, binder(t), c.left, c.right, reply(lWin, l, l.envelopeID, lReply), reply(rWin, r, c.envelopeID, rReply))
 			if equal {
 				t.Fatal("the reply's effects must not compare equal")
 			}
