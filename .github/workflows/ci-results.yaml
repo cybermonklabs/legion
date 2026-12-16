@@ -195,8 +195,9 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy-test, the envoy module's test binaries, which ci-caches.yaml fills on main. Restore
-      # only: rule 19 (c) admits no save in this file but formal-models' fuzz corpus.
+      # go-envoy-test, whose arm64 entry ci-caches.yaml fills on main with the plain build of the
+      # Dispatch server and of spec-check, which step select's `go run` builds; the job runs no
+      # Bazel. Restore only: rule 19 (c) admits no save in this file but formal-models' fuzz corpus.
       # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

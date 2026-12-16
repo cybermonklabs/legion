@@ -11,10 +11,10 @@ A missing, malformed or incomplete manifest, wrong run or head, future attempt, 
 An earlier attempt of the same run and head is allowed: GitHub's rerun-failed-jobs can rerun a leg without rerunning `targets`.
 A validated empty part runs no tests and passes; the result reader itself refuses an empty requested set.
 
-`restores`, the first step after the selection's download, validates the manifest and writes step outputs of the leg's own job: `empty=true` for an empty part, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload; `go-envoy-infra`, on which the infra restore runs only for a part that holds one of that entry's two host-go readers, `//packages/envoy/infra:go_vet_darwin` or `//packages/envoy/infra/host:host_pulumilive_test` ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)); and `go-envoy-darwin-vet`, on which a test-x86_64 leg restores the envoy module's darwin vet's own build cache only for a part that holds `//packages/envoy:go_vet_darwin` ([the family](ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds)).
+`restores`, the first step after the selection's download, validates the manifest and writes step outputs of the leg's own job: `empty=true` for an empty part, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload; `go-envoy-infra`, on which the infra restore runs only for a part that holds one of that entry's two host-go readers, `//packages/envoy/infra:go_vet_darwin` or `//packages/envoy/infra/host:host_pulumilive_test` ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)); `go-envoy-darwin-vet`, on which a test-x86_64 leg restores the envoy module's darwin vet's own build cache only for a part that holds `//packages/envoy:go_vet_darwin` ([the family](ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds)); and `go-envoy-test`, on which a test-arm64 leg restores that entry only for a part that holds `//packages/envoy/cmd/dispatch-readme-guard:readme_guard`, and a test-x86_64 leg for any part that holds a label ([the arm64 fill](ci-caches.md#what-the-arm64-go-envoy-test-fill-builds-for-its-two-readers)).
 `prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 No step condition reads a part file; every other preparation decision stays inside the script.
-The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before tests can write them.
+The arm64 legs restore go-daemon, then go-envoy-test where the part holds readme_guard, and the elan home before tests can write them.
 All legs use setup-bazel's shared repository cache and S3 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
 
@@ -24,7 +24,7 @@ An extracting cache restore runs before every step that can write a path it rest
 Go extracts module files read-only, so a later restore over them reports `Cannot open: File exists` and is treated as a miss.
 A `lookup-only` step extracts nothing and is not subject to that ordering.
 The arm64 go-daemon and go-envoy-test restores precede setup-bazel and every module download; the frozen rc passes their fixed cache path to the tests.
-A step between them makes the module cache writable, since go-daemon's modules are read-only and the go-envoy-test restore would otherwise read as a miss.
+A step between them makes the module cache writable, since go-daemon's modules are read-only and the go-envoy-test restore would otherwise read as a miss; it runs only where that restore does.
 
 ## Declared runtime inputs and the frozen rc
 

@@ -56,6 +56,11 @@ the run's NATS.
 packages/envoy/scripts/e2e-local.sh
 ```
 
+Run by hand, it builds the listener, natsd and fixturebuckets with the checkout's `go`. With
+`--binaries <dir>` it runs those three of that directory instead and builds none, so it needs no
+`go`: `//packages/envoy/scripts:e2e_local` passes the directory Bazel builds,
+`//packages/envoy/scripts:e2e_local_binaries`.
+
 The run writes its reusable evidence to `packages/envoy/out/e2e/`:
 
 - `envelopes.jsonl` — raw NATS envelope frames

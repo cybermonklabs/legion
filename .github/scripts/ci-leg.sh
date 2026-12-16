@@ -40,9 +40,13 @@
 #             split its builds by runner is unmeasured; it was 1.2 to 1.6 GB before the split);
 #             go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
 #             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
-#             build cache (about 1 GB, ci.yaml's test-x86_64); and dispatch-build-cache, the entry's
-#             fact. A leg number the manifest does not hold fails here, first, as validate says. It
-#             runs no Bazel command.
+#             build cache (about 1 GB, ci.yaml's test-x86_64); go-envoy-test=true on a test-x86_64
+#             leg that holds a label, whose host-go tests build the envoy module's commands, and on
+#             a test-arm64 leg only where it holds
+#             //packages/envoy/cmd/dispatch-readme-guard:readme_guard, that job's one test that
+#             builds them (the base commit's Dispatch server, from git history), else
+#             go-envoy-test=false; and dispatch-build-cache, the entry's fact. A leg number the
+#             manifest does not hold fails here, first, as validate says. It runs no Bazel command.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
 #             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and
@@ -853,22 +857,27 @@ cmd_verdict() {
 }
 
 cmd_restores() {
-  local empty=false infra=false darwin_vet=false label
+  local empty=false infra=false darwin_vet=false envoy_test=false label
   [ "${#labels[@]}" -gt 0 ] || empty=true
+  if [ "$job" = test-x86_64 ] && [ "$empty" = false ]; then
+    envoy_test=true
+  fi
   for label in "${labels[@]}"; do
     case "$label" in
       //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
       //packages/envoy:go_vet_darwin) darwin_vet=true ;;
+      //packages/envoy/cmd/dispatch-readme-guard:readme_guard) envoy_test=true ;;
     esac
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
   echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
+  echo "go-envoy-test=$envoy_test" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
   if [ "$empty" = true ]; then
     echo "ci-leg: $job leg $leg: an empty part, so the leg skips its restores, installs and setup (empty=true)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet"
+  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet go-envoy-test=$envoy_test"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.

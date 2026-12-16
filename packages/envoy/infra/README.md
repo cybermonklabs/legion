@@ -7134,7 +7134,8 @@ gofmt -l .
 go vet -tags pulumilive,natslive ./...
 go test ./...                                   # unit tests
 go test -count=1 -run '<name>' ./gcp/           # one test
-go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/
+go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/
+bazel test //packages/envoy/infra/gcp:gcp_natslive_test
 go test -count=1 -tags pulumilive -v -timeout 15m ./host/
 ```
 
@@ -7152,8 +7153,10 @@ whose fixture writes such a path goes into that test's list, or, for a test insi
 into `ScriptTests` in `gcp/export_test.go`.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
-images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
-takes minutes on a cold cache.
+images, on Docker, and those of `gcp` from the helm, nats-server, config reloader and exporter that
+`gcp_natslive_test` declares (`bazel/tools/defs.bzl`'s `clustered_hub` tool, whose variables name
+each program), so they run as that target alone: a `go test` of them fails naming the variable it
+lacks.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
