@@ -25,9 +25,10 @@ import (
 // server's store connects, so every connection of that store logs in with it: a statement of 1.5 s
 // on that store ends in SQLSTATE 25P04. A search by meaning whose meaning statement a lock holds
 // 1.5 s past its start answers 200 with the issue it finds, and the same search at a cut answers
-// 200 at the cut, unmarked, since each meaning transaction sets transaction_timeout to 0 for
-// itself (searchMeaningTransactionTimeout): in its one Exec of settings at the present, in an Exec
-// of its own at a cut. The lock's own transaction sets 0 the same way.
+// 200 at the cut, unmarked, since each meaning transaction sets its own transaction_timeout, to 0
+// and then searchTransactionMargin past its statements' bound (searchScanSettings): in its one
+// Exec of settings at the present, in an Exec of its own each at a cut. The lock's own transaction
+// sets 0 the same way.
 func TestASearchByMeaningGetsNoTransactionTimeoutUnderALoginDefault(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."

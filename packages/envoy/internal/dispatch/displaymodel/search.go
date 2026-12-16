@@ -91,7 +91,9 @@ type SearchResponse struct {
 	Results []SearchResult `json:"results"`
 	// Total counts the matching items up to contracts.SearchTotalCap and adds reachable hits
 	// omitted by that count. A search at a past time counts without a cap. Reachable is the
-	// number of hits the pages can return.
+	// number of hits the pages can return. TotalCapped says Total is a lower bound, so more may
+	// match: its count stopped at the cap, or a search by keywords whose exact read ran out counted
+	// what its capped read found, or the term statistics' count of the largest of several words.
 	Total       int   `json:"total"`
 	Reachable   int   `json:"reachable"`
 	TotalCapped bool  `json:"total_capped,omitempty"`
