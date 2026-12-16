@@ -145,7 +145,7 @@
 # check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft, when
 # a draft is marked ready and on the merge queue's group, and pr-title.yaml when the pull request
 # is edited); and in its tests, the Bazel tests check_private_names_test,
-# check_private_names_terms_test, check_private_names_keys_test and check_private_names_port_test,
+# check_private_names_terms_test and check_private_names_port_test,
 # which run with placeholder terms of their own and no release credential. ci.yaml's test legs run
 # these Bazel tests and receive only the four R2 cache secrets; its other public-only runs here
 # receive no secret.
