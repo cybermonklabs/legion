@@ -14,10 +14,9 @@
 # same golangci-lint (`prove`). It records each of those commands' statuses and fails at its end
 # when any failed; the version read, the install and the mode script fail it at once.
 #
-# The mode script reads GITHUB_EVENT_NAME, which the target inherits, and on a pull request
-# fetches the commit the run checked out with its first parent. It runs under the lock
-# .github/scripts/with-legion-base.sh holds for its fetch of the change base, since Bazel runs
-# both beside each other in one checkout and two fetches with a depth into one .git at once fail.
+# The mode script reads GITHUB_EVENT_NAME, which the target inherits, and on a pull request reads
+# the first parent of the commit the run checked out from the checkout, which the leg's step
+# "Fetch HEAD's and main's history, without their files" filled; it fetches nothing.
 # golangci-lint is installed into this run's own scratch directory, as the step installed it into
 # the job's $RUNNER_TEMP.
 #
@@ -37,8 +36,7 @@ golangci_dir="$quality_cache/golangci-lint-$version-$go_version"
 (cd "$golangci_staging" && GOBIN="$golangci_staging" GOWORK=off GOFLAGS='' go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version")
 mv "$golangci_staging" "$golangci_dir"
 golangci="$golangci_dir/golangci-lint"
-lock="$(git rev-parse --absolute-git-dir)/legion-base-fetch.lock"
-mode=$(flock "$lock" ../../.github/scripts/dispatch-modules-mode.sh)
+mode=$(../../.github/scripts/dispatch-modules-mode.sh)
 status=0
 # shellcheck disable=SC2086 # the mode is `check` or `check --exact`, split on purpose
 go run ./cmd/dispatch-modules $mode || status=1

@@ -2,9 +2,10 @@
 # merge-group-entries.sh <number>|--staging: the pull requests a merge group or staging run lands,
 # one line each, oldest first, as `<sha> <number>`: a squash commit of the range and the pull
 # request whose number its subject ends with. It is the one reader of that range:
-# .github/scripts/priority-conflicts.sh holds every pull request of it to the priority pull
-# requests, and .github/scripts/find-pr-payload.sh hands check-pr-text.sh the payload of each, for
-# `.github/workflows/ci.yaml#pr-title` job.
+# .github/scripts/find-pr-payload.sh hands check-pr-text.sh the payload of each, for
+# `.github/workflows/ci.yaml#pr-title` job, and the merge bot's runtime test
+# (packages/envoy/cmd/dispatch/merge_bot_runtime_test.go) reads a staging run's range with
+# --staging.
 #
 # The range runs from the comparison base to the head. The queue builds each group on the head of
 # the group ahead, so a merge group's range includes every entry ahead that has not merged yet.
@@ -12,11 +13,10 @@
 # .github/scripts/edited-migrations-base.sh prints. That script fetches nothing: it reads the
 # history of the repository this script runs in, which holds HEAD's whole history and main's at
 # refs/remotes/origin/main, and refuses a shallow one. In CI that repository is the job's checkout
-# after the step that runs .github/scripts/fetch-main-history.sh; under priority-conflicts.sh it
-# is the repository that script fetched, main's history among what it brought. The run is bounded
-# at `base_seconds` (below), the bound of ci.yaml's base step: it bounds git's reads of that
-# history, and the fetch git itself makes of an object a partial clone lacks, so a read that hangs
-# leaves the job the rest of its time.
+# after the step that runs .github/scripts/fetch-main-history.sh. The run is bounded at
+# `base_seconds` (below), the bound of ci.yaml's base step: it bounds git's reads of that history,
+# all of them in the repository's own object store, since the base script reads with lazy fetching
+# off, so a read that hangs leaves the job the rest of its time.
 # Main's queue squashes each pull request into one commit whose subject ends
 # with ` (#<number>)`, so each commit of the range names its pull request there, and the queue
 # builds a group as one line of those commits, so the oldest one's parent is main's commit under
@@ -36,8 +36,7 @@
 #   MIGRATION_BASE     the staging dispatch's comparison base.
 #   GITHUB_EVENT_NAME  merge_group, or workflow_dispatch with --staging.
 #   GITHUB_SHA         the group or staging head. The repository's HEAD must be this commit, since
-#                      the base script reads HEAD; priority-conflicts.sh points its fetched
-#                      repository's HEAD at it.
+#                      the base script reads HEAD.
 #
 # Stdout holds the lines and nothing else. Every message goes to stderr: the base script's lines as
 # they come, and each refusal as an ::error:: line, which names a commit by its sha alone, never by
@@ -50,7 +49,7 @@
 # Run inside the repository whose HEAD is the group or staging head:
 #   .github/scripts/merge-group-entries.sh <number>|--staging
 # Its tests are in find-pr-payload.test.sh, beside those of that caller, whose fixture origin and
-# checkout they share; priority-conflicts.test.sh runs it through its own caller.
+# checkout they share.
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

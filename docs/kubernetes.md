@@ -438,7 +438,7 @@ Moved to [`docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md`](kube
 
 ### Saving every issue pod's unpushed work before a project moves
 
-Moved to [`docs/kubernetes/saving-every-issue-pods-unpushed-work-before-a-project-moves.md`](kubernetes/saving-every-issue-pods-unpushed-work-before-a-project-moves.md#saving-every-issue-pods-unpushed-work-before-a-project-moves).
+No command saves every issue pod's work at once: carry each pod's work out by hand, the issue's working copy and each task's, as [`docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md`](kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) says.
 
 ### Running a workload in the cluster from a role
 

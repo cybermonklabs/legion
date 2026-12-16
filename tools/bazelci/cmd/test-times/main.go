@@ -6,8 +6,11 @@
 //
 //	test-times table --pack-runs <ids> --artifacts <dir> [flags]
 //
-// Each run directory holds run.json, its bazel-bep-* artifacts and, for
-// --ordinary-runs or --pair-runs, jobs.json. Successful legs' job durations
+// Each run directory holds run.json, its bazel-bep-* artifacts, its ci-targets
+// artifact (gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <dir>/<run>),
+// whose selection.json says which legs the run started and so must hold (a run short of one, or of
+// a leg's invocation or empty-part record, is refused, its samples partial) and,
+// for --ordinary-runs or --pair-runs, jobs.json. Successful legs' job durations
 // determine the ordinary and pair limits at 1.5 times the longest, rounded up
 // to five minutes. Their longest setup duration supplies setup_minutes.
 // A missing measurement leaves the corresponding limit pending.
