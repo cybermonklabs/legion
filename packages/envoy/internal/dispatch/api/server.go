@@ -36,12 +36,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -93,6 +95,11 @@ type AgentPublisher interface {
 	// and a publish whose ctx has ended sends nothing.
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
+
+// CIRecords is delivery.CIRecords, the read of the listener's CI record bucket that
+// Deps.CIRecords and DepsInput.CIRecords hold, named in this package for package routes, which
+// builds DepsInput: routes names the type here, and imports neither delivery nor cistore.
+type CIRecords = delivery.CIRecords
 
 // WriteDestinationResolver reads destinations for stored events without publishing them.
 // It can return partial destinations with an error.
@@ -157,6 +164,12 @@ type Deps struct {
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
+	// GitHubConnections opens user tokens for verified browser principals only. Nil is public-only.
+	GitHubConnections *store.GitHubConnections
+	// GitHubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth): what
+	// refreshes a linked account's expired token pair and revokes an unlinked account's token. Nil
+	// refreshes and revokes nothing.
+	GitHubOAuth *githuboauth.Client
 	// Architecture imports a project's architecture model from its configured
 	// sources; the ticker, the Refresh route, and the sync tool share it, so this process never
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
@@ -318,6 +331,16 @@ type Deps struct {
 	// is ever sent, so there is no order to keep with them and the wait would never end: the send
 	// goes at once, as it does in every test of this package that runs no outbox.
 	OutboxPublishes bool
+	// CIRecords is the read interface of the listener's CI record bucket the check states settler
+	// reads each head's CI from (checkStatesCIAt): a cistore.Reader opened WithSettlerLookup, and
+	// nil where the process runs with no NATS, where each check CI proves reads unknown for
+	// read_failed. It writes nothing, and no other route reads it.
+	CIRecords delivery.CIRecords
+	// CheckStatesCurrentHeadExpiry is on in a process that runs no CI reconcile pass (NATS on and
+	// no GitHub App key), so no pass reads a current head again once its record expires: the
+	// settler then wakes itself when the record of a current head leaves the bucket, as it does for
+	// a former head (recordCIExpiry).
+	CheckStatesCurrentHeadExpiry bool
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
@@ -487,7 +510,12 @@ type DepsInput struct {
 	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).
 	App           *auth.AppConfig
 	GitHubAPIBase string
-	OIDC          ServiceTokenVerifier
+	// GitHubTokenKeys seal connection tokens. Empty keys disable linked-reader access.
+	GitHubTokenKeys auth.SigningKeys
+	// GitHubOAuth is the GitHub App's OAuth client of the account link, which the router builds of
+	// its GitHub-link settings (routes.GitHubLink) where they are complete; see Deps.GitHubOAuth.
+	GitHubOAuth *githuboauth.Client
+	OIDC        ServiceTokenVerifier
 	// GitHubRate is the process's one count of its calls to GitHub, which the GitHub client
 	// counts on (githubapp.WithRateCounter), the rate reading reports and the GitHub series on
 	// /metrics record (RegisterGitHubCalls, which cmd/dispatch calls); nil counts none.
@@ -540,6 +568,10 @@ type DepsInput struct {
 	// OutboxPublishes is that an outbox publishes this deployment's events; see
 	// Deps.OutboxPublishes.
 	OutboxPublishes bool
+	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
+	CIRecords delivery.CIRecords
+	// CheckStatesCurrentHeadExpiry; see Deps.CheckStatesCurrentHeadExpiry.
+	CheckStatesCurrentHeadExpiry bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
 	// AnswersLatency times the answers reads for the keyword fill's pause; see
@@ -620,6 +652,10 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if err != nil {
 		return Deps{}, err
 	}
+	var connections *store.GitHubConnections
+	if input.Store != nil && !input.GitHubTokenKeys.Empty() {
+		connections = store.NewGitHubConnections(input.Store.Pool, input.GitHubTokenKeys)
+	}
 	var agentSecretsClient *cipher.Client
 	if url := strings.TrimSpace(input.AgentSecretsURL); url != "" {
 		agentSecretsClient = cipher.New(url, input.AgentSecretsTokenFile)
@@ -646,6 +682,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GitHub:                   github,
+		GitHubConnections:        connections,
+		GitHubOAuth:              input.GitHubOAuth,
 		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
 		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:         input.MergeWindowRepos,
@@ -670,6 +708,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
 		OutboxPublishes:          input.OutboxPublishes,
+		CIRecords:                input.CIRecords,
 		Metrics:                  input.Metrics,
 		AnswersLatency:           input.AnswersLatency,
 		DashboardEntry:           input.DashboardEntry,
@@ -679,6 +718,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Clock:                    input.Clock,
 		ParentStatusRule:         input.ParentStatusRule,
 		Logger:                   input.Logger,
+
+		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
 	}
 	if input.TestHooksEnabled {
 		deps.TestRegistryConnection = input.TestRegistryConnection
@@ -729,6 +770,9 @@ type server struct {
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
 	listAnswers *listAnswerCache
+	// githubSnippets keeps the files the snippet route (github_snippet.go) reads of GitHub, by
+	// repository, commit and path, and shares its reads in flight, for the life of the process.
+	githubSnippets gitHubSnippetFiles
 	// commentLists keeps each comment list a read built, so the next build reads only the comments
 	// written since (comment_list_rows.go).
 	commentLists *commentListCache
@@ -831,15 +875,21 @@ type RouteMux interface {
 // built the server, and the returned wait would block for ever once an events subscription had
 // started the relay, or at once under the test hooks.
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
-	s := register(mux, lifetime, deps)
+	return register(mux, lifetime, deps).background()
+}
+
+// background is the Background of s, which Register answers.
+func (s *server) background() Background {
 	return Background{
-		Wait:              s.waitBackground,
-		ArmExit:           s.natsExit.arm,
-		ResumeDeliveries:  s.resumeOwedDeliveries,
-		EventHead:         s.eventFeedHead,
-		EventHorizon:      s.horizon,
-		PostSystemMessage: s.postSystemMessage,
-		PrepareOpenAPI:    s.openAPI.load,
+		Wait:                      s.waitBackground,
+		ArmExit:                   s.natsExit.arm,
+		ResumeDeliveries:          s.resumeOwedDeliveries,
+		EventHead:                 s.eventFeedHead,
+		EventHorizon:              s.horizon,
+		RunCheckStates:            s.runCheckStates,
+		PostSystemMessage:         s.postSystemMessage,
+		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
+		PrepareOpenAPI:            s.openAPI.load,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
@@ -868,6 +918,12 @@ type Background struct {
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
+	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
+	// every process runs on its own reservation of the lease pool and its listener hub's wake on
+	// CheckStatesOwedChannel, until ctx ends: it publishes one check.state_changed event for each
+	// change of the state of a `before_merge` check at an open head, or at a head an open pull
+	// request has left.
+	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
 	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
@@ -875,6 +931,11 @@ type Background struct {
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
+	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
+	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
+	// store.GitHubAuthorityChannel.
+	RunGitHubSnippetEvictions func(ctx context.Context, wake <-chan struct{})
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
@@ -1100,6 +1161,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.issueMapWalkLimit = issueMapWalkBound
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
 	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
+	s.checkStatesSchedule = checkStatesProduction
 	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
 	s.sourceMapReads = semaphore.NewWeighted(maxSourceMapReads)
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it

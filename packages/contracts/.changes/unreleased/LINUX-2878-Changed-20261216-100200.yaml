@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI documents describe the test hook that holds a transaction for the
+  transaction log's tests, `POST /api/v1/transactions/_test/fixture` and its `/api/v2` form,
+  with the schemas `TransactionFixtureInput`, `TransactionFixtureAnswer` and
+  `TransactionFixtureTransaction`; a server serves it only with test hooks on. The comment lists
+  say that an answer at the present carries no ETag when its replies answer blocks of an item that
+  was written during every read of those blocks. The search route gives the keyword half of a
+  search 4.5 s and a meaning statement at a cut 10.5 s. The live-write pause hooks also park the
+  compaction sweep's pass, at `compaction-sweep-before-check`.
+time: 2026-12-16T10:02:00Z
+custom:
+  Issue: LINUX-2878

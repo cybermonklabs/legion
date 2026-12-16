@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `legion-testpg` image's Postgres allows 1039 connections, from 1031
+  (`testlimits.ServerConnections` + 3, which is 8 × 127 + 20 + 3): each Dispatch process now holds
+  up to 127 connections, one more in its lease pool.
+time: 2026-12-16T10:01:00Z
+custom:
+  Issue: LINUX-2878

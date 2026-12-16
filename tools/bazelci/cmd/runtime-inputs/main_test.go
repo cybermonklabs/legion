@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -110,22 +111,30 @@ func TestRunnerCommandAssignments(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, templates+"/description", "Unnamed repository\n", 0o644)
-	t.Setenv("PATH", root)
+	// No tool is on PATH but ldd: the runner reads this machine's PostgreSQL, where it has one,
+	// with its libraries.
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if ldd, err := exec.LookPath("ldd"); err == nil {
+		if err := os.Symlink(ldd, filepath.Join(bin, "ldd")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
 	t.Setenv("GIT_TEMPLATE_DIR", templates)
 	host, err := runtimeinputs.CurrentHost()
 	if err != nil {
 		t.Fatal(err)
 	}
-	value, err := runtimeinputs.Runner(host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, err := inputidentity.Identity(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if host.Machine == "x86_64" && identity != "v1:sha256:44f9250caf8f5192e2a0fe3e0afda178887cce734832ad161f933b059f6e2b55" {
-		t.Errorf("bare runner identity %s differs from Python's", identity)
+	identity := runnerIdentity(t, host)
+	// The golden is of a runner with no program and no PostgreSQL, which this machine may have.
+	bare := host
+	bare.Path = root
+	bare.PostgreSQLPrefix = ""
+	if got := runnerIdentity(t, bare); host.Machine == "x86_64" && got != "v1:sha256:c5c5ec6376550ae5198a6b85b018b23b5176398f13100f321458ea0285fe3f42" {
+		t.Errorf("bare runner identity %s differs from Python's", got)
 	}
 	var stdout, stderr bytes.Buffer
 	// runner, like the Python CLI, does not parse JSON options it does not use.
@@ -134,6 +143,19 @@ func TestRunnerCommandAssignments(t *testing.T) {
 	if code != 0 || stdout.String() != want || stderr.Len() != 0 {
 		t.Errorf("exit %d, stdout %q, stderr %q; want %q", code, &stdout, &stderr, want)
 	}
+}
+
+func runnerIdentity(t *testing.T, host runtimeinputs.Host) string {
+	t.Helper()
+	value, err := runtimeinputs.Runner(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := inputidentity.Identity(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identity
 }
 
 func TestCommandUsageErrors(t *testing.T) {

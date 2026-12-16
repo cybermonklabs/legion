@@ -28,6 +28,8 @@ var testHookNames = []string{
 	"POST /api/v1/transactions/_test/fixture",
 	"POST /api/v1/settings/new-issue/_test",
 	"GET /api/v1/messages/_test/queued",
+	"POST /api/v1/github/_test/age",
+	"GET /api/v1/github/_test/authority",
 	"POST /api/v1/issues/{key}/_test/ask-repair",
 	"GET /api/v1/issues/_test/task-progress-worker",
 	"PUT /api/v1/issues/_test/task-progress-worker/pause",

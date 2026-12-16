@@ -1,9 +1,13 @@
 name: Image Publish
 
 # Everything CI publishes into this repository's package, outside ci.yaml: no job of ci.yaml holds
-# `packages: write`, and ci.yaml's test jobs only build the images, as Bazel targets
-# (//:browser_image and //:pgvector_textsearch_image on x86-64, //:pgvector_textsearch_image_arm64
-# on arm64, //packages/daemon:worker_image on x86-64), with no push.
+# `packages: write`. ci.yaml builds no image of a `built:` row of .github/ci-images.yaml: its jobs
+# run each such image at the digest its row pins, and //.github/scripts:check_ci_images_package
+# (rule 10 of .github/scripts/check-ci-images.sh) refuses a tree whose recipe hash differs from the
+# label of the image at that digest, so a recipe change lands only with the digest of an image whose
+# label carries the new recipe hash, which .github/workflows/ci-image-build.yaml writes when this
+# file calls it. ci.yaml's test jobs build the worker image (//packages/daemon:worker_image, on
+# x86-64) with no push.
 #
 #   ci-images                  copies every row of .github/ci-images.yaml and every tool asset of
 #                              .github/ci-tools.yaml that the package does not hold yet
@@ -16,9 +20,11 @@ name: Image Publish
 #                              label with the tree's recipe hash, the gate
 #                              .github/scripts/check-image-trigger-paths.sh pins, and its build job
 #                              reads the computed input that script lists beside it. Each run
-#                              prints the digest it pushed; the change that pins it in
-#                              .github/ci-images.yaml is a pull request of its own, since this
-#                              repository has no workflow that opens one.
+#                              prints the digest it pushed. A pull request that changes a recipe
+#                              dispatches this file on its branch and moves the row onto that digest
+#                              in a later push of the same pull request: rule 10 refuses the pull
+#                              request until then, and this repository has no workflow that pushes
+#                              the row for it.
 #
 # The worker image is not here: .github/workflows/release.yaml publishes it on each push to main
 # that reaches its inputs, and .github/workflows/worker-image.yaml publishes it on a dispatch, as

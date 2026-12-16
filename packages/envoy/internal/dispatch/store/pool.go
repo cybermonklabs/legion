@@ -606,6 +606,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
 //
+// The check states settler (api's runCheckStates) is one caller too, with leases of a name per
+// issue rather than one name: each settle of an issue holds that issue's lease
+// (check-states:<issue>) on a connection of this pool while its computation reads through the
+// shared pool, which a connection of the shared pool held that long could not do
+// (ErrNestedAcquire). Its passes run one at a time on its one goroutine, the background pass that
+// settles a mark whose notification no process received among them, so one connection serves it.
+//
 // Each of the three intakes also holds its durable's hold, whose every statement is one statement
 // on a connection of this pool for that statement alone. Two can be in flight per intake at once:
 // the hold's renewal goroutine (duty.Hold's renew, every 5 s, each bounded by the renew interval),
@@ -632,12 +639,12 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
-// window's evaluator one more, the search items fill one more, the meaning vector fill one more
-// and the bm25 compaction one more. A serving process opens at most 126 connections
-// (ConnectionsPerProcess). Three such processes need 378 connections against the Dispatch
-// deployment's configured 800. Four need 504, exceeding the default tier's 497 non-superuser slots.
-// A deployment must also account for terminating pods and other clients when checking its own
-// max_connections and roll size.
+// window's evaluator one more, the search items fill one more, the meaning vector fill one more,
+// the bm25 compaction one more and the check states settler one more. A serving process opens at
+// most 127 connections (ConnectionsPerProcess). Three such processes need 381 connections against
+// the Dispatch deployment's configured 800. Four need 508, exceeding the default tier's 497
+// non-superuser slots. A deployment must also account for terminating pods and other clients when
+// checking its own max_connections and roll size.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -651,7 +658,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 35
+const LeasePoolSize = 36
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

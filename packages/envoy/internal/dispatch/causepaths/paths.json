@@ -144,6 +144,7 @@
         "delivery.UpsertPullRequestHead",
         "delivery.fanOutBatch",
         "delivery.recordDeployedEvent",
+        "delivery.upsertPullRequestHead",
         "docs.DecisionStep.restoreIssue",
         "docs.Service.backfillAnchorBlockOnce",
         "docs.Service.inTransaction",
@@ -375,7 +376,8 @@
         "delivery.RecordProductionDeploys",
         "delivery.UpsertPullRequestHead",
         "delivery.appliedOnce",
-        "delivery.recordDeployedEvent"
+        "delivery.recordDeployedEvent",
+        "delivery.upsertPullRequestHead"
       ]
     },
     {

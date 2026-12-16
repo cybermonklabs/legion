@@ -58,20 +58,23 @@ PLUGIN_VENDOR=https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.
 
 # pins <root> [bun] [ARG MISE_VERSION] [ARG MISE_SHA256] [ARG JJ_TOOL] [ARG UV_VERSION]
 #   [ARG UV_SHA256] [DockerPluginVersion] [ARG BAZELISK_VERSION] [ARG BAZELISK_SHA256]
-#   [ARG BAZEL_VERSION] [ARG BAZEL_SHA256]: writes the pins the rows answer to. The four Bazel
-#   ARGs default to the version and digest of the fixture's self-pinned row, so a fixture that
-#   names that row bazelisk or bazel agrees with them.
+#   [ARG BAZEL_VERSION] [ARG BAZEL_SHA256] [ARG JJ_SHA256]: writes the pins the rows answer to.
+#   The four Bazel ARGs default to the version and digest of the fixture's self-pinned row, so a
+#   fixture that names that row bazelisk or bazel agrees with them. ARG JJ_SHA256 is written only
+#   where one is given, as the gate reads it only where the Dockerfile declares it.
 pins() {
   local root=$1 bun=${2:-9.9.9} mise_version=${3:-v7.7.7} mise_sha256=${4:-$MISE} \
     jj_tool=${5:-github:example/jj@5.5.5} uv_version=${6:-6.6.6} uv_sha256=${7:-$UV_ARCHIVE} \
     docker_plugin=${8:-4.4.4} bazelisk_version=${9:-1.0.0} bazelisk_sha256=${10:-$TOOL} \
-    bazel_version=${11:-1.0.0} bazel_sha256=${12:-$TOOL}
+    bazel_version=${11:-1.0.0} bazel_sha256=${12:-$TOOL} jj_sha256=${13:-} jj_sha256_line=
+  [ -z "$jj_sha256" ] || jj_sha256_line="ARG JJ_SHA256=$jj_sha256"
   printf '%s\n' "$bun" > "$root/.bun-version"
   cat > "$root/packages/daemon/docker/worker.Dockerfile" <<DOCKERFILE
 # syntax=docker/dockerfile:1
 ARG MISE_VERSION=$mise_version
 ARG MISE_SHA256=$mise_sha256
 ARG JJ_TOOL=$jj_tool
+$jj_sha256_line
 ARG UV_VERSION=$uv_version
 ARG UV_SHA256=$uv_sha256
 ARG BAZELISK_VERSION=$bazelisk_version
@@ -403,6 +406,18 @@ run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names both values and both files" \
   "$(contains "$out" "the jj row's version is 5.5.5 and packages/daemon/docker/worker.Dockerfile pins ARG JJ_TOOL=github:example/jj@6.6.6, whose version is 6.6.6")"
+
+echo "case: rule 2 — the jj row's primary_digest and ARG JJ_SHA256 disagree"
+# The row's own `digest` is of the binary inside the tarball, so the literal that answers to the
+# ARG is `primary_digest`: both are the digest of the release tarball the binary comes out of.
+root=$(fixture pin-jj-digest)
+pins "$root" 9.9.9 v7.7.7 "$MISE" github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 1.0.0 "$TOOL" "$BUN"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both digests and both files" \
+  "$(contains "$out" "the jj row's primary_digest is empty and packages/daemon/docker/worker.Dockerfile pins ARG JJ_SHA256=$BUN")"
+check "and says one admits what the other refuses" \
+  "$(contains "$out" 'one of the two admits bytes the other refuses')"
 
 # arm64_row <root> <name> <version>: appends the arm64 build of a tool at that version, in the
 # shape the manifest's -aarch64 rows take, with URLs that hold the version so rule 1 reads nothing
