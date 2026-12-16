@@ -926,7 +926,7 @@ func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
 	enqueue := rig.s.plan.enqueue
 	var refused atomic.Bool
 	rig.s.plan.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-		if notice, ok := payloads[0].(record.ControllerNotice); ok && notice.Kind == record.PodWaitHeldNotice && !refused.Swap(true) {
+		if notice, ok := payloads[0].(record.Notice); ok && notice.Kind == record.PodWaitHeldNotice && !refused.Swap(true) {
 			return false, nil
 		}
 		return enqueue(ctx, issue, payloads...)

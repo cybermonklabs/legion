@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -143,70 +144,106 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	return nil
 }
 
-// keptPodControllerSource is the processed-event source of the copies of workspace-kept and
-// workspace-taken notices that the outbox queues for the controller (tellControllerOfKeptPod). Its
-// event id is the dedupe key the undelivered notice went under (record.Notice.Published: a re-held
-// copy's is its original row's), so one notice queues one controller row however often its row
-// runs and however many copies carry it.
-const keptPodControllerSource = "workspace-kept-controller"
+// unheardPodNoticeSource is the processed-event source of the messages the outbox writes on an
+// issue for a pod notice that no architect will hear (writeUnheardPodNotice). Its event id is the
+// dedupe key the undelivered notice went under (record.Notice.Published: a re-held copy's is its
+// original row's), so one notice writes one message however often its row runs and however many
+// copies carry it. The value is the one the processed events of the controller's copies of such a
+// notice carry, so a notice that an earlier release handed to the controller writes no message too.
+const unheardPodNoticeSource = "workspace-kept-controller"
 
-// diskNotice is whether kind is a notice of an issue pod's disk that must not finish with nobody
-// told: a pod the daemon keeps for its disk (record.WorkspaceKeptNotice), or a replacement that
-// still took a disk that may hold work (record.WorkspaceTakenNotice, R7 of #5285).
-// Where its owning architect will not hold its role again, it goes to the controller
-// (tellControllerOfKeptPod).
-func diskNotice(kind record.NoticeKind) bool {
-	return kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice
+// podNotice is whether kind is a notice of an issue's pod that must not finish with nobody told: a
+// pod the daemon keeps for its disk (record.WorkspaceKeptNotice), a replacement that still took a
+// disk that may hold work (record.WorkspaceTakenNotice), a pod no path can read
+// (record.WorkspaceNoReaderNotice), an update round something holds (record.UpdateStalledNotice),
+// or a wait on the pod whose round something holds back (record.PodWaitHeldNotice). Each goes to
+// the issue's architect alone. Where its owning architect will not hold its role again, the
+// daemon writes its words on the issue (writeUnheardPodNotice).
+func podNotice(kind record.NoticeKind) bool {
+	switch kind {
+	case record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.WorkspaceNoReaderNotice,
+		record.UpdateStalledNotice, record.PodWaitHeldNotice:
+		return true
+	}
+	return false
 }
 
-// tellControllerOfKeptPod hands a notice of an issue pod's disk (diskNotice) whose owning
-// architect will not hold its role again, for why, to the project's controller (the Legion
-// reviewer's point 1 on R6 of #5285). The daemon counts a kept pod told when it
-// queues the notice (store's recordDecline), and keeps the pod until a read finds it clean, and a
-// workspace-taken notice is the one word of a disk that is gone, so neither must finish with
-// nobody told: the controller gets a controller notice of its own with the notice's words
-// (record.ControllerNotice, published on the controller's role topic by its own row once the
-// registered controller session holds that role live, controllerNotice), queued once under key in
-// a transaction that marks key processed, so a row whose finish did not commit runs again and
-// queues nothing more. The undelivered row then finishes.
+// writeUnheardPodNotice writes a notice of an issue's pod (podNotice) whose owning architect will
+// not hold its role again, for why, as a message on the issue's Dispatch issue, the way the update
+// round writes on the issue that its pod went (podWentWithoutItsRound): the outbox's Dispatch
+// message row (record.MessagePost) with the notice's words (unheardPodNoticeWords). The daemon
+// counts a kept pod told when it queues the notice (store's recordDecline), and keeps the pod
+// until a read finds it clean, a workspace-taken notice is the one word of a disk that is gone, and
+// the notices of a held round and of a pod no path can read name what only a person can lift, so
+// none of them must finish with nobody told; the project's controller is no relay of them. The row
+// is queued once under key in a transaction that marks key processed, so a row whose finish did not
+// commit runs again and queues nothing more. The undelivered row then finishes.
 //
-// It does nothing for a kind that is no disk notice, as parkDecision does nothing for a kind that
+// It does nothing for a kind that is no pod notice, as parkDecision does nothing for a kind that
 // is no spec decision, so every place a notice finishes undelivered because nobody will hold its
 // architect's role calls both, before its own line: an architect that will not hold its role
 // again (noticeAnswered), and one that stopped with its finished tree, found before a publish
-// (deliverNotice, the Legion reviewer's point 3 on R6's review fixes) or before a re-hold
-// (reholdNotice). Every outcome logs one line that pairs the undelivered row with what became of
-// its notice, sent or handed over before under the same key, once the transaction has committed.
-func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
+// (deliverNotice) or before a re-hold (reholdNotice). Every outcome logs one line that pairs the
+// undelivered row with what became of its notice, written or handled before under the same key,
+// once the transaction has committed.
+func (r *outbox) writeUnheardPodNotice(ctx context.Context, issue string, row int64, notice record.Notice, key string,
 	architect claim.Token, why string) error {
-	if !diskNotice(notice.Kind) {
+	if !podNotice(notice.Kind) {
 		return nil
 	}
-	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
+	message, err := record.NewOutboxRow(issue, record.MessagePost{Body: unheardPodNoticeWords(notice, architect, why)}, r.now().UTC())
 	if err != nil {
-		return fmt.Errorf("the controller's copy of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
+		return fmt.Errorf("the message of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
 	}
 	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := r.records.MarkProcessed(ctx, tx, keptPodControllerSource, key)
+		fresh, err := r.records.MarkProcessed(ctx, tx, unheardPodNoticeSource, key)
 		if err != nil {
 			return err
 		}
 		store.OnCommit(ctx, func() {
 			if !fresh {
-				r.log.Info("outbox disk notice handed to the controller before under this key", args...)
+				r.log.Info("outbox pod notice handled before under this key", args...)
 				return
 			}
-			r.log.Info("outbox disk notice sent to the controller: no architect will hear it", args...)
+			r.log.Info("outbox pod notice written on its issue: no architect will hear it", args...)
 		})
 		if !fresh {
 			return nil
 		}
-		return r.records.Enqueue(ctx, tx, copied)
+		return r.records.Enqueue(ctx, tx, message)
 	}); err != nil {
-		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
+		return fmt.Errorf("write the %s notice of %s on the issue: %w", notice.Kind, issue, err)
 	}
 	return nil
+}
+
+// unheardPodNoticeWords is the message writeUnheardPodNotice writes on the issue: the kind of the
+// notice, the architect it was for and why that architect will not hear it, and the notice's own
+// words. A person reads it on Dispatch, so it follows ASD-STE100.
+func unheardPodNoticeWords(notice record.Notice, architect claim.Token, why string) string {
+	return fmt.Sprintf("The daemon did not deliver a %s notice of this issue's pod to its architect %s. "+
+		"That architect will not hold its role again: %s. "+
+		"So the daemon writes the notice here. A person must read it and do its steps.\n\n%s",
+		notice.Kind, architect, why, notice.Reason)
+}
+
+// architectAwaitsTheKeptPod is why an issue's architect will never take notice, the update-stalled
+// notice of a round that kept the issue's pod (record.Notice.Update), and "" where it can take it:
+// the architect's own launch waits on that very pod (supervise.Claim.AwaitsPod), which only the
+// round's replacement lets it into, and the round kept the pod. No session of that architect holds
+// its role, and no later round opens over the pod while the keep stands
+// (podHolds.keptForWaitingLaunch), so the row would wait for a session that cannot come. Its words
+// go on the issue instead (writeUnheardPodNotice, noticeAnswered). held is the architect's claim as
+// this daemon supervises it, and the zero view, which waits on no pod, where it supervises none.
+func architectAwaitsTheKeptPod(held supervise.ClaimView, notice record.Notice) string {
+	if notice.Kind != record.UpdateStalledNotice || notice.Update == nil || notice.Update.Pod == "" {
+		return ""
+	}
+	if podOf(held.AwaitsPod) != notice.Update.Pod {
+		return ""
+	}
+	return fmt.Sprintf("its own launch waits on the pod %s, which this round kept", notice.Update.Pod)
 }
 
 // settleKept settles what an architect start row's task named of what its tree is owed, once the

@@ -2678,8 +2678,8 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // child is out of the workflow by its status or its phase (record.InWorkflow), whose next launch
 // writes a fresh one. A person's spec decision in either of the two cases a notice finishes
 // undelivered because nobody will hold the role (its architect stopped with its finished tree, or
-// will not hold its role again) goes to the controller instead (parkDecision), and so does a
-// notice of the issue pod's disk (tellControllerOfKeptPod).
+// will not hold its role again) goes to the controller instead (parkDecision), and a notice of the
+// issue's pod is written on the issue (writeUnheardPodNotice).
 // What the listener's answer to the publish then decides — a delivery the architect's session did
 // not confirm, a holder that cannot take the payload, a forward the listener's own NATS grant
 // denies, a holder only unresponsive, a role nobody holds — is the re-hold policy's
@@ -2935,7 +2935,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
+		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
@@ -3559,10 +3559,8 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
 // and the stall of that architect whose replacement failed its claim over a stop the runtime did
 // not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
-// notice of the tree reaches that architect; a notice of an issue pod's disk whose owning
-// architect will not hold its role again (`workspace-kept` and `workspace-taken`, the outbox's
-// tellControllerOfKeptPod); an issue whose pod an update round cannot replace (`update-stalled`,
-// the daemon's reconcilePodUpdates); a start the session store could not answer
+// notice of the tree reaches that architect; a start that waits on a pod the idle release keeps
+// (`pod-wait-held`, the daemon's releaseUnownedPod and podlessWaitNotice); a start the session store could not answer
 // (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
 // provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
 // architect is told as well, unless the run is the tree root's architect's own, and a child's own
@@ -3650,9 +3648,13 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // notifications.legion.<project>.controller, is still readable at the listener for the daemons of
 // other projects at earlier releases; this daemon publishes nothing there.
 //
-// A controller notice of a pod that no path can read (record.WorkspaceNoReaderNotice) writes its
-// delivery on the controller's half of the store's record of that read once the listener takes it
-// (noReaderNoticeEnded); while it waits, it writes nothing.
+// A controller notice of a pod that no path can read (record.WorkspaceNoReaderNotice), which only
+// an earlier release queued, writes its delivery on the controller's half of the store's record of
+// that read once the listener takes it (noReaderNoticeEnded); while it waits, it writes nothing.
+// The daemon queues no controller notice of an issue pod's disk or of an update round
+// (`workspace-kept`, `workspace-taken`, `workspace-no-reader`, `update-stalled`): the issue's
+// architect gets those. A row of those kinds that an earlier release queued is published as every
+// controller notice is.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
@@ -7231,9 +7233,10 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) 
 // workflow.NoRoleDiskHold's answer). For a read that found work, or for a last read that failed
 // (workflow.IdleHoldUnownedWorkspaceUnread), it says what the read found and what ends the wait.
 // For a pod no path can read (workflow.IdleHoldUnownedWorkspaceNoReader), it gives the read's
-// facts and points to the steps that the controller's copy of the notice of that pod gives
-// (record.WorkspaceNoReaderNotice, noReaderControllerSteps) and to the full rules
-// (noReaderRules). The words are for a wait of an issue whose claims record no process in the pod
+// facts, says that the issue's architect holds the notice of that pod with its steps
+// (record.WorkspaceNoReaderNotice, noReaderArchitectSteps), names what the architect can ask of
+// the controller, and points to the full rules (noReaderRules). The words are for a wait of an
+// issue whose claims record no process in the pod
 // and none waits on it, so no update round opens, and the idle release, which reads the same
 // decline by the same rule, holds the pod. The controller agent reads it in its session and people
 // read it in its history, so it follows ASD-STE100.
@@ -7242,7 +7245,8 @@ func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold 
 		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
 			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
 			"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. "+
-			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
+			"The issue's architect has the workspace-no-reader notice of this pod, with its steps. "+
+			"The architect can ask you to resume a role of the issue, or tell you of a person's `Done` for this pod, which you then confirm with confirm_pod_release. %s",
 			role, issue, pod, issue, made, noReaderRules)
 	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."

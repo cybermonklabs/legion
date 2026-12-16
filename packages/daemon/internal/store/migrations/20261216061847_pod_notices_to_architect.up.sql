@@ -1,0 +1,32 @@
+-- 20261216061847_pod_notices_to_architect.up.sql — the daemon tells the issue's architect, and not
+-- the project's controller, of a pod an update round holds or keeps and of a pod no path can read.
+--
+-- workspace_no_reader_observations.controller_outbox_id takes null: the observation of a pod no path
+-- can read queues the owning architect's workspace-no-reader notice alone (store's recordNoReader),
+-- so a new observation names no controller row. An observation an earlier release wrote keeps the
+-- controller's row it names, and the daemon still records how that row ends (store's
+-- EndNoReaderNoticeTx).
+--
+-- The daemon's update rounds queue the architect's notices of kind update-stalled and pod-wait-held
+-- (outbox rows of kind notice), where an earlier release queued controller notices of those kinds
+-- (internal/daemon's tellUpdateStalled, recordPodKept and tellWaitOnce). The controller rows an
+-- earlier release queued still decode. The keep of a held pod that a waiting launch needs keeps its
+-- decline row's role, controller, as the mark that its notice was queued, so this migration changes
+-- no decline row.
+--
+-- The release before decodes an outbox payload strictly and refuses an architect's notice of either
+-- kind at every attempt, so the way back deletes each unsent one. It reads each observation's
+-- controller_outbox_id as a number and fails on null, so the way back gives each observation that
+-- names no controller row the negative of its architect row's id, which names no outbox row, with an
+-- outcome that says why, and then sets not null again. Run the way back, the last paragraph of this
+-- header (migrations.WayBack), with every project's daemon on the database stopped and before the
+-- earlier image is pinned, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1. Each statement runs again with no error.
+--
+-- begin;
+-- delete from outbox where kind = 'notice' and payload->>'kind' in ('update-stalled', 'pod-wait-held');
+-- update workspace_no_reader_observations set controller_outbox_id = -architect_outbox_id, controller_outcome = 'not queued: the daemon told the architect alone' where controller_outbox_id is null;
+-- alter table workspace_no_reader_observations alter column controller_outbox_id set not null;
+-- delete from schema_version where version = 20261216061847;
+-- commit;
+alter table workspace_no_reader_observations alter column controller_outbox_id drop not null;

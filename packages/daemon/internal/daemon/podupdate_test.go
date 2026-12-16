@@ -862,19 +862,32 @@ func (r *podUpdateRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	return rows
 }
 
-// notices is every update-stalled controller notice the sweep wrote, oldest first.
+// notices is every update-stalled or pod-wait-held notice the sweep wrote for the issue's
+// architect, oldest first, and it holds the sweep to writing no controller notice of either kind:
+// the walk tells the architect, and the project's controller is no relay of a round.
 func (r *podUpdateRig) notices() []record.ControllerNotice {
 	r.t.Helper()
 	var notices []record.ControllerNotice
-	for _, row := range r.rows(record.OutboxKindControllerNotice) {
-		var notice record.ControllerNotice
-		if err := json.Unmarshal(row.Payload, &notice); err != nil {
-			r.t.Fatalf("decode controller notice %d: %v", row.ID, err)
+	for _, kind := range []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice} {
+		for _, row := range r.rows(kind) {
+			var notice record.ControllerNotice
+			if err := json.Unmarshal(row.Payload, &notice); err != nil {
+				r.t.Fatalf("decode %s row %d: %v", kind, row.ID, err)
+			}
+			if notice.Kind != record.UpdateStalledNotice && notice.Kind != record.PodWaitHeldNotice {
+				continue
+			}
+			if kind == record.OutboxKindControllerNotice {
+				r.t.Fatalf("the sweep wrote a controller notice of kind %s (row %d), want the issue's architect told", notice.Kind, row.ID)
+			}
+			if row.Issue != podUpdateIssue {
+				r.t.Fatalf("notice %d is on %s, want %s", row.ID, row.Issue, podUpdateIssue)
+			}
+			if notice.Role == "" {
+				r.t.Fatalf("notice %d of kind %s names no role, want the role its reader is routed by", row.ID, notice.Kind)
+			}
+			notices = append(notices, notice)
 		}
-		if row.Issue != podUpdateIssue {
-			r.t.Fatalf("controller notice %d is on %s, want %s", row.ID, row.Issue, podUpdateIssue)
-		}
-		notices = append(notices, notice)
 	}
 	return notices
 }
@@ -1185,7 +1198,7 @@ func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testin
 	rig.tick()
 
 	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("at %s the controller had been told %d times, want once per round", rig.clock.Now(), len(notices))
+		t.Fatalf("at %s the architect had been told %d times, want once per round", rig.clock.Now(), len(notices))
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("at %s, an hour past the bound, ReplacePod was called %d times under an operator's suspension", rig.clock.Now(), len(calls))
@@ -1193,10 +1206,10 @@ func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testin
 }
 
 // A round the controller's suspension of two agents holds past the bound is told once, at the
-// bound, and the notice names the holder and who resumes the agents: the controller, whose holds
-// are resumes it makes itself, where a notice that called them the operator's would send it to
-// the operator with a finding ask. Nothing in it says "operator", since no operator holds either
-// agent. The walk's line names each hold the same way.
+// bound, to the issue's architect, and the notice names the holder, who resumes the agents and how
+// the architect has the hold lifted: the controller, whose holds are resumes it makes itself,
+// which the architect asks for with `escalate`. Nothing in it says "operator", since no operator
+// holds either agent. The walk's line names each hold the same way.
 //
 // The negative control is the notice's old text, "An operator suspended … until the operator
 // resumes each of them" for every hold, which this test refuses.
@@ -1224,14 +1237,18 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 	}
 	notices := rig.notices()
 	if len(notices) != 1 {
-		t.Fatalf("at the bound %s the controller was told %d times, want once", podUpdateBound, len(notices))
+		t.Fatalf("at the bound %s the architect was told %d times, want once", podUpdateBound, len(notices))
 	}
-	if rows := rig.rows(record.OutboxKindNotice); len(rows) != 0 {
-		t.Fatalf("the sweep wrote %d architect notices, want none: the controller alone is told of a held round", len(rows))
+	if rows := rig.rows(record.OutboxKindControllerNotice); len(rows) != 0 {
+		t.Fatalf("the sweep wrote %d controller notices, want none: the issue's architect is told of a held round", len(rows))
+	}
+	if notices[0].Role != claim.RoleArchitect {
+		t.Errorf("the notice is of %q, want the architect", notices[0].Role)
 	}
 	reason := notices[0].Reason
 	for _, want := range []string{
 		"The controller suspended implementer (suspended), reviewer (suspended). The controller can resume them.",
+		"ask the controller to resume them with the `legion` tool's `escalate`",
 		"The daemon does not replace the pod until a resume lifts each of these suspensions.",
 	} {
 		if !strings.Contains(reason, want) {

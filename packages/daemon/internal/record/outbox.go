@@ -569,10 +569,23 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // reader, before an idle release, a left pod's close or a nonbreaking update round. Its Reason
 // names the issue, pod, act, each reader's quoted evidence and whether a role shim refused or
 // none was asked. It includes work an earlier read found and an update round's reason and waiting
-// launches, where present. Then it gives the steps of its reader for what the read shows, so the
-// architect's copy (Notice) and the controller's copy (ControllerNotice) end in different words
-// (internal/daemon's noReaderArchitectSteps and noReaderControllerSteps). No earlier release
-// decodes it, so the way back of migration 20261207034849 deletes its unsent rows.
+// launches, where present. Then it gives the architect's steps for what the read shows
+// (internal/daemon's noReaderArchitectSteps). A controller's copy of the same kind
+// (ControllerNotice) that an earlier release queued beside it still decodes and is delivered. No
+// earlier release decodes the kind, so the way back of migration 20261207034849 deletes its unsent
+// rows.
+//
+// `update-stalled` (UpdateStalledNotice) is an update round of the issue's pod that something
+// holds: a round past its bound (internal/daemon's tellUpdateStalled), or the keep of a held pod
+// that a launch waits on, whose read of every head of the disk found work or failed
+// (internal/daemon's recordPodKept). Its Role is the architect, its Update the round's account
+// (UpdateStalled), and its Reason says what holds the round and who can lift each hold.
+// `pod-wait-held` (PodWaitHeldNotice) is a start or a claim that waits on the issue's pod for an
+// update round that a decline, the hold of an ended pause or a limit of the project holds back
+// (internal/daemon's tellWaitOnce). Its Role is the first waiting role. The controller notices of
+// both kinds still exist (ControllerNotice says when the daemon sends each). No earlier release
+// decodes either kind as an architect's notice, so the way back of migration 20261216061847
+// deletes their unsent notice rows.
 //
 // `hook-prompt-undelivered` is a hook's prompt to a role of the issue that ended with no session of
 // that role handed it: the role's claim failed or was retired, or no session of it held the role
@@ -662,7 +675,7 @@ var validNoticeKinds = []NoticeKind{
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
 	CloseWaitStandingNotice, "checks-unapproved", "next-change-count",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
-	WorkspaceNoReaderNotice,
+	WorkspaceNoReaderNotice, UpdateStalledNotice, PodWaitHeldNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
 }
@@ -684,18 +697,19 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // A wake is a kind the controller's job acts on: admission and the tick, a person's decision on
 // a parked tree, the operator's pause and resume, a stopped tree or root architect, the intake's
 // give-ups, a tree root architect whose claim failed (`worker-died`, workflow's claimFailed), a
-// disk no architect will hear of (the daemon's tellControllerOfKeptPod), a pod no path can read,
-// whose notice gives the controller its steps for that pod (WorkspaceNoReaderNotice, the
-// daemon's noReaderControllerSteps), an update round held past its bound, whose holds the
-// controller lifts or names to the operator
-// (supervision.tellUpdateStalled), a program of the controller's own that the memory guard ended
-// (workflow's controllerMemoryGuardKill), a run of provider errors, whose session the
+// start that waits on a pod that the idle release keeps (PodWaitHeldNotice, the daemon's
+// releaseUnownedPod and podlessWaitNotice), a program of the controller's own that the memory
+// guard ended (workflow's controllerMemoryGuardKill), a run of provider errors, whose session the
 // controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
 // after an issue closed by its checks, which the controller routes as it routes any defect
 // (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), a request awaiting a person's merge
 // evidence (MergeUnreadNotice, workflow's tellMergeUnread), or an issue whose next changes reached
 // a multiple of the round cap, where the controller decides whether the work goes on
-// (`next-change-count`, workflow's tellChangeCount). An escalation is an architect's hand-off:
+// (`next-change-count`, workflow's tellChangeCount). The daemon queues no controller notice of a
+// pod's disk (WorkspaceKeptNotice, WorkspaceTakenNotice, WorkspaceNoReaderNotice) or of an update
+// round (UpdateStalledNotice): the issue's architect gets those. Their rows stay here because an
+// earlier release queued controller rows of each, which must still decode and be delivered. An
+// escalation is an architect's hand-off:
 // the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
 // (ArchitectEscalationNotice). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not

@@ -276,13 +276,26 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
+		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "because", ended)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
 			fmt.Sprintf("not delivered: its architect %s will not hold its role again: %s", architect, ended))
+	}
+	// The notice of a round that kept the pod of an issue whose architect's own launch waits on
+	// that pod reaches nobody: only the round's replacement lets that launch into a pod, and the
+	// keep made none, so the architect holds its role and no session of it can take the notice.
+	// Its words go on the issue, where a person reads them (writeUnheardPodNotice).
+	if waits := architectAwaitsTheKeptPod(r.supervisedClaim(architect), notice); waits != "" {
+		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect, waits); err != nil {
+			return err
+		}
+		r.log.Info("outbox notice finished undelivered: its architect's own launch waits on the pod the round kept",
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "because", waits)
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
+			fmt.Sprintf("not delivered: its architect %s waits on the pod the round kept: %s", architect, waits))
 	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
 }
@@ -506,7 +519,7 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 // supersededKept), the copy that would have carried its claims on never being written. Nor is
 // a notice whose architect stopped with its finished tree (stoppedWithTree): nothing of the close
 // is sent to it, and a person's spec decision such a notice reports goes to the controller instead
-// (parkDecision), as does a notice of the issue pod's disk (tellControllerOfKeptPod). Those checks
+// (parkDecision), and a notice of the issue's pod is written on the issue (writeUnheardPodNotice). Those checks
 // read the claim from memory, outside ApplyFact's lock, which the
 // ready handler holds, so a copy can still lose the race to a ready; the notice executor checks
 // again when it runs the row. An owner-step that is not queued again writes no end of its notice
@@ -538,7 +551,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			if err := r.parkDecision(ctx, issue, root, notice, key, reported.row); err != nil {
 				return err
 			}
-			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
+			if err := r.writeUnheardPodNotice(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
 				return err
 			}
 			r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",

@@ -1,9 +1,9 @@
 package daemon
 
-// Who is told of an update round a hold keeps past its bound (tellUpdateStalled): the
-// controller, whichever holder holds the round. The test drives the rig's real sweep to the
-// round's bound, then runs the rows it wrote through the outbox's own executors, so what it reads
-// is the topic each notice was published on.
+// Who is told of an update round a hold keeps past its bound (tellUpdateStalled): the issue's
+// architect, whichever holder holds the round, and the controller's role topic gets nothing. The
+// test drives the rig's real sweep to the round's bound, then runs the rows it wrote through the
+// outbox's own executors, so what it reads is the topic each notice was published on.
 
 import (
 	"maps"
@@ -49,7 +49,8 @@ func heldRoundRig(t *testing.T, suspendedBy supervise.SuspendSource) *podUpdateR
 // own executors, each row leased as the outbox leases it: a notice is routed by the owner walk
 // over the rig's machines (deliverNotice), and a controller notice is published to the
 // controller's role topic (controllerNotice), whose live holder is the project's registered
-// controller session. It answers the update-stalled notices published, by topic.
+// controller session, so a notice sent there would be seen. It answers the update-stalled notices
+// published, by topic.
 func (r *podUpdateRig) stallDelivery() map[string][]record.Notice {
 	r.t.Helper()
 	registerProjectControllerAs(r.t, r.pool.Config().ConnString(), podUpdateProject, "ses_controller")
@@ -86,30 +87,40 @@ func toldOn(t *testing.T, told map[string][]record.Notice, topic string) record.
 }
 
 // A round held past its bound by the operator's or the controller's suspension is told to the
-// controller alone, though the issue's architect is ready: the operator's hold is the controller's
-// to raise with the operator, and its own is the controller's to resume. The notice names the held
-// agent and its holder, and lists every claim the round asks.
+// issue's architect alone, and the controller's role topic gets nothing: the architect decides what
+// its tree does while the pod waits, asks a person to lift an operator's hold and asks the
+// controller to lift its own. The notice names the held agent, its holder and who lifts the hold,
+// and lists every claim the round asks.
 //
-// The negative control is the hold told to the owning architect, which writes an architect's
-// notice and no controller notice.
-func TestPodUpdateTellsTheControllerAloneOfItsOwnOrTheOperatorsHold(t *testing.T) {
+// The negative control is the controller's role topic, whose live holder takes every controller
+// notice the sweep writes, and which this test holds to none.
+func TestPodUpdateTellsTheArchitectAloneOfTheControllersOrTheOperatorsHold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		by    supervise.SuspendSource
 		words string
+		// lift is what the notice tells the architect to do to have the hold lifted.
+		lift string
 	}{
-		{by: supervise.SuspendedByOperator, words: "An operator suspended implementer (suspended). Only the operator can resume it."},
-		{by: supervise.SuspendedByController, words: "The controller suspended implementer (suspended). The controller can resume it."},
+		{by: supervise.SuspendedByOperator, words: "An operator suspended implementer (suspended). Only the operator can resume it.",
+			lift: "To have this lifted, ask a person."},
+		{by: supervise.SuspendedByController, words: "The controller suspended implementer (suspended). The controller can resume it.",
+			lift: "ask the controller to resume it with the `legion` tool's `escalate`"},
 	} {
 		t.Run(string(tc.by), func(t *testing.T) {
 			rig := heldRoundRig(t, tc.by)
 
-			if rows := rig.rows(record.OutboxKindNotice); len(rows) != 0 {
-				t.Fatalf("the sweep wrote %d architect notices, want none: the round's one hold is the %s's", len(rows), tc.by)
+			if rows := rig.rows(record.OutboxKindControllerNotice); len(rows) != 0 {
+				t.Fatalf("the sweep wrote %d controller notices, want none: the issue's architect is told of its round", len(rows))
 			}
-			notice := toldOn(t, rig.stallDelivery(), controllerRoleTopic)
-			if !strings.Contains(notice.Reason, tc.words) {
-				t.Errorf("the controller's notice says %q, want it to say %q", notice.Reason, tc.words)
+			notice := toldOn(t, rig.stallDelivery(), architectTopic(t, podUpdateIssue))
+			if notice.Role != claim.RoleArchitect {
+				t.Errorf("the notice is of %q, want the architect, whose owner walk routes it", notice.Role)
+			}
+			for _, want := range []string{tc.words, tc.lift} {
+				if !strings.Contains(notice.Reason, want) {
+					t.Errorf("the architect's notice says %q, want it to say %q", notice.Reason, want)
+				}
 			}
 			wantWaiting(t, record.ControllerNotice(notice),
 				map[claim.Role]bool{claim.RoleArchitect: false, claim.RoleImplementer: false, claim.RoleTester: true})

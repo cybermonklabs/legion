@@ -2194,10 +2194,10 @@ func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, st
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
 }
 
-// queueNoReaderNotice queues the two notices of LEGION-1's pod pod-a, a read that no path can make,
-// with the store's record of that read, as notice_exceptions_no_reader_test.go's rig records them
-// (newNoReaderReholdRig), and answers the rig's runner, the id of the architect's row and the
-// architect's topic.
+// queueNoReaderNotice queues the architect's notice of LEGION-1's pod pod-a, a read that no path
+// can make, with the store's record of that read, as notice_exceptions_no_reader_test.go's rig
+// records it (newNoReaderReholdRig), and answers the rig's runner, the id of the architect's row and
+// the architect's topic.
 func queueNoReaderNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	rig := newNoReaderReholdRig(t, false, listener.publisher)
@@ -2223,17 +2223,18 @@ func queueNoReaderNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, 
 	return rig.runner, id, architectTopic(t, "LEGION-1")
 }
 
-// queueNoReaderControllerNotice is queueNoReaderNotice with the project's controller registered as
-// ses_controller and that session the live holder of the controller's role at the listener, as
-// workspace_no_reader_notice_test.go has it once the controller holds its role, so the controller's
-// row publishes (controllerHolds). It answers the rig's runner, the id of the controller's row and
-// the controller's role topic.
+// queueNoReaderControllerNotice is queueNoReaderNotice with a controller's copy of the notice as an
+// earlier release queued it beside the architect's row (the rig's earlierControllerCopy), the
+// project's controller registered as ses_controller and that session the live holder of the
+// controller's role at the listener, so the controller's row publishes (controllerHolds). It
+// answers the rig's runner, the id of the controller's row and the controller's role topic.
 func queueNoReaderControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	rig := newNoReaderReholdRig(t, false, listener.publisher)
+	id := rig.earlierControllerCopy(t)
 	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
 	listener.holds(legionController, "ses_controller")
-	return rig.runner, rig.observed(t).Controller.OutboxID, controllerRoleTopic
+	return rig.runner, id, controllerRoleTopic
 }
 
 // noReaderObservation is the one record of a read of a pod no path can read that pool holds, the

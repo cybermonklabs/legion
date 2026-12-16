@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The daemon tells the issue's architect of its pod, where it told the project's controller: an update round something holds past its bound or that kept a held pod a launch waits on (`update-stalled`), a start or a claim that waits on the pod while the walk holds its round back (`pod-wait-held`), and a pod no path can read (`workspace-no-reader`), which now queues one notice instead of two.
+  Each reason says who lifts the hold: a person, on an ask the architect opens; the controller, which the architect asks with `escalate`; the architect's own tree; or the daemon itself.
+  Where no architect will hear such a notice, or where the architect's own launch waits on the pod the round kept, the daemon writes the notice's words on the issue in Dispatch, in place of the copy it sent the controller.
+  A later read of a pod no path can read tells the architect again where its evidence is new and the notice before it has ended.
+  A controller notice of these kinds that an earlier release queued still decodes and is delivered.
+  The idle release still tells the controller of a start that waits on a pod it keeps.
+time: 2026-12-16T07:03:30Z
+custom:
+    Issue: INFRA-6331
